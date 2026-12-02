@@ -71,6 +71,8 @@ interface AdapterBase {
   regions: readonly Region[];
   /** What a product id from this store looks like; the read path rejects anything else. */
   productIdPattern: RegExp;
+  /** The store's own page for a product (no affiliate tag): attribution in every price response. */
+  productUrl(productId: string, region: string): string;
   /** Optional store-specific block detection; runners fall back to fetchStoreBody's rules. */
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
 }

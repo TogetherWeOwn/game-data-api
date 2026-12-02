@@ -173,8 +173,10 @@ WHERE price_current.state_key != excluded.state_key AND price_current.changed_at
 // validated (?6) get its time; products it covered but rejected (?7) keep whatever confirmation is
 // committed at that moment, even one a concurrent read wrote; products outside both drop out.
 const CHECK_SUCCESS_SQL = `
-INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed, last_error)
-VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(value, CAST(?4 AS INTEGER)) FROM json_each(?6)), NULL)
+INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
+  confirmed_count, last_error)
+VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(value, CAST(?4 AS INTEGER)) FROM json_each(?6)),
+  json_array_length(?6), NULL)
 ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?4), last_success_at = ?4, body_hash = ?5,
   confirmed = (
@@ -185,6 +187,10 @@ ON CONFLICT (store, region, check_key) DO UPDATE SET
       FROM json_each(?7) AS rejected
       WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') IS NOT NULL
     )
+  ),
+  confirmed_count = json_array_length(?6) + (
+    SELECT COUNT(*) FROM json_each(?7) AS rejected
+    WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') IS NOT NULL
   ),
   last_error = CASE WHEN price_check.checked_at > ?4 THEN price_check.last_error ELSE NULL END
 WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?4`;

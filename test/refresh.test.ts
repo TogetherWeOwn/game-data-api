@@ -436,6 +436,12 @@ describe("seed", () => {
     expect(manifest.productIds[0]).toBe("1");
     expect(manifest.firstGeneratedAt).toBe(t0 + 60_000);
     await env.DATA.delete("manifests/steam/top.json");
+    // Malformed continuation messages are refused, never dereferenced.
+    for (const step of [null, { run: t0, listing: "x", start: 0, version: 0 }, { run: t0, listing: "topsellers", start: 50, version: 0 }]) {
+      expect(
+        await seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: t0, step } as unknown as PriceSeedMessage, pages, () => t0, 0),
+      ).toEqual({ result: "skipped", reason: "invalid_message" });
+    }
     // A replayed start of the finished run does nothing.
     expect(await seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: t0 }, pages, () => t0, 0)).toEqual({
       result: "skipped",
@@ -798,7 +804,13 @@ describe("read path", () => {
     expect(body.prices[0]).toMatchObject({
       region: "us",
       price: { currency: "USD", exponent: 2, initialMinor: 999, finalMinor: 499, discountPercent: 50 },
-      provenance: { store: "steam", route: "store_api", fetchStep: "direct", apiSellable: true },
+      provenance: {
+        store: "steam",
+        storeUrl: "https://store.steampowered.com/app/620/?cc=us",
+        route: "store_api",
+        fetchStep: "direct",
+        apiSellable: true,
+      },
       lows: { currency: "USD", allTime: { finalMinor: 499 }, months3: { finalMinor: 499 } },
     });
   });
@@ -839,6 +851,8 @@ describe("read path", () => {
     const response = await admin("/v1/prices/status");
     const status = await response.json<{ days: { store: string; storeCalls: number; d1RowsWritten: number }[] }>();
     expect(status.days.find((day) => day.store === "steam")?.storeCalls).toBeGreaterThan(0);
+    const freshness = (status as unknown as { freshness: { productsTracked: number }[] }).freshness;
+    expect(freshness.some((row) => Number(row.productsTracked) > 0)).toBe(true);
   });
 });
 

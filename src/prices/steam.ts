@@ -103,6 +103,7 @@ export const steamAdapter: BatchAdapter = {
   maxBatch: 100,
   regions: STEAM_REGIONS,
   productIdPattern: /^[1-9][0-9]{0,9}$/,
+  productUrl: (productId, region) => `${STORE_ORIGIN}/app/${productId}/?cc=${region}`,
 
   batchUrl(productIds, region) {
     const url = new URL("/api/appdetails", STORE_ORIGIN);

@@ -64,6 +64,7 @@ function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor
 function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
   return {
     store: adapter.store,
+    storeUrl: adapter.productUrl(row.product_id, row.region),
     route: row.source_route,
     fetchStep: row.fetch_step,
     fetchedAt: iso(fetchedAt),
@@ -254,6 +255,7 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
     const stale = now - confirmedAt > STALE_AFTER_MS;
     return {
       productId: row.product_id,
+      storeUrl: adapter.productUrl(row.product_id, row.region),
       status: stale ? "stale" : row.status,
       price: stale ? null : money(row),
       changedAt: iso(row.changed_at),
@@ -285,7 +287,7 @@ async function getStatus(env: WorkerEnv, url: URL, now: number) {
     ).bind(since),
     env.DB.prepare("SELECT store, state, consecutive_blocks, blocked_until, last_signal FROM store_health"),
     env.DB.prepare(
-      `SELECT store, region, COUNT(*) AS checkUnits, SUM((SELECT COUNT(*) FROM json_each(price_check.confirmed))) AS productsTracked,
+      `SELECT store, region, COUNT(*) AS checkUnits, SUM(confirmed_count) AS productsTracked,
          MIN(last_success_at) AS oldestSuccess, MAX(last_success_at) AS newestSuccess,
          SUM(last_error IS NOT NULL) AS checkUnitsWithError
        FROM price_check GROUP BY store, region ORDER BY store, region`,

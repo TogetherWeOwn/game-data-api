@@ -85,11 +85,20 @@ function readProgress(value: unknown, run: number): SeedProgress | null {
     !progress.productIds.every((id) => typeof id === "string" && STEAM_APPID.test(id)) ||
     new Set(progress.productIds).size !== progress.productIds.length ||
     !Array.isArray(progress.sources) ||
+    progress.sources.length > LISTINGS.length ||
+    new Set(progress.sources.map((source) => (source as { listing?: unknown } | null)?.listing)).size !==
+      progress.sources.length ||
     !progress.sources.every(
       (source) =>
+        typeof source === "object" &&
+        source !== null &&
         LISTINGS.includes(source.listing as Listing) &&
         Number.isSafeInteger(source.pages) &&
-        Number.isSafeInteger(source.added),
+        source.pages >= 0 &&
+        source.pages <= MAX_PAGES_PER_LISTING &&
+        Number.isSafeInteger(source.added) &&
+        source.added >= 0 &&
+        source.added <= TRACKED_PRODUCTS,
     )
   ) {
     return null;
@@ -146,7 +155,14 @@ export async function seedSteamTopList(
     }
   } else {
     const { step } = message;
-    if (!Number.isSafeInteger(step.run) || !isCursor(step) || !Number.isSafeInteger(step.version) || step.version < 0) {
+    if (
+      typeof step !== "object" ||
+      step === null ||
+      !Number.isSafeInteger(step.run) ||
+      !isCursor(step) ||
+      !Number.isSafeInteger(step.version) ||
+      step.version < 0
+    ) {
       return { result: "skipped", reason: "invalid_message" };
     }
     run = step.run;
@@ -175,7 +191,14 @@ export async function seedSteamTopList(
     progress = { run, productIds: [], sources: [] };
   } else {
     const stored = await env.DATA.get(progressKey("steam", run, cursor));
-    const loaded = stored === null ? null : readProgress(await stored.json(), run);
+    let loaded: SeedProgress | null = null;
+    if (stored !== null) {
+      try {
+        loaded = readProgress(JSON.parse(await stored.text()), run);
+      } catch {
+        loaded = null;
+      }
+    }
     if (loaded === null) {
       // Unreadable progress ends this run; the next daily lease starts a fresh one.
       await db.prepare("UPDATE seed_state SET done = 1 WHERE store = 'steam' AND run = ?1 AND version = ?2").bind(run, claimed).run();

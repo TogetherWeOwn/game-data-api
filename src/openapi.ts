@@ -119,6 +119,7 @@ export function openApiDocument() {
               type: "object",
               properties: {
                 store: { type: "string" },
+                storeUrl: { type: "string", format: "uri", description: "The store's own product page (no affiliate tag)." },
                 route: { type: "string", enum: ["store_api", "scrape", "affiliate_feed"] },
                 fetchStep: { type: "string", enum: ["direct", "home_proxy"] },
                 fetchedAt: { type: "string", format: "date-time" },

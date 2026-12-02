@@ -83,6 +83,8 @@ CREATE TABLE price_check (
   -- this unit. A product a later read rejects keeps its earlier time and ages from there; one no
   -- longer requested drops out. This is "checked X ago" without a write per product.
   confirmed TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(confirmed) AND json_type(confirmed) = 'object'),
+  -- Number of products in `confirmed`, kept with each write so status never expands the maps.
+  confirmed_count INTEGER NOT NULL DEFAULT 0 CHECK (confirmed_count >= 0),
   last_error TEXT,
   PRIMARY KEY (store, region, check_key)
 ) STRICT, WITHOUT ROWID;
