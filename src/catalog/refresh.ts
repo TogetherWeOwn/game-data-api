@@ -149,6 +149,7 @@ export async function catalogHealth(env: CatalogEnv) {
     state.source === "igdb" && !hasIgdbCredentials(env)
       ? { status: "disabled: no credentials" }
       : {
+        ...(state.source === "igdb" ? { enabled: true } : {}),
         status: state.last_error ? "degraded" : state.cursor ? "refreshing" : state.completed_at ? "ready" : "pending",
         last_completed_at: state.completed_at === null ? null : new Date(state.completed_at).toISOString(),
         mapped_count: state.mapped_count,

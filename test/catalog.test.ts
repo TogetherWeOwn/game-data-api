@@ -6,6 +6,7 @@ import type { IgdbGame } from "../src/catalog/model";
 import { catalogHealth, runCatalogRefresh, scheduleCatalogRefresh } from "../src/catalog/refresh";
 import { getGame, importIgdbGames, importStoreGames, resolveExternalGameId, searchGames } from "../src/catalog/repository";
 import externalGamesFixture from "./fixtures/catalog/igdb-external-games.json";
+import externalGamesRecording from "./fixtures/catalog/igdb-external-games-recorded.json";
 import gamesFixture from "./fixtures/catalog/igdb-games.json";
 import tokenFixture from "./fixtures/catalog/twitch-token.json";
 
@@ -61,8 +62,8 @@ describe("IGDB client", () => {
     expect(await client.page(0)).toEqual({ games: [gameFixture], nextCursor: null });
     expect(await client.page(1942)).toEqual({ games: [], nextCursor: null });
     expect(calls).toHaveLength(3);
-    expect(calls[1] - calls[0]).toBeGreaterThanOrEqual(500);
-    expect(calls[2] - calls[1]).toBeGreaterThanOrEqual(500);
+    expect(calls[1] - calls[0]).toBeGreaterThanOrEqual(1_000);
+    expect(calls[2] - calls[1]).toBeGreaterThanOrEqual(1_000);
     expect(tokenRequests).toBe(1);
   });
 
@@ -102,7 +103,7 @@ describe("catalog persistence", () => {
   });
 
   it("links only evidence-backed IDs, retains old API identities and restores a detached store mapping", async () => {
-      await importStoreGames(env.DB, "steam", [
+    await importStoreGames(env.DB, "steam", [
       { external_id: "292030", name: "Witcher Steam" },
       { external_id: "302000", name: "Same Name" },
     ]);
@@ -223,17 +224,46 @@ it("imports the IGDB fixture through a credential-enabled queue refresh", async 
     const url = new URL(String(input));
     if (url.hostname === "id.twitch.tv") return Response.json(tokenFixture);
     if (url.pathname === "/v4/games") return Response.json(gamesFixture);
-    if (url.pathname === "/v4/external_games") return Response.json(externalGamesFixture);
+    if (url.pathname === "/v4/external_games") return Response.json(externalGamesRecording);
     throw new Error("Unexpected catalog source");
   };
 
   await runCatalogRefresh(bindings, fetcher);
-  expect(await catalogHealth(bindings)).toMatchObject({ igdb: { status: "ready", mapped_count: expect.any(Number) } });
+  expect(await catalogHealth(bindings)).toMatchObject({ igdb: { enabled: true, status: "ready", mapped_count: expect.any(Number) } });
   const linked = await getGame(env.DB, { provider: "steam", external_id: "292030" });
   expect(linked).toMatchObject({ display_name: gameFixture.name, display_source: "igdb" });
   expect(linked?.mappings).toEqual([
-    ...gameFixture.external_ids.slice(0, 3),
+    { provider: "gog", external_id: "1207664643" },
+    { provider: "gog", external_id: "1207664663" },
     { provider: "igdb", external_id: "1942" },
-    ...gameFixture.external_ids.slice(3),
+    { provider: "psn", external_id: "204794" },
+    { provider: "steam", external_id: "292030" },
+    { provider: "xbox", external_id: "BR765873CQJD" },
   ]);
+});
+
+it("backs off a credential-enabled IGDB import after HTTP 429", async () => {
+  await env.DB.prepare(`
+    UPDATE catalog_refresh SET cursor = 0, failures = 0,
+      next_at = CASE WHEN source = 'igdb' THEN 0 ELSE 9999999999999 END
+  `).run();
+  const bindings = {
+    DB: env.DB,
+    REFRESH_QUEUE: { send: vi.fn() } as unknown as Queue,
+    IGDB_CLIENT_ID: "fixture-backoff-client",
+    IGDB_CLIENT_SECRET: "fixture-backoff-secret",
+  };
+  const fetcher: typeof fetch = async (input) => String(input).includes("id.twitch.tv")
+    ? Response.json(tokenFixture)
+    : new Response(null, { status: 429 });
+  const now = Date.now();
+
+  await runCatalogRefresh(bindings, fetcher);
+  expect(await catalogHealth(bindings)).toMatchObject({
+    igdb: { enabled: true, status: "degraded", error: "upstream_http_429" },
+  });
+  const retry = await env.DB.prepare("SELECT cursor, next_at, failures FROM catalog_refresh WHERE source='igdb'")
+    .first<{ cursor: number; next_at: number; failures: number }>();
+  expect(retry).toMatchObject({ cursor: 0, failures: 1 });
+  expect(retry?.next_at).toBeGreaterThanOrEqual(now + 900_000);
 });

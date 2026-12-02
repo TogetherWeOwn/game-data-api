@@ -5,9 +5,8 @@ const TWITCH_TOKEN = "https://id.twitch.tv/oauth2/token";
 const IGDB_API = "https://api.igdb.com/v4";
 const GAME_PAGE_SIZE = 100;
 const EXTERNAL_PAGE_SIZE = 500;
-// Up to two requests per second per environment lets staging and production share the project Twitch app.
-const REQUEST_INTERVAL_MS = 510;
-const TOKEN_REFRESH_MARGIN_MS = 60_000;
+// One request per second per deployed environment leaves room on the shared Twitch app for TWO web.
+const REQUEST_INTERVAL_MS = 1_010;
 
 export interface IgdbCredentials {
   IGDB_CLIENT_ID?: string;
@@ -104,7 +103,7 @@ export class IgdbClient {
   }
 
   private async token(): Promise<Token> {
-    if (tokenCache?.clientId === this.clientId && tokenCache.expiresAt > Date.now() + TOKEN_REFRESH_MARGIN_MS) {
+    if (tokenCache?.clientId === this.clientId && tokenCache.expiresAt > Date.now()) {
       return tokenCache;
     }
     const body = object(await sourceJson(this.fetcher, TWITCH_TOKEN, {
