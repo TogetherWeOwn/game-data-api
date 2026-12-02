@@ -1,4 +1,4 @@
-import type { ListingAdapter, PlanEntry, Region } from "../prices/types";
+import type { BatchAdapter, ListingAdapter, ParseResult, PlanEntry, Region } from "../prices/types";
 
 /**
  * What the shared listing runner (src/prices/listing.ts, PRICE-GOG #9) needs from a listing store
@@ -10,6 +10,21 @@ export interface CanaryResult {
   failures: string[];
   storeCalls: number;
   productsChecked: number;
+}
+
+/** The live canary (pipeline §3a): read through `read` and report every disagreement. */
+export interface StoreCanary {
+  canary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
+}
+
+/**
+ * A batch store whose sales and subscriptions also come from a listing, read on the HOT cadence
+ * by the listing runner (sale end dates and subscriptions the batch source lacks).
+ */
+export interface BatchStoreAdapter extends BatchAdapter, StoreCanary {
+  hotListingPlan(region: Region): PlanEntry[];
+  hotSweepEveryMs: number;
+  parseHotListing(body: string, region: Region, entry: PlanEntry): ParseResult & { total?: number; next?: PlanEntry[] };
 }
 
 export interface ListingStoreAdapter extends ListingAdapter {

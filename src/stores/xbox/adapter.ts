@@ -1,7 +1,8 @@
 import type { PlanEntry, PricedOffer, Region } from "../../prices/types";
-import { HOUR_MS, MIN_PARSE_RATE, type CanaryResult, type ListingStoreAdapter } from "../contract";
+import { HOUR_MS, MIN_PARSE_RATE, type BatchStoreAdapter, type CanaryResult } from "../contract";
 import { parseDisplayCatalog, parseEmeraldBrowse } from "./parse";
 import {
+  DISPLAYCATALOG_MAX_BATCH,
   displayCatalogUrl,
   emeraldBrowseEntry,
   emeraldEntryPage,
@@ -14,10 +15,15 @@ import {
 
 const US = XBOX_MARKETS[0];
 
-/** Microsoft Store / Xbox: emerald listings, cross-checked against displaycatalog by the canary. */
-export const xboxAdapter: ListingStoreAdapter = {
+/**
+ * Microsoft Store / Xbox. Prices: displaycatalog, 100 products per request, for every product in
+ * xbox.com's sitemaps (seed.ts), refreshed in the engine's 6-hour buckets in every market. HOT:
+ * the emerald sale and Game Pass listings add sale end dates and Game Pass tiers. The canary
+ * cross-checks a discounted game between the two sources.
+ */
+export const xboxAdapter: BatchStoreAdapter = {
   store: "xbox",
-  mode: "listing",
+  mode: "batch",
   route: "store_api",
   fetchStep: "direct",
   apiSellable: true,
@@ -26,13 +32,12 @@ export const xboxAdapter: ListingStoreAdapter = {
   productUrl: (productId, region) =>
     `https://www.xbox.com/${xboxMarket({ code: region }).siteLocale}/games/store/_/${productId}`,
 
-  // Pipeline §2: listing sweep daily, HOT (sales, Game Pass) every 3 h.
-  sweepEveryMs: 24 * HOUR_MS,
-  hotSweepEveryMs: 3 * HOUR_MS,
+  maxBatch: DISPLAYCATALOG_MAX_BATCH,
+  batchUrl: (productIds, region) => displayCatalogUrl(productIds, xboxMarket(region)),
+  parseBatch: (body, productIds, region) => parseDisplayCatalog(body, productIds, xboxMarket(region)),
 
-  listingPlan(region: Region): PlanEntry[] {
-    return [emeraldBrowseEntry("all", xboxMarket(region))];
-  },
+  // Pipeline §2: HOT (running sales, Game Pass) every 3 h.
+  hotSweepEveryMs: 3 * HOUR_MS,
 
   hotListingPlan(region: Region): PlanEntry[] {
     const market = xboxMarket(region);
@@ -43,7 +48,7 @@ export const xboxAdapter: ListingStoreAdapter = {
     return plan;
   },
 
-  parseListing(body: string, region: Region, entry: PlanEntry) {
+  parseHotListing(body: string, region: Region, entry: PlanEntry) {
     const market = xboxMarket(region);
     const page = parseEmeraldBrowse(body, market);
     const position = emeraldEntryPage(entry);

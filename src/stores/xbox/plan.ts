@@ -5,17 +5,17 @@ import type { PlanEntry, Region } from "../../prices/types";
  * JSON, read by the Worker (measured from our server 2026-12-02: no block on bursts of 30).
  *
  * - emerald.xboxservices.com `xboxcomfd/browse` is the listing behind xbox.com's browse pages:
- *   POST, 25 products a page, public price, MSRP, sale end and Game Pass ids inline. The full
- *   catalog (~18k games per market, Title Asc) is the daily sweep; the sale listing (`Price=OnSale`)
- *   and the Game Pass Ultimate listing are the HOT sweep. Locales ja-JP and pt-BR return 400, but
+ *   POST, 25 products a page, public price, MSRP, sale end and Game Pass ids inline. The sale
+ *   listing (`Price=OnSale`) and the Game Pass Ultimate listing are the HOT sweep; the full browse
+ *   listing is not used, because its paging skips products (see seed.ts). Locales ja-JP and pt-BR return 400, but
  *   en-JP and en-BR serve JPY and BRL; en-JP ignores the sale filter, so JP has no HOT sale sweep.
  *   Pages are chained through the continuation each response returns. Emerald's skip counts items
  *   it hides as well as the 25 it returns (page 0 of en-JP returns SkipCount 29), so pages cannot
  *   be planned up front: a built `page * 25` token gave 111 repeats in 5,000 products, chained none.
  *   A skip past the total wraps to page 0, so a continuation is followed only while its skip grows
  *   and stays below the total, which also bounds the chain.
- * - displaycatalog.mp.microsoft.com `products?bigIds=` (GET, up to 100 ids) is a second official
- *   source, used by the canary to cross-check a HOT product's listed price.
+ * - displaycatalog.mp.microsoft.com `products?bigIds=` (GET, 100 ids per request, ~1.2 MB with
+ *   the browse template) prices every product in the sitemap list in every market.
  * - The old reco-public deals list is retired by Microsoft (DNS points to `ust-deprecated`).
  */
 
@@ -65,15 +65,15 @@ export const XBOX_PASSES: Readonly<Record<string, string>> = {
 /** Ultimate includes every other Game Pass tier's catalog, so one listing covers them all. */
 const ULTIMATE = "CFQ7TTC0KHS0";
 
-export type XboxListing = "all" | "sale" | "gamepass";
-const LISTINGS: readonly XboxListing[] = ["all", "sale", "gamepass"];
+export type XboxListing = "sale" | "gamepass";
+const LISTINGS: readonly XboxListing[] = ["sale", "gamepass"];
 
 function listingFilters(listing: XboxListing): Record<string, unknown> {
   // A fixed sort keeps page boundaries stable while a sweep walks the pages.
   const filters: Record<string, unknown> = { orderby: { id: "orderby", choices: [{ id: "Title Asc" }] } };
   if (listing === "sale") {
     filters.Price = { id: "Price", choices: [{ id: "OnSale" }] };
-  } else if (listing === "gamepass") {
+  } else {
     filters.IncludedInSubscription = { id: "IncludedInSubscription", choices: [{ id: ULTIMATE }] };
   }
   return filters;
@@ -120,7 +120,7 @@ export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, con
 
 /** The listing and page an entry this module built asks for, or null for anything else. */
 export function emeraldEntryPage(entry: PlanEntry): { listing: XboxListing; page: number } | null {
-  const match = /^xbox:(all|sale|gamepass):[a-z]{2}:p(\d+)$/.exec(entry.key);
+  const match = /^xbox:(sale|gamepass):[a-z]{2}:p(\d+)$/.exec(entry.key);
   if (match === null || !LISTINGS.includes(match[1] as XboxListing)) {
     return null;
   }
@@ -195,9 +195,9 @@ export function displayCatalogUrl(productIds: readonly string[], market: XboxMar
   return `https://displaycatalog.mp.microsoft.com/v7.0/products?${params}`;
 }
 
-/** Requests for one full sweep of one market: every catalog page. */
-export function fullSweepRequestCount(catalogTotal: number): number {
-  return Math.max(1, emeraldPageCount(catalogTotal));
+/** Requests to price every product once in one market. */
+export function fullRefreshRequestCount(products: number): number {
+  return Math.ceil(products / DISPLAYCATALOG_MAX_BATCH);
 }
 
 /** Requests for one HOT sweep of one market: the sale listing (where honoured) and Game Pass. */

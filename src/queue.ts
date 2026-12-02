@@ -18,6 +18,7 @@ import type {
   PriceSeedMessage,
   StoreAdapter,
 } from "./prices/types";
+import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 
 export interface QueueDeps {
   fetcher: Fetcher;
@@ -66,10 +67,13 @@ const HANDLERS: Record<string, Handler> = {
     return refreshBucket(env, adapter, body, deps.fetcher, deps.now);
   },
   "price.seed": async (body: PriceSeedMessage, env, deps) => {
-    if (body.store !== "steam") {
-      throw new Error(`No seed for store ${body.store}`);
+    if (body.store === "steam") {
+      return seedSteamTopList(env, body, deps.fetcher, deps.now);
     }
-    return seedSteamTopList(env, body, deps.fetcher, deps.now);
+    if (body.store === "xbox") {
+      return seedXboxFromSitemaps(env, deps.fetcher, deps.now);
+    }
+    throw new Error(`No seed for store ${body.store}`);
   },
   "price.listing": async (body: PriceListingMessage, env, deps) =>
     counts(await refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now)),

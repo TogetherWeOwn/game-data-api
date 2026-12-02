@@ -14,7 +14,7 @@ import {
   emeraldEntryPage,
   entrySkip,
   nextContinuation,
-  fullSweepRequestCount,
+  fullRefreshRequestCount,
   hotSweepRequestCount,
   xboxMarket,
 } from "../../src/stores/xbox/plan";
@@ -67,7 +67,7 @@ describe("Xbox emerald plan", () => {
   });
 
   it("sizes sweeps from listing totals", () => {
-    expect(fullSweepRequestCount(18137)).toBe(726);
+    expect(fullRefreshRequestCount(44277)).toBe(443);
     expect(hotSweepRequestCount(US, { sale: 2769, gamepass: 1005 })).toBe(111 + 41);
     expect(hotSweepRequestCount(JP, { sale: 0, gamepass: 940 })).toBe(38);
   });
@@ -154,19 +154,29 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
 });
 
 describe("Xbox adapter", () => {
-  it("sweeps the full catalog one chained page at a time", () => {
-    const [first] = xboxAdapter.listingPlan(US);
-    expect(first.key).toBe("xbox:all:us:p0");
-    const result = xboxAdapter.parseListing(JSON.stringify(allJp), JP, xboxAdapter.listingPlan(JP)[0]);
-    expect(result.next?.map((e) => e.key)).toEqual(["xbox:all:jp:p1"]);
+  it("prices products through displaycatalog in batches of 100", () => {
+    expect(xboxAdapter.mode).toBe("batch");
+    expect(xboxAdapter.maxBatch).toBe(100);
+    const url = new URL(xboxAdapter.batchUrl(["9NJ6F163VF8C", "9PN8DW2WTFF8"], { code: "gb", currency: "GBP" }));
+    expect(url.host).toBe("displaycatalog.mp.microsoft.com");
+    expect(url.searchParams.get("market")).toBe("GB");
+    const parsed = xboxAdapter.parseBatch(JSON.stringify(catalogUs), ["9NJ6F163VF8C"], { code: "us", currency: "USD" });
+    expect(parsed.offers.find((o) => o.productId === "9NJ6F163VF8C")).toMatchObject({ finalMinor: 3499 });
+  });
+
+  it("chains HOT listing pages through emerald's continuation", () => {
+    const first = xboxAdapter.hotListingPlan(JP)[0];
+    expect(first.key).toBe("xbox:gamepass:jp:p0");
+    const result = xboxAdapter.parseHotListing(JSON.stringify(allJp), JP, first);
+    expect(result.next?.map((e) => e.key)).toEqual(["xbox:gamepass:jp:p1"]);
     expect(body(result.next?.[0] as PlanEntry).EncodedCT).toBe(allJp.channels.BROWSE.encodedCT);
-    // The same continuation read from a later page does not point one page further: stop.
-    expect(xboxAdapter.parseListing(JSON.stringify(allJp), JP, result.next?.[0] as PlanEntry).next).toBeUndefined();
+    // The same continuation read back on page 1 does not move forward: stop.
+    expect(xboxAdapter.parseHotListing(JSON.stringify(allJp), JP, result.next?.[0] as PlanEntry).next).toBeUndefined();
   });
 
   it("runs the HOT sweep on sales and Game Pass, without the sale listing where emerald ignores it", () => {
-    expect(xboxAdapter.hotListingPlan?.(US).map((e) => e.key)).toEqual(["xbox:sale:us:p0", "xbox:gamepass:us:p0"]);
-    expect(xboxAdapter.hotListingPlan?.(JP).map((e) => e.key)).toEqual(["xbox:gamepass:jp:p0"]);
+    expect(xboxAdapter.hotListingPlan(US).map((e) => e.key)).toEqual(["xbox:sale:us:p0", "xbox:gamepass:us:p0"]);
+    expect(xboxAdapter.hotListingPlan(JP).map((e) => e.key)).toEqual(["xbox:gamepass:jp:p0"]);
   });
 
   it("links to xbox.com's own product page in the market's locale", () => {
