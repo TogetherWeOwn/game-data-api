@@ -1,0 +1,272 @@
+import {
+  externalKey, normalizeExternalId, searchName, titleSlug,
+  type ExternalId, type IgdbGame, type Provider, type StoreGame, type StoreSource,
+} from "./model";
+
+interface Game {
+  id: string;
+  slug: string;
+  display_name: string;
+  search_name: string;
+  display_source: StoreSource | "igdb";
+  display_metadata: string | null;
+  merged_into: string | null;
+}
+
+interface Link extends ExternalId {
+  game_id: string;
+  store_game_id: string | null;
+}
+
+const LINK_BATCH_SIZE = 500;
+const keyRows = `SELECT json_extract(value, '$.provider') AS provider,
+  json_extract(value, '$.external_id') AS external_id FROM json_each(?)`;
+
+async function readLinks(db: D1Database, ids: ExternalId[]): Promise<Map<string, Link>> {
+  const links = new Map<string, Link>();
+  for (let offset = 0; offset < ids.length; offset += LINK_BATCH_SIZE) {
+    const { results } = await db.prepare(`
+      SELECT ids.* FROM (${keyRows}) AS keys
+      JOIN game_external_ids AS ids USING (provider, external_id)
+    `).bind(JSON.stringify(ids.slice(offset, offset + LINK_BATCH_SIZE))).all<Link>();
+    for (const link of results) links.set(externalKey(link), link);
+  }
+  return links;
+}
+
+export async function resolveExternalGameId(
+  db: D1Database, provider: Provider, input: string | number,
+): Promise<string | null> {
+  const id = normalizeExternalId(provider, input);
+  if (!id) return null;
+  return db.prepare("SELECT game_id FROM game_external_ids WHERE provider = ? AND external_id = ?")
+    .bind(provider, id).first<string>("game_id");
+}
+
+async function readGames(db: D1Database, ids: string[]): Promise<Map<string, Game>> {
+  const { results } = await db.prepare("SELECT * FROM games WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(ids)).all<Game>();
+  return new Map(results.map((game) => [game.id, game]));
+}
+
+function slugCandidate(name: string): string {
+  const slug = titleSlug(name);
+  // game-<uuid> is reserved for catalog-generated identifiers.
+  return slug.startsWith("game-") ? `title-${slug}` : slug;
+}
+
+async function slugRegistry(db: D1Database, names: string[]) {
+  const candidates = [...new Set(names.map(slugCandidate).filter(Boolean))];
+  const { results } = await db.prepare("SELECT slug, game_id FROM game_slugs WHERE slug IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(candidates)).all<{ slug: string; game_id: string }>();
+  const owners = new Map(results.map((row) => [row.slug, row.game_id]));
+  return (name: string, id: string) => {
+    const proposed = slugCandidate(name);
+    if (!proposed || (owners.has(proposed) && owners.get(proposed) !== id)) return `game-${id}`;
+    owners.set(proposed, id);
+    return proposed;
+  };
+}
+
+interface Changes {
+  games: Game[];
+  links: Map<string, Link | ExternalId>;
+  aliases: Map<string, string | null>;
+}
+
+export interface CatalogCheckpoint {
+  guard?: D1PreparedStatement;
+  progress?: D1PreparedStatement[];
+  storeHash?: (hasConflicts: boolean) => D1PreparedStatement;
+}
+
+async function writeChanges(db: D1Database, changes: Changes, checkpoint: CatalogCheckpoint, hasConflicts = false): Promise<void> {
+  const statements: D1PreparedStatement[] = [];
+  if (checkpoint.guard) statements.push(checkpoint.guard);
+  if (changes.games.length > 0) {
+    const games = JSON.stringify(changes.games);
+    statements.push(db.prepare(`
+      INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata, merged_into)
+      SELECT value->>'id', value->>'slug', value->>'display_name', value->>'search_name',
+        value->>'display_source', value->>'display_metadata', value->>'merged_into'
+      FROM json_each(?) WHERE true
+      ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, display_name=excluded.display_name,
+        search_name=excluded.search_name, display_metadata=excluded.display_metadata
+    `).bind(games), db.prepare(`
+      INSERT INTO game_slugs (slug, game_id)
+      SELECT value->>'slug', value->>'id' FROM json_each(?)
+      WHERE true ON CONFLICT(slug) DO NOTHING
+    `).bind(games));
+  }
+
+  if (changes.aliases.size > 0) {
+    statements.push(db.prepare(`
+      UPDATE games AS game SET merged_into = alias.value->>1
+      FROM json_each(?) AS alias WHERE game.id = alias.value->>0
+    `).bind(JSON.stringify([...changes.aliases])));
+  }
+
+  const links: Link[] = [];
+  const deleted: ExternalId[] = [];
+  for (const link of changes.links.values()) {
+    if ("game_id" in link) links.push(link);
+    else deleted.push(link);
+  }
+  for (let offset = 0; offset < links.length; offset += LINK_BATCH_SIZE) {
+    statements.push(db.prepare(`
+      INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
+      SELECT value->>'provider', value->>'external_id', value->>'game_id', value->>'store_game_id'
+      FROM json_each(?) WHERE true
+      ON CONFLICT(provider, external_id) DO UPDATE SET game_id=excluded.game_id, store_game_id=excluded.store_game_id
+    `).bind(JSON.stringify(links.slice(offset, offset + LINK_BATCH_SIZE))));
+  }
+  for (let offset = 0; offset < deleted.length; offset += LINK_BATCH_SIZE) {
+    statements.push(db.prepare(`
+      DELETE FROM game_external_ids WHERE (provider, external_id) IN (${keyRows})
+    `).bind(JSON.stringify(deleted.slice(offset, offset + LINK_BATCH_SIZE))));
+  }
+  statements.push(...(checkpoint.progress ?? []));
+  if (checkpoint.storeHash) statements.push(checkpoint.storeHash(hasConflicts));
+  if (statements.length > 0) await db.batch(statements);
+}
+
+export async function importStoreGames(
+  db: D1Database, provider: StoreSource, rows: StoreGame[], checkpoint: CatalogCheckpoint = {},
+): Promise<void> {
+  const links = await readLinks(db, rows.map(({ external_id }) => ({ provider, external_id })));
+  const existing = await readGames(db, [...links.values()].flatMap((link) => link.store_game_id ?? []));
+  const chooseSlug = await slugRegistry(db, rows.map((row) => row.name));
+  const changes: Changes = { games: [], links: new Map(), aliases: new Map() };
+
+  for (const { external_id, name } of rows) {
+    const key = externalKey({ provider, external_id });
+    const link = links.get(key);
+    const game = link?.store_game_id ? existing.get(link.store_game_id) : undefined;
+    if (game?.display_name === name) continue;
+    const id = game?.id ?? crypto.randomUUID();
+    const slug = game && slugCandidate(game.display_name) === slugCandidate(name) ? game.slug : chooseSlug(name, id);
+    changes.games.push({
+      id, slug, display_name: name, search_name: searchName(name), display_source: provider,
+      display_metadata: null, merged_into: game ? game.merged_into : link?.game_id ?? null,
+    });
+    if (!game) changes.links.set(key, { provider, external_id, game_id: link?.game_id ?? id, store_game_id: id });
+  }
+
+  await writeChanges(db, changes, checkpoint);
+}
+
+export async function importIgdbGames(
+  db: D1Database, rows: IgdbGame[], checkpoint: CatalogCheckpoint = {},
+): Promise<void> {
+  const ids = rows.map(({ external_id }) => ({ provider: "igdb" as const, external_id }));
+  const links = await readLinks(db, [...ids, ...rows.flatMap((game) => game.external_ids)]);
+  const canonicalIds = ids.flatMap((id) => links.get(externalKey(id))?.game_id ?? []);
+  const existing = await readGames(db, canonicalIds);
+  const { results: previous } = await db.prepare(`
+    SELECT * FROM game_external_ids
+    WHERE game_id IN (SELECT value FROM json_each(?)) AND provider <> 'igdb'
+  `).bind(JSON.stringify(canonicalIds)).all<Link>();
+  const previousByGame = Map.groupBy(previous, (link) => link.game_id);
+
+  const changes: Changes = { games: [], links: new Map(), aliases: new Map() };
+  const page = rows.map((row) => {
+    const identity = { provider: "igdb" as const, external_id: row.external_id };
+    const gameId = links.get(externalKey(identity))?.game_id ?? crypto.randomUUID();
+    const game = existing.get(gameId);
+    const metadata = JSON.stringify(row.metadata);
+    if (game?.display_name !== row.name || game.display_metadata !== metadata) {
+      changes.games.push({
+        id: gameId, slug: game?.slug ?? `game-${gameId}`, display_name: row.name,
+        search_name: searchName(row.name), display_source: "igdb", display_metadata: metadata, merged_into: null,
+      });
+    }
+    if (!game) changes.links.set(externalKey(identity), { ...identity, game_id: gameId, store_game_id: null });
+
+    // Release removed IGDB claims before processing new claims on the same page.
+    const desired = new Set(row.external_ids.map(externalKey));
+    for (const old of previousByGame.get(gameId) ?? []) {
+      const key = externalKey(old);
+      if (desired.has(key)) continue;
+      if (old.store_game_id) {
+        const restored = { ...old, game_id: old.store_game_id };
+        changes.links.set(key, restored);
+        changes.aliases.set(old.store_game_id, null);
+        links.set(key, restored);
+      } else {
+        changes.links.set(key, { provider: old.provider, external_id: old.external_id });
+        links.delete(key);
+      }
+    }
+    return { gameId, ids: row.external_ids };
+  });
+
+  let hasConflicts = false;
+  for (const { gameId, ids } of page) {
+    for (const mapping of ids) {
+      const key = externalKey(mapping);
+      const current = links.get(key);
+      if (current?.game_id === gameId) continue;
+      // Preserve mappings to an existing IGDB identity when upstream has conflicting claims.
+      if (current && current.game_id !== current.store_game_id) {
+        hasConflicts = true;
+        continue;
+      }
+      const link = { ...mapping, game_id: gameId, store_game_id: current?.store_game_id ?? null };
+      if (link.store_game_id) changes.aliases.set(link.store_game_id, gameId);
+      changes.links.set(key, link);
+      links.set(key, link);
+    }
+  }
+
+  await writeChanges(db, changes, checkpoint, hasConflicts);
+}
+
+export type Selector = { id: string } | { slug: string } | ExternalId;
+export type CatalogGame = Game & { mappings: ExternalId[] };
+
+type GameResult = Game & { external_ids_json: string };
+const withMappings = `canonical.*,
+  (SELECT json_group_array(json_object('provider', provider, 'external_id', external_id))
+    FROM (
+      SELECT provider, external_id FROM game_external_ids
+      WHERE game_id = canonical.id ORDER BY provider, external_id
+    )
+  ) AS external_ids_json`;
+
+function decodeGame({ external_ids_json, ...game }: GameResult): CatalogGame {
+  return { ...game, mappings: JSON.parse(external_ids_json) as ExternalId[] };
+}
+
+export async function getGame(db: D1Database, selector: Selector): Promise<CatalogGame | null> {
+  let statement: D1PreparedStatement;
+  if ("id" in selector) {
+    statement = db.prepare(`
+      SELECT ${withMappings} FROM games AS identity
+      JOIN games AS canonical ON canonical.id = coalesce(identity.merged_into, identity.id)
+      WHERE identity.id = ?
+    `).bind(selector.id);
+  } else if ("slug" in selector) {
+    statement = db.prepare(`
+      SELECT ${withMappings} FROM game_slugs AS slugs JOIN games AS identity ON identity.id = slugs.game_id
+      JOIN games AS canonical ON canonical.id = coalesce(identity.merged_into, identity.id)
+      WHERE slugs.slug = ?
+    `).bind(selector.slug);
+  } else {
+    statement = db.prepare(`
+      SELECT ${withMappings} FROM game_external_ids AS ids JOIN games AS canonical ON canonical.id = ids.game_id
+      WHERE ids.provider = ? AND ids.external_id = ?
+    `).bind(selector.provider, selector.external_id);
+  }
+  const game = await statement.first<GameResult>();
+  return game ? decodeGame(game) : null;
+}
+
+export async function searchGames(db: D1Database, query: string, limit: number): Promise<CatalogGame[]> {
+  const prefix = searchName(query).replace(/[\\_%]/g, "\\$&") + "%";
+  const { results } = await db.prepare(`
+    SELECT ${withMappings} FROM games AS canonical
+    WHERE merged_into IS NULL AND search_name LIKE ? ESCAPE '\\'
+    ORDER BY search_name, id LIMIT ?
+  `).bind(prefix, limit).all<GameResult>();
+  return results.map(decodeGame);
+}
