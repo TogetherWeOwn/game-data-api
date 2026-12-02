@@ -1,9 +1,11 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
 import { IgdbClient } from "../src/catalog/igdb";
 import type { IgdbGame } from "../src/catalog/model";
 import { catalogHealth, runCatalogRefresh, scheduleCatalogRefresh } from "../src/catalog/refresh";
+import { fetchStorePage } from "../src/catalog/stores";
 import { getGame, importIgdbGames, importStoreGames, resolveExternalGameId, searchGames } from "../src/catalog/repository";
 import externalGamesFixture from "./fixtures/catalog/igdb-external-games.json";
 import externalGamesRecording from "./fixtures/catalog/igdb-external-games-recorded.json";
@@ -67,6 +69,36 @@ describe("IGDB client", () => {
     expect(tokenRequests).toBe(1);
   });
 
+  it("walks external-game pages and deduplicates IDs before advancing the game cursor", async () => {
+    const externalRow = { game: 100, uid: "292030", external_game_source: { name: "Steam" } };
+    const queries: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "id.twitch.tv") return Response.json(tokenFixture);
+      const query = String(init?.body);
+      queries.push(query);
+      if (url.pathname === "/v4/games") {
+        return Response.json(Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `Game ${i + 1}` })));
+      }
+      if (query.includes("id > 0")) {
+        return Response.json(Array.from({ length: 500 }, (_, i) => ({ ...externalRow, id: i + 1 })));
+      }
+      return Response.json([
+        { ...externalRow, id: 501 },
+        { id: 502, game: 100, uid: "70010000000000", url: "https://ec.nintendo.com/example" },
+        { id: 503, game: 100, uid: "unknown-id", url: "broken url" },
+      ]);
+    };
+
+    const { games, nextCursor } = await new IgdbClient("fixture-pagination-client", "test-secret", fetcher).page(0);
+    expect(nextCursor).toBe(100);
+    expect(queries[2]).toContain("id > 500");
+    expect(games.at(-1)?.external_ids).toEqual([
+      { provider: "eshop", external_id: "70010000000000" },
+      { provider: "steam", external_id: "292030" },
+    ]);
+  });
+
   it("re-authenticates once when Twitch revokes the cached access token", async () => {
     let tokenRequests = 0;
     const fetcher: typeof fetch = async (input, init) => {
@@ -82,6 +114,38 @@ describe("IGDB client", () => {
     const client = new IgdbClient("fixture-client-b", "test-secret", fetcher);
     await expect(client.page(0)).resolves.toEqual({ games: [], nextCursor: null });
     expect(tokenRequests).toBe(2);
+  });
+});
+
+describe("official store data", () => {
+  it("extracts numeric Steam app IDs and decodes storefront title entities", async () => {
+    const fetcher: typeof fetch = async () => Response.json({
+      items: [
+        { logo: "https://cdn.fastly.steamstatic.com/store_item_assets/steam/apps/12345/header.jpg", name: "À &amp; B: &#x1F680;" },
+        { logo: "https://cdn.fastly.steamstatic.com/steam/apps/12346/header.jpg", name: null },
+        { logo: "https://cdn.fastly.steamstatic.com/steam/subs/12347/header.jpg", name: "Bundle" },
+      ],
+    });
+    expect(await fetchStorePage("steam", 100, fetcher)).toEqual({
+      games: [{ external_id: "12345", name: "À & B: 🚀" }, { external_id: "12346", name: "Steam App 12346" }],
+      nextCursor: 200,
+    });
+  });
+
+  it("ends a resumed GOG sweep if its last page moved earlier", async () => {
+    const fetcher: typeof fetch = async () => Response.json({ products: [], pages: 66 });
+    expect(await fetchStorePage("gog", 67, fetcher)).toEqual({ games: [], nextCursor: null });
+    await expect(fetchStorePage("gog", 66, fetcher)).rejects.toThrow("invalid_gog_catalog");
+  });
+
+  it.each([
+    { title: "empty first page", fetcher: async () => Response.json({ items: [] }), error: "invalid_steam_index" },
+    { title: "missing IDs", fetcher: async () => Response.json({ items: [{ name: "No ID" }] }), error: "invalid_store_page" },
+    { title: "wrong response format", fetcher: async () => new Response("<html/>"), error: "invalid_upstream_json" },
+    { title: "transport failure", fetcher: async () => { throw new Error("unreachable"); }, error: "upstream_unreachable" },
+    { title: "redirect", fetcher: async () => new Response(null, { status: 302 }), error: "upstream_http_302" },
+  ])("rejects $title without applying a Steam page", async ({ fetcher, error }) => {
+    await expect(fetchStorePage("steam", 0, fetcher)).rejects.toThrow(error);
   });
 });
 
@@ -266,4 +330,26 @@ it("backs off a credential-enabled IGDB import after HTTP 429", async () => {
     .first<{ cursor: number; next_at: number; failures: number }>();
   expect(retry).toMatchObject({ cursor: 0, failures: 1 });
   expect(retry?.next_at).toBeGreaterThanOrEqual(now + 900_000);
+});
+
+it("enqueues and dispatches a catalog refresh through the shared Worker handlers", async () => {
+  await env.DB.prepare("UPDATE catalog_refresh SET next_at = 0").run();
+  const send = vi.fn(async () => {});
+  const queue = { send, sendBatch: vi.fn(async () => {}) } as unknown as Queue;
+  const bindings = { ...env, REFRESH_QUEUE: queue };
+  const controller = { cron: "7 * * * *", scheduledTime: Date.now(), noRetry() {} } as ScheduledController;
+  await worker.scheduled(controller, bindings);
+  expect(send).toHaveBeenCalledWith({ kind: "catalog.refresh" });
+
+  // Exercise dispatch without a live source request or a fresh refresh lease.
+  await env.DB.batch([
+    env.DB.prepare("UPDATE catalog_refresh SET next_at = 9999999999999"),
+    env.DB.prepare("UPDATE catalog_refresh_lock SET owner = 'expired-lease', expires_at = 1"),
+  ]);
+  const ack = vi.fn();
+  const message = { id: "catalog-message", body: { kind: "catalog.refresh" }, attempts: 1, ack, retry: vi.fn() };
+  await worker.queue({ messages: [message] } as unknown as MessageBatch<unknown>, bindings);
+  expect(ack).toHaveBeenCalledOnce();
+  expect(await env.DB.prepare("SELECT owner, expires_at FROM catalog_refresh_lock").first())
+    .toEqual({ owner: null, expires_at: 0 });
 });

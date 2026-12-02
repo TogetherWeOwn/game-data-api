@@ -20,6 +20,11 @@ describe("GET /v1/health", () => {
       version,
       commit: "local",
       d1Reachable: true,
+      catalog: {
+        steam: { status: "pending", last_completed_at: null, mapped_count: null },
+        gog: { status: "pending", last_completed_at: null, mapped_count: null },
+        igdb: { status: "disabled: no credentials" },
+      },
     });
   });
 
