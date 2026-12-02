@@ -95,9 +95,9 @@ export function admissionFor(env: WorkerEnv): Admission {
 }
 
 /** Drops this isolate's cached state for a key after it changes. */
-export function forgetKey(env: WorkerEnv, keyId: string): void {
+export function forgetKey(env: WorkerEnv, keyId: string, defer?: (work: Promise<unknown>) => void): void {
   resolverFor(env).forget(keyId);
-  admissionFor(env).forget(keyId);
+  admissionFor(env).forget(keyId, defer);
 }
 
 /** Limiter denies as public errors (codes match the authentication errors for the same cause). */

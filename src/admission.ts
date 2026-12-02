@@ -30,6 +30,12 @@ export interface AdmissionResult {
 
 interface Lease {
   leaseId: string;
+  accountId: string;
+  keyId: string;
+  /** Units handed back early (expiry, forget, eviction): a sign the lease was oversized. */
+  leftover: number;
+  /** The in-flight return of those units; a refill waits for it so the limiter sees it first. */
+  returning?: Promise<void>;
   units: number;
   want: number;
   grantedAt: number;
@@ -114,9 +120,26 @@ export class Admission {
     throw new HttpError(503, "limiter_contention", "Too many concurrent requests for this key; retry shortly", { "Retry-After": "1" });
   }
 
-  /** Drops local state for a key (after revoke or plan change in this isolate). */
-  forget(keyId: string): void {
+  /** Drops local state for a key (after revoke or plan change), returning its unused units. */
+  forget(keyId: string, defer?: Defer): void {
+    const lease = this.leases.get(keyId);
     this.leases.delete(keyId);
+    if (lease) defer?.(this.settle(lease));
+  }
+
+  /** Hands a lease's unused units back to the limiter, once. */
+  private settle(lease: Lease): Promise<void> {
+    if (lease.inflight || lease.units === 0) return lease.returning ?? Promise.resolve();
+    const units = lease.units;
+    lease.units = 0;
+    lease.leftover = units;
+    lease.returning = this.limiter(lease.accountId)
+      .returnUnits(lease.keyId, { leaseId: lease.leaseId, units })
+      .catch(() => {
+        // The units stay counted; the limiter errs against over-serving.
+        console.error({ code: "lease_return_failed" });
+      });
+    return lease.returning;
   }
 
   private refill(input: AdmissionInput, previous: Lease | undefined, now: number, defer?: Defer): Promise<void> {
@@ -126,7 +149,7 @@ export class Admission {
       const lifetime = previous.grant.expiresAt - previous.grantedAt;
       const fastDrain = previous.units === 0 && previous.size > 0 && now - previous.grantedAt < lifetime / 2;
       if (fastDrain) want = Math.min(ceiling, previous.want * 2);
-      else if (previous.units > 0) want = Math.max(1, Math.ceil(previous.want / 2));
+      else if (previous.units > 0 || previous.leftover > 0) want = Math.max(1, Math.ceil(previous.want / 2));
       else want = Math.min(ceiling, previous.want);
     }
     // Requests already queued in this isolate for the key: ask for enough to serve them in one call.
@@ -134,17 +157,39 @@ export class Admission {
     const returned = previous && previous.units > 0 ? { leaseId: previous.leaseId, units: previous.units } : undefined;
 
     const leaseId = crypto.randomUUID();
-    const placeholder: Lease = previous ?? { leaseId, units: 0, want, grantedAt: now, size: 0, grant: undefined as unknown as Grant };
+    const pendingReturn = previous?.returning;
+    const placeholder: Lease = previous ?? {
+      leaseId,
+      accountId: input.accountId,
+      keyId: input.keyId,
+      leftover: 0,
+      units: 0,
+      want,
+      grantedAt: now,
+      size: 0,
+      grant: undefined as unknown as Grant,
+    };
     // Leftover units are handed back with this call, so they must not be spent meanwhile.
     placeholder.units = 0;
     const stub = this.limiter(input.accountId);
     const inflight = (async () => {
       try {
+        await pendingReturn;
         const grant = await stub.acquire({ leaseId, keyId: input.keyId, want, account: input.account, key: input.key, returned });
-        const lease: Lease = { leaseId, units: grant.granted, want, grantedAt: this.clock(), size: grant.granted, grant };
+        const lease: Lease = {
+          leaseId,
+          accountId: input.accountId,
+          keyId: input.keyId,
+          leftover: 0,
+          units: grant.granted,
+          want,
+          grantedAt: this.clock(),
+          size: grant.granted,
+          grant,
+        };
         this.leases.delete(input.keyId);
         this.leases.set(input.keyId, lease);
-        this.trim();
+        this.trim(defer);
         if (defer && grant.granted > 0) defer(this.returnOnExpiry(input, lease));
       } catch (error) {
         this.leases.delete(input.keyId);
@@ -159,20 +204,14 @@ export class Admission {
   /** At expiry, gives unused units back unless a refill already did. */
   private async returnOnExpiry(input: AdmissionInput, lease: Lease): Promise<void> {
     await this.sleep(Math.max(0, lease.grant.expiresAt - this.clock()));
-    if (lease.units === 0 || this.leases.get(input.keyId) !== lease || this.clock() < lease.grant.expiresAt) return;
-    const units = lease.units;
-    lease.units = 0;
-    try {
-      await this.limiter(input.accountId).returnUnits(input.keyId, { leaseId: lease.leaseId, units });
-    } catch {
-      // The units stay counted; the limiter errs against over-serving.
-      console.error({ code: "lease_return_failed" });
-    }
+    if (this.clock() < lease.grant.expiresAt) return;
+    await this.settle(lease);
   }
 
-  private trim(): void {
+  private trim(defer?: Defer): void {
     while (this.leases.size > this.maxTrackedKeys) {
-      this.leases.delete(this.leases.keys().next().value as string);
+      const keyId = this.leases.keys().next().value as string;
+      this.forget(keyId, defer);
     }
   }
 

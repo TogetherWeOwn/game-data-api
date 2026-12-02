@@ -81,10 +81,10 @@ async function revokeAndPropagate(c: BaseContext, accountId: string, keyId: stri
   const { key, endedPredecessors } = await revokeKey(c.env.DB, accountId, keyId, actor);
   const now = Date.now();
   await endKeyInLimiter(c.env, accountId, keyId, now, "key_revoked");
-  forgetKey(c.env, keyId);
+  forgetKey(c.env, keyId, (work) => c.ctx.waitUntil(work));
   for (const predecessor of endedPredecessors) {
     await endKeyInLimiter(c.env, accountId, predecessor, now, "key_expired");
-    forgetKey(c.env, predecessor);
+    forgetKey(c.env, predecessor, (work) => c.ctx.waitUntil(work));
   }
   return key;
 }
@@ -152,6 +152,7 @@ async function getUsage(c: RouteContext): Promise<Response> {
     quota: {
       limit: snapshot.monthlyQuota,
       used: snapshot.used,
+      reserved: snapshot.reserved,
       remaining: snapshot.quotaRemaining,
       resetsAt: new Date(snapshot.quotaResetsAt).toISOString(),
     },
@@ -324,7 +325,7 @@ export const routes: Route[] = [
       const graceSeconds = parseGrace(await readJsonObject(c.request));
       const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds, customer(c));
       await endKeyInLimiter(c.env, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
-      forgetKey(c.env, keyId);
+      forgetKey(c.env, keyId, (work) => c.ctx.waitUntil(work));
       return json({ key: issuedKeyView(key, name, createdAt), previousKey: { id: keyId, expiresAt: oldExpiresAt } }, 201);
     },
   },

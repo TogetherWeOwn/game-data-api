@@ -252,6 +252,39 @@ describe("AccountLimiter", () => {
     expect(kept).toEqual({ firstKept: true, settledKept: 0 });
   });
 
+  it("reports units still reserved in live leases", async () => {
+    const stub = freshLimiter();
+    await atTime(stub, T0);
+    const lease = req({ want: 8 });
+    await stub.acquire(lease);
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 8, reserved: 8 });
+    await stub.returnUnits("k1", { leaseId: lease.leaseId, units: 5 });
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 0 });
+    await stub.acquire(req({ want: 2 }));
+    await atTime(stub, T0 + LEASE_TTL_MS);
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 5, reserved: 0 });
+  });
+
+  it("deletes more than 128 stale entries in supported batches", async () => {
+    const stub = freshLimiter();
+    await atTime(stub, T0);
+    const big = state({ limits: { requestsPerMinute: 100_000, monthlyQuota: 100_000 } });
+    const sizes = await runInDurableObject(stub, async (instance: AccountLimiter, durable) => {
+      const calls: number[] = [];
+      const original = durable.storage.delete.bind(durable.storage);
+      (durable.storage as { delete: unknown }).delete = (keys: string | string[]) => {
+        if (Array.isArray(keys)) calls.push(keys.length);
+        return original(keys as string[]);
+      };
+      for (let i = 0; i < 300; i++) await instance.acquire(req({ want: 1, account: big }));
+      instance.clock = () => T0 + LEASE_TTL_MS + 120_001;
+      await instance.acquire(req({ want: 1, account: big }));
+      return { calls, left: (await durable.storage.list({ prefix: "l:" })).size };
+    });
+    expect(Math.max(...sizes.calls)).toBeLessThanOrEqual(128);
+    expect(sizes.left).toBe(1);
+  });
+
   it("caps the ledger at 4096 entries even before they expire", async () => {
     const stub = freshLimiter();
     await atTime(stub, T0);

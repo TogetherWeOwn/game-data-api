@@ -150,7 +150,11 @@ export function openApiDocument() {
               type: "object",
               properties: {
                 limit: { type: "integer" },
-                used: { type: "integer" },
+                used: { type: "integer", description: "Units charged this month, including `reserved`." },
+                reserved: {
+                  type: "integer",
+                  description: "Part of `used` held in live leases by Worker isolates; unused units are credited back within about 10 seconds.",
+                },
                 remaining: { type: "integer" },
                 resetsAt: { type: "string", format: "date-time" },
               },
@@ -204,7 +208,7 @@ export function openApiDocument() {
       },
       "/v1/keys/{keyId}/rotate": {
         post: keyOp(
-          "Replace a key; the old one keeps working for graceSeconds (default 86400). With 0 the limiter stops it at once, and every isolate stops it within 10 seconds (30 if the limiter update fails). Revoking a replacement also ends its predecessor's grace.",
+          "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace.",
           { type: "object", properties: { key: ref("IssuedApiKey"), previousKey: { type: "object" } } },
           { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
           "201",

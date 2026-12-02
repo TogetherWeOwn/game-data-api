@@ -83,6 +83,45 @@ describe("Admission (per-isolate leases)", () => {
     expect(await used()).toBe(2);
   });
 
+  it("forget and eviction hand unused units back, so usage converges to what was served", async () => {
+    const { isolate, input, used, returns } = await setup();
+    const deferred: Promise<unknown>[] = [];
+    const defer = (work: Promise<unknown>) => deferred.push(work);
+    const admission = isolate({ sleep: () => new Promise<void>(() => {}), maxTrackedKeys: 1 });
+    // A burst that ends partway through a lease: 1 + 2 + 4 units leased, 4 served.
+    for (let i = 0; i < 4; i++) await admission.admit(input, defer);
+    expect(await used()).toBe(7);
+    const settled: Promise<unknown>[] = [];
+    admission.forget(input.keyId, (work) => settled.push(work));
+    await Promise.all(settled);
+    expect(await used()).toBe(4);
+    // Eviction: tracking a second key evicts the first, returning its leftovers.
+    await admission.admit(input, defer);
+    await admission.admit(input, defer);
+    const before = returns.length;
+    await admission.admit({ ...input, keyId: "key-b" }, defer);
+    await new Promise((resolve) => setTimeout(resolve, 50)); // let the deferred eviction return land
+    expect(returns.length).toBe(before + 1);
+    expect(await used()).toBe(4 + 2 + 1);
+    expect(returns.length).toBe(2);
+  });
+
+  it("a refill waits for a pending return and still halves after leftovers", async () => {
+    const { isolate, input, advance, calls, returns } = await setup();
+    const wakes: (() => void)[] = [];
+    const deferred: Promise<unknown>[] = [];
+    const admission = isolate({ sleep: () => new Promise<void>((resolve) => wakes.push(resolve)) });
+    for (let i = 0; i < 4; i++) await admission.admit(input, (work) => deferred.push(work)); // want 4 lease, 1 spent
+    advance(10_000);
+    wakes.forEach((wake) => wake());
+    await Promise.all(deferred);
+    expect(returns).toHaveLength(1);
+    await admission.admit(input);
+    const refill = calls.at(-1) as AcquireRequest;
+    expect(refill.returned).toBeUndefined();
+    expect(refill.want).toBe(2);
+  });
+
   it("does not return a lease early if woken before it expires", async () => {
     const { isolate, input, returns } = await setup();
     const deferred: Promise<unknown>[] = [];

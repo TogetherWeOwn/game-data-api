@@ -95,16 +95,20 @@ load_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 create_account '{"name":"proof-load","plan":"business"}'
 load_key="$(jq -r .key.secret "$work/account.json")"; load_acct="$(jq -r .account.id "$work/account.json")"
 load_auth="$(auth_file "$load_key" load)"
-seq "$LOAD" | xargs -P 8 -I{} curl --silent --max-time 20 -o /dev/null -D - \
-  -H "@$load_auth" -- "$GDA_URL/v1/account" \
-  | tr -d '\r' | sed -n 's/^server-timing: gateway;dur=//Ip' | sort -n > "$work/timings.txt"
+# One line per response: "<status> <gateway ms>" (curl writes the header value via %header{}).
+seq "$LOAD" | xargs -P 8 -I{} curl --silent --max-time 20 -o /dev/null \
+  -w '%{http_code} %header{server-timing}\n' -H "@$load_auth" -- "$GDA_URL/v1/account" > "$work/load.txt"
+ok_count="$(awk '$1 == 200' "$work/load.txt" | wc -l)"
+if (( ok_count != LOAD )); then echo "FAIL: only $ok_count of $LOAD load requests returned 200" >&2; exit 1; fi
+awk '$1 == 200 { sub(/.*gateway;dur=/, "", $2); print $2 }' "$work/load.txt" | sort -n > "$work/timings.txt"
 count="$(wc -l < "$work/timings.txt")"
+if (( count != LOAD )); then echo "FAIL: $count of $LOAD responses carried Server-Timing" >&2; exit 1; fi
 p50="$(awk -v n="$count" 'NR==int(n*0.50)+1' "$work/timings.txt")"
 p95="$(awk -v n="$count" 'NR==int(n*0.95)+1' "$work/timings.txt")"
 p99="$(awk -v n="$count" 'NR==int(n*0.99)+1' "$work/timings.txt")"
 load_ended="$(date -u -d '+1 minute' +%Y-%m-%dT%H:%M:%SZ)"
-echo "Server-Timing gateway I/O wait (ms) over $count responses: p50=$p50 p95=$p95 p99=$p99"
-echo "(Workers freeze timers during CPU work, so Server-Timing is the gateway's I/O wait; CPU is read below.)"
+echo "Gateway I/O wait (Server-Timing, ms) over $count successful responses: p50=$p50 p95=$p95 p99=$p99"
+echo "(Workers freeze timers during CPU work, so Server-Timing is the gateway's I/O wait. Whole-invocation CPU percentiles are read below.)"
 
 say "Revoke the first key; it stops working"
 s="$(req DELETE "/v1/admin/accounts/$acct/keys/$key_id" admin)"; show "$s" "DELETE /v1/admin/accounts/$acct/keys/$key_id"; expect "$s" 200
@@ -120,7 +124,7 @@ show "$s" "GET /v1/usage?breakdown=true ($load_acct)"
 expect "$s" 200
 
 if [[ -n "${GDA_CF_ANALYTICS_TOKEN:-}" && -n "${GDA_CF_ACCOUNT_ID:-}" && -n "${GDA_WORKER:-}" ]]; then
-  say "Worker CPU time per invocation during the load window (Workers Analytics, all routes)"
+  say "Whole-invocation Worker CPU time (µs, p50/p90/p99; Workers Analytics, all routes) during the load window"
   query="$(jq -n --arg a "$GDA_CF_ACCOUNT_ID" --arg w "$GDA_WORKER" --arg s "$load_started" --arg u "$load_ended" '{
     query: "query($a:String!,$w:String!,$s:Time!,$u:Time!){viewer{accounts(filter:{accountTag:$a}){workersInvocationsAdaptive(limit:10,filter:{scriptName:$w,datetime_geq:$s,datetime_leq:$u}){dimensions{status}sum{requests}quantiles{cpuTimeP50 cpuTimeP90 cpuTimeP99}}}}}",
     variables: {a: $a, w: $w, s: $s, u: $u}}')"

@@ -78,7 +78,10 @@ export interface Grant {
 
 export interface UsageSnapshot {
   period: string;
+  /** Units charged this month, including `reserved`. */
   used: number;
+  /** Units in live leases that isolates may still hand back (an upper bound). */
+  reserved: number;
   monthlyQuota: number;
   quotaRemaining: number;
   quotaResetsAt: number;
@@ -297,9 +300,14 @@ export class AccountLimiter extends DurableObject<unknown> {
 
     const { limits, status } = this.config as AccountState;
     const quotaResetsAt = monthEnd(now);
+    let reserved = 0;
+    for (const entry of this.ledger.values()) {
+      if (!entry.returned && entry.grant.expiresAt > now && entry.grant.period === this.period) reserved += entry.grant.granted;
+    }
     const snapshot: UsageSnapshot = {
       period: this.period,
       used: this.monthUsed,
+      reserved: Math.min(reserved, this.monthUsed),
       monthlyQuota: limits.monthlyQuota,
       quotaRemaining: Math.max(0, limits.monthlyQuota - this.monthUsed),
       quotaResetsAt,
@@ -351,7 +359,7 @@ export class AccountLimiter extends DurableObject<unknown> {
         }
       }
     }
-    if (names.length) await this.ctx.storage.delete(names);
+    await this.deleteKeys(names);
     if (this.keyEnds.size >= 64) await this.pruneKeyEnds(now);
   }
 
@@ -359,6 +367,11 @@ export class AccountLimiter extends DurableObject<unknown> {
     // After this long every cached key row has been reloaded from D1, which has the end too.
     const stale = [...this.keyEnds].filter(([, end]) => end.at + KEY_END_RETENTION_MS < now).map(([keyId]) => keyId);
     for (const keyId of stale) this.keyEnds.delete(keyId);
-    if (stale.length) await this.ctx.storage.delete(stale.map((keyId) => `k:${keyId}`));
+    await this.deleteKeys(stale.map((keyId) => `k:${keyId}`));
+  }
+
+  /** storage.delete takes at most 128 keys per call. */
+  private async deleteKeys(names: string[]): Promise<void> {
+    for (let i = 0; i < names.length; i += 128) await this.ctx.storage.delete(names.slice(i, i + 128));
   }
 }
