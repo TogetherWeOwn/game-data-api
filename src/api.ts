@@ -13,12 +13,15 @@ import {
   revokeKey,
   rotateKey,
   updateAccount,
+  keyIsActive,
   type AccountRow,
   type Actor,
 } from "./accounts";
 import {
+  accessFor,
   billingChangeFor,
   checkoutEnabled,
+  fetchSubscription,
   createCheckoutSession,
   parseSignatureHeader,
   verifyStripeSignature,
@@ -75,10 +78,15 @@ function accountIdParam(c: BaseContext): string {
 }
 
 async function revokeAndPropagate(c: BaseContext, accountId: string, keyId: string, actor: Actor) {
-  const row = await revokeKey(c.env.DB, accountId, keyId, actor);
-  await endKeyInLimiter(c.env, accountId, keyId, Date.now(), "key_revoked");
+  const { key, endedPredecessors } = await revokeKey(c.env.DB, accountId, keyId, actor);
+  const now = Date.now();
+  await endKeyInLimiter(c.env, accountId, keyId, now, "key_revoked");
   forgetKey(c.env, keyId);
-  return row;
+  for (const predecessor of endedPredecessors) {
+    await endKeyInLimiter(c.env, accountId, predecessor, now, "key_expired");
+    forgetKey(c.env, predecessor);
+  }
+  return key;
 }
 
 function customer(c: RouteContext): Actor {
@@ -112,6 +120,11 @@ async function health(c: BaseContext): Promise<Response> {
 
 async function getUsage(c: RouteContext): Promise<Response> {
   const { principal, env } = c;
+  // Not on the hot path, so check D1 directly: a cached principal may predate a revoke or
+  // suspension whose limiter update failed.
+  if (!(await keyIsActive(env.DB, principal.keyId))) {
+    throw new HttpError(401, "api_key_revoked", "This API key is no longer active", { "WWW-Authenticate": 'Bearer realm="game-data-api"' });
+  }
   const snapshot = await limiterStub(env, principal.accountId).usage(
     principal.keyId,
     { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
@@ -185,42 +198,53 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   const isDuplicate = async () => (await db.prepare("SELECT 1 AS seen FROM billing_events WHERE id = ?").bind(event.id).first("seen")) !== null;
   if (await isDuplicate()) return json({ received: true, applied: false, reason: "duplicate" });
 
+  // Which account: a session this deployment created, or the account whose current
+  // subscription this is. Old subscriptions and foreign sessions never touch an account.
+  const accountId =
+    change.kind === "link"
+      ? await db.prepare("SELECT account_id FROM checkout_sessions WHERE id = ? AND completed_at IS NULL").bind(change.sessionId).first<string>("account_id")
+      : await db.prepare("SELECT id FROM accounts WHERE stripe_subscription_id = ?").bind(change.subscriptionId).first<string>("id");
+  if (!accountId) {
+    return json({ received: true, applied: false, reason: change.kind === "link" ? "unknown_session" : "not_current_subscription" });
+  }
+
+  // Access follows the subscription's current state in Stripe, not the event payload, so a
+  // cancellation delivered before the Checkout event (or any other reordering) cannot
+  // leave paid access behind.
+  const subscription = await fetchSubscription(config, change.subscriptionId);
+  const access = accessFor(config, subscription);
+  if (change.kind === "link" && (!access || access.ended || subscription.customer !== change.customerId)) {
+    return json({ received: true, applied: false, reason: "subscription_not_active" });
+  }
+  if (!access) return json({ received: true, applied: false, reason: "no_access_change" });
+
   const now = new Date().toISOString();
   const claim = db.prepare("INSERT INTO billing_events (id, type, received_at) VALUES (?, ?, ?)").bind(event.id, event.type, now);
-  let accountId: string | null;
-  let statements: D1PreparedStatement[];
-  if (change.kind === "link") {
-    accountId = await db.prepare("SELECT account_id FROM checkout_sessions WHERE id = ?").bind(change.sessionId).first<string>("account_id");
-    // Only sessions this deployment created can change an account.
-    if (!accountId) return json({ received: true, applied: false, reason: "unknown_session" });
-    statements = [
-      claim,
-      db
-        .prepare(
-          `UPDATE accounts SET plan = (SELECT plan FROM checkout_sessions WHERE id = ?), stripe_customer_id = ?,
-             stripe_subscription_id = ?, revision = revision + 1, billing_event_at = ?, updated_at = ?
-           WHERE id = ? AND plan != 'internal' AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
-             AND (billing_event_at IS NULL OR billing_event_at <= ?)`,
-        )
-        .bind(change.sessionId, change.customerId, change.subscriptionId, event.created, now, accountId, change.customerId, event.created),
-      db.prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL").bind(now, change.sessionId),
-    ];
-  } else {
-    // Only the account whose *current* subscription this is: old subscriptions never touch it.
-    accountId = await db.prepare("SELECT id FROM accounts WHERE stripe_subscription_id = ?").bind(change.subscriptionId).first<string>("id");
-    if (!accountId) return json({ received: true, applied: false, reason: "not_current_subscription" });
-    statements = [
-      claim,
-      db
-        .prepare(
-          `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
-             revision = revision + 1, billing_event_at = ?, updated_at = ?
-           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'
-             AND (billing_event_at IS NULL OR billing_event_at <= ?)`,
-        )
-        .bind(change.plan, change.ended ? 1 : 0, event.created, now, accountId, change.subscriptionId, event.created),
-    ];
-  }
+  const statements =
+    change.kind === "link"
+      ? [
+          claim,
+          db
+            .prepare(
+              `UPDATE accounts SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ?,
+                 revision = revision + 1, billing_event_at = ?, updated_at = ?
+               WHERE id = ? AND plan != 'internal' AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
+                 AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL)`,
+            )
+            .bind(access.plan, change.customerId, change.subscriptionId, event.created, now, accountId, change.customerId, change.sessionId, accountId),
+          // Each session links once.
+          db.prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL").bind(now, change.sessionId),
+        ]
+      : [
+          claim,
+          db
+            .prepare(
+              `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+                 revision = revision + 1, billing_event_at = ?, updated_at = ?
+               WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'`,
+            )
+            .bind(access.plan, access.ended ? 1 : 0, event.created, now, accountId, change.subscriptionId),
+        ];
 
   let results: D1Result[];
   try {

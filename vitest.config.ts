@@ -12,6 +12,8 @@ export default defineConfig({
           // Tests authenticate as admin with the literal token "test-admin-token".
           ADMIN_TOKEN_SHA256: createHash("sha256").update("test-admin-token").digest("hex"),
           STRIPE_WEBHOOK_SECRET: "whsec_test_only_secret",
+          // Never reaches Stripe: tests replace stripeHttp.fetch with an in-memory fake.
+          STRIPE_SECRET_KEY: "sk_test_vitest",
           STRIPE_PRICE_STARTER: "price_test_starter",
           STRIPE_PRICE_PRO: "price_test_pro",
         },

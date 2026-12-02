@@ -13,6 +13,9 @@ export interface BillingConfig {
   prices: Partial<Record<PlanId, string>>;
 }
 
+/** The HTTP client for Stripe calls. Tests replace `fetch` to stand in for Stripe's API. */
+export const stripeHttp: { fetch: typeof fetch } = { fetch: (input, init) => fetch(input, init) };
+
 export function assertTestModeKey(secretKey: string): void {
   if (!/^(sk|rk)_test_[A-Za-z0-9]+$/.test(secretKey)) {
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
@@ -93,7 +96,7 @@ export interface CheckoutInput {
 export async function createCheckoutSession(
   config: BillingConfig,
   input: CheckoutInput,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = stripeHttp.fetch,
 ): Promise<{ url: string; sessionId: string; customerId: string; plan: PlanId; priceId: string }> {
   if (!checkoutEnabled(config)) {
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
@@ -180,8 +183,8 @@ export interface StripeEvent {
 export type BillingChange =
   /** A paid Checkout session we created: link its customer and subscription, set its plan. */
   | { kind: "link"; sessionId: string; customerId: string; subscriptionId: string }
-  /** A change to a subscription: applies only to the account whose current subscription it is. */
-  | { kind: "plan"; subscriptionId: string; plan: PlanId; ended: boolean }
+  /** Some change to a subscription: re-read it and apply its current state to the account whose current subscription it is. */
+  | { kind: "plan"; subscriptionId: string }
   | { kind: "ignore" };
 
 const ENDED_STATUSES = new Set(["canceled", "unpaid", "incomplete_expired"]);
@@ -203,16 +206,9 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
     }
     return { kind: "link", sessionId: object.id, customerId: object.customer, subscriptionId: object.subscription };
   }
-  if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
+  if (event.type.startsWith("customer.subscription.")) {
     if (typeof object.id !== "string") return { kind: "ignore" };
-    if (event.type === "customer.subscription.deleted" || ENDED_STATUSES.has(String(object.status ?? ""))) {
-      return { kind: "plan", subscriptionId: object.id, plan: "free", ended: true };
-    }
-    if (object.status !== "active" && object.status !== "trialing" && object.status !== "past_due") return { kind: "ignore" };
-    const items = (object.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
-    const plan = planForPrice(config, items[0]?.price?.id ?? "");
-    if (!plan) return { kind: "ignore" };
-    return { kind: "plan", subscriptionId: object.id, plan, ended: false };
+    return { kind: "plan", subscriptionId: object.id };
   }
   return { kind: "ignore" };
 }
@@ -229,4 +225,46 @@ export function parseSignatureHeader(header: string | null): { timestamp: string
   }
   if (!/^\d{1,12}$/.test(timestamp) || signatures.length === 0) return null;
   return { timestamp, signatures };
+}
+
+export interface SubscriptionState {
+  id: string;
+  customer: string;
+  status: string;
+  priceId: string | null;
+}
+
+/** Reads a subscription's current state from Stripe (test mode only). */
+export async function fetchSubscription(
+  config: BillingConfig,
+  subscriptionId: string,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<SubscriptionState> {
+  const secretKey = config.secretKey;
+  if (!secretKey || !/^sub_[A-Za-z0-9]+$/.test(subscriptionId)) {
+    throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
+  }
+  assertTestModeKey(secretKey);
+  const response = await fetcher(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
+    headers: { Authorization: `Bearer ${secretKey}` },
+  });
+  if (!response.ok) throw new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  const body = (await response.json()) as Record<string, unknown>;
+  if (body.livemode !== false || typeof body.customer !== "string" || typeof body.status !== "string") {
+    throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
+  }
+  const items = (body.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
+  return { id: subscriptionId, customer: body.customer, status: body.status, priceId: items[0]?.price?.id ?? null };
+}
+
+/**
+ * The access a subscription's *current* state grants. Webhooks only say which
+ * subscription changed; access always follows this, so delivery order does not matter.
+ * Returns null when the state grants nothing new (e.g. incomplete) and changes nothing.
+ */
+export function accessFor(config: BillingConfig, subscription: SubscriptionState): { plan: PlanId; ended: boolean } | null {
+  if (ENDED_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
+  if (subscription.status !== "active" && subscription.status !== "trialing" && subscription.status !== "past_due") return null;
+  const plan = planForPrice(config, subscription.priceId ?? "");
+  return plan ? { plan, ended: false } : null;
 }

@@ -229,6 +229,29 @@ describe("AccountLimiter", () => {
     expect(size).toBe(1);
   });
 
+  it("under ledger pressure drops settled leases before unsettled ones", async () => {
+    const stub = freshLimiter();
+    await atTime(stub, T0);
+    const big = state({ limits: { requestsPerMinute: 1_000_000, monthlyQuota: 1_000_000 } });
+    const kept = await runInDurableObject(stub, async (instance: AccountLimiter, durable) => {
+      const first = req({ want: 2, account: big });
+      await instance.acquire(first);
+      const settled: string[] = [];
+      for (let i = 0; i < 4_095; i++) {
+        const lease = req({ want: 1, account: big });
+        await instance.acquire(lease);
+        if (i < 5) settled.push(lease.leaseId);
+      }
+      for (const leaseId of settled) await instance.returnUnits("k1", { leaseId, units: 1 });
+      for (let i = 0; i < 5; i++) await instance.acquire(req({ want: 1, account: big }));
+      return {
+        firstKept: (await durable.storage.get(`l:${first.leaseId}`)) !== undefined,
+        settledKept: (await Promise.all(settled.map((id) => durable.storage.get(`l:${id}`)))).filter(Boolean).length,
+      };
+    });
+    expect(kept).toEqual({ firstKept: true, settledKept: 0 });
+  });
+
   it("caps the ledger at 4096 entries even before they expire", async () => {
     const stub = freshLimiter();
     await atTime(stub, T0);

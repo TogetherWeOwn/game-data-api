@@ -6,6 +6,7 @@
 # Usage: GDA_URL=https://... GDA_ADMIN_TOKEN=... scripts/staging-proof.sh
 # Key secrets are never printed: the transcript shows key prefixes and last 4 characters only.
 set -euo pipefail
+set +x # never trace: commands below handle credentials
 
 : "${GDA_URL:?Set GDA_URL}"
 : "${GDA_ADMIN_TOKEN:?Set GDA_ADMIN_TOKEN}"
@@ -13,8 +14,13 @@ BURST="${GDA_PROOF_BURST:-120}"
 BURST_QUOTA="${GDA_PROOF_BURST_QUOTA:-30}"
 LOAD="${GDA_PROOF_LOAD:-600}"
 
+umask 077
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
+
+# Credentials reach curl through header files, never through its arguments.
+auth_file() { printf 'Authorization: Bearer %s\n' "$1" > "$work/auth.$2"; echo "$work/auth.$2"; }
+admin_auth="$(auth_file "$GDA_ADMIN_TOKEN" admin)"
 
 say() { printf '\n## %s\n' "$*"; }
 redact() { sed -E 's/(gda_(test|live)_[a-z2-7]{16})_[0-9A-Za-z]{34}([0-9A-Za-z]{4})/\1_…\3/g'; }
@@ -23,8 +29,8 @@ redact() { sed -E 's/(gda_(test|live)_[a-z2-7]{16})_[0-9A-Za-z]{34}([0-9A-Za-z]{
 req() {
   local method="$1" path="$2" auth="$3" body="${4:-}"
   local args=(--silent --show-error --max-time 15 -X "$method" -D "$work/last.headers" -o "$work/last.body" -w '%{http_code}')
-  if [[ "$auth" == admin ]]; then args+=(-H "Authorization: Bearer $GDA_ADMIN_TOKEN")
-  elif [[ "$auth" != - ]]; then args+=(-H "Authorization: Bearer $auth"); fi
+  if [[ "$auth" == admin ]]; then args+=(-H "@$admin_auth")
+  elif [[ "$auth" != - ]]; then args+=(-H "@$(auth_file "$auth" req)"); fi
   if [[ -n "$body" ]]; then args+=(-H 'Content-Type: application/json' --data "$body"); fi
   curl "${args[@]}" -- "$GDA_URL$path"
 }
@@ -75,8 +81,9 @@ jq -e '.error.code == "rate_limited"' "$work/last.body" > /dev/null
 say "Concurrent burst: $BURST parallel requests against a quota of $BURST_QUOTA"
 create_account "{\"name\":\"proof-burst\",\"plan\":\"pro\",\"monthlyQuota\":$BURST_QUOTA}"
 burst_key="$(jq -r .key.secret "$work/account.json")"
+burst_auth="$(auth_file "$burst_key" burst)"
 seq "$BURST" | xargs -P "$BURST" -I{} curl --silent --max-time 20 -o /dev/null -w '%{http_code}\n' \
-  -H "Authorization: Bearer $burst_key" -- "$GDA_URL/v1/account" > "$work/burst.txt"
+  -H "@$burst_auth" -- "$GDA_URL/v1/account" > "$work/burst.txt"
 ok="$(grep -c '^200$' "$work/burst.txt" || true)"; limited="$(grep -c '^429$' "$work/burst.txt" || true)"
 echo "200: $ok   429: $limited   other: $(( BURST - ok - limited ))"
 s="$(req GET /v1/usage "$burst_key")"; show "$s" "GET /v1/usage (burst account)"
@@ -87,8 +94,9 @@ say "Gateway overhead under load: $LOAD requests, 8 at a time, on one key"
 load_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 create_account '{"name":"proof-load","plan":"business"}'
 load_key="$(jq -r .key.secret "$work/account.json")"; load_acct="$(jq -r .account.id "$work/account.json")"
+load_auth="$(auth_file "$load_key" load)"
 seq "$LOAD" | xargs -P 8 -I{} curl --silent --max-time 20 -o /dev/null -D - \
-  -H "Authorization: Bearer $load_key" -- "$GDA_URL/v1/account" \
+  -H "@$load_auth" -- "$GDA_URL/v1/account" \
   | tr -d '\r' | sed -n 's/^server-timing: gateway;dur=//Ip' | sort -n > "$work/timings.txt"
 count="$(wc -l < "$work/timings.txt")"
 p50="$(awk -v n="$count" 'NR==int(n*0.50)+1' "$work/timings.txt")"
@@ -117,7 +125,8 @@ if [[ -n "${GDA_CF_ANALYTICS_TOKEN:-}" && -n "${GDA_CF_ACCOUNT_ID:-}" && -n "${G
     query: "query($a:String!,$w:String!,$s:Time!,$u:Time!){viewer{accounts(filter:{accountTag:$a}){workersInvocationsAdaptive(limit:10,filter:{scriptName:$w,datetime_geq:$s,datetime_leq:$u}){dimensions{status}sum{requests}quantiles{cpuTimeP50 cpuTimeP90 cpuTimeP99}}}}}",
     variables: {a: $a, w: $w, s: $s, u: $u}}')"
   for attempt in $(seq 1 12); do
-    cpu="$(curl --silent --max-time 15 -H "Authorization: Bearer $GDA_CF_ANALYTICS_TOKEN" -H 'Content-Type: application/json' \
+    cf_auth="$(auth_file "$GDA_CF_ANALYTICS_TOKEN" cf)"
+    cpu="$(curl --silent --max-time 15 -H "@$cf_auth" -H 'Content-Type: application/json' \
       --data "$query" https://api.cloudflare.com/client/v4/graphql)"
     if jq -e '.data.viewer.accounts[0].workersInvocationsAdaptive | length > 0' <<<"$cpu" > /dev/null; then break; fi
     sleep 15

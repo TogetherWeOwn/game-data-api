@@ -292,6 +292,28 @@ describe("credential changes check the caller in the same write", () => {
     expect((await call(`/v1/keys/${first.key.id}/rotate`, { key: first.key.secret, method: "POST" })).status).toBe(201);
   });
 
+  it("revoking a rotation successor also ends its predecessor's grace, so the cap holds", async () => {
+    const account = await createAccount();
+    const rotated = (await (await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 3600 }) })).json()) as { key: { id: string; secret: string } };
+    const spare = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { secret: string } };
+    expect((await call(`/v1/keys/${rotated.key.id}`, { key: spare.key.secret, method: "DELETE" })).status).toBe(200);
+    const predecessor = await call("/v1/account", { key: account.key });
+    expect(predecessor.status).toBe(401);
+    expect(await errorCode(predecessor)).toBe("api_key_expired");
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
+    const end = await runInDurableObject(stub, async (_i: AccountLimiter, durable) => durable.storage.get<{ code: string }>(`k:${account.keyId}`));
+    expect(end?.code).toBe("key_expired");
+  });
+
+  it("usage checks the key in D1 even when the limiter never heard of the revoke", async () => {
+    const account = await createAccount();
+    expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
+    await env.DB.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?").bind(account.keyId).run();
+    const response = await call("/v1/usage", { key: account.key });
+    expect(response.status).toBe(401);
+    expect(await errorCode(response)).toBe("api_key_revoked");
+  });
+
   it("revoking an already revoked key is a 409 and an unknown key a 404", async () => {
     const account = await createAccount();
     const second = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { id: string } };
@@ -393,14 +415,16 @@ describe("hot path", () => {
   it("does no D1 writes at all, and no D1 reads once the key is cached", async () => {
     const account = await createAccount({ requestsPerMinute: 100_000 });
     const probe = instrumentedEnv();
-    expect((await probe.fetch("/v1/plans")).status).toBe(200);
-    const before = probe.statements.length;
-    // /v1/usage is a key route with no handler-side D1 access: isolates the gateway's own I/O.
-    for (let i = 0; i < 100; i++) expect((await probe.fetch("/v1/usage", { key: account.key })).status).toBe(200);
-    const gateway = probe.statements.slice(before);
-    expect(gateway).toHaveLength(1); // the single cached key lookup
-    expect(gateway[0]).toMatch(/^SELECT/);
-    expect(gateway.filter((sql) => !/^\s*SELECT/i.test(sql))).toEqual([]);
+    // A key route whose handler does no I/O isolates the gateway's own D1 use.
+    const { Router } = await import("../src/routes");
+    const local = new Router([{ method: "GET", pattern: "/v1/test/noop", auth: "key", handler: async () => Response.json({ ok: true }) }]);
+    for (let i = 0; i < 200; i++) {
+      const response = await local.handle(new Request(`${BASE}/v1/test/noop`, { headers: { Authorization: `Bearer ${account.key}` } }), probe.env, createExecutionContext());
+      expect(response.status).toBe(200);
+    }
+    expect(probe.statements).toHaveLength(1); // the single cached key lookup
+    expect(probe.statements[0]).toMatch(/^SELECT/);
+    expect(probe.points).toHaveLength(200);
   });
 
   it("measures gateway overhead: p95 under 2 ms with warm leases", async () => {

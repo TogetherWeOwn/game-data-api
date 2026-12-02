@@ -323,10 +323,23 @@ export class AccountLimiter extends DurableObject<unknown> {
     const stale: string[] = [];
     for (const [leaseId, entry] of this.ledger) {
       // The ledger is in grant order; expiry is monotonic enough to stop at the first live entry.
-      if (entry.grant.expiresAt + LEDGER_RETENTION_MS > now && this.ledger.size - stale.length <= MAX_LEDGER) break;
+      if (entry.grant.expiresAt + LEDGER_RETENTION_MS > now) break;
       stale.push(leaseId);
     }
     for (const leaseId of stale) this.ledger.delete(leaseId);
+    // Over capacity (thousands of live leases): drop settled entries first, then the oldest.
+    // A dropped unsettled lease can no longer be returned, so its units stay counted:
+    // the limiter errs against over-serving, never for it.
+    let overflow = this.ledger.size - MAX_LEDGER;
+    for (const pass of [true, false]) {
+      for (const [leaseId, entry] of this.ledger) {
+        if (overflow <= 0) break;
+        if (pass && !entry.returned) continue;
+        this.ledger.delete(leaseId);
+        stale.push(leaseId);
+        overflow--;
+      }
+    }
     const names = stale.map((leaseId) => `l:${leaseId}`);
 
     if (this.windows.size >= 64) {

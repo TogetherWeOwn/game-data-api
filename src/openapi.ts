@@ -204,7 +204,7 @@ export function openApiDocument() {
       },
       "/v1/keys/{keyId}/rotate": {
         post: keyOp(
-          "Replace a key; the old one keeps working for graceSeconds (default 86400, 0 revokes now)",
+          "Replace a key; the old one keeps working for graceSeconds (default 86400). With 0 it stops at once for new requests and everywhere within 10 seconds. Revoking a replacement also ends its predecessor's grace.",
           { type: "object", properties: { key: ref("IssuedApiKey"), previousKey: { type: "object" } } },
           { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
           "201",

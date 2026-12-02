@@ -198,22 +198,46 @@ async function ownedKey(db: D1Database, accountId: string, keyId: string): Promi
   return row;
 }
 
-export async function revokeKey(db: D1Database, accountId: string, keyId: string, actor: Actor): Promise<KeySummaryRow> {
+/**
+ * Revokes a key. If it is a rotation successor whose predecessor is still in grace, the
+ * predecessor's grace ends in the same transaction, so revoking a lineage's current key
+ * never leaves an uncounted older key working. Returns the predecessor ids that ended.
+ */
+export async function revokeKey(
+  db: D1Database,
+  accountId: string,
+  keyId: string,
+  actor: Actor,
+): Promise<{ key: KeySummaryRow; endedPredecessors: string[] }> {
   const now = new Date().toISOString();
   const caller = actorCondition(actor, now);
-  const result = await db
-    .prepare(
-      `UPDATE api_keys SET status = 'revoked', revoked_at = ?
-       WHERE id = ? AND account_id = ? AND status = 'active' AND ${caller.sql}`,
-    )
-    .bind(now, keyId, accountId, ...caller.binds)
-    .run();
-  if (result.meta.changes !== 1) {
+  const target = `id = ? AND account_id = ? AND status = 'active' AND ${caller.sql}`;
+  const targetBinds = [keyId, accountId, ...caller.binds];
+  const [predecessors, revoke] = await db.batch([
+    db
+      .prepare(
+        `UPDATE api_keys SET expires_at = ?
+         WHERE rotated_to = ? AND account_id = ? AND status = 'active' AND expires_at > ?
+           AND EXISTS (SELECT 1 FROM api_keys WHERE ${target})
+         RETURNING id`,
+      )
+      .bind(now, keyId, accountId, now, ...targetBinds),
+    db.prepare(`UPDATE api_keys SET status = 'revoked', revoked_at = ? WHERE ${target}`).bind(now, ...targetBinds),
+  ]);
+  if (revoke.meta.changes !== 1) {
     const row = await ownedKey(db, accountId, keyId);
     if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
     await explainCallerFailure(db, actor, now);
   }
-  return ownedKey(db, accountId, keyId);
+  return {
+    key: await ownedKey(db, accountId, keyId),
+    endedPredecessors: (predecessors.results as { id: string }[]).map((row) => row.id),
+  };
+}
+
+/** True when the key and its account can still act, read straight from D1 (no cache). */
+export async function keyIsActive(db: D1Database, keyId: string): Promise<boolean> {
+  return Boolean(await db.prepare(`SELECT ${CALLER_ACTIVE} AS ok`).bind(keyId, new Date().toISOString()).first<number>("ok"));
 }
 
 /**
