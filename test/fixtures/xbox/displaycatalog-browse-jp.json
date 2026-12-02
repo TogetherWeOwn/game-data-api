@@ -1,0 +1,484 @@
+{
+ "Products": [
+  {
+   "ProductId": "9PN8DW2WTFF8",
+   "ProductKind": "Game",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "グランド・セフト・オートVI：アルティメット・エディション"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 12280.0,
+         "MSRP": 12280.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 12280.0,
+         "MSRP": 12280.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 12280.0,
+         "MSRP": 12280.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "ProductId": "9NJ6F163VF8C",
+   "ProductKind": "Game",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "EA SPORTS™ Madden NFL 27"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 4900.0,
+         "MSRP": 9800.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Purchase",
+        "Browse",
+        "Curate"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 8820.0,
+         "MSRP": 9800.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 4900.0,
+         "MSRP": 9800.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 4900.0,
+         "MSRP": 9800.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 8820.0,
+         "MSRP": 9800.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    },
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Purchase"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    },
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "JPY",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

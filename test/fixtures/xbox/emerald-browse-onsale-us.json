@@ -1,0 +1,224 @@
+{
+ "channels": {
+  "BROWSE": {
+   "products": [
+    {
+     "productId": "9P8RQH67TTT1"
+    },
+    {
+     "productId": "9NJ6F163VF8C"
+    },
+    {
+     "productId": "BRQ2SCZCTXF2"
+    },
+    {
+     "productId": "9N2R753H6WQD"
+    }
+   ],
+   "totalItems": 2769,
+   "encodedCT": "eyJIYXNNb3JlIjp0cnVlLCJTa2lwQ291bnQiOjI1LCJUb3RhbENvdW50IjoyNzY5LCJQcmV2aW91c1BhZ2VQcm9kdWN0SWRzIjpbIjlQOFJRSDY3VFRUMSIsIjlOSjZGMTYzVkY4QyIsIkJSUTJTQ1pDVFhGMiIsIjlOMlI3NTNINldRRCIsIkMxUUpNNVhUOVNYViIsIjlNWE1KRk5aTVZXRCIsIkJYM004TDgzQkJSVyIsIjlOQjhaN1RHUzdMQiIsIjlOTkZYMTYxSkdSSiIsIjlONDMxUFgxNDNQOCIsIjlQNUIzWlZESzE5RCIsIjlOMlpETjdOV1FLViIsIjlNVzE1TDhGUlQ5UCIsIjlOUkxTRk0wMVhUUCIsIjlQSDMzOUwzWjk5QyIsIjlOUUIyQkZERDg4WCIsIjlOTUJEUFJLSzFYRiIsIjlOTDVOMjBSMDZEViIsIjlQOUc1V1g4QzBWSCIsIjlQR1JWMzNWTVNMMSIsIjlQMkZGMTRKWkxMMyIsIjlONFBUOEhHQ0RIUSIsIkJWTUdDU1g2WFBDOSIsIjlQSzFGTFc5MlhNVyIsIjlNVlNRNjI5VDJTOCJdfQ=="
+  }
+ },
+ "productSummaries": [
+  {
+   "productId": "9P8RQH67TTT1",
+   "title": "Grand Theft Auto V (Xbox One & Xbox Series X|S)",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "B2W77RGDH77Q",
+      "discountPercentage": 50.012505,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 19.99,
+      "msrp": 39.99,
+      "currency": "USD"
+     }
+    ],
+    "giftable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9PPPLVJM509K",
+      "discountPercentage": 50.012505,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Browse",
+       "Curate",
+       "Gift"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 19.99,
+      "msrp": 39.99,
+      "currency": "USD"
+     }
+    ],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": []
+  },
+  {
+   "productId": "9NJ6F163VF8C",
+   "title": "EA SPORTS™ Madden NFL 27",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9PKJG8JLR9LW",
+      "discountPercentage": 50.00714,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 34.99,
+      "msrp": 69.99,
+      "currency": "USD"
+     }
+    ],
+    "giftable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9P024S20NHCT",
+      "discountPercentage": 50.00714,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Browse",
+       "Curate",
+       "Gift"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 34.99,
+      "msrp": 69.99,
+      "currency": "USD"
+     }
+    ],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": []
+  },
+  {
+   "productId": "BRQ2SCZCTXF2",
+   "title": "Grand Theft Auto IV",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0001",
+      "availabilityId": "B1XJSC3MDH5F",
+      "discountPercentage": 65.03252,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 6.99,
+      "msrp": 19.99,
+      "currency": "USD"
+     }
+    ],
+    "giftable": [],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": []
+  },
+  {
+   "productId": "9N2R753H6WQD",
+   "title": "EA SPORTS™ College Football 27",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "B1R49QSCKSVJ",
+      "discountPercentage": 50.00714,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 34.99,
+      "msrp": 69.99,
+      "currency": "USD"
+     }
+    ],
+    "giftable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9N8JNHLZSLQH",
+      "discountPercentage": 50.00714,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Browse",
+       "Curate",
+       "Gift"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 34.99,
+      "msrp": 69.99,
+      "currency": "USD"
+     }
+    ],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": []
+  }
+ ]
+}
