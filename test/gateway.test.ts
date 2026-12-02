@@ -1,0 +1,622 @@
+import { createExecutionContext, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, describe, expect, it } from "vitest";
+import worker, { router } from "../src/index";
+import { formatKey, issueKey, parseKey } from "../src/keys";
+import type { AccountLimiter } from "../src/limiter";
+import { openApiDocument } from "../src/openapi";
+import { admin, BASE, call, createAccount, migrate } from "./helpers";
+
+beforeAll(migrate);
+
+interface DataPoint {
+  indexes?: string[];
+  blobs?: string[];
+  doubles?: number[];
+}
+
+/** Worker env whose D1 and Analytics Engine record what the request did. */
+function instrumentedEnv() {
+  const statements: string[] = [];
+  const points: DataPoint[] = [];
+  const wrap = (db: D1Database | D1DatabaseSession): D1Database =>
+    new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            statements.push(sql);
+            return (target as D1Database).prepare(sql);
+          };
+        }
+        if (prop === "withSession") {
+          return (constraint: string) => wrap((target as D1Database).withSession(constraint as never));
+        }
+        if (prop === "batch") return (target as D1Database).batch.bind(target);
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as D1Database;
+  const instrumented = {
+    ...env,
+    DB: wrap(env.DB),
+    METERING: { writeDataPoint: (point: DataPoint) => points.push(point) } as AnalyticsEngineDataset,
+  };
+  const fetch = (path: string, init: RequestInit & { key?: string } = {}) => {
+    const headers = new Headers(init.headers);
+    if (init.key) headers.set("Authorization", `Bearer ${init.key}`);
+    return worker.fetch(new Request(`${BASE}${path}`, { ...init, headers }), instrumented, createExecutionContext());
+  };
+  return { statements, points, fetch, env: instrumented };
+}
+
+async function errorCode(response: Response): Promise<string> {
+  return ((await response.json()) as { error: { code: string } }).error.code;
+}
+
+describe("authentication", () => {
+  it("401 missing_api_key with WWW-Authenticate when no key is sent", async () => {
+    const response = await call("/v1/account");
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toBe('Bearer realm="game-data-api"');
+    expect(await errorCode(response)).toBe("missing_api_key");
+  });
+
+  it("401 invalid_api_key for malformed Authorization headers and bad checksums, without a D1 read", async () => {
+    const probe = instrumentedEnv();
+    const account = await createAccount();
+    const tampered = account.key.slice(0, -1) + (account.key.endsWith("a") ? "b" : "a");
+    for (const headers of [{ Authorization: "Basic abc" }, { Authorization: "Bearer" }, { Authorization: `Bearer ${tampered}` }, { "X-API-Key": "nope" }] as Record<string, string>[]) {
+      const response = await probe.fetch("/v1/account", { headers });
+      expect(response.status).toBe(401);
+      expect(await errorCode(response)).toBe("invalid_api_key");
+    }
+    expect(probe.statements).toEqual([]);
+  });
+
+  it("accepts the key in X-API-Key", async () => {
+    const account = await createAccount();
+    const response = await call("/v1/account", { headers: { "X-API-Key": account.key } });
+    expect(response.status).toBe(200);
+  });
+
+  it("401 wrong_environment_key for a live key on a test environment", async () => {
+    const live = await issueKey("live");
+    const response = await call("/v1/account", { key: live.plaintext });
+    expect(response.status).toBe(401);
+    expect(await errorCode(response)).toBe("wrong_environment_key");
+  });
+
+  it("401 invalid_api_key for a well-formed unknown key and for a wrong secret on a real key id", async () => {
+    const unknown = await issueKey("test");
+    expect(await errorCode(await call("/v1/account", { key: unknown.plaintext }))).toBe("invalid_api_key");
+
+    const account = await createAccount();
+    const forged = formatKey("test", account.keyId, "A".repeat(32));
+    expect(parseKey(forged).ok).toBe(true);
+    const response = await call("/v1/account", { key: forged });
+    expect(response.status).toBe(401);
+    expect(await errorCode(response)).toBe("invalid_api_key");
+  });
+
+  it("does not leak the key or its hash in responses", async () => {
+    const account = await createAccount();
+    const text = await (await call("/v1/keys", { key: account.key })).text();
+    expect(text).not.toContain(account.key);
+    expect(text).not.toMatch(/[0-9a-f]{64}/);
+  });
+
+  it("403 account_suspended and back to 200 when reactivated", async () => {
+    const account = await createAccount();
+    expect((await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { status: "suspended" })).status).toBe(200);
+    // A fresh isolate view: drop the cached key row.
+    const { forgetKey } = await import("../src/routes");
+    forgetKey(env, account.keyId);
+    const response = await call("/v1/account", { key: account.key });
+    expect(response.status).toBe(403);
+    expect(await errorCode(response)).toBe("account_suspended");
+    await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { status: "active" });
+    forgetKey(env, account.keyId);
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+  });
+
+  it("suspension reaches isolates that still cache the key through the limiter", async () => {
+    const account = await createAccount();
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    // Simulate another isolate suspending: only the limiter learns about it.
+    await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).configure({ limits: { requestsPerMinute: 60, monthlyQuota: 10_000 }, status: "suspended", revision: 99 });
+    const { admissionFor } = await import("../src/routes");
+    admissionFor(env).forget(account.keyId);
+    const response = await call("/v1/account", { key: account.key });
+    expect(response.status).toBe(403);
+    expect(await errorCode(response)).toBe("account_suspended");
+  });
+});
+
+describe("key lifecycle", () => {
+  it("creates, lists, rotates with grace and revokes keys; the secret is shown once", async () => {
+    const account = await createAccount();
+    const created = await call("/v1/keys", { key: account.key, method: "POST", body: JSON.stringify({ name: "ci" }) });
+    expect(created.status).toBe(201);
+    const { key } = (await created.json()) as { key: { id: string; secret: string; prefix: string; name: string } };
+    expect(key.prefix).toBe(`gda_test_${key.id}`);
+    expect(key.name).toBe("ci");
+    expect((await call("/v1/account", { key: key.secret })).status).toBe(200);
+
+    const list = (await (await call("/v1/keys", { key: account.key })).json()) as { data: Record<string, unknown>[] };
+    expect(list.data.map((k) => k.id).sort()).toEqual([account.keyId, key.id].sort());
+    expect(list.data.every((k) => !("secret" in k))).toBe(true);
+
+    const rotated = await call(`/v1/keys/${key.id}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 3600 }) });
+    expect(rotated.status).toBe(201);
+    const rotation = (await rotated.json()) as { key: { secret: string; name: string }; previousKey: { id: string; expiresAt: string } };
+    expect(rotation.key.name).toBe("ci");
+    expect(Date.parse(rotation.previousKey.expiresAt) - Date.now()).toBeGreaterThan(3_500_000);
+    // Both keys work during the grace period.
+    expect((await call("/v1/account", { key: key.secret })).status).toBe(200);
+    expect((await call("/v1/account", { key: rotation.key.secret })).status).toBe(200);
+    // A rotated key cannot be rotated again.
+    const again = await call(`/v1/keys/${key.id}/rotate`, { key: account.key, method: "POST" });
+    expect(again.status).toBe(409);
+    expect(await errorCode(again)).toBe("key_already_rotated");
+
+    const revoked = await call(`/v1/keys/${key.id}`, { key: account.key, method: "DELETE" });
+    expect(revoked.status).toBe(200);
+    expect(((await revoked.json()) as { key: { status: string } }).key.status).toBe("revoked");
+    const denied = await call("/v1/account", { key: key.secret });
+    expect(denied.status).toBe(401);
+    expect(await errorCode(denied)).toBe("api_key_revoked");
+    expect((await call(`/v1/keys/${key.id}`, { key: account.key, method: "DELETE" })).status).toBe(409);
+  });
+
+  it("rotation with zero grace revokes the old key at once", async () => {
+    const account = await createAccount();
+    const rotated = await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 0 }) });
+    expect(rotated.status).toBe(201);
+    const { key } = (await rotated.json()) as { key: { secret: string } };
+    expect(await errorCode(await call("/v1/account", { key: account.key }))).toBe("api_key_expired");
+    expect((await call("/v1/account", { key: key.secret })).status).toBe(200);
+  });
+
+  it("an expired rotated key gets 401 api_key_expired", async () => {
+    const account = await createAccount();
+    const second = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { id: string; secret: string } };
+    await env.DB.prepare("UPDATE api_keys SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), second.key.id).run();
+    const response = await call("/v1/account", { key: second.key.secret });
+    expect(response.status).toBe(401);
+    expect(await errorCode(response)).toBe("api_key_expired");
+  });
+
+  it("revocation reaches isolates that cached the key, through the limiter", async () => {
+    const account = await createAccount();
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    // Another isolate revokes: this isolate keeps its cached key row, only the limiter knows.
+    await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).endKeyAt(account.keyId, Date.now(), "key_revoked");
+    const { admissionFor } = await import("../src/routes");
+    admissionFor(env).forget(account.keyId); // the lease ran out
+    const response = await call("/v1/account", { key: account.key });
+    expect(response.status).toBe(401);
+    expect(await errorCode(response)).toBe("api_key_revoked");
+    expect(response.headers.get("WWW-Authenticate")).toContain("Bearer");
+  });
+
+  it("caps active keys per account, even for parallel creates", async () => {
+    const account = await createAccount();
+    const responses = await Promise.all(Array.from({ length: 15 }, () => call("/v1/keys", { key: account.key, method: "POST" })));
+    expect(responses.filter((r) => r.status === 201)).toHaveLength(9);
+    const rejected = responses.filter((r) => r.status === 409);
+    expect(rejected).toHaveLength(6);
+    expect(await errorCode(rejected[0])).toBe("key_limit_reached");
+  });
+
+  it("validates key ids, bodies and grace", async () => {
+    const account = await createAccount();
+    expect(await errorCode(await call("/v1/keys/not-a-key/rotate", { key: account.key, method: "POST" }))).toBe("key_not_found");
+    const other = await createAccount();
+    expect(await errorCode(await call(`/v1/keys/${other.keyId}`, { key: account.key, method: "DELETE" }))).toBe("key_not_found");
+    expect(await errorCode(await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: -1 }) }))).toBe("invalid_request");
+    expect(await errorCode(await call("/v1/keys", { key: account.key, method: "POST", body: "{" }))).toBe("invalid_json");
+    expect(await errorCode(await call("/v1/keys", { key: account.key, method: "POST", body: "[]" }))).toBe("invalid_json");
+    expect(await errorCode(await call("/v1/keys", { key: account.key, method: "POST", body: JSON.stringify({ name: 5 }) }))).toBe("invalid_request");
+    const huge = await call("/v1/keys", { key: account.key, method: "POST", body: JSON.stringify({ name: "x".repeat(20_000) }) });
+    expect(huge.status).toBe(413);
+    // No Content-Length (streamed): still capped by counted bytes, not characters.
+    const multibyte = "é".repeat(9_000); // 9,000 characters, 18,000 bytes
+    const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify({ name: multibyte }))); controller.close(); } });
+    const streamed = await call("/v1/keys", { key: account.key, method: "POST", body: stream, duplex: "half" } as RequestInit);
+    expect(streamed.status).toBe(413);
+  });
+});
+
+describe("credential changes check the caller in the same write", () => {
+  it("a key revoked elsewhere cannot create, rotate or revoke keys, even with a warm cache", async () => {
+    const account = await createAccount();
+    const other = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { id: string } };
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200); // warm cache and lease
+    // Another isolate revokes it: only D1 knows.
+    await env.DB.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?").bind(account.keyId).run();
+    for (const [path, method] of [["/v1/keys", "POST"], [`/v1/keys/${other.key.id}/rotate`, "POST"], [`/v1/keys/${other.key.id}`, "DELETE"]] as const) {
+      const response = await call(path, { key: account.key, method });
+      expect(response.status).toBe(401);
+      expect(await errorCode(response)).toBe("api_key_revoked");
+    }
+    const keys = await env.DB.prepare("SELECT count(*) AS n FROM api_keys WHERE account_id = ? AND status = 'active'").bind(account.accountId).first("n");
+    expect(keys).toBe(1);
+  });
+
+  it("a suspended account cannot mint keys from a warm cache", async () => {
+    const account = await createAccount();
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    await env.DB.prepare("UPDATE accounts SET status = 'suspended' WHERE id = ?").bind(account.accountId).run();
+    expect(await errorCode(await call("/v1/keys", { key: account.key, method: "POST" }))).toBe("api_key_revoked");
+  });
+
+  it("usage refuses keys revoked or accounts suspended elsewhere, with a warm cache", async () => {
+    const account = await createAccount();
+    expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
+    await stub.endKeyAt(account.keyId, Date.now(), "key_revoked");
+    const revoked = await call("/v1/usage", { key: account.key });
+    expect(revoked.status).toBe(401);
+    expect(await errorCode(revoked)).toBe("api_key_revoked");
+
+    const second = await createAccount();
+    expect((await call("/v1/usage", { key: second.key })).status).toBe(200);
+    await env.LIMITER.get(env.LIMITER.idFromName(second.accountId)).configure({ limits: { requestsPerMinute: 60, monthlyQuota: 10_000 }, status: "suspended", revision: 50 });
+    expect(await errorCode(await call("/v1/usage", { key: second.key }))).toBe("account_suspended");
+
+    const third = await createAccount();
+    expect((await call("/v1/usage", { key: third.key })).status).toBe(200);
+    await env.LIMITER.get(env.LIMITER.idFromName(third.accountId)).endKeyAt(third.keyId, Date.now() - 1, "key_expired");
+    expect(await errorCode(await call("/v1/usage", { key: third.key }))).toBe("api_key_expired");
+  });
+
+  it("rotation sends the grace deadline to the limiter, which enforces it for cached keys", async () => {
+    const account = await createAccount();
+    const rotated = await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 60 }) });
+    const { previousKey } = (await rotated.json()) as { previousKey: { expiresAt: string } };
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
+    const end = await runInDurableObject(stub, async (_i: AccountLimiter, durable) => durable.storage.get(`k:${account.keyId}`));
+    expect(end).toEqual({ at: Date.parse(previousKey.expiresAt), code: "key_expired" });
+  });
+
+  it("a key can be rotated only after its predecessor's grace ends; rotation does not grow the cap", async () => {
+    const account = await createAccount();
+    const first = (await (await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 3600 }) })).json()) as { key: { id: string; secret: string } };
+    const blocked = await call(`/v1/keys/${first.key.id}/rotate`, { key: first.key.secret, method: "POST" });
+    expect(blocked.status).toBe(409);
+    expect(await errorCode(blocked)).toBe("predecessor_in_grace");
+    // 9 more keys reach the cap of 10 lineages; the key in grace does not count.
+    for (let i = 0; i < 9; i++) expect((await call("/v1/keys", { key: first.key.secret, method: "POST" })).status).toBe(201);
+    expect(await errorCode(await call("/v1/keys", { key: first.key.secret, method: "POST" }))).toBe("key_limit_reached");
+    // Ending the grace lets the successor rotate.
+    await env.DB.prepare("UPDATE api_keys SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1).toISOString(), account.keyId).run();
+    expect((await call(`/v1/keys/${first.key.id}/rotate`, { key: first.key.secret, method: "POST" })).status).toBe(201);
+  });
+
+  it("revoking a rotation successor also ends its predecessor's grace, so the cap holds", async () => {
+    const account = await createAccount();
+    const rotated = (await (await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 3600 }) })).json()) as { key: { id: string; secret: string } };
+    const spare = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { secret: string } };
+    expect((await call(`/v1/keys/${rotated.key.id}`, { key: spare.key.secret, method: "DELETE" })).status).toBe(200);
+    const predecessor = await call("/v1/account", { key: account.key });
+    expect(predecessor.status).toBe(401);
+    expect(await errorCode(predecessor)).toBe("api_key_expired");
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
+    const end = await runInDurableObject(stub, async (_i: AccountLimiter, durable) => durable.storage.get<{ code: string }>(`k:${account.keyId}`));
+    expect(end?.code).toBe("key_expired");
+  });
+
+  it("a predecessor in grace can revoke its successor; both end atomically", async () => {
+    const account = await createAccount();
+    const rotated = (await (await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 3600 }) })).json()) as { key: { id: string; secret: string } };
+    const response = await call(`/v1/keys/${rotated.key.id}`, { key: account.key, method: "DELETE" });
+    expect(response.status).toBe(200);
+    const rows = await env.DB.prepare("SELECT id, status, expires_at FROM api_keys WHERE account_id = ? ORDER BY id").bind(account.accountId).all<{ id: string; status: string; expires_at: string | null }>();
+    const byId = Object.fromEntries(rows.results.map((row) => [row.id, row]));
+    expect(byId[rotated.key.id].status).toBe("revoked");
+    expect(Date.parse(byId[account.keyId].expires_at as string)).toBeLessThanOrEqual(Date.now());
+    expect(await errorCode(await call("/v1/account", { key: account.key }))).toBe("api_key_expired");
+    expect(await errorCode(await call("/v1/account", { key: rotated.key.secret }))).toBe("api_key_revoked");
+  });
+
+  it("usage checks the key in D1 even when the limiter never heard of the revoke", async () => {
+    const account = await createAccount();
+    expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
+    await env.DB.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?").bind(account.keyId).run();
+    const response = await call("/v1/usage", { key: account.key });
+    expect(response.status).toBe(401);
+    expect(await errorCode(response)).toBe("api_key_revoked");
+  });
+
+  it("revoking an already revoked key is a 409 and an unknown key a 404", async () => {
+    const account = await createAccount();
+    const second = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { id: string } };
+    expect((await call(`/v1/keys/${second.key.id}`, { key: account.key, method: "DELETE" })).status).toBe(200);
+    expect(await errorCode(await call(`/v1/keys/${second.key.id}`, { key: account.key, method: "DELETE" }))).toBe("key_revoked");
+    expect(await errorCode(await call(`/v1/keys/${second.key.id}/rotate`, { key: account.key, method: "POST" }))).toBe("key_revoked");
+    expect(await errorCode(await call("/v1/keys/aaaaaaaaaaaaaaaa", { key: account.key, method: "DELETE" }))).toBe("key_not_found");
+    expect(await errorCode(await call("/v1/keys/aaaaaaaaaaaaaaaa/rotate", { key: account.key, method: "POST" }))).toBe("key_not_found");
+  });
+});
+
+describe("unauthenticated lookup gate", () => {
+  it("rate limits D1 lookups of unknown key ids per client IP, but not cached keys", async () => {
+    const account = await createAccount();
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200); // cached now
+    let allowed = 2;
+    const gated = { ...env, AUTH_LIMITER: { limit: async () => ({ success: allowed-- > 0 }) } as RateLimit };
+    const send = (key: string) => worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${key}`, "CF-Connecting-IP": "203.0.113.9" } }), gated, createExecutionContext());
+    expect((await send((await issueKey("test")).plaintext)).status).toBe(401);
+    expect((await send((await issueKey("test")).plaintext)).status).toBe(401);
+    const blocked = await send((await issueKey("test")).plaintext);
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("Retry-After")).toBe("10");
+    expect(await errorCode(blocked)).toBe("too_many_auth_attempts");
+    expect((await send(account.key)).status).toBe(200);
+    // Without the binding (e.g. a local run without rate limits) lookups are not gated.
+    const ungated = await worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${(await issueKey("test")).plaintext}` } }), { ...env, AUTH_LIMITER: undefined }, createExecutionContext());
+    expect(ungated.status).toBe(401);
+  });
+});
+
+describe("rate limits and quotas", () => {
+  it("returns 429 rate_limited with Retry-After and RateLimit headers", async () => {
+    const account = await createAccount({ requestsPerMinute: 3 });
+    const responses = [];
+    for (let i = 0; i < 5; i++) responses.push(await call("/v1/account", { key: account.key }));
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 429, 429]);
+    const first = responses[0];
+    expect(first.headers.get("RateLimit-Limit")).toBe("3");
+    expect(Number(first.headers.get("RateLimit-Reset"))).toBeLessThanOrEqual(60);
+    expect(first.headers.get("Server-Timing")).toMatch(/^gateway;dur=\d+\.\d\d$/);
+    const limited = responses[3];
+    expect(await errorCode(limited)).toBe("rate_limited");
+    const retryAfter = Number(limited.headers.get("Retry-After"));
+    expect(retryAfter).toBeGreaterThanOrEqual(1);
+    expect(retryAfter).toBeLessThanOrEqual(60);
+    expect(limited.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("returns 429 quota_exceeded with Retry-After until the month ends", async () => {
+    const account = await createAccount({ monthlyQuota: 2 });
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    const second = await call("/v1/account", { key: account.key });
+    expect(second.headers.get("X-Quota-Remaining")).toBe("0");
+    const limited = await call("/v1/account", { key: account.key });
+    expect(limited.status).toBe(429);
+    expect(await errorCode(limited)).toBe("quota_exceeded");
+    const now = new Date();
+    const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+    expect(Math.abs(Number(limited.headers.get("Retry-After")) - (monthEnd - Date.now()) / 1000)).toBeLessThan(5);
+  });
+
+  it("a concurrent burst of 300 requests on a quota of 40 serves at most 40 and reports exact usage", async () => {
+    const account = await createAccount({ monthlyQuota: 40, requestsPerMinute: 10_000 });
+    const responses = await Promise.all(Array.from({ length: 300 }, () => call("/v1/account", { key: account.key })));
+    const ok = responses.filter((r) => r.status === 200).length;
+    const limited = responses.filter((r) => r.status === 429).length;
+    expect(ok).toBe(40);
+    expect(limited).toBe(260);
+    const usage = (await (await call("/v1/usage", { key: account.key })).json()) as { quota: { used: number; remaining: number; limit: number } };
+    expect(usage.quota).toMatchObject({ used: 40, remaining: 0, limit: 40 });
+  });
+
+  it("plan and override changes apply through the limiter", async () => {
+    const account = await createAccount({ requestsPerMinute: 1 });
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    expect((await call("/v1/account", { key: account.key })).status).toBe(429);
+    const patched = await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { requestsPerMinute: null, plan: "pro" });
+    expect(((await patched.json()) as { account: { limits: unknown } }).account.limits).toEqual({ requestsPerMinute: 1_200, monthlyQuota: 2_000_000 });
+    const { forgetKey } = await import("../src/routes");
+    forgetKey(env, account.keyId);
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+  });
+
+  it("fails closed with 503 when the limiter is unreachable", async () => {
+    const account = await createAccount();
+    const broken = {
+      ...env,
+      LIMITER: { idFromName: () => ({}), get: () => ({ acquire: () => Promise.reject(new Error("down")) }) } as unknown as typeof env.LIMITER,
+    };
+    const response = await worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${account.key}` } }), broken, createExecutionContext());
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("1");
+    expect(await errorCode(response)).toBe("limiter_unavailable");
+  });
+});
+
+describe("hot path", () => {
+  it("does no D1 writes at all, and no D1 reads once the key is cached", async () => {
+    const account = await createAccount({ requestsPerMinute: 100_000 });
+    const probe = instrumentedEnv();
+    // A key route whose handler does no I/O isolates the gateway's own D1 use.
+    const { Router } = await import("../src/routes");
+    const local = new Router([{ method: "GET", pattern: "/v1/test/noop", auth: "key", handler: async () => Response.json({ ok: true }) }]);
+    for (let i = 0; i < 200; i++) {
+      const response = await local.handle(new Request(`${BASE}/v1/test/noop`, { headers: { Authorization: `Bearer ${account.key}` } }), probe.env, createExecutionContext());
+      expect(response.status).toBe(200);
+    }
+    expect(probe.statements).toHaveLength(1); // the single cached key lookup
+    expect(probe.statements[0]).toMatch(/^SELECT/);
+    expect(probe.points).toHaveLength(200);
+  });
+
+  it("measures gateway overhead: p95 under 2 ms with warm leases", async () => {
+    const account = await createAccount({ requestsPerMinute: 100_000, monthlyQuota: 1_000_000 });
+    const probe = instrumentedEnv();
+    for (let i = 0; i < 20; i++) expect((await probe.fetch("/v1/account", { key: account.key })).status).toBe(200); // warm-up
+    probe.points.length = 0;
+    for (let i = 0; i < 300; i++) expect((await probe.fetch("/v1/account", { key: account.key })).status).toBe(200);
+    expect(probe.points).toHaveLength(300);
+    expect(probe.points.every((p) => p.blobs?.[3] === "ok")).toBe(true);
+    const overheads = probe.points.map((p) => p.doubles?.[2] ?? Infinity).sort((a, b) => a - b);
+    const p95 = overheads[Math.floor(overheads.length * 0.95)];
+    expect(p95).toBeLessThan(2);
+  });
+
+  it("writes one metering point per authenticated request, with the documented layout", async () => {
+    const account = await createAccount({ requestsPerMinute: 2 });
+    const probe = instrumentedEnv();
+    await probe.fetch("/v1/account", { key: account.key });
+    await probe.fetch("/v1/account", { key: account.key });
+    await probe.fetch("/v1/account", { key: account.key }); // 429
+    await probe.fetch("/v1/account"); // 401: no account to meter
+    await probe.fetch("/v1/usage", { key: account.key }); // not billable
+    expect(probe.points).toHaveLength(4);
+    const [ok, , limited, usage] = probe.points;
+    expect(ok.indexes).toEqual([account.accountId]);
+    expect(ok.blobs?.slice(0, 4)).toEqual([account.keyId, "GET", "/v1/account", "ok"]);
+    expect(ok.blobs?.[4]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(ok.doubles?.[0]).toBe(1);
+    expect(ok.doubles?.[1]).toBe(200);
+    expect(ok.doubles?.[3]).toBe(1);
+    expect(limited.blobs?.[3]).toBe("rate_limited");
+    expect(limited.doubles?.slice(0, 2)).toEqual([1, 429]);
+    expect(limited.doubles?.[3]).toBe(0);
+    expect(usage.blobs?.[2]).toBe("/v1/usage");
+    expect(usage.doubles?.[3]).toBe(0);
+    // Request ids are unique per data point: readback can dedupe on blob5.
+    expect(new Set(probe.points.map((p) => p.blobs?.[4])).size).toBe(4);
+  });
+
+  it("keeps serving when the metering write throws", async () => {
+    const account = await createAccount();
+    const throwing = { ...env, METERING: { writeDataPoint: () => { throw new Error("ae down"); } } as AnalyticsEngineDataset };
+    const response = await worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${account.key}` } }), throwing, createExecutionContext());
+    expect(response.status).toBe(200);
+  });
+});
+
+describe("usage readout", () => {
+  it("reports exact counts, never spends quota, and says when analytics are off", async () => {
+    const account = await createAccount({ monthlyQuota: 3 });
+    for (let i = 0; i < 3; i++) await call("/v1/account", { key: account.key });
+    const response = await call("/v1/usage", { key: account.key });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("RateLimit-Limit")).toBeNull();
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ accountId: account.accountId, plan: "free", quota: { used: 3, remaining: 0, limit: 3 }, breakdown: { available: false } });
+    const breakdown = await call("/v1/usage?breakdown=true", { key: account.key });
+    expect(breakdown.status).toBe(503);
+    expect(await errorCode(breakdown)).toBe("analytics_unavailable");
+  });
+
+  it("rate limits usage reads with 429 and Retry-After", async () => {
+    const account = await createAccount();
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
+    await runInDurableObject(stub, (instance: AccountLimiter) => {
+      const fixed = Date.UTC(2026, 11, 15, 12, 0, 10);
+      instance.clock = () => fixed;
+    });
+    for (let i = 0; i < 120; i++) await stub.usage("other-key", { limits: { requestsPerMinute: 60, monthlyQuota: 10 }, status: "active", revision: 1 }, { revoked: false, expiresAt: null });
+    const response = await call("/v1/usage", { key: account.key });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("50");
+  });
+});
+
+describe("entitlements", () => {
+  it("requireEntitlement and route-level entitlements return 403 entitlement_required", async () => {
+    const { Router, requireEntitlement } = await import("../src/routes");
+    const local = new Router([
+      { method: "GET", pattern: "/v1/test/display", auth: "key", entitlement: "display", handler: async () => Response.json({ ok: true }) },
+      {
+        method: "GET",
+        pattern: "/v1/test/inline",
+        auth: "key",
+        handler: async (c) => {
+          requireEntitlement(c, "display");
+          return Response.json({ ok: true });
+        },
+      },
+    ]);
+    const free = await createAccount();
+    const internal = await createAccount({ plan: "internal" });
+    for (const path of ["/v1/test/display", "/v1/test/inline"]) {
+      const denied = await local.handle(new Request(`${BASE}${path}`, { headers: { Authorization: `Bearer ${free.key}` } }), env, createExecutionContext());
+      expect(denied.status).toBe(403);
+      expect(await errorCode(denied)).toBe("entitlement_required");
+      const allowed = await local.handle(new Request(`${BASE}${path}`, { headers: { Authorization: `Bearer ${internal.key}` } }), env, createExecutionContext());
+      expect(allowed.status).toBe(200);
+    }
+  });
+
+  it("turns unexpected handler errors into 500 with a reference id", async () => {
+    const { Router } = await import("../src/routes");
+    const local = new Router([{ method: "GET", pattern: "/v1/test/boom", auth: "key", handler: async () => { throw new Error("boom"); } }]);
+    const account = await createAccount();
+    const response = await local.handle(new Request(`${BASE}/v1/test/boom`, { headers: { Authorization: `Bearer ${account.key}` } }), env, createExecutionContext());
+    expect(response.status).toBe(500);
+    expect(await errorCode(response)).toBe("internal_error");
+  });
+});
+
+describe("admin", () => {
+  it("rejects missing or wrong admin tokens, and API keys", async () => {
+    const account = await createAccount();
+    for (const headers of [{}, { Authorization: "Bearer wrong" }, { Authorization: `Bearer ${account.key}` }] as Record<string, string>[]) {
+      const response = await call("/v1/admin/accounts", { method: "POST", headers, body: "{}" });
+      expect(response.status).toBe(401);
+      expect(await errorCode(response)).toBe("invalid_admin_token");
+    }
+  });
+
+  it("hides admin routes when no admin token is configured", async () => {
+    const response = await worker.fetch(new Request(`${BASE}/v1/admin/accounts`, { method: "POST", headers: { Authorization: "Bearer test-admin-token" } }), { ...env, ADMIN_TOKEN_SHA256: undefined }, createExecutionContext());
+    expect(response.status).toBe(404);
+  });
+
+  it("validates account input", async () => {
+    expect(await errorCode(await admin("/v1/admin/accounts", "POST", {}))).toBe("invalid_request");
+    expect(await errorCode(await admin("/v1/admin/accounts", "POST", { name: "x", plan: "gold" }))).toBe("invalid_plan");
+    expect(await errorCode(await admin("/v1/admin/accounts", "POST", { name: "x", monthlyQuota: 0 }))).toBe("invalid_request");
+    expect(await errorCode(await admin("/v1/admin/accounts/acct_bad", "GET"))).toBe("account_not_found");
+    expect(await errorCode(await admin("/v1/admin/accounts/acct_aaaaaaaaaaaaaaaa", "PATCH", { plan: "pro" }))).toBe("account_not_found");
+    const account = await createAccount();
+    expect(await errorCode(await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { status: "gone" }))).toBe("invalid_request");
+    expect(await errorCode(await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { plan: "gold" }))).toBe("invalid_plan");
+  });
+
+  it("reads accounts, issues and revokes keys", async () => {
+    const account = await createAccount({ email: "ops@example.com", plan: "starter" });
+    const read = (await (await admin(`/v1/admin/accounts/${account.accountId}`)).json()) as { account: { plan: string; email: string }; keys: unknown[] };
+    expect(read.account).toMatchObject({ plan: "starter", email: "ops@example.com" });
+    expect(read.keys).toHaveLength(1);
+    const issued = await admin(`/v1/admin/accounts/${account.accountId}/keys`, "POST", { name: "second" });
+    expect(issued.status).toBe(201);
+    const { key } = (await issued.json()) as { key: { id: string; secret: string } };
+    expect((await call("/v1/account", { key: key.secret })).status).toBe(200);
+    expect((await admin(`/v1/admin/accounts/${account.accountId}/keys/${key.id}`, "DELETE")).status).toBe(200);
+    expect(await errorCode(await call("/v1/account", { key: key.secret }))).toBe("api_key_revoked");
+  });
+});
+
+describe("routing and OpenAPI", () => {
+  it("returns 405 with Allow for a wrong method and 404 for unknown paths", async () => {
+    const response = await call("/v1/keys", { method: "PATCH" });
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe("GET, POST");
+    expect((await call("/v2/anything")).status).toBe(404);
+  });
+
+  it("returns 400 invalid_path for malformed percent-encoding in a path parameter", async () => {
+    const response = await call("/v1/keys/%E0%A4%A/rotate", { method: "POST" });
+    expect(response.status).toBe(400);
+    expect(await errorCode(response)).toBe("invalid_path");
+    expect(response.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("documents exactly the routes the Worker serves", async () => {
+    const response = await call("/v1/openapi.json");
+    expect(response.status).toBe(200);
+    const document = (await response.json()) as ReturnType<typeof openApiDocument>;
+    expect(document.openapi).toBe("3.1.0");
+    const documented = Object.entries(document.paths).flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`)).sort();
+    const served = router.routes.map((r) => `${r.method} ${r.pattern.replace(/:(\w+)/g, "{$1}")}`).sort();
+    expect(documented).toEqual(served);
+  });
+
+  it("lists public plans without the internal plan", async () => {
+    const plans = (await (await call("/v1/plans")).json()) as { data: { id: string }[] };
+    expect(plans.data.map((p) => p.id)).toEqual(["free", "starter", "pro", "business"]);
+  });
+});

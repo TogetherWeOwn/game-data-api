@@ -1,4 +1,4 @@
-import { applyD1Migrations } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { version } from "../package.json";
@@ -24,7 +24,7 @@ describe("GET /v1/health", () => {
   });
 
   it("returns a reference ID and 503 when the database query fails", async () => {
-    const response = await worker.fetch(new Request(healthUrl), { ...env, DB: env.UNMIGRATED_DB });
+    const response = await worker.fetch(new Request(healthUrl), { ...env, DB: env.UNMIGRATED_DB }, createExecutionContext());
 
     expect(response.status).toBe(503);
     const referenceId = response.headers.get("X-Request-Id");

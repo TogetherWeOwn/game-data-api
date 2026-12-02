@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
@@ -6,9 +7,33 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
-        bindings: { TEST_MIGRATIONS: await readD1Migrations("./migrations") },
+        bindings: {
+          TEST_MIGRATIONS: await readD1Migrations("./migrations"),
+          // Tests authenticate as admin with the literal token "test-admin-token".
+          ADMIN_TOKEN_SHA256: createHash("sha256").update("test-admin-token").digest("hex"),
+          STRIPE_WEBHOOK_SECRET: "whsec_test_only_secret",
+          // Never reaches Stripe: tests replace stripeHttp.fetch with an in-memory fake.
+          STRIPE_SECRET_KEY: "sk_test_vitest",
+          STRIPE_PRICE_STARTER: "price_test_starter",
+          STRIPE_PRICE_PRO: "price_test_pro",
+        },
         d1Databases: { UNMIGRATED_DB: "unmigrated" },
+        // Tests share one client IP; the auth gate has its own test with a strict fake.
+        ratelimits: { AUTH_LIMITER: { namespace_id: "4101", simple: { limit: 1_000_000, period: 10 } } },
       },
     }),
   ],
+  test: {
+    coverage: {
+      provider: "istanbul",
+      include: ["src/**"],
+      reporter: ["text-summary", "text"],
+      thresholds: {
+        // Auth, rate limit, quota and metering paths: every branch is tested.
+        "src/{admission,auth,keys,limiter,plans,routes}.ts": { statements: 100, branches: 100, functions: 100, lines: 100 },
+        statements: 95,
+        branches: 90,
+      },
+    },
+  },
 });
