@@ -5,7 +5,7 @@
 // appdetails payload (not the batched price_overview filter the engine uses) and converts
 // amounts with Intl's currency digits (not the engine's exponent table).
 //
-// Usage: node scripts/verify-steam-sample.mjs --api https://<staging host> [--sample 200]
+// Usage: GDA_API_KEY=... [GDA_ADMIN_TOKEN=...] node scripts/verify-steam-sample.mjs --api https://<staging host> [--sample 200]
 //          [--seed 1] [--regions us,gb,de,jp,br,ca] [--pace-ms 1600] [--out proof.json]
 
 import { writeFile } from "node:fs/promises";
@@ -43,12 +43,20 @@ function prng(seed) {
   };
 }
 
-async function getJson(url, attempts = 4) {
+// Credentials come from the environment, never the command line: GDA_API_KEY for the price
+// routes and GDA_ADMIN_TOKEN (optional) for /v1/prices/status. They go only to --api.
+const apiKey = process.env.GDA_API_KEY;
+if (!apiKey) {
+  console.error("set GDA_API_KEY to an API key for --api");
+  process.exit(2);
+}
+const adminToken = process.env.GDA_ADMIN_TOKEN;
+
+async function getJson(url, attempts = 4, token) {
   for (let attempt = 1; ; attempt += 1) {
-    const response = await fetch(url, {
-      headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
-      redirect: "error",
-    });
+    const headers = { Accept: "application/json", "User-Agent": "Mozilla/5.0" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(url, { headers, redirect: "error" });
     if (response.ok) {
       return response.json();
     }
@@ -61,7 +69,7 @@ async function getJson(url, attempts = 4) {
 
 const tracked = [];
 for (let after = ""; ; ) {
-  const page = await getJson(`${api}/v1/prices/steam?region=${regions[0]}&limit=1000&after=${after}`);
+  const page = await getJson(`${api}/v1/prices/steam?region=${regions[0]}&limit=1000&after=${after}`, 4, apiKey);
   tracked.push(...page.items.map((item) => item.productId));
   if (page.next === null) break;
   after = page.next;
@@ -125,7 +133,7 @@ function ourState(price) {
 const comparisons = [];
 const startedAt = new Date().toISOString();
 for (const [index, appid] of sample.entries()) {
-  const ours = await getJson(`${api}/v1/prices/steam/${appid}`);
+  const ours = await getJson(`${api}/v1/prices/steam/${appid}`, 4, apiKey);
   for (const region of regions) {
     const entry = (await getJson(`https://store.steampowered.com/api/appdetails?appids=${appid}&cc=${region}`))[appid];
     const checkedAt = new Date().toISOString();
@@ -159,7 +167,7 @@ const coverageProblems = [
   ...(sample.length < sampleSize ? [`sampled ${sample.length} of ${sampleSize} requested apps`] : []),
   ...[...pricedByRegion].filter(([, count]) => count === 0).map(([region]) => `no priced comparison in ${region}`),
 ];
-const status = await getJson(`${api}/v1/prices/status?days=3`);
+const status = adminToken ? await getJson(`${api}/v1/prices/status?days=3`, 4, adminToken) : null;
 const mismatches = comparisons.filter((c) => !c.match);
 const report = {
   startedAt,

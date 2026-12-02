@@ -38,6 +38,8 @@ The price engine keeps official-store prices per region as integers in ISO 4217 
 - **Validation:** an entry is rejected, not stored, when its currency is not the region's, its amount is not exact in minor units, the discount is inconsistent, or the number disagrees with the store's own display string. A batch under 80 % parseable, HTTP 403/429/503 or a non-JSON body counts as a block: the store backs off 15 min, then 1 h, then 6 h, and a clean read resets it.
 - **History archive:** each day's changes are exported to R2 as `history/<store>/YYYY/MM/DD.ndjson`.
 
+Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and rate limited like every `/v1` key route. `/v1/prices/status` needs the operator token.
+
 | Route | Returns |
 |---|---|
 | `GET /v1/prices/steam/{appid}[?region=us]` | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount. |
@@ -45,7 +47,7 @@ The price engine keeps official-store prices per region as integers in ISO 4217 
 | `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
 | `GET /v1/prices/status[?days=7]` | Store calls, products checked, changes and D1 rows written per day; route health; freshness per region. |
 
-`node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
+`GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
 
 ## Deployments
 
