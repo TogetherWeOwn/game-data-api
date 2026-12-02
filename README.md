@@ -28,6 +28,27 @@ The full contract is `GET /v1/openapi.json` (OpenAPI 3.1).
 - **Admin:** `/v1/admin/*` takes `Authorization: Bearer <operator token>`. The Worker holds only the token's SHA-256 (`ADMIN_TOKEN_SHA256`). Without it, admin routes return 404.
 - **Billing (Stripe test mode only):** `POST /v1/billing/checkout` starts a subscription Checkout session, and `POST /v1/billing/webhook` applies signed, de-duplicated events. A plan is granted only for a paid session this deployment created. Every event re-reads the subscription's current state from Stripe and applies that, never the event payload, so delivery order does not matter. Subscription events touch only the account's current subscription, and each Checkout session links once. The event record and the account change commit in one D1 transaction. Live keys (`sk_live_`), live-mode events and live objects are refused in code and in CI. Checkout returns `503 billing_unavailable` until a test key and the `STRIPE_PRICE_*` vars are configured.
 
+## Prices
+
+The price engine keeps official-store prices per region as integers in ISO 4217 minor units (JPY 1 = 1, USD 1.00 = 100). Steam is the first adapter (`src/prices/steam.ts`); the adapter interface is in `src/prices/types.ts`.
+
+- **Refresh:** an hourly cron (`src/prices/scheduler.ts`) queues 1/6 of 128 hash buckets per store region, so every tracked product is read every 6 h. One queue message is one bucket (about 78 apps), fetched with batched store requests (`appdetails` with `filters=price_overview`, up to 100 appids each, so almost always one request). The tracked list is Steam's own top sellers, then games by review score, up to 10,000 apps, rebuilt daily into R2 (`manifests/steam/top.json`).
+- **Write only on change:** `applyOffers` (`src/prices/refresh.ts`) compares each validated offer with `price_current` and writes a `game_price_snapshot` row plus the new current row only when the price, discount, sale end or currency changed. Both writes are guarded in SQL, so a replayed or out-of-order queue message writes nothing. "Checked" time is one `price_check` row per bucket, not per product.
+- **Provenance:** every price carries its store, `source_route` (`store_api`, `scrape` or `affiliate_feed`), `fetch_step` (`direct` or `home_proxy`), `api_sellable`, the fetch time and `source_ref`, the R2 key of the raw store response it was parsed from.
+- **Validation:** an entry is rejected, not stored, when its currency is not the region's, its amount is not exact in minor units, the discount is inconsistent, or the number disagrees with the store's own display string. A batch under 80 % parseable, HTTP 403/429/503 or a non-JSON body counts as a block: the store backs off 15 min, then 1 h, then 6 h, and a clean read resets it.
+- **History archive:** each day's changes are exported to R2 as `history/<store>/YYYY/MM/DD.ndjson`.
+
+Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and rate limited like every `/v1` key route. `/v1/prices/status` needs the operator token.
+
+| Route | Returns |
+|---|---|
+| `GET /v1/prices/steam/{appid}[?region=us]` | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount. |
+| `GET /v1/prices/steam/{appid}/history?region=us` | Every recorded change, newest first. |
+| `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
+| `GET /v1/prices/status[?days=7]` | Store calls, products checked, changes and D1 rows written per day; route health; freshness per region. |
+
+`GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
+
 ## Deployments
 
 CI checks types, lint, Worker tests and a clean D1 migration on pull requests and pushes to `main`. On `main` it then applies staging D1 migrations, deploys that commit, and checks that live health returns HTTP 200 with the expected version and commit.

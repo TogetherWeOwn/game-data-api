@@ -1,5 +1,7 @@
 import { routes } from "./api";
 import type { WorkerEnv } from "./env";
+import { runScheduler } from "./prices/scheduler";
+import { handleQueue } from "./queue";
 import { Router } from "./routes";
 
 export type { WorkerEnv } from "./env";
@@ -10,5 +12,13 @@ export const router = new Router(routes);
 export default {
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     return router.handle(request, env, ctx);
+  },
+
+  async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
+    await runScheduler(env, controller.scheduledTime);
+  },
+
+  async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {
+    await handleQueue(batch, env);
   },
 } satisfies ExportedHandler<WorkerEnv>;

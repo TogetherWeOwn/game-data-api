@@ -34,6 +34,7 @@ import { isAccountId, isKeyId } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS } from "./plans";
+import { priceHandlers } from "./prices/read";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
 
 function billingConfig(env: WorkerEnv): BillingConfig {
@@ -292,6 +293,11 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async () => json(openApiDocument(), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
+  // Prices. The operator status route comes before /v1/prices/:store so "status" is never a store.
+  { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
+  { method: "GET", pattern: "/v1/prices/:store", auth: "key", handler: priceHandlers.list },
+  { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", handler: priceHandlers.product },
+  { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", handler: priceHandlers.history },
 
   {
     method: "GET",
