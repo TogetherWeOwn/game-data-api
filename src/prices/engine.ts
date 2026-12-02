@@ -1,0 +1,81 @@
+import { steamAdapter } from "./steam";
+import type { Offer, StoreAdapter } from "./types";
+
+export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
+  steam: steamAdapter,
+};
+
+export function bucketCheckKey(bucket: number): string {
+  return `bucket:${bucket}`;
+}
+
+export function adapterFor(store: string): StoreAdapter | null {
+  return Object.hasOwn(ADAPTERS, store) ? ADAPTERS[store] : null;
+}
+
+/**
+ * Products are spread over a fixed number of refresh buckets by a hash of their id, so a
+ * product's bucket never depends on list order or list size. With the top 10,000 Steam apps a
+ * bucket holds about 78 products, which fits one 100-id store request.
+ */
+export const BUCKETS = 128;
+
+/** Every bucket is refreshed once per cycle; the hourly scheduler takes 1/CYCLE_HOURS of them. */
+export const CYCLE_HOURS = 6;
+
+export const HOUR_MS = 3_600_000;
+export const DAY_MS = 24 * HOUR_MS;
+
+/** A price not confirmed for this long is served as stale, without an amount. */
+export const STALE_AFTER_MS = 72 * HOUR_MS;
+
+/** How many products each store tracks (ranked by the store's own listing). */
+export const TRACKED_PRODUCTS = 10_000;
+
+export function bucketOf(productId: string): number {
+  // FNV-1a, 32-bit.
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < productId.length; index += 1) {
+    hash ^= productId.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % BUCKETS;
+}
+
+/** Canonical text of everything that makes a price different. Equal keys mean no change. */
+export function stateKey(offer: Offer): string {
+  if (offer.status !== "priced") {
+    return offer.status;
+  }
+  return [
+    "priced",
+    offer.currency,
+    offer.initialMinor,
+    offer.finalMinor,
+    offer.discountPercent,
+    offer.saleEndsAt ?? "",
+  ].join("|");
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function utcDay(epochMs: number): string {
+  return new Date(epochMs).toISOString().slice(0, 10);
+}
+
+export function manifestKey(store: string): string {
+  return `manifests/${store}/top.json`;
+}
+
+export interface ProductManifest {
+  store: string;
+  generatedAt: number;
+  /** When the first list for this store was built; carried forward by every rebuild. */
+  firstGeneratedAt: number;
+  /** Product ids, hottest first. */
+  productIds: string[];
+  sources: { listing: string; pages: number; added: number }[];
+}

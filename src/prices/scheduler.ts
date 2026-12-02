@@ -1,0 +1,179 @@
+import type { WorkerEnv } from "../env";
+import {
+  ADAPTERS,
+  bucketCheckKey,
+  bucketOf,
+  CYCLE_HOURS,
+  DAY_MS,
+  HOUR_MS,
+  manifestKey,
+  utcDay,
+  type ProductManifest,
+} from "./engine";
+import { archiveMarkerKey } from "./archive";
+import { getStoreHealth, isBackingOff } from "./health";
+import { resumeStalledSeed } from "./seed";
+import type { PriceArchiveMessage, PriceRefreshMessage, PriceSeedMessage } from "./types";
+
+/** The top list is rebuilt daily; a failed seed is retried after the lease expires. */
+const MANIFEST_MAX_AGE_MS = DAY_MS - HOUR_MS;
+const SEED_LEASE_MS = 2 * HOUR_MS;
+/** Any bucket of a store region without a fresh price this long writes an alert to Workers Logs. */
+const STALE_ALERT_MS = DAY_MS;
+const QUEUE_SEND_BATCH = 100;
+const ARCHIVE_LOOKBACK_DAYS = 7;
+const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
+const ARCHIVE_GRACE_MS = HOUR_MS;
+
+/** Takes a named lease if it is free. Returns true for exactly one caller per lease period. */
+export async function acquireLease(db: D1Database, name: string, now: number, durationMs: number): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
+       ON CONFLICT (name) DO UPDATE SET leased_until = ?2 WHERE job_lease.leased_until <= ?3`,
+    )
+    .bind(name, now + durationMs, now)
+    .run();
+  return result.meta.changes > 0;
+}
+
+export async function readManifest(env: WorkerEnv, store: string): Promise<ProductManifest | null> {
+  const object = await env.DATA.get(manifestKey(store));
+  return object === null ? null : object.json<ProductManifest>();
+}
+
+/** The buckets due in the hour containing `now`: every bucket comes up once per cycle. */
+export function dueBucketMessages(manifest: ProductManifest, regions: readonly string[], now: number): PriceRefreshMessage[] {
+  const slot = Math.floor(now / HOUR_MS) % CYCLE_HOURS;
+  const byBucket = new Map<number, string[]>();
+  for (const productId of manifest.productIds) {
+    const bucket = bucketOf(productId);
+    if (bucket % CYCLE_HOURS === slot) {
+      const ids = byBucket.get(bucket);
+      if (ids === undefined) {
+        byBucket.set(bucket, [productId]);
+      } else {
+        ids.push(productId);
+      }
+    }
+  }
+  const messages: PriceRefreshMessage[] = [];
+  for (const [bucket, productIds] of [...byBucket].sort(([a], [b]) => a - b)) {
+    for (const region of regions) {
+      messages.push({ kind: "price.refresh", store: manifest.store, region, bucket, productIds, scheduledAt: now });
+    }
+  }
+  return messages;
+}
+
+type ScheduledMessage = PriceRefreshMessage | PriceSeedMessage | PriceArchiveMessage;
+
+export interface ScheduleSummary {
+  store: string;
+  backingOff: boolean;
+  seedQueued: boolean;
+  seedResumed: boolean;
+  refreshQueued: number;
+  archiveQueued: number;
+  staleRegions: string[];
+}
+
+/** Hourly cron: queue the due refresh buckets, the daily seed and archive, and check staleness. */
+export async function runScheduler(env: WorkerEnv, now: number): Promise<ScheduleSummary[]> {
+  const summaries: ScheduleSummary[] = [];
+  for (const adapter of Object.values(ADAPTERS)) {
+    const summary: ScheduleSummary = {
+      store: adapter.store,
+      backingOff: false,
+      seedQueued: false,
+      seedResumed: false,
+      refreshQueued: 0,
+      archiveQueued: 0,
+      staleRegions: [],
+    };
+    summaries.push(summary);
+    const outgoing: ScheduledMessage[] = [];
+
+    // Any of the last ARCHIVE_LOOKBACK_DAYS days without a completion marker is (re)queued; the
+    // short lease only stops duplicate sends while one is in flight.
+    // A day is archived only once it ended ARCHIVE_GRACE_MS ago, so in-flight refreshes of its
+    // last minutes have committed (a retry re-fetches and is dated by its own read time).
+    for (let daysBack = 1; daysBack <= ARCHIVE_LOOKBACK_DAYS; daysBack += 1) {
+      const day = utcDay(now - ARCHIVE_GRACE_MS - daysBack * DAY_MS);
+      if (
+        (await env.DATA.head(archiveMarkerKey(adapter.store, day))) === null &&
+        (await acquireLease(env.DB, `archive:${adapter.store}:${day}`, now, ARCHIVE_LEASE_MS))
+      ) {
+        outgoing.push({ kind: "price.archive", store: adapter.store, day });
+        summary.archiveQueued += 1;
+      }
+    }
+
+    // Read regardless of back-off: freshness is judged even while refreshes are paused.
+    const manifest = await readManifest(env, adapter.store);
+    summary.backingOff = isBackingOff(await getStoreHealth(env.DB, adapter.store), now);
+    if (!summary.backingOff) {
+      if (adapter.store === "steam") {
+        summary.seedResumed = await resumeStalledSeed(env, now);
+      }
+      // One of the two per tick: a stalled run is resumed; only without one does a new run start.
+      if (
+        !summary.seedResumed &&
+        (manifest === null || now - manifest.generatedAt > MANIFEST_MAX_AGE_MS) &&
+        (await acquireLease(env.DB, `seed:${adapter.store}`, now, SEED_LEASE_MS))
+      ) {
+        outgoing.push({ kind: "price.seed", store: adapter.store, scheduledAt: now });
+        summary.seedQueued = true;
+      }
+      if (manifest !== null && adapter.mode === "batch") {
+        const refresh = dueBucketMessages(
+          manifest,
+          adapter.regions.map((region) => region.code),
+          now,
+        );
+        outgoing.push(...refresh);
+        summary.refreshQueued = refresh.length;
+      }
+    }
+
+    for (let start = 0; start < outgoing.length; start += QUEUE_SEND_BATCH) {
+      await env.REFRESH_QUEUE.sendBatch(
+        outgoing.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })),
+      );
+    }
+
+    // Every bucket the list has needed for over a day must have succeeded within a day, in every
+    // region, including while the store backs off. A bucket is "expected" once it is also in the
+    // list built two days ago (so a newly added bucket gets its own grace period); before such a
+    // list exists, once the store has had a list for a day. No list at all is its own alert.
+    if (manifest === null) {
+      console.error({ event: "price_manifest_missing", store: adapter.store });
+    } else if (adapter.mode === "batch") {
+      const older = await env.DATA.get(`manifests/${adapter.store}/${utcDay(now - 2 * DAY_MS)}.json`);
+      const olderBuckets =
+        older === null ? null : new Set((await older.json<ProductManifest>()).productIds.map(bucketOf));
+      const listAge = now - (manifest.firstGeneratedAt ?? manifest.generatedAt);
+      const expectedBuckets = [...new Set(manifest.productIds.map(bucketOf))].filter((bucket) =>
+        olderBuckets === null ? listAge > STALE_ALERT_MS : olderBuckets.has(bucket),
+      );
+      const checks = await env.DB
+        .prepare("SELECT region, check_key, last_success_at FROM price_check WHERE store = ?")
+        .bind(adapter.store)
+        .all<{ region: string; check_key: string; last_success_at: number | null }>();
+      const lastSuccess = new Map(checks.results.map((row) => [`${row.region}|${row.check_key}`, row.last_success_at]));
+      summary.staleRegions = adapter.regions
+        .map((region) => region.code)
+        .filter((region) =>
+          expectedBuckets.some((bucket) => {
+            const at = lastSuccess.get(`${region}|${bucketCheckKey(bucket)}`) ?? 0;
+            return now - at > STALE_ALERT_MS;
+          }),
+        );
+    }
+    if (summary.staleRegions.length > 0) {
+      console.error({ event: "price_stale_alert", store: adapter.store, regions: summary.staleRegions });
+    }
+    console.log({ event: "price_schedule", ...summary });
+  }
+  return summaries;
+}

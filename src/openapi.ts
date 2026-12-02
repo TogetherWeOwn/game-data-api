@@ -60,6 +60,19 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
   },
 });
 
+const storeParam = { name: "store", in: "path", required: true, schema: { type: "string", enum: ["steam"] } };
+const productIdParam = { name: "productId", in: "path", required: true, schema: { type: "string", pattern: "^[1-9][0-9]{0,9}$" } };
+const regionParam = (required: boolean) => ({
+  name: "region",
+  in: "query",
+  required,
+  schema: { type: "string", enum: ["us", "gb", "de", "jp", "br", "ca"] },
+});
+const priceErrors = {
+  "400": { description: "Bad region, product id, cursor or limit.", content: jsonContent(ref("Error")) },
+  "404": { description: "Unknown store (`unknown_store`) or nothing tracked (`not_tracked`).", content: jsonContent(ref("Error")) },
+};
+
 const body = (schema: unknown, required = true) => ({ requestBody: { required, content: jsonContent(schema) } });
 const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
@@ -82,6 +95,39 @@ export function openApiDocument() {
         adminToken: { type: "http", scheme: "bearer", description: "Operator token for /v1/admin." },
       },
       schemas: {
+        Price: {
+          type: "object",
+          description:
+            "One region. `price` amounts are integers in minor units of `currency` (10^exponent per unit); `price` is null when `status` is `stale` (not confirmed for 72 h), `no_price` or `unavailable`.",
+          properties: {
+            region: { type: "string" },
+            status: { type: "string", enum: ["priced", "no_price", "unavailable", "stale"] },
+            price: {
+              type: ["object", "null"],
+              properties: {
+                currency: { type: "string" },
+                exponent: { type: "integer" },
+                initialMinor: { type: "integer" },
+                finalMinor: { type: "integer" },
+                discountPercent: { type: "integer" },
+              },
+            },
+            changedAt: { type: "string", format: "date-time" },
+            checkedAt: { type: "string", format: "date-time" },
+            lows: { type: ["object", "null"] },
+            provenance: {
+              type: "object",
+              properties: {
+                store: { type: "string" },
+                route: { type: "string", enum: ["store_api", "scrape", "affiliate_feed"] },
+                fetchStep: { type: "string", enum: ["direct", "home_proxy"] },
+                fetchedAt: { type: "string", format: "date-time" },
+                apiSellable: { type: "boolean" },
+                sourceRef: { type: "string" },
+              },
+            },
+          },
+        },
         Error: {
           type: "object",
           required: ["error"],
@@ -239,6 +285,40 @@ export function openApiDocument() {
       },
       "/v1/billing/webhook": {
         post: { summary: "Stripe webhook (signature verified, idempotent per event id)", responses: { "200": { description: "Received" }, "400": { description: "Bad signature", content: jsonContent(ref("Error")) } } },
+      },
+      "/v1/prices/{store}": {
+        get: keyOp(
+          "Current prices in one region, in product-id order (keyset paged with `after`)",
+          { type: "object", properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } } },
+          { parameters: [storeParam, regionParam(true), { name: "after", in: "query", schema: { type: "string" } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000 } }] },
+          "200",
+          priceErrors,
+        ),
+      },
+      "/v1/prices/{store}/{productId}": {
+        get: keyOp(
+          "A product's current price per region with checked time, all-time / 12-month / 3-month lows and provenance. Amounts are integers in ISO 4217 minor units.",
+          { type: "object", properties: { store: { type: "string" }, productId: { type: "string" }, prices: { type: "array", items: ref("Price") } } },
+          { parameters: [storeParam, productIdParam, regionParam(false)] },
+          "200",
+          priceErrors,
+        ),
+      },
+      "/v1/prices/{store}/{productId}/history": {
+        get: keyOp(
+          "Every recorded price change in one region, newest first (keyset paged with `before`, epoch ms)",
+          { type: "object", properties: { changes: { type: "array", items: { type: "object" } }, next: { type: ["integer", "null"] } } },
+          { parameters: [storeParam, productIdParam, regionParam(true), { name: "before", in: "query", schema: { type: "integer" } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000 } }] },
+          "200",
+          priceErrors,
+        ),
+      },
+      "/v1/prices/status": {
+        get: adminOp(
+          "Refresh volume, D1 rows written (estimate), route health and freshness per store and region",
+          { type: "object" },
+          { parameters: [{ name: "days", in: "query", schema: { type: "integer", minimum: 1, maximum: 90 } }] },
+        ),
       },
       "/v1/admin/accounts": {
         post: adminOp(

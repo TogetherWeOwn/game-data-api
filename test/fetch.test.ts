@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import { fetchStoreBody, MAX_BODY_BYTES } from "../src/prices/refresh";
+import { FetchFailure } from "../src/prices/types";
+
+const failure = async (response: Response) => {
+  try {
+    await fetchStoreBody(async () => response, "https://store.steampowered.com/api/appdetails");
+  } catch (error) {
+    return error as FetchFailure;
+  }
+  throw new Error("expected a failure");
+};
+
+describe("fetchStoreBody", () => {
+  it("treats redirects, throttling and server errors as blocks", async () => {
+    for (const status of [302, 403, 429, 500, 503]) {
+      const error = await failure(new Response("", { status, headers: status === 302 ? { Location: "https://example.com/" } : {} }));
+      expect(error).toMatchObject({ signal: `http_${status}`, blocked: true });
+    }
+  });
+
+  it("retries other statuses and refuses oversized or non-JSON bodies", async () => {
+    expect(await failure(new Response("", { status: 404 }))).toMatchObject({ blocked: false });
+    expect(await failure(new Response("x".repeat(MAX_BODY_BYTES + 1)))).toMatchObject({ signal: "body_too_large" });
+    expect(await failure(new Response("<html>Access Denied</html>"))).toMatchObject({
+      signal: "non_json_body",
+      blocked: true,
+    });
+  });
+
+  it("returns a JSON body", async () => {
+    await expect(fetchStoreBody(async () => new Response('{"ok":1}'), "https://store.steampowered.com/")).resolves.toBe('{"ok":1}');
+  });
+});
