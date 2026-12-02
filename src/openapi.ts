@@ -1,0 +1,230 @@
+import { version } from "../package.json";
+
+/** OpenAPI 3.1 description of /v1. A test checks it lists exactly the routes the Worker serves. */
+
+const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+const jsonContent = (schema: unknown) => ({ "application/json": { schema } });
+
+const errorResponses = {
+  "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
+  "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
+  "429": {
+    description: "Per-key rate limit (`rate_limited`) or monthly account quota (`quota_exceeded`) reached.",
+    headers: {
+      "Retry-After": { description: "Seconds until the request can succeed.", schema: { type: "integer" } },
+    },
+    content: jsonContent(ref("Error")),
+  },
+};
+
+const limitHeaders = {
+  "RateLimit-Limit": { description: "Requests per minute for this key.", schema: { type: "integer" } },
+  "RateLimit-Remaining": { description: "Upper bound on requests left in the current minute.", schema: { type: "integer" } },
+  "RateLimit-Reset": { description: "Seconds until the minute window resets.", schema: { type: "integer" } },
+  "X-Quota-Limit": { description: "Monthly request quota for the account.", schema: { type: "integer" } },
+  "X-Quota-Remaining": { description: "Upper bound on requests left this month.", schema: { type: "integer" } },
+  "X-Quota-Reset": { description: "When the monthly quota resets (UTC).", schema: { type: "string", format: "date-time" } },
+  "X-Request-Id": { description: "Reference for support.", schema: { type: "string" } },
+};
+
+const keyOp = (summary: string, okSchema: unknown, extra: Record<string, unknown> = {}, okStatus = "200") => ({
+  summary,
+  security: [{ apiKey: [] }],
+  ...extra,
+  responses: {
+    [okStatus]: { description: "Success", headers: limitHeaders, content: jsonContent(okSchema) },
+    ...errorResponses,
+  },
+});
+
+const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unknown> = {}, okStatus = "200") => ({
+  summary,
+  tags: ["admin"],
+  security: [{ adminToken: [] }],
+  ...extra,
+  responses: {
+    [okStatus]: { description: "Success", content: jsonContent(okSchema) },
+    "401": { description: "Bad admin token.", content: jsonContent(ref("Error")) },
+    "404": { description: "Not found, or admin is disabled in this environment.", content: jsonContent(ref("Error")) },
+  },
+});
+
+const body = (schema: unknown, required = true) => ({ requestBody: { required, content: jsonContent(schema) } });
+const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
+const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
+
+export function openApiDocument() {
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Game Data API",
+      version,
+      description:
+        "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
+        "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
+        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage`.",
+    },
+    servers: [{ url: "/" }],
+    components: {
+      securitySchemes: {
+        apiKey: { type: "http", scheme: "bearer", description: "API key: gda_test_... on staging, gda_live_... on production." },
+        adminToken: { type: "http", scheme: "bearer", description: "Operator token for /v1/admin." },
+      },
+      schemas: {
+        Error: {
+          type: "object",
+          required: ["error"],
+          properties: {
+            error: {
+              type: "object",
+              required: ["code", "message", "referenceId"],
+              properties: {
+                code: { type: "string", examples: ["invalid_api_key", "rate_limited", "quota_exceeded"] },
+                message: { type: "string" },
+                referenceId: { type: "string", format: "uuid" },
+              },
+            },
+          },
+        },
+        Limits: {
+          type: "object",
+          properties: { requestsPerMinute: { type: "integer" }, monthlyQuota: { type: "integer" } },
+        },
+        Plan: {
+          type: "object",
+          properties: {
+            id: { type: "string", enum: ["free", "starter", "pro", "business"] },
+            name: { type: "string" },
+            requestsPerMinute: { type: "integer" },
+            monthlyQuota: { type: "integer" },
+            purchasable: { type: "boolean" },
+          },
+        },
+        Account: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            name: { type: "string" },
+            email: { type: ["string", "null"] },
+            plan: { type: "string" },
+            status: { type: "string", enum: ["active", "suspended"] },
+            limits: ref("Limits"),
+            billing: { type: "object", properties: { customerLinked: { type: "boolean" }, subscriptionActive: { type: "boolean" } } },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        ApiKey: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            prefix: { type: "string", description: "Public identifier, safe to log." },
+            name: { type: ["string", "null"] },
+            last4: { type: "string" },
+            status: { type: "string", enum: ["active", "revoked"] },
+            createdAt: { type: "string", format: "date-time" },
+            expiresAt: { type: ["string", "null"], format: "date-time" },
+            revokedAt: { type: ["string", "null"], format: "date-time" },
+          },
+        },
+        IssuedApiKey: {
+          allOf: [ref("ApiKey"), { type: "object", properties: { secret: { type: "string", description: "Shown once. Store it now." } } }],
+        },
+        Usage: {
+          type: "object",
+          properties: {
+            accountId: { type: "string" },
+            plan: { type: "string" },
+            period: { type: "string", examples: ["2026-12"] },
+            quota: {
+              type: "object",
+              properties: {
+                limit: { type: "integer" },
+                used: { type: "integer" },
+                remaining: { type: "integer" },
+                resetsAt: { type: "string", format: "date-time" },
+              },
+            },
+            rateLimit: ref("Limits"),
+            breakdown: {
+              type: "object",
+              description: "Per-route metering from Analytics Engine when `breakdown=true` (lags by about a minute).",
+            },
+          },
+        },
+      },
+    },
+    paths: {
+      "/v1/health": {
+        get: { summary: "Service health", responses: { "200": { description: "Healthy" }, "503": { description: "Unhealthy", content: jsonContent(ref("Error")) } } },
+      },
+      "/v1/openapi.json": { get: { summary: "This document", responses: { "200": { description: "OpenAPI 3.1" } } } },
+      "/v1/plans": {
+        get: { summary: "List plans and their limits", responses: { "200": { description: "Plans", content: jsonContent({ type: "object", properties: { data: { type: "array", items: ref("Plan") } } }) } } },
+      },
+      "/v1/account": { get: keyOp("The calling key's account", { type: "object", properties: { account: ref("Account"), keyId: { type: "string" } } }) },
+      "/v1/usage": {
+        get: keyOp("Exact quota usage this month, with optional per-route metering", ref("Usage"), {
+          parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
+        }),
+      },
+      "/v1/keys": {
+        get: keyOp("List the account's keys", { type: "object", properties: { data: { type: "array", items: ref("ApiKey") } } }),
+        post: keyOp("Create a key (max 10 active)", { type: "object", properties: { key: ref("IssuedApiKey") } }, body({ type: "object", properties: { name: { type: "string", maxLength: 100 } } }, false), "201"),
+      },
+      "/v1/keys/{keyId}/rotate": {
+        post: keyOp(
+          "Replace a key; the old one keeps working for graceSeconds (default 86400, 0 revokes now)",
+          { type: "object", properties: { key: ref("IssuedApiKey"), previousKey: { type: "object" } } },
+          { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
+          "201",
+        ),
+      },
+      "/v1/keys/{keyId}": {
+        delete: keyOp("Revoke a key (takes effect everywhere within 10 seconds)", { type: "object", properties: { key: ref("ApiKey") } }, { parameters: [keyIdParam] }),
+      },
+      "/v1/billing/checkout": {
+        post: keyOp(
+          "Start a Stripe Checkout session for a paid plan (test mode only)",
+          { type: "object", properties: { checkoutUrl: { type: "string" }, sessionId: { type: "string" } } },
+          body({
+            type: "object",
+            required: ["plan", "successUrl", "cancelUrl"],
+            properties: { plan: { type: "string", enum: ["starter", "pro", "business"] }, successUrl: { type: "string", format: "uri" }, cancelUrl: { type: "string", format: "uri" } },
+          }),
+          "201",
+        ),
+      },
+      "/v1/billing/webhook": {
+        post: { summary: "Stripe webhook (signature verified, idempotent per event id)", responses: { "200": { description: "Received" }, "400": { description: "Bad signature", content: jsonContent(ref("Error")) } } },
+      },
+      "/v1/admin/accounts": {
+        post: adminOp(
+          "Create an account and its first key",
+          { type: "object", properties: { account: ref("Account"), key: ref("IssuedApiKey") } },
+          body({
+            type: "object",
+            required: ["name"],
+            properties: {
+              name: { type: "string" },
+              email: { type: "string" },
+              plan: { type: "string", enum: ["free", "starter", "pro", "business", "internal"] },
+              requestsPerMinute: { type: ["integer", "null"] },
+              monthlyQuota: { type: ["integer", "null"] },
+            },
+          }),
+          "201",
+        ),
+      },
+      "/v1/admin/accounts/{accountId}": {
+        get: adminOp("Get an account and its keys", { type: "object" }, { parameters: [accountIdParam] }),
+        patch: adminOp("Change plan, status or limit overrides", { type: "object", properties: { account: ref("Account") } }, { parameters: [accountIdParam], ...body({ type: "object" }) }),
+      },
+      "/v1/admin/accounts/{accountId}/keys": {
+        post: adminOp("Issue a key for an account", { type: "object", properties: { key: ref("IssuedApiKey") } }, { parameters: [accountIdParam] }, "201"),
+      },
+      "/v1/admin/accounts/{accountId}/keys/{keyId}": {
+        delete: adminOp("Revoke an account's key", { type: "object", properties: { key: ref("ApiKey") } }, { parameters: [accountIdParam, keyIdParam] }),
+      },
+    },
+  };
+}

@@ -1,0 +1,27 @@
+import type { AccountLimiter } from "./limiter";
+
+export interface WorkerEnv {
+  DB: D1Database;
+  DATA: R2Bucket;
+  REFRESH_QUEUE: Queue;
+  METERING: AnalyticsEngineDataset;
+  LIMITER: DurableObjectNamespace<AccountLimiter>;
+  BUILD_COMMIT: string;
+  /** `test` on local and staging, `live` on production. Keys carry it and must match. */
+  KEY_ENV: "test" | "live";
+  /** Analytics Engine dataset bound to METERING, for SQL readback. */
+  METERING_DATASET: string;
+  /** Cloudflare account that owns the dataset, for SQL readback. */
+  CF_ACCOUNT_ID?: string;
+  /** Secret: Cloudflare API token with Account Analytics Read only. */
+  CF_ANALYTICS_TOKEN?: string;
+  /** Secret: SHA-256 hex of the operator token for /v1/admin. Unset disables admin routes. */
+  ADMIN_TOKEN_SHA256?: string;
+  /** Secret: Stripe TEST secret key (sk_test_/rk_test_). Live keys are refused in code. */
+  STRIPE_SECRET_KEY?: string;
+  /** Secret: Stripe webhook signing secret (whsec_). */
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_STARTER?: string;
+  STRIPE_PRICE_PRO?: string;
+  STRIPE_PRICE_BUSINESS?: string;
+}
