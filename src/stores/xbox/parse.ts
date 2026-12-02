@@ -1,14 +1,8 @@
-import {
-  editionFromTitle,
-  isRecord,
-  parseJson,
-  pricedOffer,
-  type Offer,
-  type OfferKind,
-  type OfferMeta,
-  type ParseResult,
-} from "../shared";
+import type { Offer, OfferMeta, ParseResult } from "../../prices/types";
+import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import { XBOX_PASSES, type XboxMarket } from "./plan";
+
+type OfferKind = NonNullable<OfferMeta["kind"]>;
 
 /** Microsoft's "no end" sentinel year in availability and price end dates. */
 const OPEN_ENDED_YEAR = 9998;
@@ -36,7 +30,7 @@ interface CatalogPrice {
 }
 
 /**
- * Prices from a displaycatalog `fieldsTemplate=browse` response.
+ * Prices from a displaycatalog `fieldsTemplate=browse` response (the canary's second source).
  *
  * A product can carry several Purchase availabilities: the public offer and member-only ones
  * (EA Play, Game Pass discounts) that the full template marks `RemediationRequired`. The browse
@@ -137,26 +131,20 @@ export function parseEmeraldDate(value: unknown): number | null {
   return Date.UTC(year, month - 1, day, hour, minute, second);
 }
 
-export interface SubscriptionAvailability {
-  productId: string;
-  /** Subscription names (Game Pass tiers, EA Play, Ubisoft+) that include this product. */
-  passes: string[];
-}
-
 export interface EmeraldPage extends ParseResult {
   /** The listing's total item count, used to plan the remaining pages. */
   total?: number;
   /** Product ids in listing order, so a sweep can detect a short or shifted page. */
   productIds: string[];
-  subscriptions: SubscriptionAvailability[];
 }
 
 /**
- * One emerald browse page (sale or Game Pass listing). Uses the public offer (eligibility
- * `None`); member-only prices are never sold as the store price.
+ * One emerald browse page (full catalog, sale or Game Pass listing). Uses the public offer
+ * (eligibility `None`); member-only prices are never sold as the store price. Game Pass tiers and
+ * partner subscriptions that include a product go in `meta.subscriptions`.
  */
 export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPage {
-  const page: EmeraldPage = { offers: [], rejected: [], productIds: [], subscriptions: [] };
+  const page: EmeraldPage = { offers: [], rejected: [], productIds: [] };
   const json = parseJson(body);
   const channel = isRecord(json) && isRecord(json.channels) ? json.channels.BROWSE : undefined;
   if (!isRecord(json) || !isRecord(channel) || !Array.isArray(json.productSummaries)) {
@@ -174,12 +162,6 @@ export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPag
     const productId = summary.productId;
     page.productIds.push(productId);
 
-    const passIds = Array.isArray(summary.includedWithPassesProductIds) ? summary.includedWithPassesProductIds : [];
-    const passes = passIds.flatMap((id) => (typeof id === "string" && Object.hasOwn(XBOX_PASSES, id) ? [XBOX_PASSES[id]] : []));
-    if (passes.length > 0) {
-      page.subscriptions.push({ productId, passes });
-    }
-
     const outcome = parseEmeraldSummary(productId, summary, market);
     if (typeof outcome === "string") {
       page.rejected.push({ productId, reason: outcome });
@@ -193,6 +175,11 @@ export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPag
 function parseEmeraldSummary(productId: string, summary: Record<string, unknown>, market: XboxMarket): Offer | string {
   const title = typeof summary.title === "string" ? summary.title : "";
   const meta = metaFor(summary.productKind, title);
+  const passIds = Array.isArray(summary.includedWithPassesProductIds) ? summary.includedWithPassesProductIds : [];
+  const passes = passIds.flatMap((id) => (typeof id === "string" && Object.hasOwn(XBOX_PASSES, id) ? [XBOX_PASSES[id]] : []));
+  if (passes.length > 0) {
+    meta.subscriptions = [...new Set(passes)].sort();
+  }
   const prices = isRecord(summary.specificPrices) ? summary.specificPrices.purchaseable : undefined;
   if (!Array.isArray(prices)) {
     return "malformed_prices";

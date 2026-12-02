@@ -1,0 +1,260 @@
+{
+ "Products": [
+  {
+   "ProductId": "9P8RQH67TTT1",
+   "ProductKind": "Game",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "Grand Theft Auto V (Xbox One & Xbox Series X|S)"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 19.99,
+         "MSRP": 39.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 31.99,
+         "MSRP": 39.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 19.99,
+         "MSRP": 39.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 31.99,
+         "MSRP": 39.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

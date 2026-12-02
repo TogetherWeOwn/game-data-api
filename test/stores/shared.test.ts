@@ -1,22 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discountPercent, editionFromTitle, majorToMinor, pricedOffer } from "../../src/stores/shared";
-
-describe("majorToMinor", () => {
-  it("scales by the currency's ISO exponent", () => {
-    expect(majorToMinor(19.99, "USD")).toBe(1999);
-    expect(majorToMinor(0.29, "EUR")).toBe(29);
-    expect(majorToMinor(12280, "JPY")).toBe(12280);
-    expect(majorToMinor(174.5, "BRL")).toBe(17450);
-  });
-
-  it("refuses amounts that are not exact, negative, or in an unknown currency", () => {
-    expect(majorToMinor(12280.5, "JPY")).toBeNull();
-    expect(majorToMinor(1.999, "USD")).toBeNull();
-    expect(majorToMinor(-1, "USD")).toBeNull();
-    expect(majorToMinor(1, "XYZ")).toBeNull();
-    expect(majorToMinor(Number.NaN, "USD")).toBeNull();
-  });
-});
+import { discountPercent, editionFromTitle, pricedOffer } from "../../src/stores/shared";
 
 describe("discountPercent", () => {
   it("rounds and never reports 0 for a real discount", () => {
@@ -27,6 +10,11 @@ describe("discountPercent", () => {
 });
 
 describe("pricedOffer", () => {
+  it("keeps yen whole and rejects amounts that are not exact", () => {
+    expect(pricedOffer("x", "JPY", 12280, { major: 4900, endsAt: 1 }, {})).toMatchObject({ initialMinor: 12280, finalMinor: 4900, saleEndsAt: 1 });
+    expect(pricedOffer("x", "JPY", 12280.5, null, {})).toBe("inexact_minor_units");
+  });
+
   it("drops the end date when there is no discount and rejects a sale above the regular price", () => {
     expect(pricedOffer("x", "USD", 9.99, { major: 9.99, endsAt: 5 }, {})).toMatchObject({ saleEndsAt: null, discountPercent: 0 });
     expect(pricedOffer("x", "USD", 9.99, { major: 10.99, endsAt: null }, {})).toBe("inconsistent_discount");

@@ -1,83 +1,7 @@
-/**
- * Helpers shared by the store price adapters under src/stores/.
- *
- * The Offer, ParseResult and Region shapes mirror GAME-PRICE-CORE's src/prices/types.ts so the
- * adapters drop into its engine unchanged; once that lands on main these local copies are
- * replaced by imports from it.
- */
+import { majorToMinor } from "../prices/money";
+import type { OfferMeta, PricedOffer } from "../prices/types";
 
-export type OfferKind = "game" | "dlc" | "bundle" | "edition" | "software";
-
-export interface OfferMeta {
-  title?: string;
-  kind?: OfferKind;
-  /** The edition named in the store's title ("Deluxe Edition"); each edition is its own product. */
-  edition?: string;
-}
-
-export interface PricedOffer {
-  productId: string;
-  status: "priced";
-  currency: string;
-  initialMinor: number;
-  finalMinor: number;
-  discountPercent: number;
-  /** When the current discount ends (epoch ms), where the store says. */
-  saleEndsAt?: number | null;
-  meta?: OfferMeta;
-}
-
-export interface UnpricedOffer {
-  productId: string;
-  status: "no_price" | "unavailable";
-  meta?: OfferMeta;
-}
-
-export type Offer = PricedOffer | UnpricedOffer;
-
-export interface ParseResult {
-  offers: Offer[];
-  rejected: { productId: string; reason: string }[];
-}
-
-export interface Region {
-  /** Lower-case ISO 3166-1 alpha-2 country code. */
-  code: string;
-  currency: string;
-}
-
-/** One HTTP request in a fetch plan. `key` is stable across sweeps and names the page's check row. */
-export interface PlannedRequest {
-  key: string;
-  url: string;
-  init?: { method: "POST"; headers: Record<string, string>; body: string };
-}
-
-const CURRENCY_EXPONENT: Readonly<Record<string, number>> = {
-  USD: 2,
-  GBP: 2,
-  EUR: 2,
-  JPY: 0,
-  BRL: 2,
-  CAD: 2,
-  AUD: 2,
-  MXN: 2,
-  KRW: 0,
-};
-
-/**
- * Converts a decimal amount in the major unit (19.99, or JPY 12280.0) into ISO minor units.
- * Returns null for an unknown currency or an amount that is not exact in that currency, so a
- * malformed price is never rounded into a plausible wrong one.
- */
-export function majorToMinor(amount: number, currency: string): number | null {
-  if (!Object.hasOwn(CURRENCY_EXPONENT, currency) || !Number.isFinite(amount) || amount < 0) {
-    return null;
-  }
-  const scaled = amount * 10 ** CURRENCY_EXPONENT[currency];
-  const minor = Math.round(scaled);
-  return Math.abs(scaled - minor) < 1e-6 && Number.isSafeInteger(minor) ? minor : null;
-}
+/** Helpers shared by the store price adapters under src/stores/. */
 
 /** Whole-number discount from minor units; never 0 while the final price is below the initial. */
 export function discountPercent(initialMinor: number, finalMinor: number): number {
@@ -89,7 +13,7 @@ export function discountPercent(initialMinor: number, finalMinor: number): numbe
 
 /**
  * Builds a priced offer from major-unit amounts, or returns the rejection reason.
- * `sale` is the discounted price and its end; omitted or null means no discount.
+ * `sale` is the discounted price and its end; null means no discount.
  */
 export function pricedOffer(
   productId: string,
