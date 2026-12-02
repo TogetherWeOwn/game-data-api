@@ -12,7 +12,8 @@ import {
   displayCatalogUrl,
   emeraldBrowseEntry,
   emeraldEntryPage,
-  emeraldFollowPages,
+  entrySkip,
+  nextContinuation,
   fullSweepRequestCount,
   hotSweepRequestCount,
   xboxMarket,
@@ -26,33 +27,42 @@ function body(entry: PlanEntry): Record<string, unknown> {
 }
 
 describe("Xbox emerald plan", () => {
-  it("plans page 0 as a title-sorted POST and later pages from the reported total", () => {
-    const first = emeraldBrowseEntry("sale", US, 0);
+  const token = (value: object) => btoa(JSON.stringify(value));
+
+  it("plans page 0 as a title-sorted POST with no continuation", () => {
+    const first = emeraldBrowseEntry("sale", US);
+    expect(first.key).toBe("xbox:sale:us:p0");
     expect(first.url).toBe("https://emerald.xboxservices.com/xboxcomfd/browse?locale=en-US");
     expect(first.init?.method).toBe("POST");
     expect(first.init?.headers?.["ms-cv"]).toBeTruthy();
     const filters = JSON.parse(atob(body(first).Filters as string));
     expect(filters).toMatchObject({ orderby: { choices: [{ id: "Title Asc" }] }, Price: { choices: [{ id: "OnSale" }] } });
     expect(body(first).EncodedCT).toBeUndefined();
-
-    const rest = emeraldFollowPages("sale", US, 2769);
-    expect(rest).toHaveLength(110);
-    expect(rest.at(-1)?.key).toBe("xbox:sale:us:p110");
-    expect(JSON.parse(atob(body(rest.at(-1) as PlanEntry).EncodedCT as string))).toEqual({
-      HasMore: true,
-      SkipCount: 2750,
-      TotalCount: 2769,
-    });
+    expect(() => emeraldBrowseEntry("sale", JP)).toThrow(RangeError);
   });
 
-  it("never plans past the end (emerald wraps to page 0) or a sale sweep where the filter is ignored", () => {
-    expect(() => emeraldBrowseEntry("sale", US, 111, 2769)).toThrow(RangeError);
-    expect(() => emeraldBrowseEntry("all", US, 1)).toThrow(RangeError);
-    expect(() => emeraldBrowseEntry("sale", JP, 0)).toThrow(RangeError);
+  it("follows emerald's own continuation, whose skip also counts hidden items", () => {
+    const ct = token({ HasMore: true, SkipCount: 58, TotalCount: 2769, PreviousPageProductIds: ["9NJ6F163VF8C"] });
+    const next = nextContinuation(ct, 1, 29);
+    expect(next).toEqual({ page: 2, token: ct });
+    const entry = emeraldBrowseEntry("sale", US, next ?? undefined);
+    expect(entry.key).toBe("xbox:sale:us:p2");
+    expect(body(entry).EncodedCT).toBe(ct);
+    expect(entrySkip(entry)).toBe(58);
+    expect(entrySkip(emeraldBrowseEntry("sale", US))).toBe(0);
+  });
+
+  it("stops at the end, and on a token that would wrap or stand still", () => {
+    expect(nextContinuation(token({ HasMore: false, SkipCount: 2775, TotalCount: 2769 }), 110, 2750)).toBeNull();
+    expect(nextContinuation(token({ HasMore: true, SkipCount: 2775, TotalCount: 2769 }), 110, 2750)).toBeNull();
+    expect(nextContinuation(token({ HasMore: true, SkipCount: 25, TotalCount: 2769 }), 5, 125)).toBeNull();
+    expect(nextContinuation(token({ HasMore: true, SkipCount: 125, TotalCount: 2769 }), 5, 125)).toBeNull();
+    expect(nextContinuation("not base64 json", 0, 0)).toBeNull();
+    expect(nextContinuation(undefined, 0, 0)).toBeNull();
   });
 
   it("reads the listing and page back from an entry key", () => {
-    expect(emeraldEntryPage(emeraldBrowseEntry("gamepass", US, 3, 1005))).toEqual({ listing: "gamepass", page: 3 });
+    expect(emeraldEntryPage(emeraldBrowseEntry("gamepass", US))).toEqual({ listing: "gamepass", page: 0 });
     expect(emeraldEntryPage({ key: "xbox:canary:dc:9NJ6F163VF8C", url: "https://x" })).toBeNull();
   });
 
@@ -144,13 +154,13 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
 });
 
 describe("Xbox adapter", () => {
-  it("sweeps the full catalog and plans the remaining pages from page 0", () => {
+  it("sweeps the full catalog one chained page at a time", () => {
     const [first] = xboxAdapter.listingPlan(US);
     expect(first.key).toBe("xbox:all:us:p0");
     const result = xboxAdapter.parseListing(JSON.stringify(allJp), JP, xboxAdapter.listingPlan(JP)[0]);
-    expect(result.next).toHaveLength(Math.ceil(17746 / 25) - 1);
-    expect(result.next?.[0].key).toBe("xbox:all:jp:p1");
-    // A follow-up page does not plan more pages.
+    expect(result.next?.map((e) => e.key)).toEqual(["xbox:all:jp:p1"]);
+    expect(body(result.next?.[0] as PlanEntry).EncodedCT).toBe(allJp.channels.BROWSE.encodedCT);
+    // The same continuation read from a later page does not point one page further: stop.
     expect(xboxAdapter.parseListing(JSON.stringify(allJp), JP, result.next?.[0] as PlanEntry).next).toBeUndefined();
   });
 

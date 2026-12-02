@@ -5,7 +5,8 @@ import {
   displayCatalogUrl,
   emeraldBrowseEntry,
   emeraldEntryPage,
-  emeraldFollowPages,
+  entrySkip,
+  nextContinuation,
   PRODUCT_ID,
   XBOX_MARKETS,
   xboxMarket,
@@ -30,14 +31,14 @@ export const xboxAdapter: ListingStoreAdapter = {
   hotSweepEveryMs: 3 * HOUR_MS,
 
   listingPlan(region: Region): PlanEntry[] {
-    return [emeraldBrowseEntry("all", xboxMarket(region), 0)];
+    return [emeraldBrowseEntry("all", xboxMarket(region))];
   },
 
   hotListingPlan(region: Region): PlanEntry[] {
     const market = xboxMarket(region);
-    const plan = [emeraldBrowseEntry("gamepass", market, 0)];
+    const plan = [emeraldBrowseEntry("gamepass", market)];
     if (market.saleFilter) {
-      plan.unshift(emeraldBrowseEntry("sale", market, 0));
+      plan.unshift(emeraldBrowseEntry("sale", market));
     }
     return plan;
   },
@@ -46,16 +47,18 @@ export const xboxAdapter: ListingStoreAdapter = {
     const market = xboxMarket(region);
     const page = parseEmeraldBrowse(body, market);
     const position = emeraldEntryPage(entry);
+    // Each page queues the next from the continuation it returned (see plan.ts).
+    const sentSkip = entrySkip(entry);
+    const continuation =
+      position === null || sentSkip === null ? null : nextContinuation(page.continuation, position.page, sentSkip);
     const next =
-      position !== null && position.page === 0 && page.total !== undefined
-        ? emeraldFollowPages(position.listing, market, page.total)
-        : undefined;
+      position !== null && continuation !== null ? [emeraldBrowseEntry(position.listing, market, continuation)] : undefined;
     return { offers: page.offers, rejected: page.rejected, total: page.total, next };
   },
 
   async canary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
     const failures: string[] = [];
-    const listing = parseEmeraldBrowse(await read(emeraldBrowseEntry("sale", US, 0)), US);
+    const listing = parseEmeraldBrowse(await read(emeraldBrowseEntry("sale", US)), US);
     const parsed = listing.offers.length + listing.rejected.length;
     if (!listing.total || listing.offers.length === 0) {
       failures.push("sale listing returned no products");

@@ -136,6 +136,8 @@ export interface EmeraldPage extends ParseResult {
   total?: number;
   /** Product ids in listing order, so a sweep can detect a short or shifted page. */
   productIds: string[];
+  /** The continuation emerald returned for the next page, if any. */
+  continuation?: unknown;
 }
 
 /**
@@ -154,6 +156,7 @@ export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPag
   if (typeof channel.totalItems === "number") {
     page.total = channel.totalItems;
   }
+  page.continuation = channel.encodedCT;
 
   for (const summary of json.productSummaries) {
     if (!isRecord(summary) || typeof summary.productId !== "string") {

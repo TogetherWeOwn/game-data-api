@@ -9,7 +9,11 @@ import type { PlanEntry, Region } from "../../prices/types";
  *   catalog (~18k games per market, Title Asc) is the daily sweep; the sale listing (`Price=OnSale`)
  *   and the Game Pass Ultimate listing are the HOT sweep. Locales ja-JP and pt-BR return 400, but
  *   en-JP and en-BR serve JPY and BRL; en-JP ignores the sale filter, so JP has no HOT sale sweep.
- *   Asking for a page past the total wraps to page 0, so pages are only planned below the total.
+ *   Pages are chained through the continuation each response returns. Emerald's skip counts items
+ *   it hides as well as the 25 it returns (page 0 of en-JP returns SkipCount 29), so pages cannot
+ *   be planned up front: a built `page * 25` token gave 111 repeats in 5,000 products, chained none.
+ *   A skip past the total wraps to page 0, so a continuation is followed only while its skip grows
+ *   and stays below the total, which also bounds the chain.
  * - displaycatalog.mp.microsoft.com `products?bigIds=` (GET, up to 100 ids) is a second official
  *   source, used by the canary to cross-check a HOT product's listed price.
  * - The old reco-public deals list is retired by Microsoft (DNS points to `ust-deprecated`).
@@ -83,11 +87,14 @@ export function emeraldPageCount(total: number): number {
   return Math.ceil(total / EMERALD_PAGE_SIZE);
 }
 
-/**
- * One emerald browse page. Page 0 has no continuation; later pages carry one built from the total
- * page 0 reported. Emerald requires all three continuation fields.
- */
-export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, page: number, total?: number): PlanEntry {
+/** A continuation emerald returned, and the page it leads to. */
+export interface EmeraldContinuation {
+  page: number;
+  token: string;
+}
+
+/** One emerald browse page: page 0 without a continuation, later pages with the one page N-1 returned. */
+export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, continuation?: EmeraldContinuation): PlanEntry {
   if (listing === "sale" && !market.saleFilter) {
     throw new RangeError(`emerald ignores the sale filter in ${market.locale}`);
   }
@@ -97,14 +104,11 @@ export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, pag
     ChannelKeyToBeUsedInResponse: "BROWSE",
     ChannelId: "",
   };
-  if (page > 0) {
-    if (total === undefined || page >= emeraldPageCount(total)) {
-      throw new RangeError(`page ${page} is past the listing's end`);
-    }
-    body.EncodedCT = base64Json({ HasMore: true, SkipCount: page * EMERALD_PAGE_SIZE, TotalCount: total });
+  if (continuation !== undefined) {
+    body.EncodedCT = continuation.token;
   }
   return {
-    key: `xbox:${listing}:${market.code}:p${page}`,
+    key: `xbox:${listing}:${market.code}:p${continuation?.page ?? 0}`,
     url: `https://emerald.xboxservices.com/xboxcomfd/browse?locale=${market.locale}`,
     init: {
       method: "POST",
@@ -123,13 +127,55 @@ export function emeraldEntryPage(entry: PlanEntry): { listing: XboxListing; page
   return { listing: match[1] as XboxListing, page: Number(match[2]) };
 }
 
-/** Every page after page 0, once page 0 has reported the listing's total. */
-export function emeraldFollowPages(listing: XboxListing, market: XboxMarket, total: number): PlanEntry[] {
-  const pages: PlanEntry[] = [];
-  for (let page = 1; page < emeraldPageCount(total); page++) {
-    pages.push(emeraldBrowseEntry(listing, market, page, total));
+function decodeContinuation(token: unknown): Record<string, unknown> | null {
+  if (typeof token !== "string" || token.length > 8192) {
+    return null;
   }
-  return pages;
+  try {
+    const decoded: unknown = JSON.parse(atob(token));
+    return typeof decoded === "object" && decoded !== null ? (decoded as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The skip an entry this module built sends (0 for page 0), or null if it cannot be read. */
+export function entrySkip(entry: PlanEntry): number | null {
+  let sent: unknown;
+  try {
+    sent = JSON.parse(entry.init?.body ?? "{}");
+  } catch {
+    return null;
+  }
+  const token = typeof sent === "object" && sent !== null ? (sent as Record<string, unknown>).EncodedCT : undefined;
+  if (token === undefined) {
+    return 0;
+  }
+  const skip = decodeContinuation(token)?.SkipCount;
+  return typeof skip === "number" ? skip : null;
+}
+
+/**
+ * The continuation to follow after a page that was asked for with `sentSkip` as page `page`, or
+ * null when the listing is done or the token would not move forward below the total (a wrapped or
+ * garbled token).
+ */
+export function nextContinuation(token: unknown, page: number, sentSkip: number): EmeraldContinuation | null {
+  const decoded = decodeContinuation(token);
+  if (decoded === null) {
+    return null;
+  }
+  const { HasMore, SkipCount, TotalCount } = decoded;
+  if (
+    HasMore !== true ||
+    typeof SkipCount !== "number" ||
+    typeof TotalCount !== "number" ||
+    SkipCount <= sentSkip ||
+    SkipCount >= TotalCount
+  ) {
+    return null;
+  }
+  return { page: page + 1, token: token as string };
 }
 
 export function displayCatalogUrl(productIds: readonly string[], market: XboxMarket): string {
