@@ -204,7 +204,7 @@ export function openApiDocument() {
       },
       "/v1/keys/{keyId}/rotate": {
         post: keyOp(
-          "Replace a key; the old one keeps working for graceSeconds (default 86400). With 0 it stops at once for new requests and everywhere within 10 seconds. Revoking a replacement also ends its predecessor's grace.",
+          "Replace a key; the old one keeps working for graceSeconds (default 86400). With 0 the limiter stops it at once, and every isolate stops it within 10 seconds (30 if the limiter update fails). Revoking a replacement also ends its predecessor's grace.",
           { type: "object", properties: { key: ref("IssuedApiKey"), previousKey: { type: "object" } } },
           { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
           "201",
@@ -213,7 +213,7 @@ export function openApiDocument() {
       },
       "/v1/keys/{keyId}": {
         delete: keyOp(
-          "Revoke a key (takes effect everywhere within 10 seconds)",
+          "Revoke a key (takes effect everywhere within 10 seconds, 30 if the limiter update fails)",
           { type: "object", properties: { key: ref("ApiKey") } },
           { parameters: [keyIdParam] },
           "200",
@@ -230,7 +230,7 @@ export function openApiDocument() {
             properties: { plan: { type: "string", enum: ["starter", "pro", "business"] }, successUrl: { type: "string", format: "uri" }, cancelUrl: { type: "string", format: "uri" } },
           }),
           "201",
-          { "503": { description: "Billing is not configured (`billing_unavailable`).", content: jsonContent(ref("Error")) } },
+          { "503": { description: "Billing is not configured (`billing_unavailable`).", content: jsonContent(ref("Error")) }, ...conflict("`subscription_exists`, `internal_account`") },
         ),
       },
       "/v1/billing/webhook": {

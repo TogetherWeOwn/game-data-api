@@ -120,11 +120,6 @@ async function health(c: BaseContext): Promise<Response> {
 
 async function getUsage(c: RouteContext): Promise<Response> {
   const { principal, env } = c;
-  // Not on the hot path, so check D1 directly: a cached principal may predate a revoke or
-  // suspension whose limiter update failed.
-  if (!(await keyIsActive(env.DB, principal.keyId))) {
-    throw new HttpError(401, "api_key_revoked", "This API key is no longer active", { "WWW-Authenticate": 'Bearer realm="game-data-api"' });
-  }
   const snapshot = await limiterStub(env, principal.accountId).usage(
     principal.keyId,
     { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
@@ -138,6 +133,11 @@ async function getUsage(c: RouteContext): Promise<Response> {
   if (snapshot.limited) {
     const retryAfter = String(Math.max(1, Math.ceil(snapshot.limited.retryAfterMs / 1000)));
     throw new HttpError(429, "rate_limited", "Too many usage reads; try again shortly", { "Retry-After": retryAfter });
+  }
+  // After the read throttle, check D1 directly: a cached principal may predate a revoke or
+  // suspension whose limiter update failed.
+  if (!(await keyIsActive(env.DB, principal.keyId))) {
+    throw new HttpError(401, "api_key_revoked", "This API key is no longer active", { "WWW-Authenticate": 'Bearer realm="game-data-api"' });
   }
   const analyticsConfig = { accountId: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET };
   let breakdown: unknown = { available: analyticsConfigured(analyticsConfig) };
@@ -229,9 +229,10 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
               `UPDATE accounts SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ?,
                  revision = revision + 1, billing_event_at = ?, updated_at = ?
                WHERE id = ? AND plan != 'internal' AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
+                 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
                  AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL)`,
             )
-            .bind(access.plan, change.customerId, change.subscriptionId, event.created, now, accountId, change.customerId, change.sessionId, accountId),
+            .bind(access.plan, change.customerId, change.subscriptionId, event.created, now, accountId, change.customerId, change.subscriptionId, change.sessionId, accountId),
           // Each session links once.
           db.prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL").bind(now, change.sessionId),
         ]
@@ -255,6 +256,21 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
     throw error;
   }
   const applied = results[1].meta.changes === 1;
+  if (applied && change.kind === "link") {
+    // A cancellation webhook that raced this one returned before the link existed. Stripe's
+    // state already reflects it, so read it once more now that the link is committed.
+    const latest = accessFor(config, await fetchSubscription(config, change.subscriptionId));
+    if (latest && (latest.ended || latest.plan !== access.plan)) {
+      await db
+        .prepare(
+          `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+             revision = revision + 1, updated_at = ?
+           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'`,
+        )
+        .bind(latest.plan, latest.ended ? 1 : 0, new Date().toISOString(), accountId, change.subscriptionId)
+        .run();
+    }
+  }
   if (applied) {
     const account = await db.prepare("SELECT * FROM accounts WHERE id = ?").bind(accountId).first<AccountRow>();
     if (account) await syncLimiter(c.env, account);
@@ -328,6 +344,9 @@ export const routes: Route[] = [
       if (!checkoutEnabled(config)) throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
       const account = await requireAccount(c.env.DB, c.principal.accountId);
       if (account.plan === "internal") throw new HttpError(409, "internal_account", "Internal accounts are not billed");
+      // One subscription per account: plan changes go through that subscription, so a
+      // delayed Checkout can never replace a newer one.
+      if (account.stripe_subscription_id) throw new HttpError(409, "subscription_exists", "This account already has a subscription");
       const session = await createCheckoutSession(config, {
         accountId: account.id,
         stripeCustomerId: account.stripe_customer_id,

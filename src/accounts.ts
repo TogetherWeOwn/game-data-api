@@ -211,27 +211,32 @@ export async function revokeKey(
 ): Promise<{ key: KeySummaryRow; endedPredecessors: string[] }> {
   const now = new Date().toISOString();
   const caller = actorCondition(actor, now);
-  const target = `id = ? AND account_id = ? AND status = 'active' AND ${caller.sql}`;
-  const targetBinds = [keyId, accountId, ...caller.binds];
-  const [predecessors, revoke] = await db.batch([
-    db
-      .prepare(
-        `UPDATE api_keys SET expires_at = ?
-         WHERE rotated_to = ? AND account_id = ? AND status = 'active' AND expires_at > ?
-           AND EXISTS (SELECT 1 FROM api_keys WHERE ${target})
-         RETURNING id`,
-      )
-      .bind(now, keyId, accountId, now, ...targetBinds),
-    db.prepare(`UPDATE api_keys SET status = 'revoked', revoked_at = ? WHERE ${target}`).bind(now, ...targetBinds),
-  ]);
-  if (revoke.meta.changes !== 1) {
+  // One statement, so the caller check and the target check are evaluated once, against the
+  // state before either row changes (SQLite evaluates the WHERE before applying the UPDATE),
+  // even when the caller is the predecessor whose grace this ends.
+  const result = await db
+    .prepare(
+      `UPDATE api_keys SET
+         status = CASE WHEN id = ? THEN 'revoked' ELSE status END,
+         revoked_at = CASE WHEN id = ? THEN ? ELSE revoked_at END,
+         expires_at = CASE WHEN id = ? THEN expires_at ELSE ? END
+       WHERE account_id = ? AND status = 'active'
+         AND (id = ? OR (rotated_to = ? AND expires_at > ?))
+         AND EXISTS (SELECT 1 FROM api_keys t WHERE t.id = ? AND t.account_id = ? AND t.status = 'active')
+         AND ${caller.sql}
+       RETURNING id`,
+    )
+    .bind(keyId, keyId, now, keyId, now, accountId, keyId, keyId, now, keyId, accountId, ...caller.binds)
+    .all<{ id: string }>();
+  const changed = result.results.map((row) => row.id);
+  if (!changed.includes(keyId)) {
     const row = await ownedKey(db, accountId, keyId);
     if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
     await explainCallerFailure(db, actor, now);
   }
   return {
     key: await ownedKey(db, accountId, keyId),
-    endedPredecessors: (predecessors.results as { id: string }[]).map((row) => row.id),
+    endedPredecessors: changed.filter((id) => id !== keyId),
   };
 }
 

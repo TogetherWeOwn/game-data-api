@@ -14,6 +14,8 @@ export interface BillingConfig {
 }
 
 /** The HTTP client for Stripe calls. Tests replace `fetch` to stand in for Stripe's API. */
+const STRIPE_TIMEOUT_MS = 5_000;
+
 export const stripeHttp: { fetch: typeof fetch } = { fetch: (input, init) => fetch(input, init) };
 
 export function assertTestModeKey(secretKey: string): void {
@@ -245,11 +247,19 @@ export async function fetchSubscription(
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
   }
   assertTestModeKey(secretKey);
-  const response = await fetcher(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
-    headers: { Authorization: `Bearer ${secretKey}` },
-  });
-  if (!response.ok) throw new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
-  const body = (await response.json()) as Record<string, unknown>;
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  let body: Record<string, unknown>;
+  try {
+    const response = await fetcher(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
+      headers: { Authorization: `Bearer ${secretKey}` },
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+    if (!response.ok) throw upstream();
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    // Timeouts, connection errors, bad JSON and HTTP errors are all retryable for Stripe.
+    throw upstream();
+  }
   if (body.livemode !== false || typeof body.customer !== "string" || typeof body.status !== "string") {
     throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
   }

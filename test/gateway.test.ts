@@ -305,6 +305,19 @@ describe("credential changes check the caller in the same write", () => {
     expect(end?.code).toBe("key_expired");
   });
 
+  it("a predecessor in grace can revoke its successor; both end atomically", async () => {
+    const account = await createAccount();
+    const rotated = (await (await call(`/v1/keys/${account.keyId}/rotate`, { key: account.key, method: "POST", body: JSON.stringify({ graceSeconds: 3600 }) })).json()) as { key: { id: string; secret: string } };
+    const response = await call(`/v1/keys/${rotated.key.id}`, { key: account.key, method: "DELETE" });
+    expect(response.status).toBe(200);
+    const rows = await env.DB.prepare("SELECT id, status, expires_at FROM api_keys WHERE account_id = ? ORDER BY id").bind(account.accountId).all<{ id: string; status: string; expires_at: string | null }>();
+    const byId = Object.fromEntries(rows.results.map((row) => [row.id, row]));
+    expect(byId[rotated.key.id].status).toBe("revoked");
+    expect(Date.parse(byId[account.keyId].expires_at as string)).toBeLessThanOrEqual(Date.now());
+    expect(await errorCode(await call("/v1/account", { key: account.key }))).toBe("api_key_expired");
+    expect(await errorCode(await call("/v1/account", { key: rotated.key.secret }))).toBe("api_key_revoked");
+  });
+
   it("usage checks the key in D1 even when the limiter never heard of the revoke", async () => {
     const account = await createAccount();
     expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
