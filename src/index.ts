@@ -1,4 +1,5 @@
 import { routes } from "./api";
+import { scheduleCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
 import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
@@ -15,7 +16,10 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
-    await runScheduler(env, controller.scheduledTime);
+    await Promise.all([
+      runScheduler(env, controller.scheduledTime),
+      scheduleCatalogRefresh(env, controller.scheduledTime),
+    ]);
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {

@@ -35,6 +35,7 @@ export default defineConfig({
         "src/{accounts,api,billing,env,http,index,metering,openapi}.ts": { statements: 95, branches: 90 },
         // Price engine floor, set just under what its tests measure (92 / 84 at introduction).
         "src/{queue.ts,prices/**}": { statements: 90, branches: 80 },
+        "src/catalog/**": { statements: 95, branches: 85 },
       },
     },
   },

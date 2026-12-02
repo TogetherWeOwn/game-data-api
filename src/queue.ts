@@ -1,3 +1,4 @@
+import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
@@ -17,6 +18,7 @@ type Handler = (body: never, env: WorkerEnv, deps: QueueDeps) => Promise<unknown
  * Handlers must be idempotent: Queues delivers at least once.
  */
 const HANDLERS: Record<string, Handler> = {
+  [CATALOG_REFRESH]: (_body, env) => runCatalogRefresh(env),
   "price.refresh": async (body: PriceRefreshMessage, env, deps) => {
     const adapter = adapterFor(body.store);
     if (adapter?.mode !== "batch") {

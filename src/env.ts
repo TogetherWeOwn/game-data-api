@@ -1,6 +1,8 @@
 import type { AccountLimiter } from "./limiter";
 
 export interface WorkerEnv {
+  IGDB_CLIENT_ID?: string;
+  IGDB_CLIENT_SECRET?: string;
   DB: D1Database;
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;

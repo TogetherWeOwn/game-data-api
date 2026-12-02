@@ -56,3 +56,22 @@ CI checks types, lint, Worker tests and a clean D1 migration on pull requests an
 The GitHub `staging` environment is restricted to `main`. It holds the `CLOUDFLARE_ACCOUNT_ID` and `STAGING_URL` variables and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets (`ADMIN_TOKEN_SHA256`, `CF_ANALYTICS_TOKEN`, and optionally `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`) are also staging environment secrets. CI uploads the ones that are set with `wrangler deploy --secrets-file`, and after health it smoke-tests the gateway. The Worker has dedicated D1, R2, Queue, Analytics Engine and Durable Object bindings. Wrangler's top-level config is for local development.
 
 Production has its own binding names in Wrangler. Provision and pin the production resources, configure the public route, and set up the protected production workflow as part of the first production release under the release gate in AGENTS.md.
+
+## Game catalog
+
+Use an API key in the `Authorization: Bearer` header for catalog requests.
+
+| Request | Result |
+| --- | --- |
+| `GET /v1/games/{id}` | Game ID, slug and external IDs |
+| `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
+| `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `igdb`, `epic`, `xbox`, `psn` or `eshop` |
+| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search. Requires the display entitlement. |
+
+Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game. The mapping response includes IGDB credit when it has an IGDB ID. Display that credit as “IDs: IGDB.com”.
+
+The internal display plan can add `?view=display` to a lookup. The additional `display` object includes its source, attribution and an `attribution-display-only` usage marker. Show the supplied credit with metadata. ID and mapping responses are the resale surface.
+
+The shared refresh queue seeds the keyless Steam storefront game index and GOG's public game catalog daily. Steam's legacy keyless `GetAppList` endpoint has been retired. IGDB uses bulk game and external-game queries and refreshes weekly. Staging and production each make at most one IGDB request per second with one in flight, leaving capacity for TWO web on the shared Twitch app. Steam and GOG mappings are seeded from their own listings and only join across stores when IGDB supplies the IDs. The refresh cursor and normalized page hashes live in D1. Health reports the state and mapping count from the most recent completed sweep per source.
+
+Set the company's shared Twitch app credentials as Wrangler secrets named `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` in the relevant environment. Keep copies in the matching protected GitHub environment. Without both secrets, health reports `disabled: no credentials` for IGDB and store refreshes proceed.

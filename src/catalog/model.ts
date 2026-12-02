@@ -1,0 +1,58 @@
+export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+export type StoreSource = "steam" | "gog";
+export type CatalogSource = StoreSource | "igdb";
+
+export interface ExternalId {
+  provider: Provider;
+  external_id: string;
+}
+
+export interface StoreGame {
+  external_id: string;
+  name: string;
+}
+
+export interface IgdbGame {
+  external_id: string;
+  name: string;
+  metadata: {
+    first_release_date: number | null;
+    genres: string[];
+    platforms: string[];
+  };
+  external_ids: ExternalId[];
+}
+
+export function isProvider(value: string): value is Provider {
+  return PROVIDERS.some((provider) => provider === value);
+}
+
+export function normalizeExternalId(provider: Provider, value: unknown): string | null {
+  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
+  if (provider === "igdb" || provider === "steam" || provider === "gog") {
+    return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
+  }
+  return /^[\w][\w.:/-]{0,199}$/.test(trimmed) ? trimmed : null;
+}
+
+export function externalKey(id: ExternalId): string {
+  return `${id.provider}:${id.external_id}`;
+}
+
+export function searchName(name: string): string {
+  return name.normalize("NFKC").trim().toLowerCase();
+}
+
+export function titleSlug(name: string): string {
+  return name
+    .normalize("NFKD")
+    .replace(/\p{Mark}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 72)
+    .replace(/-$/, "");
+}

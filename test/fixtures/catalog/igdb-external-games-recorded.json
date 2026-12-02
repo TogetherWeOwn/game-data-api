@@ -1,0 +1,47 @@
+[
+  {
+    "id": 11306,
+    "game": 1942,
+    "uid": "292030",
+    "external_game_source": {
+      "id": 1,
+      "name": "Steam"
+    }
+  },
+  {
+    "id": 78478,
+    "game": 1942,
+    "uid": "1207664663",
+    "external_game_source": {
+      "id": 5,
+      "name": "GOG"
+    }
+  },
+  {
+    "id": 211029,
+    "game": 1942,
+    "uid": "BR765873CQJD",
+    "external_game_source": {
+      "id": 11,
+      "name": "Microsoft"
+    }
+  },
+  {
+    "id": 2067884,
+    "game": 1942,
+    "uid": "1207664643",
+    "external_game_source": {
+      "id": 5,
+      "name": "GOG"
+    }
+  },
+  {
+    "id": 2176359,
+    "game": 1942,
+    "uid": "204794",
+    "external_game_source": {
+      "id": 36,
+      "name": "Playstation Store US"
+    }
+  }
+]

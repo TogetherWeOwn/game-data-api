@@ -1,4 +1,6 @@
 import { version } from "../package.json";
+import { catalogHealth } from "./catalog/refresh";
+import { catalogRoutes } from "./catalog/routes";
 import {
   accountView,
   createAccount,
@@ -105,18 +107,17 @@ function plansView() {
 }
 
 async function health(c: BaseContext): Promise<Response> {
-  let schemaVersion: number | null;
   try {
-    schemaVersion = await c.env.DB
+    const schemaVersion = await c.env.DB
       .prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")
       .first<number>("version");
+    if (schemaVersion === null) {
+      return errorResponse(503, "schema_unavailable", "Database schema is unavailable", {}, c.requestId);
+    }
+    return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog: await catalogHealth(c.env) });
   } catch {
     return errorResponse(503, "database_unavailable", "Database health check failed", {}, c.requestId);
   }
-  if (schemaVersion === null) {
-    return errorResponse(503, "schema_unavailable", "Database schema is unavailable", {}, c.requestId);
-  }
-  return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true });
 }
 
 async function getUsage(c: RouteContext): Promise<Response> {
@@ -289,6 +290,7 @@ function parseGrace(body: Record<string, unknown>): number {
 }
 
 export const routes: Route[] = [
+  ...catalogRoutes,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async () => json(openApiDocument(), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
