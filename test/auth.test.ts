@@ -6,7 +6,7 @@ describe("key records", () => {
   it("falls back to free limits for an unknown plan and applies overrides", () => {
     expect(limitsFromRow({ plan: "gold", rpm_override: null, quota_override: null })).toEqual({ requestsPerMinute: 60, monthlyQuota: 10_000 });
     expect(limitsFromRow({ plan: "pro", rpm_override: 5, quota_override: 7 })).toEqual({ requestsPerMinute: 5, monthlyQuota: 7 });
-    const record = keyRecordFromRow({ id: "k", account_id: "a", key_hash: "h", status: "active", expires_at: null, plan: "gold", account_status: "active", rpm_override: null, quota_override: null });
+    const record = keyRecordFromRow({ id: "k", account_id: "a", key_hash: "h", status: "active", expires_at: null, plan: "gold", account_status: "active", rpm_override: null, quota_override: null, revision: 1 });
     expect(record).toMatchObject({ plan: "free", expiresAt: null });
   });
 
@@ -27,7 +27,7 @@ describe("KeyResolver cache", () => {
       async (id) => {
         loads.push(id);
         return id === key.id
-          ? { keyId: id, accountId: "acct_x", keyHash: key.hash, keyStatus: "active", expiresAt: null, plan: "free", accountStatus: "active", limits: { requestsPerMinute: 1, monthlyQuota: 1 } }
+          ? { keyId: id, accountId: "acct_x", keyHash: key.hash, keyStatus: "active", expiresAt: null, plan: "free", accountStatus: "active", limits: { requestsPerMinute: 1, monthlyQuota: 1 }, revision: 1 }
           : null;
       },
       () => now,

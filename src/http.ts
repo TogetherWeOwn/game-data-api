@@ -34,16 +34,40 @@ export class HttpError extends Error {
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 
+/**
+ * Reads at most `maxBytes` of the body, counting bytes as they stream in and cancelling
+ * the read as soon as the cap is passed, so an oversized body is never buffered.
+ */
+export async function readBoundedText(request: Request, maxBytes: number): Promise<string> {
+  const tooLarge = () => new HttpError(413, "body_too_large", `Request bodies are limited to ${maxBytes} bytes`);
+  const declared = Number(request.headers.get("Content-Length") ?? "0");
+  if (declared > maxBytes) throw tooLarge();
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 /** Reads a small JSON object body. Anything else is a 400 or 413. */
 export async function readJsonObject(request: Request): Promise<Record<string, unknown>> {
-  const declared = Number(request.headers.get("Content-Length") ?? "0");
-  if (declared > MAX_JSON_BODY_BYTES) {
-    throw new HttpError(413, "body_too_large", `Request bodies are limited to ${MAX_JSON_BODY_BYTES} bytes`);
-  }
-  const text = await request.text();
-  if (text.length > MAX_JSON_BODY_BYTES) {
-    throw new HttpError(413, "body_too_large", `Request bodies are limited to ${MAX_JSON_BODY_BYTES} bytes`);
-  }
+  const text = await readBoundedText(request, MAX_JSON_BODY_BYTES);
   if (text.trim() === "") return {};
   let parsed: unknown;
   try {

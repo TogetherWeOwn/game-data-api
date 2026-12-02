@@ -12,6 +12,10 @@ CREATE TABLE accounts (
   quota_override INTEGER CHECK (quota_override IS NULL OR quota_override > 0),
   stripe_customer_id TEXT UNIQUE,
   stripe_subscription_id TEXT UNIQUE,
+  -- Bumped on every plan, status or limit change; the limiter ignores older revisions.
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+  -- `created` (Unix seconds) of the last Stripe event applied; older events are ignored.
+  billing_event_at INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 ) STRICT;
@@ -30,6 +34,18 @@ CREATE TABLE api_keys (
 ) STRICT;
 
 CREATE INDEX api_keys_account ON api_keys (account_id, status);
+
+CREATE INDEX api_keys_rotated_to ON api_keys (rotated_to);
+
+-- Checkout sessions this deployment created; completion events must match one.
+CREATE TABLE checkout_sessions (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (id),
+  plan TEXT NOT NULL CHECK (plan IN ('starter', 'pro', 'business')),
+  price_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  completed_at TEXT
+) STRICT;
 
 CREATE TABLE billing_events (
   id TEXT PRIMARY KEY,

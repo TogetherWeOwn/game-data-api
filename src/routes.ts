@@ -100,12 +100,24 @@ export function forgetKey(env: WorkerEnv, keyId: string): void {
   admissionFor(env).forget(keyId);
 }
 
-const DENY_STATUS: Record<string, { status: number; message: string }> = {
-  rate_limited: { status: 429, message: "Rate limit exceeded for this API key" },
-  quota_exceeded: { status: 429, message: "Monthly request quota exhausted for this account" },
-  key_revoked: { status: 401, message: "This API key was revoked" },
-  account_suspended: { status: 403, message: "This account is suspended. Contact support." },
+/** Limiter denies as public errors (codes match the authentication errors for the same cause). */
+const DENY_STATUS: Record<string, { status: number; code: string; message: string }> = {
+  rate_limited: { status: 429, code: "rate_limited", message: "Rate limit exceeded for this API key" },
+  quota_exceeded: { status: 429, code: "quota_exceeded", message: "Monthly request quota exhausted for this account" },
+  key_revoked: { status: 401, code: "api_key_revoked", message: "This API key was revoked" },
+  key_expired: { status: 401, code: "api_key_expired", message: "This API key was rotated and its grace period has ended" },
+  account_suspended: { status: 403, code: "account_suspended", message: "This account is suspended. Contact support." },
 };
+
+/** Lookups of uncached key ids per client IP; unauthenticated traffic can force these. */
+async function gateKeyLookup(request: Request, env: WorkerEnv): Promise<void> {
+  if (!env.AUTH_LIMITER) return;
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const { success } = await env.AUTH_LIMITER.limit({ key: ip });
+  if (!success) {
+    throw new HttpError(429, "too_many_auth_attempts", "Too many requests with unrecognised API keys", { "Retry-After": "10" });
+  }
+}
 
 function limitHeaders(result: AdmissionResult, now: number): Record<string, string> {
   return {
@@ -206,7 +218,7 @@ export class Router {
     const started = performance.now();
     let principal: Principal;
     try {
-      principal = await resolverFor(env).authenticate(request, env.KEY_ENV);
+      principal = await resolverFor(env).authenticate(request, env.KEY_ENV, () => gateKeyLookup(request, env));
     } catch (error) {
       // Unauthenticated: nothing to meter against.
       return toErrorResponse(error, requestId);
@@ -229,12 +241,15 @@ export class Router {
         throw new HttpError(403, "entitlement_required", `This route needs the '${route.entitlement}' entitlement on your plan`);
       }
       if (route.quota !== false) {
-        admission = await admissionFor(env).admit({
-          accountId: principal.accountId,
-          keyId: principal.keyId,
-          limits: principal.limits,
-          status: principal.accountStatus,
-        });
+        admission = await admissionFor(env).admit(
+          {
+            accountId: principal.accountId,
+            keyId: principal.keyId,
+            account: { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
+            key: { revoked: false, expiresAt: principal.keyExpiresAt },
+          },
+          (work) => base.ctx.waitUntil(work),
+        );
         headers = limitHeaders(admission, Date.now());
       }
     } catch (error) {
@@ -249,11 +264,11 @@ export class Router {
 
     const deny = admission?.deny;
     if (deny) {
-      const { status, message } = DENY_STATUS[deny.code];
+      const { status, code, message } = DENY_STATUS[deny.code];
       if (status === 429) headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
-      if (deny.code === "key_revoked") headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
+      if (status === 401) headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
       meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, billable: false });
-      return errorResponse(status, deny.code, message, headers, requestId);
+      return errorResponse(status, code, message, headers, requestId);
     }
 
     let response: Response;

@@ -75,12 +75,14 @@ jobs:
             exit 1
           fi
           # Worker secrets come from the staging environment; unset ones are left out.
-          secrets_file="$RUNNER_TEMP/worker-secrets.json"
+          # Removing a GitHub secret does not delete the deployed one: use `wrangler secret delete`.
+          umask 077
+          secrets_file="$(mktemp "$RUNNER_TEMP/worker-secrets.XXXXXX.json")"
+          trap 'rm -f -- "$secrets_file"' EXIT
           jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET}
             | with_entries(select(.value != null and .value != ""))' > "$secrets_file"
           npx --no-install wrangler d1 migrations apply DB --env staging --remote
           npx --no-install wrangler deploy --env staging --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file"
-          rm -f -- "$secrets_file"
       - name: Verify live staging health
         if: steps.current.outputs.deploy == 'true'
         env:

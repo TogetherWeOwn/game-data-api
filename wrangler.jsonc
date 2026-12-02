@@ -27,6 +27,7 @@
     "bindings": [{ "name": "LIMITER", "class_name": "AccountLimiter" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] }],
+  "ratelimits": [{ "name": "AUTH_LIMITER", "namespace_id": "4101", "simple": { "limit": 50, "period": 10 } }],
   "env": {
     "staging": {
       "name": "game-data-api-staging",
@@ -51,7 +52,8 @@
       "durable_objects": {
         "bindings": [{ "name": "LIMITER", "class_name": "AccountLimiter" }]
       },
-      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] }]
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] }],
+      "ratelimits": [{ "name": "AUTH_LIMITER", "namespace_id": "4102", "simple": { "limit": 50, "period": 10 } }]
     },
     "production": {
       "name": "game-data-api-production",
@@ -71,7 +73,8 @@
       "durable_objects": {
         "bindings": [{ "name": "LIMITER", "class_name": "AccountLimiter" }]
       },
-      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] }]
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AccountLimiter"] }],
+      "ratelimits": [{ "name": "AUTH_LIMITER", "namespace_id": "4103", "simple": { "limit": 50, "period": 10 } }]
     }
   }
 }

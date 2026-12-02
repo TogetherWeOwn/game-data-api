@@ -9,7 +9,8 @@ const errorResponses = {
   "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
   "429": {
-    description: "Per-key rate limit (`rate_limited`) or monthly account quota (`quota_exceeded`) reached.",
+    description:
+      "Per-key rate limit (`rate_limited`), monthly account quota (`quota_exceeded`), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`).",
     headers: {
       "Retry-After": { description: "Seconds until the request can succeed.", schema: { type: "integer" } },
     },
@@ -27,13 +28,23 @@ const limitHeaders = {
   "X-Request-Id": { description: "Reference for support.", schema: { type: "string" } },
 };
 
-const keyOp = (summary: string, okSchema: unknown, extra: Record<string, unknown> = {}, okStatus = "200") => ({
+const conflict = (codes: string) => ({ "409": { description: `Conflict: ${codes}.`, content: jsonContent(ref("Error")) } });
+const notFound = { "404": { description: "No such key on this account (`key_not_found`).", content: jsonContent(ref("Error")) } };
+
+const keyOp = (
+  summary: string,
+  okSchema: unknown,
+  extra: Record<string, unknown> = {},
+  okStatus = "200",
+  more: Record<string, unknown> = {},
+) => ({
   summary,
   security: [{ apiKey: [] }],
   ...extra,
   responses: {
     [okStatus]: { description: "Success", headers: limitHeaders, content: jsonContent(okSchema) },
     ...errorResponses,
+    ...more,
   },
 });
 
@@ -163,13 +174,33 @@ export function openApiDocument() {
       },
       "/v1/account": { get: keyOp("The calling key's account", { type: "object", properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
-        get: keyOp("Exact quota usage this month, with optional per-route metering", ref("Usage"), {
+        get: {
+          summary: "Exact quota usage this month, with optional per-route metering. Does not spend quota.",
+          security: [{ apiKey: [] }],
           parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
-        }),
+          responses: {
+            "200": { description: "Success", headers: { "X-Request-Id": limitHeaders["X-Request-Id"] }, content: jsonContent(ref("Usage")) },
+            "401": errorResponses["401"],
+            "403": errorResponses["403"],
+            "429": {
+              description: "More than 120 usage reads per minute for the account (`rate_limited`).",
+              headers: { "Retry-After": { schema: { type: "integer" } } },
+              content: jsonContent(ref("Error")),
+            },
+            "502": { description: "Analytics Engine readback failed (`analytics_upstream_error`).", content: jsonContent(ref("Error")) },
+            "503": { description: "Analytics readback is not configured (`analytics_unavailable`).", content: jsonContent(ref("Error")) },
+          },
+        },
       },
       "/v1/keys": {
         get: keyOp("List the account's keys", { type: "object", properties: { data: { type: "array", items: ref("ApiKey") } } }),
-        post: keyOp("Create a key (max 10 active)", { type: "object", properties: { key: ref("IssuedApiKey") } }, body({ type: "object", properties: { name: { type: "string", maxLength: 100 } } }, false), "201"),
+        post: keyOp(
+          "Create a key (max 10 active; a rotated key in its grace period does not count)",
+          { type: "object", properties: { key: ref("IssuedApiKey") } },
+          body({ type: "object", properties: { name: { type: "string", maxLength: 100 } } }, false),
+          "201",
+          conflict("`key_limit_reached`"),
+        ),
       },
       "/v1/keys/{keyId}/rotate": {
         post: keyOp(
@@ -177,10 +208,17 @@ export function openApiDocument() {
           { type: "object", properties: { key: ref("IssuedApiKey"), previousKey: { type: "object" } } },
           { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
           "201",
+          { ...conflict("`key_revoked`, `key_already_rotated`, `predecessor_in_grace`"), ...notFound },
         ),
       },
       "/v1/keys/{keyId}": {
-        delete: keyOp("Revoke a key (takes effect everywhere within 10 seconds)", { type: "object", properties: { key: ref("ApiKey") } }, { parameters: [keyIdParam] }),
+        delete: keyOp(
+          "Revoke a key (takes effect everywhere within 10 seconds)",
+          { type: "object", properties: { key: ref("ApiKey") } },
+          { parameters: [keyIdParam] },
+          "200",
+          { ...conflict("`key_revoked`"), ...notFound },
+        ),
       },
       "/v1/billing/checkout": {
         post: keyOp(
@@ -192,6 +230,7 @@ export function openApiDocument() {
             properties: { plan: { type: "string", enum: ["starter", "pro", "business"] }, successUrl: { type: "string", format: "uri" }, cancelUrl: { type: "string", format: "uri" } },
           }),
           "201",
+          { "503": { description: "Billing is not configured (`billing_unavailable`).", content: jsonContent(ref("Error")) } },
         ),
       },
       "/v1/billing/webhook": {

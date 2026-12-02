@@ -94,7 +94,7 @@ export async function createCheckoutSession(
   config: BillingConfig,
   input: CheckoutInput,
   fetcher: typeof fetch = fetch,
-): Promise<{ url: string; sessionId: string; customerId: string }> {
+): Promise<{ url: string; sessionId: string; customerId: string; plan: PlanId; priceId: string }> {
   if (!checkoutEnabled(config)) {
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
   }
@@ -136,7 +136,7 @@ export async function createCheckoutSession(
     crypto.randomUUID(),
     fetcher,
   );
-  return { url: String(session.url), sessionId: String(session.id), customerId };
+  return { url: String(session.url), sessionId: String(session.id), customerId, plan: input.plan, priceId: price };
 }
 
 const SIGNATURE_TOLERANCE_SECONDS = 300;
@@ -148,15 +148,9 @@ export async function verifyStripeSignature(
   secret: string,
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): Promise<boolean> {
-  if (!header) return false;
-  let timestamp = "";
-  const signatures: string[] = [];
-  for (const part of header.split(",")) {
-    const [name, value] = part.split("=", 2);
-    if (name === "t") timestamp = value ?? "";
-    else if (name === "v1" && value) signatures.push(value);
-  }
-  if (!/^\d{1,12}$/.test(timestamp) || signatures.length === 0) return false;
+  const parsed = parseSignatureHeader(header);
+  if (!parsed) return false;
+  const { timestamp, signatures } = parsed;
   if (Math.abs(nowSeconds - Number(timestamp)) > SIGNATURE_TOLERANCE_SECONDS) return false;
   const key = await crypto.subtle.importKey(
     "raw",
@@ -178,42 +172,61 @@ export interface StripeEvent {
   id: string;
   type: string;
   livemode: boolean;
+  /** Unix seconds. Used to ignore events older than the last one applied to an account. */
+  created: number;
   data: { object: Record<string, unknown> };
 }
 
 export type BillingChange =
-  | { kind: "link"; accountId: string; customerId: string; subscriptionId: string | null; plan: PlanId }
-  | { kind: "plan"; subscriptionId: string; customerId: string; plan: PlanId }
+  /** A paid Checkout session we created: link its customer and subscription, set its plan. */
+  | { kind: "link"; sessionId: string; customerId: string; subscriptionId: string }
+  /** A change to a subscription: applies only to the account whose current subscription it is. */
+  | { kind: "plan"; subscriptionId: string; plan: PlanId; ended: boolean }
   | { kind: "ignore" };
 
 const ENDED_STATUSES = new Set(["canceled", "unpaid", "incomplete_expired"]);
+const PAID_CHECKOUT = new Set(["paid", "no_payment_required"]);
 
 /** Turns a verified Stripe event into the account change it implies. Pure. */
 export function billingChangeFor(config: BillingConfig, event: StripeEvent): BillingChange {
   const object = event.data.object;
-  if (event.type === "checkout.session.completed") {
-    const metadata = (object.metadata ?? {}) as Record<string, unknown>;
-    const accountId = String(object.client_reference_id ?? metadata.account_id ?? "");
-    const plan = metadata.plan;
-    if (!accountId || !isPlanId(plan) || typeof object.customer !== "string") return { kind: "ignore" };
-    return {
-      kind: "link",
-      accountId,
-      customerId: object.customer,
-      subscriptionId: typeof object.subscription === "string" ? object.subscription : null,
-      plan,
-    };
+  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+    if (
+      typeof object.id !== "string" ||
+      object.mode !== "subscription" ||
+      !PAID_CHECKOUT.has(String(object.payment_status)) ||
+      typeof object.customer !== "string" ||
+      typeof object.subscription !== "string"
+    ) {
+      // Unpaid or async-pending sessions wait for async_payment_succeeded.
+      return { kind: "ignore" };
+    }
+    return { kind: "link", sessionId: object.id, customerId: object.customer, subscriptionId: object.subscription };
   }
   if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.deleted") {
-    if (typeof object.id !== "string" || typeof object.customer !== "string") return { kind: "ignore" };
-    const status = String(object.status ?? "");
-    if (event.type === "customer.subscription.deleted" || ENDED_STATUSES.has(status)) {
-      return { kind: "plan", subscriptionId: object.id, customerId: object.customer, plan: "free" };
+    if (typeof object.id !== "string") return { kind: "ignore" };
+    if (event.type === "customer.subscription.deleted" || ENDED_STATUSES.has(String(object.status ?? ""))) {
+      return { kind: "plan", subscriptionId: object.id, plan: "free", ended: true };
     }
+    if (object.status !== "active" && object.status !== "trialing" && object.status !== "past_due") return { kind: "ignore" };
     const items = (object.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
     const plan = planForPrice(config, items[0]?.price?.id ?? "");
     if (!plan) return { kind: "ignore" };
-    return { kind: "plan", subscriptionId: object.id, customerId: object.customer, plan };
+    return { kind: "plan", subscriptionId: object.id, plan, ended: false };
   }
   return { kind: "ignore" };
+}
+
+/** Parses the `t=` and `v1=` parts of a Stripe-Signature header, or null if malformed. */
+export function parseSignatureHeader(header: string | null): { timestamp: string; signatures: string[] } | null {
+  if (!header || header.length > 1024) return null;
+  let timestamp = "";
+  const signatures: string[] = [];
+  for (const part of header.split(",")) {
+    const [name, value] = part.split("=", 2);
+    if (name === "t") timestamp = value ?? "";
+    else if (name === "v1" && value && /^[0-9a-f]{64}$/.test(value)) signatures.push(value);
+  }
+  if (!/^\d{1,12}$/.test(timestamp) || signatures.length === 0) return null;
+  return { timestamp, signatures };
 }

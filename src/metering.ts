@@ -21,6 +21,7 @@ export type Outcome =
   | "rate_limited"
   | "quota_exceeded"
   | "key_revoked"
+  | "key_expired"
   | "account_suspended"
   | "forbidden";
 

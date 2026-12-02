@@ -13,6 +13,7 @@ export interface KeyRecord {
   plan: PlanId;
   accountStatus: AccountStatus;
   limits: Limits;
+  revision: number;
 }
 
 export interface Principal {
@@ -22,6 +23,10 @@ export interface Principal {
   entitlements: ReadonlySet<Entitlement>;
   limits: Limits;
   accountStatus: AccountStatus;
+  /** Account revision from D1, passed to the limiter so the newest limits win. */
+  revision: number;
+  /** When this (rotated) key stops working, or null. */
+  keyExpiresAt: number | null;
 }
 
 /** How long an isolate trusts a key row read from D1. Revocation also goes through the limiter. */
@@ -45,10 +50,11 @@ export interface KeyRow {
   account_status: AccountStatus;
   rpm_override: number | null;
   quota_override: number | null;
+  revision: number;
 }
 
 export const KEY_LOOKUP_SQL = `SELECT k.id, k.account_id, k.key_hash, k.status, k.expires_at,
-  a.plan, a.status AS account_status, a.rpm_override, a.quota_override
+  a.plan, a.status AS account_status, a.rpm_override, a.quota_override, a.revision
 FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = ?`;
 
 export function limitsFromRow(row: { plan: string; rpm_override: number | null; quota_override: number | null }): Limits {
@@ -69,6 +75,7 @@ export function keyRecordFromRow(row: KeyRow): KeyRecord {
     plan: isPlanId(row.plan) ? row.plan : "free",
     accountStatus: row.account_status,
     limits: limitsFromRow(row),
+    revision: row.revision,
   };
 }
 
@@ -95,7 +102,11 @@ export class KeyResolver {
     this.cache.delete(keyId);
   }
 
-  async authenticate(request: Request, keyEnv: KeyEnv): Promise<Principal> {
+  /**
+   * @param beforeLoad runs before a key id that is not cached is looked up in D1, so callers
+   *   can rate limit lookups that unauthenticated traffic can force.
+   */
+  async authenticate(request: Request, keyEnv: KeyEnv, beforeLoad?: () => Promise<void>): Promise<Principal> {
     const candidate = presentedKey(request);
     if (candidate === null) {
       throw new HttpError(401, "missing_api_key", "Send your API key as 'Authorization: Bearer <key>'", WWW_AUTHENTICATE);
@@ -113,7 +124,7 @@ export class KeyResolver {
       );
     }
 
-    const record = await this.lookup(parsed.id);
+    const record = await this.lookup(parsed.id, beforeLoad);
     // Hash even when the row is missing so timing does not reveal which key ids exist.
     const presentedHash = await sha256Hex(parsed.plaintext);
     const matches = timingSafeEqualText(presentedHash, record?.keyHash ?? "0".repeat(64));
@@ -136,13 +147,16 @@ export class KeyResolver {
       entitlements: new Set(PLANS[record.plan].entitlements),
       limits: record.limits,
       accountStatus: record.accountStatus,
+      revision: record.revision,
+      keyExpiresAt: record.expiresAt,
     };
   }
 
-  private async lookup(keyId: string): Promise<KeyRecord | null> {
+  private async lookup(keyId: string, beforeLoad?: () => Promise<void>): Promise<KeyRecord | null> {
     const now = this.clock();
     const cached = this.cache.get(keyId);
     if (cached && now - cached.fetchedAt < KEY_CACHE_TTL_MS) return cached.record;
+    await beforeLoad?.();
     const record = await this.load(keyId);
     this.cache.delete(keyId);
     this.cache.set(keyId, { record, fetchedAt: now });

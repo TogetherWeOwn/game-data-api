@@ -14,17 +14,19 @@ import {
   rotateKey,
   updateAccount,
   type AccountRow,
+  type Actor,
 } from "./accounts";
 import {
   billingChangeFor,
   checkoutEnabled,
   createCheckoutSession,
+  parseSignatureHeader,
   verifyStripeSignature,
   type BillingConfig,
   type StripeEvent,
 } from "./billing";
 import type { WorkerEnv } from "./env";
-import { errorResponse, HttpError, json, optionalString, readJsonObject } from "./http";
+import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { isAccountId, isKeyId } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
 import { openApiDocument } from "./openapi";
@@ -39,9 +41,25 @@ function billingConfig(env: WorkerEnv): BillingConfig {
   };
 }
 
-/** Pushes an account's current limits and status to its limiter. */
+/**
+ * Pushes an account's limits and status to its limiter. Best effort: if this fails, the
+ * next refill carries the same revision from D1 and the limiter adopts it then.
+ */
 async function syncLimiter(env: WorkerEnv, account: AccountRow): Promise<void> {
-  await limiterStub(env, account.id).configure(limitsOf(account), account.status);
+  try {
+    await limiterStub(env, account.id).configure({ limits: limitsOf(account), status: account.status, revision: account.revision });
+  } catch {
+    console.error({ code: "limiter_sync_failed" });
+  }
+}
+
+/** Tells the limiter a key ends at `at`. Best effort, like syncLimiter: refills carry D1's view. */
+async function endKeyInLimiter(env: WorkerEnv, accountId: string, keyId: string, at: number, code: "key_revoked" | "key_expired") {
+  try {
+    await limiterStub(env, accountId).endKeyAt(keyId, at, code);
+  } catch {
+    console.error({ code: "limiter_key_end_failed" });
+  }
 }
 
 function keyIdParam(c: BaseContext): string {
@@ -56,11 +74,15 @@ function accountIdParam(c: BaseContext): string {
   return accountId;
 }
 
-async function revokeAndPropagate(c: BaseContext, accountId: string, keyId: string) {
-  const row = await revokeKey(c.env.DB, accountId, keyId);
-  await limiterStub(c.env, accountId).revokeKey(keyId);
+async function revokeAndPropagate(c: BaseContext, accountId: string, keyId: string, actor: Actor) {
+  const row = await revokeKey(c.env.DB, accountId, keyId, actor);
+  await endKeyInLimiter(c.env, accountId, keyId, Date.now(), "key_revoked");
   forgetKey(c.env, keyId);
   return row;
+}
+
+function customer(c: RouteContext): Actor {
+  return { keyId: c.principal.keyId };
 }
 
 function plansView() {
@@ -90,7 +112,16 @@ async function health(c: BaseContext): Promise<Response> {
 
 async function getUsage(c: RouteContext): Promise<Response> {
   const { principal, env } = c;
-  const snapshot = await limiterStub(env, principal.accountId).usage(principal.limits, principal.accountStatus);
+  const snapshot = await limiterStub(env, principal.accountId).usage(
+    principal.keyId,
+    { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
+    { revoked: false, expiresAt: principal.keyExpiresAt },
+  );
+  if (snapshot.denied === "account_suspended") throw new HttpError(403, "account_suspended", "This account is suspended. Contact support.");
+  if (snapshot.denied) {
+    const code = snapshot.denied === "key_expired" ? "api_key_expired" : "api_key_revoked";
+    throw new HttpError(401, code, "This API key is no longer active", { "WWW-Authenticate": 'Bearer realm="game-data-api"' });
+  }
   if (snapshot.limited) {
     const retryAfter = String(Math.max(1, Math.ceil(snapshot.limited.retryAfterMs / 1000)));
     throw new HttpError(429, "rate_limited", "Too many usage reads; try again shortly", { "Retry-After": retryAfter });
@@ -116,12 +147,16 @@ async function getUsage(c: RouteContext): Promise<Response> {
   });
 }
 
+const MAX_WEBHOOK_BYTES = 256 * 1024;
+
 async function handleWebhook(c: BaseContext): Promise<Response> {
   const config = billingConfig(c.env);
   if (!config.webhookSecret) throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
-  const payload = await c.request.text();
-  if (payload.length > 256 * 1024) throw new HttpError(413, "body_too_large", "Webhook payload too large");
-  if (!(await verifyStripeSignature(payload, c.request.headers.get("Stripe-Signature"), config.webhookSecret))) {
+  const signature = c.request.headers.get("Stripe-Signature");
+  // Reject unsigned traffic before reading any of the body.
+  if (!parseSignatureHeader(signature)) throw new HttpError(400, "invalid_signature", "Webhook signature verification failed");
+  const payload = await readBoundedText(c.request, MAX_WEBHOOK_BYTES);
+  if (!(await verifyStripeSignature(payload, signature, config.webhookSecret))) {
     throw new HttpError(400, "invalid_signature", "Webhook signature verification failed");
   }
   let event: StripeEvent;
@@ -130,55 +165,77 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   } catch {
     throw new HttpError(400, "invalid_json", "Webhook payload is not JSON");
   }
-  if (typeof event.id !== "string" || typeof event.type !== "string" || typeof event.data?.object !== "object") {
+  if (
+    typeof event.id !== "string" ||
+    typeof event.type !== "string" ||
+    !Number.isSafeInteger(event.created) ||
+    typeof event.data?.object !== "object" ||
+    event.data.object === null
+  ) {
     throw new HttpError(400, "invalid_event", "Webhook payload is not a Stripe event");
   }
   if (event.livemode !== false) {
     // Live money is off: a live event is acknowledged and ignored, never applied.
     return json({ received: true, applied: false, reason: "live_mode_disabled" });
   }
+  const change = billingChangeFor(config, event);
+  if (change.kind === "ignore") return json({ received: true, applied: false });
 
   const db = c.env.DB;
-  const claim = await db
-    .prepare("INSERT INTO billing_events (id, type, received_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING")
-    .bind(event.id, event.type, new Date().toISOString())
-    .run();
-  if (claim.meta.changes === 0) return json({ received: true, applied: false, reason: "duplicate" });
+  const isDuplicate = async () => (await db.prepare("SELECT 1 AS seen FROM billing_events WHERE id = ?").bind(event.id).first("seen")) !== null;
+  if (await isDuplicate()) return json({ received: true, applied: false, reason: "duplicate" });
 
-  try {
-    const change = billingChangeFor(config, event);
-    let account: AccountRow | null = null;
-    const now = new Date().toISOString();
-    if (change.kind === "link" && isAccountId(change.accountId)) {
-      await db
+  const now = new Date().toISOString();
+  const claim = db.prepare("INSERT INTO billing_events (id, type, received_at) VALUES (?, ?, ?)").bind(event.id, event.type, now);
+  let accountId: string | null;
+  let statements: D1PreparedStatement[];
+  if (change.kind === "link") {
+    accountId = await db.prepare("SELECT account_id FROM checkout_sessions WHERE id = ?").bind(change.sessionId).first<string>("account_id");
+    // Only sessions this deployment created can change an account.
+    if (!accountId) return json({ received: true, applied: false, reason: "unknown_session" });
+    statements = [
+      claim,
+      db
         .prepare(
-          `UPDATE accounts SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ?, updated_at = ?
-           WHERE id = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)`,
+          `UPDATE accounts SET plan = (SELECT plan FROM checkout_sessions WHERE id = ?), stripe_customer_id = ?,
+             stripe_subscription_id = ?, revision = revision + 1, billing_event_at = ?, updated_at = ?
+           WHERE id = ? AND plan != 'internal' AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
+             AND (billing_event_at IS NULL OR billing_event_at <= ?)`,
         )
-        .bind(change.plan, change.customerId, change.subscriptionId, now, change.accountId, change.customerId)
-        .run();
-      account = await db.prepare("SELECT * FROM accounts WHERE id = ?").bind(change.accountId).first<AccountRow>();
-    } else if (change.kind === "plan") {
-      account = await db
-        .prepare("SELECT * FROM accounts WHERE stripe_customer_id = ?")
-        .bind(change.customerId)
-        .first<AccountRow>();
-      if (account && account.plan !== "internal") {
-        const ended = change.plan === "free";
-        await db
-          .prepare("UPDATE accounts SET plan = ?, stripe_subscription_id = ?, updated_at = ? WHERE id = ?")
-          .bind(change.plan, ended ? null : change.subscriptionId, now, account.id)
-          .run();
-        account = await db.prepare("SELECT * FROM accounts WHERE id = ?").bind(account.id).first<AccountRow>();
-      }
-    }
-    if (account) await syncLimiter(c.env, account);
-    return json({ received: true, applied: change.kind !== "ignore" && account !== null });
+        .bind(change.sessionId, change.customerId, change.subscriptionId, event.created, now, accountId, change.customerId, event.created),
+      db.prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL").bind(now, change.sessionId),
+    ];
+  } else {
+    // Only the account whose *current* subscription this is: old subscriptions never touch it.
+    accountId = await db.prepare("SELECT id FROM accounts WHERE stripe_subscription_id = ?").bind(change.subscriptionId).first<string>("id");
+    if (!accountId) return json({ received: true, applied: false, reason: "not_current_subscription" });
+    statements = [
+      claim,
+      db
+        .prepare(
+          `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+             revision = revision + 1, billing_event_at = ?, updated_at = ?
+           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'
+             AND (billing_event_at IS NULL OR billing_event_at <= ?)`,
+        )
+        .bind(change.plan, change.ended ? 1 : 0, event.created, now, accountId, change.subscriptionId, event.created),
+    ];
+  }
+
+  let results: D1Result[];
+  try {
+    // The event record and the account change commit together or not at all.
+    results = await db.batch(statements);
   } catch (error) {
-    // Release the claim so Stripe's retry can apply the event.
-    await db.prepare("DELETE FROM billing_events WHERE id = ?").bind(event.id).run();
+    if (await isDuplicate()) return json({ received: true, applied: false, reason: "duplicate" });
     throw error;
   }
+  const applied = results[1].meta.changes === 1;
+  if (applied) {
+    const account = await db.prepare("SELECT * FROM accounts WHERE id = ?").bind(accountId).first<AccountRow>();
+    if (account) await syncLimiter(c.env, account);
+  }
+  return json({ received: true, applied });
 }
 
 function parseGrace(body: Record<string, unknown>): number {
@@ -214,7 +271,7 @@ export const routes: Route[] = [
     auth: "key",
     handler: async (c) => {
       const name = optionalString(await readJsonObject(c.request), "name", 100) ?? null;
-      const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, name);
+      const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, name, customer(c));
       return json({ key: issuedKeyView(key, name, createdAt) }, 201);
     },
   },
@@ -225,8 +282,8 @@ export const routes: Route[] = [
     handler: async (c) => {
       const keyId = keyIdParam(c);
       const graceSeconds = parseGrace(await readJsonObject(c.request));
-      const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds);
-      if (graceSeconds === 0) await revokeAndPropagate(c, c.principal.accountId, keyId);
+      const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds, customer(c));
+      await endKeyInLimiter(c.env, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
       forgetKey(c.env, keyId);
       return json({ key: issuedKeyView(key, name, createdAt), previousKey: { id: keyId, expiresAt: oldExpiresAt } }, 201);
     },
@@ -235,7 +292,7 @@ export const routes: Route[] = [
     method: "DELETE",
     pattern: "/v1/keys/:keyId",
     auth: "key",
-    handler: async (c) => json({ key: keyView(await revokeAndPropagate(c, c.principal.accountId, keyIdParam(c)), c.env.KEY_ENV) }),
+    handler: async (c) => json({ key: keyView(await revokeAndPropagate(c, c.principal.accountId, keyIdParam(c), customer(c)), c.env.KEY_ENV) }),
   },
   {
     method: "POST",
@@ -255,12 +312,15 @@ export const routes: Route[] = [
         successUrl: body.successUrl,
         cancelUrl: body.cancelUrl,
       });
-      if (!account.stripe_customer_id) {
-        await c.env.DB
+      const now = new Date().toISOString();
+      await c.env.DB.batch([
+        c.env.DB
+          .prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES (?, ?, ?, ?, ?)")
+          .bind(session.sessionId, account.id, session.plan, session.priceId, now),
+        c.env.DB
           .prepare("UPDATE accounts SET stripe_customer_id = ?, updated_at = ? WHERE id = ? AND stripe_customer_id IS NULL")
-          .bind(session.customerId, new Date().toISOString(), account.id)
-          .run();
-      }
+          .bind(session.customerId, now, account.id),
+      ]);
       return json({ checkoutUrl: session.url, sessionId: session.sessionId }, 201);
     },
   },
@@ -317,7 +377,7 @@ export const routes: Route[] = [
       const accountId = accountIdParam(c);
       await requireAccount(c.env.DB, accountId);
       const name = optionalString(await readJsonObject(c.request), "name", 100) ?? null;
-      const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, accountId, name);
+      const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, accountId, name, "admin");
       return json({ key: issuedKeyView(key, name, createdAt) }, 201);
     },
   },
@@ -325,6 +385,6 @@ export const routes: Route[] = [
     method: "DELETE",
     pattern: "/v1/admin/accounts/:accountId/keys/:keyId",
     auth: "admin",
-    handler: async (c) => json({ key: keyView(await revokeAndPropagate(c, accountIdParam(c), keyIdParam(c)), c.env.KEY_ENV) }),
+    handler: async (c) => json({ key: keyView(await revokeAndPropagate(c, accountIdParam(c), keyIdParam(c), "admin"), c.env.KEY_ENV) }),
   },
 ];

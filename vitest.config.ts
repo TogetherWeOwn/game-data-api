@@ -16,6 +16,8 @@ export default defineConfig({
           STRIPE_PRICE_PRO: "price_test_pro",
         },
         d1Databases: { UNMIGRATED_DB: "unmigrated" },
+        // Tests share one client IP; the auth gate has its own test with a strict fake.
+        ratelimits: { AUTH_LIMITER: { namespace_id: "4101", simple: { limit: 1_000_000, period: 10 } } },
       },
     }),
   ],

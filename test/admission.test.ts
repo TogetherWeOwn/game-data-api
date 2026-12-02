@@ -1,8 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { Admission } from "../src/admission";
-import type { AccountLimiter, AcquireRequest } from "../src/limiter";
+import { Admission, type AdmissionInput } from "../src/admission";
+import type { AccountLimiter, AcquireRequest, Grant, ReturnedUnits } from "../src/limiter";
 
 const T0 = Date.UTC(2026, 11, 15, 12, 0, 5);
 
@@ -13,24 +13,26 @@ async function setup(limits = { requestsPerMinute: 6_000, monthlyQuota: 1_000_00
   await runInDurableObject(stub, (instance: AccountLimiter) => {
     instance.clock = () => now;
   });
-  await stub.configure(limits, "active");
   const calls: AcquireRequest[] = [];
+  const returns: ReturnedUnits[] = [];
   const lookup = () => ({
     acquire: (request: AcquireRequest) => {
       calls.push(request);
       return stub.acquire(request);
     },
-  });
-  const isolate = () => new Admission(lookup as never, () => now);
-  return {
-    stub,
-    calls,
-    isolate,
-    input: { accountId, keyId: "key-a", limits, status: "active" as const },
-    advance: (ms: number) => {
-      now += ms;
+    returnUnits: (keyId: string, returned: ReturnedUnits) => {
+      returns.push(returned);
+      return stub.returnUnits(keyId, returned);
     },
-  };
+  });
+  const input: AdmissionInput = { accountId, keyId: "key-a", account: { limits, status: "active", revision: 1 }, key: { revoked: false, expiresAt: null } };
+  const isolate = (options: ConstructorParameters<typeof Admission>[1] = {}) => new Admission(lookup as never, { clock: () => now, ...options });
+  const used = async () => (await stub.usage("probe", input.account, input.key)).used;
+  return { stub, calls, returns, isolate, input, used, advance: (ms: number) => (now += ms) };
+}
+
+function fakeGrant(overrides: Partial<Grant> = {}): Grant {
+  return { granted: 5, expiresAt: Date.now() + 10_000, windowStart: 0, period: "2026-12", requestsPerMinute: 60, rateRemaining: 55, monthlyQuota: 100, quotaRemaining: 95, quotaResetsAt: Date.now() + 1e6, ...overrides };
 }
 
 describe("Admission (per-isolate leases)", () => {
@@ -43,29 +45,84 @@ describe("Admission (per-isolate leases)", () => {
       expect(result.allowed).toBe(true);
       if (result.refilled) refills++;
     }
-    // 1, 2, 4, ... 100 units per lease: about 16 calls for 1000 requests (98%+ from memory).
     expect(calls.length).toBe(refills);
     expect(refills).toBeLessThanOrEqual(20);
     expect(calls.map((c) => c.want).slice(0, 4)).toEqual([1, 2, 4, 8]);
   });
 
-  it("shrinks the lease and returns leftovers when traffic slows", async () => {
-    const { calls, isolate, input, advance, stub } = await setup();
+  it("shrinks the lease and returns leftovers with the next refill, crediting them exactly", async () => {
+    const { calls, isolate, input, advance, used } = await setup();
     const admission = isolate();
     for (let i = 0; i < 64; i++) await admission.admit(input);
     const before = calls.length;
-    const lastWant = calls[before - 1].want;
+    const last = calls[before - 1];
     advance(11_000); // lease expired with units left
     await admission.admit(input);
     const refill = calls[before];
-    expect(refill.want).toBe(Math.ceil(lastWant / 2));
+    expect(refill.want).toBe(Math.ceil(last.want / 2));
+    expect(refill.returned?.leaseId).toBe(last.leaseId);
     expect(refill.returned?.units).toBeGreaterThan(0);
-    const usage = await stub.usage(input.limits, "active");
-    // Exactly what was served plus what the current lease holds: nothing lost.
-    expect(usage.used).toBe(65 + (refill.want - 1));
+    // Exactly what was served plus what the current lease still holds: nothing lost.
+    expect(await used()).toBe(65 + (refill.want - 1));
   });
 
-  it("caches a deny until its retry time without asking the limiter again", async () => {
+  it("returns leftovers at lease expiry through the deferred task", async () => {
+    const { isolate, input, returns, used, advance } = await setup();
+    const deferred: Promise<unknown>[] = [];
+    let wake: () => void = () => {};
+    const admission = isolate({ sleep: () => new Promise<void>((resolve) => (wake = resolve)) });
+    await admission.admit(input, (work) => deferred.push(work)); // lease of 1, spent
+    await admission.admit(input, (work) => deferred.push(work)); // lease of 2, one spent
+    expect(deferred.length).toBe(2);
+    expect(await used()).toBe(3);
+    advance(10_000);
+    wake();
+    await Promise.all(deferred.slice(-1));
+    expect(returns).toHaveLength(1);
+    expect(returns[0].units).toBe(1);
+    expect(await used()).toBe(2);
+  });
+
+  it("does not return a lease early if woken before it expires", async () => {
+    const { isolate, input, returns } = await setup();
+    const deferred: Promise<unknown>[] = [];
+    const admission = isolate({ sleep: async () => {} });
+    await admission.admit(input, (work) => deferred.push(work));
+    await admission.admit(input, (work) => deferred.push(work));
+    await Promise.all(deferred);
+    expect(returns).toHaveLength(0);
+  });
+
+  it("skips the expiry return when a refill already returned the units", async () => {
+    const { isolate, input, returns, advance } = await setup();
+    const deferred: Promise<unknown>[] = [];
+    const wakes: (() => void)[] = [];
+    const admission = isolate({ sleep: () => new Promise<void>((resolve) => wakes.push(resolve)) });
+    for (let i = 0; i < 4; i++) await admission.admit(input, (work) => deferred.push(work));
+    advance(11_000);
+    await admission.admit(input, (work) => deferred.push(work)); // refill returns the leftover
+    // Wake the expired leases' tasks (not the fresh lease's).
+    wakes.slice(0, -1).forEach((wake) => wake());
+    await Promise.all(deferred.slice(0, -1));
+    expect(returns).toHaveLength(0);
+  });
+
+  it("keeps the units counted if the expiry return fails", async () => {
+    let now = 0;
+    let wake: () => void = () => {};
+    const admission = new Admission(
+      () => ({ acquire: async () => fakeGrant({ expiresAt: now + 10_000 }), returnUnits: () => Promise.reject(new Error("down")) }) as never,
+      { clock: () => now, sleep: () => new Promise<void>((resolve) => (wake = resolve)) },
+    );
+    const deferred: Promise<unknown>[] = [];
+    const input: AdmissionInput = { accountId: "a", keyId: "k", account: { limits: { requestsPerMinute: 60, monthlyQuota: 100 }, status: "active", revision: 1 }, key: { revoked: false, expiresAt: null } };
+    await admission.admit(input, (work) => deferred.push(work));
+    now = 10_000;
+    wake();
+    await expect(Promise.all(deferred)).resolves.toBeDefined();
+  });
+
+  it("caches a rate deny until its retry time without asking the limiter again", async () => {
     const { calls, isolate, input, advance } = await setup({ requestsPerMinute: 3, monthlyQuota: 1_000 });
     const admission = isolate();
     const results = [];
@@ -86,8 +143,7 @@ describe("Admission (per-isolate leases)", () => {
     const admission = isolate();
     await admission.admit(input);
     await admission.admit(input);
-    const denied = await admission.admit(input);
-    expect(denied.deny?.code).toBe("quota_exceeded");
+    expect((await admission.admit(input)).deny?.code).toBe("quota_exceeded");
     const n = calls.length;
     await admission.admit(input);
     expect(calls.length).toBe(n);
@@ -100,10 +156,9 @@ describe("Admission (per-isolate leases)", () => {
     const { isolate, input, stub, advance, calls } = await setup();
     const admission = isolate();
     await admission.admit(input);
-    await stub.revokeKey(input.keyId);
+    await stub.endKeyAt(input.keyId, T0, "key_revoked");
     advance(10_001);
-    const result = await admission.admit(input);
-    expect(result).toMatchObject({ allowed: false, deny: { code: "key_revoked" } });
+    expect(await admission.admit(input)).toMatchObject({ allowed: false, deny: { code: "key_revoked" } });
     const n = calls.length;
     expect((await admission.admit(input)).deny?.code).toBe("key_revoked");
     expect(calls.length).toBe(n);
@@ -124,68 +179,68 @@ describe("Admission (per-isolate leases)", () => {
       acquire: async () => {
         await new Promise((r) => setTimeout(r, 5));
         if (fail) throw new Error("limiter down");
-        return { granted: 5, expiresAt: Date.now() + 10_000, windowStart: 0, period: "2026-12", requestsPerMinute: 60, rateRemaining: 55, monthlyQuota: 100, quotaRemaining: 95, quotaResetsAt: Date.now() + 1e6 };
+        return fakeGrant();
       },
+      returnUnits: async () => {},
     }) as never);
-    const input = { accountId: "a", keyId: "k", limits: { requestsPerMinute: 60, monthlyQuota: 100 }, status: "active" as const };
+    const input: AdmissionInput = { accountId: "a", keyId: "k", account: { limits: { requestsPerMinute: 60, monthlyQuota: 100 }, status: "active", revision: 1 }, key: { revoked: false, expiresAt: null } };
     const outcomes = await Promise.allSettled(Array.from({ length: 5 }, () => admission.admit(input)));
     expect(outcomes.every((o) => o.status === "rejected")).toBe(true);
     fail = false;
     expect((await admission.admit(input)).allowed).toBe(true);
   });
 
-  it("gives up with a rate limit after too many lost races", async () => {
-    // A limiter that always grants one unit someone else takes first can only be simulated by
-    // a grant that is already empty: the loop must stop instead of spinning.
-    const admission = new Admission(() => ({
-      acquire: async () => ({ granted: 0, expiresAt: Date.now() + 10_000, windowStart: 0, period: "2026-12", requestsPerMinute: 60, rateRemaining: 0, monthlyQuota: 100, quotaRemaining: 50, quotaResetsAt: Date.now() + 1e6 }),
-    }) as never);
-    await expect(admission.admit({ accountId: "a", keyId: "k", limits: { requestsPerMinute: 60, monthlyQuota: 100 }, status: "active" })).rejects.toMatchObject({
-      status: 503,
-      code: "limiter_contention",
-      headers: { "Retry-After": "1" },
-    });
+  it("stops with a 503 instead of spinning if refills never yield a unit", async () => {
+    const admission = new Admission(() => ({ acquire: async () => fakeGrant({ granted: 0, rateRemaining: 0, quotaRemaining: 50 }), returnUnits: async () => {} }) as never);
+    const input: AdmissionInput = { accountId: "a", keyId: "k", account: { limits: { requestsPerMinute: 60, monthlyQuota: 100 }, status: "active", revision: 1 }, key: { revoked: false, expiresAt: null } };
+    await expect(admission.admit(input)).rejects.toMatchObject({ status: 503, code: "limiter_contention", headers: { "Retry-After": "1" } });
   });
 
   it("bounds the number of keys it tracks", async () => {
-    const { calls, input, stub } = await setup();
-    const admission = new Admission(() => ({ acquire: (r: AcquireRequest) => { calls.push(r); return stub.acquire(r); } }) as never, () => T0, 2);
+    const { calls, input, isolate } = await setup();
+    const admission = isolate({ maxTrackedKeys: 2 });
     for (const keyId of ["a", "b", "c", "a"]) await admission.admit({ ...input, keyId });
-    // "a" was evicted when "c" arrived, so its second request needed a new lease.
     expect(calls.map((c) => c.keyId)).toEqual(["a", "b", "c", "a"]);
+  });
+
+  it("serves 2000 concurrent requests in one isolate with no false denies", async () => {
+    const { isolate, input, calls } = await setup({ requestsPerMinute: 1_000_000, monthlyQuota: 1_000_000 });
+    const admission = isolate();
+    const results = await Promise.all(Array.from({ length: 2_000 }, () => admission.admit(input)));
+    expect(results.every((r) => r.allowed)).toBe(true);
+    expect(calls.length).toBeLessThan(200);
   });
 
   describe("concurrent bursts never exceed the quota", () => {
     it("one isolate, 500 parallel requests, quota 137", async () => {
-      const { isolate, input, stub } = await setup({ requestsPerMinute: 100_000, monthlyQuota: 137 });
-      const admission = isolate();
-      const results = await Promise.all(Array.from({ length: 500 }, () => admission.admit(input)));
-      const allowed = results.filter((r) => r.allowed).length;
-      expect(allowed).toBe(137);
-      expect(results.filter((r) => r.deny?.code === "quota_exceeded").length).toBe(500 - 137);
-      expect((await stub.usage(input.limits, "active")).used).toBe(137);
+      const { isolate, input, used } = await setup({ requestsPerMinute: 100_000, monthlyQuota: 137 });
+      const results = await Promise.all(Array.from({ length: 500 }, () => isolate().admit(input)));
+      // (a fresh isolate per request: the harshest case for leftovers)
+      expect(results.filter((r) => r.allowed).length).toBeLessThanOrEqual(137);
+      expect(await used()).toBeLessThanOrEqual(137);
+      const shared = await setup({ requestsPerMinute: 100_000, monthlyQuota: 137 });
+      const admission = shared.isolate();
+      const sharedResults = await Promise.all(Array.from({ length: 500 }, () => admission.admit(shared.input)));
+      expect(sharedResults.filter((r) => r.allowed).length).toBe(137);
+      expect(sharedResults.filter((r) => r.deny?.code === "quota_exceeded").length).toBe(500 - 137);
+      expect(await shared.used()).toBe(137);
     });
 
     it("20 isolates x 3 keys, 1200 parallel requests, quota 250", async () => {
-      const { isolate, input, stub } = await setup({ requestsPerMinute: 100_000, monthlyQuota: 250 });
-      const isolates = Array.from({ length: 20 }, isolate);
-      const requests = [];
-      for (let i = 0; i < 1_200; i++) {
-        requests.push(isolates[i % 20].admit({ ...input, keyId: `key-${i % 3}` }));
-      }
-      const results = await Promise.all(requests);
+      const { isolate, input, used } = await setup({ requestsPerMinute: 100_000, monthlyQuota: 250 });
+      const isolates = Array.from({ length: 20 }, () => isolate());
+      const results = await Promise.all(Array.from({ length: 1_200 }, (_, i) => isolates[i % 20].admit({ ...input, keyId: `key-${i % 3}` })));
       const allowed = results.filter((r) => r.allowed).length;
-      // The hard invariant: never more than the quota served. The limiter has handed out
-      // exactly the quota; a few units can sit unspent in leases of isolates whose burst ended
-      // (they go back on that isolate's next acquire), so served may be slightly below it.
+      // Never more than the quota served. A few units can sit unspent in leases of isolates
+      // whose burst ended; they come back at expiry or on that isolate's next refill.
       expect(allowed).toBeLessThanOrEqual(250);
-      expect((await stub.usage(input.limits, "active")).used).toBe(250);
-      expect(allowed).toBeGreaterThanOrEqual(225);
+      expect(await used()).toBe(250);
+      expect(allowed).toBeGreaterThanOrEqual(235);
     });
 
     it("per-key rate limit holds across isolates", async () => {
       const { isolate, input } = await setup({ requestsPerMinute: 40, monthlyQuota: 1_000_000 });
-      const isolates = Array.from({ length: 8 }, isolate);
+      const isolates = Array.from({ length: 8 }, () => isolate());
       const results = await Promise.all(Array.from({ length: 400 }, (_, i) => isolates[i % 8].admit(input)));
       expect(results.filter((r) => r.allowed).length).toBe(40);
       for (const denied of results.filter((r) => !r.allowed)) {

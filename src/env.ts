@@ -6,6 +6,8 @@ export interface WorkerEnv {
   REFRESH_QUEUE: Queue;
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
+  /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */
+  AUTH_LIMITER?: RateLimit;
   BUILD_COMMIT: string;
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";

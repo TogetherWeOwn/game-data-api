@@ -17,6 +17,7 @@ export interface AccountRow {
   quota_override: number | null;
   stripe_customer_id: string | null;
   stripe_subscription_id: string | null;
+  revision: number;
   created_at: string;
   updated_at: string;
 }
@@ -131,59 +132,95 @@ export async function listKeys(db: D1Database, accountId: string): Promise<KeySu
   return result.results;
 }
 
+/**
+ * SQL condition that is true only while the calling key may still act: active, not past a
+ * rotation deadline, on an active account. Put in the same statement as a credential
+ * change so a key revoked a moment ago cannot mint or rotate keys from a stale cache.
+ * Binds: caller key id, now.
+ */
+const CALLER_ACTIVE = `EXISTS (SELECT 1 FROM api_keys c JOIN accounts a ON a.id = c.account_id
+  WHERE c.id = ? AND c.status = 'active' AND (c.expires_at IS NULL OR c.expires_at > ?) AND a.status = 'active')`;
+
+/**
+ * Keys counted against the cap: usable keys that are not a rotated key in its grace period
+ * (that one is replaced by its successor, which is counted). Binds: account id, now.
+ */
+const CAPPED_KEYS = `(SELECT count(*) FROM api_keys WHERE account_id = ? AND status = 'active'
+  AND rotated_to IS NULL AND (expires_at IS NULL OR expires_at > ?))`;
+
+/** Who is changing credentials: a customer key (checked in the write) or an operator. */
+export type Actor = { keyId: string } | "admin";
+
+function actorCondition(actor: Actor, now: string): { sql: string; binds: unknown[] } {
+  return actor === "admin" ? { sql: "1", binds: [] } : { sql: CALLER_ACTIVE, binds: [actor.keyId, now] };
+}
+
+async function explainCallerFailure(db: D1Database, actor: Actor, now: string): Promise<void> {
+  if (actor === "admin") return;
+  const ok = await db.prepare(`SELECT ${CALLER_ACTIVE} AS ok`).bind(actor.keyId, now).first<number>("ok");
+  if (!ok) throw new HttpError(401, "api_key_revoked", "This API key is no longer active");
+}
+
 export async function createKey(
   db: D1Database,
   keyEnv: KeyEnv,
   accountId: string,
   name: string | null,
+  actor: Actor,
 ): Promise<{ key: IssuedKey; createdAt: string }> {
   const createdAt = new Date().toISOString();
   const key = await issueKey(keyEnv);
-  // One statement, so the active-key cap holds even for parallel creates.
+  const caller = actorCondition(actor, createdAt);
+  // One statement: the cap and the caller check hold even for parallel requests.
   const result = await db
     .prepare(
       `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
        SELECT ?, ?, ?, ?, ?, 'active', ?
-       WHERE (SELECT count(*) FROM api_keys WHERE account_id = ? AND status = 'active'
-              AND (expires_at IS NULL OR expires_at > ?)) < ?`,
+       WHERE ${CAPPED_KEYS} < ? AND ${caller.sql}`,
     )
-    .bind(key.id, accountId, name, key.hash, key.last4, createdAt, accountId, createdAt, MAX_ACTIVE_KEYS)
+    .bind(key.id, accountId, name, key.hash, key.last4, createdAt, accountId, createdAt, MAX_ACTIVE_KEYS, ...caller.binds)
     .run();
   if (result.meta.changes !== 1) {
+    await explainCallerFailure(db, actor, createdAt);
     throw new HttpError(409, "key_limit_reached", `An account can have at most ${MAX_ACTIVE_KEYS} active keys`);
   }
   return { key, createdAt };
 }
 
-async function requireOwnedActiveKey(db: D1Database, accountId: string, keyId: string): Promise<KeySummaryRow> {
+const KEY_SUMMARY = "SELECT id, name, last4, status, created_at, expires_at, revoked_at, rotated_to FROM api_keys";
+
+async function ownedKey(db: D1Database, accountId: string, keyId: string): Promise<KeySummaryRow & { rotated_to: string | null }> {
   const row = await db
-    .prepare(
-      `SELECT id, name, last4, status, created_at, expires_at, revoked_at FROM api_keys
-       WHERE id = ? AND account_id = ?`,
-    )
+    .prepare(`${KEY_SUMMARY} WHERE id = ? AND account_id = ?`)
     .bind(keyId, accountId)
-    .first<KeySummaryRow>();
+    .first<KeySummaryRow & { rotated_to: string | null }>();
   if (!row) throw new HttpError(404, "key_not_found", "No key with that id on this account");
-  if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
   return row;
 }
 
-export async function revokeKey(db: D1Database, accountId: string, keyId: string): Promise<KeySummaryRow> {
-  await requireOwnedActiveKey(db, accountId, keyId);
+export async function revokeKey(db: D1Database, accountId: string, keyId: string, actor: Actor): Promise<KeySummaryRow> {
   const now = new Date().toISOString();
-  await db
-    .prepare("UPDATE api_keys SET status = 'revoked', revoked_at = ? WHERE id = ? AND account_id = ? AND status = 'active'")
-    .bind(now, keyId, accountId)
+  const caller = actorCondition(actor, now);
+  const result = await db
+    .prepare(
+      `UPDATE api_keys SET status = 'revoked', revoked_at = ?
+       WHERE id = ? AND account_id = ? AND status = 'active' AND ${caller.sql}`,
+    )
+    .bind(now, keyId, accountId, ...caller.binds)
     .run();
-  return (await db
-    .prepare("SELECT id, name, last4, status, created_at, expires_at, revoked_at FROM api_keys WHERE id = ?")
-    .bind(keyId)
-    .first<KeySummaryRow>()) as KeySummaryRow;
+  if (result.meta.changes !== 1) {
+    const row = await ownedKey(db, accountId, keyId);
+    if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
+    await explainCallerFailure(db, actor, now);
+  }
+  return ownedKey(db, accountId, keyId);
 }
 
 /**
- * Issues a replacement key. The old key keeps working for `graceSeconds` (0 revokes it at
- * once in the limiter's view: callers revoke when grace is 0).
+ * Issues a replacement key. The old key keeps working until `graceSeconds` from now
+ * (0 ends it at once). A key can be rotated once, and only after its own predecessor's
+ * grace has ended, so an account has at most one key in grace per lineage. The insert and
+ * the old key's update run in one D1 transaction, each guarded by the same conditions.
  */
 export async function rotateKey(
   db: D1Database,
@@ -191,34 +228,38 @@ export async function rotateKey(
   accountId: string,
   keyId: string,
   graceSeconds: number,
+  actor: Actor,
 ): Promise<{ key: IssuedKey; createdAt: string; oldExpiresAt: string; name: string | null }> {
-  const old = await requireOwnedActiveKey(db, accountId, keyId);
-  if (old.expires_at !== null) {
-    throw new HttpError(409, "key_already_rotated", "This key was already rotated; rotate its replacement instead");
-  }
   const createdAt = new Date().toISOString();
-  const oldExpiresAt = new Date(Date.now() + graceSeconds * 1000).toISOString();
+  const oldExpiresAt = new Date(Date.parse(createdAt) + graceSeconds * 1000).toISOString();
   const key = await issueKey(keyEnv);
-  const [, update] = await db.batch([
+  const caller = actorCondition(actor, createdAt);
+  const eligible = `id = ? AND account_id = ? AND status = 'active' AND expires_at IS NULL AND rotated_to IS NULL
+    AND NOT EXISTS (SELECT 1 FROM api_keys p WHERE p.rotated_to = ? AND p.status = 'active' AND p.expires_at > ?)
+    AND ${caller.sql}`;
+  const eligibleBinds = [keyId, accountId, keyId, createdAt, ...caller.binds];
+  const [insert] = await db.batch([
     db
       .prepare(
         `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
-         VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+         SELECT ?, ?, name, ?, ?, 'active', ? FROM api_keys WHERE ${eligible}`,
       )
-      .bind(key.id, accountId, old.name, key.hash, key.last4, createdAt),
+      .bind(key.id, accountId, key.hash, key.last4, createdAt, ...eligibleBinds),
     db
-      .prepare(
-        `UPDATE api_keys SET expires_at = ?, rotated_to = ?
-         WHERE id = ? AND account_id = ? AND status = 'active' AND expires_at IS NULL`,
-      )
-      .bind(oldExpiresAt, key.id, keyId, accountId),
+      .prepare(`UPDATE api_keys SET expires_at = ?, rotated_to = ? WHERE ${eligible} AND EXISTS (SELECT 1 FROM api_keys n WHERE n.id = ?)`)
+      .bind(oldExpiresAt, key.id, ...eligibleBinds, key.id),
   ]);
-  if (update.meta.changes !== 1) {
-    // Lost a race with another rotate or revoke: undo the new key.
-    await db.prepare("DELETE FROM api_keys WHERE id = ?").bind(key.id).run();
-    throw new HttpError(409, "key_already_rotated", "This key changed while rotating; try again");
+  if (insert.meta.changes !== 1) {
+    const row = await ownedKey(db, accountId, keyId);
+    if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
+    await explainCallerFailure(db, actor, createdAt);
+    if (row.expires_at !== null || row.rotated_to !== null) {
+      throw new HttpError(409, "key_already_rotated", "This key was already rotated; rotate its replacement instead");
+    }
+    throw new HttpError(409, "predecessor_in_grace", "This key's predecessor is still in its grace period; revoke it or wait");
   }
-  return { key, createdAt, oldExpiresAt, name: old.name };
+  const name = (await ownedKey(db, accountId, key.id)).name;
+  return { key, createdAt, oldExpiresAt, name };
 }
 
 export interface AccountPatch {
@@ -259,7 +300,7 @@ export async function updateAccount(db: D1Database, accountId: string, patch: Ac
   if (patch.rpmOverride !== undefined) { sets.push("rpm_override = ?"); values.push(patch.rpmOverride); }
   if (patch.quotaOverride !== undefined) { sets.push("quota_override = ?"); values.push(patch.quotaOverride); }
   if (sets.length > 0) {
-    sets.push("updated_at = ?");
+    sets.push("revision = revision + 1", "updated_at = ?");
     values.push(new Date().toISOString());
     await db.prepare(`UPDATE accounts SET ${sets.join(", ")} WHERE id = ?`).bind(...values, accountId).run();
   }
