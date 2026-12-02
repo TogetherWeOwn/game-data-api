@@ -1,0 +1,65 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "game-data-api-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+  "vars": { "BUILD_COMMIT": "local" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "game-data-api-local" }
+  ],
+  "r2_buckets": [
+    { "binding": "DATA", "bucket_name": "game-data-api-local-data" }
+  ],
+  "queues": {
+    "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-local-refresh" }]
+  },
+  "analytics_engine_datasets": [
+    { "binding": "METERING", "dataset": "game_data_api_local_metering" }
+  ],
+  "env": {
+    "staging": {
+      "name": "game-data-api-staging",
+      "workers_dev": true,
+      "vars": { "BUILD_COMMIT": "unreleased" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "game-data-api-staging",
+          "database_id": "661f8a3e-8925-4e7c-ad7a-f1ce50a5b24e"
+        }
+      ],
+      "r2_buckets": [
+        { "binding": "DATA", "bucket_name": "game-data-api-staging-data" }
+      ],
+      "queues": {
+        "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-staging-refresh" }]
+      },
+      "analytics_engine_datasets": [
+        { "binding": "METERING", "dataset": "game_data_api_staging_metering" }
+      ]
+    },
+    "production": {
+      "name": "game-data-api-production",
+      "vars": { "BUILD_COMMIT": "unreleased" },
+      "d1_databases": [
+        { "binding": "DB", "database_name": "game-data-api-production" }
+      ],
+      "r2_buckets": [
+        { "binding": "DATA", "bucket_name": "game-data-api-production-data" }
+      ],
+      "queues": {
+        "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-production-refresh" }]
+      },
+      "analytics_engine_datasets": [
+        { "binding": "METERING", "dataset": "game_data_api_production_metering" }
+      ]
+    }
+  }
+}

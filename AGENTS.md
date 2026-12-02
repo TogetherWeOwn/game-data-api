@@ -4,9 +4,9 @@
 A standalone, sellable Game Data API run by TWO Gaming LLC: official-store prices and price history, an IGDB-backed game catalog with cross-store ID mappings, and Global popularity, rank and trend scores. Every client uses an API key on an account with a plan. TWO web (`two-web-next`) is an ordinary customer with its own internal account and key.
 
 ## Standalone rule
-- No shared database, no private or backdoor endpoint, no cross-project code imports or bindings to other projects' Workers, D1, R2 or KV.
+- Use only Game Data API resources, including separate staging and production Workers, D1 databases, R2 buckets, Queues and Analytics Engine datasets. Shared databases, private or backdoor endpoints, and cross-project code imports and bindings are prohibited.
 - Community (TWO member) counts never enter this project.
-- Never commit secrets, keys, proxy addresses with credentials, or tokens.
+- Never commit secrets, API keys, proxy addresses with credentials, or tokens. Keep deploy credentials in the corresponding CI environment.
 
 ## Runtime (cost floor first)
 - TypeScript on Cloudflare Workers; D1 (catalog, offers, prices, accounts), R2 (raw-response cache, history archives, bulk exports), Queues (refresh jobs), Analytics Engine (per-key metering). Separate staging and production environments.
@@ -14,10 +14,10 @@ A standalone, sellable Game Data API run by TWO Gaming LLC: official-store price
 
 ## Data sources (owner rules, 2026-12-02)
 1. Official public APIs, store JSON / search indexes, sitemaps and accepted affiliate feeds first.
-2. Scrape only where no deterministic source exists, and only with Camoufox through the owner's home line (`page-read`). No paid scraping services. No archives or cached copies (Wayback, archive.today, search caches, Common Crawl) ever.
+2. Scrape only where no deterministic source exists, and only with Camoufox through the owner's home line via `page-read` (caller `game-data-api:<job>`). Paid scraping services, paid proxies, archives and cached copies are prohibited, including Wayback, archive.today, search caches and Common Crawl.
 3. Banned: CheapShark, IsThereAnyDeal, keyshops, scraping gg.deals. Never sign in to a store.
 - Resale limits per field: `/home/ubuntu/t3-handoff/progress/game-data-api.legal.md`. Design: `/home/ubuntu/t3-handoff/progress/game-data-api.pipeline.md`.
 
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
-- Run typecheck, lint and unit tests locally before pushing.
+- Run typecheck, lint and focused unit tests locally before pushing. Deploy staging through CI after the merged commit passes verification, including the D1 migration check. Run production changes through the release gate in §2 step 8.
