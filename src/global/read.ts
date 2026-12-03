@@ -1,5 +1,6 @@
 import { DAY_MS, utcDay } from "../prices/engine";
 import { IGDB_POPULARITY_TYPES, RANK_SNAPSHOT } from "./hourly";
+import { RANK_FRESH_MS } from "./sampler";
 import type { Chart } from "./steam";
 
 export interface Trend {
@@ -52,38 +53,44 @@ export interface AppDetail {
 
 const APP_COLUMNS = "appid, players, peak_24h, day, day_peak, sampled_at";
 
-export async function listRanked(db: D1Database, limit: number, offset: number): Promise<RankedApp[]> {
+/** Ranked apps: a positive 24 h peak from a sample inside RANK_FRESH_MS. */
+const RANKED = "peak_24h > 0 AND sampled_at >= ?";
+
+export async function listRanked(db: D1Database, limit: number, offset: number, now: number): Promise<RankedApp[]> {
   const { results } = await db.prepare(`
-    SELECT ${APP_COLUMNS} FROM global_app WHERE peak_24h > 0 ORDER BY peak_24h DESC, appid LIMIT ? OFFSET ?
-  `).bind(limit, offset).all<AppRow>();
+    SELECT ${APP_COLUMNS} FROM global_app WHERE ${RANKED} ORDER BY peak_24h DESC, appid LIMIT ? OFFSET ?
+  `).bind(now - RANK_FRESH_MS, limit, offset).all<AppRow>();
   return results.map((row, index) => ({ rank: offset + index + 1, row }));
 }
 
 /** The best-ranked of the given apps, with its live rank. */
-export async function rankOfApps(db: D1Database, appids: number[]): Promise<RankedApp | null> {
+export async function rankOfApps(db: D1Database, appids: number[], now: number): Promise<RankedApp | null> {
+  const fresh = now - RANK_FRESH_MS;
   const row = await db.prepare(`
-    SELECT ${APP_COLUMNS} FROM global_app WHERE appid IN (SELECT value FROM json_each(?)) AND peak_24h > 0
+    SELECT ${APP_COLUMNS} FROM global_app WHERE appid IN (SELECT value FROM json_each(?)) AND ${RANKED}
     ORDER BY peak_24h DESC, appid LIMIT 1
-  `).bind(JSON.stringify(appids)).first<AppRow>();
+  `).bind(JSON.stringify(appids), fresh).first<AppRow>();
   if (!row) return null;
+  // Walks the rank index up to this app: bounded by the number of tracked apps (tens of thousands).
   const ahead = await db.prepare(`
-    SELECT (SELECT count(*) FROM global_app WHERE peak_24h > ?1)
-      + (SELECT count(*) FROM global_app WHERE peak_24h = ?1 AND appid < ?2) AS ahead
-  `).bind(row.peak_24h, row.appid).first<number>("ahead");
+    SELECT (SELECT count(*) FROM global_app WHERE peak_24h > ?1 AND sampled_at >= ?3)
+      + (SELECT count(*) FROM global_app WHERE peak_24h = ?1 AND appid < ?2 AND sampled_at >= ?3) AS ahead
+  `).bind(row.peak_24h, row.appid, fresh).first<number>("ahead");
   return { rank: (ahead ?? 0) + 1, row };
 }
 
 const shiftDay = (day: string, days: number) => utcDay(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS);
 
 /** Adds trend, rank changes, the catalog game and the display numbers to ranked apps. */
-export async function details(db: D1Database, ranked: RankedApp[], now: number): Promise<AppDetail[]> {
+/** The 30-day history feeds only the display peaks; the sellable trend needs the last 7 days. */
+export async function details(db: D1Database, ranked: RankedApp[], now: number, display: boolean): Promise<AppDetail[]> {
   if (ranked.length === 0) return [];
   const today = utcDay(now);
   const appids = JSON.stringify(ranked.map(({ row }) => row.appid));
   const [history, ranks, games] = await db.batch<Record<string, unknown>>([
     db.prepare(`
       SELECT appid, day, peak FROM global_app_day WHERE appid IN (SELECT value FROM json_each(?1)) AND day >= ?2
-    `).bind(appids, shiftDay(today, -30)),
+    `).bind(appids, shiftDay(today, display ? -30 : -7)),
     db.prepare(`
       SELECT appid, day, rank FROM global_rank_day WHERE day IN (?1, ?2) AND appid IN (SELECT value FROM json_each(?3))
     `).bind(shiftDay(today, -1), shiftDay(today, -7), appids),

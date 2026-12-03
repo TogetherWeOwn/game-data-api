@@ -1,7 +1,7 @@
 import { IgdbClient, type IgdbCredentials } from "../catalog/igdb";
 import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { acquireLease } from "../prices/scheduler";
-import { addCounters, TIER_SIZE, written, type Counters, type GlobalDeps, type GlobalEnv } from "./sampler";
+import { addCounters, RANK_FRESH_MS, reserveCalls, TIER_SIZE, written, type Counters, type GlobalDeps, type GlobalEnv } from "./sampler";
 import { CHARTS, readChart, type Chart } from "./steam";
 
 export const GLOBAL_HOURLY = "global.hourly";
@@ -15,6 +15,10 @@ const IGDB_TOP = 500;
 export const RANK_SNAPSHOT = 2 * TIER_SIZE;
 /** Charts and IGDB are read at most once a day (cached 24 h). */
 const SOURCE_LEASE_MS = 20 * HOUR_MS;
+/** A failed source read is retried no sooner than this, so a down source is read at most 4 times a day. */
+const SOURCE_RETRY_MS = 6 * HOUR_MS;
+/** Charts may top up the sampler's cap to this, still under Valve's 100,000 a day. */
+const CHART_CALL_CAP = 95_000;
 const KEEP_DAYS = { appDay: 35, rankDay: 35, chart: 400, counters: 90 };
 
 export interface HourlyEnv extends GlobalEnv, IgdbCredentials {}
@@ -27,8 +31,9 @@ function daysBefore(day: string, days: number): string {
   return utcDay(Date.parse(`${day}T00:00:00Z`) - days * DAY_MS);
 }
 
-async function releaseLease(db: D1Database, name: string): Promise<void> {
-  await db.prepare("UPDATE job_lease SET leased_until = 0 WHERE name = ?").bind(name).run();
+/** Shortens a source's lease after a failed read; the last good snapshot stays in place. */
+async function retryLater(db: D1Database, name: string, now: number): Promise<void> {
+  await db.prepare("UPDATE job_lease SET leased_until = ? WHERE name = ?").bind(now + SOURCE_RETRY_MS, name).run();
 }
 
 /**
@@ -41,13 +46,14 @@ export function retierStatement(db: D1Database, now: number): D1PreparedStatemen
       due_at = CASE WHEN ranked.tier < global_app.tier THEN min(global_app.due_at, ?1) ELSE global_app.due_at END
     FROM (
       SELECT appid, CASE
-        WHEN peak_24h > 0 AND row_number() OVER (ORDER BY peak_24h DESC, appid) <= ?2 THEN 1
-        WHEN peak_24h > 0 AND row_number() OVER (ORDER BY peak_24h DESC, appid) <= ?3 THEN 2
+        WHEN NOT ranked THEN 3
+        WHEN row_number() OVER (ORDER BY ranked DESC, peak_24h DESC, appid) <= ?2 THEN 1
+        WHEN row_number() OVER (ORDER BY ranked DESC, peak_24h DESC, appid) <= ?3 THEN 2
         ELSE 3 END AS tier
-      FROM global_app
+      FROM (SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app)
     ) AS ranked
     WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
-  `).bind(now, TIER_SIZE, 2 * TIER_SIZE);
+  `).bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS);
 }
 
 async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, counters: Counters): Promise<void> {
@@ -56,10 +62,15 @@ async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, coun
   if (!(await acquireLease(env.DB, lease, now, SOURCE_LEASE_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   try {
+    if (!(await reserveCalls(env.DB, utcDay(now), 1, CHART_CALL_CAP))) throw new Error("steam_call_cap");
     counters.chart_calls = (counters.chart_calls ?? 0) + 1;
     const page = await readChart(deps.steamFetch, chart, env.STEAM_WEB_API_KEY?.trim() || undefined);
     const rows = JSON.stringify(page.entries);
     const results = await env.DB.batch([
+      // A position Steam no longer lists for this period is removed with the new snapshot.
+      env.DB.prepare(`
+        DELETE FROM global_chart WHERE chart = ?1 AND period = ?2 AND rank NOT IN (SELECT value->>'rank' FROM json_each(?3))
+      `).bind(chart, page.period, rows),
       env.DB.prepare(`
         INSERT INTO global_chart (chart, period, rank, appid, last_week_rank, fetched_at)
         SELECT ?1, ?2, value->>'rank', value->>'appid', value->>'last_week_rank', ?3 FROM json_each(?4) WHERE true
@@ -75,7 +86,7 @@ async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, coun
     ]);
     counters.rows_written += written(results);
   } catch (error) {
-    await releaseLease(env.DB, lease);
+    await retryLater(env.DB, lease, now);
     throw error;
   }
 }
@@ -107,7 +118,7 @@ async function refreshIgdb(env: HourlyEnv, deps: HourlyDeps, counters: Counters)
       counters.rows_written += written(results);
     }
   } catch (error) {
-    await releaseLease(env.DB, "global.igdb");
+    await retryLater(env.DB, "global.igdb", now);
     throw error;
   }
 }
@@ -117,8 +128,8 @@ async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters:
   const result = await env.DB.prepare(`
     INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
     SELECT ?1, appid, row_number() OVER (ORDER BY peak_24h DESC, appid) FROM global_app
-    WHERE peak_24h > 0 ORDER BY peak_24h DESC, appid LIMIT ?2
-  `).bind(day, RANK_SNAPSHOT).run();
+    WHERE peak_24h > 0 AND sampled_at >= ?3 ORDER BY peak_24h DESC, appid LIMIT ?2
+  `).bind(day, RANK_SNAPSHOT, now - RANK_FRESH_MS).run();
   counters.rows_written = (counters.rows_written ?? 0) + 1 + (result.meta.rows_written ?? 0);
 }
 
@@ -131,7 +142,7 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
     env.DB.prepare("DELETE FROM global_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.counters)),
     // Old day leases of this job family are no longer needed.
     env.DB.prepare(
-      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%') AND leased_until < ?",
+      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chunk:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%') AND leased_until < ?",
     ).bind(now - DAY_MS),
   ]);
   counters.rows_written = (counters.rows_written ?? 0) + 1 + written(results);

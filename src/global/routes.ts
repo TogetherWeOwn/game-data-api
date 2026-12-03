@@ -61,7 +61,7 @@ async function list(c: RouteContext): Promise<Response> {
   const limit = integerParam(c, "limit", 50, 1, 100);
   const offset = integerParam(c, "offset", 0, 0, MAX_OFFSET);
   const now = Date.now();
-  const ranked = await details(c.env.DB, await listRanked(c.env.DB, limit, offset), now);
+  const ranked = await details(c.env.DB, await listRanked(c.env.DB, limit, offset, now), now, display);
   return json({
     data: ranked.map((detail) => appView(detail, display)),
     meta: { limit, offset, as_of: new Date(now).toISOString() },
@@ -81,8 +81,8 @@ async function gameRank(c: RouteContext): Promise<Response> {
     .map((mapping) => Number(mapping.external_id)).filter((value) => Number.isSafeInteger(value) && value > 0);
   const appids = idsOf("steam");
   const now = Date.now();
-  const ranked = appids.length > 0 ? await rankOfApps(c.env.DB, appids) : null;
-  const [detail] = ranked ? await details(c.env.DB, [ranked], now) : [];
+  const ranked = appids.length > 0 ? await rankOfApps(c.env.DB, appids, now) : null;
+  const [detail] = ranked ? await details(c.env.DB, [ranked], now, display) : [];
   const charts = appids.length > 0 ? await chartPositions(c.env.DB, appids, now) : [];
   const popularity = display ? await igdbPopularity(c.env.DB, idsOf("igdb")) : [];
   return json({

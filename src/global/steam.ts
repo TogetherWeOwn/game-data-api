@@ -3,16 +3,16 @@
  * STEAM_WEB_API_KEY secret is set it is sent so Valve counts calls against our key's daily limit.
  */
 
-export type Fetch = (url: string) => Promise<Response>;
+export type Fetch = (url: string, headers?: Record<string, string>) => Promise<Response>;
 
 const API = "https://api.steampowered.com";
 const TIMEOUT_MS = 10_000;
 const MAX_BODY_BYTES = 512 * 1024;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; global popularity)";
 
-export const steamFetch: Fetch = (url) =>
+export const steamFetch: Fetch = (url, headers = {}) =>
   fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+    headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...headers },
     redirect: "manual",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -24,9 +24,9 @@ export type PlayerRead =
   | { kind: "failed" }
   | { kind: "blocked" };
 
-function withKey(url: URL, key: string | undefined): string {
-  if (key) url.searchParams.set("key", key);
-  return url.toString();
+/** The key goes in Steam's header, never the URL, so traces and logs of request URLs never hold it. */
+function keyHeaders(key: string | undefined): Record<string, string> {
+  return key ? { "x-webapi-key": key } : {};
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -53,7 +53,7 @@ export async function readPlayers(fetcher: Fetch, appid: number, key?: string): 
   url.searchParams.set("appid", String(appid));
   let response: Response;
   try {
-    response = await fetcher(withKey(url, key));
+    response = await fetcher(url.toString(), keyHeaders(key));
   } catch {
     return { kind: "blocked" };
   }
@@ -92,15 +92,13 @@ export interface ChartPage {
   entries: ChartEntry[];
 }
 
-function chartUrl(chart: Chart, key?: string): string {
-  if (chart === "steam-most-played") {
-    return withKey(new URL(`${API}/ISteamChartsService/GetMostPlayedGames/v1/`), key);
-  }
+function chartUrl(chart: Chart): string {
+  if (chart === "steam-most-played") return `${API}/ISteamChartsService/GetMostPlayedGames/v1/`;
   const url = new URL(`${API}/IStoreTopSellersService/GetWeeklyTopSellers/v1/`);
   url.searchParams.set("input_json", JSON.stringify({
     country_code: "US", context: { language: "english", country_code: "US" }, page_start: 0, page_count: 100,
   }));
-  return withKey(url, key);
+  return url.toString();
 }
 
 const positive = (value: unknown): value is number =>
@@ -126,7 +124,7 @@ export function parseChart(chart: Chart, body: unknown): ChartPage | null {
 export async function readChart(fetcher: Fetch, chart: Chart, key?: string): Promise<ChartPage> {
   let response: Response;
   try {
-    response = await fetcher(chartUrl(chart, key));
+    response = await fetcher(chartUrl(chart), keyHeaders(key));
   } catch {
     throw new Error(`${chart}: unreachable`);
   }

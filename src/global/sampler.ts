@@ -9,6 +9,11 @@ export const SLOT_MS = HOUR_MS / 2;
 /** Valve allows 100,000 Web API calls a day per key; the rest is headroom for charts and retries. */
 export const DAILY_CALL_CAP = 90_000;
 export const TIER_SIZE = 1_000;
+/**
+ * An app is ranked only while its 24 h peak is this fresh. A daily-tier app is sampled about every
+ * 24 h; an app whose reads keep failing drops out instead of holding an old peak.
+ */
+export const RANK_FRESH_MS = 26 * HOUR_MS;
 export const TIER_INTERVAL_MS: Readonly<Record<number, number>> = { 1: SLOT_MS, 2: HOUR_MS, 3: DAY_MS };
 /** Leftover budget per slot spent sweeping the catalog for Steam apps with players. */
 export const MAX_DISCOVERY_PER_SLOT = 1_500;
@@ -19,7 +24,6 @@ export const MAX_DISCOVERY_PER_SLOT = 1_500;
 export const SAMPLE_CHUNK = 80;
 const CONCURRENCY = 6;
 const RING_MS = DAY_MS;
-const QUEUE_SEND_BATCH = 100;
 
 export interface GlobalEnv {
   DB: D1Database;
@@ -42,6 +46,8 @@ export interface SlotMessage {
 export interface SampleMessage {
   kind: typeof GLOBAL_SAMPLE;
   slot: number;
+  /** Index within the slot; a chunk is claimed once, so redelivery never calls Steam again. */
+  chunk: number;
   appids: number[];
   /** Catalog sweep: only apps that show players are added. */
   discover: boolean;
@@ -86,6 +92,19 @@ export function slotMessages(now: number): { body: SlotMessage; delaySeconds?: n
   ];
 }
 
+/**
+ * Atomically reserves Steam calls against the UTC day's cap before any request is sent, so retries,
+ * redelivery and chunks that run after midnight can never take a day past the cap.
+ */
+export async function reserveCalls(db: D1Database, day: string, calls: number, cap = DAILY_CALL_CAP): Promise<boolean> {
+  const result = await db.prepare(`
+    INSERT INTO global_day (day, steam_calls, rows_written) SELECT ?1, ?2, 1 WHERE ?2 <= ?3
+    ON CONFLICT (day) DO UPDATE SET steam_calls = steam_calls + ?2, rows_written = rows_written + 1
+    WHERE steam_calls + ?2 <= ?3
+  `).bind(day, calls, cap).run();
+  return result.meta.changes > 0;
+}
+
 export interface SlotOutcome {
   skipped?: "stale" | "duplicate";
   budget?: number;
@@ -94,22 +113,27 @@ export interface SlotOutcome {
   messages?: number;
 }
 
+/** No slot spends more than twice an even share of the day, even when budget is left late in the day. */
+export const MAX_SLOT_BUDGET = 2 * Math.ceil(DAILY_CALL_CAP / (DAY_MS / SLOT_MS));
+
 /**
  * Plans one half-hour slot: the due tracked apps first (tier order), then catalog discovery, all
- * inside an even share of what is left of the day's call cap.
+ * inside an even share of what is left of the day's call cap. Chunks are sent in one queue call
+ * before the plan is recorded; a failed send frees the slot so the retry plans it again.
  */
 export async function planSlot(env: GlobalEnv, body: SlotMessage, now: number): Promise<SlotOutcome> {
   const { slot } = body;
   if (!Number.isSafeInteger(slot) || slot % SLOT_MS !== 0) throw new Error("invalid_slot");
   if (now - slot >= SLOT_MS) return { skipped: "stale" };
-  if (!(await acquireLease(env.DB, `global.slot:${slot}`, now, 2 * HOUR_MS))) return { skipped: "duplicate" };
+  const lease = `global.slot:${slot}`;
+  if (!(await acquireLease(env.DB, lease, now, 2 * HOUR_MS))) return { skipped: "duplicate" };
 
   const day = utcDay(slot);
   const used = await env.DB.prepare("SELECT max(planned, steam_calls) AS used FROM global_day WHERE day = ?")
     .bind(day).first<number>("used") ?? 0;
   const dayEnd = Date.parse(`${day}T00:00:00Z`) + DAY_MS;
   const slotsLeft = Math.max(1, Math.ceil((dayEnd - slot) / SLOT_MS));
-  const budget = Math.max(0, Math.floor((DAILY_CALL_CAP - used) / slotsLeft));
+  const budget = Math.min(MAX_SLOT_BUDGET, Math.max(0, Math.floor((DAILY_CALL_CAP - used) / slotsLeft)));
 
   const { results: dueRows } = await env.DB.prepare(
     "SELECT appid FROM global_app WHERE due_at <= ? ORDER BY tier, due_at, appid LIMIT ?",
@@ -137,14 +161,22 @@ export async function planSlot(env: GlobalEnv, body: SlotMessage, now: number): 
   const messages: { body: SampleMessage }[] = [];
   for (const [appids, isDiscovery] of [[due, false], [discover, true]] as const) {
     for (let start = 0; start < appids.length; start += SAMPLE_CHUNK) {
-      messages.push({ body: { kind: GLOBAL_SAMPLE, slot, appids: appids.slice(start, start + SAMPLE_CHUNK), discover: isDiscovery } });
+      messages.push({ body: {
+        kind: GLOBAL_SAMPLE, slot, chunk: messages.length, appids: appids.slice(start, start + SAMPLE_CHUNK), discover: isDiscovery,
+      } });
+    }
+  }
+  if (messages.length > 0) {
+    try {
+      // MAX_SLOT_BUDGET keeps a slot inside one sendBatch call (at most 100 messages).
+      await env.REFRESH_QUEUE.sendBatch(messages);
+    } catch (error) {
+      await env.DB.prepare("UPDATE job_lease SET leased_until = 0 WHERE name = ?").bind(lease).run();
+      throw error;
     }
   }
   const results = statements.length > 0 ? await env.DB.batch(statements) : [];
   await addCounters(env.DB, day, { planned: due.length + discover.length, rows_written: written(results) + 1 });
-  for (let start = 0; start < messages.length; start += QUEUE_SEND_BATCH) {
-    await env.REFRESH_QUEUE.sendBatch(messages.slice(start, start + QUEUE_SEND_BATCH));
-  }
   return { budget, due: due.length, discover: discover.length, messages: messages.length };
 }
 
@@ -204,11 +236,11 @@ export function foldSample(previous: SampleState | null, players: number, at: nu
 
 interface AppRow extends SampleState {
   appid: number;
-  tier: number;
-  failures: number;
+  sampled_at: number;
 }
 
 export interface SampleOutcome {
+  skipped?: "duplicate" | "budget";
   calls: number;
   sampled: number;
   noStats: number;
@@ -217,28 +249,44 @@ export interface SampleOutcome {
   blocked: boolean;
 }
 
-function validAppids(value: unknown): value is number[] {
-  return Array.isArray(value) && value.length <= SAMPLE_CHUNK &&
-    value.every((id) => Number.isSafeInteger(id) && id > 0);
+function validMessage(body: SampleMessage): boolean {
+  const { appids } = body;
+  return Number.isSafeInteger(body.slot) && Number.isSafeInteger(body.chunk) && body.chunk >= 0 &&
+    Array.isArray(appids) && appids.length <= SAMPLE_CHUNK && appids.every((id) => Number.isSafeInteger(id) && id > 0);
 }
 
+/** The next due time from the tier the app has when the write lands, so a promotion is never undone. */
+const DUE_BY_TIER = `CASE global_app.tier WHEN 1 THEN ${TIER_INTERVAL_MS[1]} WHEN 2 THEN ${TIER_INTERVAL_MS[2]} ELSE ${TIER_INTERVAL_MS[3]} END`;
+
 export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: GlobalDeps): Promise<SampleOutcome> {
-  if (!validAppids(body.appids) || !Number.isSafeInteger(body.slot)) throw new Error("invalid_sample_message");
+  if (!validMessage(body)) throw new Error("invalid_sample_message");
+  const db = env.DB;
+  const outcome: SampleOutcome = { calls: 0, sampled: 0, noStats: 0, failures: 0, discovered: 0, blocked: false };
+  const claimed = await db.prepare(
+    "INSERT INTO job_lease (name, leased_until) VALUES (?, ?) ON CONFLICT (name) DO NOTHING",
+  ).bind(`global.chunk:${body.slot}:${body.chunk}`, deps.now()).run();
+  if (claimed.meta.changes === 0) return { ...outcome, skipped: "duplicate" };
+  const callDay = utcDay(deps.now());
+  if (!(await reserveCalls(db, callDay, body.appids.length))) {
+    console.warn({ event: "global_budget_exhausted", day: callDay, slot: body.slot, chunk: body.chunk });
+    await addCounters(db, callDay, { rows_written: 1 });
+    return { ...outcome, skipped: "budget" };
+  }
+
   const reads = await readAll(body.appids, deps.steamFetch, env.STEAM_WEB_API_KEY?.trim() || undefined);
+  outcome.calls = reads.size;
   const now = deps.now();
   const day = utcDay(now);
-  const db = env.DB;
-  const outcome: SampleOutcome = { calls: reads.size, sampled: 0, noStats: 0, failures: 0, discovered: 0, blocked: false };
 
   const { results: rows } = await db.prepare(`
-    SELECT appid, tier, recent, peak_24h, day, day_peak, failures FROM global_app
+    SELECT appid, sampled_at, recent, peak_24h, day, day_peak FROM global_app
     WHERE appid IN (SELECT value FROM json_each(?))
   `).bind(JSON.stringify(body.appids)).all<AppRow>();
   const tracked = new Map(rows.map((row) => [row.appid, row]));
 
-  type Update = { appid: number; players: number; due_at: number; recent: string; peak_24h: number; day: string; day_peak: number };
-  const added: Update[] = [];
-  const failed: { appid: number; due_at: number }[] = [];
+  type Update = { appid: number; players: number; recent: string; peak_24h: number; day: string; day_peak: number; prev: number };
+  const added: Omit<Update, "prev">[] = [];
+  const failed: number[] = [];
   const flushed: { appid: number; day: string; peak: number }[] = [];
   // peak_24h is set only when it changes, so the rank index is not rewritten on every sample.
   const updated: Update[] = [];
@@ -256,33 +304,33 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
       // Discovery, or an app dropped since planning: add it only when it shows players.
       if (read.kind === "players" && read.players > 0) {
         const { recent, peak_24h, day: sampleDay, day_peak } = foldSample(null, read.players, now);
-        added.push({ appid, players: read.players, due_at: body.slot + TIER_INTERVAL_MS[3], recent, peak_24h, day: sampleDay, day_peak });
+        added.push({ appid, players: read.players, recent, peak_24h, day: sampleDay, day_peak });
         outcome.discovered++;
         outcome.sampled++;
       }
       continue;
     }
-    const due_at = body.slot + TIER_INTERVAL_MS[row.tier];
     if (read.kind === "failed") {
-      failed.push({ appid, due_at });
+      failed.push(appid);
       continue;
     }
     // An app Steam keeps no stats for reads as zero players and stays on the daily tier.
     const players = read.kind === "players" ? read.players : 0;
     const { flush, ...state } = foldSample(row, players, now);
     if (flush) flushed.push({ appid, ...flush });
-    (state.peak_24h === row.peak_24h ? updated : peaked).push({ appid, players, due_at, ...state });
+    (state.peak_24h === row.peak_24h ? updated : peaked).push({ appid, players, ...state, prev: row.sampled_at });
     if (read.kind === "players") outcome.sampled++;
   }
 
-  // One bulk statement per kind keeps a chunk to a handful of D1 queries.
+  // One bulk statement per kind keeps a chunk to a handful of D1 queries. A row sampled by another
+  // chunk since it was read (sampled_at moved) keeps that write rather than folding over it.
   const statements: D1PreparedStatement[] = [];
   const update = (list: Update[], peak: boolean) => db.prepare(`
-    UPDATE global_app SET players = v.value->>'players', sampled_at = ?1, due_at = v.value->>'due_at',
+    UPDATE global_app SET players = v.value->>'players', sampled_at = ?1, due_at = ?2 + ${DUE_BY_TIER},
       recent = v.value->>'recent', day = v.value->>'day', day_peak = v.value->>'day_peak', failures = 0
       ${peak ? ", peak_24h = v.value->>'peak_24h'" : ""}
-    FROM json_each(?2) AS v WHERE global_app.appid = v.value->>'appid'
-  `).bind(now, JSON.stringify(list));
+    FROM json_each(?3) AS v WHERE global_app.appid = v.value->>'appid' AND global_app.sampled_at = v.value->>'prev'
+  `).bind(now, body.slot, JSON.stringify(list));
   if (flushed.length > 0) {
     statements.push(db.prepare(`
       INSERT INTO global_app_day (appid, day, peak)
@@ -293,28 +341,29 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
   if (updated.length > 0) statements.push(update(updated, false));
   if (peaked.length > 0) statements.push(update(peaked, true));
   if (failed.length > 0) {
+    // Failed reads retry after 1 h, 2 h, ... and never later than the tier's own interval.
     statements.push(db.prepare(`
-      UPDATE global_app SET due_at = v.value->>'due_at', failures = failures + 1
-      FROM json_each(?) AS v WHERE global_app.appid = v.value->>'appid'
-    `).bind(JSON.stringify(failed)));
+      UPDATE global_app SET due_at = ?1 + min(${DUE_BY_TIER}, ${HOUR_MS} * (failures + 1)), failures = failures + 1
+      WHERE appid IN (SELECT value FROM json_each(?2))
+    `).bind(body.slot, JSON.stringify(failed)));
   }
   if (added.length > 0) {
     statements.push(db.prepare(`
       INSERT INTO global_app (appid, tier, players, sampled_at, due_at, recent, peak_24h, day, day_peak)
-      SELECT value->>'appid', 3, value->>'players', ?1, value->>'due_at', value->>'recent', value->>'peak_24h',
+      SELECT value->>'appid', 3, value->>'players', ?1, ?2, value->>'recent', value->>'peak_24h',
         value->>'day', value->>'day_peak'
-      FROM json_each(?2) WHERE true ON CONFLICT (appid) DO NOTHING
-    `).bind(now, JSON.stringify(added)));
+      FROM json_each(?3) WHERE true ON CONFLICT (appid) DO NOTHING
+    `).bind(now, body.slot + TIER_INTERVAL_MS[3], JSON.stringify(added)));
   }
 
   const results = statements.length > 0 ? await db.batch(statements) : [];
   await addCounters(db, day, {
-    steam_calls: outcome.calls,
     sampled: outcome.sampled,
     no_stats: outcome.noStats,
     failures: outcome.failures,
     discovered: outcome.discovered,
-    rows_written: written(results),
+    // The chunk claim.
+    rows_written: written(results) + 1,
   });
   if (outcome.blocked) console.warn({ event: "global_steam_blocked", slot: body.slot, calls: outcome.calls });
   return outcome;

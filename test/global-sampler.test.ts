@@ -4,7 +4,7 @@ import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
 import { runHourly, type HourlyDeps } from "../src/global/hourly";
 import { trendOf } from "../src/global/read";
 import {
-  DAILY_CALL_CAP, foldSample, GLOBAL_SAMPLE, GLOBAL_SLOT, MAX_DISCOVERY_PER_SLOT, planSlot, sampleChunk, SAMPLE_CHUNK,
+  DAILY_CALL_CAP, foldSample, MAX_SLOT_BUDGET, GLOBAL_SAMPLE, GLOBAL_SLOT, MAX_DISCOVERY_PER_SLOT, planSlot, sampleChunk, SAMPLE_CHUNK,
   slotMessages, SLOT_MS, TIER_SIZE, type SampleMessage,
 } from "../src/global/sampler";
 import { scheduleGlobal } from "../src/global/schedule";
@@ -19,9 +19,10 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const players = (count: number) => json({ response: { player_count: count, result: 1 } });
 
 /** Steam fake: player counts by appid; any other appid answers "no stats". */
-function steam(counts: Record<number, number | "fail" | "block">, calls: string[] = []): Fetch {
-  return async (url) => {
+function steam(counts: Record<number, number | "fail" | "block">, calls: string[] = [], headers: Record<string, string>[] = []): Fetch {
+  return async (url, sent = {}) => {
     calls.push(url);
+    headers.push(sent);
     const parsed = new URL(url);
     if (parsed.pathname.includes("GetMostPlayedGames")) {
       return json({ response: { rollup_date: t0 / 1000, ranks: [
@@ -110,9 +111,14 @@ describe("pure parts", () => {
     expect(await readPlayers(async () => json({}, 400), 6)).toEqual({ kind: "failed" });
     const big = new Response("{}", { headers: { "Content-Length": String(1024 * 1024) } });
     expect(await readPlayers(async () => big, 6)).toEqual({ kind: "failed" });
+    // The key travels in Steam's header, never in the URL that traces record.
     const calls: string[] = [];
-    await readPlayers(steam({ 1: 1 }, calls), 1, "secret-key");
-    expect(new URL(calls[0]).searchParams.get("key")).toBe("secret-key");
+    const headers: Record<string, string>[] = [];
+    await readPlayers(steam({ 1: 1 }, calls, headers), 1, "secret-key");
+    expect(calls[0]).not.toContain("secret-key");
+    expect(headers[0]).toEqual({ "x-webapi-key": "secret-key" });
+    await readPlayers(steam({ 1: 1 }, calls, headers), 1);
+    expect(headers[1]).toEqual({});
   });
 
   it("keeps only ranks and app IDs from charts", async () => {
@@ -126,8 +132,10 @@ describe("pure parts", () => {
     await expect(readChart(async () => { throw new Error("x"); }, "steam-top-sellers")).rejects.toThrow("unreachable");
     await expect(readChart(async () => json({}), "steam-top-sellers")).rejects.toThrow("invalid_chart");
     const calls: string[] = [];
-    await readChart(steam({}, calls), "steam-top-sellers", "k");
+    const headers: Record<string, string>[] = [];
+    await readChart(steam({}, calls, headers), "steam-top-sellers", "k");
     expect(JSON.parse(new URL(calls[0]).searchParams.get("input_json")!)).toMatchObject({ page_count: 100 });
+    expect(headers[0]).toEqual({ "x-webapi-key": "k" });
   });
 });
 
@@ -155,8 +163,8 @@ describe("slot planning", () => {
     // 28 slots are left today (10:00 to 24:00).
     expect(outcome).toEqual({ budget: Math.floor(DAILY_CALL_CAP / 28), due: 2, discover: 3, messages: 2 });
     expect(sent.map((message) => message.body)).toEqual([
-      { kind: GLOBAL_SAMPLE, slot: t0, appids: [900, 20], discover: false },
-      { kind: GLOBAL_SAMPLE, slot: t0, appids: [10, 30, 40], discover: true },
+      { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids: [900, 20], discover: false },
+      { kind: GLOBAL_SAMPLE, slot: t0, chunk: 1, appids: [10, 30, 40], discover: true },
     ]);
     // The sweep reached the end of the catalog and starts over next time.
     expect(await env.DB.prepare("SELECT cursor, cycles FROM global_sweep").first()).toEqual({ cursor: "", cycles: 1 });
@@ -166,6 +174,17 @@ describe("slot planning", () => {
     expect(await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 }, t0 + 120_000)).toEqual({ skipped: "duplicate" });
     expect(await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 - SLOT_MS }, t0 + 60_000)).toEqual({ skipped: "stale" });
     await expect(planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 + 1 }, t0)).rejects.toThrow("invalid_slot");
+  });
+
+  it("frees the slot when the queue send fails, so the retry plans it again", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, due_at) VALUES (1, 1, 0)").run();
+    const failing = { ...env, REFRESH_QUEUE: { sendBatch: async () => { throw new Error("queue down"); } } as unknown as Queue };
+    await expect(planSlot(failing, { kind: GLOBAL_SLOT, slot: t0 }, t0)).rejects.toThrow("queue down");
+    expect(await day("2026-12-03")).toBeNull();
+    const { sent, env: queueEnv } = captureQueue();
+    const retried = await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 }, t0 + 60_000);
+    expect(retried).toMatchObject({ due: 1 });
+    expect(sent).toHaveLength(retried.messages!);
   });
 
   it("caps discovery per slot, keeps the cursor, and spends nothing once the day's cap is used", async () => {
@@ -180,7 +199,8 @@ describe("slot planning", () => {
     await importStoreGames(env.DB, "steam", ids.map((id) => ({ external_id: id, name: `Bulk ${id}` })));
     const late = Date.parse("2026-12-03T23:30:00Z");
     const big = await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: late }, late);
-    expect(big.discover).toBe(MAX_DISCOVERY_PER_SLOT);
+    // The last slot of an unused day still spends no more than twice an even share.
+    expect(big).toMatchObject({ budget: MAX_SLOT_BUDGET, discover: MAX_DISCOVERY_PER_SLOT });
     expect(sent.every((message) => (message.body as SampleMessage).appids.length <= SAMPLE_CHUNK)).toBe(true);
     expect((await env.DB.prepare("SELECT cursor FROM global_sweep").first<string>("cursor"))).not.toBe("");
   });
@@ -194,7 +214,7 @@ describe("sampling", () => {
       env.DB.prepare("INSERT INTO global_app (appid, tier, due_at) VALUES (2, 3, 0), (3, 2, 0), (4, 3, 0)"),
     ]);
     const fetcher = steam({ 1: 30, 3: "fail", 4: 12, 5: 9, 6: 0 });
-    const tracked = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids: [1, 2, 3, 4], discover: false }, deps(fetcher));
+    const tracked = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids: [1, 2, 3, 4], discover: false }, deps(fetcher));
     expect(tracked).toEqual({ calls: 4, sampled: 2, noStats: 1, failures: 1, discovered: 0, blocked: false });
     expect(await app(1)).toMatchObject({ players: 30, peak_24h: 40, day: "2026-12-03", day_peak: 30, due_at: t0 + SLOT_MS });
     expect(await env.DB.prepare("SELECT peak FROM global_app_day WHERE appid = 1 AND day = '2026-12-02'").first("peak")).toBe(40);
@@ -202,15 +222,56 @@ describe("sampling", () => {
     expect(await app(3)).toMatchObject({ failures: 1, sampled_at: 0, due_at: t0 + HOUR_MS });
     expect(await app(4)).toMatchObject({ players: 12, peak_24h: 12 });
 
-    const discovered = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids: [5, 6, 7], discover: true }, deps(fetcher));
+    const discovered = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 1, appids: [5, 6, 7], discover: true }, deps(fetcher));
     expect(discovered).toMatchObject({ calls: 3, sampled: 1, discovered: 1, noStats: 1 });
     expect(await app(5)).toMatchObject({ tier: 3, players: 9, peak_24h: 9, due_at: t0 + DAY_MS });
     expect(await app(6)).toBeNull();
     expect(await day("2026-12-03")).toMatchObject({ steam_calls: 7, sampled: 3, failures: 1, discovered: 1, no_stats: 2 });
     expect((await day("2026-12-03"))!.rows_written).toBeGreaterThanOrEqual(7);
 
-    await expect(sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids: [0], discover: true }, deps(fetcher)))
+    await expect(sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 2, appids: [0], discover: true }, deps(fetcher)))
       .rejects.toThrow("invalid_sample_message");
+
+    // A redelivered chunk is claimed already and calls Steam no more.
+    const calls: string[] = [];
+    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids: [1, 2, 3, 4], discover: false }, deps(steam({}, calls))))
+      .toMatchObject({ skipped: "duplicate", calls: 0 });
+    expect(calls).toHaveLength(0);
+    expect((await day("2026-12-03"))!.steam_calls).toBe(7);
+  });
+
+  it("reserves calls against the day's cap before calling Steam, on the day the calls happen", async () => {
+    await env.DB.prepare("INSERT INTO global_day (day, steam_calls) VALUES ('2026-12-04', ?)").bind(DAILY_CALL_CAP - 2).run();
+    const calls: string[] = [];
+    // A chunk planned on the 3rd that runs after midnight spends the 4th's budget.
+    const late = deps(steam({ 1: 1, 2: 1, 3: 1 }, calls), Date.parse("2026-12-04T00:05:00Z"));
+    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 7, appids: [1, 2, 3], discover: true }, late))
+      .toMatchObject({ skipped: "budget", calls: 0 });
+    expect(calls).toHaveLength(0);
+    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 8, appids: [1, 2], discover: true }, late))
+      .toMatchObject({ calls: 2, discovered: 2 });
+    expect(await day("2026-12-04")).toMatchObject({ steam_calls: DAILY_CALL_CAP });
+    expect(await day("2026-12-03")).toBeNull();
+  });
+
+  it("keeps another chunk's newer sample and the tier's current interval", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at) VALUES (1, 3, 5, 0), (2, 3, 5, 0)").run();
+    // Between this chunk's read of the rows and its write, another chunk samples app 1 and upkeep
+    // promotes app 2.
+    const racingDb = {
+      prepare: (query: string) => env.DB.prepare(query),
+      batch: async (statements: D1PreparedStatement[]) => {
+        await env.DB.batch([
+          env.DB.prepare("UPDATE global_app SET sampled_at = 6, players = 99 WHERE appid = 1"),
+          env.DB.prepare("UPDATE global_app SET tier = 1 WHERE appid = 2"),
+        ]);
+        return env.DB.batch(statements);
+      },
+    } as unknown as D1Database;
+    await sampleChunk({ ...env, DB: racingDb }, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids: [1, 2], discover: false },
+      deps(steam({ 1: 10, 2: 20 })));
+    expect(await app(1)).toMatchObject({ sampled_at: 6, players: 99 });
+    expect(await app(2)).toMatchObject({ players: 20, due_at: t0 + SLOT_MS });
   });
 
   it("stops calling Steam on a block and leaves the rest due", async () => {
@@ -220,7 +281,7 @@ describe("sampling", () => {
     const counts: Record<number, number | "block"> = Object.fromEntries(appids.map((id) => [id, 5]));
     counts[1] = "block";
     const calls: string[] = [];
-    const outcome = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids, discover: false }, deps(steam(counts, calls)));
+    const outcome = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids, discover: false }, deps(steam(counts, calls)));
     expect(outcome.blocked).toBe(true);
     expect(calls.length).toBeLessThan(appids.length);
     expect(await app(1)).toMatchObject({ due_at: 0 });
@@ -230,9 +291,13 @@ describe("sampling", () => {
 describe("hourly upkeep", () => {
   it("reads charts once a day, tracks charted apps, re-tiers, snapshots ranks and prunes", async () => {
     const rows = Array.from({ length: TIER_SIZE + 2 }, (_, index) => [5_000 + index, 100_000 - index]);
-    await env.DB.prepare(`INSERT INTO global_app (appid, tier, due_at, peak_24h)
-      SELECT value->>0, 3, ?, value->>1 FROM json_each(?)`).bind(t0 + DAY_MS, JSON.stringify(rows)).run();
+    await env.DB.prepare(`INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h)
+      SELECT value->>0, 3, ?1, ?2, value->>1 FROM json_each(?3)`).bind(t0 - HOUR_MS, t0 + DAY_MS, JSON.stringify(rows)).run();
     await env.DB.batch([
+      // A former leader whose reads have failed for two days holds no rank or fast tier.
+      env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (4, 1, ?, 0, 9999999)").bind(t0 - 2 * DAY_MS),
+      // A position Steam no longer lists for today's period is removed.
+      env.DB.prepare("INSERT INTO global_chart VALUES ('steam-most-played', '2026-12-03', 3, 42, NULL, 0)"),
       env.DB.prepare("INSERT INTO global_app_day (appid, day, peak) VALUES (5000, '2026-10-01', 1), (5000, '2026-12-01', 1)"),
       env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES ('global.slot:1', 1)"),
     ]);
@@ -251,6 +316,8 @@ describe("hourly upkeep", () => {
     expect(await app(2272360)).toMatchObject({ tier: 3, due_at: t0 });
     expect(await app(5000)).toMatchObject({ tier: 1, due_at: t0 });
     expect(await app(5000 + TIER_SIZE)).toMatchObject({ tier: 2, due_at: t0 });
+    expect(await app(4)).toMatchObject({ tier: 3 });
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_rank_day WHERE appid = 4").first("n")).toBe(0);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM global_rank_day WHERE day = '2026-12-03'").first("n"))
       .toBe(TIER_SIZE + 2);
     expect(await env.DB.prepare("SELECT rank FROM global_rank_day WHERE appid = 5001").first("rank")).toBe(2);
@@ -265,12 +332,23 @@ describe("hourly upkeep", () => {
     expect((await day("2026-12-03"))!.chart_calls).toBe(2);
   });
 
-  it("releases a failed source's lease so the next hour retries, and reports the failure", async () => {
+  it("retries a failed source after 6 hours at the earliest, and reports the failure", async () => {
     const failing: Fetch = async () => new Response("", { status: 500 });
     await expect(runHourly(env, deps(failing))).rejects.toThrow("steam-most-played: steam-most-played: http_500");
     const calls: string[] = [];
     await runHourly(env, deps(steam({}, calls), t0 + HOUR_MS));
+    expect(calls).toHaveLength(0);
+    await runHourly(env, deps(steam({}, calls), t0 + 6 * HOUR_MS));
     expect(calls).toHaveLength(2);
+    // Chart calls count against the same daily Steam budget.
+    expect((await day("2026-12-03"))!.steam_calls).toBe(4);
+  });
+
+  it("skips charts once the day's Steam calls reach their cap", async () => {
+    await env.DB.prepare("INSERT INTO global_day (day, steam_calls) VALUES ('2026-12-03', 95000)").run();
+    const calls: string[] = [];
+    await expect(runHourly(env, deps(steam({}, calls)))).rejects.toThrow("steam_call_cap");
+    expect(calls).toHaveLength(0);
   });
 
   it("stores IGDB's own popularity types when credentials are set", async () => {
@@ -311,7 +389,7 @@ describe("queue dispatch", () => {
       queue: "test",
       messages: [
         message("slot", { kind: GLOBAL_SLOT, slot: t0 }),
-        message("sample", { kind: GLOBAL_SAMPLE, slot: t0, appids: [1], discover: true }),
+        message("sample", { kind: GLOBAL_SAMPLE, slot: t0, chunk: 99, appids: [1], discover: true }),
         message("hourly", { kind: "global.hourly" }),
       ],
       ackAll: () => undefined,
