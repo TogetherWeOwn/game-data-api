@@ -1,0 +1,206 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { call, createAccount, migrate } from "./helpers";
+import { HOUR_MS } from "../src/prices/engine";
+import { clearOfferCache } from "../src/offers/cache";
+import { STORE_NAMES } from "../src/offers/stores";
+import { ADAPTERS } from "../src/prices/engine";
+
+let key = "";
+const now = Date.now();
+const GAME = "00000000-0000-4000-8000-000000000001";
+const MERGED = "00000000-0000-4000-8000-000000000002";
+const UNSELLABLE = "00000000-0000-4000-8000-000000000003";
+const BARE = "00000000-0000-4000-8000-000000000004";
+
+interface Offer {
+  store: string;
+  storeName: string;
+  productId: string;
+  region: string;
+  status: string;
+  storeUrl: string;
+  price: { currency: string; finalMinor: number; discountPercent: number | null } | null;
+  lows: { allTime: { finalMinor: number } | null } | null;
+  gameId?: string | null;
+}
+
+function game(id: string, mergedInto: string | null = null) {
+  return env.DB.prepare(
+    `INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata, merged_into)
+     VALUES (?1, ?1, 'Game', 'game', 'igdb', ?2, ?3)`,
+  ).bind(id, JSON.stringify({ igdb_game_url: "https://www.igdb.com/games/game", genres: ["secret"] }), mergedInto);
+}
+const mapping = (provider: string, externalId: string, gameId: string) =>
+  env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?1, ?2, ?3)").bind(provider, externalId, gameId);
+
+/** A current price row (with one snapshot); `low` is the stored all-time low. */
+function price(store: string, productId: string, region: string, currency: string, initial: number, final: number, low: number, sellable = 1) {
+  const discount = Math.round(100 - (final * 100) / initial);
+  const changedAt = now - HOUR_MS;
+  return [
+    env.DB.prepare(
+      `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+         final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+       VALUES (?1, ?2, ?3, ?4, 'priced', ?5, ?6, ?7, ?8, 'k', 'store_api', 'direct', ?9, 'test')`,
+    ).bind(store, productId, region, changedAt, currency, initial, final, discount, sellable),
+    env.DB.prepare(
+      `INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
+         discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
+         low_currency, low_minor, low_since)
+       VALUES (?1, ?2, ?3, 'priced', ?4, ?5, ?6, ?7, 'k', ?8, 'store_api', 'direct', ?9, 'test', ?8, ?4, ?10, ?8)`,
+    ).bind(store, productId, region, currency, initial, final, discount, changedAt, sellable, low),
+  ];
+}
+
+beforeAll(async () => {
+  await migrate();
+  key = (await createAccount()).key;
+  await env.DB.batch([
+    game(GAME), game(MERGED, GAME), game(UNSELLABLE), game(BARE),
+    mapping("igdb", "77", GAME), mapping("steam", "4100", GAME), mapping("gog", "4200", MERGED),
+    mapping("steam", "4300", UNSELLABLE),
+    ...price("steam", "4100", "us", "USD", 2000, 1500, 999),
+    ...price("steam", "4100", "de", "EUR", 2000, 2000, 1800),
+    ...price("gog", "4200", "us", "USD", 2000, 1000, 1000),
+    ...price("steam", "4300", "us", "USD", 4000, 400, 400, 0),
+  ]);
+});
+
+beforeEach(() => clearOfferCache());
+
+const get = (path: string) => call(path, { key });
+
+describe("GET /v1/games/{id}/prices", () => {
+  it("returns every sellable offer, merged records included, with the cheapest and lowest per region", async () => {
+    const response = await get(`/v1/games/${GAME}/prices`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("RateLimit-Limit")).not.toBeNull();
+    const { data } = await response.json<{ data: { id: string; attribution: unknown; offers: Offer[]; summary: unknown[] } }>();
+    expect(data.id).toBe(GAME);
+    expect(data.attribution).toEqual({ source: "IGDB", url: "https://www.igdb.com", game_url: "https://www.igdb.com/games/game" });
+    expect(JSON.stringify(data)).not.toContain("secret");
+    expect(data.offers.map((offer) => [offer.region, offer.store, offer.price?.finalMinor])).toEqual([
+      ["de", "steam", 2000], ["us", "gog", 1000], ["us", "steam", 1500],
+    ]);
+    expect(data.offers[1]).toMatchObject({ storeName: "GOG", productId: "4200", status: "priced" });
+    expect(data.offers[2].storeUrl).toContain("4100");
+    expect(data.summary).toEqual([
+      expect.objectContaining({ region: "de", currency: "EUR", lowest: expect.objectContaining({ store: "steam", finalMinor: 2000 }) }),
+      expect.objectContaining({
+        region: "us", currency: "USD",
+        lowest: expect.objectContaining({ store: "gog", finalMinor: 1000 }),
+        historicalLow: expect.objectContaining({ store: "steam", finalMinor: 999 }),
+      }),
+    ]);
+  });
+
+  it("filters by region, resolves a merged id and leaves out unsellable offers", async () => {
+    const { data } = await (await get(`/v1/games/${MERGED}/prices?region=de`)).json<{ data: { id: string; offers: Offer[] } }>();
+    expect(data.id).toBe(GAME);
+    expect(data.offers.map((offer) => offer.region)).toEqual(["de"]);
+    const unsellable = await (await get(`/v1/games/${UNSELLABLE}/prices`)).json<{ data: { offers: Offer[]; attribution?: unknown } }>();
+    expect(unsellable.data.offers).toEqual([]);
+    expect(unsellable.data.attribution).toBeUndefined();
+  });
+
+  it("rejects bad ids and regions and 404s unknown games", async () => {
+    expect((await get("/v1/games/nope/prices")).status).toBe(400);
+    expect((await get(`/v1/games/${GAME}/prices?region=zz`)).status).toBe(400);
+    expect((await get("/v1/games/00000000-0000-4000-8000-00000000ffff/prices")).status).toBe(404);
+    expect((await call(`/v1/games/${GAME}/prices`)).status).toBe(401);
+  });
+});
+
+describe("review regressions", () => {
+  const CHAIN_A = "00000000-0000-4000-8000-0000000000a1";
+  const CHAIN_B = "00000000-0000-4000-8000-0000000000a2";
+  const CHAIN_C = "00000000-0000-4000-8000-0000000000a3";
+  const MIXED = "00000000-0000-4000-8000-0000000000b1";
+  const GONE = "00000000-0000-4000-8000-0000000000c1";
+
+  beforeAll(async () => {
+    await env.DB.batch([
+      game(CHAIN_C), game(CHAIN_B, CHAIN_C), game(CHAIN_A, CHAIN_B), game(MIXED), game(GONE),
+      mapping("gog", "4400", CHAIN_A),
+      ...price("gog", "4400", "us", "USD", 3000, 3000, 3000),
+      mapping("steam", "4500", MIXED),
+      mapping("gog", "4700", MIXED),
+      ...price("gog", "4700", "us", "USD", 1000, 1000, 1000),
+      // A cheaper price from an unsellable route, then the sellable full price.
+      env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+           final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+         VALUES ('steam', '4500', 'us', ?1, 'priced', 'USD', 2000, 199, 90, 'k0', 'store_api', 'direct', 0, 'test')`,
+      ).bind(now - 3 * HOUR_MS),
+      ...price("steam", "4500", "us", "USD", 2000, 2000, 199),
+      mapping("steam", "4600", GONE),
+      env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+           final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+         VALUES ('steam', '4600', 'us', ?1, 'priced', 'USD', 500, 500, 0, 'k', 'store_api', 'direct', 1, 'test'),
+                ('steam', '4600', 'us', ?2, 'unavailable', NULL, NULL, NULL, NULL, 'gone', 'store_api', 'direct', 1, 'test')`,
+      ).bind(now - 5 * HOUR_MS, now - HOUR_MS),
+      env.DB.prepare(
+        `INSERT INTO price_current (store, product_id, region, status, state_key, changed_at, source_route, fetch_step,
+           api_sellable, source_ref, first_seen_at, low_currency, low_minor, low_since)
+         VALUES ('steam', '4600', 'us', 'unavailable', 'gone', ?1, 'store_api', 'direct', 1, 'test', ?2, 'USD', 500, ?2)`,
+      ).bind(now - HOUR_MS, now - 5 * HOUR_MS),
+    ]);
+  });
+
+  it("follows merge chains both ways", async () => {
+    for (const id of [CHAIN_A, CHAIN_B, CHAIN_C]) {
+      const { data } = await (await get(`/v1/games/${id}/prices`)).json<{ data: { id: string; offers: Offer[] } }>();
+      expect(data.id, id).toBe(CHAIN_C);
+      expect(data.offers.map((offer) => offer.productId), id).toEqual(["4400"]);
+    }
+  });
+
+  it("never reports a low from an unsellable observation", async () => {
+    const { data } = await (await get(`/v1/games/${MIXED}/prices`)).json<{
+      data: { offers: (Offer & { lows: { allTime: unknown; months12: { finalMinor: number }; months3: { finalMinor: number } } })[]; summary: { historicalLow: unknown }[] };
+    }>();
+    const steam = data.offers.find((offer) => offer.store === "steam")!;
+    expect(steam.lows.allTime).toBeNull();
+    expect(steam.lows.months12.finalMinor).toBe(2000);
+    expect(steam.lows.months3.finalMinor).toBe(2000);
+    // The GOG low (1000) alone would claim more than the Steam history allows us to say.
+    expect(data.summary[0]).toMatchObject({ lowest: { store: "gog", finalMinor: 1000 }, historicalLow: null });
+  });
+
+  it("keeps the all-time low when the only unsellable snapshot had no price", async () => {
+    const id = "00000000-0000-4000-8000-0000000000d1";
+    await env.DB.batch([
+      game(id), mapping("steam", "4800", id),
+      env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, state_key, source_route, fetch_step, api_sellable, source_ref)
+         VALUES ('steam', '4800', 'us', ?1, 'unavailable', 'gone', 'store_api', 'direct', 0, 'test')`,
+      ).bind(now - 3 * HOUR_MS),
+      ...price("steam", "4800", "us", "USD", 2000, 2000, 2000),
+    ]);
+    const { data } = await (await get(`/v1/games/${id}/prices`)).json<{ data: { offers: Offer[]; summary: { historicalLow: unknown }[] } }>();
+    expect(data.offers[0].lows?.allTime?.finalMinor).toBe(2000);
+    expect(data.summary[0].historicalLow).toMatchObject({ finalMinor: 2000 });
+  });
+
+  it("keeps an unavailable offer's recorded low", async () => {
+    const { data } = await (await get(`/v1/games/${GONE}/prices`)).json<{ data: { offers: Offer[]; summary: unknown[] } }>();
+    expect(data.offers[0]).toMatchObject({ status: "unavailable", price: null, lows: { currency: "USD", allTime: { finalMinor: 500 } } });
+    expect(data.summary).toEqual([expect.objectContaining({ region: "us", currency: "USD", lowest: null, historicalLow: expect.objectContaining({ finalMinor: 500 }) })]);
+    // The per-store route keeps reporting no lows for an unavailable product.
+    const legacy = await (await get("/v1/prices/steam/4600?region=us")).json<{ prices: { lows: unknown }[] }>();
+    expect(legacy.prices[0].lows).toBeNull();
+  });
+
+  it("caches by the region it serves, not the raw query", async () => {
+    await get(`/v1/games/${GAME}/prices?region=us&region=de`);
+    const { data } = await (await get(`/v1/games/${GAME.toUpperCase()}/prices?region=de&region=us`)).json<{ data: { region: string; offers: Offer[] } }>();
+    expect(data.region).toBe("de");
+    expect(data.offers.map((offer) => offer.region)).toEqual(["de"]);
+  });
+});
+
+it("names every price store", () => {
+  expect(Object.keys(STORE_NAMES).sort()).toEqual(Object.keys(ADAPTERS).sort());
+});
