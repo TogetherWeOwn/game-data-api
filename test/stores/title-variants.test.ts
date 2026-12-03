@@ -53,6 +53,15 @@ describe("store title variants", () => {
     expect(names("Halo: The Master Chief Collection - Anniversary Edition").filter((name) => name.startsWith("edition_base:"))).toEqual([]);
   });
 
+  it("never strips a store edition string that may carry a subtitle", () => {
+    const bases = (title: string, edition: string) => names(title, edition).filter((name) => name.startsWith("edition_base:"));
+    expect(bases("World of Warcraft: Midnight Heroic Edition", "Midnight Heroic Edition")).toEqual([]);
+    expect(bases("World of Warcraft: Dragonflight Epic Edition", "Dragonflight Epic Edition")).toEqual([]);
+    // Only the edition words go: the base is the remake itself, never the original.
+    expect(bases("Final Fantasy VII Remake Intergrade Deluxe Edition", "Remake Intergrade Deluxe Edition"))
+      .toEqual(["edition_base:final fantasy vii remake intergrade"]);
+  });
+
   it("strips a bare platform word only after a separator", () => {
     expect(names("Head of Steam")).toEqual([]);
     expect(names("Absolum - Steam")).toEqual(["cleaned:absolum"]);

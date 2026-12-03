@@ -209,10 +209,12 @@ export async function resolveCatalogMatches(db: D1Database, hints: readonly Cata
   // A catalog slug long enough to be cut (71-72 characters) counts only when the game's own whole
   // title makes it: a cut slug may belong to a longer title (a soundtrack owning the characters
   // it shares with its game). Shorter slugs are whole, also IGDB's own ("belmonts" for "Belmont’s").
+  // Exact-title products never use slugs.
+  const slugTitles = [...new Set(needTitles.filter((product) => !product.exact).flatMap((product) => [...product.titles]))];
   const bySlug = await matches(
     db,
     SLUG_SQL,
-    titles.flatMap((title) => catalogSlug(title) || []),
+    slugTitles.flatMap((title) => catalogSlug(title) || []),
     (row) => row.key.length < TITLE_SLUG_MAX - 1 || catalogSlug(row.name ?? "") === row.key,
   );
   const titleGames = (title: string, exact: boolean) => {

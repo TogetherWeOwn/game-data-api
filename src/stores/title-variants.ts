@@ -31,8 +31,10 @@ const TRAILING_SEPARATOR = /\s*[-–—:|,]\s*$/;
 // "Legendary", "Enhanced", "Remastered", "Director's Cut") are left alone: IGDB lists those as games
 // of their own, and their base is a different, older game.
 const EDITION_WORD = String.raw`(?:standard|deluxe|digital|super|ultra|gold|silver|platinum|ultimate|complete|premium|collector['’]?s|launch|limited|champions?|elite|year(?: \d{1,2}| one| two)?|game|of|the|supporter['’]?s?|\d{1,2}(?:th|st|nd|rd))`;
-const REMASTER = /\b(?:definitive|special|anniversary|legendary|enhanced|remaster(?:ed)?|director['’]?s|redux|reforged|hd)\b/i;
+const REMASTER = /\b(?:definitive|special|anniversary|legendary|enhanced|remaster(?:ed)?|director['’]?s|remake|redux|reforged|hd)\b/i;
 const EDITION_SUFFIX = new RegExp(String.raw`(?:\s*[-–—:|,]\s*|\s+)(?:(?:${EDITION_WORD}\s+){1,4}edition|goty(?: edition)?|game of the year(?: edition)?|(?:digital\s+)?deluxe)\s*$`, "i");
+
+const STORE_EDITION = /^(?!standard )[\p{L}\p{N}'’]+ edition$/iu;
 
 function tidy(title: string): string {
   return title.replace(MARKS, "").normalize("NFKC").replace(SPACES, " ").trim();
@@ -51,7 +53,9 @@ function withoutEdition(title: string, edition: string | undefined): string {
   const lower = title.toLowerCase();
   const own = edition ? tidy(edition).toLowerCase() : "";
   // The store's own edition name, when the title ends with it ("Wintermost Edition").
-  if (own && own !== "standard" && !REMASTER.test(own) && lower.endsWith(own) && lower.length > own.length) {
+  // Only a one-word edition ("Wintermost Edition"): longer store edition strings can carry a
+  // subtitle ("Midnight Heroic Edition" of an expansion), whose base is a different product.
+  if (STORE_EDITION.test(own) && !REMASTER.test(own) && lower.endsWith(own) && lower.length > own.length) {
     const rest = title.slice(0, title.length - own.length);
     if (/[\s\-–—:|,]$/.test(rest)) return rest.replace(TRAILING_SEPARATOR, "").trim();
   }
