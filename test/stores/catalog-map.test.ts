@@ -21,6 +21,7 @@ beforeAll(async () => {
     { external_id: "20005", name: "Loop A" },
     { external_id: "20006", name: "Loop B" },
     { external_id: "20007", name: "大神" },
+    { external_id: "20010", name: "Game Dev Tycoon" },
   ]);
   await importStoreGames(env.DB, "gog", [{ external_id: "1207666", name: "Absolum" }]);
 });
@@ -87,6 +88,11 @@ describe("reseller products to catalog games", () => {
     await merge(record, canonical);
     const mapped = await resolveCatalogGames(env.DB, [{ productId: "m", title: "Store Name" }, { productId: "n", title: "store-name" }]);
     expect(Object.fromEntries(mapped)).toEqual({ m: canonical, n: canonical });
+  });
+
+  it("matches the reserved-prefix slug catalog imports store for `game-` titles", async () => {
+    const mapped = await resolveCatalogGames(env.DB, [{ productId: "gdt", title: "game-dev-tycoon" }]);
+    expect(mapped.get("gdt")).toBe(await steam("20010"));
   });
 
   it("matches titles that have no slug by name", async () => {

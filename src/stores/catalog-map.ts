@@ -73,6 +73,12 @@ async function matches(db: D1Database, sql: string, keys: string[]): Promise<Mat
   return { games, found: new Set(found.map((row) => row.key)) };
 }
 
+/** The slug a catalog import gives this title: `game-…` is reserved, so imports store `title-game-…`. */
+function catalogSlug(title: string): string {
+  const slug = titleSlug(title);
+  return slug.startsWith("game-") ? `title-${slug}` : slug;
+}
+
 function only(games: Set<string>): string | undefined {
   return games.size === 1 ? [...games][0] : undefined;
 }
@@ -98,10 +104,10 @@ export async function resolveCatalogGames(db: D1Database, hints: readonly Catalo
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
   const byName = await matches(db, NAME_SQL, titles.map((title) => searchName(title)));
   // Titles like "大神" have no slug; they still match by name.
-  const bySlug = await matches(db, SLUG_SQL, titles.map((title) => titleSlug(title)).filter(Boolean));
+  const bySlug = await matches(db, SLUG_SQL, titles.map((title) => catalogSlug(title)).filter(Boolean));
   const titleGames = (title: string) => [
     ...(byName.games.get(searchName(title)) ?? []),
-    ...(bySlug.games.get(titleSlug(title)) ?? []),
+    ...(bySlug.games.get(catalogSlug(title)) ?? []),
   ];
 
   const mapped = new Map<string, string>();
