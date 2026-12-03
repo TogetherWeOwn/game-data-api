@@ -2,8 +2,9 @@ import { igdbAttribution } from "../catalog/attribution";
 import { getGame, readGameMetadata } from "../catalog/repository";
 import { HttpError, json } from "../http";
 import { requireEntitlement, type BaseContext, type Route, type RouteContext } from "../routes";
+import { BLEND_SIZE, BLEND_WEIGHTS, blendOfGame, blendRising, blendTop, snapshots, type Snapshots } from "./blend";
 import {
-  chartPositions, details, globalStatus, igdbPopularity, latestChart, listRanked, rankOfApps, type AppDetail,
+  chartPositions, details, globalStatus, igdbPopularity, latestChart, listRanked, rankOfApps, twitchViewers, type AppDetail,
 } from "./read";
 import { DAILY_CALL_CAP } from "./sampler";
 import { isChart, type Chart } from "./steam";
@@ -15,7 +16,14 @@ const attribution = {
     notice: "Not affiliated with or endorsed by Valve.",
   },
   steam: { label: "Data: Steam", url: "https://store.steampowered.com/" },
+  global: {
+    label: "Global score and ranks: Game Data API, blended from our own Steam player sampling and IGDB popularity ranks",
+    notice: "Not affiliated with or endorsed by Valve or IGDB.",
+    weights: BLEND_WEIGHTS,
+  },
+  twitch: { label: "Live on Twitch", url: "https://www.twitch.tv/directory" },
 };
+
 
 const CHART_SOURCES: Readonly<Record<Chart, { label: string; url: string }>> = {
   "steam-most-played": { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" },
@@ -84,19 +92,58 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const ranked = appids.length > 0 ? await rankOfApps(c.env.DB, appids, now) : null;
   const [detail] = ranked ? await details(c.env.DB, [ranked], now, display) : [];
   const charts = appids.length > 0 ? await chartPositions(c.env.DB, appids, now) : [];
+  const snaps = await snapshots(c.env.DB, now);
+  const blended = snaps ? await blendOfGame(c.env.DB, snaps, game.id) : null;
   const igdbIds = display ? idsOf("igdb") : [];
   const popularity = igdbIds.length > 0 ? await igdbPopularity(c.env.DB, igdbIds) : [];
+  const twitch = igdbIds.length > 0 ? await twitchViewers(c.env.DB, igdbIds, now) : null;
   const igdb = igdbIds.length > 0 ? igdbAttribution(readGameMetadata(game)?.igdb_game_url) : undefined;
   return json({
     data: {
       game_id: game.id,
+      global: blended && snaps ? { ...blended, as_of: new Date(snaps.at).toISOString() } : null,
       ranking: detail ? appView({ ...detail, game_id: game.id }, display) : null,
       charts: charts.map((position) => ({ ...position, source: CHART_SOURCES[position.chart] })),
       ...(igdb ? {
-        display_popularity: { usage: "attribution-display-only", attribution: igdb, igdb: popularity },
+        display_popularity: {
+          usage: "attribution-display-only",
+          attribution: igdb,
+          igdb: popularity,
+          ...(twitch ? { twitch: { ...twitch, attribution: attribution.twitch } } : {}),
+        },
       } : {}),
     },
-    attribution: { ranks: attribution.ranks, igdb, ...(display ? { display: attribution.steam } : {}) },
+    attribution: {
+      ranks: attribution.ranks, global: attribution.global, igdb, ...(display ? { display: attribution.steam } : {}),
+    },
+  });
+}
+
+function windowParam(c: RouteContext): "24h" | "7d" {
+  const raw = c.url.searchParams.get("window") ?? "24h";
+  if (raw !== "24h" && raw !== "7d") throw new HttpError(400, "invalid_window", "window must be 24h or 7d");
+  return raw;
+}
+
+async function globalChart(c: RouteContext, name: "global-top" | "global-trending"): Promise<Response> {
+  const now = Date.now();
+  const trending = name === "global-trending";
+  const window = trending ? windowParam(c) : undefined;
+  const limit = integerParam(c, "limit", 50, 1, 100);
+  const offset = trending ? 0 : integerParam(c, "offset", 0, 0, BLEND_SIZE - 1);
+  const snaps: Snapshots | null = await snapshots(c.env.DB, now);
+  if (!snaps) throw new HttpError(404, "chart_not_found", "No data for this chart yet");
+  const entries = window ? await blendRising(c.env.DB, snaps, window, limit) : await blendTop(c.env.DB, snaps, limit, offset);
+  const comparedTo = window === "24h" ? snaps.at_24h : window === "7d" ? snaps.at_7d : null;
+  return json({
+    data: {
+      chart: name,
+      ...(window ? { window, compared_to: comparedTo === null ? null : new Date(comparedTo).toISOString() } : {}),
+      as_of: new Date(snaps.at).toISOString(),
+      entries,
+    },
+    ...(window ? {} : { meta: { limit, offset } }),
+    attribution: { global: attribution.global },
   });
 }
 
@@ -125,5 +172,8 @@ export const globalRoutes: Route[] = [
   { method: "GET", pattern: "/v1/ranks/status", auth: "admin", handler: status },
   { method: "GET", pattern: "/v1/ranks", auth: "key", handler: list },
   { method: "GET", pattern: "/v1/games/:id/rank", auth: "key", handler: gameRank },
+  // Our own charts come before the official-chart parameter route.
+  { method: "GET", pattern: "/v1/charts/global-top", auth: "key", handler: (c) => globalChart(c, "global-top") },
+  { method: "GET", pattern: "/v1/charts/global-trending", auth: "key", handler: (c) => globalChart(c, "global-trending") },
   { method: "GET", pattern: "/v1/charts/:chart", auth: "key", handler: chart },
 ];

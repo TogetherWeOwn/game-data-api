@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
-import { DAY_MS, utcDay } from "../src/prices/engine";
+import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { admin, call, createAccount, migrate } from "./helpers";
 
 let displayKey: string;
@@ -89,6 +89,7 @@ it("returns a game's rank and reserves attributed IGDB popularity for display", 
   const body = await response.json() as { data: Record<string, unknown>; attribution: Record<string, unknown> };
   expect(body.data).toEqual({
     game_id: topGame,
+    global: null,
     ranking: {
       rank: 2, steam_appid: 730, game_id: topGame, rank_change_1d: 3, rank_change_7d: -1,
       trend: { score: 60, label: "rising", change_7d_pct: 99.8 },
@@ -98,7 +99,8 @@ it("returns a game's rank and reserves attributed IGDB popularity for display", 
       source: { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" },
     }],
   });
-  expect(JSON.stringify(body)).not.toMatch(/igdb|popularity/i);
+  expect(JSON.stringify(body.data)).not.toMatch(/igdb|popularity|twitch/i);
+  expect(body.attribution).toHaveProperty("global.weights.steam_players", 0.55);
   expect((await call(`/v1/games/${topGame}/rank?view=display`, { key: freeKey })).status).toBe(403);
 
   const display = await (await call(`/v1/games/${topGame}/rank?view=display`, { key: displayKey })).json() as {
@@ -113,7 +115,7 @@ it("returns a game's rank and reserves attributed IGDB popularity for display", 
   expect(display.data.ranking.display).toHaveProperty("players.now", 900);
 
   const unranked = await (await call(`/v1/games/${unrankedGame}/rank`, { key: freeKey })).json();
-  expect(unranked).toHaveProperty("data", { game_id: unrankedGame, ranking: null, charts: [] });
+  expect(unranked).toHaveProperty("data", { game_id: unrankedGame, global: null, ranking: null, charts: [] });
   expect(unranked).not.toHaveProperty("attribution.igdb");
   expect((await call("/v1/games/not-a-uuid/rank", { key: freeKey })).status).toBe(400);
   expect((await call("/v1/games/00000000-0000-4000-8000-000000000000/rank", { key: freeKey })).status).toBe(404);
@@ -143,8 +145,67 @@ it("reports calls and writes per day to the operator and documents the routes", 
   expect(status.tiers).toEqual([{ tier: 1, apps: 3, with_players: 3, oldest_sample: now }]);
 
   const doc = await (await call("/v1/openapi.json")).json() as { paths: Record<string, unknown> };
-  for (const path of ["/v1/ranks", "/v1/games/{id}/rank", "/v1/charts/{chart}"]) {
+  for (const path of ["/v1/ranks", "/v1/games/{id}/rank", "/v1/charts/{chart}", "/v1/charts/global-top", "/v1/charts/global-trending"]) {
     expect(doc.paths[path]).toHaveProperty("get.security", [{ apiKey: [] }]);
   }
   expect(doc.paths["/v1/ranks/status"]).toHaveProperty("get.security", [{ adminToken: [] }]);
+});
+
+it("serves our blended Global score, its changes and the rising chart; Twitch only in display", async () => {
+  expect((await call("/v1/charts/global-top", { key: freeKey })).status).toBe(404);
+  const hour = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const row = (at: number, rank: number, subject: string, gameId: string | null, appid: number | null, score: number) =>
+    env.DB.prepare("INSERT INTO global_blend VALUES (?, ?, ?, ?, ?, ?)").bind(at, rank, subject, gameId, appid, score);
+  await env.DB.batch([
+    row(hour, 1, "steam:570", null, 570, 80), row(hour, 2, `game:${topGame}`, topGame, 730, 60.123),
+    row(hour, 3, `game:${unrankedGame}`, unrankedGame, 999, 10),
+    row(hour - DAY_MS, 1, `game:${topGame}`, topGame, 730, 70), row(hour - DAY_MS, 2, "steam:570", null, 570, 65),
+    // Before it was linked to a catalog game, app 999 was listed under its Steam ID.
+    row(hour - DAY_MS, 3, "steam:999", null, 999, 30),
+    // The 7-day mark is missing its exact hour; the snapshot an hour before it stands in.
+    row(hour - 7 * DAY_MS - HOUR_MS, 1, "steam:570", null, 570, 90), row(hour - 7 * DAY_MS - HOUR_MS, 2, `game:${topGame}`, topGame, 730, 20),
+    row(hour - 7 * DAY_MS - HOUR_MS, 3, "steam:1", null, 1, 5),
+    env.DB.prepare("INSERT INTO global_twitch VALUES ('9', 1942, 4, 1234, 7, ?)").bind(now),
+  ]);
+
+  const body = await (await call(`/v1/games/${topGame}/rank`, { key: freeKey })).json() as { data: Record<string, unknown> };
+  expect(body.data.global).toEqual({
+    rank: 2, game_id: topGame, steam_appid: 730, score: 60.12, rank_change_24h: -1, rank_change_7d: 0,
+    score_change_24h: -9.88, score_change_7d: 40.12, as_of: new Date(hour).toISOString(),
+  });
+  expect(JSON.stringify(body.data)).not.toMatch(/twitch|viewers/i);
+  const display = await (await call(`/v1/games/${topGame}/rank?view=display`, { key: displayKey })).json() as {
+    data: { display_popularity: Record<string, unknown> };
+  };
+  expect(display.data.display_popularity.twitch).toEqual({
+    rank: 4, live_viewers: 1234, live_channels: 7, updated_at: new Date(now).toISOString(),
+    attribution: { label: "Live on Twitch", url: "https://www.twitch.tv/directory" },
+  });
+
+  const top = await (await call("/v1/charts/global-top?limit=2&offset=1", { key: freeKey })).json() as {
+    data: { chart: string; entries: { rank: number; game_id: string | null }[] }; meta: unknown;
+  };
+  expect(top.data.chart).toBe("global-top");
+  expect(top.data.entries.map((entry) => [entry.rank, entry.game_id])).toEqual([[2, topGame], [3, unrankedGame]]);
+  expect(top.meta).toEqual({ limit: 2, offset: 1 });
+  expect(top.data.entries[1]).toMatchObject({ rank_change_24h: 0, score_change_24h: -20 });
+
+  const rising = await (await call("/v1/charts/global-trending", { key: freeKey })).json() as {
+    data: { window: string; compared_to: string; entries: Record<string, unknown>[] };
+  };
+  expect(rising.data).toMatchObject({ window: "24h", compared_to: new Date(hour - DAY_MS).toISOString() });
+  expect(rising.data.entries).toEqual([{
+    rank: 1, game_id: null, steam_appid: 570, score: 80, rank_change_24h: 1, rank_change_7d: 0,
+    score_change_24h: 15, score_change_7d: -10,
+  }]);
+  const week = await (await call("/v1/charts/global-trending?window=7d", { key: freeKey })).json() as {
+    data: { entries: Record<string, unknown>[] };
+  };
+  // A game outside the earlier list rises from that list's lowest score and has no rank change.
+  expect(week.data.entries.map((entry) => [entry.game_id, entry.rank_change_7d, entry.score_change_7d]))
+    .toEqual([[topGame, 0, 40.12], [unrankedGame, null, 5]]);
+  for (const query of ["window=1h", "limit=0", "limit=101"]) {
+    expect((await call(`/v1/charts/global-trending?${query}`, { key: freeKey })).status).toBe(400);
+  }
+  expect((await call("/v1/charts/global-top?offset=1000", { key: freeKey })).status).toBe(400);
 });

@@ -112,12 +112,30 @@ Global ranks come from our own samples of Steam current players (`ISteamUserStat
 | Request | Result |
 | --- | --- |
 | `GET /v1/ranks?limit=50&offset=0` | Our rank by 24 h peak, rank change against the daily snapshots of 1 and 7 days ago (top 2,000), and the trend score |
-| `GET /v1/games/{id}/rank` | A game's rank and trend, plus its latest official Steam chart positions |
+| `GET /v1/games/{id}/rank` | A game's blended Global score and rank (`global`), its Steam player rank and trend (`ranking`), and its latest official Steam chart positions |
 | `GET /v1/charts/{steam-most-played\|steam-top-sellers}` | The latest official chart: positions as credited facts |
+| `GET /v1/charts/global-top?limit=50&offset=0` | Our Global top 1,000 by blended score, with 24 h and 7 d rank and score changes |
+| `GET /v1/charts/global-trending?window=24h\|7d&limit=50` | Rising games: the largest blended score gains over the window |
 | `GET /v1/ranks/status` | Operator token. Steam calls, samples and D1 rows written per day; apps per tier; catalog sweep cursor. |
+
+### Blended Global score
+
+Every hour we write a snapshot of our Global top 1,000. Each source ranks games on its own, and a rank r in a pool of n becomes the source score 100 × (1 − ln r / ln(n + 1)): #1 scores 100, and halving a rank always adds the same amount. The Global score (0 to 100) is the weighted sum, with a missing source counted as 0:
+
+| Source | Pool | Weight |
+| --- | --- | --- |
+| Steam: our rank by sampled 24 h peak players (fresh samples only) | top 2,000 | 0.55 |
+| IGDB "playing" rank | top 500 | 0.15 |
+| IGDB "want to play" rank | top 500 | 0.15 |
+| IGDB "visits" rank | top 500 | 0.10 |
+| IGDB "played" rank | top 500 | 0.05 |
+
+Steam apps mapped to a catalog game merge with the game's IGDB ranks; a game with several Steam apps counts its best one. A Steam app with no catalog game is listed with `game_id: null`. IGDB entries count only while mapped to a catalog game and read in the last 3 days. Changes compare with the snapshots nearest before 24 h and 7 days earlier (up to 3 hours early). A game outside that earlier top 1,000 has a null rank change, and its score change is measured from that list's lowest score, so it is a lower bound. A Steam app linked to a catalog game since the earlier snapshot keeps its earlier Steam-ID entry as its history. Snapshots are kept 8 days, and each hour is written once, together with its completion marker. Only our score, rank and changes are served; no IGDB value is ever output.
+
+Twitch is **not** an input: Twitch's Developer Services Agreement bars selling insights derived from Twitch data. Each hour we read Twitch's top 100 categories and sum live viewers and channels over the 1,000 most-watched live streams (11 Helix calls, with the Twitch app IGDB uses, paced one a second). Those numbers appear only under `display_popularity.twitch` on `GET /v1/games/{id}/rank?view=display` with the display entitlement, credited "Live on Twitch". Live viewers older than 3 hours are not shown, and rows not refreshed for a day are dropped.
 
 The trend compares the 24 h peak with the average daily peak of the prior 7 days. It needs 3 days of history. `change_7d_pct` is that change in percent, `score` runs from -100 to 100, and `label` is `rising` or `falling` at ±10 %.
 
-Ranks, rank changes, trend scores and chart positions can be resold. IGDB popularity is available only with the internal `display` entitlement and `?view=display`. Use the linked “Data from IGDB” credit supplied in `attribution.igdb`.
+Global scores and ranks, rank and score changes, trend scores and chart positions can be resold. IGDB popularity is available only with the internal `display` entitlement and `?view=display`. Use the linked “Data from IGDB” credit supplied in `attribution.igdb`.
 
 Raw Steam player counts (now, 24 h, 7 d and 30 d peaks) are display-only and require the display entitlement and `?view=display`. Credit them “Data: Steam” with a followed link to the store page. Never imply that Valve endorses the API. When configured, the `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header so calls count against our key.

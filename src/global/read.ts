@@ -1,4 +1,4 @@
-import { DAY_MS, utcDay } from "../prices/engine";
+import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { IGDB_POPULARITY_TYPES, RANK_SNAPSHOT } from "./hourly";
 import { RANK_FRESH_MS } from "./sampler";
 import type { Chart } from "./steam";
@@ -198,19 +198,47 @@ export async function igdbPopularity(db: D1Database, igdbIds: number[]): Promise
   });
 }
 
+export interface TwitchViewers {
+  rank: number;
+  live_viewers: number;
+  live_channels: number;
+  updated_at: string;
+}
+
+/** Twitch's top-categories position and live viewers for the game: display only, never sold. */
+/** Live viewers older than this are not shown: the hourly read has failed for a while. */
+export const TWITCH_FRESH_MS = 3 * HOUR_MS;
+
+export async function twitchViewers(db: D1Database, igdbIds: number[], now: number): Promise<TwitchViewers | null> {
+  const row = await db.prepare(`
+    SELECT rank, viewers, channels, updated_at FROM global_twitch
+    WHERE igdb_id IN (SELECT value FROM json_each(?1)) AND updated_at >= ?2 ORDER BY rank LIMIT 1
+  `).bind(JSON.stringify(igdbIds), now - TWITCH_FRESH_MS).first<{ rank: number; viewers: number; channels: number; updated_at: number }>();
+  return row ? {
+    rank: row.rank, live_viewers: row.viewers, live_channels: row.channels, updated_at: new Date(row.updated_at).toISOString(),
+  } : null;
+}
+
 export async function globalStatus(db: D1Database) {
-  const [days, tiers, sweep] = await db.batch<Record<string, unknown>>([
+  const [days, tiers, sweep, blend, twitch] = await db.batch<Record<string, unknown>>([
     db.prepare("SELECT * FROM global_day ORDER BY day DESC LIMIT 8"),
     db.prepare(`
       SELECT tier, count(*) AS apps, sum(peak_24h > 0) AS with_players, min(sampled_at) AS oldest_sample
       FROM global_app GROUP BY tier ORDER BY tier
     `),
     db.prepare("SELECT cursor, cycles FROM global_sweep WHERE id = 1"),
+    db.prepare(`
+      SELECT at, count(*) AS entries FROM global_blend WHERE at = (SELECT max(at) FROM global_blend) GROUP BY at
+    `),
+    // Operational only: when Twitch was last read, never what it returned.
+    db.prepare("SELECT max(updated_at) AS updated_at FROM global_twitch"),
   ]);
   return {
     days: days.results,
     tiers: tiers.results,
     sweep: sweep.results[0] ?? null,
+    blend: blend.results[0] ?? null,
+    twitch: twitch.results[0] ?? null,
     rank_snapshot_size: RANK_SNAPSHOT,
   };
 }
