@@ -513,22 +513,33 @@ describe("signup and sign-in", () => {
   });
 
   it("answers before issuing or sending the emailed link", async () => {
+    // Hold every D1 batch (the capped insert of the link) and the email send until released:
+    // the page must be complete with neither done.
     let release = () => {};
     const gate = new Promise<void>((resolve) => (release = resolve));
     const held: string[] = [];
-    const slow = { send: async (message: { to: string }) => { await gate; held.push(message.to); } } as unknown as SendEmail;
+    const slow = { send: async (message: { to: string }) => { held.push(message.to); } } as unknown as SendEmail;
+    const db = env.DB;
+    const heldDb = new Proxy(db, {
+      get(target, property) {
+        if (property === "batch") return async (statements: D1PreparedStatement[]) => (await gate, target.batch(statements));
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
     const overrides = { ...emailDelivery, SIGNUP_EMAIL: slow };
     const email = uniqueEmail();
     const session = await formSession("/signup", overrides);
     const ctx = createExecutionContext();
-    const response = await worker.fetch(new Request(`${origin}/signup`, post({ email }, session)), { ...env, ...overrides } as WorkerEnv, ctx);
-    // The page is complete while the send is still pending.
+    const response = await worker.fetch(new Request(`${origin}/signup`, post({ email }, session)), { ...env, ...overrides, DB: heldDb } as WorkerEnv, ctx);
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Check your email");
     expect(held).toEqual([]);
+    expect(await db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(email).first("n")).toBe(0);
     release();
     await waitOnExecutionContext(ctx);
     expect(held).toEqual([email]);
+    expect(await db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(email).first("n")).toBe(1);
   });
 
   it("limits link requests and redemptions per IP in separate buckets", async () => {
