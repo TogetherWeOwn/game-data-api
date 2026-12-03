@@ -43,6 +43,7 @@ import { isPlanId, PLANS } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { siteRoutes } from "./site/routes";
+import { offerRoutes } from "./offers/routes";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
 
 function billingConfig(env: WorkerEnv): BillingConfig {
@@ -303,6 +304,7 @@ function parseGrace(body: Record<string, unknown>): number {
 export const routes: Route[] = [
   ...siteRoutes,
   ...catalogRoutes,
+  ...offerRoutes,
   ...globalRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },

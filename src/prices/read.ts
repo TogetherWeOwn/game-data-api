@@ -101,7 +101,7 @@ function parseRegion(adapter: StoreAdapter, url: URL): string | null | Response 
 /** Most distinct product ids one batch lookup (`GET /v1/prices/{store}?ids=`) accepts. */
 export const BATCH_IDS_MAX = 100;
 
-type ProductPrice = ReturnType<typeof productPrice>;
+export type ProductPrice = ReturnType<typeof productPrice>;
 
 function productPrice(
   adapter: StoreAdapter,
@@ -157,14 +157,17 @@ const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
  * how long its price had run), capped at PAIR_HISTORY_LIMIT rows in SQL. All-time low and
  * first-seen live on the current row.
  */
-async function readCurrentPrices(
+export async function readCurrentPrices(
   env: WorkerEnv,
   adapter: StoreAdapter,
   productIds: string[],
   regions: string[],
   now: number,
+  sellableOnly = false,
 ): Promise<Map<string, ProductPrice[]>> {
   const regionList = JSON.stringify(regions);
+  // Per-game views (src/offers) serve only prices the legal doc lets the API resell.
+  const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
   const windowStart = now - WINDOWS.months12;
   // `pairs` is materialized first and drives the join (CROSS JOIN fixes SQLite's loop order), so
   // every snapshot read is a primary-key range on (store, product_id, region, observed_at)
@@ -177,7 +180,7 @@ async function readCurrentPrices(
          ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
        FROM price_current c
        WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-         AND c.region IN (SELECT value FROM json_each(?3))),
+         AND c.region IN (SELECT value FROM json_each(?3)) ${sellable}),
      pairs AS MATERIALIZED (
        SELECT b.product_id, b.region, b.since, COALESCE((
          SELECT h.observed_at FROM game_price_snapshot h
@@ -200,7 +203,7 @@ async function readCurrentPrices(
         `SELECT c.*, s.slug AS product_slug FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-           AND c.region IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id, c.region`,
+           AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ORDER BY c.product_id, c.region`,
       )
       .bind(adapter.store, JSON.stringify(productIds), regionList),
     // A batch store confirms a product only in its own hash bucket's row (checked per product

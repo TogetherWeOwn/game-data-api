@@ -2,6 +2,7 @@ import { version } from "../package.json";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { globalOpenApiPaths } from "./global/openapi";
+import { offerOpenApiPaths } from "./offers/openapi";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
 import { IMAGE_CLIENT_CACHE_CONTROL } from "./images/route";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
@@ -241,6 +242,7 @@ export function openApiDocument() {
       "/privacy": { get: sitePage("Privacy notice (draft)") },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
+      ...offerOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
         get: {
