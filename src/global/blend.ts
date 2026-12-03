@@ -130,7 +130,7 @@ export async function snapshotBlend(db: D1Database, now: number, counters: Count
       (steam.results as { appid: number; game_id: string | null }[]).map((row, index) => ({ ...row, rank: index + 1 })),
       igdb.results as unknown as IgdbInput[],
     );
-    if (entries.length === 0) return;
+    // An hour with nothing to rank is still complete; only its marker is written.
     const statements: D1PreparedStatement[] = [];
     for (let start = 0; start < entries.length; start += INSERT_CHUNK) {
       const rows = entries.slice(start, start + INSERT_CHUNK)
@@ -180,25 +180,30 @@ export async function snapshots(db: D1Database, now: number): Promise<Snapshots 
  * Current snapshot rows with their changes. A subject outside an earlier top list has no rank
  * change, and its score change is measured from that list's lowest score: a lower bound.
  */
+/**
+ * The best-ranked earlier row of a game under any identity it had then: the bare Steam ID of any
+ * of its Steam apps (before they were linked) or the store-created game the catalog later merged
+ * into it. Rank and score come from the same row.
+ */
+const aliasRank = (at: string) => `(
+  SELECT min(h.rank) FROM game_external_ids AS ids
+  JOIN global_blend AS h ON h.at = ${at} AND h.subject IN ('steam:' || ids.external_id, 'game:' || ids.store_game_id)
+  WHERE ids.game_id = c.game_id AND ids.provider = 'steam'
+)`;
+
 function withChanges(where: string): string {
   return `
     SELECT c.rank, c.game_id, c.steam_appid, c.score,
-      coalesce(p1.rank, m1.rank, a1.rank) AS rank_24h,
-      coalesce(p1.score, m1.score, a1.score, (SELECT score FROM global_blend WHERE at = ?2 ORDER BY rank DESC LIMIT 1)) AS score_24h,
-      coalesce(p7.rank, m7.rank, a7.rank) AS rank_7d,
-      coalesce(p7.score, m7.score, a7.score, (SELECT score FROM global_blend WHERE at = ?3 ORDER BY rank DESC LIMIT 1)) AS score_7d
+      coalesce(p1.rank, h1.rank) AS rank_24h,
+      coalesce(p1.score, h1.score, (SELECT score FROM global_blend WHERE at = ?2 ORDER BY rank DESC LIMIT 1)) AS score_24h,
+      coalesce(p7.rank, h7.rank) AS rank_7d,
+      coalesce(p7.score, h7.score, (SELECT score FROM global_blend WHERE at = ?3 ORDER BY rank DESC LIMIT 1)) AS score_7d
     FROM global_blend AS c
     LEFT JOIN global_blend AS p1 ON p1.subject = c.subject AND p1.at = ?2
     LEFT JOIN global_blend AS p7 ON p7.subject = c.subject AND p7.at = ?3
-    -- A game's Steam app may have been listed under another identity earlier: the store-created
-    -- game it had before the catalog merged it into an IGDB game, or its bare Steam ID before it
-    -- was linked at all. Its earlier entry under that identity is its history.
-    LEFT JOIN game_external_ids AS ids ON c.game_id IS NOT NULL AND ids.provider = 'steam'
-      AND ids.external_id = CAST(c.steam_appid AS TEXT) AND ids.store_game_id <> c.game_id
-    LEFT JOIN global_blend AS m1 ON m1.subject = 'game:' || ids.store_game_id AND m1.at = ?2
-    LEFT JOIN global_blend AS m7 ON m7.subject = 'game:' || ids.store_game_id AND m7.at = ?3
-    LEFT JOIN global_blend AS a1 ON c.game_id IS NOT NULL AND a1.subject = 'steam:' || c.steam_appid AND a1.at = ?2
-    LEFT JOIN global_blend AS a7 ON c.game_id IS NOT NULL AND a7.subject = 'steam:' || c.steam_appid AND a7.at = ?3
+    -- Only when the game has no earlier row under its own ID.
+    LEFT JOIN global_blend AS h1 ON p1.subject IS NULL AND c.game_id IS NOT NULL AND h1.at = ?2 AND h1.rank = ${aliasRank("?2")}
+    LEFT JOIN global_blend AS h7 ON p7.subject IS NULL AND c.game_id IS NOT NULL AND h7.at = ?3 AND h7.rank = ${aliasRank("?3")}
     WHERE c.at = ?1 ${where}`;
 }
 

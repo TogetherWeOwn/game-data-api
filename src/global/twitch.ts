@@ -76,7 +76,8 @@ export async function readTwitch(client: IgdbClient): Promise<TwitchGame[]> {
     cursor = streams.cursor;
     // A repeated cursor means Helix is looping: the read so far is not a complete sample.
     if (cursor && seenCursors.has(cursor)) throw new CatalogSourceError("invalid_twitch_page");
-    if (!cursor || streams.data.length === 0) break;
+    // An empty page can still carry a cursor (the list shifts while it is read): follow it.
+    if (!cursor) break;
     seenCursors.add(cursor);
   }
   return [...games.values()];

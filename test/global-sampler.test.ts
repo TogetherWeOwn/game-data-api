@@ -609,11 +609,25 @@ describe("Global blend and Twitch", () => {
       first = false;
       return json(body);
     }) as typeof fetch;
+    // An empty page with a new cursor does not end the list.
+    const shifting = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.host === "id.twitch.tv") return token.clone();
+      if (url.pathname === "/helix/games/top") return json({ data: [{ id: "1", igdb_id: "" }] });
+      const after = url.searchParams.get("after");
+      if (after === null) return json({ data: [{ id: "5", game_id: "1", viewer_count: 7 }], pagination: { cursor: "c1" } });
+      if (after === "c1") return json({ data: [], pagination: { cursor: "c2" } });
+      return json({ data: [{ id: "6", game_id: "1", viewer_count: 3 }], pagination: {} });
+    }) as typeof fetch;
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.twitch'").run();
+    await runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: shifting });
+    expect(await env.DB.prepare("SELECT viewers, channels FROM global_twitch WHERE twitch_game_id = '1'").first())
+      .toEqual({ viewers: 10, channels: 2 });
     for (const fetcher of [emptyLoop, pages({ data: [], pagination: "end" })]) {
       await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.twitch'").run();
       await expect(runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: fetcher })).rejects.toThrow("twitch: invalid_twitch_page");
     }
-  }, 20_000);
+  }, 40_000); // Helix requests are paced one a second.
 
   it("keeps chart queries to point lookups on earlier snapshots", async () => {
     const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
@@ -679,6 +693,23 @@ describe("Global blend and Twitch", () => {
     ]);
     const snaps = (await snapshots(env.DB, t0))!;
     expect(await blendOfGame(env.DB, snaps, link.game_id)).toMatchObject({ rank_change_24h: 0, score_change_24h: -5 });
+  });
+
+  it("compares a game with several Steam apps against its best earlier entry", async () => {
+    await importStoreGames(env.DB, "steam", [{ external_id: "51", name: "Two Apps" }, { external_id: "52", name: "Two Apps Beta" }]);
+    await importIgdbGames(env.DB, [{
+      external_id: "5100", name: "Two Apps", metadata: { first_release_date: null, genres: [], platforms: [] },
+      external_ids: [{ provider: "steam", external_id: "51" }, { provider: "steam", external_id: "52" }],
+    }]);
+    const gameId = (await env.DB.prepare("SELECT game_id FROM game_external_ids WHERE provider = 'igdb' AND external_id = '5100'").first<string>("game_id"))!;
+    const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO global_blend VALUES (?, 1, ?, ?, 52, 40)").bind(hour, `game:${gameId}`, gameId),
+      env.DB.prepare(`INSERT INTO global_blend VALUES (?1, 1, 'steam:51', NULL, 51, 55), (?1, 2, 'steam:52', NULL, 52, 20),
+        (?1, 3, 'steam:1', NULL, 1, 5)`).bind(hour - DAY_MS),
+    ]);
+    const snaps = (await snapshots(env.DB, t0))!;
+    expect(await blendOfGame(env.DB, snaps, gameId)).toMatchObject({ rank_change_24h: 0, score_change_24h: -15 });
   });
 
   it("writes one blended snapshot an hour from Steam and IGDB ranks and prunes after 8 days", async () => {
