@@ -16,7 +16,8 @@ export const TOKEN_TTL_MS = 30 * 60_000;
 export const LINKS_PER_EMAIL_PER_HOUR = 3;
 /** Links per deployment per day: caps email spend and bulk abuse. */
 export const LINKS_PER_DAY = 500;
-const TOKEN_RETENTION_MS = 2 * 24 * 3_600_000;
+/** Sign-in link rows are deleted after this (the privacy notice says 2 days). */
+export const TOKEN_RETENTION_MS = 2 * 24 * 3_600_000;
 const MAX_FORM_BYTES = 4 * 1024;
 export const CSRF_COOKIE = "__Host-gda_form";
 /** Identifies the browser that asked for a link; only that browser can spend it. */
@@ -164,6 +165,11 @@ export async function createSignupToken(
     throw new HttpError(429, "too_many_links", "Too many links were requested for this address. Try again in an hour.", { "Retry-After": "3600" });
   }
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
+}
+
+/** Deletes sign-in link rows past retention. Runs hourly, so quiet days still clear them. */
+export async function pruneSignupTokens(db: D1Database, now: number): Promise<void> {
+  await db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS).run();
 }
 
 /** Sends the link by Email Service; on failure the link is withdrawn so it does not count. */

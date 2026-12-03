@@ -6,6 +6,7 @@ import { scheduleGlobal } from "./global/schedule";
 import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
 import { Router } from "./routes";
+import { pruneSignupTokens } from "./signup";
 
 export type { WorkerEnv } from "./env";
 export { IgdbImageMirror } from "./images/mirror";
@@ -24,6 +25,7 @@ export default {
       scheduleCatalogRefresh(env, controller.scheduledTime),
       scheduleGlobal(env, controller.scheduledTime),
       scheduleIgdbDump(env, controller.scheduledTime),
+      pruneSignupTokens(env.DB, controller.scheduledTime),
     ]);
   },
 

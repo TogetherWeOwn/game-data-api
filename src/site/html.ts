@@ -103,8 +103,8 @@ ${body}
     <nav aria-label="Company">
       <a href="/about">About</a>
       <a href="/contact">Contact</a>
-      <a href="/terms">API Terms (draft)</a>
-      <a href="/privacy">Privacy (draft)</a>
+      <a href="/terms">API Terms</a>
+      <a href="/privacy">Privacy</a>
       <a href="/v1/openapi.json">OpenAPI</a>
     </nav>
   </footer>

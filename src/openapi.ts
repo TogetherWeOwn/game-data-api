@@ -238,8 +238,8 @@ export function openApiDocument() {
       "/pricing": { get: sitePage("Plans and limits") },
       "/about": { get: sitePage("About and data sources") },
       "/contact": { get: sitePage("Contact") },
-      "/terms": { get: sitePage("API Terms (draft)") },
-      "/privacy": { get: sitePage("Privacy notice (draft)") },
+      "/terms": { get: sitePage("API Terms") },
+      "/privacy": { get: sitePage("Privacy Notice") },
       "/signup": {
         get: sitePage("Signup and email sign-in form"),
         post: sitePage("Send a single-use sign-in link (form post; 5 a minute per IP, 3 an hour per email)"),
