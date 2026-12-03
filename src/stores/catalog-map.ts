@@ -28,16 +28,17 @@ async function rows(db: D1Database, sql: string, keys: string[]): Promise<{ key:
 const STEAM_SQL = `SELECT ids.external_id AS key, ids.game_id AS game_id
   FROM json_each(?) AS keys
   JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = keys.value`;
-// Current title or current slug of games that were not merged away: a renamed game keeps its old
-// slug in game_slugs, and that old name may now belong to a different game. Two equality
-// lookups, so each uses an index (games_name_search, which covers exactly the unmerged games, and
-// the unique slug index).
+// Current title or current slug only: a renamed game keeps its old slug in game_slugs, and that
+// old name may now belong to a different game. Merged records stay eligible (a store record
+// merged into a differently named game still identifies it); every hit is resolved through
+// merged_into before ambiguity is judged. Two indexed equality lookups:
+// games_search_name_all (migration 0008) and the unique slug index.
 export const NAME_SQL = `SELECT keys.value AS key, games.id AS game_id
   FROM json_each(?) AS keys
-  JOIN games ON games.search_name = keys.value AND games.merged_into IS NULL`;
+  JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value`;
 export const SLUG_SQL = `SELECT keys.value AS key, games.id AS game_id
   FROM json_each(?) AS keys
-  JOIN games ON games.slug = keys.value AND games.merged_into IS NULL`;
+  JOIN games ON games.slug = keys.value`;
 // Follows merged_into to the game that was not merged; a cycle never reaches one.
 const TERMINAL_SQL = `WITH RECURSIVE chain(start, id, hops) AS (
     SELECT value, value, 0 FROM json_each(?)

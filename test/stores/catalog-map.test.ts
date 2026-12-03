@@ -81,6 +81,14 @@ describe("reseller products to catalog games", () => {
     expect(Object.fromEntries(mapped)).toEqual({ chain: c });
   });
 
+  it("matches a title whose store record was merged into a differently named game", async () => {
+    await importStoreGames(env.DB, "steam", [{ external_id: "20008", name: "Store Name" }, { external_id: "20009", name: "Canonical Name" }]);
+    const [record, canonical] = [await steam("20008"), await steam("20009")];
+    await merge(record, canonical);
+    const mapped = await resolveCatalogGames(env.DB, [{ productId: "m", title: "Store Name" }, { productId: "n", title: "store-name" }]);
+    expect(Object.fromEntries(mapped)).toEqual({ m: canonical, n: canonical });
+  });
+
   it("matches titles that have no slug by name", async () => {
     const mapped = await resolveCatalogGames(env.DB, [{ productId: "okami", title: "大神" }]);
     expect(mapped.get("okami")).toBe(await steam("20007"));
@@ -91,7 +99,8 @@ describe("reseller products to catalog games", () => {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind("[]").all<{ detail: string }>();
       const games = results.map((row) => row.detail).filter((detail) => /\bgames\b/.test(detail));
       expect(games.length).toBeGreaterThan(0);
-      for (const detail of games) expect(detail).toMatch(/USING (COVERING )?INDEX/);
+      // An equality SEARCH, never a SCAN of the catalog (even one walking an index).
+      for (const detail of games) expect(detail).toMatch(/^SEARCH games USING (COVERING )?INDEX \S+ \((search_name|slug)=\?\)/);
     }
   });
 });
