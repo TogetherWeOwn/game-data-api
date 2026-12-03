@@ -6,7 +6,9 @@ import type { BaseContext, Route } from "./routes";
 import {
   browserId,
   checkFormOrigin,
+  clientNetworkHashes,
   createSignupToken,
+  QUIET_REFUSALS,
   formNonce,
   gateSignup,
   isSignupToken,
@@ -72,7 +74,20 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         return withNonce((nonce) => signupPage({ plan, open: true, nonce, status: 400, error: "Enter a valid email address.", email: typed }));
       }
       const browser = browserId(c.request);
-      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now());
+      const networks = await clientNetworkHashes(c.env, c.request.headers.get("CF-Connecting-IP"));
+      let token: string;
+      try {
+        token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
+      } catch (error) {
+        // Emailed links: a new address refused by a shared or network cap gets the same page as a
+        // sent link (no email follows), so the answer doesn't reveal whether an account exists.
+        if (delivery === "email" && error instanceof HttpError && QUIET_REFUSALS.has(error.code)) {
+          const response = linkSentPage(email, null);
+          response.headers.append("Set-Cookie", browser.cookie);
+          return response;
+        }
+        throw error;
+      }
       // The token rides in the fragment: browsers never send it, so no log records it.
       const link = `${c.url.origin}/signup/verify#token=${token}`;
       if (delivery === "email") await sendSignupEmail(c.env, email, link, token);
