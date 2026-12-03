@@ -148,6 +148,7 @@ export async function refreshListingEntry(
   message: PriceListingMessage | PriceDetailMessage,
   fetchEntry: EntryFetcher,
   now: () => number,
+  options: { requireOpenGate?: boolean } = {},
 ): Promise<ListingOutcome> {
   const db = env.DB;
   const { entry } = message;
@@ -322,6 +323,7 @@ export async function refreshListingEntry(
     rawResponses,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
+    requireOpenGate: options.requireOpenGate,
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
@@ -758,7 +760,11 @@ export function nextCanaryState(
   // While the gate is closed, runs are hourly and must count in slot order with none missing: a
   // pass that skips past an unresolved (late or lost) slot restarts the streak instead of
   // opening the gate over it. A pass from an earlier slot than the last counted one never counts.
-  const skipsSlot = base.enabled_at === null && base.streak_slot !== null && slot > base.streak_slot + 1;
+  // The whole opening streak must be hourly too: a streak whose counted runs cannot cover the hours
+  // since it started (one credited from the old 6 h cadence by migration 0016) starts again.
+  const spansGaps =
+    base.enabled_at === null && base.streak_started_at !== null && slot - Math.floor(base.streak_started_at / HOUR_MS) > base.streak_runs + 1;
+  const skipsSlot = spansGaps || (base.enabled_at === null && base.streak_slot !== null && slot > base.streak_slot + 1);
   const continues = unbroken && !skipsSlot;
   const counts = !continues || (slot > (base.streak_slot ?? -1) && hour > (base.streak_hour ?? -1));
   const streakRuns = !continues ? 1 : counts ? base.streak_runs + 1 : base.streak_runs;

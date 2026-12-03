@@ -48,7 +48,7 @@ async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: W
   if (!(await canaryGateOpen(env.DB, adapter))) {
     return { result: "skipped_canary_gate" };
   }
-  return counts(await refreshListingEntry(env, adapter, body, deps.fetchEntry ?? defaultEntryFetcher, deps.now));
+  return counts(await refreshListingEntry(env, adapter, body, deps.fetchEntry ?? defaultEntryFetcher, deps.now, { requireOpenGate: true }));
 }
 
 /** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
@@ -84,7 +84,7 @@ const HANDLERS: Record<string, Handler> = {
     if (!(await canaryGateOpen(env.DB, adapter))) {
       return { result: "skipped_canary_gate" };
     }
-    return refreshBucket(env, adapter, body, deps.fetcher, deps.now);
+    return refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true });
   },
   "price.seed": async (body: PriceSeedMessage, env, deps) => {
     if (body.store === "steam") {

@@ -745,3 +745,54 @@ describe("queued sweep pages", () => {
     expect(reads).toEqual([]);
   });
 });
+
+describe("ship gate, round 2 of #77", () => {
+  it("restarts a back-filled 6 h streak instead of opening it with two hourly passes", () => {
+    // Migration 0016 credits passes at hours 0, 6, 12 and 18 as 4 runs.
+    const backfilled = {
+      store: "gog", streak_started_at: t0, last_run_at: t0 + 18 * HOUR_MS, last_pass_at: t0 + 18 * HOUR_MS, last_failure: null,
+      runs: 4, passes: 4, streak_runs: 4, streak_slot: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS), streak_hour: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS),
+      failed_slot: null, enabled_at: null,
+    };
+    let state = nextCanaryState(backfilled, "gog", true, null, t0 + 19 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 1, streak_started_at: t0 + 19 * HOUR_MS, enabled_at: null });
+    state = nextCanaryState(state, "gog", true, null, t0 + 20 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 2, enabled_at: null });
+  });
+
+  it("commits no price from a read in flight when the gate closed, on the production paths", async () => {
+    const { env: queued } = capturingEnv();
+    // The gate is closed (no canary row): the guarded write aborts the whole transaction.
+    await expect(
+      refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0, { requireOpenGate: true }),
+    ).rejects.toThrow(/canary_gate_closed/);
+    expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
+    expect(await count("SELECT COUNT(*) AS n FROM price_check WHERE store = 'gog'")).toBe(0);
+    // Open: the same read commits.
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('gog', ?1, ?1, ?1, 6, 6, 6, ?1)",
+    ).bind(t0).run();
+    const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0, { requireOpenGate: true });
+    expect(outcome).toMatchObject({ result: "written", changes: 100 });
+  });
+
+  it("drops a queued detail read too once the gate has closed", async () => {
+    const reads: string[] = [];
+    const acked: string[] = [];
+    const detail = {
+      kind: "price.detail", store: "gog", region: "us", entry: { key: "gog:us:detail:1", url: "https://api.gog.com/products/1" }, sweepAt: t0,
+    };
+    await handleQueue(
+      {
+        queue: "test",
+        messages: [{ id: "d", body: detail, attempts: 1, timestamp: new Date(), ack: () => acked.push("d"), retry: () => undefined }],
+        ackAll: () => undefined,
+        retryAll: () => undefined,
+      } as unknown as MessageBatch<unknown>,
+      env,
+      { fetcher: async () => new Response(), now: () => t0, fetchEntry: async (entry) => (reads.push(entry.url), new Response("{}")) },
+    );
+    expect(acked).toEqual(["d"]);
+    expect(reads).toEqual([]);
+  });
+});

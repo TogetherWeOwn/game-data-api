@@ -420,7 +420,7 @@ async function handlePage(
   let outcome;
   try {
     const relayed: Record<string, StoreResponse> = response === null ? {} : { [ticket.e.key]: response };
-    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, relayed, {}, direct), () => now);
+    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, relayed, {}, direct), () => now, { requireOpenGate: true });
   } catch (error) {
     // Whatever failed (a transient store failure, or D1 mid-write), the ticket is freed so the
     // collector may relay again and a `due` hands a sweep start out again: every write is idempotent.

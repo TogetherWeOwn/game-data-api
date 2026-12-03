@@ -189,6 +189,13 @@ const RESOLVED_KEY = `(?11 || COALESCE(CAST(resolved.sale_end AS INTEGER), '')
   || CASE WHEN resolved.member_program IS NULL THEN '' ELSE '|member:' || resolved.member_program || ':'
     || CAST(resolved.member_minor AS INTEGER) || ':' || COALESCE(CAST(resolved.member_ends AS INTEGER), '') END)`;
 
+/**
+ * Aborts the transaction it runs in unless the store's ship gate is open: json() of a non-JSON
+ * value raises an error, and it is evaluated only for the row the WHERE clause keeps.
+ */
+const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
+  WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
+
 const SNAPSHOT_SQL = `${RESOLVED_SALE_END}
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
@@ -415,6 +422,11 @@ export interface ApplyInput {
    */
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
+  /**
+   * Commit only while the store's ship gate is open (stores with a canary), checked inside the
+   * transaction. Set by every production entry point (queue consumers, collector ingest).
+   */
+  requireOpenGate?: boolean;
   rawResponses: readonly { url: string; body: string }[];
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
@@ -499,14 +511,27 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const checkIndex = recordCheck ? statements.length - 1 : -1;
   statements.push(...after);
   if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
-  const results = await db.batch(statements);
+  // A store with a canary writes only while its ship gate is open, checked inside the transaction:
+  // a read already in flight when a late canary failure closes the gate commits nothing.
+  const gated = input.requireOpenGate === true && adapter.canary !== undefined;
+  if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
+  let results: D1Result[];
+  try {
+    results = await db.batch(statements);
+  } catch (error) {
+    // The gate check aborts with a generic SQLite error: name it when the gate is in fact closed.
+    if (gated && !(await db.prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL").bind(adapter.store).first())) {
+      throw new Error(`canary_gate_closed: ${adapter.store} committed nothing`);
+    }
+    throw error;
+  }
   const result: ApplyResult = {
     changes: 0,
     priceRowsWritten: 0,
-    checkRowsWritten: checkIndex === -1 ? 0 : (results[checkIndex].meta.rows_written ?? 0),
+    checkRowsWritten: checkIndex === -1 ? 0 : (results[checkIndex + (gated ? 1 : 0)].meta.rows_written ?? 0),
     changedProductIds: [],
   };
-  const priceStart = before.length;
+  const priceStart = before.length + (gated ? 1 : 0);
   for (let index = 0; index < offers.length * 2; index += 1) {
     const priced = results[priceStart + index];
     result.priceRowsWritten += priced.meta.rows_written ?? 0;
@@ -529,6 +554,7 @@ export async function refreshBucket(
   message: PriceRefreshMessage,
   fetcher: Fetcher,
   now: () => number,
+  options: { requireOpenGate?: boolean } = {},
 ): Promise<RefreshOutcome> {
   const db = env.DB;
   const region = adapter.regions.find((candidate) => candidate.code === message.region);
@@ -625,6 +651,7 @@ export async function refreshBucket(
     unconfirmedIds: rejected.map((entry) => entry.productId).filter((id) => id !== "*"),
     rawResponses: fetched,
     bodyHash,
+    requireOpenGate: options.requireOpenGate,
     fetchedAt,
   });
   outcome.changes = applied.changes;
