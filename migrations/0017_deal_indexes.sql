@@ -19,4 +19,4 @@ CREATE INDEX price_current_deals_store_recent ON price_current(store, changed_at
 CREATE INDEX game_price_snapshot_unsellable ON game_price_snapshot(store, product_id, region)
   WHERE api_sellable = 0 AND status = 'priced';
 
-INSERT INTO schema_version (version) VALUES (16);
+INSERT INTO schema_version (version) VALUES (17);

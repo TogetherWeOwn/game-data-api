@@ -9,7 +9,7 @@ export const DEALS_LIMIT_MAX = 100;
 const SORTS = ["discount", "price", "recent"] as const;
 type Sort = (typeof SORTS)[number];
 
-/** Per sort: its key column, direction and partial indexes (migration 0016), all stores or `store=`. */
+/** Per sort: its key column, direction and partial indexes (migration 0017), all stores or `store=`. */
 const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeIndex: string }> = {
   discount: { column: "discount_percent", desc: true, index: "price_current_deals_discount", storeIndex: "price_current_deals_store_discount" },
   price: { column: "final_minor", desc: false, index: "price_current_deals_price", storeIndex: "price_current_deals_store_price" },
