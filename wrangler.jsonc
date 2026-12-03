@@ -10,7 +10,7 @@
     "logs": { "enabled": true, "invocation_logs": true },
     "traces": { "enabled": true, "head_sampling_rate": 0.1 }
   },
-  "vars": { "BUILD_COMMIT": "local", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_local_metering" },
+  "vars": { "BUILD_COMMIT": "local", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_local_metering", "SIGNUP_DELIVERY": "response" },
   "triggers": { "crons": ["7 * * * *"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "game-data-api-local" }
@@ -39,13 +39,14 @@
   ],
   "ratelimits": [
     { "name": "AUTH_LIMITER", "namespace_id": "4101", "simple": { "limit": 50, "period": 10 } },
-    { "name": "IMAGE_LIMITER", "namespace_id": "4111", "simple": { "limit": 200, "period": 10 } }
+    { "name": "IMAGE_LIMITER", "namespace_id": "4111", "simple": { "limit": 200, "period": 10 } },
+    { "name": "SIGNUP_LIMITER", "namespace_id": "4121", "simple": { "limit": 5, "period": 60 } }
   ],
   "env": {
     "staging": {
       "name": "game-data-api-staging",
       "workers_dev": true,
-      "vars": { "BUILD_COMMIT": "unreleased", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_staging_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af" },
+      "vars": { "BUILD_COMMIT": "unreleased", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_staging_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af", "SIGNUP_DELIVERY": "response" },
       "d1_databases": [
         {
           "binding": "DB",
@@ -77,13 +78,14 @@
       ],
       "ratelimits": [
         { "name": "AUTH_LIMITER", "namespace_id": "4102", "simple": { "limit": 50, "period": 10 } },
-        { "name": "IMAGE_LIMITER", "namespace_id": "4112", "simple": { "limit": 200, "period": 10 } }
+        { "name": "IMAGE_LIMITER", "namespace_id": "4112", "simple": { "limit": 200, "period": 10 } },
+        { "name": "SIGNUP_LIMITER", "namespace_id": "4122", "simple": { "limit": 5, "period": 60 } }
       ]
     },
     "production": {
       "name": "game-data-api-production",
       "workers_dev": true,
-      "vars": { "BUILD_COMMIT": "unreleased", "KEY_ENV": "live", "METERING_DATASET": "game_data_api_production_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af" },
+      "vars": { "BUILD_COMMIT": "unreleased", "KEY_ENV": "live", "METERING_DATASET": "game_data_api_production_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af", "SIGNUP_DELIVERY": "email", "EMAIL_FROM": "no-reply@togetherweown.com" },
       "d1_databases": [
         {
           "binding": "DB",
@@ -115,7 +117,11 @@
       ],
       "ratelimits": [
         { "name": "AUTH_LIMITER", "namespace_id": "4103", "simple": { "limit": 50, "period": 10 } },
-        { "name": "IMAGE_LIMITER", "namespace_id": "4113", "simple": { "limit": 200, "period": 10 } }
+        { "name": "IMAGE_LIMITER", "namespace_id": "4113", "simple": { "limit": 200, "period": 10 } },
+        { "name": "SIGNUP_LIMITER", "namespace_id": "4123", "simple": { "limit": 5, "period": 60 } }
+      ],
+      "send_email": [
+        { "name": "SIGNUP_EMAIL", "allowed_sender_addresses": ["no-reply@togetherweown.com"] }
       ]
     }
   }

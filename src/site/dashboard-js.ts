@@ -1,0 +1,244 @@
+/**
+ * Dashboard script, served as /assets/dashboard.js (CSP: script-src 'self'). It calls the
+ * public API with the customer's own key, kept in sessionStorage for this tab only. All
+ * output goes through textContent; nothing is parsed as HTML.
+ */
+export const DASHBOARD_JS = `const STORE = "gda.key";
+const $ = (id) => document.getElementById(id);
+const number = new Intl.NumberFormat("en-US");
+// Bumped on sign-out and key change; responses for an older key are dropped.
+let generation = 0;
+
+const issued = $("issued-key");
+if (issued && issued.dataset.key) sessionStorage.setItem(STORE, issued.dataset.key);
+if ($("key-form")) start();
+
+function currentKey() {
+  return sessionStorage.getItem(STORE);
+}
+
+async function api(method, path, body) {
+  const started = generation;
+  const response = await fetch(path, {
+    method,
+    headers: { Authorization: "Bearer " + currentKey(), ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (started !== generation) throw Object.assign(new Error("stale"), { stale: true });
+  if (!response.ok) {
+    const error = new Error((data.error && data.error.message) || "Request failed (" + response.status + ")");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function say(text) {
+  $("status").textContent = text;
+}
+
+function fill(list, rows) {
+  list.replaceChildren(...rows.flatMap(([term, value]) => {
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    return [dt, dd];
+  }));
+}
+
+function showNewKey(secret) {
+  $("new-key-value").textContent = secret;
+  $("new-key").hidden = false;
+}
+
+function button(label, onClick) {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.className = "button secondary";
+  element.textContent = label;
+  element.addEventListener("click", onClick);
+  return element;
+}
+
+async function load() {
+  // Usage never spends quota; account and key reads do. Show usage and the upgrade offer
+  // even when the month's quota is used up.
+  const usage = await api("GET", "/v1/usage");
+  fill($("usage"), [
+    ["Used", number.format(usage.quota.used) + " of " + number.format(usage.quota.limit)],
+    ["Remaining", number.format(usage.quota.remaining)],
+    ["Resets", new Date(usage.quota.resetsAt).toLocaleString()],
+  ]);
+  let details;
+  try {
+    details = await Promise.all([api("GET", "/v1/account"), api("GET", "/v1/keys")]);
+  } catch (error) {
+    if (error.status !== 429) throw error;
+    const offer = $("upgrade-offer");
+    if (offer) offer.hidden = usage.plan !== "free";
+    say("This month's quota is used up, so keys can't be listed until it resets. You can still upgrade.");
+    return;
+  }
+  const [{ account, keyId }, keys] = details;
+  fill($("account"), [
+    ["Account ID", account.id],
+    ["Email", account.email || "—"],
+    ["Plan", account.plan],
+    ["Status", account.status],
+    ["Rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
+  ]);
+  const subscribed = account.billing.subscriptionActive || account.plan !== "free";
+  const offer = $("upgrade-offer");
+  if (offer) offer.hidden = subscribed;
+  $("plan-manage").hidden = !subscribed;
+  const rows = keys.data.map((key) => {
+    const row = document.createElement("tr");
+    const cells = [key.name || "—", key.prefix + "…" + key.last4 + (key.id === keyId ? " (this tab)" : ""), key.status + (key.expiresAt ? " until " + new Date(key.expiresAt).toLocaleString() : ""), new Date(key.createdAt).toLocaleDateString()];
+    for (const text of cells) {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      row.append(cell);
+    }
+    const actions = document.createElement("td");
+    if (key.status === "active" && !key.expiresAt) {
+      actions.append(
+        button("Rotate", () => rotate(key.id, key.id === keyId)),
+        " ",
+        button("Revoke", () => revoke(key.id, key.id === keyId)),
+      );
+    }
+    row.append(actions);
+    return row;
+  });
+  $("keys").replaceChildren(...rows);
+}
+
+async function run(action) {
+  try {
+    await action();
+  } catch (error) {
+    if (error.stale) return;
+    if (error.status === 401) {
+      signOut();
+      say("");
+      alert("That key is not active. Use another key or get a sign-in link.");
+      return;
+    }
+    say(error.message);
+  }
+}
+
+async function rotate(id, isCurrent) {
+  if (!confirm("Replace this key? The old key keeps working for 24 hours.")) return;
+  await run(async () => {
+    const { key } = await api("POST", "/v1/keys/" + id + "/rotate", { graceSeconds: 86400 });
+    if (isCurrent) {
+      generation++;
+      sessionStorage.setItem(STORE, key.secret);
+    }
+    showNewKey(key.secret);
+    say("Key rotated.");
+    await load();
+  });
+}
+
+async function revoke(id, isCurrent) {
+  if (!confirm(isCurrent ? "Revoke the key this tab is using? You will be signed out." : "Revoke this key now? This cannot be undone.")) return;
+  await run(async () => {
+    await api("DELETE", "/v1/keys/" + id);
+    if (isCurrent) {
+      signOut();
+      return;
+    }
+    say("Key revoked.");
+    await load();
+  });
+}
+
+async function checkout(plan) {
+  await run(async () => {
+    say("Opening Stripe Checkout…");
+    const origin = location.origin;
+    const { checkoutUrl } = await api("POST", "/v1/billing/checkout", {
+      plan,
+      successUrl: origin + "/dashboard?checkout=success",
+      cancelUrl: origin + "/dashboard?checkout=cancel",
+    });
+    if (typeof checkoutUrl !== "string" || !checkoutUrl.startsWith("https://checkout.stripe.com/")) throw new Error("Unexpected checkout address");
+    location.assign(checkoutUrl);
+  });
+}
+
+function signOut() {
+  generation++;
+  sessionStorage.removeItem(STORE);
+  $("new-key-value").textContent = "";
+  $("new-key").hidden = true;
+  for (const id of ["account", "usage", "keys"]) $(id).replaceChildren();
+  say("");
+  $("app").hidden = true;
+  $("signin").hidden = false;
+}
+
+function open() {
+  $("signin").hidden = true;
+  $("app").hidden = false;
+  return run(load);
+}
+
+function start() {
+  const params = new URLSearchParams(location.search);
+  $("key-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const field = $("key");
+    generation++;
+    sessionStorage.setItem(STORE, field.value.trim());
+    field.value = "";
+    open();
+  });
+  $("signout").addEventListener("click", signOut);
+  $("key-submit").disabled = false;
+  $("create-key").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = $("key-name").value.trim();
+    run(async () => {
+      const { key } = await api("POST", "/v1/keys", name ? { name } : {});
+      $("key-name").value = "";
+      showNewKey(key.secret);
+      say("Key created.");
+      await load();
+    });
+  });
+  for (const element of document.querySelectorAll("[data-checkout]")) {
+    element.addEventListener("click", () => checkout(element.dataset.checkout));
+  }
+  if (!currentKey()) return;
+  open().then(() => {
+    const plan = params.get("plan");
+    const chosen = plan && document.querySelector('[data-checkout="' + CSS.escape(plan) + '"]');
+    const offer = $("upgrade-offer");
+    if (chosen && offer && !offer.hidden) {
+      chosen.className = "button";
+      say("Selected the " + chosen.textContent + " plan. Press it to pay with Stripe Checkout.");
+    }
+    if (params.get("checkout") === "success") {
+      say("Payment received. Your plan updates within a few seconds.");
+      setTimeout(() => run(load), 4000);
+    }
+    if (params.get("checkout") === "cancel") say("Checkout cancelled. Nothing was charged.");
+  });
+}
+`;
+
+/** Confirm-page script: copies the link's token from the URL fragment into the form. */
+export const SIGNUP_JS = `const match = /^#token=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+history.replaceState(null, "", location.pathname);
+if (match) {
+  document.getElementById("token").value = match[1];
+  document.getElementById("confirm-button").disabled = false;
+} else {
+  document.getElementById("no-token").hidden = false;
+}
+`;

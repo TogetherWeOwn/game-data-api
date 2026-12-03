@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  assertTestModeKey,
   accessFor,
   billingChangeFor,
   checkoutEnabled,
+  stripeMode,
   fetchSubscription,
   parseSignatureHeader,
   stripeHttp,
@@ -36,12 +36,20 @@ async function sendEvent(event: Record<string, unknown>, signature?: string) {
 
 const config: BillingConfig = { secretKey: "sk_test_abc123", webhookSecret: SECRET, prices: { starter: "price_s", pro: "price_p" } };
 
-describe("Stripe test mode guard", () => {
-  it("accepts only test secret keys", () => {
-    expect(() => assertTestModeKey("sk_test_abc")).not.toThrow();
-    expect(() => assertTestModeKey("rk_test_abc")).not.toThrow();
-    for (const live of ["sk_live_abc", "rk_live_abc", "pk_test_abc", ""]) expect(() => assertTestModeKey(live)).toThrow();
+describe("Stripe mode guard", () => {
+  it("accepts only keys of the environment's one mode", () => {
+    expect(stripeMode({ secretKey: "sk_test_abc" })).toBe("test");
+    expect(stripeMode({ secretKey: "rk_test_abc", mode: "test" })).toBe("test");
+    for (const key of ["sk_live_abc", "rk_live_abc", "pk_test_abc", "", undefined]) expect(stripeMode({ secretKey: key })).toBeNull();
+    expect(stripeMode({ secretKey: "sk_live_abc", mode: "live" })).toBe("live");
+    expect(stripeMode({ secretKey: "rk_live_abc", mode: "live" })).toBe("live");
+    // Production is live-only: a test key there is refused too.
+    expect(stripeMode({ secretKey: "sk_test_abc", mode: "live" })).toBeNull();
+    expect(stripeMode({ secretKey: "pk_live_abc", mode: "live" })).toBeNull();
     expect(checkoutEnabled({ ...config, secretKey: "sk_live_abc" })).toBe(false);
+    expect(checkoutEnabled({ ...config, secretKey: "sk_live_abc", mode: "live" })).toBe(true);
+    // Checkout stays closed without a webhook secret: payments could not be fulfilled.
+    expect(checkoutEnabled({ ...config, webhookSecret: undefined })).toBe(false);
     expect(checkoutEnabled({ ...config, secretKey: undefined })).toBe(false);
     expect(checkoutEnabled(config)).toBe(true);
   });
@@ -138,7 +146,7 @@ describe("checkout", () => {
   it("creates a customer and a subscription session tagged with the account and plan", async () => {
     const { requests, fetcher } = fakeStripe();
     const session = await createCheckoutSession(config, input, fetcher);
-    expect(session).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_1", sessionId: "cs_test_1", customerId: "cus_123", plan: "pro", priceId: "price_p" });
+    expect(session).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_1", sessionId: "cs_test_1", customerId: "cus_123", plan: "pro", priceId: "price_p", expiresAt: null });
     expect(requests).toHaveLength(2);
     expect(requests[0].headers.get("Authorization")).toBe("Bearer sk_test_abc123");
     expect(requests[0].headers.get("Idempotency-Key")).toBe("customer-acct_aaaaaaaaaaaaaaaa");
@@ -312,7 +320,7 @@ describe("POST /v1/billing/webhook", () => {
     const sessionId = await session(created.accountId);
     expect(await (await sendEvent(completed(sessionId, customer, subscription))).json()).toEqual({ received: true, applied: true });
     // A second event for the same session (different event id) finds it consumed.
-    expect(await (await sendEvent(completed(sessionId, customer, subscription))).json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
+    expect(await (await sendEvent(completed(sessionId, customer, subscription))).json()).toEqual({ received: true, applied: false, reason: "already_linked" });
     // A session whose subscription belongs to another customer is refused.
     const other = await createAccount();
     const mismatch = stripeSub();
@@ -337,6 +345,48 @@ describe("POST /v1/billing/webhook", () => {
       stripeHttp.fetch = realFake;
     }
     expect(await account(created.accountId)).toMatchObject({ plan: "free", billing: { subscriptionActive: false } });
+  });
+
+  it("claims a Checkout event only after the re-read succeeds, so Stripe's retry finishes it", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_pro");
+    const sessionId = await session(created.accountId, "pro");
+    const event = completed(sessionId, customer, subscription);
+    const realFake = stripeHttp.fetch;
+    let reads = 0;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      reads++;
+      if (reads === 2) {
+        // Canceled meanwhile, and the re-read after the link fails.
+        subscriptions.set(subscription, { customer, status: "canceled", price: "price_test_pro" });
+        return Response.json({ error: {} }, { status: 500 });
+      }
+      return realFake(input, init);
+    }) as typeof fetch;
+    try {
+      expect((await sendEvent(event)).status).toBe(502);
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
+    expect(await account(created.accountId)).toMatchObject({ plan: "pro" });
+    // Stripe redelivers the same event: the link is not repeated, the re-read applies.
+    expect(await (await sendEvent(event)).json()).toEqual({ received: true, applied: true });
+    expect(await account(created.accountId)).toMatchObject({ plan: "free", billing: { subscriptionActive: false } });
+    expect(await (await sendEvent(event)).json()).toEqual({ received: true, applied: false, reason: "duplicate" });
+  });
+
+  it("fulfils the plan a Checkout sold even after its price is no longer configured", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_retired_pro");
+    const sessionId = `cs_test_${crypto.randomUUID().slice(0, 12)}`;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES (?, ?, 'pro', 'price_retired_pro', ?)")
+      .bind(sessionId, created.accountId, new Date().toISOString()).run();
+    expect(await (await sendEvent(completed(sessionId, customer, subscription))).json()).toEqual({ received: true, applied: true });
+    expect(await account(created.accountId)).toMatchObject({ plan: "pro", billing: { subscriptionActive: true } });
+    // Later updates on the retired price keep mapping to the plan it was sold as.
+    subscriptions.set(subscription, { customer, status: "past_due", price: "price_retired_pro" });
+    expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toMatchObject({ received: true });
+    expect(await account(created.accountId)).toMatchObject({ plan: "pro" });
   });
 
   it("a delayed older Checkout never replaces a newer subscription", async () => {

@@ -20,7 +20,10 @@ export default defineConfig({
         },
         d1Databases: { UNMIGRATED_DB: "unmigrated" },
         // Tests share one client IP; the auth gate has its own test with a strict fake.
-        ratelimits: { AUTH_LIMITER: { namespace_id: "4101", simple: { limit: 1_000_000, period: 10 } } },
+        ratelimits: {
+          AUTH_LIMITER: { namespace_id: "4101", simple: { limit: 1_000_000, period: 10 } },
+          SIGNUP_LIMITER: { namespace_id: "4121", simple: { limit: 1_000_000, period: 60 } },
+        },
       },
     }),
   ],
@@ -34,6 +37,8 @@ export default defineConfig({
         "src/{admission,auth,keys,limiter,plans,routes}.ts": { statements: 100, branches: 100, functions: 100, lines: 100 },
         // The accounts gateway's original 95/90 promise, scoped to its own files.
         "src/{accounts,api,billing,env,http,index,metering,openapi}.ts": { statements: 95, branches: 90 },
+        // Self-serve signup and its pages (GDA-PORTAL): auth and billing paths.
+        "src/{signup,portal}.ts": { statements: 95, branches: 90 },
         // Price engine floor, set just under what its tests measure (92 / 84 at introduction).
         "src/{queue.ts,prices/**}": { statements: 90, branches: 80 },
         "src/catalog/**": { statements: 95, branches: 85 },

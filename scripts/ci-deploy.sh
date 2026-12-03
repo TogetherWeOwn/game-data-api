@@ -17,10 +17,43 @@ esac
 : "${CLOUDFLARE_API_TOKEN:?Configure CLOUDFLARE_API_TOKEN in the GitHub environment}"
 : "${GITHUB_SHA:?GITHUB_SHA is not set}"
 
-if [[ -n "${STRIPE_SECRET_KEY:-}" && ! "$STRIPE_SECRET_KEY" =~ ^(sk|rk)_test_ ]]; then
-  echo '::error::STRIPE_SECRET_KEY must be a Stripe test-mode key; live billing is disabled'
+# One Stripe mode per environment, like API keys: staging is test-only, production is
+# live-only, so billing state never crosses modes. On production, setting the live key,
+# webhook secret and all three price ids together is the live switch; a partial set fails.
+stripe_vars=(STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_PRICE_STARTER STRIPE_PRICE_PRO STRIPE_PRICE_BUSINESS)
+stripe_set=0
+for stripe_var in "${stripe_vars[@]}"; do [[ -n "${!stripe_var:-}" ]] && stripe_set=$((stripe_set + 1)); done
+# Wrangler keeps secrets a deploy leaves out, so a partial set could pair new values with
+# old ones. Billing secrets are uploaded all together or not at all.
+if [[ "$env_name" == production && "$stripe_set" -ne 0 && "$stripe_set" -ne ${#stripe_vars[@]} ]]; then
+  echo "::error::Set all of ${stripe_vars[*]} together in the production environment (found $stripe_set of ${#stripe_vars[@]})"
   exit 1
 fi
+if [[ "$stripe_set" -ne 0 && -z "${STRIPE_SECRET_KEY:-}" ]]; then
+  echo '::error::Stripe webhook or price secrets are set without STRIPE_SECRET_KEY'
+  exit 1
+fi
+if [[ -n "${STRIPE_SECRET_KEY:-}" ]]; then
+  if [[ "$env_name" == production ]]; then
+    stripe_key_pattern='^(sk|rk)_live_'
+  else
+    stripe_key_pattern='^(sk|rk)_test_'
+  fi
+  if [[ ! "$STRIPE_SECRET_KEY" =~ $stripe_key_pattern ]]; then
+    echo "::error::STRIPE_SECRET_KEY must be a $([[ "$env_name" == production ]] && echo live || echo test)-mode Stripe secret key on $env_name"
+    exit 1
+  fi
+  if [[ ! "${STRIPE_WEBHOOK_SECRET:-}" =~ ^whsec_ ]]; then
+    echo '::error::STRIPE_SECRET_KEY needs STRIPE_WEBHOOK_SECRET (whsec_...) of the same mode, or payments could not be fulfilled'
+    exit 1
+  fi
+fi
+for price_var in STRIPE_PRICE_STARTER STRIPE_PRICE_PRO STRIPE_PRICE_BUSINESS; do
+  if [[ -n "${!price_var:-}" && ! "${!price_var}" =~ ^price_[A-Za-z0-9_]+$ ]]; then
+    echo "::error::$price_var must be a Stripe price id (price_...)"
+    exit 1
+  fi
+done
 if [[ -n "${ADMIN_TOKEN_SHA256:-}" && ! "$ADMIN_TOKEN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   echo '::error::ADMIN_TOKEN_SHA256 must be the 64-character lowercase hex SHA-256 of the operator token'
   exit 1
@@ -47,7 +80,8 @@ umask 077
 secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
 trap 'rm -f -- "$secrets_file"' EXIT
 jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, IGDB_IMAGE_SIGNING_KEY,
-    STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, INGEST_TICKET_SECRET, INGEST_KEY_EPIC, INGEST_KEY_GMG,
+    STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_STARTER, STRIPE_PRICE_PRO, STRIPE_PRICE_BUSINESS,
+    INGEST_TICKET_SECRET, INGEST_KEY_EPIC, INGEST_KEY_GMG,
     INGEST_KEY_BATTLENET, INGEST_KEY_HUMBLE, INGEST_KEY_ALLYOUPLAY, INGEST_KEY_DREAMGAME,
     INGEST_KEY_NUUVEM, INGEST_KEY_NEWEGG, INGEST_KEY_MACGAMESTORE,
     INGEST_KEY_WINGAMESTORE, INGEST_KEY_GAMERSGATE, INGEST_KEY_GAMEBILLET,

@@ -1,6 +1,6 @@
 /**
  * Plan catalog. Limits live in code so every Worker and the limiter agree without a
- * database read. Prices live in Stripe (test mode only) and are set by Finance; this file
+ * database read. Prices live in Stripe and are set by Finance; this file
  * never holds an amount.
  */
 

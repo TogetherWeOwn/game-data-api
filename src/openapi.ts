@@ -99,7 +99,7 @@ export function openApiDocument() {
       description:
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
         "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
-        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage`. " +
+        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage` and `POST /v1/billing/checkout`, which share a separate per-account limit of 120 a minute. " +
         `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.`,
     },
     externalDocs: { description: "Game Data API documentation and attribution", url: "/docs" },
@@ -240,6 +240,17 @@ export function openApiDocument() {
       "/contact": { get: sitePage("Contact") },
       "/terms": { get: sitePage("API Terms (draft)") },
       "/privacy": { get: sitePage("Privacy notice (draft)") },
+      "/signup": {
+        get: sitePage("Signup and email sign-in form"),
+        post: sitePage("Send a single-use sign-in link (form post; 5 a minute per IP, 3 an hour per email)"),
+      },
+      "/signup/verify": {
+        get: sitePage("Confirm a sign-in link (no state change)"),
+        post: sitePage("Spend a sign-in link: create the free account or sign in, and show a new API key once"),
+      },
+      "/dashboard": { get: sitePage("Key, usage and plan dashboard (uses the customer's API key)") },
+      "/assets/signup.js": { get: { summary: "Sign-in confirm script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
+      "/assets/dashboard.js": { get: { summary: "Dashboard script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
@@ -331,7 +342,7 @@ export function openApiDocument() {
       },
       "/v1/billing/checkout": {
         post: keyOp(
-          "Start a Stripe Checkout session for a paid plan (test mode only)",
+          "Start a Stripe Checkout session for a paid plan (test mode except on production with live keys)",
           { type: "object", properties: { checkoutUrl: { type: "string" }, sessionId: { type: "string" } } },
           body({
             type: "object",

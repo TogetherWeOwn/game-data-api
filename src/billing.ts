@@ -1,16 +1,24 @@
 import { HttpError } from "./http";
 import { timingSafeEqualText } from "./keys";
+import type { WorkerEnv } from "./env";
 import { isPlanId, PLANS, type PlanId } from "./plans";
 
 /**
- * Stripe billing, TEST MODE ONLY. Live keys, live webhook events and live prices are
- * refused in code: turning on real charges is an owner decision and needs a code change.
+ * Stripe billing. Each environment has exactly one Stripe mode, like its API keys:
+ * test (`sk_test_`/`rk_test_`) on local and staging, live (`sk_live_`/`rk_live_`) on
+ * production (KEY_ENV=live). A key of the other mode is refused, so billing state never
+ * crosses modes. Every Stripe object and webhook event must match the mode. Turning on
+ * live billing is only setting production's live secrets (key, webhook secret, prices).
  */
+
+export type StripeMode = "test" | "live";
 
 export interface BillingConfig {
   secretKey?: string;
   webhookSecret?: string;
   prices: Partial<Record<PlanId, string>>;
+  /** The only mode this environment accepts: `live` on production, else `test`. */
+  mode?: StripeMode;
 }
 
 /** The HTTP client for Stripe calls. Tests replace `fetch` to stand in for Stripe's API. */
@@ -18,20 +26,31 @@ const STRIPE_TIMEOUT_MS = 5_000;
 
 export const stripeHttp: { fetch: typeof fetch } = { fetch: (input, init) => fetch(input, init) };
 
-export function assertTestModeKey(secretKey: string): void {
-  if (!/^(sk|rk)_test_[A-Za-z0-9]+$/.test(secretKey)) {
-    throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
-  }
+export function billingConfig(env: WorkerEnv): BillingConfig {
+  return {
+    mode: env.KEY_ENV === "live" ? "live" : "test",
+    secretKey: env.STRIPE_SECRET_KEY,
+    webhookSecret: env.STRIPE_WEBHOOK_SECRET,
+    prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
+  };
 }
 
+/** The key's mode, or null when the key is malformed or not this environment's mode. */
+export function stripeMode(config: Pick<BillingConfig, "secretKey" | "mode">): StripeMode | null {
+  const match = /^(?:sk|rk)_(test|live)_[A-Za-z0-9]+$/.exec(config.secretKey ?? "");
+  if (!match || match[1] !== (config.mode ?? "test")) return null;
+  return match[1] as StripeMode;
+}
+
+function requireMode(config: BillingConfig): StripeMode {
+  const mode = stripeMode(config);
+  if (!mode) throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
+  return mode;
+}
+
+/** Checkout opens only when payments can also be fulfilled: a key and a webhook secret. */
 export function checkoutEnabled(config: BillingConfig): boolean {
-  if (!config.secretKey) return false;
-  try {
-    assertTestModeKey(config.secretKey);
-    return true;
-  } catch {
-    return false;
-  }
+  return stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
 }
 
 /** Maps a Stripe price id back to a plan, using only configured prices. */
@@ -49,9 +68,8 @@ async function stripeRequest(
   idempotencyKey: string,
   fetcher: typeof fetch,
 ): Promise<Record<string, unknown>> {
-  const secretKey = config.secretKey;
-  if (!secretKey) throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
-  assertTestModeKey(secretKey);
+  const mode = requireMode(config);
+  const secretKey = config.secretKey as string;
   const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
     method: "POST",
     headers: {
@@ -65,14 +83,14 @@ async function stripeRequest(
   if (!response.ok) {
     throw new HttpError(502, "billing_upstream_error", "The payment provider rejected the request");
   }
-  if (body.livemode === true) {
-    // Defence in depth: a test key never yields live objects.
-    throw new HttpError(503, "billing_unavailable", "Live billing is disabled");
+  if (body.livemode !== (mode === "live")) {
+    // Defence in depth: a key never yields objects of the other mode.
+    throw new HttpError(503, "billing_unavailable", "Billing mode mismatch");
   }
   return body;
 }
 
-function httpsUrl(value: unknown, field: string): string {
+export function httpsUrl(value: unknown, field: string): string {
   if (typeof value !== "string" || value.length > 2048) {
     throw new HttpError(400, "invalid_request", `${field} must be an https URL`);
   }
@@ -93,13 +111,15 @@ export interface CheckoutInput {
   plan: unknown;
   successUrl: unknown;
   cancelUrl: unknown;
+  /** Unix seconds when Stripe expires the session (at least 30 minutes ahead). */
+  expiresAt?: number;
 }
 
 export async function createCheckoutSession(
   config: BillingConfig,
   input: CheckoutInput,
   fetcher: typeof fetch = stripeHttp.fetch,
-): Promise<{ url: string; sessionId: string; customerId: string; plan: PlanId; priceId: string }> {
+): Promise<{ url: string; sessionId: string; customerId: string; plan: PlanId; priceId: string; expiresAt: number | null }> {
   if (!checkoutEnabled(config)) {
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
   }
@@ -132,6 +152,7 @@ export async function createCheckoutSession(
       "line_items[0][price]": price,
       "line_items[0][quantity]": "1",
       success_url: successUrl,
+      ...(input.expiresAt ? { expires_at: String(input.expiresAt) } : {}),
       cancel_url: cancelUrl,
       "metadata[account_id]": input.accountId,
       "metadata[plan]": input.plan,
@@ -141,7 +162,47 @@ export async function createCheckoutSession(
     crypto.randomUUID(),
     fetcher,
   );
-  return { url: String(session.url), sessionId: String(session.id), customerId, plan: input.plan, priceId: price };
+  const expiresAt = Number.isSafeInteger(session.expires_at) ? (session.expires_at as number) : input.expiresAt ?? null;
+  return { url: String(session.url), sessionId: String(session.id), customerId, plan: input.plan, priceId: price, expiresAt };
+}
+
+export interface CheckoutState {
+  status: "open" | "complete" | "expired";
+  url: string | null;
+  subscriptionId: string | null;
+}
+
+/** A Checkout session's current state in Stripe. Fails closed (502) when it can't be read. */
+export async function fetchCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<CheckoutState> {
+  const mode = requireMode(config);
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  let body: Record<string, unknown> | null;
+  try {
+    const response = await fetcher(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: { Authorization: `Bearer ${config.secretKey}` },
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+    if (!response.ok) throw upstream();
+    body = (await response.json()) as Record<string, unknown> | null;
+  } catch {
+    throw upstream();
+  }
+  if (typeof body !== "object" || body === null) throw upstream();
+  const status = body.status;
+  if (body.livemode !== (mode === "live") || (status !== "open" && status !== "complete" && status !== "expired")) {
+    throw new HttpError(502, "billing_upstream_error", "Unexpected checkout session from the payment provider");
+  }
+  const subscription = typeof body.subscription === "string" ? body.subscription : (body.subscription as { id?: unknown } | null)?.id;
+  return { status, url: typeof body.url === "string" ? body.url : null, subscriptionId: typeof subscription === "string" ? subscription : null };
+}
+
+/** Expires an open Checkout session we no longer offer. Best effort: it expires anyway. */
+export async function expireCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<void> {
+  try {
+    await stripeRequest(config, `checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {}, `expire-${sessionId}`, fetcher);
+  } catch {
+    console.error({ code: "checkout_expire_failed" });
+  }
 }
 
 const SIGNATURE_TOLERANCE_SECONDS = 300;
@@ -236,17 +297,17 @@ export interface SubscriptionState {
   priceId: string | null;
 }
 
-/** Reads a subscription's current state from Stripe (test mode only). */
+/** Reads a subscription's current state from Stripe, in the key's mode. */
 export async function fetchSubscription(
   config: BillingConfig,
   subscriptionId: string,
   fetcher: typeof fetch = stripeHttp.fetch,
 ): Promise<SubscriptionState> {
-  const secretKey = config.secretKey;
-  if (!secretKey || !/^sub_[A-Za-z0-9]+$/.test(subscriptionId)) {
+  if (!/^sub_[A-Za-z0-9]+$/.test(subscriptionId)) {
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
   }
-  assertTestModeKey(secretKey);
+  const mode = requireMode(config);
+  const secretKey = config.secretKey as string;
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
   let body: Record<string, unknown>;
   try {
@@ -260,7 +321,7 @@ export async function fetchSubscription(
     // Timeouts, connection errors, bad JSON and HTTP errors are all retryable for Stripe.
     throw upstream();
   }
-  if (body.livemode !== false || typeof body.customer !== "string" || typeof body.status !== "string") {
+  if (typeof body !== "object" || body === null || body.livemode !== (mode === "live") || typeof body.customer !== "string" || typeof body.status !== "string") {
     throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
   }
   const items = (body.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
@@ -272,9 +333,79 @@ export async function fetchSubscription(
  * subscription changed; access always follows this, so delivery order does not matter.
  * Returns null when the state grants nothing new (e.g. incomplete) and changes nothing.
  */
-export function accessFor(config: BillingConfig, subscription: SubscriptionState): { plan: PlanId; ended: boolean } | null {
+export function accessFor(
+  config: BillingConfig,
+  subscription: SubscriptionState,
+  retiredPlan: PlanId | null = null,
+): { plan: PlanId; ended: boolean } | null {
   if (ENDED_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
   if (subscription.status !== "active" && subscription.status !== "trialing" && subscription.status !== "past_due") return null;
-  const plan = planForPrice(config, subscription.priceId ?? "");
+  // A price no longer configured still maps to the plan it was sold as (`retiredPlan`,
+  // from our own Checkout records), so rotating a price never strands a subscriber.
+  const plan = planForPrice(config, subscription.priceId ?? "") ?? retiredPlan;
   return plan ? { plan, ended: false } : null;
+}
+
+const PRICE_CACHE_SECONDS = 3_600;
+
+/** "$49 / month" from a Stripe Price, or null if it is not a plain recurring amount. */
+export function formatPrice(price: Record<string, unknown>): string | null {
+  const amount = price.unit_amount;
+  const currency = price.currency;
+  const recurring = price.recurring as { interval?: unknown; interval_count?: unknown } | null | undefined;
+  const interval = recurring?.interval;
+  if (
+    !Number.isSafeInteger(amount) || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency) ||
+    typeof interval !== "string" || (recurring?.interval_count ?? 1) !== 1
+  ) {
+    return null;
+  }
+  const format = new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase() });
+  const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
+  const value = (amount as number) / 10 ** digits;
+  const whole = Number.isInteger(value)
+    ? new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase(), maximumFractionDigits: 0 }).format(value)
+    : format.format(value);
+  return `${whole} / ${interval}`;
+}
+
+/**
+ * Display prices for the purchasable plans, read from Stripe and cached for an hour in the
+ * edge cache. Any failure leaves that plan out ("shown at checkout"); pages never fail on it.
+ */
+export async function planAmounts(
+  config: BillingConfig,
+  fetcher: typeof fetch = stripeHttp.fetch,
+  cache: Cache | undefined = (globalThis as { caches?: CacheStorage & { default?: Cache } }).caches?.default,
+): Promise<Partial<Record<PlanId, string>>> {
+  const mode = stripeMode(config);
+  if (!mode) return {};
+  const out: Partial<Record<PlanId, string>> = {};
+  await Promise.all(
+    Object.entries(config.prices).map(async ([plan, priceId]) => {
+      if (!priceId || !isPlanId(plan) || !/^price_[A-Za-z0-9_]+$/.test(priceId)) return;
+      const cacheKey = `https://stripe-prices.game-data-api.internal/${mode}/${priceId}`;
+      try {
+        const cached = await cache?.match(cacheKey);
+        if (cached) {
+          out[plan] = await cached.text();
+          return;
+        }
+        const response = await fetcher(`https://api.stripe.com/v1/prices/${priceId}`, {
+          headers: { Authorization: `Bearer ${config.secretKey}` },
+          signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+        });
+        if (!response.ok) return;
+        const body = (await response.json()) as Record<string, unknown>;
+        if (body.livemode !== (mode === "live")) return;
+        const text = formatPrice(body);
+        if (!text) return;
+        out[plan] = text;
+        await cache?.put(cacheKey, new Response(text, { headers: { "Cache-Control": `max-age=${PRICE_CACHE_SECONDS}` } }));
+      } catch {
+        console.error({ code: "stripe_price_lookup_failed" });
+      }
+    }),
+  );
+  return out;
 }
