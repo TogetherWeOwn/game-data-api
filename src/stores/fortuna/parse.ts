@@ -41,7 +41,9 @@ export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable catalog index" }] };
   }
   const page = typeof json.page === "number" ? json.page : 0;
-  if (json.hits.length === 0 && typeof json.nbHits === "number" && json.nbHits > page * FORTUNA_INDEX_PAGE) {
+  // At the page size Algolia served, which an index setting can cap below the one asked for.
+  const perPage = typeof json.hitsPerPage === "number" && json.hitsPerPage > 0 ? json.hitsPerPage : FORTUNA_INDEX_PAGE;
+  if (json.hits.length === 0 && typeof json.nbHits === "number" && json.nbHits > page * perPage) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "empty index page of a listed catalog" }] };
   }
   const offers: Offer[] = [];

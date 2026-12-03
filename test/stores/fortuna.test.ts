@@ -67,6 +67,9 @@ describe("fortuna catalog index", () => {
     expect(parseFortunaIndex(JSON.stringify({ hits: [], page: 0, nbPages: 1, nbHits: 660 }), us, fortunaIndexEntry(us)).rejected).toEqual([
       { productId: "fortuna:us:index:0", reason: "empty index page of a listed catalog" },
     ]);
+    // Served 100 a page (an index cap under the 1,000 asked for), page 1 of 660 must hold hits.
+    expect(parseFortunaIndex(JSON.stringify({ hits: [], page: 1, nbPages: 7, nbHits: 660, hitsPerPage: 100 }), us, fortunaIndexEntry(us, 1)).rejected).toHaveLength(1);
+    expect(parseFortunaIndex(JSON.stringify({ hits: [], page: 7, nbPages: 7, nbHits: 660, hitsPerPage: 100 }), us, fortunaIndexEntry(us, 7)).rejected).toEqual([]);
     const odd = parseFortunaIndex(JSON.stringify({ ...index, hits: [...index.hits, { title: "", slug: "x", in_stock: true }, { title: "Y", slug: "Bad Slug", in_stock: true }] }), us, fortunaIndexEntry(us));
     expect(odd.rejected).toEqual([]);
   });

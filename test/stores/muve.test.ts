@@ -85,16 +85,22 @@ describe("muve prices", () => {
 });
 
 describe("muve canary", () => {
-  const reads = (priceBody: unknown = prices) => async (entry: PlanEntry) =>
-    JSON.stringify(muveEntryKind(entry.key).kind === "prices" ? priceBody : page1);
+  const reads = (priceBody: unknown = prices, pageBody: unknown = page1) => async (entry: PlanEntry) =>
+    JSON.stringify(muveEntryKind(entry.key).kind === "prices" ? priceBody : pageBody);
 
   it("checks each price against the final price its listing item shows", async () => {
     const result = await muveCanary(reads(), SALE_ENDS - 1);
     expect(result.storeCalls).toBe(2);
     // The trimmed fixture holds 5 priced products, under the live floor.
-    expect(result.failures).toEqual(["only 5 priced products on page 1"]);
+    expect(result.failures).toEqual(["only 5 priced products on page 1", "only 5 products comparable with their listing price"]);
     const off = { ...prices, data: prices.data.map((record, n) => (n === 2 ? { ...record, price: "11.90" } : record)) };
     expect((await muveCanary(reads(off), SALE_ENDS - 1)).failures).toContain("1 disagree, e.g. 2274328: listed 1290, priced 1190");
+  });
+
+  it("reads a listing price the store writes as a number (12.9) as the same price as the text 12.90", async () => {
+    const numeric = { ...page1, data: page1.data.map((item) => (item.sku === "2274328" ? { ...item, final_price: 12.9 } : item)) };
+    const failures = (await muveCanary(reads(prices, numeric), SALE_ENDS - 1)).failures;
+    expect(failures.filter((failure) => failure.includes("disagree"))).toEqual([]);
   });
 });
 

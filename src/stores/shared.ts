@@ -167,7 +167,8 @@ export function xmlChild(element: string, tag: string): string | undefined {
  * empty read; any other non-JSON answer is a block too, as the default treats it.
  */
 export function classifyJson(response: { status: number; location: string | null; body: string }): "ok" | "blocked" | "empty" | "broken" {
-  if (response.status === 404) return "empty";
+  // These are listing and price APIs: a missing one is a broken route, never an empty listing
+  // (an empty check would clear the listing's products and plan no further pages).
   if (response.status === 403 || response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400)) return "blocked";
   if (response.status !== 200) return "broken";
   return /^\s*[[{]/.test(response.body) ? "ok" : "blocked";

@@ -46,7 +46,8 @@ describe("classifyJson", () => {
     expect(at(200, "<html><title>Just a moment...</title>")).toBe("blocked");
     expect(at(403, "")).toBe("blocked");
     expect(at(302, "")).toBe("blocked");
-    expect(at(404, "")).toBe("empty");
+    // A missing listing or price API is a broken route, not an empty listing.
+    expect(at(404, "")).toBe("broken");
     expect(at(400, "{}")).toBe("broken");
   });
 });

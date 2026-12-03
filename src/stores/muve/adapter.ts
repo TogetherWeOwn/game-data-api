@@ -1,4 +1,4 @@
-import { decimalTextToMinor } from "../../prices/money";
+import { decimalTextToMinor, majorToMinor } from "../../prices/money";
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region } from "../../prices/types";
 import { classifyJson, HOUR_MS, isRecord, parseJson } from "../shared";
 import { parseMuve, parseMuveListing } from "./parse";
@@ -15,8 +15,10 @@ function listedFinal(body: string, currency: string): Map<string, number> {
   const shown = new Map<string, number>();
   if (!isRecord(json) || !Array.isArray(json.data)) return shown;
   for (const item of json.data) {
-    if (!isRecord(item) || typeof item.sku !== "string" || typeof item.final_price !== "string") continue;
-    const minor = decimalTextToMinor(item.final_price, currency);
+    if (!isRecord(item) || typeof item.sku !== "string") continue;
+    // The store writes decimal text ("12.90") and, for some products, a number (12.9).
+    const price = item.final_price;
+    const minor = typeof price === "string" ? decimalTextToMinor(price, currency) : typeof price === "number" ? majorToMinor(price, currency) : null;
     if (minor !== null) shown.set(item.sku, minor);
   }
   return shown;
@@ -43,7 +45,10 @@ export async function muveCanary(read: (entry: PlanEntry) => Promise<string>, no
   if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced products on page 1`);
   if (prices.rejected.length > 0) failures.push(`prices: ${prices.rejected.length} rejected: ${prices.rejected[0].reason}`);
   const shown = listedFinal(body, de.currency);
-  const disagree = priced.filter((offer) => shown.get(offer.productId) !== offer.finalMinor);
+  // A product whose listing shows no readable price has nothing to compare; enough must.
+  const compared = priced.filter((offer) => shown.has(offer.productId));
+  if (compared.length < CANARY_MIN_PRICED) failures.push(`only ${compared.length} products comparable with their listing price`);
+  const disagree = compared.filter((offer) => shown.get(offer.productId) !== offer.finalMinor);
   if (disagree.length > 0) {
     const first = disagree[0];
     failures.push(`${disagree.length} disagree, e.g. ${first.productId}: listed ${String(shown.get(first.productId))}, priced ${first.finalMinor}`);
