@@ -63,9 +63,6 @@ export function classifyUbisoftResponse(response: { status: number; body: string
   return body.startsWith("{") || body.includes('"ALGOLIA_API_KEY"') ? "ok" : "broken";
 }
 
-/** Priced products a slice must hold before "none in the region's currency" means a wrong map. */
-const CURRENCY_CHECK_MIN = 50;
-
 /** A stated percent may differ from the recomputed one by rounding, never by more. */
 const DISCOUNT_TOLERANCE = 1;
 
@@ -73,17 +70,20 @@ const DISCOUNT_TOLERANCE = 1;
  * Turns one Ubisoft search-index response into offers for `region`.
  *
  * - `price` is the current price and `default_price` the base, both keyed by currency.
- * - A product without the region's currency is not sold there (`unavailable`).
+ * - Every product on a site carries every one of the site's currencies (100% of both slices on
+ *   all five multi-currency sites, 2026-12-02), so a product without a valid current price in
+ *   the region's currency is rejected, never inferred unavailable. Only the store's explicit
+ *   `availability: 0` marks a product unavailable.
  * - Price 0 is free to play or not yet priced (`no_price`).
  * - Products with no `product_type` are Ubisoft+ subscription SKUs, not games, and are skipped.
  * - Ubisoft+ membership goes to `meta.subscriptions`.
  * - Ubisoft publishes no sale end date, so `saleEndsAt` is null.
  * - A slice over Algolia's page cap, a body that is not index JSON, or a slice in which no
- *   product carries the region's currency fails as `broken` before anything commits: no
+ *   product has a valid price in the region's currency fails as `broken` before anything
+ *   commits (a wrong region/site map, or a dropped currency): no
  *   product loses its last confirmation to a partial or misread page, and the store is not
  *   backed off (blocks come with 403/429/5xx and are caught by `classify`).
- * - A hit whose price map is missing, empty or malformed, or that has a base price in the
- *   region's currency but no current one, is rejected, never written as unavailable.
+ * - A hit whose price map is missing, empty or malformed is rejected the same way.
  */
 export function parseUbisoftListing(body: string, region: Region): UbisoftListingResult {
   let data: { hits?: unknown; nbHits?: unknown; message?: unknown };
@@ -102,10 +102,8 @@ export function parseUbisoftListing(body: string, region: Region): UbisoftListin
     throw new FetchFailure(`broken_ubisoft:slice_over_cap:${hits.length}/${data.nbHits}`, false);
   }
   const currency = region.currency;
-  const maps = hits.filter((hit) => isRecord(hit.price) && Object.keys(hit.price).length > 0);
-  if (maps.length >= CURRENCY_CHECK_MIN && !maps.some((hit) => currency in (hit.price as object))) {
-    // A full slice with no product in the region's currency: the region/site map is wrong.
-    // (Every live LATAM hit carries all nine currencies, 801/801 on 2026-12-02.)
+  const carriers = hits.filter((hit) => isRecord(hit.price) && typeof hit.price[currency] === "number" && majorToMinor(hit.price[currency], currency) !== null);
+  if (hits.length > 0 && carriers.length === 0) {
     throw new FetchFailure(`broken_ubisoft:currency_mismatch:${region.code}/${currency}`, false);
   }
 
@@ -141,17 +139,14 @@ function toOffer(
   if (Object.keys(hit.price).length === 0) {
     return { productId, reason: "empty_price_map" };
   }
-  const finalRaw = hit.price[currency];
-  if (finalRaw === undefined) {
-    if (isRecord(hit.default_price) && currency in hit.default_price) {
-      // A base price for the region but no current one: a cut-off entry, not a withdrawal.
-      return { productId, reason: "missing_current_price" };
-    }
-    // A valid map without the region's currency, base included: not sold there.
+  if (hit.availability === 0) {
+    // The store's explicit "not available"; the only signal that writes unavailable.
     return { productId, status: "unavailable", meta };
   }
-  if (hit.availability === 0) {
-    return { productId, status: "unavailable", meta };
+  const finalRaw = hit.price[currency];
+  if (finalRaw === undefined) {
+    // Every product carries every site currency, so a missing one is a cut-off entry.
+    return { productId, reason: "missing_region_currency" };
   }
   const finalMinor = typeof finalRaw === "number" ? majorToMinor(finalRaw, currency) : null;
   if (finalMinor === null) {

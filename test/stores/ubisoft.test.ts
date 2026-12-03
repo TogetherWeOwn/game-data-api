@@ -161,14 +161,16 @@ describe("parseUbisoftListing", () => {
     expect(priced(mxn.offers, "678a6d7b5d3e5372206a0640")).toMatchObject({ finalMinor: 39900 });
   });
 
-  it("marks a product without the region's currency unavailable", () => {
+  it("writes unavailable only on the store's explicit availability: 0, never from a missing currency", () => {
     const hits = [
-      { ...fr.hits[0], price: { GBP: 7.99 }, default_price: { GBP: 7.99 } },
+      { ...fr.hits[0], price: { GBP: 7.99 }, default_price: { GBP: 7.99 }, promotion_percentage: "" },
       { ...fr.hits[1], id: "dddddddddddddddddddddddd" },
+      { ...fr.hits[1], id: "dddddddddddddddddddddd00", availability: 0 },
     ];
-    const result = parseUbisoftListing(body({ hits, nbHits: 2 }), { code: "gb", currency: "GBP" });
+    const result = parseUbisoftListing(body({ hits, nbHits: 3 }), { code: "gb", currency: "GBP" });
 
-    expect(result.offers.find((offer) => offer.productId === "dddddddddddddddddddddddd")?.status).toBe("unavailable");
+    expect(result.rejected).toEqual([{ productId: "dddddddddddddddddddddddd", reason: "missing_region_currency" }]);
+    expect(result.offers.find((offer) => offer.productId === "dddddddddddddddddddddd00")?.status).toBe("unavailable");
   });
 
   it("rejects prices it cannot trust instead of guessing", () => {
@@ -193,7 +195,7 @@ describe("parseUbisoftListing", () => {
       ["eeeeeeeeeeeeeeeeeeeeeeee", "bad_price_map"],
       ["ffffffffffffffffffffffff", "bad_price_map"],
       ["0000000000000000000000aa", "empty_price_map"],
-      ["0000000000000000000000bb", "missing_current_price"],
+      ["0000000000000000000000bb", "missing_region_currency"],
       ["not-a-catalogue-id", "bad_id"],
     ]);
   });
@@ -220,17 +222,21 @@ describe("parseUbisoftListing", () => {
     ]);
   });
 
-  it("fails a full slice with no product in the region's currency, but accepts a sparse one", () => {
-    const many = (count: number, price: Record<string, number>) =>
+  it("fails a slice with no valid price in the region's currency, and rejects products missing it", () => {
+    const many = (count: number, price: Record<string, number | null>) =>
       Array.from({ length: count }, (_, i) => ({ ...jp.hits[0], id: i.toString(16).padStart(24, "0"), price, default_price: price }));
     const mx = { code: "mx", currency: "MXN" };
     expect(() => parseUbisoftListing(body({ hits: many(60, { BRL: 9.99 }), nbHits: 60 }), mx)).toThrow(
       "broken_ubisoft:currency_mismatch:mx/MXN",
     );
+    // Review repro: 59 BRL-only hits and one with `MXN: null` must not write 59 unavailable.
+    const nullMxn = [...many(59, { BRL: 9.99 }), { ...many(1, { BRL: 9.99, MXN: null })[0], id: "ffffffffffffffffffffff00" }];
+    expect(() => parseUbisoftListing(body({ hits: nullMxn, nbHits: 60 }), mx)).toThrow("broken_ubisoft:currency_mismatch:mx/MXN");
+
     const sparse = [...many(59, { BRL: 9.99 }), { ...many(1, { BRL: 9.99, MXN: 99 })[0], id: "ffffffffffffffffffffff00" }];
     const parsed = parseUbisoftListing(body({ hits: sparse, nbHits: 60 }), mx);
-    expect(parsed.offers.filter((offer) => offer.status === "unavailable")).toHaveLength(59);
-    expect(parseUbisoftListing(body(jp), { code: "fr", currency: "EUR" }).offers.every((offer) => offer.status === "unavailable")).toBe(true);
+    expect(parsed.offers.map((offer) => offer.status)).toEqual(["priced"]);
+    expect(parsed.rejected).toHaveLength(59);
   });
 });
 
