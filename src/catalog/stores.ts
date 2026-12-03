@@ -21,6 +21,7 @@ export async function sourceJson(fetcher: typeof fetch, url: string | URL, init?
     await response.body?.cancel().catch(() => undefined);
     throw new CatalogSourceError(`upstream_http_${response.status}`);
   }
+  if (response.status === 204) return null;
   try {
     return await response.json();
   } catch {

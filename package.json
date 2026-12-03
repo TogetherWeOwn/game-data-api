@@ -28,5 +28,8 @@
     "miniflare": {
       "ws": "8.23.1"
     }
+  },
+  "dependencies": {
+    "csv-parse": "7.0.3"
   }
 }

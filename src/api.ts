@@ -1,4 +1,5 @@
 import { version } from "../package.json";
+import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
 import { catalogRoutes } from "./catalog/routes";
 import { globalRoutes } from "./global/routes";
@@ -116,7 +117,8 @@ async function health(c: BaseContext): Promise<Response> {
     if (schemaVersion === null) {
       return errorResponse(503, "schema_unavailable", "Database schema is unavailable", {}, c.requestId);
     }
-    return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog: await catalogHealth(c.env) });
+    const [catalog, igdbDump] = await Promise.all([catalogHealth(c.env), igdbDumpHealth(c.env)]);
+    return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump });
   } catch {
     return errorResponse(503, "database_unavailable", "Database health check failed", {}, c.requestId);
   }

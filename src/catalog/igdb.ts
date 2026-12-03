@@ -70,7 +70,7 @@ function names(values: unknown): string[] {
     : [];
 }
 
-function readGame(raw: unknown): IgdbGame {
+export function readIgdbGame(raw: unknown): IgdbGame {
   const row = object(raw);
   const external_id = String(idNumber(row.id));
   const name = displayName(row.name);
@@ -133,28 +133,37 @@ export class IgdbClient {
     if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
   }
 
-  private async query(endpoint: "games" | "external_games" | "popularity_primitives", query: string, retryAuth = true): Promise<unknown[]> {
-    const token = await this.token();
+  private async request(endpoint: string, body?: string, retryAuth = true): Promise<unknown> {
+    const token = await this.token().catch((error: unknown) => {
+      if (error instanceof CatalogSourceError && /^upstream_http_40[13]$/.test(error.code)) {
+        throw new CatalogSourceError("igdb_token_rejected");
+      }
+      throw error;
+    });
     await this.waitForNextRequest();
     this.nextRequestAt = Date.now() + REQUEST_INTERVAL_MS;
     try {
-      const result = await sourceJson(this.fetcher, `${IGDB_API}/${endpoint}`, {
-        method: "POST",
+      return await sourceJson(this.fetcher, `${IGDB_API}/${endpoint}`, {
+        method: body === undefined ? "GET" : "POST",
         headers: {
           "Client-ID": this.clientId,
           Authorization: `Bearer ${token.value}`,
           Accept: "application/json",
-          "Content-Type": "text/plain",
+          ...(body === undefined ? {} : { "Content-Type": "text/plain" }),
         },
-        body: query,
+        body,
       });
-      if (!Array.isArray(result)) throw new CatalogSourceError("invalid_igdb_page");
-      return result;
     } catch (error) {
       if (!retryAuth || !(error instanceof CatalogSourceError) || error.code !== "upstream_http_401") throw error;
       if (tokenCache === token) tokenCache = undefined;
-      return this.query(endpoint, query, false);
+      return this.request(endpoint, body, false);
     }
+  }
+
+  private async query(endpoint: "games" | "external_games" | "popularity_primitives", query: string): Promise<unknown[]> {
+    const result = await this.request(endpoint, query);
+    if (!Array.isArray(result)) throw new CatalogSourceError("invalid_igdb_page");
+    return result;
   }
 
   /** The top `limit` IGDB popularity primitives of one type, highest value first. */
@@ -174,11 +183,15 @@ export class IgdbClient {
     return [...entries].map(([igdb_id, value]) => ({ igdb_id, value }));
   }
 
+  async dumps(endpoint?: "games" | "genres" | "platforms"): Promise<unknown> {
+    return this.request(endpoint === undefined ? "dumps" : `dumps/${endpoint}`);
+  }
+
   async page(cursor: number): Promise<{ games: IgdbGame[]; nextCursor: number | null }> {
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new CatalogSourceError("invalid_igdb_cursor");
     const rows = await this.query("games",
       `fields id,name,first_release_date,genres.name,platforms.name,cover.image_id,screenshots.image_id; where id > ${cursor}; sort id asc; limit ${GAME_PAGE_SIZE};`);
-    const games = rows.map(readGame);
+    const games = rows.map(readIgdbGame);
     assertPageOrder(games.map((game) => Number(game.external_id)), cursor, GAME_PAGE_SIZE);
     if (games.length === 0) return { games, nextCursor: null };
 

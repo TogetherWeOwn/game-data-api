@@ -1,4 +1,5 @@
 import { hasIgdbCredentials, IgdbClient, type IgdbCredentials } from "./igdb";
+import { acquireCatalogLease, guardCatalogLease, releaseCatalogLease } from "./lease";
 import type { CatalogSource, IgdbGame } from "./model";
 import { importIgdbGames, importStoreGames, type CatalogCheckpoint } from "./repository";
 import { CatalogSourceError, fetchStorePage, type StorePage } from "./stores";
@@ -25,7 +26,6 @@ type IgdbPage = { games: IgdbGame[]; nextCursor: number | null };
 const HOUR_MS = 60 * 60 * 1000;
 const REFRESH_INTERVAL = { steam: 24 * HOUR_MS, gog: 24 * HOUR_MS, igdb: 7 * 24 * HOUR_MS };
 const BACK_OFF = [HOUR_MS / 4, HOUR_MS, 6 * HOUR_MS];
-const LEASE_MS = 180_000;
 
 function dueSource(env: CatalogEnv, now: number): Promise<RefreshState | null> {
   return env.DB.prepare(`
@@ -37,15 +37,6 @@ function dueSource(env: CatalogEnv, now: number): Promise<RefreshState | null> {
 
 export async function scheduleCatalogRefresh(env: CatalogEnv, now = Date.now()): Promise<void> {
   if (await dueSource(env, now)) await env.REFRESH_QUEUE.send({ kind: CATALOG_REFRESH });
-}
-
-function leaseGuard(db: D1Database, owner: string): D1PreparedStatement {
-  // A stale worker must roll back every statement in the batch.
-  return db.prepare(`
-    INSERT INTO catalog_refresh_lock (id) SELECT 1 WHERE NOT EXISTS (
-      SELECT 1 FROM catalog_refresh_lock WHERE id = 1 AND owner = ? AND expires_at > ?
-    )
-  `).bind(owner, Date.now());
 }
 
 async function hashPage(page: StorePage | IgdbPage): Promise<string> {
@@ -63,6 +54,7 @@ async function importPage(
   db: D1Database, state: RefreshState, client: IgdbClient | null, owner: string,
   fetcher: typeof fetch,
 ): Promise<number | null> {
+  const observedAt = Date.now();
   const imported = state.source === "igdb"
     ? { source: state.source, page: await igdbPage(client, state.cursor) }
     : { source: state.source, page: await fetchStorePage(state.source, state.cursor, fetcher) };
@@ -81,7 +73,7 @@ async function importPage(
   const hash = await hashPage(page);
   const previous = await db.prepare("SELECT hash FROM catalog_page_hashes WHERE source = ? AND cursor = ?")
     .bind(state.source, state.cursor).first<string>("hash");
-  const guard = leaseGuard(db, owner);
+  const guard = guardCatalogLease(db, owner);
   if (previous === hash) {
     await db.batch([guard, progress]);
   } else {
@@ -96,7 +88,7 @@ async function importPage(
           ON CONFLICT(source, cursor) DO UPDATE SET hash = excluded.hash
         `).bind(state.source, state.cursor, hash),
     };
-    if (imported.source === "igdb") await importIgdbGames(db, imported.page.games, checkpoint);
+    if (imported.source === "igdb") await importIgdbGames(db, imported.page.games, checkpoint, { observedAt });
     else await importStoreGames(db, imported.source, imported.page.games, checkpoint);
   }
   return page.nextCursor;
@@ -105,12 +97,8 @@ async function importPage(
 // Catalog writes and IGDB requests are serial across the shared Queue's consumers.
 export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch = fetch): Promise<void> {
   const now = Date.now();
-  const owner = crypto.randomUUID();
-  const lease = await env.DB.prepare(`
-    UPDATE catalog_refresh_lock SET owner = ?, expires_at = ?
-    WHERE id = 1 AND expires_at <= ? RETURNING owner
-  `).bind(owner, now + LEASE_MS, now).first<string>("owner");
-  if (!lease) return;
+  const owner = await acquireCatalogLease(env.DB, now);
+  if (!owner) return;
   let state: RefreshState | null = null;
   let client: IgdbClient | null = null;
   try {
@@ -129,14 +117,13 @@ export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch =
     console.warn({ event: "catalog_refresh_failed", source: state.source, cursor: state.cursor, code });
     const retryAt = Date.now() + BACK_OFF[Math.min(state.failures, BACK_OFF.length - 1)];
     await env.DB.batch([
-      leaseGuard(env.DB, owner),
+      guardCatalogLease(env.DB, owner),
       env.DB.prepare("UPDATE catalog_refresh SET next_at = ?, failures = failures + 1, last_error = ? WHERE source = ?")
         .bind(retryAt, code, state.source),
     ]);
   } finally {
     await client?.waitForNextRequest();
-    await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1 AND owner = ?")
-      .bind(owner).run();
+    await releaseCatalogLease(env.DB, owner);
   }
   await scheduleCatalogRefresh(env);
 }

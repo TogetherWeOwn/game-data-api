@@ -74,6 +74,8 @@ The internal display plan can add `?view=display` to a lookup. The additional `d
 
 The shared refresh queue seeds the keyless Steam storefront game index and GOG's public game catalog daily. Steam's legacy keyless `GetAppList` endpoint has been retired. IGDB uses bulk game and external-game queries and refreshes weekly. Staging and production each make at most one IGDB request per second with one in flight, leaving capacity for TWO web on the shared Twitch app. Steam and GOG mappings are seeded from their own listings and only join across stores when IGDB supplies the IDs. The refresh cursor and normalized page hashes live in D1. Health reports the state and mapping count from the most recent completed sweep per source.
 
+The hourly cron checks whether today's IGDB dump probe is due. Once IGDB grants dump access, the queue streams the games, genres and platforms CSV files to R2 and imports changed metadata in resumable D1 batches. Catalog IDs and store mappings stay stable through the import. The weekly API refresh continues to apply incremental metadata and store mapping changes. Check `igdbDump` in `/v1/health` for the latest probe and import counts. Access denials and empty listings report `no access yet` once per UTC day.
+
 Set the company's shared Twitch app credentials as Wrangler secrets named `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` in the relevant environment. Keep copies in the matching protected GitHub environment. Without both secrets, health reports `disabled: no credentials` for IGDB and store refreshes proceed.
 
 ## IGDB images
