@@ -1,0 +1,68 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "paging": {
+     "count": 3,
+     "total": 149
+    },
+    "elements": [
+     {
+      "id": "57237655472c422082c06251e5e48b1e",
+      "namespace": "fee1c2bb12e5436cac8270f734331a04",
+      "title": "Tropico 7",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2026-10-19T14:00:00.000Z",
+      "expiryDate": "2027-01-28T14:00:00.000Z",
+      "productSlug": null,
+      "urlSlug": "058826714dcf4aee89ddbf86727a238b",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "tropico-7-eed6e3",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "items": [
+       {
+        "id": "3353268d94ff430ab6b71c9a4629ed14",
+        "namespace": "fee1c2bb12e5436cac8270f734331a04"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 21510,
+        "originalPrice": 23900,
+        "voucherDiscount": 0,
+        "discount": 2390,
+        "currencyCode": "BRL",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "R$239.00",
+         "discountPrice": "R$215.10",
+         "intermediatePrice": "R$215.10"
+        }
+       },
+       "lineOffers": [
+        {
+         "appliedRules": [
+          {
+           "id": "8b43984b3e564be9bcbfd9ad169fc71b",
+           "endDate": "2027-01-28T14:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+}

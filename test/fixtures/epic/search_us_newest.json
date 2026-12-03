@@ -1,0 +1,152 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "paging": {
+     "count": 40,
+     "total": 15238
+    },
+    "elements": [
+     {
+      "id": "b3c31de27f6943e5a5021cb295355059",
+      "namespace": "469efc19125a4c3fb518e4723ad3010e",
+      "title": "Underground Waifus TCG",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2099-12-29T05:00:00.000Z",
+      "expiryDate": null,
+      "productSlug": null,
+      "urlSlug": "42c1f1fb595142da808572fdc46cbaea",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "underground-waifus-tcg-4c889b",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "items": [
+       {
+        "id": "5697966a132f41599fcf2c56da4c22e7",
+        "namespace": "469efc19125a4c3fb518e4723ad3010e"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 0,
+        "originalPrice": 0,
+        "voucherDiscount": 0,
+        "discount": 0,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "0",
+         "discountPrice": "0",
+         "intermediatePrice": "0"
+        }
+       },
+       "lineOffers": [
+        {
+         "appliedRules": []
+        }
+       ]
+      }
+     },
+     {
+      "id": "b0ef951be8004c219632bdab0481c498",
+      "namespace": "a927bb8643514202846c78c1ab0c2d18",
+      "title": "Elementals Beta",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2099-12-08T08:00:00.000Z",
+      "expiryDate": null,
+      "productSlug": null,
+      "urlSlug": "34df18d190ca4728a7b3150fb0a9632d",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "elementals-beta-942693",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "items": [
+       {
+        "id": "58765820a5da4bfca65eb9c3712df787",
+        "namespace": "a927bb8643514202846c78c1ab0c2d18"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 999,
+        "originalPrice": 999,
+        "voucherDiscount": 0,
+        "discount": 0,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "$9.99",
+         "discountPrice": "$9.99",
+         "intermediatePrice": "$9.99"
+        }
+       },
+       "lineOffers": [
+        {
+         "appliedRules": []
+        }
+       ]
+      }
+     },
+     {
+      "id": "b3c31de27f6943e5a5021cb295355059",
+      "namespace": "469efc19125a4c3fb518e4723ad3010e",
+      "title": "Underground Waifus TCG",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2099-12-29T05:00:00.000Z",
+      "expiryDate": null,
+      "productSlug": null,
+      "urlSlug": "42c1f1fb595142da808572fdc46cbaea",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "underground-waifus-tcg-4c889b",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "items": [
+       {
+        "id": "5697966a132f41599fcf2c56da4c22e7",
+        "namespace": "469efc19125a4c3fb518e4723ad3010e"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 0,
+        "originalPrice": 0,
+        "voucherDiscount": 0,
+        "discount": 0,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "0",
+         "discountPrice": "0",
+         "intermediatePrice": "0"
+        }
+       },
+       "lineOffers": [
+        {
+         "appliedRules": []
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+}

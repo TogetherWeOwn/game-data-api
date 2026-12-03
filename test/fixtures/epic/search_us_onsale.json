@@ -1,0 +1,176 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "paging": {
+     "count": 40,
+     "total": 211
+    },
+    "elements": [
+     {
+      "id": "57237655472c422082c06251e5e48b1e",
+      "namespace": "fee1c2bb12e5436cac8270f734331a04",
+      "title": "Tropico 7",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2026-10-19T14:00:00.000Z",
+      "expiryDate": "2027-01-28T14:00:00.000Z",
+      "productSlug": null,
+      "urlSlug": "058826714dcf4aee89ddbf86727a238b",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "tropico-7-eed6e3",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "items": [
+       {
+        "id": "3353268d94ff430ab6b71c9a4629ed14",
+        "namespace": "fee1c2bb12e5436cac8270f734331a04"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 4949,
+        "originalPrice": 5499,
+        "voucherDiscount": 0,
+        "discount": 550,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "$54.99",
+         "discountPrice": "$49.49",
+         "intermediatePrice": "$49.49"
+        }
+       },
+       "lineOffers": [
+        {
+         "appliedRules": [
+          {
+           "id": "8b43984b3e564be9bcbfd9ad169fc71b",
+           "endDate": "2027-01-28T14:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "id": "41dfe83a196c41c6b603e79ed4267b7c",
+      "namespace": "fee1c2bb12e5436cac8270f734331a04",
+      "title": "Tropico 7 - Deluxe Edition",
+      "offerType": "EDITION",
+      "effectiveDate": "2026-10-19T14:00:00.000Z",
+      "expiryDate": "2027-01-28T14:00:00.000Z",
+      "productSlug": null,
+      "urlSlug": "tropico-7-deluxe-edition",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "tropico-7-eed6e3",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "items": [
+       {
+        "id": "e2d6b79af4b74a2a9c857ed2c931feb0",
+        "namespace": "fee1c2bb12e5436cac8270f734331a04"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 6299,
+        "originalPrice": 6999,
+        "voucherDiscount": 0,
+        "discount": 700,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "$69.99",
+         "discountPrice": "$62.99",
+         "intermediatePrice": "$62.99"
+        }
+       },
+       "lineOffers": [
+        {
+         "appliedRules": [
+          {
+           "id": "f891c91356ea49fea7b7d6af5bdb8a05",
+           "endDate": "2027-01-28T14:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "id": "a521a90074cc47fab5c0026603e534fb",
+      "namespace": "9de65f6db18c4757a84e639d9a3e5a97",
+      "title": "Vagrus - The Riven Realms Vocative Supporter Pack",
+      "offerType": "ADD_ON",
+      "effectiveDate": "2026-11-27T16:00:00.000Z",
+      "expiryDate": null,
+      "productSlug": null,
+      "urlSlug": "vocational-supporter-pack",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "vagrus-the-riven-realms-c635d5",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "items": [
+       {
+        "id": "60a214a312d24bf2ac399e473263b4ad",
+        "namespace": "9de65f6db18c4757a84e639d9a3e5a97"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 899,
+        "originalPrice": 999,
+        "voucherDiscount": 0,
+        "discount": 100,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "$9.99",
+         "discountPrice": "$8.99",
+         "intermediatePrice": "$8.99"
+        }
+       },
+       "lineOffers": [
+        {
+         "appliedRules": [
+          {
+           "id": "574315a6332f4ed081eee7985c42af0b",
+           "endDate": "2026-12-10T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+}

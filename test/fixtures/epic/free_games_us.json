@@ -1,0 +1,303 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "paging": {
+     "count": 40,
+     "total": 13
+    },
+    "elements": [
+     {
+      "title": "Firestone \u2013 Idle Clicker Online RPG",
+      "id": "0623017cf9f341efbe07557f46beb4e8",
+      "namespace": "bda8d2133655435982b9118972792328",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2023-04-25T09:30:00.000Z",
+      "expiryDate": null,
+      "status": "ACTIVE",
+      "productSlug": null,
+      "urlSlug": "1185abfe7c554a1e8c528aba37bf3d0f",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "firestone-online-idle-rpg-bfd04b",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "offerMappings": [
+       {
+        "pageSlug": "firestone-online-idle-rpg-bfd04b",
+        "pageType": "productHome"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 0,
+        "originalPrice": 0,
+        "voucherDiscount": 0,
+        "discount": 0,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "0",
+         "discountPrice": "0",
+         "intermediatePrice": "0"
+        },
+        "dualPrice": null
+       },
+       "lineOffers": [
+        {
+         "appliedRules": []
+        }
+       ]
+      },
+      "promotions": {
+       "promotionalOffers": [
+        {
+         "promotionalOffers": [
+          {
+           "startDate": "2026-11-26T16:00:00.000Z",
+           "endDate": "2026-12-03T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE",
+            "discountPercentage": 0
+           }
+          }
+         ]
+        }
+       ],
+       "upcomingPromotionalOffers": []
+      }
+     },
+     {
+      "title": "Bread and Fred",
+      "id": "f0a333114190492c84a9decd2bb43875",
+      "namespace": "7e95faaa77054b80828dd7d64bbeb4ff",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2023-05-23T17:00:00.000Z",
+      "expiryDate": null,
+      "status": "ACTIVE",
+      "productSlug": null,
+      "urlSlug": "3435439bd89847608f5299fb297d1466",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "bread-and-fred-1db362",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "offerMappings": [
+       {
+        "pageSlug": "bread-and-fred-1db362",
+        "pageType": "productHome"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 0,
+        "originalPrice": 1499,
+        "voucherDiscount": 0,
+        "discount": 1499,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "$14.99",
+         "discountPrice": "0",
+         "intermediatePrice": "0"
+        },
+        "dualPrice": null
+       },
+       "lineOffers": [
+        {
+         "appliedRules": [
+          {
+           "id": "013e3944c4054c01894e14e52e4f3b03",
+           "endDate": "2026-12-03T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "promotions": {
+       "promotionalOffers": [
+        {
+         "promotionalOffers": [
+          {
+           "startDate": "2026-11-26T16:00:00.000Z",
+           "endDate": "2026-12-03T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE",
+            "discountPercentage": 0
+           }
+          }
+         ]
+        }
+       ],
+       "upcomingPromotionalOffers": [
+        {
+         "promotionalOffers": [
+          {
+           "startDate": "2026-12-10T16:00:00.000Z",
+           "endDate": "2027-01-07T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE",
+            "discountPercentage": 40
+           }
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "title": "Ghostrunner 2",
+      "id": "be5600439b434624802764f704755cde",
+      "namespace": "708f57aaa04b42ef885be16c8288f0ac",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2023-10-26T15:00:00.000Z",
+      "expiryDate": null,
+      "status": "ACTIVE",
+      "productSlug": "ghostrunner-2",
+      "urlSlug": "ghostrunner-2",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "ghostrunner-2",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "offerMappings": [
+       {
+        "pageSlug": "ghostrunner-2",
+        "pageType": "productHome"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 3999,
+        "originalPrice": 3999,
+        "voucherDiscount": 0,
+        "discount": 0,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "$39.99",
+         "discountPrice": "$39.99",
+         "intermediatePrice": "$39.99"
+        },
+        "dualPrice": null
+       },
+       "lineOffers": [
+        {
+         "appliedRules": []
+        }
+       ]
+      },
+      "promotions": {
+       "promotionalOffers": [],
+       "upcomingPromotionalOffers": [
+        {
+         "promotionalOffers": [
+          {
+           "startDate": "2026-12-10T17:00:00.000Z",
+           "endDate": "2027-01-07T23:59:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE",
+            "discountPercentage": 20
+           }
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "title": "TerraScape",
+      "id": "af6b823b8698465f9aedc3bddf2e8686",
+      "namespace": "bfb80547289b477193ce3b14d83cd292",
+      "offerType": "BASE_GAME",
+      "effectiveDate": "2026-10-08T15:00:00.000Z",
+      "expiryDate": null,
+      "status": "ACTIVE",
+      "productSlug": null,
+      "urlSlug": "f229ed53ddba40788e0ab62978e9eaf9",
+      "catalogNs": {
+       "mappings": [
+        {
+         "pageSlug": "terrascape-2b12b1",
+         "pageType": "productHome"
+        }
+       ]
+      },
+      "offerMappings": [
+       {
+        "pageSlug": "terrascape-2b12b1",
+        "pageType": "productHome"
+       }
+      ],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 1189,
+        "originalPrice": 1699,
+        "voucherDiscount": 0,
+        "discount": 510,
+        "currencyCode": "USD",
+        "currencyInfo": {
+         "decimals": 2
+        },
+        "fmtPrice": {
+         "originalPrice": "$16.99",
+         "discountPrice": "$11.89",
+         "intermediatePrice": "$11.89"
+        },
+        "dualPrice": null
+       },
+       "lineOffers": [
+        {
+         "appliedRules": [
+          {
+           "id": "2fa1e660ca5543f59345e7596b6c79a5",
+           "endDate": "2026-12-21T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "promotions": {
+       "promotionalOffers": [
+        {
+         "promotionalOffers": [
+          {
+           "startDate": "2026-11-21T16:00:00.000Z",
+           "endDate": "2026-12-21T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE",
+            "discountPercentage": 70
+           }
+          }
+         ]
+        }
+       ],
+       "upcomingPromotionalOffers": []
+      }
+     }
+    ]
+   }
+  }
+ }
+}

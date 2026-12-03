@@ -96,6 +96,11 @@ interface AdapterBase {
    * canary has passed for 24 h without a break.
    */
   canary?(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
+  /**
+   * Home-line stores: entries the Worker can read itself (an official feed that answers
+   * Cloudflare). The ingest reads these directly instead of trusting the collector's copy.
+   */
+  readsDirectly?(entry: PlanEntry): boolean;
 }
 
 export type ListingParse = ParseResult & { total?: number; next?: PlanEntry[] };

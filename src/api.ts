@@ -1,3 +1,4 @@
+import { handleIngest } from "./ingest";
 import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
@@ -301,6 +302,13 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async () => json(openApiDocument(), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
+  // Home-line collectors: HMAC-signed per store, Worker-issued single-use tickets (src/ingest.ts).
+  {
+    method: "POST",
+    pattern: "/v1/ingest/:store",
+    auth: "public",
+    handler: (c) => handleIngest(c.request, c.env, c.params.store, Date.now),
+  },
   // Prices. The operator status route comes before /v1/prices/:store so "status" is never a store.
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", handler: priceHandlers.list },
