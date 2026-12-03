@@ -97,6 +97,9 @@ describe("gmg index slices", () => {
     expect(slice(estimated, "us").next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:58000-59000", "gmg:us:ids:59000-60000"]);
     expect(slice(estimated, "us").offers).toEqual([]);
     expect(slice({ ...us, nbHits: 3 }, "us").rejected[0].reason).toBe("inconsistent count 3 for 24 hits");
+    // Conflicting flags are not exhaustive, even when the count matches the hits.
+    expect(slice({ ...us, exhaustiveNbHits: true, exhaustive: { nbHits: false } }, "us").next).toHaveLength(2);
+    expect(slice({ ...us, exhaustiveNbHits: undefined, exhaustive: undefined }, "us").next).toHaveLength(2);
     expect(slice({ ...us, nbHits: -1 }, "us").offers).toEqual([]);
   });
 
@@ -152,6 +155,14 @@ describe("gmg product pages", () => {
     expect(parseGmgProductPage(page, region("us"), gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us"))).offers[0])
       .toMatchObject({ finalMinor: 6159 });
     expect(gmgProductPageData('<script>var games = {"Currency":"USD"};</script>')).toBeNull();
+  });
+
+  it("ignores commented-out and non-JavaScript copies of the product data", () => {
+    const stale = dawnwalkerPage.replaceAll('"Price": 61.59', '"Price": 50.39').replace(/<\/?script>/g, "");
+    const entry = gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us"));
+    for (const decoy of [`<script>/* ${stale} */</script>`, `<script>\n// ${stale.replace(/\n/g, " ")}\n</script>`, `<script type="text/template">${stale}</script>`]) {
+      expect(parseGmgProductPage(decoy + dawnwalkerPage, region("us"), entry).offers[0]).toMatchObject({ finalMinor: 6159 });
+    }
   });
 
   it("finds the end of the product data even with braces and `};` inside strings", () => {

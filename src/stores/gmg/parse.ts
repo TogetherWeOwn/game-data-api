@@ -103,7 +103,9 @@ export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): P
   }
   const total = page.nbHits as number;
   // Algolia may estimate counts; only an exhaustive count equal to the hits returned is complete.
-  const exhaustive = page.exhaustiveNbHits === true || object(page.exhaustive)?.nbHits === true;
+  // Both flags where present must say exhaustive, and at least one must be present.
+  const flags = [page.exhaustiveNbHits, object(page.exhaustive)?.nbHits].filter((flag) => flag !== undefined);
+  const exhaustive = flags.length > 0 && flags.every((flag) => flag === true);
   if (total < 0 || total < page.hits.length) {
     return { offers: [], rejected: [{ productId: entry.key, reason: `inconsistent count ${total} for ${page.hits.length} hits` }] };
   }
@@ -155,14 +157,52 @@ function balancedObject(html: string, start: number): string | null {
   return null;
 }
 
+/** Script text with comments blanked to spaces (strings kept), so offsets stay the same. */
+function withoutComments(code: string): string {
+  let out = "";
+  let quote: string | null = null;
+  for (let index = 0; index < code.length; index += 1) {
+    const char = code[index];
+    if (quote !== null) {
+      out += char;
+      if (char === "\\" && index + 1 < code.length) {
+        out += code[index + 1];
+        index += 1;
+      } else if (char === quote) {
+        quote = null;
+      }
+    } else if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      out += char;
+    } else if (char === "/" && code[index + 1] === "/") {
+      const end = code.indexOf("\n", index);
+      const stop = end === -1 ? code.length : end;
+      out += " ".repeat(stop - index);
+      index = stop - 1;
+    } else if (char === "/" && code[index + 1] === "*") {
+      const end = code.indexOf("*/", index + 2);
+      const stop = end === -1 ? code.length : end + 2;
+      out += code.slice(index, stop).replace(/[^\n]/g, " ");
+      index = stop - 1;
+    } else {
+      out += char;
+    }
+  }
+  return out;
+}
+
 /**
- * The product data a GMG page assigns in a script (`var games = {…};`): the first assignment
- * inside a <script> whose object parses and has the expected shape.
+ * The product data a GMG page assigns in executable script (`var games = {…};`): the first
+ * assignment in a JavaScript <script>, outside comments, whose object parses and has the
+ * expected shape.
  */
 export function gmgProductPageData(html: string): Json | null {
-  for (const script of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
-    for (const marker of script[1].matchAll(/\bvar\s+games\s*=\s*(?=\{)/g)) {
-      const text = balancedObject(script[1], marker.index + marker[0].length);
+  for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(script[1])?.[1].toLowerCase();
+    if (type !== undefined && type !== "text/javascript" && type !== "application/javascript" && type !== "module") continue;
+    const code = withoutComments(script[2]);
+    for (const marker of code.matchAll(/\bvar\s+games\s*=\s*(?=\{)/g)) {
+      const text = balancedObject(code, marker.index + marker[0].length);
       const data = text === null ? null : object(parseJson(text));
       if (data !== null && typeof data.Currency === "string" && Array.isArray(data.platforms)) {
         return data;
