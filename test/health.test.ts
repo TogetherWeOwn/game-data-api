@@ -25,6 +25,7 @@ describe("GET /v1/health", () => {
         gog: { status: "pending", last_completed_at: null, mapped_count: null },
         igdb: { status: "disabled: no credentials" },
       },
+      igdbDump: { status: "disabled: no credentials" },
     });
   });
 

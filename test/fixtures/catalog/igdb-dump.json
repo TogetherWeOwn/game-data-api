@@ -1,0 +1,5 @@
+{
+  "games": "\uFEFFid,name,first_release_date,genres,platforms,summary\r\n1942,\"Café, \"\"Wild Hunt\"\"\",2015-05-19 00:00:00+00,\"{31,12,31}\",\"[6]\",\"multiline\r\nsummary\"\r\n3456,Synthetic Sequel,1431993600,[],{},missing mapping\r\n3457,Newer API title,\\N,,,[old value]\r\n3458,Unchanged,0,,,\"last record without CRLF\"",
+  "genres": "name,id\r\nAdventure,31\r\nRole-playing (RPG),12\r\n",
+  "platforms": "id,name\n6,PC (Microsoft Windows)\n"
+}

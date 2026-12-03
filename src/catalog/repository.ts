@@ -11,6 +11,7 @@ interface Game {
   search_name: string;
   display_source: StoreSource | "igdb";
   display_metadata: string | null;
+  igdb_metadata_at?: number | null;
   merged_into: string | null;
 }
 
@@ -79,6 +80,7 @@ interface Changes {
 export interface CatalogCheckpoint {
   guard?: D1PreparedStatement;
   progress?: D1PreparedStatement[];
+  recordChanges?: (changed: number) => D1PreparedStatement;
   storeHash?: (hasConflicts: boolean) => D1PreparedStatement;
 }
 
@@ -88,12 +90,13 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
   if (changes.games.length > 0) {
     const games = JSON.stringify(changes.games);
     statements.push(db.prepare(`
-      INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata, merged_into)
+      INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata, merged_into, igdb_metadata_at)
       SELECT value->>'id', value->>'slug', value->>'display_name', value->>'search_name',
-        value->>'display_source', value->>'display_metadata', value->>'merged_into'
+        value->>'display_source', value->>'display_metadata', value->>'merged_into', value->>'igdb_metadata_at'
       FROM json_each(?) WHERE true
       ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, display_name=excluded.display_name,
-        search_name=excluded.search_name, display_metadata=excluded.display_metadata
+        search_name=excluded.search_name, display_metadata=excluded.display_metadata,
+        igdb_metadata_at=excluded.igdb_metadata_at
     `).bind(games), db.prepare(`
       INSERT INTO game_slugs (slug, game_id)
       SELECT value->>'slug', value->>'id' FROM json_each(?)
@@ -136,6 +139,7 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
     `).bind(JSON.stringify(deleted.slice(offset, offset + LINK_BATCH_SIZE))));
   }
   statements.push(...(checkpoint.progress ?? []));
+  if (checkpoint.recordChanges) statements.push(checkpoint.recordChanges(changes.games.length));
   if (checkpoint.storeHash) statements.push(checkpoint.storeHash(hasConflicts));
   if (statements.length > 0) await db.batch(statements);
 }
@@ -167,15 +171,16 @@ export async function importStoreGames(
 
 export async function importIgdbGames(
   db: D1Database, rows: IgdbGame[], checkpoint: CatalogCheckpoint = {},
+  { observedAt, metadataOnly = false }: { observedAt?: number; metadataOnly?: boolean } = {},
 ): Promise<void> {
   const ids = rows.map(({ external_id }) => ({ provider: "igdb" as const, external_id }));
-  const links = await readLinks(db, [...ids, ...rows.flatMap((game) => game.external_ids)]);
+  const links = await readLinks(db, metadataOnly ? ids : [...ids, ...rows.flatMap((game) => game.external_ids)]);
   const canonicalIds = ids.flatMap((id) => links.get(externalKey(id))?.game_id ?? []);
   const existing = await readGames(db, canonicalIds);
-  const { results: previous } = await db.prepare(`
+  const previous = metadataOnly ? [] : (await db.prepare(`
     SELECT * FROM game_external_ids
     WHERE game_id IN (SELECT value FROM json_each(?)) AND provider <> 'igdb'
-  `).bind(JSON.stringify(canonicalIds)).all<Link>();
+  `).bind(JSON.stringify(canonicalIds)).all<Link>()).results;
   const previousByGame = Map.groupBy(previous, (link) => link.game_id);
 
   const imageIds = new Set<string>();
@@ -184,8 +189,11 @@ export async function importIgdbGames(
     const identity = { provider: "igdb" as const, external_id: row.external_id };
     const gameId = links.get(externalKey(identity))?.game_id ?? crypto.randomUUID();
     const game = existing.get(gameId);
-    const metadata = JSON.stringify(row.metadata);
-    if (game?.display_name !== row.name || game.display_metadata !== metadata) {
+    const previousMetadata = metadataOnly && game?.display_metadata
+      ? JSON.parse(game.display_metadata) as IgdbGame["metadata"] : undefined;
+    const metadata = JSON.stringify({ ...previousMetadata, ...row.metadata });
+    const freshEnough = !metadataOnly || (observedAt ?? 0) >= (game?.igdb_metadata_at ?? 0);
+    if (freshEnough && (game?.display_name !== row.name || game.display_metadata !== metadata)) {
       const { cover_image_id, screenshot_image_ids } = row.metadata;
       if (isIgdbImageId(cover_image_id)) imageIds.add(cover_image_id);
       for (const id of screenshot_image_ids ?? []) {
@@ -194,6 +202,7 @@ export async function importIgdbGames(
       changes.games.push({
         id: gameId, slug: game?.slug ?? `game-${gameId}`, display_name: row.name,
         search_name: searchName(row.name), display_source: "igdb", display_metadata: metadata, merged_into: null,
+        igdb_metadata_at: observedAt,
       });
     }
     if (!game) changes.links.set(externalKey(identity), { ...identity, game_id: gameId, store_game_id: null });
@@ -213,7 +222,7 @@ export async function importIgdbGames(
         links.delete(key);
       }
     }
-    return { gameId, ids: row.external_ids };
+    return { gameId, ids: metadataOnly ? [] : row.external_ids };
   });
 
   let hasConflicts = false;
@@ -250,6 +259,8 @@ const withMappings = `canonical.*,
   ) AS external_ids_json`;
 
 function decodeGame({ external_ids_json, ...game }: GameResult): CatalogGame {
+  // Freshness is internal to the writers.
+  delete game.igdb_metadata_at;
   return { ...game, mappings: JSON.parse(external_ids_json) as ExternalId[] };
 }
 

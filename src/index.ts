@@ -1,4 +1,5 @@
 import { routes } from "./api";
+import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
 import { scheduleGlobal } from "./global/schedule";
@@ -22,6 +23,7 @@ export default {
       runScheduler(env, controller.scheduledTime),
       scheduleCatalogRefresh(env, controller.scheduledTime),
       scheduleGlobal(env, controller.scheduledTime),
+      scheduleIgdbDump(env, controller.scheduledTime),
     ]);
   },
 

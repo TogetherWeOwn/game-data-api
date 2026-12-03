@@ -1,3 +1,4 @@
+import { IGDB_DUMP, runIgdbDump } from "./catalog/dump";
 import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
 import { GLOBAL_HOURLY, runHourly } from "./global/hourly";
@@ -56,6 +57,7 @@ type Handler = (body: never, env: WorkerEnv, deps: QueueDeps) => Promise<unknown
  */
 const HANDLERS: Record<string, Handler> = {
   [CATALOG_REFRESH]: (_body, env) => runCatalogRefresh(env),
+  [IGDB_DUMP]: (_body, env) => runIgdbDump(env),
   "price.refresh": async (body: PriceRefreshMessage, env, deps) => {
     const adapter = adapterFor(body.store);
     if (adapter?.mode !== "batch") {
