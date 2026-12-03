@@ -119,6 +119,8 @@ export function normalizeEmail(value: unknown): string | null {
   const at = email.lastIndexOf("@");
   const local = email.slice(0, at);
   const domain = email.slice(at + 1).toLowerCase();
+  // No control characters anywhere (a NUL would end the string early in SQLite's length()).
+  if (/[\u0000-\u001f\u007f]/.test(email)) return null;
   if (at < 1 || local.length > 64 || !/^[^\s@<>()",;:\\[\]]+$/.test(local)) return null;
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) return null;
   return `${local}@${domain}`;
@@ -139,11 +141,14 @@ export async function readForm(request: Request): Promise<URLSearchParams> {
   return new URLSearchParams(await readBoundedText(request, MAX_FORM_BYTES));
 }
 
-/** Per-IP gate on every signup POST. */
-export async function gateSignup(request: Request, env: WorkerEnv): Promise<void> {
+/**
+ * Per-IP gate on every signup POST, with separate buckets for asking for a link and redeeming
+ * one, so link requests from a busy shared IP cannot stop a customer spending a valid link.
+ */
+export async function gateSignup(request: Request, env: WorkerEnv, action: "request" | "redeem"): Promise<void> {
   if (!env.SIGNUP_LIMITER) return;
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  const { success } = await env.SIGNUP_LIMITER.limit({ key: ip });
+  const { success } = await env.SIGNUP_LIMITER.limit({ key: `${action}:${ip}` });
   if (!success) throw new HttpError(429, "too_many_signup_attempts", "Too many requests. Wait a minute and try again.", { "Retry-After": "60" });
 }
 
@@ -262,12 +267,33 @@ export async function createSignupToken(
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
 }
 
+/** Cap refusals: where links are emailed, these send nothing (the caller has already answered). */
+const QUIET_REFUSALS = new Set(["too_many_links", "too_many_signups", "signup_busy"]);
+
 /**
- * Refusals that only a new address can get (the shared and per-network caps). Where links are
- * emailed they are answered like a sent link, so the response never shows whether an address
- * has an account.
+ * Issues and emails a link after the response was sent (ctx.waitUntil). Never throws: a cap
+ * refusal sends nothing, and any other failure is logged by code and name only.
  */
-export const QUIET_REFUSALS = new Set(["too_many_signups", "signup_busy"]);
+export async function issueEmailedLink(
+  env: WorkerEnv,
+  email: string,
+  plan: PaidPlan | null,
+  browser: string,
+  now: number,
+  ip: string | null,
+  origin: string,
+): Promise<void> {
+  try {
+    const networks = await clientNetworkHashes(env, ip);
+    const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks);
+    await sendSignupEmail(env, email, `${origin}/signup/verify#token=${token}`, token);
+  } catch (error) {
+    if (error instanceof HttpError && QUIET_REFUSALS.has(error.code)) return;
+    if (!(error instanceof HttpError && error.code === "email_unavailable")) {
+      console.error({ code: "signup_link_failed", name: (error as Error)?.name });
+    }
+  }
+}
 
 /** Sends the link by Email Service; on failure the link is withdrawn so it does not count. */
 export async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string): Promise<void> {
@@ -283,7 +309,12 @@ export async function sendSignupEmail(env: WorkerEnv, email: string, link: strin
     });
   } catch (error) {
     console.error({ code: "signup_email_failed", name: (error as Error)?.name });
-    await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+    try {
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+    } catch (cleanup) {
+      // The unsent link then holds its cap slot until it ages out; say so.
+      console.error({ code: "signup_link_withdraw_failed", name: (cleanup as Error)?.name });
+    }
     throw new HttpError(503, "email_unavailable", "We could not send the email. Try again later or contact us.");
   }
 }

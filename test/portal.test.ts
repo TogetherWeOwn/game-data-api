@@ -1,11 +1,11 @@
-import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MAX_ACTIVE_KEYS } from "../src/accounts";
 import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
-import { LINKS_PER_DAY, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
+import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 
 const origin = "https://game-data-api.test";
@@ -30,9 +30,13 @@ afterEach(() => {
   stripeHttp.fetch = realFetch;
 });
 
-function call(path: string, init?: RequestInit, overrides: Partial<WorkerEnv> = {}) {
+async function call(path: string, init?: RequestInit, overrides: Partial<WorkerEnv> = {}) {
   if (!Object.keys(overrides).length) return exports.default.fetch(`${origin}${path}`, init);
-  return worker.fetch(new Request(`${origin}${path}`, init), { ...env, ...overrides } as WorkerEnv, createExecutionContext());
+  // Background work (an emailed link is sent after the response) finishes before the test reads.
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(new Request(`${origin}${path}`, init), { ...env, ...overrides } as WorkerEnv, ctx);
+  await waitOnExecutionContext(ctx);
+  return response;
 }
 
 /** Loads a form page like a browser: returns its nonce and the cookie binding it. */
@@ -480,8 +484,71 @@ describe("signup and sign-in", () => {
     const failing = uniqueEmail();
     const broken = { send: async () => { throw new Error("E_SENDER_DOMAIN_NOT_AVAILABLE"); } } as unknown as SendEmail;
     const failed = await postSignup({ email: failing }, { ...emailDelivery, SIGNUP_EMAIL: broken });
-    expect(failed.status).toBe(503);
+    // The send runs after the response: the page is the same, and the failed link is withdrawn.
+    expect(failed.status).toBe(200);
+    expect(await failed.text()).toBe(body.replaceAll(email, failing));
     expect(await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(failing).first("n")).toBe(0);
+  });
+
+  it("answers every emailed-link request alike: per-address refusals for an account or a new address", async () => {
+    const existing = uniqueEmail();
+    await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, created_at, updated_at) VALUES (?1, 'quiet test', ?2, 'free', ?3, ?3)")
+      .bind(`acct_q${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
+      .run();
+    const fresh = uniqueEmail();
+    for (const email of [existing, fresh]) {
+      const before = sent.length;
+      const pages = [];
+      for (let i = 0; i <= LINKS_PER_EMAIL_PER_HOUR; i += 1) {
+        const response = await postSignup({ email }, emailDelivery);
+        pages.push(`${response.status} ${(await response.text()).includes("Check your email")}`);
+      }
+      expect(pages).toEqual(Array(LINKS_PER_EMAIL_PER_HOUR + 1).fill("200 true"));
+      // The refused request still sets the browser cookie, like a sent link.
+      const refused = await postSignup({ email }, emailDelivery);
+      expect(refused.headers.get("Set-Cookie")).toMatch(/__Host-gda_browser=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+      // Only the links within the cap were emailed.
+      expect(sent.length - before).toBe(LINKS_PER_EMAIL_PER_HOUR);
+    }
+  });
+
+  it("answers before issuing or sending the emailed link", async () => {
+    // Hold every D1 batch (the capped insert of the link) and the email send until released:
+    // the page must be complete with neither done.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const held: string[] = [];
+    const slow = { send: async (message: { to: string }) => { held.push(message.to); } } as unknown as SendEmail;
+    const db = env.DB;
+    const heldDb = new Proxy(db, {
+      get(target, property) {
+        if (property === "batch") return async (statements: D1PreparedStatement[]) => (await gate, target.batch(statements));
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const overrides = { ...emailDelivery, SIGNUP_EMAIL: slow };
+    const email = uniqueEmail();
+    const session = await formSession("/signup", overrides);
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(new Request(`${origin}/signup`, post({ email }, session)), { ...env, ...overrides, DB: heldDb } as WorkerEnv, ctx);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Check your email");
+    expect(held).toEqual([]);
+    expect(await db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(email).first("n")).toBe(0);
+    release();
+    await waitOnExecutionContext(ctx);
+    expect(held).toEqual([email]);
+    expect(await db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(email).first("n")).toBe(1);
+  });
+
+  it("limits link requests and redemptions per IP in separate buckets", async () => {
+    const keys: string[] = [];
+    const limiter = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: true }) } as unknown as RateLimit;
+    await postSignup({ email: uniqueEmail() }, { SIGNUP_LIMITER: limiter }, { "CF-Connecting-IP": "192.0.2.5" });
+    const session = await formSession("/signup/verify");
+    await call("/signup/verify", post({ token: "A".repeat(43) }, session, { "CF-Connecting-IP": "192.0.2.5" }), { SIGNUP_LIMITER: limiter });
+    expect(keys).toEqual(["request:192.0.2.5", "redeem:192.0.2.5"]);
   });
 
   it("picks the delivery per environment and never shows links on live keys", () => {
@@ -495,7 +562,7 @@ describe("signup and sign-in", () => {
 
   it("lower-cases only the domain and validates addresses", () => {
     expect(normalizeEmail("  Dev@Example.COM ")).toBe("Dev@example.com");
-    for (const bad of [42, "", "a@b", "@b.co", "a b@c.de", "a@b.c\r\nBcc: x@y.z", "<a@b.co>", `${"a".repeat(65)}@b.co`, `a@${"b".repeat(250)}.co`]) {
+    for (const bad of [42, "", "a@b", "@b.co", "a b@c.de", "a\u0000b@c.de", "a\u0007@c.de", "a\u007f@c.de", "a@b.c\r\nBcc: x@y.z", "<a@b.co>", `${"a".repeat(65)}@b.co`, `a@${"b".repeat(250)}.co`]) {
       expect(normalizeEmail(bad)).toBeNull();
     }
   });
