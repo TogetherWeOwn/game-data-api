@@ -170,10 +170,19 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     if (manifest === null) {
       console.error({ event: "price_manifest_missing", store: adapter.store });
     } else if (adapter.mode === "batch") {
-      const olderKey = await newestManifestBefore(env, adapter.store, now - STALE_ALERT_MS);
-      const older = olderKey === null ? null : await env.DATA.get(olderKey);
-      const olderBuckets =
-        older === null ? null : new Set((await older.json<ProductManifest>()).productIds.map(bucketOf));
+      // A failed R2 lookup must not abort the cron for later stores: fall back to the list-age rule.
+      let olderBuckets: Set<number> | null = null;
+      try {
+        const olderKey = await newestManifestBefore(env, adapter.store, now - STALE_ALERT_MS);
+        const older = olderKey === null ? null : await env.DATA.get(olderKey);
+        olderBuckets = older === null ? null : new Set((await older.json<ProductManifest>()).productIds.map(bucketOf));
+      } catch (error) {
+        console.error({
+          event: "price_stale_check_degraded",
+          store: adapter.store,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       const listAge = now - (manifest.firstGeneratedAt ?? manifest.generatedAt);
       const expectedBuckets = [...new Set(manifest.productIds.map(bucketOf))].filter((bucket) =>
         olderBuckets === null ? listAge > STALE_ALERT_MS : olderBuckets.has(bucket),

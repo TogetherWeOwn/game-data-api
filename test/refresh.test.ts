@@ -4,6 +4,7 @@ import worker from "../src/index";
 import { beforeAll, describe, expect, it } from "vitest";
 import { bucketCheckKey, bucketOf, BUCKETS, CYCLE_HOURS, DAY_MS, HOUR_MS, sha256Hex } from "../src/prices/engine";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
+import { priceHandlers } from "../src/prices/read";
 import { applyOffers, refreshBucket, type Fetcher } from "../src/prices/refresh";
 import type { PricedOffer } from "../src/prices/types";
 import { dueBucketMessages, runScheduler } from "../src/prices/scheduler";
@@ -795,6 +796,69 @@ describe("scheduler", () => {
     await env.DATA.put("manifests/steam/top.json", JSON.stringify({ ...manifest, generatedAt: dayLater, firstGeneratedAt: t0 - 2 * DAY_MS }));
     const [graced] = await runScheduler(scheduledEnv, dayLater);
     expect(graced.staleRegions).toEqual([]);
+
+    // An R2 LIST failure degrades the stale check to the list-age rule instead of aborting the cron.
+    const failingList = new Proxy(env.DATA, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target);
+        if (property === "list") return async () => Promise.reject(new Error("R2 list unavailable"));
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const [degraded] = await runScheduler({ ...scheduledEnv, DATA: failingList }, dayLater + HOUR_MS);
+    expect(degraded.store).toBe("steam");
+    expect(degraded.staleRegions).toEqual(steamAdapter.regions.map((region) => region.code));
+  });
+});
+
+describe("listing snapshot", () => {
+  it("never pairs an old price with a confirmation committed during the read", async () => {
+    const offer = (finalMinor: number): PricedOffer => ({
+      productId: "8500001",
+      status: "priced",
+      currency: "CAD",
+      initialMinor: 1000,
+      finalMinor,
+      discountPercent: finalMinor === 1000 ? 0 : 50,
+    });
+    const checkKey = bucketCheckKey(bucketOf("8500001"));
+    const apply = (finalMinor: number, at: number) =>
+      applyOffers(env, steamAdapter, {
+        region: "ca",
+        checkKey,
+        offers: [offer(finalMinor)],
+        unconfirmedIds: [],
+        rawResponses: [{ url: "https://store.steampowered.com/", body: `${finalMinor}@${at}` }],
+        bodyHash: `listing-${finalMinor}-${at}`,
+        fetchedAt: at,
+      });
+    const old = Date.now() - 96 * HOUR_MS;
+    await apply(1000, old);
+    let committed = false;
+    const interleaved = new Proxy(env.DB, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target);
+        if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
+        return async (statements: D1PreparedStatement[]) => {
+          if (!committed) {
+            committed = true;
+            // A refresh to 500 commits after the page ids were chosen, before the page is read.
+            await apply(500, Date.now());
+          }
+          return target.batch(statements);
+        };
+      },
+    });
+    const response = await priceHandlers.list({
+      request: new Request("https://game-data-api.test/v1/prices/steam?region=ca&after=8500000&limit=1"),
+      env: { ...env, DB: interleaved },
+      ctx: {} as ExecutionContext,
+      url: new URL("https://game-data-api.test/v1/prices/steam?region=ca&after=8500000&limit=1"),
+      params: { store: "steam" },
+      requestId: "test",
+    });
+    const item = (await response.json<{ items: { productId: string; status: string; price: { finalMinor: number } | null }[] }>()).items[0];
+    expect(item).toMatchObject({ productId: "8500001", status: "priced", price: { finalMinor: 500 } });
   });
 });
 

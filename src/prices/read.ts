@@ -236,31 +236,38 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
   if (after !== "" && !adapter.productIdPattern.test(after)) {
     return errorResponse(400, "invalid_after", `after must be a ${adapter.store} product id`);
   }
-  const rows = await env.DB
+  // Page ids first; then the page's current rows and the check rows that confirm them are read
+  // in one D1 batch (one snapshot), so a refresh committing in between cannot pair an old price
+  // with a newer confirmation. A batch store needs only its page's buckets; a listing store's
+  // products can sit in any page row, so it reads them all.
+  const page = await env.DB
     .prepare(
-      `SELECT * FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
+      `SELECT product_id FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
        ORDER BY product_id LIMIT ?4`,
     )
     .bind(adapter.store, region, after, limit)
-    .all();
-  // A batch store needs only the check rows of the buckets on this page; a listing store's
-  // products can sit in any page row, so it reads them all.
-  const pageBuckets = [
-    ...new Set((rows.results as unknown as CurrentRow[]).map((row) => bucketCheckKey(bucketOf(row.product_id)))),
-  ];
-  const checks =
+    .all<{ product_id: string }>();
+  const pageIds = page.results.map((row) => row.product_id);
+  const pageBuckets = [...new Set(pageIds.map((id) => bucketCheckKey(bucketOf(id))))];
+  const [rows, checks] = await env.DB.batch([
+    env.DB
+      .prepare(
+        `SELECT * FROM price_current WHERE store = ?1 AND region = ?2
+           AND product_id IN (SELECT value FROM json_each(?3)) ORDER BY product_id`,
+      )
+      .bind(adapter.store, region, JSON.stringify(pageIds)),
     adapter.mode === "batch"
-      ? await env.DB
+      ? env.DB
           .prepare(
             `SELECT check_key, confirmed FROM price_check
              WHERE store = ?1 AND region = ?2 AND check_key IN (SELECT value FROM json_each(?3))`,
           )
           .bind(adapter.store, region, JSON.stringify(pageBuckets))
-          .all()
-      : await env.DB
-          .prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2")
-          .bind(adapter.store, region)
-          .all();
+      : env.DB.prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2").bind(
+          adapter.store,
+          region,
+        ),
+  ]);
   // Latest confirmation per product across the region's check rows (bucket or listing page).
   const confirmedById = new Map<string, number>();
   for (const row of checks.results as unknown as { confirmed: string }[]) {
