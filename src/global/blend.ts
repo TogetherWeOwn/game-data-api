@@ -36,6 +36,8 @@ const BLEND_FRESH_MS = 3 * HOUR_MS;
 /** How far before the 24 h or 7 d mark a past snapshot may be when the exact hour is missing. */
 const PRIOR_SLACK_MS = 3 * HOUR_MS;
 const INSERT_CHUNK = 250;
+/** A snapshot run takes seconds; a claim this long only keeps overlapping deliveries apart. */
+const BLEND_CLAIM_MS = 5 * 60_000;
 
 /** IGDB popularity types (see IGDB_POPULARITY_TYPES) to their blend source. */
 const IGDB_SOURCE: Readonly<Record<number, BlendSource>> = {
@@ -97,11 +99,17 @@ export function blend(steam: SteamInput[], igdb: IgdbInput[]): BlendEntry[] {
 
 export const hourOf = (now: number) => Math.floor(now / HOUR_MS) * HOUR_MS;
 
-/** Writes this hour's snapshot once. A failed write frees the hour so the retried message redoes it. */
+/**
+ * Writes the snapshot of the hour it runs in, once. A short claim keeps concurrent deliveries apart;
+ * completion is a marker committed in the same transaction as the rows, so a run that dies before
+ * committing leaves the hour open for the next delivery once the claim lapses.
+ */
 export async function snapshotBlend(db: D1Database, now: number, counters: Counters): Promise<void> {
   const at = hourOf(now);
   const lease = `global.blend:${at}`;
-  if (!(await acquireLease(db, lease, now, 2 * HOUR_MS))) return;
+  const done = `global.blend-done:${at}`;
+  if (await db.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(done).first()) return;
+  if (!(await acquireLease(db, lease, now, BLEND_CLAIM_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   try {
     const [steam, igdb] = await db.batch<Record<string, unknown>>([
@@ -128,8 +136,10 @@ export async function snapshotBlend(db: D1Database, now: number, counters: Count
       statements.push(db.prepare(`
         INSERT OR IGNORE INTO global_blend (at, rank, subject, game_id, steam_appid, score)
         SELECT ?1, value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?2)
-      `).bind(at, JSON.stringify(rows)));
+        WHERE NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?3)
+      `).bind(at, JSON.stringify(rows), done));
     }
+    statements.push(db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(done, at + HOUR_MS));
     counters.rows_written += written(await db.batch(statements));
   } catch (error) {
     await db.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
@@ -171,11 +181,16 @@ export async function snapshots(db: D1Database, now: number): Promise<Snapshots 
 function withChanges(where: string): string {
   return `
     SELECT c.rank, c.game_id, c.steam_appid, c.score,
-      p1.rank AS rank_24h, coalesce(p1.score, (SELECT score FROM global_blend WHERE at = ?2 ORDER BY rank DESC LIMIT 1)) AS score_24h,
-      p7.rank AS rank_7d, coalesce(p7.score, (SELECT score FROM global_blend WHERE at = ?3 ORDER BY rank DESC LIMIT 1)) AS score_7d
+      coalesce(p1.rank, a1.rank) AS rank_24h,
+      coalesce(p1.score, a1.score, (SELECT score FROM global_blend WHERE at = ?2 ORDER BY rank DESC LIMIT 1)) AS score_24h,
+      coalesce(p7.rank, a7.rank) AS rank_7d,
+      coalesce(p7.score, a7.score, (SELECT score FROM global_blend WHERE at = ?3 ORDER BY rank DESC LIMIT 1)) AS score_7d
     FROM global_blend AS c
     LEFT JOIN global_blend AS p1 ON p1.subject = c.subject AND p1.at = ?2
     LEFT JOIN global_blend AS p7 ON p7.subject = c.subject AND p7.at = ?3
+    -- A Steam app linked to a catalog game since then continues its unmapped history.
+    LEFT JOIN global_blend AS a1 ON c.game_id IS NOT NULL AND a1.subject = 'steam:' || c.steam_appid AND a1.at = ?2
+    LEFT JOIN global_blend AS a7 ON c.game_id IS NOT NULL AND a7.subject = 'steam:' || c.steam_appid AND a7.at = ?3
     WHERE c.at = ?1 ${where}`;
 }
 

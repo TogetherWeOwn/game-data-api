@@ -160,6 +160,8 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
     row(hour, 1, "steam:570", null, 570, 80), row(hour, 2, `game:${topGame}`, topGame, 730, 60.123),
     row(hour, 3, `game:${unrankedGame}`, unrankedGame, 999, 10),
     row(hour - DAY_MS, 1, `game:${topGame}`, topGame, 730, 70), row(hour - DAY_MS, 2, "steam:570", null, 570, 65),
+    // Before it was linked to a catalog game, app 999 was listed under its Steam ID.
+    row(hour - DAY_MS, 3, "steam:999", null, 999, 30),
     // The 7-day mark is missing its exact hour; the snapshot an hour before it stands in.
     row(hour - 7 * DAY_MS - HOUR_MS, 1, "steam:570", null, 570, 90), row(hour - 7 * DAY_MS - HOUR_MS, 2, `game:${topGame}`, topGame, 730, 20),
     row(hour - 7 * DAY_MS - HOUR_MS, 3, "steam:1", null, 1, 5),
@@ -186,6 +188,7 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
   expect(top.data.chart).toBe("global-top");
   expect(top.data.entries.map((entry) => [entry.rank, entry.game_id])).toEqual([[2, topGame], [3, unrankedGame]]);
   expect(top.meta).toEqual({ limit: 2, offset: 1 });
+  expect(top.data.entries[1]).toMatchObject({ rank_change_24h: 0, score_change_24h: -20 });
 
   const rising = await (await call("/v1/charts/global-trending", { key: freeKey })).json() as {
     data: { window: string; compared_to: string; entries: Record<string, unknown>[] };

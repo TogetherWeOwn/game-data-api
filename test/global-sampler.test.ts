@@ -655,7 +655,12 @@ describe("Global blend and Twitch", () => {
     await env.DB.prepare("UPDATE global_app SET sampled_at = ? WHERE appid = 31").bind(t0 - 2 * DAY_MS).run();
     await runHourly(env, deps(steam({}), t0 + 30 * 60_000));
     expect(await snapshot()).toEqual(rows);
-    await runHourly(env, deps(steam({}), t0 + HOUR_MS));
+    // A run that claimed the next hour and died before committing leaves it open once the claim lapses.
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)")
+      .bind(`global.blend:${t0 + HOUR_MS}`, t0 + HOUR_MS + 5 * 60_000).run();
+    await runHourly(env, deps(steam({}), t0 + HOUR_MS + 60_000));
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend WHERE at = ?").bind(t0 + HOUR_MS).first("n")).toBe(0);
+    await runHourly(env, deps(steam({}), t0 + HOUR_MS + 6 * 60_000));
     expect(await env.DB.prepare("SELECT subject FROM global_blend WHERE at = ? ORDER BY rank").bind(t0 + HOUR_MS).all()
       .then((result) => result.results.map((row) => row.subject))).toEqual(["steam:32", `game:${gameOf("31")}`, `game:${gameOf("3200")}`]);
   });
