@@ -22,7 +22,7 @@ export const defaultFetcher: Fetcher = (url) =>
   });
 
 /** Reads a body up to `limit` bytes, failing as soon as it is exceeded instead of buffering it. */
-async function readBounded(response: Response, limit: number): Promise<string> {
+export async function readBounded(response: Response, limit: number): Promise<string> {
   const declared = Number(response.headers.get("Content-Length") ?? "0");
   if (declared > limit) {
     await response.body?.cancel();

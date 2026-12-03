@@ -12,6 +12,8 @@ const HISTORY_LIMIT = 1_000;
 
 interface CurrentRow {
   product_id: string;
+  /** The store's own URL slug, for stores whose product pages are not addressable by id (GOG). */
+  product_slug: string | null;
   region: string;
   status: "priced" | "no_price" | "unavailable";
   currency: string | null;
@@ -64,7 +66,7 @@ function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor
 function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
   return {
     store: adapter.store,
-    storeUrl: adapter.productUrl(row.product_id, row.region),
+    storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
     route: row.source_route,
     fetchStep: row.fetch_step,
     fetchedAt: iso(fetchedAt),
@@ -111,8 +113,10 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
   const results = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT * FROM price_current WHERE store = ?1 AND product_id = ?2
-           AND region IN (SELECT value FROM json_each(?3)) ORDER BY region`,
+        `SELECT c.*, s.slug AS product_slug FROM price_current c
+           LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
+           WHERE c.store = ?1 AND c.product_id = ?2
+           AND c.region IN (SELECT value FROM json_each(?3)) ORDER BY c.region`,
       )
       .bind(adapter.store, productId, JSON.stringify(regions)),
     // A batch store confirms a product only in its hash bucket's row; a listing store in whichever
@@ -252,17 +256,21 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
   const [rows, checks] = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT * FROM price_current WHERE store = ?1 AND region = ?2
-           AND product_id IN (SELECT value FROM json_each(?3)) ORDER BY product_id`,
+        `SELECT c.*, s.slug AS product_slug FROM price_current c
+           LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
+           WHERE c.store = ?1 AND c.region = ?2
+           AND c.product_id IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id`,
       )
       .bind(adapter.store, region, JSON.stringify(pageIds)),
     adapter.mode === "batch"
       ? env.DB
           .prepare(
+            // A batch store with HOT sweeps also confirms products on its HOT listing pages.
             `SELECT check_key, confirmed FROM price_check
-             WHERE store = ?1 AND region = ?2 AND check_key IN (SELECT value FROM json_each(?3))`,
+             WHERE store = ?1 AND region = ?2
+             AND (check_key IN (SELECT value FROM json_each(?3)) OR (?4 = 1 AND check_key NOT LIKE 'bucket:%'))`,
           )
-          .bind(adapter.store, region, JSON.stringify(pageBuckets))
+          .bind(adapter.store, region, JSON.stringify(pageBuckets), adapter.hotListingPlan === undefined ? 0 : 1)
       : env.DB.prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2").bind(
           adapter.store,
           region,
@@ -281,7 +289,7 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
     const stale = now - confirmedAt > STALE_AFTER_MS;
     return {
       productId: row.product_id,
-      storeUrl: adapter.productUrl(row.product_id, row.region),
+      storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
       status: stale ? "stale" : row.status,
       price: stale ? null : money(row),
       changedAt: iso(row.changed_at),

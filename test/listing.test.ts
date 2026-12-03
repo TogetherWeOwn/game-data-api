@@ -1,0 +1,405 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import {
+  CANARY_GATE_MS,
+  canaryGateOpen,
+  dueListingMessages,
+  dueListingWork,
+  nextCanaryState,
+  refreshListingEntry,
+  type EntryFetcher,
+  runCanary,
+} from "../src/prices/listing";
+import type { BatchAdapter, ListingAdapter, PriceListingMessage } from "../src/prices/types";
+import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
+import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
+import usGame from "./fixtures/gog/catalog_us_usd_game.json";
+
+const t0 = Date.parse("2026-12-02T12:00:00Z");
+const us = { code: "us", currency: "USD" };
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  await env.DB.batch(
+    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug"].map((table) =>
+      env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+  );
+});
+
+function capturingEnv() {
+  const sent: unknown[] = [];
+  const queue = { sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)) };
+  return { sent, env: { ...env, REFRESH_QUEUE: queue as unknown as Queue } };
+}
+
+function respond(routes: Record<string, unknown>, calls: string[] = []): EntryFetcher {
+  return async ({ url }) => {
+    calls.push(url);
+    const body = Object.hasOwn(routes, url) ? routes[url] : routes["*"];
+    if (body instanceof Response) return body;
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 200 });
+  };
+}
+
+function firstPage(scheduledAt = t0): PriceListingMessage {
+  return {
+    kind: "price.listing",
+    store: "gog",
+    region: "us",
+    entry: { key: gogListingKey(us, "game", 1), url: gogListingUrl(us, "game", 1) },
+    sweep: "full",
+    sweepAt: scheduledAt,
+    first: true,
+  };
+}
+
+async function count(sql: string): Promise<number> {
+  return (await env.DB.prepare(sql).first<number>("n")) ?? 0;
+}
+
+describe("refreshListingPage (GOG)", () => {
+  it("writes the page's offers and queues the rest of the partition exactly once", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const fetcher = respond({ "*": usGame });
+    const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0);
+    expect(outcome).toMatchObject({ result: "written", storeCalls: 1, productsChecked: 2, changes: 2 });
+    expect(outcome.next).toHaveLength(66);
+    expect(sent).toHaveLength(66);
+    expect(sent[0]).toMatchObject({ kind: "price.listing", entry: { key: "gog:us:game:2" }, first: false, sweepAt: t0 });
+    expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(2);
+    const row = await env.DB.prepare("SELECT * FROM price_current WHERE store = 'gog' AND product_id = '1207658787'").first();
+    expect(row).toMatchObject({ final_minor: 249, initial_minor: 999, currency: "USD", region: "us" });
+
+    // Queues delivered the same first page again: same sweep, no second set of follow-ups.
+    const replay = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0 + 60_000);
+    expect(replay).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0, next: [] });
+    expect(sent).toHaveLength(66);
+
+    // The next sweep queues its own follow-ups.
+    const next = await refreshListingEntry(queued, gogAdapter, firstPage(t0 + 6 * HOUR_MS), fetcher, () => t0 + 6 * HOUR_MS);
+    expect(next.next).toHaveLength(66);
+  });
+
+  it("writes one snapshot when one price on the page changes", async () => {
+    const { env: queued } = capturingEnv();
+    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0);
+    const cheaper = structuredClone(usGame);
+    cheaper.products[1].price = {
+      final: "$14.99",
+      base: "$29.99",
+      discount: "-50%",
+      finalMoney: { amount: "14.99", currency: "USD", discount: "15.00" },
+      baseMoney: { amount: "29.99", currency: "USD" },
+    } as (typeof cheaper.products)[1]["price"];
+    const outcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(), first: false }, respond({ "*": cheaper }), () => t0 + HOUR_MS);
+    expect(outcome).toMatchObject({ result: "written", changes: 1 });
+    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'gog'")).toBe(3);
+  });
+
+  it("backs the store off on HTTP 403 and on a mostly unparseable page", async () => {
+    const { env: queued } = capturingEnv();
+    const forbidden = await refreshListingEntry(
+      queued,
+      gogAdapter,
+      firstPage(),
+      respond({ "*": new Response("denied", { status: 403 }) }),
+      () => t0,
+    );
+    expect(forbidden.result).toBe("blocked");
+    expect(await env.DB.prepare("SELECT state, last_signal FROM store_health WHERE store = 'gog'").first()).toEqual({
+      state: "blocked",
+      last_signal: "http_403",
+    });
+    const skipped = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0 + 60_000);
+    expect(skipped.result).toBe("skipped_backoff");
+
+    await env.DB.prepare("DELETE FROM store_health").run();
+    const wrongCurrency = structuredClone(usGame);
+    for (const product of wrongCurrency.products) product.price!.finalMoney.currency = "EUR";
+    const garbled = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": wrongCurrency }), () => t0);
+    expect(garbled.result).toBe("blocked");
+    expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
+  });
+
+  it("blocks on a first page that reports a total but lists nothing, not on an empty partition", async () => {
+    const { env: queued } = capturingEnv();
+    const hollow = { ...usGame, products: [] };
+    expect((await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": hollow }), () => t0)).result).toBe("blocked");
+    await env.DB.prepare("DELETE FROM store_health").run();
+    const empty = { ...usGame, productCount: 0, pages: 0, products: [] };
+    const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": empty }), () => t0);
+    expect(outcome).toMatchObject({ result: "unchanged", next: [] });
+  });
+});
+
+describe("canary gate", () => {
+  it("opens after 24 h of unbroken passes and stays open", () => {
+    let state = nextCanaryState(null, "gog", true, null, t0);
+    expect(state).toMatchObject({ streak_started_at: t0, enabled_at: null, runs: 1, passes: 1 });
+    for (let at = t0 + 6 * HOUR_MS; at < t0 + CANARY_GATE_MS; at += 6 * HOUR_MS) {
+      state = nextCanaryState(state, "gog", true, null, at);
+      expect(state.enabled_at).toBeNull();
+    }
+    state = nextCanaryState(state, "gog", true, null, t0 + DAY_MS);
+    expect(state.enabled_at).toBe(t0 + DAY_MS);
+    state = nextCanaryState(state, "gog", false, "boom", t0 + DAY_MS + 6 * HOUR_MS);
+    expect(state).toMatchObject({ streak_started_at: null, last_failure: "boom", enabled_at: t0 + DAY_MS });
+  });
+
+  it("restarts the streak after a failure or a missed run", () => {
+    let state = nextCanaryState(null, "gog", true, null, t0);
+    state = nextCanaryState(state, "gog", false, "x", t0 + 6 * HOUR_MS);
+    state = nextCanaryState(state, "gog", true, null, t0 + 12 * HOUR_MS);
+    expect(state.streak_started_at).toBe(t0 + 12 * HOUR_MS);
+    // Twelve hours without a run: the streak starts again.
+    state = nextCanaryState(state, "gog", true, null, t0 + 24 * HOUR_MS);
+    expect(state.streak_started_at).toBe(t0 + 24 * HOUR_MS);
+    state = nextCanaryState(state, "gog", true, null, t0 + 48 * HOUR_MS);
+    expect(state.enabled_at).toBeNull();
+  });
+});
+
+/** A trending page of `n` priced games plus GOG's matching batch price answer. */
+function canaryFixtures(n: number) {
+  const template = usGame.products[0];
+  const products = Array.from({ length: n }, (_, index) => ({ ...structuredClone(template), id: String(1000 + index) }));
+  const page = { ...usGame, products };
+  const items = products.map((product) => ({
+    _embedded: {
+      product: { id: Number(product.id) },
+      prices: [{ currency: { code: "USD" }, basePrice: "999 USD", finalPrice: "249 USD" }],
+    },
+  }));
+  return { page, prices: { _embedded: { items } } };
+}
+
+describe("runCanary (GOG)", () => {
+  it("passes when the listing agrees with GOG's price API", async () => {
+    const { page, prices } = canaryFixtures(60);
+    const calls: string[] = [];
+    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices }, calls);
+    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
+    expect(outcome).toMatchObject({ passed: true, failures: [], storeCalls: 2, productsChecked: 60, enabledAt: null });
+    expect(calls[1]).toMatch(/^https:\/\/api\.gog\.com\/products\/prices\?countryCode=US&ids=1000,1001,/);
+    expect(await env.DB.prepare("SELECT passes, streak_started_at FROM store_canary WHERE store = 'gog'").first()).toEqual({
+      passes: 1,
+      streak_started_at: t0,
+    });
+  });
+
+  it("fails on a single price disagreement and resets the streak", async () => {
+    const { page, prices } = canaryFixtures(60);
+    prices._embedded.items[7]._embedded.prices[0].finalPrice = "199 USD";
+    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
+    expect(outcome.passed).toBe(false);
+    expect(outcome.failures).toEqual(["1007: listing 999/249, price API 999/199"]);
+  });
+
+  it("records a blocked canary as a store block", async () => {
+    const fetcher = respond({ "*": new Response("busy", { status: 429 }) });
+    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
+    expect(outcome).toMatchObject({ passed: false, failures: ["http_429"] });
+    expect(await env.DB.prepare("SELECT state FROM store_health WHERE store = 'gog'").first("state")).toBe("blocked");
+  });
+});
+
+describe("dueListingMessages", () => {
+  it("queues only the canary until the gate opens, then one sweep per region per period", async () => {
+    expect(await dueListingMessages(env, gogAdapter, t0)).toEqual([{ kind: "price.canary", store: "gog", scheduledAt: t0 }]);
+    expect(await dueListingMessages(env, gogAdapter, t0 + HOUR_MS)).toEqual([]);
+
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('gog', ?1, ?2, ?2, 5, 5, ?2)",
+    )
+      .bind(t0 - DAY_MS, t0)
+      .run();
+    const due = await dueListingMessages(env, gogAdapter, t0 + 2 * HOUR_MS);
+    // 6 regions × 3 partitions, first pages only.
+    expect(due).toHaveLength(18);
+    expect(due.every((m) => m.kind === "price.listing" && m.first)).toBe(true);
+    expect(await dueListingMessages(env, gogAdapter, t0 + 3 * HOUR_MS)).toEqual([]);
+  });
+});
+
+/** A store whose pages are `{ offers, total?, next? }` JSON, with classify and detail reads. */
+const fakeAdapter: ListingAdapter = {
+  store: "fake",
+  mode: "listing",
+  route: "store_api",
+  fetchStep: "direct",
+  apiSellable: true,
+  regions: [us],
+  productIdPattern: /^[a-z]+$/,
+  productUrl: (id) => `https://store.test/product/${id}`,
+  sweepEveryMs: 6 * HOUR_MS,
+  listingPlan: () => [{ key: "fake:us:1", url: "https://store.test/list?page=1" }],
+  classify: ({ status }) => (status === 418 ? "broken" : status === 302 ? "blocked" : status === 204 ? "empty" : "ok"),
+  parseListing: (body) => JSON.parse(body),
+  detailRequest: (id) => ({
+    key: `fake:detail:${id}`,
+    url: `https://store.test/product/${id}`,
+    init: { method: "POST", headers: { "x-locale": "en-US" }, body: `{"id":"${id}"}` },
+  }),
+  parseDetail: (body) => JSON.parse(body),
+  canary: async () => ({ failures: [], storeCalls: 0, productsChecked: 0 }),
+};
+
+const priced = (productId: string, finalMinor: number) => ({
+  productId,
+  status: "priced",
+  currency: "USD",
+  initialMinor: 1999,
+  finalMinor,
+  discountPercent: Math.round(((1999 - finalMinor) * 100) / 1999),
+});
+
+function fakeMessage(): PriceListingMessage {
+  return { kind: "price.listing", store: "fake", region: "us", entry: fakeAdapter.listingPlan(us)[0], sweep: "full", sweepAt: t0, first: true };
+}
+
+function status(code: number, body = ""): EntryFetcher {
+  return async () => new Response(code === 204 ? null : body, { status: code, headers: code === 302 ? { Location: "/login" } : {} });
+}
+
+describe("refreshListingEntry with classify and detail reads", () => {
+  it("queues a detail read with its request options for every changed product, once per sweep", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 1999)] });
+    const outcome = await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
+    expect(outcome).toMatchObject({ result: "written", changes: 2 });
+    expect(sent).toEqual([
+      { kind: "price.detail", store: "fake", region: "us", entry: fakeAdapter.detailRequest!("a", us), sweepAt: t0 },
+      { kind: "price.detail", store: "fake", region: "us", entry: fakeAdapter.detailRequest!("b", us), sweepAt: t0 },
+    ]);
+
+    const seen: unknown[] = [];
+    const detail = await refreshListingEntry(
+      queued,
+      fakeAdapter,
+      sent[0] as never,
+      async (entry) => {
+        seen.push(entry.init);
+        return new Response(JSON.stringify({ rejected: [], offers: [{ ...priced("a", 999), saleEndsAt: t0 + DAY_MS }] }), { status: 200 });
+      },
+      () => t0 + 1,
+    );
+    expect(seen).toEqual([{ method: "POST", headers: { "x-locale": "en-US" }, body: '{"id":"a"}' }]);
+    expect(detail).toMatchObject({ result: "written", changes: 1, next: [], details: [] });
+    expect(await env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE store = 'fake' AND product_id = 'a'").first("sale_ends_at")).toBe(
+      t0 + DAY_MS,
+    );
+  });
+
+  it("backs off on blocked, alerts without back-off on broken, and accepts empty", async () => {
+    const { env: queued } = capturingEnv();
+    expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(418, "{}"), () => t0)).result).toBe("broken");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
+    expect(
+      await env.DB.prepare("SELECT last_error FROM price_check WHERE store = 'fake' AND check_key = 'fake:us:1'").first("last_error"),
+    ).toBe("broken_418");
+
+    expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(204), () => t0 + 1)).result).toBe("unchanged");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_health").first("n")).toBe(0);
+
+    expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(302), () => t0 + 2)).result).toBe("blocked");
+    expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first("last_signal")).toBe(
+      "classified_blocked_302",
+    );
+  });
+
+  it("queues `next` pages found while reading a page", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999)], next: [{ key: "fake:us:cursor-x", url: "https://store.test/list?cursor=x" }] });
+    await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
+    expect(sent).toContainEqual({ ...fakeMessage(), entry: { key: "fake:us:cursor-x", url: "https://store.test/list?cursor=x" }, first: false });
+  });
+});
+
+describe("follow-up dispatch", () => {
+  it("frees the follow-up lease when the queue send fails, so a redelivery sends again", async () => {
+    let fail = true;
+    const sent: unknown[] = [];
+    const queue = {
+      sendBatch: async (batch: { body: unknown }[]) => {
+        if (fail) throw new Error("queue unavailable");
+        sent.push(...batch.map((m) => m.body));
+      },
+    };
+    const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    await expect(refreshListingEntry(flaky, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0)).rejects.toThrow("queue unavailable");
+    fail = false;
+    const retry = await refreshListingEntry(flaky, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0 + 60_000);
+    expect(retry.next).toHaveLength(66);
+    expect(sent).toHaveLength(66);
+  });
+});
+
+describe("store slugs", () => {
+  it("records a product's slug when its price state changes and builds GOG links from it", async () => {
+    const { env: queued } = capturingEnv();
+    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0);
+    const slug = await env.DB.prepare("SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'").first<string>("slug");
+    expect(slug).toBe("heroes_of_might_and_magic_3_complete_edition");
+    expect(gogAdapter.productUrl("1207658787", "us", slug)).toBe("https://www.gog.com/en/game/heroes_of_might_and_magic_3_complete_edition");
+    expect(gogAdapter.productUrl("1207658787", "us", null)).toBe("https://www.gog.com/en/games");
+  });
+});
+
+/** A batch store (prices by id lists) that also has HOT listing hooks and a canary, like Xbox. */
+const batchWithHot: BatchAdapter = {
+  store: "fakebatch",
+  mode: "batch",
+  route: "store_api",
+  fetchStep: "direct",
+  apiSellable: true,
+  regions: [us],
+  productIdPattern: /^[a-z]+$/,
+  productUrl: (id) => `https://batch.test/${id}`,
+  maxBatch: 10,
+  batchUrl: (ids) => `https://batch.test/prices?ids=${ids.join(",")}`,
+  parseBatch: () => ({ offers: [], rejected: [] }),
+  hotListingPlan: () => [{ key: "fakebatch:us:deals:1", url: "https://batch.test/deals?page=1" }],
+  hotSweepEveryMs: 4 * HOUR_MS,
+  parseHotListing: (body) => JSON.parse(body),
+  canary: async () => ({ failures: [], storeCalls: 0, productsChecked: 0 }),
+};
+
+describe("HOT and canary hooks on a batch store", () => {
+  it("is gated by its canary, then gets HOT sweeps parsed by parseHotListing", async () => {
+    expect(await canaryGateOpen(env.DB, batchWithHot)).toBe(false);
+    expect(await canaryGateOpen(env.DB, steamLike)).toBe(true);
+    expect(await dueListingWork(env, batchWithHot, t0)).toEqual({ canary: true, pages: [] });
+
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('fakebatch', ?1, ?2, ?2, 5, 5, ?2)",
+    )
+      .bind(t0 - DAY_MS, t0)
+      .run();
+    expect(await canaryGateOpen(env.DB, batchWithHot)).toBe(true);
+    const work = await dueListingWork(env, batchWithHot, t0 + HOUR_MS);
+    expect(work.pages).toEqual([{ sweep: "hot", region: "us", entry: batchWithHot.hotListingPlan!(us)[0] }]);
+
+    const { env: queued } = capturingEnv();
+    const message: PriceListingMessage = { kind: "price.listing", store: "fakebatch", region: "us", entry: work.pages[0].entry, sweep: "hot", sweepAt: t0, first: true };
+    const page = JSON.stringify({ rejected: [], offers: [{ productId: "abc", status: "priced", currency: "USD", initialMinor: 2000, finalMinor: 1000, discountPercent: 50, saleEndsAt: t0 + DAY_MS }] });
+    const outcome = await refreshListingEntry(queued, batchWithHot, message, async () => new Response(page, { status: 200 }), () => t0);
+    expect(outcome).toMatchObject({ result: "written", changes: 1 });
+    expect(await env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE store = 'fakebatch' AND product_id = 'abc'").first("sale_ends_at")).toBe(t0 + DAY_MS);
+  });
+
+  it("refuses a full-sweep page for a batch store that has no listing parser", async () => {
+    const { env: queued } = capturingEnv();
+    const message: PriceListingMessage = { kind: "price.listing", store: "fakebatch", region: "us", entry: { key: "x", url: "https://batch.test/x" }, sweep: "full", sweepAt: t0, first: true };
+    const noHot: BatchAdapter = { ...batchWithHot, parseHotListing: undefined };
+    await expect(refreshListingEntry(queued, noHot, message, async () => new Response("{}"), () => t0)).rejects.toThrow(/no parser/);
+  });
+});
+
+const steamLike: BatchAdapter = { ...batchWithHot, store: "nocanary", canary: undefined };

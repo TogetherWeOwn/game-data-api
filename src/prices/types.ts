@@ -71,10 +71,38 @@ interface AdapterBase {
   regions: readonly Region[];
   /** What a product id from this store looks like; the read path rejects anything else. */
   productIdPattern: RegExp;
-  /** The store's own page for a product (no affiliate tag): attribution in every price response. */
-  productUrl(productId: string, region: string): string;
+  /**
+   * The store's own page for a product (no affiliate tag): attribution in every price response.
+   * `slug` is the store's URL slug where a listing reported one (`OfferMeta.slug`).
+   */
+  productUrl(productId: string, region: string, slug?: string | null): string;
   /** Optional store-specific block detection; runners fall back to fetchStoreBody's rules. */
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
+  /**
+   * HOT sweep (src/prices/listing.ts): a cheap listing of what is on sale now, read more often
+   * than the full refresh, for sale end dates and subscription flags. Any adapter mode.
+   */
+  hotListingPlan?(region: Region): PlanEntry[];
+  hotSweepEveryMs?: number;
+  /** Reads a HOT page; listing adapters without it use `parseListing`. Batch adapters need it. */
+  parseHotListing?(body: string, region: Region, entry: PlanEntry): ListingParse;
+  /**
+   * The live canary (pipeline §3a), every 6 h: read whatever proves the route works (a listing
+   * page, a HOT product, a second official source) through `read` and report every
+   * disagreement. `read` applies `classify` or the default block rules, so a block throws
+   * FetchFailure. A store with a canary is gated: none of its sweeps or refreshes run until the
+   * canary has passed for 24 h without a break.
+   */
+  canary?(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
+}
+
+export type ListingParse = ParseResult & { total?: number; next?: PlanEntry[] };
+
+export interface CanaryResult {
+  /** Empty when the canary passed. */
+  failures: string[];
+  storeCalls: number;
+  productsChecked: number;
 }
 
 /** Stores that price a list of product ids per request (Steam appdetails). */
@@ -110,7 +138,11 @@ export interface ListingAdapter extends AdapterBase {
    * `next` lists follow-up requests found while reading this page (continuation tokens, or an
    * index slice over its hit cap split into smaller slices); they run in the same sweep.
    */
-  parseListing(body: string, region: Region, entry: PlanEntry): ParseResult & { total?: number; next?: PlanEntry[] };
+  parseListing(body: string, region: Region, entry: PlanEntry): ListingParse;
+  /** How often a full sweep of every region starts. */
+  sweepEveryMs: number;
+  /** Required for listing stores: their whole route is gated by it. */
+  canary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
   /**
    * Optional product page read for products whose listing entry changed (applyOffers returns
    * `changedProductIds`), for data the listing lacks: every edition, add-ons, sale end.
@@ -128,6 +160,36 @@ export interface PriceRefreshMessage {
   region: string;
   bucket: number;
   productIds: string[];
+  scheduledAt: number;
+}
+
+export type SweepKind = "full" | "hot";
+
+/** One listing request of a sweep (a plan entry, or a `next` page found while reading one). */
+export interface PriceListingMessage {
+  kind: "price.listing";
+  store: string;
+  region: string;
+  entry: PlanEntry;
+  sweep: SweepKind;
+  /** When the sweep started: with `entry.key` it makes follow-up work happen once per sweep. */
+  sweepAt: number;
+  /** A plan entry rather than a follow-up: an empty answer that claims a total is a block signal. */
+  first: boolean;
+}
+
+/** One product page read because its listing entry changed. */
+export interface PriceDetailMessage {
+  kind: "price.detail";
+  store: string;
+  region: string;
+  entry: PlanEntry;
+  sweepAt: number;
+}
+
+export interface PriceCanaryMessage {
+  kind: "price.canary";
+  store: string;
   scheduledAt: number;
 }
 

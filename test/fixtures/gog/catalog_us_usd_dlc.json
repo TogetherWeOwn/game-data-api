@@ -1,0 +1,55 @@
+{
+ "pages": 96,
+ "currentlyShownProductCount": 4783,
+ "productCount": 4783,
+ "products": [
+  {
+   "id": "1256837418",
+   "slug": "cyberpunk_2077_phantom_liberty",
+   "title": "Cyberpunk 2077: Phantom Liberty",
+   "productType": "dlc",
+   "productState": "default",
+   "price": {
+    "final": "$17.99",
+    "base": "$29.99",
+    "discount": "-40%",
+    "finalMoney": {
+     "amount": "17.99",
+     "currency": "USD",
+     "discount": "12.00"
+    },
+    "baseMoney": {
+     "amount": "29.99",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/cyberpunk_2077_phantom_liberty",
+   "editions": [],
+   "releaseDate": "2023.09.26"
+  },
+  {
+   "id": "1485921204",
+   "slug": "horses_supporter_pack",
+   "title": "HORSES - Supporter Pack",
+   "productType": "dlc",
+   "productState": "default",
+   "price": {
+    "final": "$4.99",
+    "base": "$4.99",
+    "discount": null,
+    "finalMoney": {
+     "amount": "4.99",
+     "currency": "USD",
+     "discount": "0.00"
+    },
+    "baseMoney": {
+     "amount": "4.99",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/horses_supporter_pack",
+   "editions": [],
+   "releaseDate": "2026.12.02"
+  }
+ ]
+}

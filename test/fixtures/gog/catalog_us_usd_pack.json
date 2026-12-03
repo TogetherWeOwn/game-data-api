@@ -1,0 +1,77 @@
+{
+ "pages": 38,
+ "currentlyShownProductCount": 1856,
+ "productCount": 1856,
+ "products": [
+  {
+   "id": "1274966284",
+   "slug": "cyberpunk_2077_ultimate_edition",
+   "title": "Cyberpunk 2077: Ultimate Edition",
+   "productType": "pack",
+   "productState": "default",
+   "price": {
+    "final": "$31.99",
+    "base": "$79.99",
+    "discount": "-60%",
+    "finalMoney": {
+     "amount": "31.99",
+     "currency": "USD",
+     "discount": "48.00"
+    },
+    "baseMoney": {
+     "amount": "79.99",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/cyberpunk_2077_ultimate_edition",
+   "editions": [
+    {
+     "id": 2093619782,
+     "name": "Base Edition",
+     "isRootEdition": true
+    },
+    {
+     "id": 1274966284,
+     "name": "Ultimate Edition",
+     "isRootEdition": false
+    }
+   ],
+   "releaseDate": "2023.09.26"
+  },
+  {
+   "id": "1234906600",
+   "slug": "thief_the_dark_project_remastered_digital_deluxe_edition",
+   "title": "Thief: The Dark Project Remastered Digital Deluxe Edition",
+   "productType": "pack",
+   "productState": "preorder",
+   "price": {
+    "final": "$34.97",
+    "base": "$34.97",
+    "discount": null,
+    "finalMoney": {
+     "amount": "34.97",
+     "currency": "USD",
+     "discount": "0.00"
+    },
+    "baseMoney": {
+     "amount": "34.97",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/thief_the_dark_project_remastered_digital_deluxe_edition",
+   "editions": [
+    {
+     "id": 1477689565,
+     "name": "Standard Edition",
+     "isRootEdition": true
+    },
+    {
+     "id": 1234906600,
+     "name": "Digital Deluxe Edition",
+     "isRootEdition": false
+    }
+   ],
+   "releaseDate": "2026.12.03"
+  }
+ ]
+}
