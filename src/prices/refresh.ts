@@ -22,8 +22,31 @@ export const MAX_BODY_BYTES = 8 * 1024 * 1024;
 export const MAX_BATCH_READ_BYTES = 2 * 1024 * 1024;
 export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
 
-/** Raw C0 controls other than JSON whitespace never occur in valid JSON (and would expand 6x when re-serialized). */
-const JSON_FORBIDDEN_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/;
+/** Raw C0 controls never occur in valid JSON and would expand 6x when re-serialized (form feed, 2x, is tolerated). */
+const JSON_FORBIDDEN_CONTROL = /[\u0000-\u0008\u000B\u000E-\u001F]/;
+/** Store JSON nests a handful of levels; deeper nesting is refused before JSON.parse builds it. */
+export const MAX_JSON_DEPTH = 64;
+
+/** Whether `text`'s arrays and objects nest deeper than `max`, ignoring brackets inside strings. */
+export function nestsDeeperThan(text: string, max: number): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (inString) {
+      if (code === 0x5c) index += 1; // backslash: skip the escaped character
+      else if (code === 0x22) inString = false;
+    } else if (code === 0x22) {
+      inString = true;
+    } else if (code === 0x7b || code === 0x5b) {
+      depth += 1;
+      if (depth > max) return true;
+    } else if (code === 0x7d || code === 0x5d) {
+      depth -= 1;
+    }
+  }
+  return false;
+}
 
 export const defaultFetcher: Fetcher = (url) =>
   fetch(url, {
@@ -44,27 +67,28 @@ export async function readBounded(response: Response, limit: number): Promise<st
     return "";
   }
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  // Chunks are copied into one growing buffer as they arrive: keeping each chunk object would let a
+  // body sent in tiny chunks cost far more memory than its byte count.
+  let bytes = new Uint8Array(Math.min(limit, 64 * 1024));
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
       break;
     }
-    total += value.byteLength;
-    if (total > limit) {
+    if (total + value.byteLength > limit) {
       await reader.cancel();
       throw new FetchFailure("body_too_large", false);
     }
-    chunks.push(value);
+    if (total + value.byteLength > bytes.byteLength) {
+      const grown = new Uint8Array(Math.min(limit, Math.max(bytes.byteLength * 2, total + value.byteLength)));
+      grown.set(bytes.subarray(0, total));
+      bytes = grown;
+    }
+    bytes.set(value, total);
+    total += value.byteLength;
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
 /**
@@ -96,7 +120,7 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: numbe
   } catch (error) {
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
-  if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body)) {
+  if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body) || nestsDeeperThan(body, MAX_JSON_DEPTH)) {
     // A challenge or login page instead of the store's JSON.
     throw new FetchFailure("non_json_body", true);
   }
