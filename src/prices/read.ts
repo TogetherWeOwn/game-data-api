@@ -35,6 +35,8 @@ interface StoredCurrentRow extends CurrentRow {
   low_since: number | null;
   /** 1 when an unsellable snapshot exists for the pair (sellable-only reads; else 0). */
   unsellable_history: number;
+  /** 1 when the product's first observation came from an unsellable route (sellable-only reads; else 0). */
+  first_unsellable: number;
 }
 
 interface SnapshotRow extends CurrentRow {
@@ -112,6 +114,7 @@ function productPrice(
   confirmed: number,
   now: number,
   sellableOnly: boolean,
+  windows: boolean,
 ) {
   // Checked by the last read that validated this product, or at least by its own change.
   const confirmedAt = Math.max(confirmed, row.changed_at);
@@ -119,11 +122,16 @@ function productPrice(
   // The slice is the whole history when it starts at the product's first observation.
   // Sellable-only reads (src/offers) keep an unavailable product's lows in the currency they were
   // recorded in; the per-store routes report none for it, as before.
-  const lowCurrency = sellableOnly ? row.currency ?? row.low_currency : row.currency;
+  // Not when that history holds an unsellable price: its currency and start would describe it.
+  const unsellableHistory = sellableOnly && row.unsellable_history === 1;
+  const lowCurrency = sellableOnly && !unsellableHistory ? row.currency ?? row.low_currency : row.currency;
   const lows =
     lowCurrency === null
       ? null
-      : computeLows(history, lowCurrency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
+      : windows
+        ? computeLows(history, lowCurrency, now, history.length > 0 && history[0].observed_at === row.first_seen_at)
+        // Without history reads (batch game lookups) only the stored all-time low is known.
+        : { months12: null, months3: null };
   return {
     region: row.region,
     status: stale ? "stale" : row.status,
@@ -135,7 +143,8 @@ function productPrice(
         ? null
         : {
             currency: lowCurrency,
-            trackedSince: iso(row.first_seen_at),
+            // The first observation's time describes an unsellable read when that one was.
+            trackedSince: unsellableHistory || (sellableOnly && row.first_unsellable === 1) ? null : iso(row.first_seen_at),
             allTime:
               // The stored low covers every source: withheld once an unsellable price was recorded.
               row.low_currency === lowCurrency && row.low_minor !== null && row.low_since !== null && row.unsellable_history !== 1
@@ -171,13 +180,33 @@ export async function readCurrentPrices(
   regions: string[],
   now: number,
   sellableOnly = false,
+  /** Only these [productId, region] pairs of the ids x regions (deals hydrate the rows they chose). */
+  pairs?: readonly (readonly [string, string])[],
+  /** False: no history reads, so 12- and 3-month lows are null (bounded cost for batch lookups). */
+  windows = true,
 ): Promise<Map<string, ProductPrice[]>> {
   const regionList = JSON.stringify(regions);
+  // With exact pairs the rows are looked up by (product_id, region) from the pair list itself, so
+  // a page of deals never walks the ids x regions cross product.
+  const scope = (ids: string, regionsParam: string, pairsParam: string) =>
+    pairs === undefined
+      ? `c.product_id IN (SELECT value FROM json_each(${ids})) AND c.region IN (SELECT value FROM json_each(${regionsParam}))`
+      : `(c.product_id, c.region) IN (SELECT p.value ->> 0, p.value ->> 1 FROM json_each(${pairsParam}) AS p)`;
+  const pairsFor = (ids: readonly string[]) => {
+    if (pairs === undefined) return [];
+    const wanted = new Set(ids);
+    return [JSON.stringify(pairs.filter(([productId]) => wanted.has(productId)))];
+  };
   // Per-game views (src/offers) serve only prices the legal doc lets the API resell.
   const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
   // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`);
   // only an unsellable *price* withholds the stored all-time low.
   const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END AS status" : "g.status";
+  // A primary-key point lookup: the snapshot at the product's first_seen_at.
+  const firstUnsellable = sellableOnly
+    ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
+    : "0";
   const unsellableHistory = sellableOnly
     ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
@@ -193,8 +222,7 @@ export async function readCurrentPrices(
          WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
          ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
        FROM price_current c
-       WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-         AND c.region IN (SELECT value FROM json_each(?3)) ${sellable}),
+       WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable}),
      pairs AS MATERIALIZED (
        SELECT b.product_id, b.region, b.since, COALESCE((
          SELECT h.observed_at FROM game_price_snapshot h
@@ -214,12 +242,11 @@ export async function readCurrentPrices(
   const [current, checks, ...histories] = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history FROM price_current c
+        `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
-           WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-           AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ORDER BY c.product_id, c.region`,
+           WHERE c.store = ?1 AND ${scope("?2", "?3", "?4")} ${sellable} ORDER BY c.product_id, c.region`,
       )
-      .bind(adapter.store, JSON.stringify(productIds), regionList),
+      .bind(adapter.store, JSON.stringify(productIds), regionList, ...pairsFor(productIds)),
     // A batch store confirms a product only in its own hash bucket's row (checked per product
     // below) or, with HOT sweeps, on its HOT listing pages; a listing store in whichever page row
     // last listed it, so every row of the store is consulted. The latest time wins.
@@ -241,7 +268,7 @@ export async function readCurrentPrices(
             "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
           )
           .bind(adapter.store, regionList),
-    ...historyChunks.map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart)),
+    ...(windows ? historyChunks : []).map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart, ...pairsFor(chunk))),
   ]);
   const historyByPair = new Map<string, HistoryPoint[]>();
   for (const result of histories) {
@@ -272,7 +299,7 @@ export async function readCurrentPrices(
     const key = pairKey(row.product_id, row.region);
     const prices = pricesById.get(row.product_id) ?? [];
     pricesById.set(row.product_id, prices);
-    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now, sellableOnly));
+    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now, sellableOnly, windows));
   }
   return pricesById;
 }

@@ -8,6 +8,8 @@ import { storeName } from "./stores";
 export interface Listing {
   store: string;
   productId: string;
+  /** Read only this region of the product (deals hydrate exactly the rows they selected). */
+  region?: string;
 }
 
 const listingKey = (store: string, productId: string) => `${store}\u0000${productId}`;
@@ -15,28 +17,35 @@ const listingKey = (store: string, productId: string) => `${store}\u0000${produc
 /**
  * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: one
  * readCurrentPrices batch per store, run in parallel. Products of stores without a price adapter,
- * ids the adapter would reject and stores that do not price `region` are skipped.
+ * ids the adapter would reject and stores that do not price the region are skipped. Per store,
+ * the regions read are `region`, else the listings' own regions, else all the store prices.
  */
 export async function readOffers(
   env: WorkerEnv,
   listings: readonly Listing[],
   region: string | null,
   now: number,
+  windows = true,
 ): Promise<Map<string, ProductPrice[]>> {
-  const idsByStore = new Map<string, Set<string>>();
-  for (const { store, productId } of listings) {
-    const adapter = adapterFor(store);
-    if (adapter === null || !adapter.productIdPattern.test(productId)) continue;
-    if (region !== null && !adapter.regions.some((candidate) => candidate.code === region)) continue;
-    const ids = idsByStore.get(store) ?? new Set<string>();
-    idsByStore.set(store, ids);
-    ids.add(productId);
+  const byStore = new Map<string, { ids: Set<string>; regions: Set<string>; pairs: [string, string][] | null }>();
+  for (const listing of listings) {
+    const adapter = adapterFor(listing.store);
+    if (adapter === null || !adapter.productIdPattern.test(listing.productId)) continue;
+    const wanted = region ?? listing.region ?? null;
+    const regions = wanted === null ? adapter.regions.map((candidate) => candidate.code) : [wanted];
+    if (!regions.every((code) => adapter.regions.some((candidate) => candidate.code === code))) continue;
+    const entry = byStore.get(listing.store) ?? { ids: new Set<string>(), regions: new Set<string>(), pairs: [] };
+    byStore.set(listing.store, entry);
+    entry.ids.add(listing.productId);
+    for (const code of regions) entry.regions.add(code);
+    // Listings without their own region read every region asked for, so no pair filter applies.
+    if (region === null && listing.region !== undefined) entry.pairs?.push([listing.productId, listing.region]);
+    else entry.pairs = null;
   }
   const perStore = await Promise.all(
-    [...idsByStore].map(async ([store, ids]) => {
+    [...byStore].map(async ([store, { ids, regions, pairs }]) => {
       const adapter = adapterFor(store)!;
-      const regions = region === null ? adapter.regions.map((candidate) => candidate.code) : [region];
-      return [store, await readCurrentPrices(env, adapter, [...ids], regions, now, true)] as const;
+      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const;
     }),
   );
   const offers = new Map<string, ProductPrice[]>();
@@ -118,32 +127,42 @@ const MAX_MERGE_HOPS = 32;
  * chain, games_merged_into coming down, game_external_ids_game for the mappings.
  */
 export async function resolveGames(db: D1Database, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
-  const { results } = await db.prepare(
-    `WITH RECURSIVE chain(requested, id, hops) AS (
+  // Aliases of one game resolve to the same terminal id, whose mappings are read once.
+  const chain = `WITH RECURSIVE chain(requested, id, hops) AS (
        SELECT value, value, 0 FROM json_each(?1)
        UNION ALL
        SELECT chain.requested, g.merged_into, chain.hops + 1 FROM chain JOIN games AS g ON g.id = chain.id
        WHERE g.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}),
      req AS MATERIALIZED (
-       SELECT chain.requested, chain.id FROM chain JOIN games AS g ON g.id = chain.id WHERE g.merged_into IS NULL),
-     members(requested, member, hops) AS (
-       SELECT requested, id, 0 FROM req
-       UNION ALL
-       SELECT members.requested, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
-       WHERE members.hops < ${MAX_MERGE_HOPS})
-     SELECT req.requested, req.id, canonical.display_metadata ->> '$.igdb_game_url' AS igdb_game_url,
-       x.provider, x.external_id
-     FROM req JOIN games AS canonical ON canonical.id = req.id
-     LEFT JOIN members ON members.requested = req.requested
-     LEFT JOIN game_external_ids AS x ON x.game_id = members.member
-     ORDER BY req.requested, x.provider, x.external_id`,
-  ).bind(JSON.stringify(ids)).all<MappingRow>();
-  const games = new Map<string, ResolvedGame>();
-  for (const row of results) {
-    const game = games.get(row.requested) ?? { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] };
-    games.set(row.requested, game);
+       SELECT chain.requested, chain.id FROM chain JOIN games AS g ON g.id = chain.id WHERE g.merged_into IS NULL)`;
+  const [requests, mappings] = await db.batch([
+    db.prepare(`${chain} SELECT requested, id FROM req`).bind(JSON.stringify(ids)),
+    db.prepare(
+      `${chain},
+       terminal AS MATERIALIZED (SELECT DISTINCT id FROM req),
+       members(id, member, hops) AS (
+         SELECT id, id, 0 FROM terminal
+         UNION ALL
+         SELECT members.id, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
+         WHERE members.hops < ${MAX_MERGE_HOPS})
+       SELECT terminal.id, canonical.display_metadata ->> '$.igdb_game_url' AS igdb_game_url, x.provider, x.external_id
+       FROM terminal JOIN games AS canonical ON canonical.id = terminal.id
+       LEFT JOIN members ON members.id = terminal.id
+       LEFT JOIN game_external_ids AS x ON x.game_id = members.member
+       ORDER BY terminal.id, x.provider, x.external_id`,
+    ).bind(JSON.stringify(ids)),
+  ]);
+  const byId = new Map<string, ResolvedGame>();
+  for (const row of mappings.results as unknown as Omit<MappingRow, "requested">[]) {
+    const game = byId.get(row.id) ?? { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] };
+    byId.set(row.id, game);
     if (row.provider === "igdb") game.igdb = true;
     else if (row.provider !== null && row.external_id !== null) game.listings.push({ store: row.provider, productId: row.external_id });
+  }
+  const games = new Map<string, ResolvedGame>();
+  for (const row of requests.results as unknown as { requested: string; id: string }[]) {
+    const game = byId.get(row.id);
+    if (game !== undefined) games.set(row.requested, game);
   }
   return games;
 }
@@ -172,7 +191,7 @@ export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[
 }
 
 /** Prices for every resolved game in one pass: all their store products read together. */
-export async function pricesForGames(env: WorkerEnv, games: readonly ResolvedGame[], region: string | null, now: number) {
-  const offers = await readOffers(env, games.flatMap((game) => game.listings), region, now);
+export async function pricesForGames(env: WorkerEnv, games: readonly ResolvedGame[], region: string | null, now: number, windows = true) {
+  const offers = await readOffers(env, games.flatMap((game) => game.listings), region, now, windows);
   return games.map((game) => gamePrices(game, offers));
 }

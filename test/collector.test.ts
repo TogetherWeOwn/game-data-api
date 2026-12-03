@@ -79,6 +79,21 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(false, "<p>x</p>", stderr, hosts).answer).toEqual({ status: 200, body: "<p>x</p>" });
   });
 
+  it("relays nothing for a document cut off before its body, so the read is retried", () => {
+    const { stderr } = stub("https://www.nuuvem.com/us-en/catalog/page/2");
+    const cut = '<!DOCTYPE html><html lang="en"><head>\n<title>Deals</title>\n<script src="/bundles/site.min.js"></script></head></html>';
+    expect(storeAnswer(false, cut, stderr, hosts)).toEqual({ answer: null, problem: "truncated_document" });
+    expect(storeAnswer(false, "<html><head></head><body class=x>ok</body></html>", stderr, hosts).problem).toBeNull();
+    // A complete document whose <body> tag is omitted still has content after its head.
+    expect(storeAnswer(false, "<!doctype html><html><head><title>x</title></head><main>ok</main></html>", stderr, hosts).problem).toBeNull();
+    // A cut-off document is judged by where it ends, not by tag-like text inside a script.
+    const scripted = '<html><head><script>document.write("<body class=x>")</script></head></html>';
+    expect(storeAnswer(false, scripted, stderr, hosts).problem).toBe("truncated_document");
+    expect(storeAnswer(false, "<!doctype html><!-- build --><html><head><title>Deals</title></head></html>", stderr, hosts).problem).toBe("truncated_document");
+    // JSON (unwrapped from the viewer) and fragments are not documents.
+    expect(storeAnswer(false, '<html><head></head><body><pre>{"a":1}</pre></body></html>', stderr, hosts).answer).toEqual({ status: 200, body: '{"a":1}' });
+  });
+
   it("relays nothing when page-read does not report the final URL", () => {
     expect(storeAnswer(false, "<p>x</p>", "[page-read] ok tier=home status=200 tried=home+", hosts)).toEqual({ answer: null, problem: "final_url_missing" });
     expect(storeAnswer(false, "<p>x</p>", "[page-read] ok tier=home status=200 tried=home+ final=-", hosts).answer).toBeNull();

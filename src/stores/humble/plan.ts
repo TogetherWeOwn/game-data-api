@@ -6,7 +6,7 @@ import type { PlanEntry, Region } from "../../prices/types";
  * - The old store JSON (`/store/api/search`) is gone (404). Store search is now a Next.js server
  *   action (POST), which the collector cannot relay.
  * - The store front `/store` embeds exact prices (cents, list price, sale end) for its feeds,
- *   ~309 bestselling and deal products: the HOT sweep.
+ *   bestselling and deal products (~309 in the morning, 63 that evening): the HOT sweep.
  * - `/search?sortBy=…&page=N` renders 50 product cards a page, capped at 1,000 results per sort:
  *   the full sweep's discovery. Cards show no list price and can render without their discount
  *   badge, so each card's price is read from its product page.

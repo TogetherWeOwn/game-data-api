@@ -53,7 +53,8 @@ const TERMINAL_SQL = `WITH RECURSIVE chain(start, id, hops) AS (
   )
   SELECT chain.start AS key, chain.id AS game_id FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL`;
 
-async function terminals(db: D1Database, gameIds: Iterable<string>): Promise<Map<string, string>> {
+/** Each game id to the game its merge chain ends at (absent: unknown id or broken chain). */
+export async function terminals(db: D1Database, gameIds: Iterable<string>): Promise<Map<string, string>> {
   const found = await rows(db, TERMINAL_SQL, [...new Set(gameIds)]);
   return new Map(found.map((row) => [row.key, row.game_id]));
 }

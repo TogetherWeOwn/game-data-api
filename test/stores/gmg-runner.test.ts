@@ -155,6 +155,17 @@ describe("gmg signal-only sweeps", () => {
     expect((await signal(CASTLEVANIA))?.read_at).toBe(t0 + 2000);
   });
 
+  it("reads an unchanged product's page again after the adapter's own revalidation interval", async () => {
+    const often = { ...gmgAdapter, signalRevalidateAfterMs: 2 * DAY_MS };
+    await refreshListingEntry(env, often, listing(t0), serve(sliceBody), () => t0);
+    await refreshListingEntry(env, often, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);
+    const key = gmgDetailEntry(CASTLEVANIA, region).key;
+    const day = t0 + DAY_MS + HOUR_MS;
+    expect((await refreshListingEntry(env, often, listing(day), serve(sliceBody), () => day)).details.map((entry) => entry.key)).not.toContain(key);
+    const due = t0 + 2 * DAY_MS + HOUR_MS;
+    expect((await refreshListingEntry(env, often, listing(due), serve(sliceBody), () => due)).details[0].key).toBe(key);
+  });
+
   it("stops confirming a page price once its sale has ended or its read is five weeks old, and reads it again", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);

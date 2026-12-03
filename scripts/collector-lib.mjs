@@ -77,7 +77,20 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
   // error's diagnostics can contain "HTTP 404"); the read is retried or reported, never settled.
   if (final === undefined || final === "-") return { answer: null, problem: failed ? "no_answer" : "final_url_missing" };
   const answer = pageReadAnswer(failed, stdout, stderr);
-  return answer === null ? { answer, problem: "no_answer" } : { answer, problem: null };
+  if (answer === null) return { answer, problem: "no_answer" };
+  // page-read can hand back a document that ends after its <head> (DreamGame, 1 of 2 reads of one
+  // page, 2026-12-03): that is page-read's hiccup, not the store's answer, so it is retried, never
+  // relayed for the Worker to judge as a broken or blocked store page.
+  if (truncatedDocument(answer.body)) return { answer: null, problem: "truncated_document" };
+  return { answer, problem: null };
+}
+
+/**
+ * An HTML document (doctype or <html> first, comments aside) that ends right after its </head>, nothing but a
+ * closing </html> after it: a read cut off before the page's content.
+ */
+function truncatedDocument(body) {
+  return /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype html[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<html[\s>]/i.test(body) && /<\/head>\s*(?:<\/html>\s*)?$/i.test(body);
 }
 
 /**
