@@ -7,7 +7,6 @@ import {
   WINGAMESTORE_PRODUCT_ID,
   wingamestorePageEntry,
   wingamestorePageOf,
-  type WingamestoreSweep,
 } from "./plan";
 
 /*
@@ -61,8 +60,8 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   const finalMinor = majorToMinor(Number(price[4]), region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
-  // A change signal, never written (listingIsSignalOnly): the listing has no regular price, so the
-  // signal is the price now and the discount percent, and the product page supplies the rest.
+  // Not on sale, the listed price is the regular price: an exact offer (`exactIds`). On sale, a
+  // change signal only (the listing has no regular price): the product page supplies the rest.
   return {
     productId,
     status: "priced",
@@ -94,19 +93,28 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
   return { offers, rejected, total: Number(total[1].replaceAll(",", "")) };
 }
 
-/** A listing page; page 1 plans every other page of the sweep from the listing's total. */
+/**
+ * A listing page and, while the listing's total says there are more, the next one. Pages are read
+ * one after another, never all planned at once: every planned page and product read gets a
+ * 30-minute ticket when its page is relayed, so a chain keeps the collector's queue at one listing
+ * page plus that page's product reads, however slow the home line is.
+ *
+ * Only page 1 reports the total to the engine (an empty page 1 of a non-empty listing is a block);
+ * a later page may come back empty when the listing shrinks during a sweep, which ends the chain.
+ * Products not on sale are exact (their listed price is the regular price, `exactIds`): only
+ * discounted ones need their product page.
+ */
 export function parseWingamestoreListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const { region: code, sweep, page } = wingamestorePageOf(entry.key);
   if (code !== region.code) throw new Error(`wingamestore entry ${entry.key} read for region ${region.code}`);
-  const parsed = parseWingamestorePage(html, region);
-  if (parsed.offers.length + parsed.rejected.length > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("wingamestore: oversized page", false);
-  const pages = Math.ceil(parsed.total / WINGAMESTORE_PAGE_SIZE);
+  const { total, ...parsed } = parseWingamestorePage(html, region);
+  const entries = parsed.offers.length + parsed.rejected.length;
+  if (entries > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("wingamestore: oversized page", false);
+  const pages = Math.ceil(total / WINGAMESTORE_PAGE_SIZE);
   if (pages > WINGAMESTORE_MAX_PAGES) throw new FetchFailure("wingamestore: page count too large", false);
-  return { ...parsed, next: page === 1 ? morePages(region, sweep, pages) : [] };
-}
-
-function morePages(region: Region, sweep: WingamestoreSweep, pages: number): PlanEntry[] {
-  return Array.from({ length: Math.max(0, pages - 1) }, (_, index) => wingamestorePageEntry(region, sweep, index + 2));
+  const exactIds = parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId);
+  const next = page < pages && entries > 0 ? [wingamestorePageEntry(region, sweep, page + 1)] : [];
+  return { ...parsed, ...(page === 1 && { total }), exactIds, next };
 }
 
 const LD_JSON = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;

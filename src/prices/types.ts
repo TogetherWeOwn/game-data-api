@@ -158,6 +158,14 @@ export type ListingParse = ParseResult & {
    * among this page's offers are ignored.
    */
   detailIds?: string[];
+  /**
+   * Signal-only stores (`listingIsSignalOnly`): offers on this page that the listing states in
+   * full, such as a product not on sale, whose listed price is its regular price. They are written
+   * from the listing like any listing offer and count as validated, so they need no product page
+   * read; every other offer stays a change signal. Ids that are not among this page's offers are
+   * ignored.
+   */
+  exactIds?: string[];
 };
 
 export interface CanaryResult {

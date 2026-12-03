@@ -19,11 +19,13 @@ const CANARY_PAGE_TRIES = 3;
 const CANARY_SLOT_MS = 6 * HOUR_MS;
 
 /**
- * Product page reads one listing page may ask for per sweep. Every read is a home-line page (~7 s,
- * 4 at once), and a page's product reads are ticketed when the page is relayed and must be read
- * within the ticket's 30 minutes: a full sweep is 87 pages + 261 product pages, ~10 minutes. The
- * first sweeps read every product once (~8.6k pages, about a week with the Specials sweeps' reads);
- * after that only new or changed products and the 28-day revalidation are read.
+ * Product page reads one listing page may ask for per sweep. Listing pages are chained (parse.ts),
+ * so a relayed page adds one listing page and at most this many product reads to the collector's
+ * queue; with 4 workers, 3 product reads per listing page keeps the queue from growing at any read
+ * latency, so no ticket waits long. Only discounted products need a page (~3.4k of 8.6k): the
+ * first full and Specials sweeps read ~360 a day, then only sales that start or change and the
+ * 28-day revalidation are read. A sale that ends needs no read: the listing then shows the product
+ * at its regular price, an exact offer.
  */
 export const WINGAMESTORE_DETAILS_PER_PAGE = 3;
 
@@ -87,18 +89,19 @@ export async function wingamestoreCanary(read: (entry: PlanEntry) => Promise<str
 }
 
 /**
- * The collector relays page-read's answer (the browser has followed any redirect). A listing or
- * product page is ok. An unknown or removed product redirects to the home page (or answers 404):
- * empty, so the product is not validated and goes stale. A rate limit, a server error, a redirect
- * that was not followed or a page without listing or product data (a challenge) is a block.
+ * The collector relays page-read's answer (the browser has followed any redirect). A listing page,
+ * a product page or the store's home page is a store answer (ok), and the parser judges it: an
+ * unknown or removed product lands on the home page, which the product parser rejects (the
+ * product is not validated and goes stale), while a listing that lands there fails as not a
+ * listing page. A missing page (404/410) is empty. A rate limit, a server error, a redirect that
+ * was not followed or any other page (a challenge) is a block.
  */
 export function classifyWingamestore(response: { status: number; location: string | null; body: string }): ResponseClass {
   const { status, body } = response;
   if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400)) return "blocked";
   if (status === 404 || status === 410) return "empty";
   if (status !== 200) return "broken";
-  if (body.includes('<span id="list-results-total">') || wingamestoreProductData(body) !== null) return "ok";
-  return HOME_PAGE.test(body) ? "empty" : "blocked";
+  return body.includes('<span id="list-results-total">') || wingamestoreProductData(body) !== null || HOME_PAGE.test(body) ? "ok" : "blocked";
 }
 
 /** The store's home page, where an unknown product id lands. */
@@ -108,10 +111,11 @@ const HOME_PAGE = /<body id="home-page"/;
  * WinGameStore: the store's public listing and product pages. It has no feed or JSON API, so the
  * pages are scraped, and scraping goes only through Camoufox on the owner's home line (page-read,
  * caller `game-data-api:PRICE-WINGAMESTORE`; AGENTS.md, Data sources). USD only. The listing shows
- * only the price now and the discount percent, so its entries are change signals
- * (`listingIsSignalOnly`): every new or changed product is read from its own page, which has the
- * regular price and a timed sale's end, and only that page's price is written. Full sweep (87
- * pages of 100) every 12 h and the Specials (34 pages) every 3 h: ~450 listing reads a day.
+ * only the price now and the discount percent. A product off sale is listed at its regular price,
+ * so it is written from the listing (`exactIds`); a discounted one is a change signal
+ * (`listingIsSignalOnly`) and is read from its own page, which has the regular price and a timed
+ * sale's end. Full sweep (87 pages of 100, chained) every 12 h and the Specials (34 pages) every
+ * 3 h: ~450 listing reads a day.
  */
 export const wingamestoreAdapter: ListingAdapter = {
   store: "wingamestore",

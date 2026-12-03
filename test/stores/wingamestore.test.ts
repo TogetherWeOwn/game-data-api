@@ -44,8 +44,12 @@ describe("wingamestore listing", () => {
     expect(parsed.rejected).toEqual([]);
     expect(parsed.offers).toHaveLength(10);
     expect(parsed.total).toBe(8626);
-    expect(parsed.next).toHaveLength(86);
-    expect(parsed.next![85]).toEqual(wingamestorePageEntry(us, "full", 87));
+    // Pages are chained: each page plans only the next one.
+    expect(parsed.next).toEqual([wingamestorePageEntry(us, "full", 2)]);
+    // Products not on sale are exact; discounted ones are signals for their product page.
+    expect(parsed.exactIds).toEqual(parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId));
+    expect(parsed.exactIds).toContain("18719");
+    expect(parsed.exactIds).not.toContain("6398");
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
     expect(byId.get("6398")).toMatchObject({
       status: "priced",
@@ -56,14 +60,21 @@ describe("wingamestore listing", () => {
     });
     expect(byId.get("8093")).toMatchObject({ finalMinor: 499, discountPercent: 90, meta: { title: ".hack//G.U. Last Recode" } });
     // Later pages plan nothing more.
-    expect(parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2)).next).toEqual([]);
+    const page2 = parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2));
+    expect(page2.next).toEqual([wingamestorePageEntry(us, "full", 3)]);
+    expect(page2.total).toBeUndefined();
+    expect(parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 87)).next).toEqual([]);
+    // A listing that shrank mid-sweep: an empty later page ends the chain.
+    const empty = all.replace(/<li id="searchpage[\s\S]*<\/ul>/, "</ul>");
+    expect(parseWingamestoreListing(empty, us, wingamestorePageEntry(us, "full", 5))).toMatchObject({ offers: [], next: [] });
   });
 
   it("reads the Specials as the HOT listing", () => {
     const parsed = parseWingamestoreListing(specials, us, wingamestorePageEntry(us, "hot", 1));
     expect(parsed.rejected).toEqual([]);
     expect(parsed.total).toBe(3393);
-    expect(parsed.next).toHaveLength(33);
+    expect(parsed.next).toEqual([wingamestorePageEntry(us, "hot", 2)]);
+    expect(parsed.exactIds).toEqual([]);
     expect(parsed.offers.every((offer) => offer.status === "priced" && offer.discountPercent > 0)).toBe(true);
   });
 
@@ -149,8 +160,11 @@ describe("wingamestore classify", () => {
     expect(classifyWingamestore(response(200, all))).toBe("ok");
     expect(classifyWingamestore(response(200, product8093))).toBe("ok");
     expect(classifyWingamestore(response(200, "<html><title>Just a moment...</title></html>"))).toBe("blocked");
-    // The browser followed an unknown product's redirect to the home page.
-    expect(classifyWingamestore(response(200, homePage))).toBe("empty");
+    // The browser followed an unknown product's redirect to the home page: a store answer, which the
+    // product parser rejects and the listing parser refuses.
+    expect(classifyWingamestore(response(200, homePage))).toBe("ok");
+    expect(parseWingamestoreProduct(homePage, us, detail("99999999")).rejected[0].reason).toBe("no product data on the page");
+    expect(() => parseWingamestoreListing(homePage, us, wingamestorePageEntry(us, "hot", 1))).toThrow("not a listing page");
     expect(classifyWingamestore(response(404))).toBe("empty");
     expect(classifyWingamestore(response(302, "", "https://www.wingamestore.com/"))).toBe("blocked");
     expect(classifyWingamestore(response(429))).toBe("blocked");
