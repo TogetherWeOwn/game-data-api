@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { version } from "../package.json";
 import worker from "../src/index";
+import { cachedPriceHealth, priceHealth, PRICE_HEALTH_TTL_MS } from "../src/prices/overview";
 
 const healthUrl = "https://game-data-api.test/v1/health";
 
@@ -23,7 +24,6 @@ describe("GET /v1/health", () => {
       state: "ok",
       last_checked_at: null,
       last_success_at: null,
-      refresh_units: 0,
       canary: { status: "pending", last_run_at: null, last_pass_at: null, streak_started_at: null, gate_opened_at: null },
     });
     expect(rest).toEqual({
@@ -52,7 +52,7 @@ describe("GET /v1/health", () => {
         .bind(Date.now() + 900_000, t),
     ]);
     try {
-      const body = (await (await exports.default.fetch(healthUrl)).json()) as { prices: Record<string, Record<string, unknown>> };
+      const body = { prices: (await priceHealth(env, Date.now())) as Record<string, Record<string, unknown>> };
       expect(body.prices.steam).toEqual({
         route: "store_api",
         fetch_step: "direct",
@@ -60,7 +60,6 @@ describe("GET /v1/health", () => {
         blocked_until: expect.any(String),
         last_checked_at: new Date(t + 60_000).toISOString(),
         last_success_at: new Date(t).toISOString(),
-        refresh_units: 2,
         canary: {
           status: "failing",
           last_run_at: new Date(t).toISOString(),
@@ -77,6 +76,23 @@ describe("GET /v1/health", () => {
         env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'"),
       ]);
     }
+  });
+
+  it("reads the price summary at most once per isolate per TTL", async () => {
+    let batches = 0;
+    const db = {
+      prepare: () => ({}),
+      batch: async () => {
+        batches += 1;
+        return [{ results: [] }, { results: [] }, { results: [] }];
+      },
+    } as unknown as D1Database;
+    const t = 1_000_000_000_000;
+    await cachedPriceHealth({ DB: db }, t);
+    await cachedPriceHealth({ DB: db }, t + PRICE_HEALTH_TTL_MS - 1);
+    expect(batches).toBe(1);
+    await cachedPriceHealth({ DB: db }, t + PRICE_HEALTH_TTL_MS);
+    expect(batches).toBe(2);
   });
 
   it("returns a reference ID and 503 when the database query fails", async () => {

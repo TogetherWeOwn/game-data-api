@@ -136,6 +136,12 @@ function parseSteamBatch(body: string, productIds: readonly string[], region: Re
 
 /** HOT products the canary prices: the head of Steam's own top sellers list. */
 export const STEAM_CANARY_HOT = 20;
+/**
+ * A known paid game every canary must price in USD (Cyberpunk 2077), so a response that prices
+ * only hardware or a few stray apps cannot pass. If Steam ever delists it, the canary fails loudly
+ * and the anchor is replaced.
+ */
+export const STEAM_CANARY_ANCHOR = "1091500";
 /** A top sellers page (100 rows, bundles skipped) returning fewer appids than this is broken. */
 const STEAM_CANARY_MIN_LISTED = 50;
 /** Below this share of priced or validly unpriced HOT products the price endpoint counts as broken. */
@@ -143,7 +149,8 @@ const STEAM_CANARY_MIN_PARSE_RATE = 0.8;
 
 /**
  * Live route canary (pipeline §3a) on the same direct storefront route the refreshes use: the top
- * sellers listing page, then its first HOT appids priced through batched appdetails in the US.
+ * sellers listing page, then its first HOT appids and the anchor game priced through one batched
+ * appdetails read in the US. `success: false` on a top seller counts as a failure.
  */
 async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const failures: string[] = [];
@@ -152,19 +159,28 @@ async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise
     failures.push(`top sellers listing returned ${listing.appids.length} appids`);
   }
   const hot = [...new Set(listing.appids)].slice(0, STEAM_CANARY_HOT);
-  if (hot.length === 0) {
-    return { failures, storeCalls: 1, productsChecked: 0 };
-  }
+  const ids = hot.includes(STEAM_CANARY_ANCHOR) ? hot : [...hot, STEAM_CANARY_ANCHOR];
   const us = STEAM_REGIONS[0];
-  const prices = parseSteamBatch(await read({ key: "steam:canary:hot", url: steamAdapter.batchUrl(hot, us) }), hot, us);
-  if (prices.offers.length / hot.length < STEAM_CANARY_MIN_PARSE_RATE) {
-    const reasons = prices.rejected.slice(0, 5).map((entry) => `${entry.productId}:${entry.reason}`);
-    failures.push(`HOT appdetails parse rate ${prices.offers.length}/${hot.length} (${reasons.join(", ")})`);
+  const prices = parseSteamBatch(await read({ key: "steam:canary:hot", url: steamAdapter.batchUrl(ids, us) }), ids, us);
+
+  const byId = new Map(prices.offers.map((offer) => [offer.productId, offer]));
+  const healthy = hot.filter((appid) => {
+    const status = byId.get(appid)?.status;
+    return status === "priced" || status === "no_price";
+  });
+  if (hot.length > 0 && healthy.length / hot.length < STEAM_CANARY_MIN_PARSE_RATE) {
+    const reasons = hot
+      .filter((appid) => !healthy.includes(appid))
+      .slice(0, 5)
+      .map((appid) => `${appid}:${byId.get(appid)?.status ?? prices.rejected.find((entry) => entry.productId === appid)?.reason}`);
+    failures.push(`HOT appdetails parse rate ${healthy.length}/${hot.length} (${reasons.join(", ")})`);
   }
-  if (!prices.offers.some((offer) => offer.status === "priced")) {
-    failures.push("HOT appdetails returned no priced product");
+  const anchor = byId.get(STEAM_CANARY_ANCHOR);
+  if (anchor?.status !== "priced") {
+    const reason = anchor?.status ?? prices.rejected.find((entry) => entry.productId === STEAM_CANARY_ANCHOR)?.reason;
+    failures.push(`anchor ${STEAM_CANARY_ANCHOR} not priced (${reason})`);
   }
-  return { failures, storeCalls: 2, productsChecked: hot.length };
+  return { failures, storeCalls: 2, productsChecked: ids.length };
 }
 
 export const STEAM_APPID = /^[1-9][0-9]{0,9}$/;

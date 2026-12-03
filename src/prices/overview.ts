@@ -9,7 +9,27 @@ interface CheckSummary {
   store: string;
   last_checked_at: number | null;
   last_success_at: number | null;
-  units: number;
+}
+
+/**
+ * GET /v1/health is public and uncached, and the price_check summary reads every refresh unit
+ * (about 770 rows for Steam alone). Each isolate reuses one summary for this long, so polling
+ * cannot multiply D1 reads.
+ */
+export const PRICE_HEALTH_TTL_MS = 60_000;
+let cached: { at: number; value: Promise<Record<string, unknown>> } | null = null;
+
+/** priceHealth shared by every request of this isolate for PRICE_HEALTH_TTL_MS; a failure is not kept. */
+export function cachedPriceHealth(env: Pick<WorkerEnv, "DB">, now: number): Promise<Record<string, unknown>> {
+  if (cached !== null && now >= cached.at && now - cached.at < PRICE_HEALTH_TTL_MS) {
+    return cached.value;
+  }
+  const entry = { at: now, value: priceHealth(env, now) };
+  cached = entry;
+  entry.value.catch(() => {
+    if (cached === entry) cached = null;
+  });
+  return entry.value;
 }
 
 interface HealthRow {
@@ -22,13 +42,12 @@ interface HealthRow {
  * Public price-route health for GET /v1/health, per store: when a refresh unit last succeeded,
  * the live canary and its 24 h ship gate, and block back-off. Times and states only, no prices
  * or failure text. Reads price_check (one row per store, region and refresh unit) and the
- * one-row-per-store canary and health tables.
+ * one-row-per-store canary and health tables; GET /v1/health goes through cachedPriceHealth.
  */
 export async function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
   const [checks, canaries, health] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT store, MAX(checked_at) AS last_checked_at, MAX(last_success_at) AS last_success_at, COUNT(*) AS units
-         FROM price_check GROUP BY store`,
+      "SELECT store, MAX(checked_at) AS last_checked_at, MAX(last_success_at) AS last_success_at FROM price_check GROUP BY store",
     ),
     env.DB.prepare("SELECT * FROM store_canary"),
     env.DB.prepare("SELECT store, state, blocked_until FROM store_health"),
@@ -52,7 +71,6 @@ export async function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
           ...(blocked ? { blocked_until: iso(block?.blocked_until) } : {}),
           last_checked_at: iso(check?.last_checked_at),
           last_success_at: iso(check?.last_success_at),
-          refresh_units: check?.units ?? 0,
           canary:
             adapter.canary === undefined
               ? null

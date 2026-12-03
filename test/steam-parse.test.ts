@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { displayToMinor, hundredthsToMinor, majorToMinor } from "../src/prices/money";
 import { ADAPTERS } from "../src/prices/engine";
-import { isKeyedSteamWebApi, readIsApiSellable } from "../src/prices/refresh";
+import { isKeyedSteamWebApi } from "../src/prices/refresh";
 import { parseSteamSearchPage, STEAM_REGIONS, steamAdapter } from "../src/prices/steam";
 import de from "./fixtures/steam-appdetails-de.json";
 import jp from "./fixtures/steam-appdetails-jp.json";
@@ -221,29 +221,52 @@ describe("steam canary", () => {
     expect(result.failures).toEqual([
       "top sellers listing returned 30 appids",
       expect.stringMatching(/^HOT appdetails parse rate 0\/20 \(2272360:currency_mismatch/),
-      "HOT appdetails returned no priced product",
+      "anchor 1091500 not priced (currency_mismatch)",
     ]);
   });
 
-  it("fails when Steam lists nothing", async () => {
+  it("fails when Steam lists nothing, still checking the anchor game", async () => {
     const { read, urls } = reader(listingBody([]), () => "{}");
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
-    expect(result).toEqual({ failures: ["top sellers listing returned 0 appids"], storeCalls: 1, productsChecked: 0 });
-    expect(urls).toHaveLength(1);
+    expect(result).toEqual({
+      failures: ["top sellers listing returned 0 appids", "anchor 1091500 not priced (missing)"],
+      storeCalls: 2,
+      productsChecked: 1,
+    });
+    expect(new URL(urls[1]).searchParams.get("appids")).toBe("1091500");
+  });
+
+  it("fails when only one HOT product is priced and the rest answer success: false", async () => {
+    const hot = top100.ids.slice(0, 20);
+    const { read } = reader(listingBody(top100.ids), (url) =>
+      hotBody(url.searchParams.get("appids")!.split(","), (appid) =>
+        appid === "1091500" ? (top100.regions.us as Record<string, unknown>)[appid] : { success: false },
+      ),
+    );
+    const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
+    expect(hot).toContain("1091500");
+    expect(result.failures).toEqual([expect.stringMatching(/^HOT appdetails parse rate 1\/20 \(2272360:unavailable/)]);
+  });
+
+  it("fails when HOT products parse but the anchor game is not priced", async () => {
+    const hot = top100.ids.filter((appid) => appid !== "1091500").slice(0, 20);
+    const { read, urls } = reader(listingBody([...hot, ...top100.ids.slice(40)]), (url) =>
+      hotBody(url.searchParams.get("appids")!.split(","), () => ({ success: true, data: [] })),
+    );
+    const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
+    expect(new URL(urls[1]).searchParams.get("appids")!.split(",")).toHaveLength(21);
+    expect(result).toEqual({ failures: ["anchor 1091500 not priced (no_price)"], storeCalls: 2, productsChecked: 21 });
   });
 });
 
 describe("keyed Steam Web API prices", () => {
-  it("are never api_sellable; the public storefront is", () => {
+  it("are recognised by host or key parameter; the public storefront is not keyed", () => {
     expect(isKeyedSteamWebApi("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}")).toBe(true);
     expect(isKeyedSteamWebApi("https://store.steampowered.com/api/appdetails?appids=1&key=abc")).toBe(true);
     expect(isKeyedSteamWebApi("https://store.steampowered.com/api/appdetails?appids=1&cc=us")).toBe(false);
     expect(isKeyedSteamWebApi("https://catalog.gog.com/v1/catalog?key=abc")).toBe(false);
     expect(isKeyedSteamWebApi("not a url")).toBe(false);
 
-    const storefront = [{ url: steamAdapter.batchUrl(["730"], region("us")) }];
-    expect(readIsApiSellable(steamAdapter, storefront)).toBe(true);
-    expect(readIsApiSellable(steamAdapter, [...storefront, { url: "https://api.steampowered.com/ISteamApps/x?key=k" }])).toBe(false);
   });
 
   it("no registered adapter prices through the keyed Web API", () => {

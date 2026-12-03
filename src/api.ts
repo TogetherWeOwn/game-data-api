@@ -40,7 +40,7 @@ import { isAccountId, isKeyId } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
 import { docsPage, openApiDocument } from "./openapi";
 import { isPlanId, PLANS } from "./plans";
-import { priceHealth } from "./prices/overview";
+import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
 
@@ -122,7 +122,7 @@ async function health(c: BaseContext): Promise<Response> {
     const [catalog, igdbDump, prices] = await Promise.all([
       catalogHealth(c.env),
       igdbDumpHealth(c.env),
-      priceHealth(c.env, Date.now()),
+      cachedPriceHealth(c.env, Date.now()),
     ]);
     return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices });
   } catch {

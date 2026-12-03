@@ -263,9 +263,9 @@ export function addRefreshDay(
 }
 
 /**
- * Prices read through the keyed Steam Web API (api.steampowered.com, or any request carrying a
- * `key` parameter to a Steam host) are never resold (legal doc, Steam limit 6): only the public
- * storefront endpoint is api_sellable.
+ * Whether a request went through the keyed Steam Web API (api.steampowered.com, or a `key`
+ * parameter to a Steam host). Prices read that way are never resold (legal doc, Steam limit 6), so
+ * the engine refuses to store them at all: they never reach D1, the R2 raw archive or the API.
  */
 export function isKeyedSteamWebApi(url: string): boolean {
   let parsed: URL;
@@ -275,18 +275,18 @@ export function isKeyedSteamWebApi(url: string): boolean {
     return false;
   }
   const host = parsed.hostname.toLowerCase();
-  const steamHost = host === "steampowered.com" || host.endsWith(".steampowered.com") || host.endsWith(".steamcommunity.com");
+  const steamHost = host === "steampowered.com" || host.endsWith(".steampowered.com") || host === "steamcommunity.com" || host.endsWith(".steamcommunity.com");
   return host === "api.steampowered.com" || (steamHost && parsed.searchParams.has("key"));
 }
 
-/** Whether one read's prices may be resold: the adapter allows it and no request was keyed. */
-export function readIsApiSellable(adapter: StoreAdapter, rawResponses: readonly { url: string }[]): boolean {
-  return adapter.apiSellable && !rawResponses.some((response) => isKeyedSteamWebApi(response.url));
+export class KeyedSteamWebApiRead extends Error {
+  constructor(store: string) {
+    super(`${store}: refusing to store prices read through the keyed Steam Web API`);
+  }
 }
 
 function offerBindings(
   adapter: StoreAdapter,
-  apiSellable: boolean,
   region: string,
   checkKey: string,
   offer: Offer,
@@ -309,7 +309,7 @@ function offerBindings(
     priced ? stateKey({ ...offer, saleEndsAt: null }) : stateKey(offer),
     adapter.route,
     adapter.fetchStep,
-    apiSellable ? 1 : 0,
+    adapter.apiSellable ? 1 : 0,
     sourceRef,
     checkKey,
     priced && offer.saleEndsAt === undefined ? 1 : 0,
@@ -369,6 +369,9 @@ export function parseConfirmed(text: string | null | undefined): ConfirmedMap {
  * adapters and the collector ingest all end here.
  */
 export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: ApplyInput): Promise<ApplyResult> {
+  if (input.rawResponses.some((response) => isKeyedSteamWebApi(response.url))) {
+    throw new KeyedSteamWebApiRead(adapter.store);
+  }
   const db = env.DB;
   const { offers } = input;
   const statements: D1PreparedStatement[] = [];
@@ -384,9 +387,8 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     }
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
-    const apiSellable = readIsApiSellable(adapter, input.rawResponses);
     for (const offer of offers) {
-      const bindings = offerBindings(adapter, apiSellable, input.region, input.checkKey, offer, input.fetchedAt, sourceRef);
+      const bindings = offerBindings(adapter, input.region, input.checkKey, offer, input.fetchedAt, sourceRef);
       statements.push(snapshot.bind(...bindings), upsert.bind(...bindings));
     }
   }
