@@ -1,6 +1,6 @@
 import { IGDB_URL } from "../catalog/attribution";
 import { PLANS, type Plan, type PlanId } from "../plans";
-import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { COMPANY, CONTACT_EMAIL, EXAMPLE_GAME, html, igdbGameLink, page, type SafeHtml } from "./html";
 
 /** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
@@ -28,7 +28,7 @@ function planCards(options: PricingOptions): SafeHtml {
   return html`<div class="grid">${publicPlans().map(
     (plan) => html`<section class="card plan" aria-labelledby="plan-${plan.id}">
       <h3 id="plan-${plan.id}">${plan.name}</h3>
-      <p class="price">${plan.id === "free" ? "$0" : options.amounts[plan.id] ?? "Price shown at checkout"}</p>
+      <p class="price">${plan.id === "free" ? "$0" : options.amounts[plan.id] ?? (options.selfServe ? "Price shown at checkout" : "Contact us for pricing")}</p>
       <ul>
         <li>${number.format(plan.monthlyQuota)} requests a month</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
@@ -39,22 +39,20 @@ function planCards(options: PricingOptions): SafeHtml {
   )}</div>`;
 }
 
-const SAMPLE_GAME_IGDB_URL = "https://www.igdb.com/games/counter-strike-2";
-
 function sampleMapping(origin: string): SafeHtml {
   return html`<section class="card" aria-labelledby="sample">
     <h3 id="sample">Example: one game across stores</h3>
     <pre><code>curl -H "Authorization: Bearer $GDA_KEY" \\
-  ${origin}/v1/games/external/steam/730
+  ${origin}/v1/games/external/steam/${EXAMPLE_GAME.steamAppId}
 
 {
   "data": {
-    "id": "6f1c…",
-    "slug": "counter-strike-2",
-    "external_ids": { "steam": ["730"], "igdb": ["…"] }
+    "id": "…",
+    "slug": "${EXAMPLE_GAME.slug}",
+    "external_ids": { "steam": ["${EXAMPLE_GAME.steamAppId}"], "gog": ["…"], "igdb": ["…"] }
   }
 }</code></pre>
-    <p>${igdbGameLink(SAMPLE_GAME_IGDB_URL)}</p>
+    <p>${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</p>
   </section>`;
 }
 

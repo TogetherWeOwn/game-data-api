@@ -1,6 +1,6 @@
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
-import { html, page, type SafeHtml } from "./html";
+import { EXAMPLE_GAME, html, igdbGameLink, page, type SafeHtml } from "./html";
 
 interface Parameter {
   name: string;
@@ -23,6 +23,11 @@ interface Operation {
 const METHODS = ["get", "post", "patch", "delete"] as const;
 /** Public routes worth documenting for customers; the rest without an API key are internal. */
 const PUBLIC_PATHS = new Set(["/v1/health", "/v1/plans", "/v1/openapi.json"]);
+/**
+ * API-key operations that need the internal `display` entitlement for every request, so no
+ * public plan can call them. Kept in step with the route table by a test.
+ */
+export const INTERNAL_OPERATIONS = new Set(["GET /v1/games"]);
 
 export interface DocOperation {
   method: string;
@@ -40,6 +45,7 @@ export function customerOperations(document = openApiDocument()): DocOperation[]
       if (!operation) continue;
       const usesKey = operation.security?.some((scheme) => "apiKey" in scheme) === true;
       if (!usesKey && !PUBLIC_PATHS.has(path)) continue;
+      if (INTERNAL_OPERATIONS.has(`${method.toUpperCase()} ${path}`)) continue;
       out.push({ method: method.toUpperCase(), path, operation, auth: usesKey ? "key" : "none" });
     }
   }
@@ -87,12 +93,13 @@ function quickStart(origin: string): SafeHtml {
     <li>Save it in your shell: <code>export GDA_KEY=gda_...</code></li>
     <li>Call the API:</li>
   </ol>
+  <p>The examples use Steam app ${EXAMPLE_GAME.steamAppId}. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</p>
   <pre><code># Map a game across stores by its Steam app ID
-curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/games/external/steam/730
+curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/games/external/steam/${EXAMPLE_GAME.steamAppId}
 
 # Current Steam price in the US, and its price history
-curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/730?region=us"
-curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/730/history?region=us"
+curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${EXAMPLE_GAME.steamAppId}?region=us"
+curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${EXAMPLE_GAME.steamAppId}/history?region=us"
 
 # Our Global popularity ranks
 curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/ranks?limit=10"
@@ -100,7 +107,7 @@ curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/ranks?limit=10"
 # Your quota and rate limit (free: does not spend quota)
 curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage</code></pre>
   <h3>Limits and errors</h3>
-  <p>Every response carries <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Over a limit you get <code>429</code> with <code>Retry-After</code>. Errors are JSON: <code>{"error": {"code", "message", "referenceId"}}</code>.</p>
+  <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Over a limit you get <code>429</code> with <code>Retry-After</code>. Errors are JSON: <code>{"error": {"code", "message", "referenceId"}}</code>.</p>
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>

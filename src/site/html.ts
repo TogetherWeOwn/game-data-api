@@ -36,6 +36,9 @@ export function raw(value: string): SafeHtml {
 }
 
 export const COMPANY = "TWO Gaming LLC";
+
+/** The game used in examples: priced on Steam in every region we read. */
+export const EXAMPLE_GAME = { steamAppId: "1091500", slug: "cyberpunk-2077", igdbUrl: "https://www.igdb.com/games/cyberpunk-2077" } as const;
 export const CONTACT_EMAIL = "api@togetherweown.com";
 
 /**
@@ -85,6 +88,7 @@ export function page(options: PageOptions, body: SafeHtml): Response {
   ${options.script ? html`<script type="module" src="${options.script}"></script>` : ""}
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to main content</a>
   <header class="site-header">
     <a class="brand" href="/">Game Data API</a>
     <nav aria-label="Main">${nav}</nav>

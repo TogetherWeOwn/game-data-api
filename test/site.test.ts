@@ -1,6 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { customerOperations, docsPage } from "../src/site/docs";
+import { routes } from "../src/api";
+import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, publicPlans } from "../src/site/pages";
 
@@ -35,8 +36,8 @@ describe("public site pages", () => {
 
   it("links the example game to IGDB and sells only our own data", async () => {
     const body = await (await get("/")).text();
-    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/counter-strike-2">View on IGDB.com</a>');
-    expect(body).toContain(`${origin}/v1/games/external/steam/730`);
+    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/cyberpunk-2077">View on IGDB.com</a>');
+    expect(body).toContain(`${origin}/v1/games/external/steam/1091500`);
     expect(body).not.toMatch(/summary|genres|cover_url/);
   });
 
@@ -46,7 +47,7 @@ describe("public site pages", () => {
     for (const name of ["Free", "Starter", "Pro", "Business"]) expect(body).toContain(`>${name}</h3>`);
     expect(body).not.toContain("Internal");
     expect(body).toContain("250,000 requests a month");
-    expect(body).toContain("Price shown at checkout");
+    expect(body).toContain("Contact us for pricing");
     expect(body).toContain('href="/contact">Contact us');
   });
 
@@ -54,6 +55,7 @@ describe("public site pages", () => {
     const options = { amounts: { starter: "$49 / month" }, selfServe: true };
     const pricing = await pricingPage(options).text();
     expect(pricing).toContain("$49 / month");
+    expect(pricing).toContain("Price shown at checkout");
     expect(pricing).toContain('href="/signup">Get a free key');
     expect(pricing).toContain('href="/signup?plan=pro">Choose Pro');
     expect(await landingPage(origin, options).text()).toContain('href="/signup">Get a free API key');
@@ -75,6 +77,10 @@ describe("docs page", () => {
     const body = await response.text();
     expect(body).toContain("<h2 id=\"quick-start\">Quick start</h2>");
     expect(body).toContain(`curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage`);
+    expect(body).toContain(`"${origin}/v1/prices/steam/1091500?region=us"`);
+    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/cyberpunk-2077">View on IGDB.com</a>');
+    expect(body).toContain('<a class="skip-link" href="#main">');
+    expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');
     expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
     expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');
     expect(body).toContain("<code>region</code>");
@@ -82,6 +88,16 @@ describe("docs page", () => {
     expect(body).not.toContain("/v1/ingest");
     expect(body).not.toContain("/v1/billing/webhook");
     expect(body).not.toContain("/v1/ranks/status");
+  });
+
+  it("leaves out every route that needs the internal display entitlement", () => {
+    const documented = new Set(customerOperations().map((op) => `${op.method} ${op.path}`));
+    const internal = routes
+      .filter((route) => route.auth === "key" && route.entitlement)
+      .map((route) => `${route.method} ${route.pattern.replace(/:(\w+)/g, "{$1}")}`);
+    expect(internal.length).toBeGreaterThan(0);
+    expect(internal.sort()).toEqual([...INTERNAL_OPERATIONS].sort());
+    for (const op of internal) expect(documented.has(op)).toBe(false);
   });
 
   it("keeps only API-key operations and the documented public ones", () => {

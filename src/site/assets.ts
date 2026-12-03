@@ -63,6 +63,9 @@ input[type="email"], input[type="text"], input[type="password"] {
 input:user-invalid { border-color: #d33; }
 .secret { font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
 [hidden] { display: none !important; }
+.skip-link { position: absolute; left: 0.5rem; top: -3rem; padding: 0.5rem 0.75rem; background: var(--card); border: 1px solid var(--line); border-radius: 0.4rem; }
+.skip-link:focus-visible { top: 0.5rem; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 `;
 
 export function assetResponse(body: string, contentType: string): Response {
