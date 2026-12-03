@@ -238,8 +238,20 @@ export async function refreshListingEntry(
     message.kind === "price.listing" ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}` : null;
   if (message.kind === "price.listing" && dispatchName !== null) {
     const detailRequest = adapter.mode === "listing" ? adapter.detailRequest?.bind(adapter) : undefined;
-    const details = detailRequest ? (await changedCandidates(db, adapter.store, region.code, parsed.offers)).map((id) => detailRequest(id, region)) : [];
     const next = parsed.next ?? [];
+    // One read per detail key: products of one game map to the same detail, and a detail this
+    // entry is (a recheck reading details as listing pages) or already queues as `next` is skipped.
+    const planned = new Set([entry.key, ...next.map((page) => page.key)]);
+    const details = detailRequest
+      ? [
+          ...new Map(
+            (await changedCandidates(db, adapter.store, region.code, parsed.offers))
+              .map((id) => detailRequest(id, region))
+              .filter((detail) => !planned.has(detail.key))
+              .map((detail) => [detail.key, detail]),
+          ).values(),
+        ]
+      : [];
     if (next.length > 0 || details.length > 0) {
       // Merged into any unsent payload of this page and sweep: an earlier read that failed before
       // committing keeps its intents, and this read adds its own.

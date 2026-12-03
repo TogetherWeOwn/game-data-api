@@ -1,0 +1,84 @@
+{
+ "items": [
+  {
+   "slug": "populous-the-beginning",
+   "title": "Populous™: The Beginning",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "populous",
+   "tier": "Tier4",
+   "releaseDate": "1998-11-30T00:00:00.000Z"
+  },
+  {
+   "slug": "simcity-4",
+   "title": "SimCity 4",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$19.99",
+    "displayTotalWithDiscount": "$4.99",
+    "discountPercentage": 75,
+    "currency": "USD"
+   },
+   "franchiseSlug": "simcity",
+   "tier": "Tier4",
+   "releaseDate": "2003-09-22T00:00:00.000Z"
+  },
+  {
+   "slug": "jade-empire",
+   "title": "Jade Empire™: Special Edition",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$14.99",
+    "displayTotalWithDiscount": "$3.74",
+    "discountPercentage": 75,
+    "currency": "USD"
+   },
+   "franchiseSlug": "jade-empire",
+   "tier": "Tier4",
+   "releaseDate": "2005-04-12T00:00:00.000Z"
+  },
+  {
+   "slug": "medal-of-honor-airborne",
+   "title": "Medal of Honor Airborne™",
+   "isFreeToPlay": false,
+   "price": {},
+   "franchiseSlug": "medal-of-honor",
+   "tier": "Tier4",
+   "releaseDate": "2007-09-07T00:00:00.000Z"
+  },
+  {
+   "slug": "peggle-nights",
+   "title": "Peggle® Nights",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "peggle",
+   "tier": "Tier4",
+   "releaseDate": "2007-09-16T09:00:14.000Z"
+  },
+  {
+   "slug": "crysis",
+   "title": "Crysis",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$19.99",
+    "displayTotalWithDiscount": "$19.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "crysis",
+   "tier": "Tier4",
+   "releaseDate": "2007-11-16T00:00:00.000Z"
+  }
+ ],
+ "totalItems": 83
+}

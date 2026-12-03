@@ -1,0 +1,79 @@
+{
+ "items": [
+  {
+   "slug": "big-money",
+   "title": "Big Money™",
+   "isFreeToPlay": false,
+   "price": {},
+   "franchiseSlug": "big-money",
+   "tier": "Tier4",
+   "releaseDate": "2002-06-04"
+  },
+  {
+   "slug": "simcity-4",
+   "title": "SimCity 4",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "19,99 €",
+    "displayTotalWithDiscount": "4,99 €",
+    "discountPercentage": 75,
+    "currency": "EUR"
+   },
+   "franchiseSlug": "simcity",
+   "tier": "Tier4",
+   "releaseDate": "2003-09-22T00:00:00.000Z"
+  },
+  {
+   "slug": "insaniquarium",
+   "title": "Insaniquarium™",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "4,99 €",
+    "displayTotalWithDiscount": "0,99 €",
+    "discountPercentage": 80,
+    "currency": "EUR"
+   },
+   "franchiseSlug": "insaniquarium",
+   "tier": "Tier4",
+   "releaseDate": "2004-09-01T00:00:00.000Z"
+  },
+  {
+   "slug": "medal-of-honor-pacific-assault",
+   "title": "Medal of Honor Pacific Assault",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "9,99 €",
+    "displayTotalWithDiscount": "4,99 €",
+    "discountPercentage": 50,
+    "currency": "EUR"
+   },
+   "franchiseSlug": "medal-of-honor",
+   "tier": "Tier4",
+   "releaseDate": "2004-11-04T00:00:00.000Z"
+  },
+  {
+   "slug": "jade-empire",
+   "title": "Jade Empire™: Special Edition",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "14,99 €",
+    "displayTotalWithDiscount": "3,74 €",
+    "discountPercentage": 75,
+    "currency": "EUR"
+   },
+   "franchiseSlug": "jade-empire",
+   "tier": "Tier4",
+   "releaseDate": "2005-04-12T00:00:00.000Z"
+  },
+  {
+   "slug": "feeding-frenzy",
+   "title": "Feeding Frenzy",
+   "isFreeToPlay": false,
+   "price": null,
+   "franchiseSlug": "feeding-frenzy",
+   "tier": "Tier4",
+   "releaseDate": "2006-03-09T16:00:00.000+01:00"
+  }
+ ],
+ "totalItems": 204
+}
