@@ -1,4 +1,4 @@
-import { resolveCatalogGames, type CatalogHint } from "../stores/catalog-map";
+import { resolveCatalogMatches, reviewStatements, storePlatform, type CatalogHint } from "../stores/catalog-map";
 import { normalizeExternalId, type ResellerLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -10,8 +10,8 @@ const judgedHere = (externalId: string, judgedAt: string) => `EXISTS (SELECT 1 F
 
 /**
  * Links reseller products (GMG, 2Game) to catalog games from the hints the store gives: the Steam
- * app id it lists, else a title (resolveCatalogGames decides, and leaves anything ambiguous
- * unmapped). Only products with a hint are judged: one that resolves to nothing (including a hint
+ * app id it lists, else a title (resolveCatalogMatches decides, and leaves anything ambiguous
+ * unmapped, on the review list). Only products with a hint are judged: one that resolves to nothing (including a hint
  * with no evidence, such as an add-on) loses a link an earlier run inferred, while a product
  * without a hint keeps whatever it has. An unchanged result writes no rows.
  *
@@ -33,7 +33,7 @@ export async function linkResellerProducts(
   for (let start = 0; start < ids.length; start += CHUNK) {
     const chunk = ids.slice(start, start + CHUNK);
     const inChunk = new Set(chunk);
-    const mapped = await resolveCatalogGames(db, valid.filter((hint) => inChunk.has(hint.productId)));
+    const { mapped, ambiguous } = await resolveCatalogMatches(db, valid.filter((hint) => inChunk.has(hint.productId)), storePlatform(provider));
     const existing = await db
       .prepare("SELECT external_id, game_id FROM game_external_ids WHERE provider = ?1 AND external_id IN (SELECT value FROM json_each(?2))")
       .bind(provider, JSON.stringify(chunk))
@@ -42,7 +42,7 @@ export async function linkResellerProducts(
     const writes: { external_id: string; game_id: string }[] = [];
     const unlinks: string[] = [];
     for (const productId of chunk) {
-      const gameId = mapped.get(productId);
+      const gameId = mapped.get(productId)?.gameId;
       if (gameId === undefined) {
         outcome.unmatched += 1;
         if (current.has(productId)) unlinks.push(productId);
@@ -51,7 +51,12 @@ export async function linkResellerProducts(
       outcome.linked += 1;
       if (current.get(productId) !== gameId) writes.push({ external_id: productId, game_id: gameId });
     }
-    if (writes.length === 0 && unlinks.length === 0) continue;
+    // Ambiguous products join the review list whether or not any link changes.
+    const review = reviewStatements(db, provider, chunk, ambiguous, at);
+    if (writes.length === 0 && unlinks.length === 0) {
+      if (review.length > 0) await db.batch(review);
+      continue;
+    }
     const changed = [...writes.map((write) => write.external_id), ...unlinks].map((id) => ({ id, at: at(id) }));
     const [, written, unlinked] = await db.batch([
       db
@@ -77,6 +82,7 @@ export async function linkResellerProducts(
              WHERE ${judgedHere("gone.value->>'id'", "gone.value->>'at'")})`,
         )
         .bind(provider, JSON.stringify(unlinks.map((id) => ({ id, at: at(id) })))),
+      ...review,
     ]);
     outcome.written += written.meta.changes;
     outcome.unlinked += unlinked.meta.changes;

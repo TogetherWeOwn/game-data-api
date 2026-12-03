@@ -38,6 +38,8 @@ export interface CatalogHint {
    * titles are their only evidence (DreamGame), where "Game+" must not reach "Game" by its slug.
    */
   exactTitle?: boolean;
+  /** The store's edition name for this product, stripped from the title as a last resort. */
+  edition?: string;
 }
 
 export interface PricedOffer {

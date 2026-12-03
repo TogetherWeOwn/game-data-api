@@ -1,5 +1,6 @@
-import type { CatalogHint } from "../prices/types";
+import type { CatalogHint, OfferMeta } from "../prices/types";
 import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
+import { titleVariants, type VariantMethod } from "./title-variants";
 
 /**
  * What a reseller tells us about one of its products that can tie it to a catalog game. IGDB has
@@ -9,6 +10,8 @@ import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
 export type { CatalogHint };
 
 const BATCH = 500;
+/** More same-name games than this are not worth a decision: the title says too little. */
+export const MAX_CANDIDATES = 8;
 /** Longer merge chains are treated as broken and left unmapped. */
 export const MAX_MERGE_HOPS = 32;
 
@@ -105,19 +108,87 @@ function prefixed(prefix: string, found: Matches): Matches {
 }
 
 /**
+ * The hint of a store whose titles are its only evidence: games and editions by title (an edition,
+ * failing its own name, by its base game's); anything else is judged with no evidence, which drops
+ * a link an earlier read made.
+ */
+export function titleHint(productId: string, meta: OfferMeta | undefined): CatalogHint | null {
+  if (meta === undefined) return null;
+  if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined) return { productId };
+  return { productId, title: meta.title, edition: meta.edition };
+}
+
+/** What the store sells on: same-name games that do not run there are not the product. */
+export type Platform = "pc" | "mac";
+
+const PLATFORM_NAMES: Record<Platform, string> = { pc: "PC (Microsoft Windows)", mac: "Mac" };
+
+/** The platform a listing-linked store sells for. */
+export function storePlatform(store: string): Platform {
+  return store === "macgamestore" ? "mac" : "pc";
+}
+
+/** How a product's game was found. */
+export type MatchMethod = "id" | "title" | VariantMethod | "platform";
+
+export interface Resolution {
+  /** Product id → its one catalog game. */
+  mapped: Map<string, { gameId: string; method: MatchMethod }>;
+  /**
+   * Products whose best evidence names 2..MAX_CANDIDATES games the platform does not separate:
+   * left unmapped, listed for review with their candidates.
+   */
+  ambiguous: Map<string, { title: string; candidates: string[] }>;
+}
+
+const GAME_PLATFORMS_SQL = `SELECT games.id AS key, games.id AS game_id, games.display_source AS source,
+    games.display_metadata->>'$.platforms' AS platforms
+  FROM json_each(?) AS keys JOIN games ON games.id = keys.value`;
+
+/** Candidate games that run on `platform`. Store-only Steam and GOG records run on PC. */
+async function onPlatform(db: D1Database, platform: Platform, gameIds: Iterable<string>): Promise<Set<string>> {
+  const found = await rows(db, GAME_PLATFORMS_SQL, [...new Set(gameIds)]) as (Row & { source: string; platforms: string | null })[];
+  const wanted = PLATFORM_NAMES[platform];
+  return new Set(found.filter((row) => {
+    if (platform === "pc" && (row.source === "steam" || row.source === "gog")) return true;
+    try {
+      const platforms: unknown = row.platforms === null ? [] : JSON.parse(row.platforms);
+      return Array.isArray(platforms) && platforms.includes(wanted);
+    } catch {
+      return false;
+    }
+  }).map((row) => row.game_id));
+}
+
+/**
  * Product id → catalog game id, for products whose evidence points at exactly one game. Id
  * evidence (Steam app ids, IGDB ids) decides when the catalog knows any of the product's ids;
  * conflicting ids, or one whose merge chain never ends, leave the product unmapped rather than
  * falling back to titles. The rest stay unmapped.
  */
-export async function resolveCatalogGames(db: D1Database, hints: readonly CatalogHint[]): Promise<Map<string, string>> {
-  const products = new Map<string, { ids: Set<string>; titles: Set<string>; exact: boolean }>();
+export async function resolveCatalogGames(db: D1Database, hints: readonly CatalogHint[], platform: Platform = "pc"): Promise<Map<string, string>> {
+  const { mapped } = await resolveCatalogMatches(db, hints, platform);
+  return new Map([...mapped].map(([productId, match]) => [productId, match.gameId]));
+}
+
+/**
+ * resolveCatalogGames with how each product matched, and the products left ambiguous. Titles
+ * only decide for products with no id the catalog knows:
+ * 1. the title's own name (or slug, unless `exactTitle`);
+ * 2. if that finds nothing, the title without marks and store tags, then without its edition
+ *    (src/stores/title-variants.ts), by name only;
+ * 3. when the first tier that finds anything finds several games, only those on `platform`.
+ * Anything still naming more than one game stays unmapped.
+ */
+export async function resolveCatalogMatches(db: D1Database, hints: readonly CatalogHint[], platform: Platform = "pc"): Promise<Resolution> {
+  const products = new Map<string, { ids: Set<string>; titles: Set<string>; exact: boolean; edition?: string }>();
   for (const hint of hints) {
     const product = products.get(hint.productId) ?? { ids: new Set(), titles: new Set(), exact: false };
     if (hint.exactTitle) product.exact = true;
     if (hint.steamAppId) product.ids.add(`steam:${hint.steamAppId}`);
     if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
     if (hint.title && searchName(hint.title)) product.titles.add(hint.title);
+    if (hint.edition) product.edition = hint.edition;
     products.set(hint.productId, product);
   }
   const all = [...products.values()];
@@ -145,15 +216,89 @@ export async function resolveCatalogGames(db: D1Database, hints: readonly Catalo
     return [...(byName.games.get(searchName(title)) ?? []), ...(slug ? (bySlug.games.get(slug) ?? []) : [])];
   };
 
-  const mapped = new Map<string, string>();
+  const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
+  // Title-only products their own titles left with no game, or with several.
+  const unmatched: string[] = [];
+  const several = new Map<string, { candidates: Set<string>; method: MatchMethod }>();
   for (const [productId, product] of products) {
     const knownIds = [...product.ids].filter((id) => ids.found.has(id));
     if (knownIds.some((id) => !ids.games.has(id))) continue;
-    const candidates = knownIds.length > 0
-      ? new Set(knownIds.flatMap((id) => [...(ids.games.get(id) ?? [])]))
-      : new Set([...product.titles].flatMap((title) => titleGames(title, product.exact)));
+    if (knownIds.length > 0) {
+      const game = only(new Set(knownIds.flatMap((id) => [...(ids.games.get(id) ?? [])])));
+      if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method: "id" });
+      continue;
+    }
+    const candidates = new Set([...product.titles].flatMap((title) => titleGames(title, product.exact)));
     const game = only(candidates);
-    if (game !== undefined) mapped.set(productId, game);
+    if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method: "title" });
+    else if (candidates.size > 1) several.set(productId, { candidates, method: "title" });
+    else if (product.titles.size > 0) unmatched.push(productId);
   }
-  return mapped;
+
+  // Tier 2: cleaned titles, then edition bases, by name.
+  const variants = new Map(unmatched.map((productId) => {
+    const product = products.get(productId)!;
+    return [productId, [...product.titles].flatMap((title) => titleVariants(title, product.edition))];
+  }));
+  const byVariant = await matches(db, NAME_SQL, [...variants.values()].flatMap((list) => list.map((variant) => variant.name)));
+  for (const [productId, list] of variants) {
+    for (const method of ["cleaned", "edition_base"] as const) {
+      const candidates = new Set(list.filter((variant) => variant.method === method).flatMap((variant) => [...(byVariant.games.get(variant.name) ?? [])]));
+      if (candidates.size === 0) continue;
+      const game = only(candidates);
+      if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method });
+      else several.set(productId, { candidates, method });
+      break;
+    }
+  }
+
+  // Tier 3: several games of that name; keep those on the store's platform.
+  const open = [...several].filter(([, entry]) => entry.candidates.size <= MAX_CANDIDATES);
+  const runs = await onPlatform(db, platform, open.flatMap(([, entry]) => [...entry.candidates]));
+  for (const [productId, entry] of open) {
+    const game = only(new Set([...entry.candidates].filter((candidate) => runs.has(candidate))));
+    if (game !== undefined) {
+      resolution.mapped.set(productId, { gameId: game, method: "platform" });
+      continue;
+    }
+    const title = [...products.get(productId)!.titles][0];
+    resolution.ambiguous.set(productId, { title, candidates: [...entry.candidates].sort() });
+  }
+  return resolution;
+}
+
+/**
+ * Keeps catalog_map_review in step with one judgement of `judged` products (all from one store):
+ * ambiguous ones are listed with their candidates, the rest leave the list. `at` is when each
+ * product's evidence was observed; an older judgement changes nothing a newer one wrote. The list
+ * is advisory and never links anything: a delayed read may list a product its newer read cleared,
+ * until the next sweep judges it again.
+ */
+export function reviewStatements(
+  db: D1Database,
+  provider: string,
+  judged: readonly string[],
+  ambiguous: Resolution["ambiguous"],
+  at: (productId: string) => number,
+): D1PreparedStatement[] {
+  const listed = [...ambiguous].map(([id, entry]) => ({ id, title: entry.title, candidates: JSON.stringify(entry.candidates), at: at(id) }));
+  const cleared = judged.filter((id) => !ambiguous.has(id)).map((id) => ({ id, at: at(id) }));
+  const statements: D1PreparedStatement[] = [];
+  if (listed.length > 0) {
+    statements.push(db.prepare(
+      `INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
+       SELECT ?1, value->>'id', value->>'title', value->>'candidates', value->>'at' FROM json_each(?2) WHERE true
+       ON CONFLICT (provider, external_id) DO UPDATE SET title = excluded.title, candidates = excluded.candidates,
+         observed_at = excluded.observed_at
+       WHERE excluded.observed_at >= catalog_map_review.observed_at
+         AND (catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates)`,
+    ).bind(provider, JSON.stringify(listed)));
+  }
+  if (cleared.length > 0) {
+    statements.push(db.prepare(
+      `DELETE FROM catalog_map_review WHERE provider = ?1 AND external_id IN (SELECT value->>'id' FROM json_each(?2))
+         AND observed_at <= (SELECT value->>'at' FROM json_each(?2) WHERE value->>'id' = catalog_map_review.external_id)`,
+    ).bind(provider, JSON.stringify(cleared)));
+  }
+  return statements;
 }

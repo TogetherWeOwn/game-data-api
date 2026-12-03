@@ -1,3 +1,4 @@
+import { titleHint } from "../catalog-map";
 import { FetchFailure, type CanaryResult, type ListingAdapter, type ListingParse, type PlanEntry, type Region } from "../../prices/types";
 import { classifyUbisoftResponse, parseUbisoftListing } from "./parse";
 import { UBISOFT_CONFIG_ENTRY, extractUbisoftSearchConfig, ubisoftIndexEntries, ubisoftListingPlan } from "./plan";
@@ -99,6 +100,8 @@ export function createUbisoftAdapter(options: { regions?: readonly Region[] } = 
     productIdPattern: UBISOFT_PRODUCT_ID,
     productUrl: ubisoftProductUrl,
     canary: (read) => ubisoftCanary(read),
+    // Titles are the only evidence (src/stores/catalog-map.ts).
+    catalogHint: titleHint,
   };
 }
 

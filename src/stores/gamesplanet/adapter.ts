@@ -66,8 +66,8 @@ export const gamesplanetAdapter: ListingAdapter = {
   // The Steam app id bridges to the catalog; a sub or bundle is several games, so it is judged unmatched.
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game") return { productId };
+    if (meta.kind !== "game" && meta.kind !== "edition") return { productId };
     if (meta.steamAppId === undefined && meta.title === undefined) return null;
-    return { productId, steamAppId: meta.steamAppId, title: meta.title };
+    return { productId, steamAppId: meta.steamAppId, title: meta.title, edition: meta.edition };
   },
 };

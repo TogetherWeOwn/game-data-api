@@ -332,7 +332,7 @@ export async function refreshListingEntry(
   // Stores IGDB has no ids for link their games to the catalog from full sweeps (#10).
   if (message.kind === "price.listing" && message.sweep === "full" && isStoreLinkedProvider(adapter.store)) {
     try {
-      await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers));
+      await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers), fetchedAt);
     } catch (error) {
       // A catalog link is never worth losing a price read over; the next full sweep retries it.
       console.log({ event: "store_link_failed", store: adapter.store, key: entry.key, error: String(error) });
