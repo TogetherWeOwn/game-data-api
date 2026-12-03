@@ -79,6 +79,12 @@ const priceErrors = {
   "404": { description: "Unknown store (`unknown_store`) or nothing tracked (`not_tracked`).", content: jsonContent(ref("Error")) },
 };
 
+/** A server-rendered HTML page of the public site. */
+const sitePage = (summary: string) => ({
+  summary,
+  tags: ["site"],
+  responses: { "200": { description: "HTML page", content: { "text/html": { schema: { type: "string" } } } } },
+});
 const body = (schema: unknown, required = true) => ({ requestBody: { required, content: jsonContent(schema) } });
 const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
@@ -226,12 +232,14 @@ export function openApiDocument() {
       },
     },
     paths: {
-      "/docs": {
-        get: {
-          summary: "API documentation and data attribution",
-          responses: { "200": { description: "Documentation page", content: { "text/html": { schema: { type: "string" } } } } },
-        },
-      },
+      "/docs": { get: sitePage("API documentation and data attribution") },
+      "/": { get: sitePage("Landing page with pricing") },
+      "/pricing": { get: sitePage("Plans and limits") },
+      "/about": { get: sitePage("About and data sources") },
+      "/contact": { get: sitePage("Contact") },
+      "/terms": { get: sitePage("API Terms (draft)") },
+      "/privacy": { get: sitePage("Privacy notice (draft)") },
+      "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {

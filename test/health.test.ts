@@ -126,7 +126,7 @@ describe("GET /v1/health", () => {
 });
 
 it("returns JSON and a reference ID for unknown routes", async () => {
-  const response = await exports.default.fetch("https://game-data-api.test/");
+  const response = await exports.default.fetch("https://game-data-api.test/no-such-page");
 
   expect(response.status).toBe(404);
   const referenceId = response.headers.get("X-Request-Id");
