@@ -1,22 +1,17 @@
 import { HttpError, json } from "../http";
 import { igdbImagePath, isIgdbImageId } from "../images/model";
-import { requireEntitlement, type Route, type RouteContext } from "../routes";
+import type { Route, RouteContext } from "../routes";
+import { igdbAttribution } from "./attribution";
 import { isProvider, normalizeExternalId } from "./model";
-import { getGame, searchGames, type CatalogGame, type Selector } from "./repository";
+import { getGame, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
-const attribution = {
-  igdb: { label: "IGDB.com", url: "https://www.igdb.com/" },
+const storeAttribution = {
   steam: { label: "Steam", url: "https://store.steampowered.com/" },
   gog: { label: "GOG", url: "https://www.gog.com/" },
 } as const;
 
-function displayMetadata(game: CatalogGame, origin: string) {
-  if (game.display_metadata === null) return null;
-  const metadata = JSON.parse(game.display_metadata);
-  if (game.display_source !== "igdb") return metadata;
-  const { cover_image_id: cover, screenshot_image_ids: screenshots, ...fields } = metadata;
+function imageUrls(origin: string, cover: unknown, screenshots: unknown) {
   return {
-    ...fields,
     cover_url: isIgdbImageId(cover) ? origin + igdbImagePath("t_cover_big", cover) : null,
     screenshot_urls: Array.isArray(screenshots)
       ? screenshots.filter(isIgdbImageId).map((id) => origin + igdbImagePath("t_screenshot_med", id)) : [],
@@ -28,18 +23,23 @@ function gameView(game: CatalogGame, display: boolean, origin: string) {
   for (const { provider, external_id } of game.mappings) {
     (externalIds[provider] ??= []).push(external_id);
   }
+  const storedMetadata = readGameMetadata(game);
+  const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
+  const igdb = igdbAttribution(igdb_game_url);
   return {
     id: game.id,
     slug: game.slug,
     external_ids: externalIds,
-    ...(externalIds.igdb ? { attribution: { ids: attribution.igdb } } : {}),
+    ...(externalIds.igdb || game.display_source === "igdb" ? { attribution: igdb } : {}),
     ...(display ? {
       display: {
         name: game.display_name,
-        usage: "attribution-display-only",
         source: game.display_source,
-        attribution: attribution[game.display_source],
-        metadata: displayMetadata(game, origin),
+        attribution: game.display_source === "igdb" ? igdb : storeAttribution[game.display_source],
+        metadata: storedMetadata === null ? null : {
+          ...metadata,
+          ...(game.display_source === "igdb" ? imageUrls(origin, cover_image_id, screenshot_image_ids) : {}),
+        },
       },
     } : {}),
   };
@@ -49,7 +49,6 @@ function displayRequested(c: RouteContext): boolean {
   const view = c.url.searchParams.get("view");
   if (view === null || view === "mapping") return false;
   if (view !== "display") throw new HttpError(400, "invalid_view", "view must be mapping or display");
-  requireEntitlement(c, "display");
   return true;
 }
 
@@ -80,7 +79,7 @@ async function search(c: RouteContext): Promise<Response> {
 }
 
 export const catalogRoutes: Route[] = [
-  { method: "GET", pattern: "/v1/games", auth: "key", entitlement: "display", handler: search },
+  { method: "GET", pattern: "/v1/games", auth: "key", handler: search },
   {
     method: "GET", pattern: "/v1/games/:id", auth: "key",
     handler: async (c) => {

@@ -3,14 +3,16 @@ import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
 import { BASE, call, createAccount, migrate } from "./helpers";
 
-let displayKey: string;
-let mappingKey: string;
+let internalKey: string;
+let freeKey: string;
 let gameId: string;
+const igdbCredit = { source: "IGDB", url: "https://www.igdb.com" };
+const gameAttribution = { ...igdbCredit, game_url: "https://www.igdb.com/games/fixture-igdb-display-name" };
 
 beforeAll(async () => {
   await migrate();
-  displayKey = (await createAccount({ name: "Catalog display", plan: "internal" })).key;
-  mappingKey = (await createAccount({ name: "Catalog mapping", plan: "free" })).key;
+  internalKey = (await createAccount({ name: "Internal catalog", plan: "internal" })).key;
+  freeKey = (await createAccount({ name: "Free catalog", plan: "free" })).key;
   await importStoreGames(env.DB, "steam", [{ external_id: "532333", name: "Fixture Old Title" }]);
   await importStoreGames(env.DB, "steam", [{ external_id: "532333", name: "Fixture New Title" }]);
   await importIgdbGames(env.DB, [{
@@ -19,11 +21,17 @@ beforeAll(async () => {
     metadata: {
       first_release_date: 1577836800, genres: ["Fixture Genre"], platforms: ["Fixture Platform"],
       cover_image_id: "co1wyy", screenshot_image_ids: ["sc2a"],
+      igdb_game_url: gameAttribution.game_url,
     },
     external_ids: [
       { provider: "epic", external_id: "namespace/offer" },
       { provider: "gog", external_id: "1951020810" },
     ],
+  }, {
+    external_id: "1934",
+    name: "Fixture Legacy Game",
+    metadata: { first_release_date: null, genres: [], platforms: [] },
+    external_ids: [],
   }]);
   gameId = (await resolveExternalGameId(env.DB, "igdb", 1933))!;
 });
@@ -31,57 +39,66 @@ beforeAll(async () => {
 it("uses the account key and returns only IDs, mappings and attribution by default", async () => {
   const path = "/v1/games/external/epic/namespace%2Foffer";
   expect((await call(path)).status).toBe(401);
-  const response = await call(path, { key: mappingKey });
+  const response = await call(path, { key: freeKey });
   expect(response.status).toBe(200);
   expect(response.headers.has("RateLimit-Limit")).toBe(true);
   const data = {
     id: gameId,
     slug: `game-${gameId}`,
     external_ids: { epic: ["namespace/offer"], gog: ["1951020810"], igdb: ["1933"] },
-    attribution: { ids: { label: "IGDB.com", url: "https://www.igdb.com/" } },
+    attribution: gameAttribution,
   };
   expect(await response.json()).toEqual({ data });
   for (const selector of [gameId, `slug/${data.slug}`, "external/gog/1951020810"]) {
-    expect(await (await call(`/v1/games/${selector}`, { key: displayKey })).json()).toEqual({ data });
+    expect(await (await call(`/v1/games/${selector}`, { key: internalKey })).json()).toEqual({ data });
   }
 });
 
-it("enforces display entitlement on metadata and name search and marks the returned display fields", async () => {
+it("serves attributed metadata and name search to free and internal accounts", async () => {
   const lookup = `/v1/games/${gameId}?view=display`;
   const search = "/v1/games?q=fixture%20igdb";
-  for (const path of [lookup, search]) {
-    const response = await call(path, { key: mappingKey });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toMatchObject({ error: { code: "entitlement_required" } });
-  }
-  const response = await call(lookup, { key: displayKey });
+  const response = await call(lookup, { key: freeKey });
   expect(response.status).toBe(200);
   const body = await response.json() as { data: unknown };
   expect(body).toMatchObject({ data: {
     id: gameId,
-    display: {
-      name: "Fixture IGDB Display Name", usage: "attribution-display-only", source: "igdb",
-      attribution: { label: "IGDB.com" },
-      metadata: {
-        genres: ["Fixture Genre"], first_release_date: 1577836800,
-        cover_url: `${BASE}/v1/img/t_cover_big/co1wyy`, screenshot_urls: [`${BASE}/v1/img/t_screenshot_med/sc2a`],
-      },
-    },
+    attribution: gameAttribution,
   } });
+  expect(body.data).toHaveProperty("display", {
+    name: "Fixture IGDB Display Name", source: "igdb", attribution: gameAttribution,
+    metadata: {
+      genres: ["Fixture Genre"], first_release_date: 1577836800, platforms: ["Fixture Platform"],
+      cover_url: `${BASE}/v1/img/t_cover_big/co1wyy`, screenshot_urls: [`${BASE}/v1/img/t_screenshot_med/sc2a`],
+    },
+  });
   expect(JSON.stringify(body)).not.toMatch(/image_id|images\.igdb\.com/);
-  expect(await (await call(search, { key: displayKey })).json()).toEqual({ data: [body.data] });
-  expect((await call("/v1/games?limit=51&q=fixture", { key: displayKey })).status).toBe(400);
-  expect((await call("/v1/games/external/steam/111111111", { key: mappingKey })).status).toBe(404);
+  for (const key of [freeKey, internalKey]) {
+    expect(await (await call(lookup, { key })).json()).toEqual(body);
+    expect(await (await call(search, { key })).json()).toEqual({ data: [body.data] });
+  }
+  expect((await call("/v1/games?limit=51&q=fixture", { key: freeKey })).status).toBe(400);
+  expect((await call("/v1/games/external/steam/111111111", { key: freeKey })).status).toBe(404);
 });
 
-it("redirects renamed slugs and preserves the entitled view", async () => {
-  const response = await call("/v1/games/slug/fixture-old-title?view=display", { key: displayKey, redirect: "manual" });
+it("credits older IGDB records that have no stored game URL", async () => {
+  const response = await call("/v1/games/external/igdb/1934?view=display", { key: freeKey });
+  expect(response.status).toBe(200);
+  const { data } = await response.json<{ data: unknown }>();
+  expect(data).toHaveProperty("attribution", igdbCredit);
+  expect(data).toHaveProperty("display.attribution", igdbCredit);
+});
+
+it("redirects renamed slugs and preserves the metadata view for store games", async () => {
+  const response = await call("/v1/games/slug/fixture-old-title?view=display", { key: freeKey, redirect: "manual" });
   expect(response.status).toBe(307);
   expect(response.headers.get("Location")).toBe("/v1/games/slug/fixture-new-title?view=display");
-  const current = await call(response.headers.get("Location")!, { key: displayKey });
-  expect(await current.json()).toMatchObject({ data: {
-    slug: "fixture-new-title", external_ids: { steam: ["532333"] }, display: { name: "Fixture New Title" },
-  } });
+  const current = await call(response.headers.get("Location")!, { key: freeKey });
+  const { data } = await current.json<{ data: unknown }>();
+  expect(data).toMatchObject({
+    slug: "fixture-new-title", external_ids: { steam: ["532333"] },
+    display: { name: "Fixture New Title", attribution: { label: "Steam", url: "https://store.steampowered.com/" } },
+  });
+  expect(data).not.toHaveProperty("attribution");
 });
 
 it("validates catalog selectors and documents every catalog path", async () => {
@@ -93,7 +110,7 @@ it("validates catalog selectors and documents every catalog path", async () => {
     ["/v1/games/external/steam/not-numeric", "invalid_external_id"],
     [`/v1/games/${gameId}?view=unknown`, "invalid_view"],
   ]) {
-    const response = await call(path, { key: displayKey });
+    const response = await call(path, { key: freeKey });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code } });
   }
@@ -101,4 +118,9 @@ it("validates catalog selectors and documents every catalog path", async () => {
   for (const path of ["/v1/games", "/v1/games/{id}", "/v1/games/slug/{slug}", "/v1/games/external/{provider}/{externalId}"]) {
     expect(doc.paths[path]).toHaveProperty("get.security", [{ apiKey: [] }]);
   }
+  expect(doc).toHaveProperty("components.schemas.IgdbAttribution.required", ["source", "url"]);
+  const docs = await call("/docs");
+  expect(docs.status).toBe(200);
+  expect(docs.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+  expect(await docs.text()).toContain('Data from <a href="https://www.igdb.com">IGDB</a>');
 });

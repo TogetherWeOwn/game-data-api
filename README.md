@@ -16,7 +16,7 @@ npm run dev
 
 ## Accounts, keys and limits
 
-The full contract is `GET /v1/openapi.json` (OpenAPI 3.1).
+The documentation is at `GET /docs` and the full contract is `GET /v1/openapi.json` (OpenAPI 3.1).
 
 - **Keys** look like `gda_test_<id>_<secret><crc>` (`gda_live_` on production). The 16-character id is public and is the key's prefix in listings. The CRC lets the Worker reject typos and random strings without touching D1. Only SHA-256 of the full key is stored, and it is compared in constant time. The secret is returned once on create or rotate. Send it as `Authorization: Bearer <key>` or `X-API-Key`. Query strings are never read.
 - **Lifecycle:** `POST /v1/keys`, `GET /v1/keys`, `POST /v1/keys/{id}/rotate` (the old key works for `graceSeconds`, 24 h by default) and `DELETE /v1/keys/{id}`. An account can have at most 10 active keys, and a rotated key still in its grace period does not count. A key can be rotated only after its own predecessor's grace has ended. Revoking a replacement also ends its predecessor's grace. Every credential change re-checks the calling key and account in the same D1 statement. A revoked or expired key stops working everywhere within 10 seconds, or 30 seconds if the limiter could not be told.
@@ -66,11 +66,13 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
 | `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `igdb`, `epic`, `xbox`, `psn` or `eshop` |
-| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search. Requires the display entitlement. |
+| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata |
 
-Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game. The mapping response includes IGDB credit when it has an IGDB ID. Display that credit as “IDs: IGDB.com”.
+Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
 
-The internal display plan can add `?view=display` to a lookup. The additional `display` object includes its source, attribution and an `attribution-display-only` usage marker. Show the supplied credit with metadata. ID and mapping responses are the resale surface.
+On any plan, add `?view=display` to a lookup for game metadata. Search includes the `display` object on every result.
+
+Games with IGDB data carry `attribution` with `source: "IGDB"`, `url: "https://www.igdb.com"` and `game_url` when the game's IGDB page is known. Pass the object through and display “Data from IGDB” with a link to IGDB. Include the game's IGDB link when supplied. [IGDB](https://www.igdb.com)
 
 The shared refresh queue seeds the keyless Steam storefront game index and GOG's public game catalog daily. Steam's legacy keyless `GetAppList` endpoint has been retired. IGDB uses bulk game and external-game queries and refreshes weekly. Staging and production each make at most one IGDB request per second with one in flight, leaving capacity for TWO web on the shared Twitch app. Steam and GOG mappings are seeded from their own listings and only join across stores when IGDB supplies the IDs. The refresh cursor and normalized page hashes live in D1. Health reports the state and mapping count from the most recent completed sweep per source.
 

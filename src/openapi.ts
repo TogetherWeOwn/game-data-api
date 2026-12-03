@@ -1,10 +1,11 @@
 import { version } from "../package.json";
-import { catalogOpenApiPaths } from "./catalog/openapi";
+import { IGDB_URL } from "./catalog/attribution";
+import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { globalOpenApiPaths } from "./global/openapi";
 import { IMAGE_CACHE_CONTROL } from "./images/mirror";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
 
-/** OpenAPI 3.1 description of /v1. A test checks it lists exactly the routes the Worker serves. */
+/** OpenAPI 3.1 description of the routes the Worker serves. */
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const jsonContent = (schema: unknown) => ({ "application/json": { schema } });
@@ -90,8 +91,10 @@ export function openApiDocument() {
       description:
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
         "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
-        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage`.",
+        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage`. " +
+        `Data from [IGDB](${IGDB_URL}). Pass through the returned IGDB attribution when using IGDB data.`,
     },
+    externalDocs: { description: "Game Data API documentation and attribution", url: "/docs" },
     servers: [{ url: "/" }],
     components: {
       securitySchemes: {
@@ -99,6 +102,7 @@ export function openApiDocument() {
         adminToken: { type: "http", scheme: "bearer", description: "Operator token for /v1/admin." },
       },
       schemas: {
+        IgdbAttribution: igdbAttributionSchema,
         Price: {
           type: "object",
           description:
@@ -220,6 +224,12 @@ export function openApiDocument() {
       },
     },
     paths: {
+      "/docs": {
+        get: {
+          summary: "API documentation and data attribution",
+          responses: { "200": { description: "Documentation page", content: { "text/html": { schema: { type: "string" } } } } },
+        },
+      },
       ...catalogOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
@@ -385,4 +395,26 @@ export function openApiDocument() {
       },
     },
   };
+}
+
+export function docsPage(): Response {
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Game Data API documentation</title>
+</head>
+<body>
+  <main>
+    <h1>Game Data API documentation</h1>
+    <p>See the <a href="/v1/openapi.json">OpenAPI reference</a> for endpoints, authentication and response schemas.</p>
+    <h2>Game catalog</h2>
+    <p>Search with <code>GET /v1/games?q=witcher</code>. Add <code>?view=display</code> to a game lookup for full catalog metadata. Both are available with any plan's API key.</p>
+    <h2>Attribution</h2>
+    <p>Data from <a href="${IGDB_URL}">IGDB</a>.</p>
+    <p>Pass through the returned IGDB <code>attribution</code> when you present its data. Link the credit to <code>url</code> and include a link to the game's page when <code>game_url</code> is present.</p>
+  </main>
+</body>
+</html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
 }

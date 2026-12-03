@@ -1,9 +1,22 @@
+import { IGDB_URL } from "./attribution";
 import { PROVIDERS } from "./model";
 
 const text = { type: "string" };
 const names = { type: "array", items: text };
+export const igdbAttributionRef = { $ref: "#/components/schemas/IgdbAttribution" };
+export const igdbAttributionSchema = {
+  type: "object",
+  description: "Pass this credit through wherever you present IGDB data. Show Data from IGDB with a link to url and include game_url when supplied.",
+  required: ["source", "url"],
+  properties: {
+    source: { const: "IGDB" },
+    url: { type: "string", format: "uri", const: IGDB_URL },
+    game_url: { type: "string", format: "uri", description: "The game's IGDB page, when known." },
+  },
+};
 const credit = {
   type: "object",
+  required: ["label", "url"],
   properties: { label: text, url: { type: "string", format: "uri" } },
 };
 const game = {
@@ -15,19 +28,14 @@ const game = {
     external_ids: {
       type: "object", propertyNames: { enum: PROVIDERS }, additionalProperties: names,
     },
-    attribution: {
-      type: "object",
-      description: "For IGDB identifiers, show IDs: IGDB.com.",
-      properties: { ids: credit },
-    },
+    attribution: { ...igdbAttributionRef, description: "Present when the game carries IGDB identifiers or metadata." },
     display: {
       type: "object",
-      description: "Attribution-display only. Requires the display entitlement.",
+      description: "Game metadata available on every plan. Included on search and when view=display is requested on a lookup.",
       properties: {
         name: text,
-        usage: { const: "attribution-display-only" },
         source: { enum: ["igdb", "steam", "gog"] },
-        attribution: credit,
+        attribution: { oneOf: [igdbAttributionRef, credit] },
         metadata: {
           type: ["object", "null"],
           properties: {
@@ -74,7 +82,7 @@ export function catalogOpenApiPaths(keyOp: KeyOperation) {
   }
   return {
     "/v1/games": {
-      get: keyOp("Search game names by prefix (display entitlement required)", {
+      get: keyOp("Search game names by prefix", {
         type: "object", properties: { data: { type: "array", items: game } },
       }, {
         parameters: [

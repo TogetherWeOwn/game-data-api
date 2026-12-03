@@ -6,7 +6,7 @@ import { IgdbClient } from "../src/catalog/igdb";
 import type { IgdbGame } from "../src/catalog/model";
 import { catalogHealth, runCatalogRefresh, scheduleCatalogRefresh } from "../src/catalog/refresh";
 import { fetchStorePage } from "../src/catalog/stores";
-import { getGame, importIgdbGames, importStoreGames, resolveExternalGameId, searchGames } from "../src/catalog/repository";
+import { getGame, importIgdbGames, importStoreGames, readGameMetadata, resolveExternalGameId, searchGames } from "../src/catalog/repository";
 import externalGamesFixture from "./fixtures/catalog/igdb-external-games.json";
 import externalGamesRecording from "./fixtures/catalog/igdb-external-games-recorded.json";
 import gamesFixture from "./fixtures/catalog/igdb-games.json";
@@ -55,6 +55,7 @@ describe("IGDB client", () => {
       expect(headers.get("Client-ID")).toBe("fixture-client-a");
       expect(headers.get("Authorization")).toBe("Bearer fixture-app-token");
       if (url.pathname === "/v4/games") {
+        expect(init?.body).toMatch(/\bfields [^;]*\burl\b[^;]*;/);
         expect(init?.body).toMatch(/where id > (0|1942); sort id asc; limit 100;/);
         expect(init?.body).toContain("cover.image_id,screenshots.image_id");
         return Response.json(String(init?.body).includes("> 0;") ? gamesFixture : []);
@@ -278,6 +279,7 @@ describe("catalog refresh", () => {
 });
 
 it("imports the IGDB fixture through a credential-enabled queue refresh", async () => {
+  const gameUrl = "https://www.igdb.com/games/the-witcher-3-wild-hunt";
   await env.DB.prepare(`
     UPDATE catalog_refresh SET cursor = 0, failures = 0,
       next_at = CASE WHEN source = 'igdb' THEN 0 ELSE 9999999999999 END
@@ -291,7 +293,10 @@ it("imports the IGDB fixture through a credential-enabled queue refresh", async 
   const fetcher: typeof fetch = async (input) => {
     const url = new URL(String(input));
     if (url.hostname === "id.twitch.tv") return Response.json(tokenFixture);
-    if (url.pathname === "/v4/games") return Response.json(gamesFixture);
+    if (url.pathname === "/v4/games") return Response.json([
+      { ...gamesFixture[0], url: gameUrl },
+      { id: 1943, name: "Fixture with an invalid URL", url: "https://www.igdb.com.example/games/invalid" },
+    ]);
     if (url.pathname === "/v4/external_games") return Response.json(externalGamesRecording);
     throw new Error("Unexpected catalog source");
   };
@@ -300,6 +305,9 @@ it("imports the IGDB fixture through a credential-enabled queue refresh", async 
   expect(await catalogHealth(bindings)).toMatchObject({ igdb: { enabled: true, status: "ready", mapped_count: expect.any(Number) } });
   const linked = await getGame(env.DB, { provider: "steam", external_id: "292030" });
   expect(linked).toMatchObject({ display_name: gameFixture.name, display_source: "igdb" });
+  expect(readGameMetadata(linked!)).toHaveProperty("igdb_game_url", gameUrl);
+  const invalid = await getGame(env.DB, { provider: "igdb", external_id: "1943" });
+  expect(readGameMetadata(invalid!)).not.toHaveProperty("igdb_game_url");
   expect(linked?.mappings).toEqual([
     { provider: "gog", external_id: "1207664643" },
     { provider: "gog", external_id: "1207664663" },

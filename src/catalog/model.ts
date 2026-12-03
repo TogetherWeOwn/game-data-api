@@ -22,6 +22,7 @@ export interface IgdbGame {
     platforms: string[];
     cover_image_id?: string | null;
     screenshot_image_ids?: string[];
+    igdb_game_url?: string;
   };
   external_ids: ExternalId[];
 }
