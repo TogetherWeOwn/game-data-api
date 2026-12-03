@@ -1,5 +1,6 @@
 import { version } from "../package.json";
 import { catalogOpenApiPaths } from "./catalog/openapi";
+import { globalOpenApiPaths } from "./global/openapi";
 
 /** OpenAPI 3.1 description of /v1. A test checks it lists exactly the routes the Worker serves. */
 
@@ -218,6 +219,7 @@ export function openApiDocument() {
     },
     paths: {
       ...catalogOpenApiPaths(keyOp),
+      ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/health": {
         get: { summary: "Service health", responses: { "200": { description: "Healthy" }, "503": { description: "Unhealthy", content: jsonContent(ref("Error")) } } },
       },

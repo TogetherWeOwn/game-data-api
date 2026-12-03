@@ -1,5 +1,8 @@
 import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
+import { GLOBAL_HOURLY, runHourly } from "./global/hourly";
+import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, type SlotMessage } from "./global/sampler";
+import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
@@ -9,7 +12,16 @@ import type { PriceArchiveMessage, PriceRefreshMessage, PriceSeedMessage } from 
 export interface QueueDeps {
   fetcher: Fetcher;
   now: () => number;
+  /** Steam Web API reads for Global popularity. */
+  steamFetch?: Fetch;
+  igdbFetch?: typeof fetch;
 }
+
+const globalDeps = (deps: QueueDeps) => ({
+  steamFetch: deps.steamFetch ?? steamFetch,
+  igdbFetch: deps.igdbFetch ?? fetch,
+  now: deps.now,
+});
 
 type Handler = (body: never, env: WorkerEnv, deps: QueueDeps) => Promise<unknown>;
 
@@ -33,6 +45,9 @@ const HANDLERS: Record<string, Handler> = {
     return seedSteamTopList(env, body, deps.fetcher, deps.now);
   },
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),
+  [GLOBAL_SLOT]: (body: SlotMessage, env, deps) => planSlot(env, body, deps.now()),
+  [GLOBAL_SAMPLE]: (body: SampleMessage, env, deps) => sampleChunk(env, body, globalDeps(deps)),
+  [GLOBAL_HOURLY]: (_body, env, deps) => runHourly(env, globalDeps(deps)),
 };
 
 const RETRY_DELAY_SECONDS = 120;

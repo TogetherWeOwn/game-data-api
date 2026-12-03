@@ -75,3 +75,18 @@ The internal display plan can add `?view=display` to a lookup. The additional `d
 The shared refresh queue seeds the keyless Steam storefront game index and GOG's public game catalog daily. Steam's legacy keyless `GetAppList` endpoint has been retired. IGDB uses bulk game and external-game queries and refreshes weekly. Staging and production each make at most one IGDB request per second with one in flight, leaving capacity for TWO web on the shared Twitch app. Steam and GOG mappings are seeded from their own listings and only join across stores when IGDB supplies the IDs. The refresh cursor and normalized page hashes live in D1. Health reports the state and mapping count from the most recent completed sweep per source.
 
 Set the company's shared Twitch app credentials as Wrangler secrets named `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` in the relevant environment. Keep copies in the matching protected GitHub environment. Without both secrets, health reports `disabled: no credentials` for IGDB and store refreshes proceed.
+
+## Global ranks and trends
+
+Global ranks come from our own samples of Steam current players (`ISteamUserStats/GetNumberOfCurrentPlayers`). Each hourly cron queues two half-hour sampling slots. The 1,000 apps with the highest 24 h peak are sampled every 30 minutes, the next 1,000 hourly, and every other tracked app daily. Spare budget sweeps the catalog's Steam mappings to find apps that have players. Every slot gets an even share of what remains of a hard cap of 90,000 Steam calls a day (Valve allows 100,000 a key). The Steam charts (Most Played, US Weekly Top Sellers) and IGDB's own popularity types (visits, want to play, playing, played; top 500 each, only with IGDB credentials) are read at most once a day.
+
+| Request | Result |
+| --- | --- |
+| `GET /v1/ranks?limit=50&offset=0` | Our rank by 24 h peak, rank change against the daily snapshots of 1 and 7 days ago (top 2,000), and the trend score |
+| `GET /v1/games/{id}/rank` | A game's rank and trend, plus its latest official Steam chart positions |
+| `GET /v1/charts/{steam-most-played\|steam-top-sellers}` | The latest official chart: positions as credited facts |
+| `GET /v1/ranks/status` | Operator token. Steam calls, samples and D1 rows written per day; apps per tier; catalog sweep cursor. |
+
+The trend compares the 24 h peak with the average daily peak of the prior 7 days. It needs 3 days of history. `change_7d_pct` is that change in percent, `score` runs from -100 to 100, and `label` is `rising` or `falling` at ±10 %.
+
+Ranks, rank changes, trend scores and chart positions can be resold. Raw player counts (now, 24 h, 7 d and 30 d peaks) and IGDB popularity are attribution-display only. They appear only with `?view=display`, which needs the display entitlement. Credit them “Data: Steam” with a followed link to the store page and “IGDB.com”. Never imply that Valve endorses the API. An optional `STEAM_WEB_API_KEY` secret is sent with Steam calls so they count against our key.

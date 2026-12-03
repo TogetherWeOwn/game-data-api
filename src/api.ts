@@ -1,6 +1,7 @@
 import { version } from "../package.json";
 import { catalogHealth } from "./catalog/refresh";
 import { catalogRoutes } from "./catalog/routes";
+import { globalRoutes } from "./global/routes";
 import {
   accountView,
   createAccount,
@@ -291,6 +292,7 @@ function parseGrace(body: Record<string, unknown>): number {
 
 export const routes: Route[] = [
   ...catalogRoutes,
+  ...globalRoutes,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async () => json(openApiDocument(), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },

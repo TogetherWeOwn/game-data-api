@@ -1,0 +1,325 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
+import { runHourly, type HourlyDeps } from "../src/global/hourly";
+import { trendOf } from "../src/global/read";
+import {
+  DAILY_CALL_CAP, foldSample, GLOBAL_SAMPLE, GLOBAL_SLOT, MAX_DISCOVERY_PER_SLOT, planSlot, sampleChunk, SAMPLE_CHUNK,
+  slotMessages, SLOT_MS, TIER_SIZE, type SampleMessage,
+} from "../src/global/sampler";
+import { scheduleGlobal } from "../src/global/schedule";
+import { parseChart, readChart, readPlayers, type Fetch } from "../src/global/steam";
+import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { handleQueue } from "../src/queue";
+import { migrate } from "./helpers";
+
+const t0 = Date.parse("2026-12-03T10:00:00Z");
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const players = (count: number) => json({ response: { player_count: count, result: 1 } });
+
+/** Steam fake: player counts by appid; any other appid answers "no stats". */
+function steam(counts: Record<number, number | "fail" | "block">, calls: string[] = []): Fetch {
+  return async (url) => {
+    calls.push(url);
+    const parsed = new URL(url);
+    if (parsed.pathname.includes("GetMostPlayedGames")) {
+      return json({ response: { rollup_date: t0 / 1000, ranks: [
+        { rank: 1, appid: 730, last_week_rank: 1, peak_in_game: 1 },
+        { rank: 2, appid: 570, last_week_rank: 3, peak_in_game: 1 },
+      ] } });
+    }
+    if (parsed.pathname.includes("GetWeeklyTopSellers")) {
+      return json({ response: { start_date: (t0 - 2 * DAY_MS) / 1000, ranks: [{ rank: 1, appid: 2272360 }] } });
+    }
+    const appid = Number(parsed.searchParams.get("appid"));
+    const value = counts[appid];
+    if (value === "block") return new Response("slow down", { status: 429 });
+    if (value === "fail") return new Response("{", { status: 200 });
+    if (value === undefined) return json({ response: { result: 42 } }, 404);
+    return players(value);
+  };
+}
+
+function deps(fetcher: Fetch, now = t0): HourlyDeps {
+  return {
+    steamFetch: fetcher,
+    now: () => now,
+    igdbFetch: (async () => { throw new Error("no IGDB in this test"); }) as typeof fetch,
+  };
+}
+
+function captureQueue() {
+  const sent: { body: unknown; delaySeconds?: number }[] = [];
+  const queue = {
+    sendBatch: async (batch: { body: unknown; delaySeconds?: number }[]) => void sent.push(...batch),
+    send: async (body: unknown) => void sent.push({ body }),
+  } as unknown as Queue;
+  return { sent, env: { ...env, REFRESH_QUEUE: queue } };
+}
+
+async function day(dayName: string) {
+  return env.DB.prepare("SELECT * FROM global_day WHERE day = ?").bind(dayName).first<Record<string, number>>();
+}
+
+async function app(appid: number) {
+  return env.DB.prepare("SELECT * FROM global_app WHERE appid = ?").bind(appid).first<Record<string, number | string>>();
+}
+
+beforeAll(migrate);
+
+beforeEach(async () => {
+  await env.DB.batch([
+    "global_app", "global_app_day", "global_rank_day", "global_chart", "global_igdb_popularity", "global_day", "job_lease",
+  ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+  await env.DB.prepare("UPDATE global_sweep SET cursor = '', cycles = 0").run();
+});
+
+describe("pure parts", () => {
+  it("folds samples into a 24 h ring, a 24 h peak and a UTC day peak flushed on rollover", () => {
+    const first = foldSample(null, 50, t0);
+    expect(first).toMatchObject({ peak_24h: 50, day: "2026-12-03", day_peak: 50, flush: null });
+    const second = foldSample(first, 80, t0 + SLOT_MS);
+    expect(second).toMatchObject({ peak_24h: 80, day_peak: 80 });
+    const lower = foldSample(second, 10, t0 + 2 * SLOT_MS);
+    expect(lower).toMatchObject({ peak_24h: 80, day_peak: 80 });
+    // A day later the old samples have left the ring and yesterday's peak is flushed.
+    const next = foldSample(lower, 20, t0 + DAY_MS + 2 * SLOT_MS);
+    expect(next).toMatchObject({ peak_24h: 20, day: "2026-12-04", day_peak: 20, flush: { day: "2026-12-03", peak: 80 } });
+    expect(JSON.parse(next.recent)).toHaveLength(1);
+    // A redelivered sample in the same minute does not double up, and a corrupt ring is reset.
+    expect(JSON.parse(foldSample(next, 25, t0 + DAY_MS + 2 * SLOT_MS).recent)).toHaveLength(1);
+    expect(foldSample({ ...next, recent: "not json" }, 5, t0 + DAY_MS + 3 * SLOT_MS).peak_24h).toBe(5);
+    expect(foldSample({ ...next, recent: "{}" }, 5, t0 + DAY_MS + 3 * SLOT_MS).peak_24h).toBe(5);
+  });
+
+  it("scores trends only with three days of history", () => {
+    expect(trendOf(100, [100, 100])).toBeNull();
+    expect(trendOf(100, [100, 100, 100])).toEqual({ score: 0, label: "steady", change_7d_pct: 0 });
+    expect(trendOf(201, [100, 100, 100])).toMatchObject({ label: "rising", change_7d_pct: 100, score: 60 });
+    expect(trendOf(0, [99, 99, 99])).toMatchObject({ label: "falling", change_7d_pct: -99, score: -100 });
+  });
+
+  it("classifies Steam player reads", async () => {
+    expect(await readPlayers(steam({ 1: 7 }), 1)).toEqual({ kind: "players", players: 7 });
+    expect(await readPlayers(steam({}), 2)).toEqual({ kind: "none" });
+    expect(await readPlayers(steam({ 3: "fail" }), 3)).toEqual({ kind: "failed" });
+    expect(await readPlayers(steam({ 4: "block" }), 4)).toEqual({ kind: "blocked" });
+    expect(await readPlayers(async () => { throw new Error("down"); }, 5)).toEqual({ kind: "blocked" });
+    expect(await readPlayers(async () => json({ response: { result: 1, player_count: -1 } }), 6)).toEqual({ kind: "failed" });
+    expect(await readPlayers(async () => json({}, 400), 6)).toEqual({ kind: "failed" });
+    const big = new Response("{}", { headers: { "Content-Length": String(1024 * 1024) } });
+    expect(await readPlayers(async () => big, 6)).toEqual({ kind: "failed" });
+    const calls: string[] = [];
+    await readPlayers(steam({ 1: 1 }, calls), 1, "secret-key");
+    expect(new URL(calls[0]).searchParams.get("key")).toBe("secret-key");
+  });
+
+  it("keeps only ranks and app IDs from charts", async () => {
+    expect(parseChart("steam-most-played", { response: { ranks: [] } })).toBeNull();
+    expect(parseChart("steam-most-played", { response: { rollup_date: t0 / 1000, ranks: [{ rank: 1 }] } })).toBeNull();
+    const page = parseChart("steam-most-played", {
+      response: { rollup_date: t0 / 1000, ranks: [{ rank: 1, appid: 10, peak_in_game: 5 }, { rank: 1, appid: 11 }, null] },
+    });
+    expect(page).toEqual({ period: "2026-12-03", entries: [{ rank: 1, appid: 10, last_week_rank: null }] });
+    await expect(readChart(async () => new Response("", { status: 503 }), "steam-top-sellers")).rejects.toThrow("http_503");
+    await expect(readChart(async () => { throw new Error("x"); }, "steam-top-sellers")).rejects.toThrow("unreachable");
+    await expect(readChart(async () => json({}), "steam-top-sellers")).rejects.toThrow("invalid_chart");
+    const calls: string[] = [];
+    await readChart(steam({}, calls), "steam-top-sellers", "k");
+    expect(JSON.parse(new URL(calls[0]).searchParams.get("input_json")!)).toMatchObject({ page_count: 100 });
+  });
+});
+
+describe("slot planning", () => {
+  it("queues the hour's two slots and the hourly upkeep from one cron", async () => {
+    const { sent, env: queueEnv } = captureQueue();
+    await scheduleGlobal(queueEnv, t0 + 7 * 60_000);
+    expect(sent).toEqual([
+      { body: { kind: GLOBAL_SLOT, slot: t0 } },
+      { body: { kind: GLOBAL_SLOT, slot: t0 + SLOT_MS }, delaySeconds: 23 * 60 },
+      { body: { kind: "global.hourly" } },
+    ]);
+    expect(slotMessages(t0 + SLOT_MS)[1].delaySeconds).toBe(SLOT_MS / 1000);
+  });
+
+  it("plans due apps by tier inside the day's even share, then sweeps the catalog", async () => {
+    await importStoreGames(env.DB, "steam", [10, 20, 30, 40].map((id) => ({ external_id: String(id), name: `Sweep ${id}` })));
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO global_app (appid, tier, due_at, peak_24h) VALUES (20, 3, ?, 5)").bind(t0 - HOUR_MS),
+      env.DB.prepare("INSERT INTO global_app (appid, tier, due_at, peak_24h) VALUES (900, 1, ?, 9)").bind(t0),
+      env.DB.prepare("INSERT INTO global_app (appid, tier, due_at, peak_24h) VALUES (901, 2, ?, 9)").bind(t0 + SLOT_MS),
+    ]);
+    const { sent, env: queueEnv } = captureQueue();
+    const outcome = await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 }, t0 + 60_000);
+    // 28 slots are left today (10:00 to 24:00).
+    expect(outcome).toEqual({ budget: Math.floor(DAILY_CALL_CAP / 28), due: 2, discover: 3, messages: 2 });
+    expect(sent.map((message) => message.body)).toEqual([
+      { kind: GLOBAL_SAMPLE, slot: t0, appids: [900, 20], discover: false },
+      { kind: GLOBAL_SAMPLE, slot: t0, appids: [10, 30, 40], discover: true },
+    ]);
+    // The sweep reached the end of the catalog and starts over next time.
+    expect(await env.DB.prepare("SELECT cursor, cycles FROM global_sweep").first()).toEqual({ cursor: "", cycles: 1 });
+    expect(await day("2026-12-03")).toMatchObject({ planned: 5, rows_written: 3 });
+
+    // The same slot is planned once; a slot older than 30 minutes is skipped.
+    expect(await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 }, t0 + 120_000)).toEqual({ skipped: "duplicate" });
+    expect(await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 - SLOT_MS }, t0 + 60_000)).toEqual({ skipped: "stale" });
+    await expect(planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 + 1 }, t0)).rejects.toThrow("invalid_slot");
+  });
+
+  it("caps discovery per slot, keeps the cursor, and spends nothing once the day's cap is used", async () => {
+    await env.DB.prepare("INSERT INTO global_day (day, planned) VALUES ('2026-12-03', ?)").bind(DAILY_CALL_CAP - 10).run();
+    const { sent, env: queueEnv } = captureQueue();
+    const outcome = await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: t0 }, t0);
+    expect(outcome).toMatchObject({ budget: 0, due: 0, discover: 0, messages: 0 });
+    expect(sent).toHaveLength(0);
+
+    await env.DB.prepare("DELETE FROM global_day").run();
+    const ids = Array.from({ length: MAX_DISCOVERY_PER_SLOT + 5 }, (_, index) => String(100_000 + index));
+    await importStoreGames(env.DB, "steam", ids.map((id) => ({ external_id: id, name: `Bulk ${id}` })));
+    const late = Date.parse("2026-12-03T23:30:00Z");
+    const big = await planSlot(queueEnv, { kind: GLOBAL_SLOT, slot: late }, late);
+    expect(big.discover).toBe(MAX_DISCOVERY_PER_SLOT);
+    expect(sent.every((message) => (message.body as SampleMessage).appids.length <= SAMPLE_CHUNK)).toBe(true);
+    expect((await env.DB.prepare("SELECT cursor FROM global_sweep").first<string>("cursor"))).not.toBe("");
+  });
+});
+
+describe("sampling", () => {
+  it("updates tracked apps, adds discovered apps with players and counts calls and writes", async () => {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO global_app (appid, tier, players, sampled_at, due_at, recent, peak_24h, day, day_peak)
+        VALUES (1, 1, 40, ?, ?, ?, 40, '2026-12-02', 40)`).bind(t0 - HOUR_MS, t0, JSON.stringify([[(t0 - HOUR_MS) / 60_000, 40]])),
+      env.DB.prepare("INSERT INTO global_app (appid, tier, due_at) VALUES (2, 3, 0), (3, 2, 0), (4, 3, 0)"),
+    ]);
+    const fetcher = steam({ 1: 30, 3: "fail", 4: 12, 5: 9, 6: 0 });
+    const tracked = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids: [1, 2, 3, 4], discover: false }, deps(fetcher));
+    expect(tracked).toEqual({ calls: 4, sampled: 2, noStats: 1, failures: 1, discovered: 0, blocked: false });
+    expect(await app(1)).toMatchObject({ players: 30, peak_24h: 40, day: "2026-12-03", day_peak: 30, due_at: t0 + SLOT_MS });
+    expect(await env.DB.prepare("SELECT peak FROM global_app_day WHERE appid = 1 AND day = '2026-12-02'").first("peak")).toBe(40);
+    expect(await app(2)).toMatchObject({ players: 0, sampled_at: t0, due_at: t0 + DAY_MS });
+    expect(await app(3)).toMatchObject({ failures: 1, sampled_at: 0, due_at: t0 + HOUR_MS });
+    expect(await app(4)).toMatchObject({ players: 12, peak_24h: 12 });
+
+    const discovered = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids: [5, 6, 7], discover: true }, deps(fetcher));
+    expect(discovered).toMatchObject({ calls: 3, sampled: 1, discovered: 1, noStats: 1 });
+    expect(await app(5)).toMatchObject({ tier: 3, players: 9, peak_24h: 9, due_at: t0 + DAY_MS });
+    expect(await app(6)).toBeNull();
+    expect(await day("2026-12-03")).toMatchObject({ steam_calls: 7, sampled: 3, failures: 1, discovered: 1, no_stats: 2 });
+    expect((await day("2026-12-03"))!.rows_written).toBeGreaterThanOrEqual(7);
+
+    await expect(sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids: [0], discover: true }, deps(fetcher)))
+      .rejects.toThrow("invalid_sample_message");
+  });
+
+  it("stops calling Steam on a block and leaves the rest due", async () => {
+    const appids = Array.from({ length: 30 }, (_, index) => index + 1);
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, due_at) SELECT value, 3, 0 FROM json_each(?)")
+      .bind(JSON.stringify(appids)).run();
+    const counts: Record<number, number | "block"> = Object.fromEntries(appids.map((id) => [id, 5]));
+    counts[1] = "block";
+    const calls: string[] = [];
+    const outcome = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, appids, discover: false }, deps(steam(counts, calls)));
+    expect(outcome.blocked).toBe(true);
+    expect(calls.length).toBeLessThan(appids.length);
+    expect(await app(1)).toMatchObject({ due_at: 0 });
+  });
+});
+
+describe("hourly upkeep", () => {
+  it("reads charts once a day, tracks charted apps, re-tiers, snapshots ranks and prunes", async () => {
+    const rows = Array.from({ length: TIER_SIZE + 2 }, (_, index) => [5_000 + index, 100_000 - index]);
+    await env.DB.prepare(`INSERT INTO global_app (appid, tier, due_at, peak_24h)
+      SELECT value->>0, 3, ?, value->>1 FROM json_each(?)`).bind(t0 + DAY_MS, JSON.stringify(rows)).run();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO global_app_day (appid, day, peak) VALUES (5000, '2026-10-01', 1), (5000, '2026-12-01', 1)"),
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES ('global.slot:1', 1)"),
+    ]);
+    const calls: string[] = [];
+    const counters = await runHourly(env, deps(steam({}, calls)));
+    expect(counters).toMatchObject({ chart_calls: 2 });
+    expect(calls).toHaveLength(2);
+    expect(await env.DB.prepare("SELECT chart, period, rank, appid, last_week_rank FROM global_chart ORDER BY chart, rank").all()
+      .then((result) => result.results)).toEqual([
+      { chart: "steam-most-played", period: "2026-12-03", rank: 1, appid: 730, last_week_rank: 1 },
+      { chart: "steam-most-played", period: "2026-12-03", rank: 2, appid: 570, last_week_rank: 3 },
+      { chart: "steam-top-sellers", period: "2026-12-01", rank: 1, appid: 2272360, last_week_rank: null },
+    ]);
+    // Charted apps are due now. The top 1,000 by 24 h peak are promoted to tier 1 and due now.
+    expect(await app(730)).toMatchObject({ due_at: t0 });
+    expect(await app(2272360)).toMatchObject({ tier: 3, due_at: t0 });
+    expect(await app(5000)).toMatchObject({ tier: 1, due_at: t0 });
+    expect(await app(5000 + TIER_SIZE)).toMatchObject({ tier: 2, due_at: t0 });
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_rank_day WHERE day = '2026-12-03'").first("n"))
+      .toBe(TIER_SIZE + 2);
+    expect(await env.DB.prepare("SELECT rank FROM global_rank_day WHERE appid = 5001").first("rank")).toBe(2);
+    expect(await env.DB.prepare("SELECT day FROM global_app_day").all().then((result) => result.results))
+      .toEqual([{ day: "2026-12-01" }]);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = 'global.slot:1'").first("n")).toBe(0);
+
+    // A second run in the same day reads nothing again.
+    calls.length = 0;
+    await runHourly(env, deps(steam({}, calls), t0 + HOUR_MS));
+    expect(calls).toHaveLength(0);
+    expect((await day("2026-12-03"))!.chart_calls).toBe(2);
+  });
+
+  it("releases a failed source's lease so the next hour retries, and reports the failure", async () => {
+    const failing: Fetch = async () => new Response("", { status: 500 });
+    await expect(runHourly(env, deps(failing))).rejects.toThrow("steam-most-played: steam-most-played: http_500");
+    const calls: string[] = [];
+    await runHourly(env, deps(steam({}, calls), t0 + HOUR_MS));
+    expect(calls).toHaveLength(2);
+  });
+
+  it("stores IGDB's own popularity types when credentials are set", async () => {
+    await importIgdbGames(env.DB, [{ external_id: "77", name: "Popular Fixture", metadata: { first_release_date: null, genres: [], platforms: [] }, external_ids: [] }]);
+    await env.DB.prepare("INSERT INTO global_igdb_popularity VALUES (99, 1, 1.0, 1, 0)").run();
+    const queries: string[] = [];
+    const igdbFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("https://id.twitch.tv")) return json({ access_token: "token", expires_in: 3600, token_type: "bearer" });
+      const body = String(init?.body);
+      queries.push(body);
+      const type = Number(/popularity_type = (\d+)/.exec(body)![1]);
+      return json([{ game_id: 77, value: 0.5 / type, popularity_type: type }, { game_id: 77, value: 0.1, popularity_type: type }]);
+    }) as typeof fetch;
+    const igdbEnv = { ...env, IGDB_CLIENT_ID: "client", IGDB_CLIENT_SECRET: "secret" };
+    const counters = await runHourly(igdbEnv, { ...deps(steam({})), igdbFetch });
+    expect(counters.igdb_calls).toBe(4);
+    expect(queries[0]).toContain("where popularity_type = 1; sort value desc; limit 500;");
+    expect(await env.DB.prepare("SELECT igdb_id, popularity_type, value, rank FROM global_igdb_popularity ORDER BY popularity_type").all()
+      .then((result) => result.results)).toEqual([1, 2, 3, 4].map((type) => ({ igdb_id: 77, popularity_type: type, value: 0.5 / type, rank: 1 })));
+
+    const bad = (async (input: RequestInfo | URL) => String(input).startsWith("https://id.twitch.tv")
+      ? json({ access_token: "token", expires_in: 3600, token_type: "bearer" })
+      : json([{ game_id: 77, value: "high", popularity_type: 1 }])) as typeof fetch;
+    await env.DB.prepare("DELETE FROM job_lease").run();
+    await expect(runHourly(igdbEnv, { ...deps(steam({})), igdbFetch: bad })).rejects.toThrow("invalid_igdb_popularity");
+  });
+});
+
+describe("queue dispatch", () => {
+  it("routes the global message kinds", async () => {
+    const acked: string[] = [];
+    const message = (id: string, body: unknown) => ({
+      id, body, attempts: 1, timestamp: new Date(), ack: () => acked.push(id), retry: () => undefined,
+    });
+    const { env: queueEnv } = captureQueue();
+    await handleQueue({
+      queue: "test",
+      messages: [
+        message("slot", { kind: GLOBAL_SLOT, slot: t0 }),
+        message("sample", { kind: GLOBAL_SAMPLE, slot: t0, appids: [1], discover: true }),
+        message("hourly", { kind: "global.hourly" }),
+      ],
+      ackAll: () => undefined,
+      retryAll: () => undefined,
+    } as unknown as MessageBatch<unknown>, queueEnv, {
+      fetcher: async () => new Response(), now: () => t0, steamFetch: steam({ 1: 3 }),
+    });
+    expect(acked).toEqual(["slot", "sample", "hourly"]);
+    expect(await app(1)).toMatchObject({ players: 3 });
+  });
+});

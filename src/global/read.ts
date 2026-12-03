@@ -1,0 +1,209 @@
+import { DAY_MS, utcDay } from "../prices/engine";
+import { IGDB_POPULARITY_TYPES, RANK_SNAPSHOT } from "./hourly";
+import type { Chart } from "./steam";
+
+export interface Trend {
+  /** Our score from -100 (collapsing) to 100 (surging): 24 h peak against the prior 7-day average. */
+  score: number;
+  label: "rising" | "steady" | "falling";
+  change_7d_pct: number;
+}
+
+/** Days of history needed before a trend is published. */
+export const MIN_TREND_DAYS = 3;
+const TREND_THRESHOLD_PCT = 10;
+
+export function trendOf(peak24h: number, priorDayPeaks: number[]): Trend | null {
+  if (priorDayPeaks.length < MIN_TREND_DAYS) return null;
+  const average = priorDayPeaks.reduce((sum, peak) => sum + peak, 0) / priorDayPeaks.length;
+  // +1 keeps tiny games from swinging between extremes on a single player.
+  const ratio = (peak24h + 1) / (average + 1);
+  const change = Math.round((ratio - 1) * 1000) / 10;
+  const score = Math.round((100 * (ratio * ratio - 1)) / (ratio * ratio + 1));
+  const label = change >= TREND_THRESHOLD_PCT ? "rising" : change <= -TREND_THRESHOLD_PCT ? "falling" : "steady";
+  return { score, label, change_7d_pct: change };
+}
+
+export interface AppRow {
+  appid: number;
+  players: number;
+  peak_24h: number;
+  day: string;
+  day_peak: number;
+  sampled_at: number;
+}
+
+export interface RankedApp {
+  rank: number;
+  row: AppRow;
+}
+
+export interface AppDetail {
+  rank: number;
+  steam_appid: number;
+  game_id: string | null;
+  rank_change_1d: number | null;
+  rank_change_7d: number | null;
+  trend: Trend | null;
+  sampled_at: string;
+  /** Raw Steam numbers: display only, never sold. */
+  players: { now: number; peak_24h: number; peak_7d: number; peak_30d: number };
+}
+
+const APP_COLUMNS = "appid, players, peak_24h, day, day_peak, sampled_at";
+
+export async function listRanked(db: D1Database, limit: number, offset: number): Promise<RankedApp[]> {
+  const { results } = await db.prepare(`
+    SELECT ${APP_COLUMNS} FROM global_app WHERE peak_24h > 0 ORDER BY peak_24h DESC, appid LIMIT ? OFFSET ?
+  `).bind(limit, offset).all<AppRow>();
+  return results.map((row, index) => ({ rank: offset + index + 1, row }));
+}
+
+/** The best-ranked of the given apps, with its live rank. */
+export async function rankOfApps(db: D1Database, appids: number[]): Promise<RankedApp | null> {
+  const row = await db.prepare(`
+    SELECT ${APP_COLUMNS} FROM global_app WHERE appid IN (SELECT value FROM json_each(?)) AND peak_24h > 0
+    ORDER BY peak_24h DESC, appid LIMIT 1
+  `).bind(JSON.stringify(appids)).first<AppRow>();
+  if (!row) return null;
+  const ahead = await db.prepare(`
+    SELECT (SELECT count(*) FROM global_app WHERE peak_24h > ?1)
+      + (SELECT count(*) FROM global_app WHERE peak_24h = ?1 AND appid < ?2) AS ahead
+  `).bind(row.peak_24h, row.appid).first<number>("ahead");
+  return { rank: (ahead ?? 0) + 1, row };
+}
+
+const shiftDay = (day: string, days: number) => utcDay(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS);
+
+/** Adds trend, rank changes, the catalog game and the display numbers to ranked apps. */
+export async function details(db: D1Database, ranked: RankedApp[], now: number): Promise<AppDetail[]> {
+  if (ranked.length === 0) return [];
+  const today = utcDay(now);
+  const appids = JSON.stringify(ranked.map(({ row }) => row.appid));
+  const [history, ranks, games] = await db.batch<Record<string, unknown>>([
+    db.prepare(`
+      SELECT appid, day, peak FROM global_app_day WHERE appid IN (SELECT value FROM json_each(?1)) AND day >= ?2
+    `).bind(appids, shiftDay(today, -30)),
+    db.prepare(`
+      SELECT appid, day, rank FROM global_rank_day WHERE day IN (?1, ?2) AND appid IN (SELECT value FROM json_each(?3))
+    `).bind(shiftDay(today, -1), shiftDay(today, -7), appids),
+    db.prepare(`
+      SELECT external_id, game_id FROM game_external_ids
+      WHERE provider = 'steam' AND external_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1))
+    `).bind(appids),
+  ]);
+  const days = new Map<number, Map<string, number>>();
+  for (const { appid, day, peak } of history.results as { appid: number; day: string; peak: number }[]) {
+    let byDay = days.get(appid);
+    if (!byDay) days.set(appid, (byDay = new Map()));
+    byDay.set(day, peak);
+  }
+  const pastRanks = new Map<string, number>();
+  for (const { appid, day, rank } of ranks.results as { appid: number; day: string; rank: number }[]) {
+    pastRanks.set(`${appid}:${day}`, rank);
+  }
+  const gameIds = new Map((games.results as { external_id: string; game_id: string }[])
+    .map(({ external_id, game_id }) => [Number(external_id), game_id]));
+
+  return ranked.map(({ rank, row }) => {
+    // The app row still holds the latest sampled day until the next day's first sample flushes it.
+    const byDay = new Map(days.get(row.appid) ?? []);
+    if (row.day) byDay.set(row.day, Math.max(byDay.get(row.day) ?? 0, row.day_peak));
+    const within = (from: number, to: number) => [...byDay]
+      .filter(([day]) => day >= shiftDay(today, from) && day <= shiftDay(today, to)).map(([, peak]) => peak);
+    const change = (days: number) => {
+      const past = pastRanks.get(`${row.appid}:${shiftDay(today, -days)}`);
+      return past === undefined ? null : past - rank;
+    };
+    return {
+      rank,
+      steam_appid: row.appid,
+      game_id: gameIds.get(row.appid) ?? null,
+      rank_change_1d: change(1),
+      rank_change_7d: change(7),
+      trend: trendOf(row.peak_24h, within(-7, -1)),
+      sampled_at: new Date(row.sampled_at).toISOString(),
+      players: {
+        now: row.players,
+        peak_24h: row.peak_24h,
+        peak_7d: Math.max(row.peak_24h, ...within(-6, 0)),
+        peak_30d: Math.max(row.peak_24h, ...within(-29, 0)),
+      },
+    };
+  });
+}
+
+export interface ChartPosition {
+  chart: Chart;
+  period: string;
+  rank: number;
+  last_week_rank: number | null;
+}
+
+/** Each chart's latest position for the apps within the last two weeks. */
+export async function chartPositions(db: D1Database, appids: number[], now: number): Promise<ChartPosition[]> {
+  const { results } = await db.prepare(`
+    SELECT chart, period, min(rank) AS rank, last_week_rank FROM global_chart AS c
+    WHERE appid IN (SELECT value FROM json_each(?1)) AND period >= ?2
+      AND period = (SELECT max(period) FROM global_chart WHERE chart = c.chart)
+    GROUP BY chart ORDER BY chart
+  `).bind(JSON.stringify(appids), utcDay(now - 14 * DAY_MS)).all<ChartPosition>();
+  return results;
+}
+
+export interface ChartList {
+  period: string;
+  fetched_at: number;
+  entries: { rank: number; steam_appid: number; game_id: string | null; last_week_rank: number | null }[];
+}
+
+export async function latestChart(db: D1Database, chart: Chart): Promise<ChartList | null> {
+  const { results } = await db.prepare(`
+    SELECT c.period, c.fetched_at, c.rank, c.appid, c.last_week_rank, ids.game_id FROM global_chart AS c
+    LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(c.appid AS TEXT)
+    WHERE c.chart = ?1 AND c.period = (SELECT max(period) FROM global_chart WHERE chart = ?1)
+    ORDER BY c.rank
+  `).bind(chart).all<{ period: string; fetched_at: number; rank: number; appid: number; last_week_rank: number | null; game_id: string | null }>();
+  if (results.length === 0) return null;
+  return {
+    period: results[0].period,
+    fetched_at: Math.max(...results.map((row) => row.fetched_at)),
+    entries: results.map((row) => ({
+      rank: row.rank, steam_appid: row.appid, game_id: row.game_id, last_week_rank: row.last_week_rank,
+    })),
+  };
+}
+
+export interface IgdbPopularity {
+  type: string;
+  rank: number;
+  value: number;
+}
+
+export async function igdbPopularity(db: D1Database, igdbIds: number[]): Promise<IgdbPopularity[]> {
+  const { results } = await db.prepare(`
+    SELECT popularity_type, min(rank) AS rank, value FROM global_igdb_popularity
+    WHERE igdb_id IN (SELECT value FROM json_each(?)) GROUP BY popularity_type ORDER BY popularity_type
+  `).bind(JSON.stringify(igdbIds)).all<{ popularity_type: number; rank: number; value: number }>();
+  return results.flatMap(({ popularity_type, rank, value }) => {
+    const type = IGDB_POPULARITY_TYPES[popularity_type];
+    return type ? [{ type, rank, value }] : [];
+  });
+}
+
+export async function globalStatus(db: D1Database) {
+  const [days, tiers, sweep] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT * FROM global_day ORDER BY day DESC LIMIT 8"),
+    db.prepare(`
+      SELECT tier, count(*) AS apps, sum(peak_24h > 0) AS with_players, min(sampled_at) AS oldest_sample
+      FROM global_app GROUP BY tier ORDER BY tier
+    `),
+    db.prepare("SELECT cursor, cycles FROM global_sweep WHERE id = 1"),
+  ]);
+  return {
+    days: days.results,
+    tiers: tiers.results,
+    sweep: sweep.results[0] ?? null,
+    rank_snapshot_size: RANK_SNAPSHOT,
+  };
+}
