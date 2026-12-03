@@ -1,7 +1,7 @@
 import { CURRENCY_EXPONENT } from "../../prices/money";
 import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
 import { isRecord, parseJson } from "../shared";
-import { MAX_PAGES, NUUVEM_PRODUCT_ID, PLATFORMS, chainStarts, isSlug, listingEntry, locale, nextInChain, type Listing, type SweepKind } from "./plan";
+import { BATCHES, MAX_PAGES, NUUVEM_PRODUCT_ID, PLATFORMS, batchOf, isSlug, listingEntry, locale, type Listing, type SweepKind } from "./plan";
 
 /** A listing page holds 20 cards; more is not a store listing page. */
 const MAX_CARDS = 60;
@@ -12,7 +12,7 @@ const NOT_GAMES = /\b(?:gift ?card|coins?|subscription)\b/i;
  * at a read per type): names that say so are kept out of catalog links.
  */
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Pack|Upgrade|Add-?On)\b/i;
-const BUNDLE = /\b(?:Bundle|Collection|Trilogy|Anthology|Double Pack|Triple Pack)\b/i;
+const BUNDLE = /\b(?:Bundle|Collection|Trilogy|Anthology|Double Pack|Triple Pack)\b|^Complete\b/i;
 /** A full sweep's publisher list is no smaller than this (637 in Brazil on 2026-12-03). */
 export const MIN_PUBLISHERS = 100;
 
@@ -54,8 +54,11 @@ function parseCard(classes: string, productId: string, segment: string, region: 
   const final = amount(attribute(segment, "data-price"), region.currency);
   if (final === null) return { productId, reason: "unreadable_price" };
   if (final.minor === 0) return { productId, status: "no_price", meta };
-  // No base price is a full price; a base price that does not read is a broken card.
-  const base = segment.includes("data-base-price=") ? amount(attribute(segment, "data-base-price"), region.currency) : final;
+  // No base price is a full price, unless the price says it is a sale (it ends): then the card is
+  // broken, as is a base price that does not read.
+  const hasBase = segment.includes("data-base-price=");
+  if (!hasBase && final.endsAt !== null) return { productId, reason: "sale_without_base_price" };
+  const base = hasBase ? amount(attribute(segment, "data-base-price"), region.currency) : final;
   if (base === null) return { productId, reason: "unreadable_price" };
   if (final.minor > base.minor) return { productId, reason: "final_above_base" };
   const discounted = final.minor < base.minor;
@@ -120,23 +123,31 @@ function pagesOf(region: Region, sweep: SweepKind, listing: Listing, last: numbe
   return Array.from({ length: Math.min(last, MAX_PAGES) - 1 }, (_, index) => listingEntry(region, sweep, listing, index + 2));
 }
 
+/** The store's page size. */
+const PAGE_SIZE = 20;
+
 /**
- * Reads one listing page. Page 1 of a publisher or promo listing plans the rest of it; the
- * catalog's page 1 (whose own pages the publishers cover) starts the publisher chains, and each
- * publisher's page 1 continues its chain. A publisher past 30 pages is split by platform once;
- * past that its tail is an anomaly.
+ * Reads one listing page. Page 1 of a publisher or promo listing plans the rest of it; each read
+ * of the catalog's page 1 (whose own pages the publishers cover) plans one batch of publishers
+ * and the next batch. A publisher past 30 pages is split by platform once; past that its tail is
+ * an anomaly.
  */
 export function parseListingPage(html: string, region: Region, sweep: SweepKind, listing: Listing, page: number, entry: PlanEntry): ParseResult & { next: PlanEntry[] } {
   if (!html.includes(`/${locale(region)}/`)) throw new FetchFailure("nuuvem page without the region's store links", true);
-  const { totalPages } = pager(html, page);
+  const { totalPages, totalCount } = pager(html, page);
+  if (totalPages !== Math.ceil(totalCount / PAGE_SIZE)) throw new FetchFailure("nuuvem pager with a page count that does not match its product count", true);
   const { cards, ...parsed } = parseCards(html, region);
-  // A later page exists only because page 1 linked it, and the promo listing is never empty: no
-  // cards there is a block or a broken render. A publisher's page 1 may be empty in a region.
-  if (cards === 0 && (page > 1 || listing.kind === "promo")) {
-    throw new FetchFailure(`nuuvem ${listing.kind} page ${page} without products`, true);
+  // The pager and the cards must agree: a page inside the listing holds cards (none is a block or
+  // a broken render), a page past its end holds none (the listing shrank mid-sweep: empty by
+  // right). The promo listing is never empty.
+  if (page > totalPages) {
+    if (cards > 0) throw new FetchFailure(`nuuvem ${listing.kind} page ${page} with products past the listing's end`, true);
+    if (listing.kind === "promo") throw new FetchFailure("nuuvem promo listing without products", true);
+    return { offers: [], rejected: [], next: [] };
   }
+  if (cards === 0) throw new FetchFailure(`nuuvem ${listing.kind} page ${page} without products`, true);
   if (page !== 1) return { ...parsed, next: [] };
-  const last = Math.max(1, totalPages);
+  const last = totalPages;
   const next: PlanEntry[] = [];
   if (listing.kind === "promo") {
     // HOT reads the first 30 pages of what is on sale; the full sweep covers the rest.
@@ -148,13 +159,13 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
       if (last > MAX_PAGES) parsed.rejected.push({ productId: entry.key, reason: `over_cap_${last - MAX_PAGES}_pages_unreachable` });
       next.push(...pagesOf(region, sweep, listing, last));
     }
-  }
-  if (sweep === "full" && (listing.kind === "index" || (listing.kind === "publisher" && listing.platform === undefined))) {
-    // Every full-sweep page carries the whole publisher filter; a thin one would end chains early.
+  } else if (listing.kind === "index" && sweep === "full") {
+    // The catalog's filter is the one list of publishers; a thin one would leave publishers out.
     const all = publishers(html);
-    if (all.length < MIN_PUBLISHERS) throw new FetchFailure(`nuuvem ${listing.kind} page with only ${all.length} publishers`, true);
-    const following = listing.kind === "index" ? chainStarts(all) : [nextInChain(all, listing.publisher)].filter((slug): slug is string => slug !== null);
-    next.push(...following.map((publisher) => listingEntry(region, sweep, { kind: "publisher", publisher }, 1)));
+    if (all.length < MIN_PUBLISHERS) throw new FetchFailure(`nuuvem catalog with only ${all.length} publishers`, true);
+    const batch = listing.batch ?? 0;
+    next.push(...all.filter((slug) => batchOf(slug) === batch).map((publisher) => listingEntry(region, sweep, { kind: "publisher", publisher }, 1)));
+    if (batch + 1 < BATCHES) next.push(listingEntry(region, sweep, { kind: "index", batch: batch + 1 }, 1));
   }
   return { ...parsed, next };
 }

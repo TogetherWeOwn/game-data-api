@@ -16,8 +16,8 @@ const CANARY_PUBLISHER = "2k";
 const CANARY_MIN_PUBLISHER_PRICED = 5;
 
 /**
- * Live canary (pipeline §3a), every listing kind a sweep reads: the promo listing's page 1 in
- * Brazil and in the US, the catalog's page 1 and one publisher's page 1 in Brazil. Fails on a thin
+ * Live canary (pipeline §3a), every listing kind a sweep reads: the promo listing's and the
+ * catalog's page 1 in Brazil and in the US, and one publisher's page 1 in Brazil. Fails on a thin
  * page, a sale whose end has passed, too few publishers to partition by, a catalog page without
  * readable cards, or any rejected entry.
  */
@@ -43,14 +43,16 @@ export async function nuuvemCanary(read: (entry: PlanEntry) => Promise<string>, 
     const ended = discounted.find((offer) => typeof offer.saleEndsAt === "number" && offer.saleEndsAt <= now);
     if (ended) failures.push(`${region.code} ${ended.productId}: sale ended ${new Date(ended.saleEndsAt!).toISOString()}`);
   }
-  const index = await readPage(br, "full", { kind: "index" });
-  const count = publishers(index.body).length;
-  if (count < CANARY_MIN_PUBLISHERS) failures.push(`only ${count} publishers in the catalog filter`);
-  if (index.priced.length === 0) failures.push("no priced products on catalog page 1");
+  for (const region of [br, us]) {
+    const index = await readPage(region, "full", { kind: "index" });
+    const count = publishers(index.body).length;
+    if (count < CANARY_MIN_PUBLISHERS) failures.push(`${region.code}: only ${count} publishers in the catalog filter`);
+    if (index.priced.length === 0) failures.push(`${region.code}: no priced products on catalog page 1`);
+  }
   const publisher = await readPage(br, "full", { kind: "publisher", publisher: CANARY_PUBLISHER });
   if (publisher.priced.length < CANARY_MIN_PUBLISHER_PRICED) failures.push(`only ${publisher.priced.length} priced products on publisher page 1`);
   if (rejected.length > 0) failures.push(`${rejected.length} rejected: ${rejected[0].reason}`);
-  return { failures, storeCalls: 4, productsChecked };
+  return { failures, storeCalls: 5, productsChecked };
 }
 
 /**

@@ -224,7 +224,9 @@ async function worker() {
         summary.pages += 1;
         summary.changes += outcome.changes ?? 0;
         if (outcome.result === "failed") summary.failures += 1;
-        if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
+        // The Worker could not use the answer (an error page, a 404): the read is lost, and the run says so.
+      if (outcome.result === "broken") summary.failures += 1;
+      if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
         for (const next of outcome.next ?? []) {
           if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;
           seen.add(next.ticket);
@@ -255,6 +257,8 @@ async function worker() {
         if ((page.attempts ?? 0) < 1) queue.push({ ...page, attempts: (page.attempts ?? 0) + 1 });
         else summary.failures += 1;
       }
+      // The Worker could not use the answer (an error page, a 404): the read is lost, and the run says so.
+      if (outcome.result === "broken") summary.failures += 1;
       if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
       for (const next of outcome.next ?? []) {
         if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;

@@ -3,7 +3,7 @@ import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, type PlanEntry, type PricedOffer } from "../../src/prices/types";
 import { classifyNuuvem, nuuvemAdapter, nuuvemCanary } from "../../src/stores/nuuvem/adapter";
 import { pager, parseCards, publishers } from "../../src/stores/nuuvem/parse";
-import { CHAINS, NUUVEM_REGIONS, chainOf, chainStarts, entryKind, listingEntry, nextInChain, nuuvemProductUrl } from "../../src/stores/nuuvem/plan";
+import { BATCHES, NUUVEM_REGIONS, batchOf, entryKind, listingEntry, nuuvemProductUrl } from "../../src/stores/nuuvem/plan";
 import catalog from "../fixtures/nuuvem/br_catalog_p1.html?raw";
 import promo from "../fixtures/nuuvem/br_promo_p1.html?raw";
 import publisher2k from "../fixtures/nuuvem/br_publisher_2k_p1.html?raw";
@@ -29,6 +29,10 @@ describe("nuuvem plan", () => {
     expect(entryKind(entry.key)).toEqual({ region: "br", sweep: "full", listing: { kind: "publisher", publisher: "2k", platform: "pc" }, page: 4 });
     expect(() => entryKind("nuuvem:br:full:pub:2k:ps9:p1")).toThrow();
     expect(() => entryKind("nuuvem:br:full:pub:2k:p31x")).toThrow();
+    const batch = listingEntry(br, "full", { kind: "index", batch: 7 }, 1);
+    expect(batch).toEqual({ key: "nuuvem:br:full:index:b7:p1", url: "https://www.nuuvem.com/br-en/catalog" });
+    expect(entryKind(batch.key).listing).toEqual({ kind: "index", batch: 7 });
+    expect(() => entryKind(`nuuvem:br:full:index:b${BATCHES}:p1`)).toThrow();
   });
 
   it("links games and bundles at their own paths", () => {
@@ -57,46 +61,43 @@ describe("nuuvem parse", () => {
     expect(parsed.next!.map((next) => next.key)).toEqual(Array.from({ length: 29 }, (_, index) => `nuuvem:br:hot:promo:p${index + 2}`));
   });
 
-  it("starts publisher chains from the catalog, skipping gift cards and leaving its own pages to them", () => {
+  it("plans the catalog's publishers in batches, one catalog read per batch, skipping gift cards", () => {
     const parsed = parse(catalog, nuuvemAdapter.listingPlan(br)[0]);
     expect(parsed.offers.map((offer) => offer.productId)).toHaveLength(3);
     expect(parsed.rejected).toEqual([]);
-    expect(publishers(catalog)).toHaveLength(637);
-    const starts = chainStarts(publishers(catalog));
-    expect(starts).toHaveLength(CHAINS);
-    expect(new Set(starts.map(chainOf)).size).toBe(CHAINS);
-    expect(parsed.next!.map((next) => next.key)).toEqual(starts.map((publisher) => `nuuvem:br:full:pub:${publisher}:p1`));
+    const all = publishers(catalog);
+    expect(all).toHaveLength(637);
+    const batch0 = all.filter((slug) => batchOf(slug) === 0);
+    expect(batch0.length).toBeGreaterThan(5);
+    expect(parsed.next!.map((next) => next.key)).toEqual([...batch0.map((publisher) => `nuuvem:br:full:pub:${publisher}:p1`), "nuuvem:br:full:index:b1:p1"]);
+    // Every batch read in turn plans every publisher exactly once, and the last plans no further batch.
+    const planned: string[] = [];
+    for (let batch = 0; batch < BATCHES; batch += 1) {
+      const next = parse(catalog, listingEntry(br, "full", { kind: "index", batch }, 1)).next!;
+      planned.push(...next.filter((entry) => entry.key.includes(":pub:")).map((entry) => entryKind(entry.key).listing).map((listing) => (listing as { publisher: string }).publisher));
+      expect(next.some((entry) => entry.key.includes(":index:"))).toBe(batch + 1 < BATCHES);
+    }
+    expect(planned.sort()).toEqual([...all].sort());
+    // A publisher leaving the list moves no other publisher to another batch.
+    const gone = all.find((slug) => batchOf(slug) !== 0)!;
+    const without = catalog.replace(new RegExp(`<input type="radio" name="publishers" id="[^"]*" value="${gone}"[^>]*>`), "");
+    expect(parse(without, nuuvemAdapter.listingPlan(br)[0]).next).toEqual(parsed.next);
+    // A catalog page without the filter fails instead of planning nothing.
+    const unfiltered = catalog.replace(/<input type="radio" name="publishers"/g, "<input");
+    expect(() => parse(unfiltered, nuuvemAdapter.listingPlan(br)[0])).toThrow(FetchFailure);
   });
 
-  it("pages a publisher and continues its chain with the next publisher of that chain", () => {
+  it("pages a publisher, and plans no other publisher from it", () => {
     const entry = listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 1);
     const parsed = parse(publisher2k, entry);
-    const all = publishers(publisher2k);
-    const next = nextInChain(all, "2k")!;
-    expect(chainOf(next)).toBe(chainOf("2k"));
-    expect(parsed.next!.map((entry) => entry.key)).toEqual([...[2, 3, 4, 5].map((page) => `nuuvem:br:full:pub:2k:p${page}`), `nuuvem:br:full:pub:${next}:p1`]);
-    // Later pages never chain.
+    expect(parsed.next!.map((entry) => entry.key)).toEqual([2, 3, 4, 5].map((page) => `nuuvem:br:full:pub:2k:p${page}`));
     const page2 = publisher2k.replace("&quot;current_page&quot;:1", "&quot;current_page&quot;:2");
     expect(parse(page2, { ...entry, key: "nuuvem:br:full:pub:2k:p2", url: `${entry.url}/page/2` }).next).toEqual([]);
   });
 
-  it("keeps every chain whole when a publisher leaves the list mid-sweep", () => {
-    const all = publishers(catalog);
-    // Walking each chain from its start reaches every publisher exactly once.
-    const walked: string[] = [];
-    for (const start of chainStarts(all)) for (let slug: string | null = start; slug !== null; slug = nextInChain(all, slug)) walked.push(slug);
-    expect(walked.sort()).toEqual([...all].sort());
-    // Another publisher leaving changes no successor but the one that named it.
-    const gone = all.find((slug) => slug > "2k" && chainOf(slug) !== chainOf("2k"))!;
-    expect(nextInChain(all.filter((slug) => slug !== gone), "2k")).toBe(nextInChain(all, "2k"));
-    // A publisher page without the filter would end its chain: it fails instead.
-    const unfiltered = publisher2k.replace(/<input type="radio" name="publishers"/g, "<input");
-    expect(() => parse(unfiltered, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 1))).toThrow(FetchFailure);
-  });
-
   it("splits a publisher past 30 pages by platform, and flags a platform past 30", () => {
     const entry = listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 1);
-    const deep = publisher2k.replace("&quot;total_pages&quot;:5,", "&quot;total_pages&quot;:45,");
+    const deep = publisher2k.replace("&quot;total_pages&quot;:5,&quot;total_count&quot;:92", "&quot;total_pages&quot;:45,&quot;total_count&quot;:900");
     expect(parse(deep, entry).next!.slice(0, 5).map((next) => next.key)).toEqual(
       ["pc", "xbox", "playstation", "nintendo", "mobile"].map((platform) => `nuuvem:br:full:pub:2k:${platform}:p1`),
     );
@@ -116,6 +117,9 @@ describe("nuuvem parse", () => {
     // A base price that does not read is a broken card, not a full price.
     const badBase = promo.replace('data-base-price="{', 'data-base-price="x{');
     expect(parseCards(badBase, br).rejected).toEqual([{ productId: "563ba53769702d0c6b004c3d", reason: "unreadable_price" }]);
+    // A sale price (it ends) without its base price would erase the sale's end: rejected.
+    const noBase = promo.replace(/ data-base-price="[^"]*"/, "");
+    expect(parseCards(noBase, br).rejected).toEqual([{ productId: "563ba53769702d0c6b004c3d", reason: "sale_without_base_price" }]);
     // A malformed id is logged as a fixed placeholder, never the store's text.
     const badId = promo.replace('data-product-id="563ba53769702d0c6b004c3d"', 'data-product-id="<script>x</script>"');
     expect(parseCards(badId, br).rejected).toEqual([{ productId: "?", reason: "bad_id" }]);
@@ -125,6 +129,8 @@ describe("nuuvem parse", () => {
     const kinds = new Map(parse(publisher2k, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 1)).offers.map((offer) => [offer.meta?.title, offer.meta?.kind]));
     expect(kinds.get("Mafia: Trilogy")).toBe("bundle");
     expect(kinds.get("Borderlands Collection: Pandora's Box")).toBe("bundle");
+    const promoKinds = new Map(parseCards(promo, br).offers.map((offer) => [offer.meta?.title, offer.meta?.kind]));
+    expect(promoKinds.get("Complete Cossacks 3 Experience")).toBe("bundle");
     expect([...kinds.values()]).toContain("game");
   });
 
@@ -137,8 +143,27 @@ describe("nuuvem parse", () => {
     expect(() => parse(promo, listingEntry(br, "hot", { kind: "promo" }, 2))).toThrow(/page 2 answered as another page/);
     expect(() => parse(bare(2), listingEntry(br, "hot", { kind: "promo" }, 2))).toThrow(/promo page 2 without products/);
     expect(() => parse(bare(1), listingEntry(br, "hot", { kind: "promo" }, 1))).toThrow(/promo page 1 without products/);
-    const emptyPublisher = segaUs.replace(/<article[\s\S]*<\/article>/, "").replace("/us-en/", "/br-en/");
-    expect(parse(emptyPublisher, listingEntry(br, "full", { kind: "publisher", publisher: "sega" }, 1)).offers).toEqual([]);
+    // A publisher with nothing in a region: the pager says so, and the page is empty by right.
+    const emptyPublisher = segaUs
+      .replace(/<article[\s\S]*<\/article>/, "")
+      .replace("&quot;total_pages&quot;:1,&quot;total_count&quot;:1", "&quot;total_pages&quot;:0,&quot;total_count&quot;:0");
+    expect(parse(emptyPublisher, listingEntry(us, "full", { kind: "publisher", publisher: "sega" }, 1), us)).toEqual({ offers: [], rejected: [], next: [] });
+  });
+
+  it("fails when the pager and the cards disagree", () => {
+    const entry = listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 1);
+    // No cards on a page the pager says holds some.
+    expect(() => parse(publisher2k.replace(/<article[\s\S]*<\/article>/, ""), entry)).toThrow(/pub page 1 without products|publisher page 1 without products/);
+    // Cards on a page past the listing's end.
+    const past = publisher2k.replace("&quot;current_page&quot;:1,&quot;total_pages&quot;:5,&quot;total_count&quot;:92", "&quot;current_page&quot;:2,&quot;total_pages&quot;:1,&quot;total_count&quot;:20");
+    expect(() => parse(past, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 2))).toThrow(/past the listing's end/);
+    // A page count that does not follow from the product count.
+    expect(() => parse(publisher2k.replace("&quot;total_count&quot;:92", "&quot;total_count&quot;:9"), entry)).toThrow(/page count that does not match/);
+    // The listing shrank mid-sweep: a page past its end with no cards is empty by right.
+    const shrunk = publisher2k
+      .replace(/<article[\s\S]*<\/article>/, "")
+      .replace("&quot;current_page&quot;:1,&quot;total_pages&quot;:5,&quot;total_count&quot;:92", "&quot;current_page&quot;:5,&quot;total_pages&quot;:4,&quot;total_count&quot;:80");
+    expect(parse(shrunk, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 5))).toEqual({ offers: [], rejected: [], next: [] });
   });
 });
 
@@ -157,36 +182,40 @@ describe("nuuvem registration and canary", () => {
     expect(classifyNuuvem({ status: 500, location: null, body: "<html>" })).toBe("broken");
   });
 
-  // The US promo page: the Brazilian one in US dollars at the US store's paths.
-  const promoUs = promo.replaceAll("/br-en/", "/us-en/").replaceAll("&quot;currency&quot;:&quot;BRL&quot;", "&quot;currency&quot;:&quot;USD&quot;");
+  // The US pages: the Brazilian ones in US dollars at the US store's paths.
+  const inUs = (page: string) => page.replaceAll("/br-en/", "/us-en/").replaceAll("&quot;currency&quot;:&quot;BRL&quot;", "&quot;currency&quot;:&quot;USD&quot;");
   const reader =
-    (pages: { promoBr?: string; promoUs?: string; catalogPage?: string; publisherPage?: string } = {}) =>
+    (pages: { promoBr?: string; catalogBr?: string; catalogUs?: string } = {}) =>
     async (entry: PlanEntry) => {
       if (entry.key.startsWith("nuuvem:br:hot:promo")) return pages.promoBr ?? promo;
-      if (entry.key.startsWith("nuuvem:us:hot:promo")) return pages.promoUs ?? promoUs;
-      if (entry.key.includes(":pub:")) return pages.publisherPage ?? publisher2k;
-      return pages.catalogPage ?? catalog;
+      if (entry.key.startsWith("nuuvem:us:hot:promo")) return inUs(promo);
+      if (entry.key.includes(":pub:")) return publisher2k;
+      if (entry.key.startsWith("nuuvem:us:")) return pages.catalogUs ?? inUs(catalog);
+      return pages.catalogBr ?? catalog;
     };
   const beforeSalesEnd = Date.parse("2026-12-03T12:00:00Z");
 
-  it("passes on both promo listings, the catalog page and a publisher page", async () => {
+  it("passes on both promo listings, both catalog pages and a publisher page", async () => {
     const result = await nuuvemCanary(reader(), beforeSalesEnd);
-    expect(result).toMatchObject({ failures: [], storeCalls: 4 });
+    expect(result).toMatchObject({ failures: [], storeCalls: 5 });
     expect(result.productsChecked).toBeGreaterThan(40);
   });
 
-  it("fails on ended sales, a short promo listing, a missing publisher list or a catalog page without cards", async () => {
-    const short = promo.replace("&quot;total_pages&quot;:205", "&quot;total_pages&quot;:6");
-    const noCards = catalog.replace(/<article[\s\S]*<\/article>/, "");
-    const result = await nuuvemCanary(reader({ promoBr: short, catalogPage: noCards }), Date.parse("2026-12-31T00:00:00Z"));
+  it("fails on ended sales, a short promo listing or a catalog page without priced cards", async () => {
+    const short = promo.replace("&quot;total_pages&quot;:205,&quot;total_count&quot;:4085", "&quot;total_pages&quot;:6,&quot;total_count&quot;:120");
+    const unpriced = inUs(catalog).replaceAll("product__available", "product__unavailable");
+    const result = await nuuvemCanary(reader({ promoBr: short, catalogUs: unpriced }), Date.parse("2026-12-31T00:00:00Z"));
     expect(result.failures).toEqual([
       "br: promo listing has only 6 pages",
       expect.stringMatching(/^br [0-9a-f]{24}: sale ended /),
       expect.stringMatching(/^us [0-9a-f]{24}: sale ended /),
-      "no priced products on catalog page 1",
+      "us: no priced products on catalog page 1",
     ]);
-    // A catalog page without the publisher filter fails its read.
-    const unfiltered = catalog.replace(/<input type="radio" name="publishers"/g, "<input");
-    await expect(nuuvemCanary(reader({ catalogPage: unfiltered }), beforeSalesEnd)).rejects.toThrow(/only 0 publishers/);
+  });
+
+  it("fails its read on a catalog page without the publisher filter or without cards, in either region", async () => {
+    const unfiltered = inUs(catalog).replace(/<input type="radio" name="publishers"/g, "<input");
+    await expect(nuuvemCanary(reader({ catalogUs: unfiltered }), beforeSalesEnd)).rejects.toThrow(/only 0 publishers/);
+    await expect(nuuvemCanary(reader({ catalogBr: catalog.replace(/<article[\s\S]*<\/article>/, "") }), beforeSalesEnd)).rejects.toThrow(/without products/);
   });
 });
