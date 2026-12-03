@@ -1,6 +1,9 @@
+import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
+import { imageObjectKey } from "../src/images/mirror";
+import { router } from "../src/index";
 import { BASE, call, createAccount, migrate } from "./helpers";
 
 let internalKey: string;
@@ -51,6 +54,7 @@ it("keeps all IGDB data except mapping IDs out of free and paid catalog response
     external_ids: { epic: ["namespace/offer"], gog: ["1951020810"], igdb: ["1933"] },
   };
   expect(await response.json()).toEqual({ data });
+  expect(await (await call(`${path}?view=mapping`, { key: internalKey })).json()).toEqual({ data });
   for (const key of [freeKey, starterKey]) {
     for (const selector of [gameId, `slug/${data.slug}`, "external/gog/1951020810", "external/epic/namespace%2Foffer"]) {
       const lookup = `/v1/games/${selector}`;
@@ -74,22 +78,43 @@ it("serves attributed metadata and name search to the display entitlement", asyn
   const search = "/v1/games?q=fixture%20igdb";
   const response = await call(lookup, { key: internalKey });
   expect(response.status).toBe(200);
-  const body = await response.json() as { data: unknown };
-  expect(body).toMatchObject({ data: {
+  const body = await response.json<{ data: { display: { metadata: { cover_url: string } } } }>();
+  const expected = {
     id: gameId,
     attribution: gameAttribution,
-  } });
-  expect(body.data).toHaveProperty("display", {
-    name: "Fixture IGDB Display Name", source: "igdb", usage: "attribution-display-only", attribution: gameAttribution,
-    metadata: {
-      genres: ["Fixture Genre"], first_release_date: 1577836800, platforms: ["Fixture Platform"],
-      cover_url: `${BASE}/v1/img/t_cover_big/co1wyy`, screenshot_urls: [`${BASE}/v1/img/t_screenshot_med/sc2a`],
+    display: {
+      name: "Fixture IGDB Display Name", source: "igdb", usage: "attribution-display-only", attribution: gameAttribution,
+      metadata: {
+        genres: ["Fixture Genre"], first_release_date: 1577836800, platforms: ["Fixture Platform"],
+        cover_url: expect.stringMatching(/^https:\/\/game-data-api\.test\/v1\/img\/t_cover_big\/co1wyy\?expires=\d+&sig=[0-9a-f]{64}$/),
+        screenshot_urls: [expect.stringMatching(/^https:\/\/game-data-api\.test\/v1\/img\/t_screenshot_med\/sc2a\?expires=\d+&sig=[0-9a-f]{64}$/)],
+      },
     },
-  });
-  expect(JSON.stringify(body)).not.toMatch(/image_id|images\.igdb\.com/);
-  expect(await (await call(search, { key: internalKey })).json()).toEqual({ data: [body.data] });
+  };
+  expect(body).toMatchObject({ data: expected });
+  expect(JSON.stringify(body)).not.toMatch(/image_id|images\.igdb\.com|igdb_game_url/);
+  expect(await (await call(search, { key: internalKey })).json()).toMatchObject({ data: [expected] });
+
+  const cover = new URL(body.data.display.metadata.cover_url);
+  const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+  await env.DATA.put(imageObjectKey("t_cover_big", "co1wyy"), jpeg);
+  const image = await call(cover.pathname + cover.search);
+  expect(image.status).toBe(200);
+  expect(new Uint8Array(await image.arrayBuffer())).toEqual(jpeg);
   expect((await call("/v1/games?limit=51&q=fixture", { key: internalKey })).status).toBe(400);
   expect((await call("/v1/games/external/steam/111111111", { key: freeKey })).status).toBe(404);
+});
+
+it("keeps display attribution when the image signing key is absent", async () => {
+  const request = new Request(`${BASE}/v1/games/${gameId}?view=display`, {
+    headers: { Authorization: `Bearer ${internalKey}` },
+  });
+  const response = await router.handle(request, { ...env, IGDB_IMAGE_SIGNING_KEY: undefined }, createExecutionContext());
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ data: {
+    attribution: gameAttribution,
+    display: { metadata: { cover_url: null, screenshot_urls: [] } },
+  } });
 });
 
 it("credits older IGDB records that have no stored game URL", async () => {

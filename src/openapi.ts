@@ -2,8 +2,9 @@ import { version } from "../package.json";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { globalOpenApiPaths } from "./global/openapi";
-import { IMAGE_CACHE_CONTROL } from "./images/mirror";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
+import { IMAGE_CLIENT_CACHE_CONTROL } from "./images/route";
+import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
 
@@ -100,6 +101,7 @@ export function openApiDocument() {
       securitySchemes: {
         apiKey: { type: "http", scheme: "bearer", description: "API key: gda_test_... on staging, gda_live_... on production." },
         adminToken: { type: "http", scheme: "bearer", description: "Operator token for /v1/admin." },
+        imageSignature: { type: "apiKey", in: "query", name: "sig", description: "HMAC signature supplied in an entitled catalog image URL." },
       },
       schemas: {
         IgdbAttribution: igdbAttributionSchema,
@@ -234,22 +236,24 @@ export function openApiDocument() {
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
         get: {
-          summary: "Get a mirrored IGDB image",
-          security: [],
+          summary: "Get a mirrored IGDB image using a signed catalog URL",
+          security: [{ imageSignature: [] }],
           parameters: [
             { name: "size", in: "path", required: true, schema: { type: "string", enum: IGDB_IMAGE_SIZES } },
             { name: "image_id", in: "path", required: true, schema: { type: "string", pattern: IGDB_IMAGE_ID.source } },
+            { name: "expires", in: "query", required: true, schema: { type: "string", pattern: IMAGE_EXPIRY.source }, description: `Signed expiration in Unix seconds. URLs are valid for up to ${IMAGE_URL_TTL_SECONDS / 60} minutes.` },
           ],
           responses: {
             "200": {
               description: "JPEG image. Show the catalog's IGDB attribution when displaying it.",
               headers: {
-                "Cache-Control": { schema: { const: IMAGE_CACHE_CONTROL } },
+                "Cache-Control": { schema: { const: IMAGE_CLIENT_CACHE_CONTROL } },
                 "X-Image-Cache": { description: "HIT for the edge cache, R2 for the mirror, MISS for a new fill.", schema: { enum: ["HIT", "R2", "MISS"] } },
               },
               content: { "image/jpeg": {} },
             },
             "400": { description: "Invalid image size or image ID.", content: jsonContent(ref("Error")) },
+            "403": { description: "Image signature is missing, invalid or expired.", content: jsonContent(ref("Error")) },
             "404": { description: "Image unseen in the catalog or missing on IGDB.", content: jsonContent(ref("Error")) },
             "429": {
               description: "Per-IP limit on uncached requests in this Cloudflare location.",
@@ -330,6 +334,17 @@ export function openApiDocument() {
       },
       "/v1/billing/webhook": {
         post: { summary: "Stripe webhook (signature verified, idempotent per event id)", responses: { "200": { description: "Received" }, "400": { description: "Bad signature", content: jsonContent(ref("Error")) } } },
+      },
+      "/v1/ingest/{store}": {
+        post: {
+          summary: "Home-line collector ingest (internal: HMAC-signed per store, Worker-issued single-use tickets)",
+          parameters: [{ name: "store", in: "path", required: true, schema: { type: "string", enum: ["epic"] } }],
+          responses: {
+            "200": { description: "Due work, a canary step or a relayed read's outcome" },
+            "401": { description: "Bad signature", content: jsonContent(ref("Error")) },
+            "409": { description: "Replayed request, used ticket or closed canary gate", content: jsonContent(ref("Error")) },
+          },
+        },
       },
       "/v1/prices/{store}": {
         get: keyOp(

@@ -1,6 +1,6 @@
 import { isIgdbImageId } from "../images/model";
 import {
-  externalKey, normalizeExternalId, searchName, titleSlug,
+  externalKey, normalizeExternalId, searchName, STORE_LINKED_PROVIDERS, titleSlug,
   type ExternalId, type IgdbGame, type Provider, type StoreGame, type StoreSource,
 } from "./model";
 
@@ -180,7 +180,8 @@ export async function importIgdbGames(
   const previous = metadataOnly ? [] : (await db.prepare(`
     SELECT * FROM game_external_ids
     WHERE game_id IN (SELECT value FROM json_each(?)) AND provider <> 'igdb'
-  `).bind(JSON.stringify(canonicalIds)).all<Link>()).results;
+      AND provider NOT IN (SELECT value FROM json_each(?))
+  `).bind(JSON.stringify(canonicalIds), JSON.stringify(STORE_LINKED_PROVIDERS)).all<Link>()).results;
   const previousByGame = Map.groupBy(previous, (link) => link.game_id);
 
   const imageIds = new Set<string>();
@@ -258,7 +259,11 @@ const withMappings = `canonical.*,
   (SELECT json_group_array(json_object('provider', provider, 'external_id', external_id))
     FROM (
       SELECT provider, external_id FROM game_external_ids
-      WHERE game_id = canonical.id ORDER BY provider, external_id
+      -- Store-linked ids (Humble, Fanatical) point at the slug's own game, which may since have
+      -- been merged into this one.
+      WHERE game_id = canonical.id
+        OR game_id IN (SELECT id FROM games WHERE merged_into = canonical.id)
+      ORDER BY provider, external_id
     )
   ) AS external_ids_json`;
 
@@ -284,7 +289,8 @@ export async function getGame(db: D1Database, selector: Selector): Promise<Catal
     `).bind(selector.slug);
   } else {
     statement = db.prepare(`
-      SELECT ${withMappings} FROM game_external_ids AS ids JOIN games AS canonical ON canonical.id = ids.game_id
+      SELECT ${withMappings} FROM game_external_ids AS ids JOIN games AS identity ON identity.id = ids.game_id
+      JOIN games AS canonical ON canonical.id = coalesce(identity.merged_into, identity.id)
       WHERE ids.provider = ? AND ids.external_id = ?
     `).bind(selector.provider, selector.external_id);
   }

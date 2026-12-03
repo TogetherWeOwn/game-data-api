@@ -1,5 +1,6 @@
 import { HttpError, json } from "../http";
-import { igdbImagePath, isIgdbImageId } from "../images/model";
+import { isIgdbImageId } from "../images/model";
+import { createImageUrlSigner, type ImageUrlSigner } from "../images/signing";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution } from "./attribution";
 import { isProvider, normalizeExternalId } from "./model";
@@ -10,40 +11,45 @@ const storeAttribution = {
   gog: { label: "GOG", url: "https://www.gog.com/" },
 } as const;
 
-function imageUrls(origin: string, cover: unknown, screenshots: unknown) {
-  return {
-    cover_url: isIgdbImageId(cover) ? origin + igdbImagePath("t_cover_big", cover) : null,
-    screenshot_urls: Array.isArray(screenshots)
-      ? screenshots.filter(isIgdbImageId).map((id) => origin + igdbImagePath("t_screenshot_med", id)) : [],
-  };
+async function imageUrls(cover: unknown, screenshots: unknown, signImage: ImageUrlSigner | null) {
+  if (!signImage) return { cover_url: null, screenshot_urls: [] };
+  const [cover_url, screenshot_urls] = await Promise.all([
+    isIgdbImageId(cover) ? signImage("t_cover_big", cover) : null,
+    Array.isArray(screenshots)
+      ? Promise.all(screenshots.filter(isIgdbImageId).map((id) => signImage("t_screenshot_med", id))) : [],
+  ]);
+  return { cover_url, screenshot_urls };
 }
 
-function gameView(game: CatalogGame, display: boolean, origin: string) {
+async function gameView(game: CatalogGame, display: boolean, signImage: ImageUrlSigner | null) {
   const externalIds: Record<string, string[]> = {};
   for (const { provider, external_id } of game.mappings) {
     (externalIds[provider] ??= []).push(external_id);
   }
-  const storedMetadata = display ? readGameMetadata(game) : null;
+  const mapping = { id: game.id, slug: game.slug, external_ids: externalIds };
+  if (!display) return mapping;
+
+  const storedMetadata = readGameMetadata(game);
   const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
   const igdb = igdbAttribution(igdb_game_url);
   return {
-    id: game.id,
-    slug: game.slug,
-    external_ids: externalIds,
-    ...(display && (externalIds.igdb || game.display_source === "igdb") ? { attribution: igdb } : {}),
-    ...(display ? {
-      display: {
-        name: game.display_name,
-        source: game.display_source,
-        usage: "attribution-display-only",
-        attribution: game.display_source === "igdb" ? igdb : storeAttribution[game.display_source],
-        metadata: storedMetadata === null ? null : {
-          ...metadata,
-          ...(game.display_source === "igdb" ? imageUrls(origin, cover_image_id, screenshot_image_ids) : {}),
-        },
+    ...mapping,
+    ...(externalIds.igdb || game.display_source === "igdb" ? { attribution: igdb } : {}),
+    display: {
+      name: game.display_name,
+      source: game.display_source,
+      usage: "attribution-display-only",
+      attribution: game.display_source === "igdb" ? igdb : storeAttribution[game.display_source],
+      metadata: storedMetadata === null ? null : {
+        ...metadata,
+        ...(game.display_source === "igdb" ? await imageUrls(cover_image_id, screenshot_image_ids, signImage) : {}),
       },
-    } : {}),
+    },
   };
+}
+
+function imageSigner(c: RouteContext): Promise<ImageUrlSigner | null> {
+  return createImageUrlSigner(c.env.IGDB_IMAGE_SIGNING_KEY, c.url.origin);
 }
 
 function displayRequested(c: RouteContext): boolean {
@@ -66,7 +72,7 @@ async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
       headers: { Location: `/v1/games/slug/${game.slug}${suffix}`, "Cache-Control": "no-store" },
     });
   }
-  return json({ data: gameView(game, display, c.url.origin) });
+  return json({ data: await gameView(game, display, display ? await imageSigner(c) : null) });
 }
 
 async function search(c: RouteContext): Promise<Response> {
@@ -77,7 +83,8 @@ async function search(c: RouteContext): Promise<Response> {
     throw new HttpError(400, "invalid_limit", "limit must be an integer from 1 to 50");
   }
   const games = await searchGames(c.env.DB, q, Number(limit));
-  return json({ data: games.map((game) => gameView(game, true, c.url.origin)) });
+  const signImage = await imageSigner(c);
+  return json({ data: await Promise.all(games.map((game) => gameView(game, true, signImage))) });
 }
 
 export const catalogRoutes: Route[] = [

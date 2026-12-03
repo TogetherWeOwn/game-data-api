@@ -1,0 +1,159 @@
+{
+ "entry": {
+  "key": "fanatical:ca:full:0-1262304000p0",
+  "url": "https://w2m9492ddv-dsn.algolia.net/1/indexes/*/queries",
+  "init": {
+   "method": "POST",
+   "headers": {
+    "Content-Type": "application/json",
+    "x-algolia-application-id": "W2M9492DDV",
+    "x-algolia-api-key": "VGVzdEtleUZvckZpeHR1cmVzT25seU5vdEFSZWFsQWxnb2xpYUtleTAwMDAwMDAwMDAwMDAwMA=="
+   },
+   "body": "{\"requests\": [{\"indexName\": \"fan_name\", \"params\": \"query=&hitsPerPage=100&page=0&facetFilters=%5B%5B%22type%3Agame%22%2C%22type%3Adlc%22%2C%22type%3Abundle%22%5D%2C%22included_regions%3ACA%22%5D&numericFilters=%5B%22release_date%3E%3D0%22%2C%22release_date%3C1262304000%22%5D&attributesToRetrieve=%5B%22product_id%22%2C%22name%22%2C%22slug%22%2C%22parent_slug%22%2C%22type%22%2C%22price.CAD%22%2C%22fullPrice.CAD%22%2C%22discount_percent%22%2C%22on_sale%22%2C%22available_valid_until%22%2C%22free_to_play%22%2C%22hide_price%22%2C%22pay_what_you_want%22%5D&attributesToHighlight=%5B%5D&attributesToSnippet=%5B%5D&responseFields=%5B%22hits%22%2C%22nbHits%22%2C%22nbPages%22%2C%22page%22%5D&analytics=false&clickAnalytics=false\"}]}"
+  }
+ },
+ "body": {
+  "results": [
+   {
+    "hits": [
+     {
+      "product_id": "5e1f0532e5364e1c836faeb7",
+      "name": "18 Wheels of Steel: American Long Haul",
+      "slug": "18-wheels-of-steel-american-long-haul",
+      "type": "game",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "CAD": 10.99
+      },
+      "fullPrice": {
+       "CAD": 10.99
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625343000"
+     },
+     {
+      "product_id": "5ff30560b79826007e905975",
+      "name": "Advent Rising",
+      "slug": "advent-rising",
+      "type": "game",
+      "discount_percent": 10,
+      "on_sale": true,
+      "price": {
+       "CAD": 10.33
+      },
+      "fullPrice": {
+       "CAD": 11.49
+      },
+      "available_valid_until": 1796572800,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625532000"
+     },
+     {
+      "product_id": "591afb7d789c68307354f87b",
+      "name": "Guns of Icarus Online 4-Pack",
+      "slug": "guns-of-icarus-online-4-pack",
+      "type": "bundle",
+      "discount_percent": 80,
+      "on_sale": true,
+      "price": {
+       "CAD": 4.39
+      },
+      "fullPrice": {
+       "CAD": 21.96
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "15224589002"
+     },
+     {
+      "product_id": "6544d66b6d2ebb2dd618e7c7",
+      "name": "World of Tanks",
+      "slug": "world-of-tanks",
+      "type": "game",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "CAD": 0
+      },
+      "fullPrice": {
+       "CAD": null
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": true,
+      "pay_what_you_want": false,
+      "objectID": "26639951000"
+     },
+     {
+      "product_id": "673344b35b2c292793ad4169",
+      "name": "Action Mystery Bundle",
+      "slug": "action-mystery-bundle",
+      "type": "bundle",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "CAD": 3.49
+      },
+      "fullPrice": {
+       "CAD": null
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26615985000"
+     },
+     {
+      "product_id": "6aa412545cd3b2d94d514435",
+      "name": "Company of Heroes 3: Final Stand",
+      "slug": "company-of-heroes-3-final-stand",
+      "type": "game",
+      "discount_percent": 13,
+      "on_sale": true,
+      "price": {
+       "CAD": 869.13
+      },
+      "fullPrice": {
+       "CAD": 999
+      },
+      "available_valid_until": 1796486400,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26627462000"
+     },
+     {
+      "product_id": "6266805b68034b0076f73ea4",
+      "name": "Cloud & Network Certification eLearning Bundle",
+      "slug": "cloud-and-network-certification-elearning-bundle",
+      "type": "bundle",
+      "discount_percent": 99,
+      "on_sale": true,
+      "price": {
+       "CAD": 6.3
+      },
+      "fullPrice": {
+       "CAD": 1582.2
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26610565000"
+     }
+    ],
+    "nbHits": 7,
+    "page": 0,
+    "nbPages": 1
+   }
+  ]
+ }
+}

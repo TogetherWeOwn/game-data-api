@@ -1,0 +1,305 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { handleIngest, signIngest } from "../src/ingest";
+import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
+import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
+import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
+import freeGamesUs from "./fixtures/epic/free_games_us.json";
+import usOnSale from "./fixtures/epic/search_us_onsale.json";
+
+const t0 = Date.parse("2026-12-02T12:00:00Z");
+const collectorKey = "test-collector-key";
+const ingestEnv = { ...env, INGEST_KEY_EPIC: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
+/** The free-games feed is read by the Worker itself, never taken from the collector. */
+const directFeed: EntryFetcher = async () => new Response(JSON.stringify(freeGamesUs), { status: 200 });
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  // Tickets handed out by earlier tests must not leak into this one.
+  await env.DATA.delete(["ingest/outstanding/epic.json", "ingest/outstanding-canary/epic.json"]);
+  await env.DB.batch(
+    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map(
+      (table) => env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+  );
+});
+
+let clock = 0;
+async function ingest(
+  body: unknown,
+  options: { store?: string; at?: number; signedAt?: number; key?: string; target?: Record<string, unknown>; raw?: { timestamp: string; signature: string } } = {},
+) {
+  const store = options.store ?? "epic";
+  const text = JSON.stringify(body);
+  // A distinct timestamp per call, so each request has its own (single-use) signature.
+  const signedAt = options.signedAt ?? (options.at ?? t0) + (clock += 1);
+  const headers = options.raw
+    ? { "X-GDA-Timestamp": options.raw.timestamp, "X-GDA-Signature": options.raw.signature }
+    : { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": await signIngest(options.key ?? collectorKey, signedAt, store, text) };
+  const request = new Request(`https://game-data-api.test/v1/ingest/${store}`, { method: "POST", headers, body: text });
+  const target = (options.target ?? ingestEnv) as typeof ingestEnv;
+  const response = await handleIngest(request, target, store, options.at ?? t0, directFeed);
+  return { status: response.status, body: (await response.json()) as Record<string, unknown>, headers };
+}
+
+async function openGate() {
+  await env.DB.prepare(
+    "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('epic', ?1, ?2, ?2, 5, 5, ?2)",
+  )
+    .bind(t0 - DAY_MS, t0 - 6 * HOUR_MS)
+    .run();
+}
+
+/** An on-sale page of `n` priced offers (copies of the fixture's first element with new ids) out of `total`. */
+function onSalePage(n: number, total = 211) {
+  const page = structuredClone(usOnSale);
+  const template = page.data.Catalog.searchStore.elements[0];
+  page.data.Catalog.searchStore.paging = { count: 40, total };
+  page.data.Catalog.searchStore.elements = Array.from({ length: n }, (_, index) => ({
+    ...structuredClone(template),
+    id: index.toString(16).padStart(32, "0"),
+  }));
+  return page;
+}
+
+type Work = { canary: { ticket: string } | null; pages: { ticket: string; entry: { key: string; url: string } }[] };
+
+describe("ingest authentication", () => {
+  it("rejects a wrong key, a stale or malformed signature, a missing secret and a non-collector store", async () => {
+    expect((await ingest({ type: "due" }, { key: "nope" })).status).toBe(401);
+    expect((await ingest({ type: "due" }, { signedAt: t0 - 6 * 60_000 })).status).toBe(401);
+    expect((await ingest({ type: "due" }, { raw: { timestamp: String(t0), signature: "zz" } })).status).toBe(401);
+    expect((await ingest({ type: "due" }, { target: { ...env, INGEST_TICKET_SECRET: "x" } })).status).toBe(503);
+    expect((await ingest({ type: "due" }, { store: "gog" })).status).toBe(404);
+    expect((await ingest({ type: "due" })).status).toBe(200);
+  });
+
+  it("refuses a replayed signed request", async () => {
+    const signedAt = t0 + 5;
+    const signature = await signIngest(collectorKey, signedAt, "epic", JSON.stringify({ type: "due" }));
+    const raw = { timestamp: String(signedAt), signature };
+    expect((await ingest({ type: "due" }, { raw })).status).toBe(200);
+    expect((await ingest({ type: "due" }, { raw })).status).toBe(409);
+  });
+
+  it("refuses bodies and tickets it did not issue", async () => {
+    expect((await ingest({ type: "price", finalMinor: 1 })).status).toBe(400);
+    expect((await ingest({ type: "page", ticket: "e30.00", status: 200, body: "{}" })).status).toBe(400);
+  });
+});
+
+describe("ingest due work (Epic)", () => {
+  it("hands out one canary ticket per 6 h slot and no pages until the gate opens", async () => {
+    const first = (await ingest({ type: "due" })).body as Work;
+    expect(first.canary?.ticket).toEqual(expect.any(String));
+    expect(first.pages).toEqual([]);
+    // The slot's unused canary ticket is handed out again (a lost reply loses nothing)...
+    expect(((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary).toEqual(first.canary);
+    // ...until it expires (2 h); no second ticket is issued for the slot.
+    expect(((await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work).canary).toBeNull();
+    // The Worker's own scheduler never queues home-line work.
+    expect((await dueListingMessages(env, epicAdapter, t0 + 7 * HOUR_MS)).messages).toEqual([]);
+  });
+
+  it("hands out the full and on-sale sweeps once the gate is open, once per period", async () => {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    expect(due.pages).toHaveLength(36);
+    expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
+    // Tickets not yet relayed come back (a lost reply or a dead collector strands nothing).
+    const again = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 10 * 60_000 })).body as Work;
+    expect(again.pages.map((page) => page.ticket)).toEqual(due.pages.map((page) => page.ticket));
+    // Once expired (30 min), unrelayed tickets are dropped; the next HOT slot issues its own.
+    const later = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
+    expect(later.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
+    expect(later.pages).toHaveLength(18);
+  });
+});
+
+describe("ingest canary (Epic)", () => {
+  async function canaryTicket() {
+    return ((await ingest({ type: "due" })).body as Work).canary!.ticket;
+  }
+
+  /** catalogOffer answers for the feed's paid offers, as Epic would give them (or changed by `tweak`). */
+  function offerResponses(tweak: (id: string, element: Record<string, unknown>) => void = () => {}) {
+    const responses: Record<string, { status: number; body: string }> = {};
+    for (const element of freeGamesUs.data.Catalog.searchStore.elements) {
+      if (element.price.totalPrice.originalPrice === 0) continue;
+      const offer = structuredClone(element) as Record<string, unknown>;
+      tweak(element.id, offer);
+      responses[`epic:canary:offer:${element.id}`] = { status: 200, body: JSON.stringify({ data: { Catalog: { catalogOffer: offer } } }) };
+    }
+    return responses;
+  }
+
+  it("cross-checks offers the Worker picked from its own feed read, asking for each in turn", async () => {
+    const ticket = await canaryTicket();
+    const available = { ...offerResponses(), [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) } };
+    const responses: Record<string, { status: number; body: string }> = {};
+    const asked: string[] = [];
+    let reply: Record<string, unknown> = {};
+    for (let round = 0; round < 10; round += 1) {
+      reply = (await ingest({ type: "canary", ticket, responses })).body;
+      const need = reply.need as { key: string; url: string } | undefined;
+      if (need === undefined) break;
+      asked.push(need.key);
+      responses[need.key] = available[need.key];
+    }
+    expect(reply).toMatchObject({ passed: true, failures: [], storeCalls: 5, productsChecked: 28 });
+    expect(asked).toEqual([
+      "epic:canary:offer:f0a333114190492c84a9decd2bb43875",
+      "epic:canary:offer:be5600439b434624802764f704755cde",
+      "epic:canary:offer:af6b823b8698465f9aedc3bddf2e8686",
+      EPIC_CANARY_LISTING.key,
+    ]);
+    expect(asked).not.toContain("epic:canary:free_games");
+    expect(await env.DB.prepare("SELECT passes FROM store_canary WHERE store = 'epic'").first("passes")).toBe(1);
+    expect((await ingest({ type: "canary", ticket, responses })).status).toBe(409);
+  });
+
+  it("fails when the home line disagrees with the Worker's feed, and records a relayed challenge as a block", async () => {
+    const ticket = await canaryTicket();
+    const responses = {
+      ...offerResponses((id, offer) => {
+        if (id === "af6b823b8698465f9aedc3bddf2e8686") {
+          const total = (offer.price as { totalPrice: { discountPrice: number; fmtPrice: { discountPrice: string } } }).totalPrice;
+          total.discountPrice = 999;
+          total.fmtPrice.discountPrice = "$9.99";
+        }
+      }),
+      [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
+    };
+    const reply = (await ingest({ type: "canary", ticket, responses })).body;
+    expect(reply).toMatchObject({ passed: false, failures: ["af6b823b8698465f9aedc3bddf2e8686: feed 1699/1189, home line 1699/999"] });
+
+    const next = ((await ingest({ type: "due" }, { at: t0 + 6 * HOUR_MS })).body as Work).canary!.ticket;
+    const blocked = (
+      await ingest(
+        { type: "canary", ticket: next, responses: { "epic:canary:offer:f0a333114190492c84a9decd2bb43875": { status: 403, body: challenge } } },
+        { at: t0 + 6 * HOUR_MS },
+      )
+    ).body;
+    expect(blocked).toMatchObject({ passed: false, failures: ["http_403"] });
+    expect(await env.DB.prepare("SELECT state FROM store_health WHERE store = 'epic'").first("state")).toBe("blocked");
+  });
+
+  it("refuses an oversized responses map", async () => {
+    const ticket = await canaryTicket();
+    const responses = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, { status: 200, body: "{}" }]));
+    expect((await ingest({ type: "canary", ticket, responses })).status).toBe(400);
+  });
+});
+
+describe("ingest pages (Epic)", () => {
+  async function onSaleTicket() {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    return due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
+  }
+
+  it("refuses pages until the canary gate opens", async () => {
+    const forged = (await ingest({ type: "page", ticket: "x.y", status: 200, body: "{}" })).status;
+    expect(forged).toBe(400);
+  });
+
+  it("writes a relayed page once and returns ticketed follow-ups", async () => {
+    const { ticket } = await onSaleTicket();
+    const reply = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    expect(reply.status).toBe(200);
+    expect(reply.body).toMatchObject({ result: "written", changes: 40 });
+    const next = reply.body.next as { ticket: string; entry: { key: string } }[];
+    // Chained paging: each page plans the next one from its own total.
+    expect(next.map((page) => page.entry.key)).toEqual(["epic:us:on_sale:editions:40"]);
+    const row = await env.DB.prepare(
+      "SELECT final_minor, sale_ends_at, fetch_step, source_route FROM price_current WHERE store = 'epic' AND product_id = ?",
+    )
+      .bind("0".repeat(32))
+      .first();
+    expect(row).toMatchObject({ final_minor: 4949, sale_ends_at: Date.parse("2027-01-28T14:00:00.000Z"), fetch_step: "home_proxy", source_route: "store_api" });
+    // A ticket is single use: a repeated relay (a retry after a lost reply) gets the stored
+    // answer with the same follow-up tickets, and writes nothing again.
+    const retry = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    expect(retry).toMatchObject({ status: 200, body: reply.body });
+  });
+
+  it("frees the ticket after a transient failure and fails a short page", async () => {
+    const { ticket } = await onSaleTicket();
+    const short = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(12)) }, { at: t0 + HOUR_MS });
+    expect(short.body).toMatchObject({ result: "failed", signal: "epic search: short_page" });
+    const retry = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    expect(retry.body).toMatchObject({ result: "written" });
+  });
+
+  it("turns a relayed Cloudflare challenge into a store block", async () => {
+    const { ticket } = await onSaleTicket();
+    const reply = await ingest({ type: "page", ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS });
+    expect(reply.body).toMatchObject({ result: "blocked" });
+    expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'epic'").first("last_signal")).toBe("http_403");
+  });
+});
+
+describe("ingest observation order (Epic)", () => {
+  it("refuses a relay after its ticket's 30-minute window, so a late older page cannot roll back a newer price", async () => {
+    await openGate();
+    const key = "epic:us:on_sale:editions:0";
+    const older = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).pages.find((page) => page.entry.key === key)!;
+    const newer = ((await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work).pages.find((page) => page.entry.key === key)!;
+    const cheaper = onSalePage(40);
+    for (const element of cheaper.data.Catalog.searchStore.elements) {
+      element.price.totalPrice.discountPrice = 2999;
+      element.price.totalPrice.fmtPrice.discountPrice = "$29.99";
+    }
+    expect((await ingest({ type: "page", ticket: newer.ticket, status: 200, body: JSON.stringify(cheaper) }, { at: t0 + 3 * HOUR_MS })).body).toMatchObject({
+      result: "written",
+    });
+    // The older ticket's relay window has closed: refused, not written as a fresh observation.
+    const late = await ingest({ type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 3 * HOUR_MS + 1_000 });
+    expect(late.status).toBe(400);
+    const final = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'epic' AND product_id = ?").bind("0".repeat(32)).first("final_minor");
+    expect(final).toBe(2999);
+  });
+});
+
+describe("ingest canary identity (Epic)", () => {
+  it("fails when the home line answers for a different offer than the one asked", async () => {
+    const ticket = ((await ingest({ type: "due" })).body as Work).canary!.ticket;
+    const responses: Record<string, { status: number; body: string }> = {
+      [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
+    };
+    const elements = freeGamesUs.data.Catalog.searchStore.elements.filter((e) => e.price.totalPrice.originalPrice > 0);
+    for (const element of elements) {
+      const other = { ...structuredClone(elements[0]), id: "f".repeat(32) };
+      responses[`epic:canary:offer:${element.id}`] = { status: 200, body: JSON.stringify({ data: { Catalog: { catalogOffer: other } } }) };
+    }
+    const reply = (await ingest({ type: "canary", ticket, responses })).body;
+    expect(reply).toMatchObject({ passed: false });
+    expect(reply.failures).toContain("f0a333114190492c84a9decd2bb43875: feed 1499/0, home line another offer");
+  });
+});
+
+describe("ingest arrival clock", () => {
+  it("checks ticket expiry when the body has arrived, not when the request started", async () => {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const { ticket } = due.pages[0];
+    const text = JSON.stringify({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) });
+    const started = t0 + HOUR_MS + 29 * 60_000;
+    const signature = await signIngest(collectorKey, started, "epic", text);
+    const request = new Request("https://game-data-api.test/v1/ingest/epic", {
+      method: "POST",
+      headers: { "X-GDA-Timestamp": String(started), "X-GDA-Signature": signature },
+      body: text,
+    });
+    // The first clock read is the request's start; the body finishes arriving two minutes later.
+    const times = [started, started + 2 * 60_000];
+    const response = await handleIngest(request, ingestEnv, "epic", () => times.shift() ?? started + 2 * 60_000, directFeed);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "bad_ticket" } });
+  });
+});

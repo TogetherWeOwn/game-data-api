@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+// Home-line collector (pipeline §0, §3). It reads a store the Worker cannot reach through the
+// owner's home line with page-read (Camoufox, caller game-data-api:PRICE-<STORE>) and relays the
+// store's raw answers to the Worker's signed ingest. The Worker issues every job as a single-use
+// ticket and does all parsing and writes; this script never builds a price.
+//
+//   GDA_INGEST_URL=https://<worker host> GDA_INGEST_KEY=<INGEST_KEY_EPIC> node scripts/collect-home-line.mjs epic
+//
+// Optional: PAGE_READ (path), COLLECTOR_CONCURRENCY (1-8, default 4; page-read caps 8 per store).
+// Run hourly from cron; each run takes only the work the Worker hands out for that hour.
+import { execFile } from "node:child_process";
+import { createHmac } from "node:crypto";
+import { mkdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { allowedHost as hostIn, pageReadAnswer } from "./collector-lib.mjs";
+
+/** Hosts each store's reads may go to. Anything else from the Worker is refused. */
+const READ_HOSTS = {
+  epic: ["store.epicgames.com", "store-site-backend-static-ipv4.ak.epicgames.com"],
+};
+const HOME_LINE_HOSTS = { epic: ["store.epicgames.com"] };
+const MAX_PAGES_PER_RUN = 20_000;
+const INGEST_TIMEOUT_MS = 60_000;
+
+function fail(message) {
+  console.error(message);
+  process.exit(2);
+}
+
+const store = process.argv[2];
+const base = process.env.GDA_INGEST_URL ?? "";
+const key = process.env.GDA_INGEST_KEY ?? "";
+const pageRead = process.env.PAGE_READ ?? "/home/ubuntu/t3-handoff/bin/page-read";
+const concurrency = Number(process.env.COLLECTOR_CONCURRENCY ?? 4);
+if (!Object.hasOwn(READ_HOSTS, store ?? "")) fail(`usage: collect-home-line.mjs <${Object.keys(READ_HOSTS).join("|")}>`);
+if (!key) fail("GDA_INGEST_KEY is required");
+if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) fail("COLLECTOR_CONCURRENCY must be 1-8");
+let ingestUrl;
+try {
+  ingestUrl = new URL(`/v1/ingest/${store}`, base);
+} catch {
+  fail("GDA_INGEST_URL is not a URL");
+}
+const local = ["127.0.0.1", "localhost"].includes(ingestUrl.hostname);
+if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:")) fail("GDA_INGEST_URL must be https");
+const caller = `game-data-api:PRICE-${store.toUpperCase()}`;
+
+// One run per store at a time: overlapping cron runs would read the same pages twice.
+const lockDir = `${tmpdir()}/gda-collector-${store}.lock`;
+try {
+  mkdirSync(lockDir);
+} catch {
+  const age = Date.now() - statSync(lockDir).mtimeMs;
+  if (age < 3 * 3_600_000) fail(`another ${store} collector run is in progress`);
+  // A lock older than any run is left by a crash: take it over.
+}
+process.on("exit", () => rmSync(lockDir, { recursive: true, force: true }));
+
+/** Posts once more on a network error (not on an HTTP answer): a lost reply is recovered by ticket. */
+async function post(body) {
+  try {
+    return await postOnce(body);
+  } catch (error) {
+    if (String(error?.message ?? "").startsWith("ingest_")) throw error;
+    return postOnce(body);
+  }
+}
+
+async function postOnce(body) {
+  const text = JSON.stringify(body);
+  const timestamp = Date.now();
+  const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
+  const response = await fetch(ingestUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-gda-timestamp": String(timestamp), "x-gda-signature": signature },
+    body: text,
+    redirect: "error",
+    signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
+  });
+  const answer = await response.text();
+  let reply;
+  try {
+    reply = JSON.parse(answer);
+  } catch {
+    // A cut-off reply is a lost reply: re-posted, and the Worker answers again from the ticket.
+    throw new Error("reply_truncated");
+  }
+  if (!response.ok) throw new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`);
+  return reply;
+}
+
+/** Only https reads to this store's hosts; returns the host or null. */
+const allowedHost = (url) => hostIn(url, READ_HOSTS[store]);
+
+/**
+ * One live read of a plan entry. Returns the store's answer as { status, body }, or null when no
+ * store answer exists (page-read or the home line failed, or the entry cannot be read faithfully),
+ * which is never relayed as if the store had said it.
+ */
+function read(entry) {
+  const host = allowedHost(entry?.url);
+  if (host === null || entry.init) return Promise.resolve(null);
+  const tier = HOME_LINE_HOSTS[store].includes(host) ? "home" : "plain";
+  return new Promise((resolve) => {
+    execFile(
+      pageRead,
+      ["--tier", tier, "--fresh", "-f", "html", "--caller", caller, "--", entry.url],
+      // page-read needs only its own config; the collector's signing key stays out of its environment.
+      { maxBuffer: 32 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } },
+      (error, stdout, stderr) => {
+        const answer = pageReadAnswer(Boolean(error), stdout, stderr);
+        if (answer === null) {
+          // Only page-read's own one-line verdict (bounded), never a store body.
+          // A fixed code only: page-read's verdict text can carry upstream diagnostics.
+          console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code: error?.code ?? (error ? "page_read_failed" : "no_answer") }));
+        }
+        resolve(answer);
+      },
+    );
+  });
+}
+
+const summary = { store, reads: 0, pages: 0, changes: 0, blocked: null, canary: null, failures: 0, skipped: 0 };
+const due = await post({ type: "due" });
+
+if (due.canary?.ticket) {
+  const responses = {};
+  for (let round = 0; round < 16; round += 1) {
+    const reply = await post({ type: "canary", ticket: due.canary.ticket, responses });
+    if (reply.need) {
+      summary.reads += 1;
+      let answer = await read(reply.need);
+      if (answer === null) {
+        // One more try: a page-read hiccup is not a failed canary.
+        summary.reads += 1;
+        answer = await read(reply.need);
+      }
+      if (answer === null) {
+        summary.canary = { passed: false, failures: ["no store answer for a canary read"] };
+        summary.failures += 1;
+        break;
+      }
+      responses[reply.need.key] = answer;
+      continue;
+    }
+    summary.canary = { passed: reply.passed, failures: reply.failures?.slice(0, 5), enabledAt: reply.enabledAt };
+    if (!reply.passed) summary.failures += 1;
+    break;
+  }
+}
+
+const queue = [...(due.pages ?? [])];
+const seen = new Set(queue.map((page) => page.ticket));
+let inFlight = 0;
+async function worker() {
+  for (;;) {
+    if (summary.blocked !== null) return;
+    const page = queue.shift();
+    if (page === undefined) {
+      // Another worker may still add follow-up pages.
+      if (inFlight === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      continue;
+    }
+    inFlight += 1;
+    try {
+      summary.reads += 1;
+      let answer = await read(page.entry);
+      if (answer === null && !page.entry?.init && allowedHost(page.entry?.url)) {
+        // page-read or the home line hiccuped (not the store): one more try.
+        summary.reads += 1;
+        answer = await read(page.entry);
+      }
+      if (answer === null) {
+        // No store answer (page-read or the home line is down): the run reports failure.
+        summary.skipped += 1;
+        summary.failures += 1;
+        continue;
+      }
+      const outcome = await post({ type: "page", ticket: page.ticket, ...answer });
+      summary.pages += 1;
+      summary.changes += outcome.changes ?? 0;
+      if (outcome.result === "failed") {
+        // Transient (the Worker freed the ticket): read the page once more, then give up.
+        if ((page.attempts ?? 0) < 1) queue.push({ ...page, attempts: (page.attempts ?? 0) + 1 });
+        else summary.failures += 1;
+      }
+      if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
+      for (const next of outcome.next ?? []) {
+        if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;
+        seen.add(next.ticket);
+        queue.push(next);
+      }
+    } catch (error) {
+      summary.failures += 1;
+      console.error(JSON.stringify({ event: "collector_page_failed", key: String(page.entry?.key).slice(0, 120), error: String(error?.message ?? error).slice(0, 120) }));
+    } finally {
+      inFlight -= 1;
+    }
+  }
+}
+await Promise.all(Array.from({ length: concurrency }, worker));
+console.log(JSON.stringify({ event: "collector_run", ...summary }));
+process.exitCode = summary.failures > 0 || summary.blocked !== null ? 1 : 0;

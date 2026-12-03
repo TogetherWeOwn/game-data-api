@@ -4,6 +4,8 @@ import type { IgdbImageMirror } from "./images/mirror";
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
+  /** 32 random bytes, hex-encoded. Unset disables signed image delivery. */
+  IGDB_IMAGE_SIGNING_KEY?: string;
   /** Secret, optional: Steam Web API key, sent with Global popularity reads when set. */
   STEAM_WEB_API_KEY?: string;
   DB: D1Database;
@@ -33,4 +35,8 @@ export interface WorkerEnv {
   STRIPE_PRICE_STARTER?: string;
   STRIPE_PRICE_PRO?: string;
   STRIPE_PRICE_BUSINESS?: string;
+  /** Secret: signs ingest work tickets. Worker only; collectors never hold it. */
+  INGEST_TICKET_SECRET?: string;
+  /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
+  [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
 }

@@ -1,0 +1,270 @@
+{
+ "entry": {
+  "key": "fanatical:us:full:0-1262304000p0",
+  "url": "https://w2m9492ddv-dsn.algolia.net/1/indexes/*/queries",
+  "init": {
+   "method": "POST",
+   "headers": {
+    "Content-Type": "application/json",
+    "x-algolia-application-id": "W2M9492DDV",
+    "x-algolia-api-key": "VGVzdEtleUZvckZpeHR1cmVzT25seU5vdEFSZWFsQWxnb2xpYUtleTAwMDAwMDAwMDAwMDAwMA=="
+   },
+   "body": "{\"requests\": [{\"indexName\": \"fan_name\", \"params\": \"query=&hitsPerPage=100&page=0&facetFilters=%5B%5B%22type%3Agame%22%2C%22type%3Adlc%22%2C%22type%3Abundle%22%5D%2C%22included_regions%3AUS%22%5D&numericFilters=%5B%22release_date%3E%3D0%22%2C%22release_date%3C1262304000%22%5D&attributesToRetrieve=%5B%22product_id%22%2C%22name%22%2C%22slug%22%2C%22parent_slug%22%2C%22type%22%2C%22price.USD%22%2C%22fullPrice.USD%22%2C%22discount_percent%22%2C%22on_sale%22%2C%22available_valid_until%22%2C%22free_to_play%22%2C%22hide_price%22%2C%22pay_what_you_want%22%5D&attributesToHighlight=%5B%5D&attributesToSnippet=%5B%5D&responseFields=%5B%22hits%22%2C%22nbHits%22%2C%22nbPages%22%2C%22page%22%5D&analytics=false&clickAnalytics=false\"}, {\"indexName\": \"fan_name\", \"params\": \"query=&hitsPerPage=100&page=0&facetFilters=%5B%5B%22type%3Agame%22%2C%22type%3Adlc%22%2C%22type%3Abundle%22%5D%2C%22included_regions%3AUS%22%5D&numericFilters=%5B%22release_date%3E%3D1262304000%22%2C%22release_date%3C1277942400%22%5D&attributesToRetrieve=%5B%22product_id%22%2C%22name%22%2C%22slug%22%2C%22parent_slug%22%2C%22type%22%2C%22price.USD%22%2C%22fullPrice.USD%22%2C%22discount_percent%22%2C%22on_sale%22%2C%22available_valid_until%22%2C%22free_to_play%22%2C%22hide_price%22%2C%22pay_what_you_want%22%5D&attributesToHighlight=%5B%5D&attributesToSnippet=%5B%5D&responseFields=%5B%22hits%22%2C%22nbHits%22%2C%22nbPages%22%2C%22page%22%5D&analytics=false&clickAnalytics=false\"}, {\"indexName\": \"fan_name\", \"params\": \"query=&hitsPerPage=100&page=0&facetFilters=%5B%5B%22type%3Agame%22%2C%22type%3Adlc%22%2C%22type%3Abundle%22%5D%2C%22included_regions%3AUS%22%5D&numericFilters=%5B%22release_date%3E%3D1277942400%22%2C%22release_date%3C1293840000%22%5D&attributesToRetrieve=%5B%22product_id%22%2C%22name%22%2C%22slug%22%2C%22parent_slug%22%2C%22type%22%2C%22price.USD%22%2C%22fullPrice.USD%22%2C%22discount_percent%22%2C%22on_sale%22%2C%22available_valid_until%22%2C%22free_to_play%22%2C%22hide_price%22%2C%22pay_what_you_want%22%5D&attributesToHighlight=%5B%5D&attributesToSnippet=%5B%5D&responseFields=%5B%22hits%22%2C%22nbHits%22%2C%22nbPages%22%2C%22page%22%5D&analytics=false&clickAnalytics=false\"}]}"
+  }
+ },
+ "body": {
+  "results": [
+   {
+    "hits": [
+     {
+      "product_id": "5e1f0532e5364e1c836faeb7",
+      "name": "18 Wheels of Steel: American Long Haul",
+      "slug": "18-wheels-of-steel-american-long-haul",
+      "type": "game",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "USD": 9.99
+      },
+      "fullPrice": {
+       "USD": 9.99
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625343000"
+     },
+     {
+      "product_id": "55db244bd3b050fe108b4bc7",
+      "name": "688(I) Hunter/Killer",
+      "slug": "688-i-hunter-killer",
+      "type": "game",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "USD": 9.99
+      },
+      "fullPrice": {
+       "USD": 9.99
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "15223499002"
+     },
+     {
+      "product_id": "5757d8c79e1eb88c6925b20e",
+      "name": "7 Wonders II",
+      "slug": "7-wonders-ii",
+      "type": "game",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "USD": 9.99
+      },
+      "fullPrice": {
+       "USD": 9.99
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625353000"
+     },
+     {
+      "product_id": "5757d9299e1eb88c6925b20f",
+      "name": "7 Wonders: Treasures of Seven",
+      "slug": "7-wonders-treasures-of-seven",
+      "type": "game",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "USD": 9.99
+      },
+      "fullPrice": {
+       "USD": 9.99
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625352000"
+     }
+    ],
+    "nbHits": 243,
+    "page": 0,
+    "nbPages": 3
+   },
+   {
+    "hits": [
+     {
+      "product_id": "55db244bd3b050fe108b4abf",
+      "name": "A.I.M. Racing",
+      "slug": "aim-racing",
+      "type": "game",
+      "discount_percent": 7,
+      "on_sale": true,
+      "price": {
+       "USD": 2.78
+      },
+      "fullPrice": {
+       "USD": 2.99
+      },
+      "available_valid_until": 1796745600,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "15223452002"
+     },
+     {
+      "product_id": "55db244cd3b050fe108b4ea6",
+      "name": "AI War: The Zenith Remnant DLC",
+      "slug": "ai-war-the-zenith-remnant",
+      "parent_slug": "ai-war-fleet-command",
+      "type": "dlc",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "USD": 4.99
+      },
+      "fullPrice": {
+       "USD": 4.99
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625392000"
+     },
+     {
+      "product_id": "55db244ad3b050fe108b4761",
+      "name": "Alien Breed: Impact",
+      "slug": "alien-breed-impact",
+      "type": "game",
+      "discount_percent": 4,
+      "on_sale": true,
+      "price": {
+       "USD": 9.64
+      },
+      "fullPrice": {
+       "USD": 9.99
+      },
+      "available_valid_until": 1796745600,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625696000"
+     },
+     {
+      "product_id": "55fbf716d3b050ec4d8b4599",
+      "name": "Aliens versus Predator Classic 2000",
+      "slug": "aliens-versus-predator-classic-2000",
+      "type": "game",
+      "discount_percent": 7,
+      "on_sale": true,
+      "price": {
+       "USD": 4.64
+      },
+      "fullPrice": {
+       "USD": 4.99
+      },
+      "available_valid_until": 1796745600,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625650000"
+     }
+    ],
+    "nbHits": 34,
+    "page": 0,
+    "nbPages": 1
+   },
+   {
+    "hits": [
+     {
+      "product_id": "617932d9a1ddc000a00a770f",
+      "name": "Abe's Exoddus + Munch's Oddysee Pack",
+      "slug": "abe-s-exoddus-munch-s-oddysee-pack",
+      "type": "bundle",
+      "discount_percent": 85,
+      "on_sale": true,
+      "price": {
+       "USD": 1.19
+      },
+      "fullPrice": {
+       "USD": 7.98
+      },
+      "available_valid_until": 1796803200,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26633390000"
+     },
+     {
+      "product_id": "55db244cd3b050fe108b4e9d",
+      "name": "AI War: Children of Neinzul DLC",
+      "slug": "ai-war-children-of-neinzul",
+      "parent_slug": "ai-war-fleet-command",
+      "type": "dlc",
+      "discount_percent": 0,
+      "on_sale": false,
+      "price": {
+       "USD": 1.99
+      },
+      "fullPrice": {
+       "USD": 1.99
+      },
+      "available_valid_until": 32535216000,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625393000"
+     },
+     {
+      "product_id": "55db244ad3b050fe108b4768",
+      "name": "Alien Breed 2: Assault",
+      "slug": "alien-breed-2-assault",
+      "type": "game",
+      "discount_percent": 4,
+      "on_sale": true,
+      "price": {
+       "USD": 9.64
+      },
+      "fullPrice": {
+       "USD": 9.99
+      },
+      "available_valid_until": 1796745600,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625697000"
+     },
+     {
+      "product_id": "55db244ad3b050fe108b476f",
+      "name": "Alien Breed 3: Descent",
+      "slug": "alien-breed-3-descent",
+      "type": "game",
+      "discount_percent": 4,
+      "on_sale": true,
+      "price": {
+       "USD": 9.64
+      },
+      "fullPrice": {
+       "USD": 9.99
+      },
+      "available_valid_until": 1796745600,
+      "hide_price": false,
+      "free_to_play": false,
+      "pay_what_you_want": false,
+      "objectID": "26625698000"
+     }
+    ],
+    "nbHits": 60,
+    "page": 0,
+    "nbPages": 1
+   }
+  ]
+ }
+}

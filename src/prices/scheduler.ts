@@ -14,7 +14,7 @@ import { archiveMarkerKey } from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
 import { acquireLease } from "./lease";
 import { resumeStalledSeed } from "./seed";
-import { canaryGateOpen, dueListingMessages, releaseLeases } from "./listing";
+import { canaryGateOpen, dueListingMessages, queueBatches, releaseLeases } from "./listing";
 import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
@@ -28,7 +28,6 @@ const MANIFEST_MAX_AGE_MS = DAY_MS - HOUR_MS;
 const SEED_LEASE_MS = 2 * HOUR_MS;
 /** Any bucket of a store region without a fresh price this long writes an alert to Workers Logs. */
 const STALE_ALERT_MS = DAY_MS;
-const QUEUE_SEND_BATCH = 100;
 const ARCHIVE_LOOKBACK_DAYS = 7;
 const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
 const ARCHIVE_GRACE_MS = HOUR_MS;
@@ -102,8 +101,25 @@ export interface ScheduleSummary {
 }
 
 /** Hourly cron: queue the due refresh buckets, the daily seed and archive, and check staleness. */
+/**
+ * Stored ingest replies and canary snapshots (src/ingest.ts) carry an `expires` time; up to 1,000
+ * expired ones are deleted per tick, which outpaces the ~2.7k a day a full collector day writes.
+ */
+async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Promise<void> {
+  try {
+    const listed = await env.DATA.list({ prefix: "ingest/", limit: 1000, include: ["customMetadata"] });
+    const expired = listed.objects.filter((object) => Number(object.customMetadata?.expires ?? Infinity) < now).map((object) => object.key);
+    if (expired.length > 0) await env.DATA.delete(expired);
+  } catch (error) {
+    console.error({ event: "ingest_prune_failed", error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 export async function runScheduler(env: WorkerEnv, now: number): Promise<ScheduleSummary[]> {
   const summaries: ScheduleSummary[] = [];
+  // Expired ingest replay records and used tickets (src/ingest.ts) are only kept while they matter.
+  await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1").bind(now).run();
+  await pruneExpiredIngestObjects(env, now);
   for (const adapter of Object.values(ADAPTERS)) {
     const summary: ScheduleSummary = {
       store: adapter.store,
@@ -175,10 +191,8 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     }
 
     try {
-      for (let start = 0; start < outgoing.length; start += QUEUE_SEND_BATCH) {
-        await env.REFRESH_QUEUE.sendBatch(
-          outgoing.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })),
-        );
+      for (const batch of queueBatches(outgoing)) {
+        await env.REFRESH_QUEUE.sendBatch(batch.map((body) => ({ body, contentType: "json" })));
       }
     } catch (error) {
       // Unsent canary and sweep work must not stay leased for a whole period.
