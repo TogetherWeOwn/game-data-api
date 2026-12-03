@@ -237,23 +237,31 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
     return json({ canary: null, pages: [], backingOff: true });
   }
   const work = await dueListingWork(env, adapter, now);
+  let canary: { ticket: string } | null;
+  let pages: IssuedPage[];
   try {
-    const canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
+    canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
     const starts = work.pages.map((page) => ({ region: page.region, sweep: page.sweep, sweepAt: now, entry: page.entry }));
     const issued = await pageTickets(secret, adapter, starts.map((job) => ({ kind: "listing", ...job, first: true })), now);
     // Tracked like follow-ups, so a start whose relay dies after taking its ticket is re-issued.
     if (starts.length > 0) await env.DB.batch(sweepStartStatements(env.DB, adapter.store, starts, now));
     // Sweep starts handed out earlier but never relayed (a lost reply, a collector that died) are
     // handed out again until they are used or expire, so a slot's work is never stranded.
-    const pages = await outstandingPages(env, secret, adapter.store, issued, now);
-    // Pages handed out earlier (follow-ups and sweep starts) whose tickets expired before a usable relay.
-    const reissued = await reissueFollowups(env, secret, adapter, now);
-    return json({ canary, pages: [...pages, ...reissued] });
+    pages = await outstandingPages(env, secret, adapter.store, issued, now);
   } catch (error) {
     // The work could not be saved for re-handing: free its leases so the next `due` issues it.
     await releaseLeases(env.DB, work.leases);
     throw error;
   }
+  // Pages handed out earlier (follow-ups and sweep starts) whose tickets expired before a usable
+  // relay. The slot's own work is saved by now: a failure here must not free its leases.
+  let reissued: IssuedPage[] = [];
+  try {
+    reissued = await reissueFollowups(env, secret, adapter, now);
+  } catch (error) {
+    console.error({ event: "ingest_followup_reissue_failed", store: adapter.store, error: String(error).slice(0, 200) });
+  }
+  return json({ canary, pages: [...pages, ...reissued] });
 }
 
 /**
@@ -263,19 +271,24 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
  */
 async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAdapter, now: number): Promise<IssuedPage[]> {
   const maxAge = Math.min(adapter.followupReissueMs ?? FOLLOWUP_MAX_AGE_MS, FOLLOWUP_MAX_AGE_MS);
+  // Both range over the `due` index: expired unsettled rows, and settled rows by age.
   const [dropped] = await env.DB.batch([
+    // Given up: too many issues, a sweep too old (measured from its start, so no store credential
+    // planned in it can be older), or a newer sweep of its kind has started.
     env.DB.prepare(
-      "DELETE FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 AND (issues >= ?3 OR created_at <= ?4)",
+      `DELETE FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 AND (issues >= ?3 OR sweep_at <= ?4 OR EXISTS (
+         SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?1 AND newer.region = ingest_followup.region
+           AND newer.sweep = ingest_followup.sweep AND newer.sweep_at > ingest_followup.sweep_at))`,
     ).bind(adapter.store, now, MAX_FOLLOWUP_ISSUES, now - maxAge),
     // Settled rows only stop a page being issued again in their sweep.
-    env.DB.prepare("DELETE FROM ingest_followup WHERE store = ?1 AND created_at <= ?2").bind(adapter.store, now - FOLLOWUP_MAX_AGE_MS),
+    env.DB.prepare("DELETE FROM ingest_followup WHERE store = ?1 AND settled_at <= ?2").bind(adapter.store, now - FOLLOWUP_MAX_AGE_MS),
   ]);
   if (dropped.meta.changes > 0) {
     // Given up: the page waits for the store's next sweep.
     console.warn({ event: "ingest_followup_dropped", store: adapter.store, count: dropped.meta.changes });
   }
   const rows = (
-    await env.DB.prepare("SELECT name, job FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 ORDER BY created_at LIMIT ?3")
+    await env.DB.prepare("SELECT name, job FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 ORDER BY expires_at LIMIT ?3")
       .bind(adapter.store, now, MAX_FOLLOWUPS_PER_DUE)
       .all<{ name: string; job: string }>()
   ).results;

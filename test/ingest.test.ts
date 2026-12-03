@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
-import { followupClaimStatements } from "../src/prices/followups";
+import { followupClaimStatements, sweepStartStatements } from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
@@ -300,7 +300,7 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const lost = await relayFirstPage();
     const reply = await ingest({ type: "page", ticket: lost.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS + 60_000 });
     expect(reply.body).toMatchObject({ result: "unchanged" });
-    // A second parent of this sweep plans page 40 again: its row stays settled, with one more issue.
+    // A second parent of this sweep plans page 40 again: its row stays settled and counts nothing.
     const name = (await env.DB.prepare("SELECT name FROM ingest_followup WHERE name LIKE '%:editions:40'").first<string>("name"))!;
     const dispatch = `listing:epic:us:${name.split(":")[2]}:second-parent:${t0 + HOUR_MS}`;
     await env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)")
@@ -310,7 +310,7 @@ describe("ingest follow-up re-issue (Epic)", () => {
     await env.DB.batch([
       ...followupClaimStatements(env.DB, "epic", { region: "us", sweep, sweepAt: t0 + HOUR_MS }, dispatch, { key: "second-parent", url: "https://store.epicgames.com/x" }, t0 + HOUR_MS + 2 * 60_000),
     ]);
-    expect(await env.DB.prepare("SELECT issues, settled_at IS NOT NULL AS settled FROM ingest_followup WHERE name = ?1").bind(name).first()).toEqual({ issues: 2, settled: 1 });
+    expect(await env.DB.prepare("SELECT issues, settled_at IS NOT NULL AS settled FROM ingest_followup WHERE name = ?1").bind(name).first()).toEqual({ issues: 1, settled: 1 });
     expect(await pagesAt(t0 + 3 * HOUR_MS)).toEqual([]);
   });
 
@@ -338,6 +338,22 @@ describe("ingest follow-up re-issue (Epic)", () => {
     await env.DB.prepare("UPDATE ingest_followup SET issues = 4 WHERE name LIKE '%:editions:40'").run();
     expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE name LIKE '%:editions:40'").first("n")).toBe(0);
+  });
+
+  it("saves no follow-ups for a sweep a newer one of its kind replaced", async () => {
+    const at = t0 + HOUR_MS;
+    const dispatch = "listing:epic:us:hot:old-parent:" + at;
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)").bind(
+        dispatch,
+        JSON.stringify({ next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }], details: [] }),
+        at,
+      ),
+      ...sweepStartStatements(env.DB, "epic", [{ region: "us", sweep: "hot", sweepAt: at + 2 * HOUR_MS, entry: { key: "new-start", url: "https://store.epicgames.com/x" } }], at + 2 * HOUR_MS),
+    ]);
+    // A still-live ticket of the old sweep is relayed after the new sweep started.
+    await env.DB.batch(followupClaimStatements(env.DB, "epic", { region: "us", sweep: "hot", sweepAt: at }, dispatch, { key: "old-parent", url: "https://store.epicgames.com/y" }, at + 2 * HOUR_MS + 60_000));
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE sweep_at = ?1").bind(at).first("n")).toBe(0);
   });
 
   it("ends an older sweep's lost pages when a new sweep of its kind starts", async () => {
