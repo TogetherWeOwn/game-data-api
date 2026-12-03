@@ -193,6 +193,14 @@ const RESOLVED_KEY = `(?11 || COALESCE(CAST(resolved.sale_end AS INTEGER), '')
  * Aborts the transaction it runs in unless the store's ship gate is open: json() of a non-JSON
  * value raises an error, and it is evaluated only for the row the WHERE clause keeps.
  */
+/** A gated write found the store's ship gate closed inside its transaction: nothing was committed. */
+export class CanaryGateClosed extends Error {
+  constructor(store: string) {
+    super(`canary_gate_closed: ${store} committed nothing`);
+    this.name = "CanaryGateClosed";
+  }
+}
+
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
@@ -521,7 +529,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   } catch (error) {
     // The gate check aborts with a generic SQLite error: name it when the gate is in fact closed.
     if (gated && !(await db.prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL").bind(adapter.store).first())) {
-      throw new Error(`canary_gate_closed: ${adapter.store} committed nothing`);
+      throw new CanaryGateClosed(adapter.store);
     }
     throw error;
   }
