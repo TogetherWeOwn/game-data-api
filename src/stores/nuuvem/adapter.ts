@@ -1,7 +1,7 @@
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
 import { HOUR_MS } from "../shared";
 import { pager, parseListingPage, publishers } from "./parse";
-import { MAX_PAGES, NUUVEM_PRODUCT_ID, NUUVEM_REGIONS, entryKind, listingEntry, nuuvemProductUrl, type Listing, type SweepKind } from "./plan";
+import { MAX_PAGES, NUUVEM_PRODUCT_ID, NUUVEM_REGIONS, entryKind, listingEntry, nuuvemProductUrl, rootBatches, type Listing, type SweepKind } from "./plan";
 
 /** Full sweep: ~640 publisher pages plus their further pages, ~900 home-line reads per region. */
 export const NUUVEM_SWEEP_EVERY_MS = 48 * HOUR_MS;
@@ -91,7 +91,7 @@ export const nuuvemAdapter: ListingAdapter = {
   productIdPattern: NUUVEM_PRODUCT_ID,
   productUrl: (_productId, region, slug) => nuuvemProductUrl(region, slug),
   classify: classifyNuuvem,
-  listingPlan: (region) => [listingEntry(region, "full", { kind: "index" }, 1)],
+  listingPlan: (region) => rootBatches().map((batch) => listingEntry(region, "full", batch === 0 ? { kind: "index" } : { kind: "index", batch }, 1)),
   parseListing,
   sweepEveryMs: NUUVEM_SWEEP_EVERY_MS,
   hotListingPlan: (region) => [listingEntry(region, "hot", { kind: "promo" }, 1)],

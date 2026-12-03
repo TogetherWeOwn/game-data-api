@@ -10,7 +10,7 @@ import type { PlanEntry, Region } from "../../prices/types";
  * Publisher reads are batched so the ingest hands out tickets as the collector gets to them,
  * instead of ~640 at once that would outlive their 30-minute life. The catalog's page 1 is read
  * once per batch (`index:b<k>`): each read lists the publishers of batch k from the catalog's own
- * filter and asks for batch k+1. A publisher's batch is a fixed hash of its slug, so a publisher
+ * filter and asks for the next batch of its chain (ROOTS chains, each started by the sweep). A publisher's batch is a fixed hash of its slug, so a publisher
  * added or removed mid-sweep moves no other, and a lost publisher read loses only that publisher.
  */
 export const NUUVEM_REGIONS: readonly Region[] = [
@@ -24,6 +24,22 @@ const LOCALES: Readonly<Record<string, string>> = { br: "br-en", us: "us-en" };
 export const MAX_PAGES = 30;
 /** ~20 publishers a batch: a batch's reads finish well inside a ticket's life. */
 export const BATCHES = 32;
+/**
+ * Independent batch chains, each started by the sweep itself (a sweep start is handed out again
+ * until it is used), so one lost catalog read loses at most the rest of its own chain.
+ */
+export const ROOTS = 4;
+const CHAIN_LENGTH = BATCHES / ROOTS;
+
+/** The full sweep's starts: the first catalog batch of each chain. */
+export function rootBatches(): number[] {
+  return Array.from({ length: ROOTS }, (_, index) => index * CHAIN_LENGTH);
+}
+
+/** The batch after `batch` in its chain, or null at the chain's end. */
+export function nextBatch(batch: number): number | null {
+  return (batch + 1) % CHAIN_LENGTH === 0 ? null : batch + 1;
+}
 
 /** The batch a publisher belongs to: a fixed hash of its slug. */
 export function batchOf(slug: string): number {

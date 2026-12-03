@@ -3,7 +3,7 @@ import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, type PlanEntry, type PricedOffer } from "../../src/prices/types";
 import { classifyNuuvem, nuuvemAdapter, nuuvemCanary } from "../../src/stores/nuuvem/adapter";
 import { pager, parseCards, publishers } from "../../src/stores/nuuvem/parse";
-import { BATCHES, NUUVEM_REGIONS, batchOf, entryKind, listingEntry, nuuvemProductUrl } from "../../src/stores/nuuvem/plan";
+import { BATCHES, NUUVEM_REGIONS, ROOTS, batchOf, entryKind, listingEntry, nextBatch, nuuvemProductUrl, rootBatches } from "../../src/stores/nuuvem/plan";
 import catalog from "../fixtures/nuuvem/br_catalog_p1.html?raw";
 import promo from "../fixtures/nuuvem/br_promo_p1.html?raw";
 import publisher2k from "../fixtures/nuuvem/br_publisher_2k_p1.html?raw";
@@ -19,7 +19,10 @@ const priced = (offers: readonly unknown[]) => offers.filter((offer): offer is P
 
 describe("nuuvem plan", () => {
   it("starts the full sweep at the catalog and the HOT sweep at the promo listing", () => {
-    expect(nuuvemAdapter.listingPlan(br)).toEqual([{ key: "nuuvem:br:full:index:p1", url: "https://www.nuuvem.com/br-en/catalog" }]);
+    // One start per batch chain: a lost catalog read loses at most the rest of its own chain.
+    expect(nuuvemAdapter.listingPlan(br).map((entry) => entry.key)).toEqual(["nuuvem:br:full:index:p1", ...rootBatches().slice(1).map((batch) => `nuuvem:br:full:index:b${batch}:p1`)]);
+    expect(rootBatches()).toHaveLength(ROOTS);
+    expect(nuuvemAdapter.listingPlan(br)[0]).toEqual({ key: "nuuvem:br:full:index:p1", url: "https://www.nuuvem.com/br-en/catalog" });
     expect(nuuvemAdapter.hotListingPlan!(us)).toEqual([{ key: "nuuvem:us:hot:promo:p1", url: "https://www.nuuvem.com/us-en/catalog/price/promo" }]);
   });
 
@@ -75,9 +78,13 @@ describe("nuuvem parse", () => {
     for (let batch = 0; batch < BATCHES; batch += 1) {
       const next = parse(catalog, listingEntry(br, "full", { kind: "index", batch }, 1)).next!;
       planned.push(...next.filter((entry) => entry.key.includes(":pub:")).map((entry) => entryKind(entry.key).listing).map((listing) => (listing as { publisher: string }).publisher));
-      expect(next.some((entry) => entry.key.includes(":index:"))).toBe(batch + 1 < BATCHES);
+      expect(next.some((entry) => entry.key.includes(":index:"))).toBe(nextBatch(batch) !== null);
     }
     expect(planned.sort()).toEqual([...all].sort());
+    // The chains from the roots reach every batch exactly once.
+    const reached: number[] = [];
+    for (const root of rootBatches()) for (let batch: number | null = root; batch !== null; batch = nextBatch(batch)) reached.push(batch);
+    expect(reached.sort((a, b) => a - b)).toEqual(Array.from({ length: BATCHES }, (_, index) => index));
     // A publisher leaving the list moves no other publisher to another batch.
     const gone = all.find((slug) => batchOf(slug) !== 0)!;
     const without = catalog.replace(new RegExp(`<input type="radio" name="publishers" id="[^"]*" value="${gone}"[^>]*>`), "");
@@ -159,6 +166,15 @@ describe("nuuvem parse", () => {
     expect(() => parse(past, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 2))).toThrow(/past the listing's end/);
     // A page count that does not follow from the product count.
     expect(() => parse(publisher2k.replace("&quot;total_count&quot;:92", "&quot;total_count&quot;:9"), entry)).toThrow(/page count that does not match/);
+    // More cards than the pager counts.
+    const counted = catalog.replace("&quot;total_pages&quot;:379,&quot;total_count&quot;:7571", "&quot;total_pages&quot;:1,&quot;total_count&quot;:1");
+    expect(() => parse(counted, nuuvemAdapter.listingPlan(br)[0])).toThrow(/more products than its pager counts/);
+    // An empty catalog is never the catalog, at the start or in a later batch.
+    const emptyCatalog = catalog
+      .replace(/<article[\s\S]*<\/article>/, "")
+      .replace("&quot;total_pages&quot;:379,&quot;total_count&quot;:7571", "&quot;total_pages&quot;:0,&quot;total_count&quot;:0");
+    expect(() => parse(emptyCatalog, nuuvemAdapter.listingPlan(br)[0])).toThrow(/index listing without products/);
+    expect(() => parse(emptyCatalog, listingEntry(br, "full", { kind: "index", batch: 1 }, 1))).toThrow(FetchFailure);
     // The listing shrank mid-sweep: a page past its end with no cards is empty by right.
     const shrunk = publisher2k
       .replace(/<article[\s\S]*<\/article>/, "")
