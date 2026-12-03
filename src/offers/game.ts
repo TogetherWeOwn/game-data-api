@@ -26,22 +26,25 @@ export async function readOffers(
   region: string | null,
   now: number,
 ): Promise<Map<string, ProductPrice[]>> {
-  const byStore = new Map<string, { ids: Set<string>; regions: Set<string> }>();
+  const byStore = new Map<string, { ids: Set<string>; regions: Set<string>; pairs: [string, string][] | null }>();
   for (const listing of listings) {
     const adapter = adapterFor(listing.store);
     if (adapter === null || !adapter.productIdPattern.test(listing.productId)) continue;
     const wanted = region ?? listing.region ?? null;
     const regions = wanted === null ? adapter.regions.map((candidate) => candidate.code) : [wanted];
     if (!regions.every((code) => adapter.regions.some((candidate) => candidate.code === code))) continue;
-    const entry = byStore.get(listing.store) ?? { ids: new Set<string>(), regions: new Set<string>() };
+    const entry = byStore.get(listing.store) ?? { ids: new Set<string>(), regions: new Set<string>(), pairs: [] };
     byStore.set(listing.store, entry);
     entry.ids.add(listing.productId);
     for (const code of regions) entry.regions.add(code);
+    // Listings without their own region read every region asked for, so no pair filter applies.
+    if (region === null && listing.region !== undefined) entry.pairs?.push([listing.productId, listing.region]);
+    else entry.pairs = null;
   }
   const perStore = await Promise.all(
-    [...byStore].map(async ([store, { ids, regions }]) => {
+    [...byStore].map(async ([store, { ids, regions, pairs }]) => {
       const adapter = adapterFor(store)!;
-      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true)] as const;
+      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true, pairs ?? undefined)] as const;
     }),
   );
   const offers = new Map<string, ProductPrice[]>();

@@ -1,6 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
+import { terminals } from "../stores/catalog-map";
 import { offersFor, offerView, readOffers } from "./game";
 import { ALL_REGIONS } from "./stores";
 
@@ -17,8 +18,12 @@ const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeI
 
 type Cursor = [sort: Sort, value: number, store: string, productId: string, region: string];
 
-/** Longest `cursor` accepted: far above any real one, so decoding stays cheap. */
-const CURSOR_MAX_LENGTH = 1_024;
+/**
+ * Longest `cursor` and cursor field accepted. A product id is at most 255 code points (Gamesporium
+ * handles; 4 UTF-8 bytes, 2 UTF-16 units each), so a real cursor stays under ~1.5 KB encoded.
+ */
+const CURSOR_MAX_LENGTH = 4_096;
+const CURSOR_FIELD_MAX = 1_024;
 
 const base64url = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -40,7 +45,7 @@ function decodeCursor(value: string, sort: Sort): Cursor {
   }
   if (
     !Array.isArray(cursor) || cursor.length !== 5 || cursor[0] !== sort || !Number.isSafeInteger(cursor[1]) || cursor[1] < 0
-    || !cursor.slice(2).every((part) => typeof part === "string" && part.length > 0 && part.length <= 256)
+    || !cursor.slice(2).every((part) => typeof part === "string" && part.length > 0 && part.length <= CURSOR_FIELD_MAX)
   ) {
     throw new HttpError(400, "invalid_cursor", "cursor must be a `next` value returned for the same sort");
   }
@@ -59,6 +64,7 @@ function integerParam(url: URL, name: string, min: number, max: number): number 
 
 interface DealRow {
   changed_at: number;
+  sale_ends_at: number | null;
   store: string;
   product_id: string;
   region: string;
@@ -96,6 +102,10 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
   }
   const { sql, binds } = dealsQuery({ sort, store, region, currency, minDiscount, maxPrice, cursor, limit, now });
   const { results } = await env.DB.prepare(sql).bind(...binds).all<DealRow>();
+  const linked = results.flatMap((row) => (row.game_id === null ? [] : [row.game_id]));
+  // Mapped records may sit anywhere in a merge chain: report the game it ends at, as
+  // GET /v1/games/{id}/prices does.
+  const gameIds = linked.length === 0 ? new Map<string, string>() : await terminals(env.DB, linked);
 
   const offers = await readOffers(env, results.map((row) => ({ store: row.store, productId: row.product_id, region: row.region })), null, now);
   const items = results.flatMap((row) => {
@@ -104,13 +114,18 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
     if (price === undefined || price.changedAt !== new Date(row.changed_at).toISOString()) return [];
     const discount = price.status === "priced" ? price.price?.discountPercent ?? 0 : 0;
     if (discount < minDiscount || (maxPrice !== null && (price.price?.finalMinor ?? Infinity) > maxPrice)) return [];
-    return [{ gameId: row.game_id, ...offerView(row.store, row.product_id, price) }];
+    return [{ gameId: row.game_id === null ? null : gameIds.get(row.game_id) ?? null, ...offerView(row.store, row.product_id, price) }];
   });
   const last = results.at(-1);
+  const saleEnds = results.flatMap((row) => (row.sale_ends_at === null ? [] : [row.sale_ends_at]));
   return {
-    sort,
-    items,
-    next: results.length === limit && last ? encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]) : null,
+    body: {
+      sort,
+      items,
+      next: results.length === limit && last ? encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]) : null,
+    },
+    /** A cached page must not outlive the first sale it lists. */
+    expiresAt: saleEnds.length === 0 ? null : Math.min(...saleEnds),
   };
 }
 
@@ -152,10 +167,9 @@ export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string |
   if (filter.maxPrice !== null) where.push(`c.final_minor <= ${param(filter.maxPrice)}`);
   const tie = filter.store === null ? ["c.store", "c.product_id", "c.region"] : ["c.product_id", "c.region"];
   const order = `${tie.join(", ")}`;
-  const select = (extra: string[], orderBy: string) => `SELECT * FROM (SELECT c.changed_at, c.store, c.product_id, c.region,
+  const select = (extra: string[], orderBy: string) => `SELECT * FROM (SELECT c.changed_at, c.sale_ends_at, c.store, c.product_id, c.region,
        c.${column} AS sort_value,
-       (SELECT coalesce(g.merged_into, g.id) FROM game_external_ids AS x JOIN games AS g ON g.id = x.game_id
-        WHERE x.provider = c.store AND x.external_id = c.product_id) AS game_id
+       (SELECT x.game_id FROM game_external_ids AS x WHERE x.provider = c.store AND x.external_id = c.product_id) AS game_id
      FROM price_current AS c INDEXED BY ${index}
      WHERE ${[...where, ...extra].join(" AND ")}
      ORDER BY ${orderBy} LIMIT ${filter.limit})`;

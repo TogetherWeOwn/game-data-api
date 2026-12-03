@@ -171,8 +171,15 @@ export async function readCurrentPrices(
   regions: string[],
   now: number,
   sellableOnly = false,
+  /** Only these [productId, region] pairs of the ids x regions (deals hydrate the rows they chose). */
+  pairs?: readonly (readonly [string, string])[],
 ): Promise<Map<string, ProductPrice[]>> {
   const regionList = JSON.stringify(regions);
+  const pairList = pairs === undefined ? [] : [JSON.stringify(pairs)];
+  const onlyPairs = (param: string) =>
+    pairs === undefined
+      ? ""
+      : `AND (c.product_id, c.region) IN (SELECT p.value ->> 0, p.value ->> 1 FROM json_each(${param}) AS p)`;
   // Per-game views (src/offers) serve only prices the legal doc lets the API resell.
   const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
   // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`);
@@ -194,7 +201,7 @@ export async function readCurrentPrices(
          ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
        FROM price_current c
        WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-         AND c.region IN (SELECT value FROM json_each(?3)) ${sellable}),
+         AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ${onlyPairs("?5")}),
      pairs AS MATERIALIZED (
        SELECT b.product_id, b.region, b.since, COALESCE((
          SELECT h.observed_at FROM game_price_snapshot h
@@ -217,9 +224,9 @@ export async function readCurrentPrices(
         `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-           AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ORDER BY c.product_id, c.region`,
+           AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ${onlyPairs("?4")} ORDER BY c.product_id, c.region`,
       )
-      .bind(adapter.store, JSON.stringify(productIds), regionList),
+      .bind(adapter.store, JSON.stringify(productIds), regionList, ...pairList),
     // A batch store confirms a product only in its own hash bucket's row (checked per product
     // below) or, with HOT sweeps, on its HOT listing pages; a listing store in whichever page row
     // last listed it, so every row of the store is consulted. The latest time wins.
@@ -241,7 +248,7 @@ export async function readCurrentPrices(
             "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
           )
           .bind(adapter.store, regionList),
-    ...historyChunks.map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart)),
+    ...historyChunks.map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart, ...pairList)),
   ]);
   const historyByPair = new Map<string, HistoryPoint[]>();
   for (const result of histories) {

@@ -65,7 +65,8 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
 
 async function deals(c: RouteContext): Promise<Response> {
   const now = Date.now();
-  return json(await cached(cacheKey("/v1/deals", c.url.searchParams), now, () => listDeals(c.env, c.url, now)));
+  const page = await cached(cacheKey("/v1/deals", c.url.searchParams), now, () => listDeals(c.env, c.url, now), (result) => result.expiresAt);
+  return json(page.body);
 }
 
 export const offerRoutes: Route[] = [

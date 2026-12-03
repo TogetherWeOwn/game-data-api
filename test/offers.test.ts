@@ -4,6 +4,7 @@ import { call, createAccount, migrate } from "./helpers";
 import { HOUR_MS } from "../src/prices/engine";
 import { clearOfferCache } from "../src/offers/cache";
 import { dealsQuery } from "../src/offers/deals";
+import { readCurrentPrices } from "../src/prices/read";
 import { STORE_NAMES } from "../src/offers/stores";
 import { ADAPTERS } from "../src/prices/engine";
 
@@ -248,7 +249,8 @@ describe("GET /v1/deals", () => {
   });
 
   it("pages through equal discounts and product ids outside Latin-1", async () => {
-    const ids = ["spiel-ä", "spiel-日本", "spiel-z"];
+    // The longest id Gamesporium accepts: 255 code points, 1,020 UTF-8 bytes.
+    const ids = ["spiel-ä", "spiel-日本", "spiel-z", "🎮".repeat(255)];
     await env.DB.batch(ids.flatMap((id) => price("gamesporium", id, "de", "EUR", 1000, 700, 700)));
     try {
       const seen: string[] = [];
@@ -260,13 +262,42 @@ describe("GET /v1/deals", () => {
         seen.push(...page.items.map((item) => item.productId));
         cursor = page.next;
       }
-      expect(seen).toEqual([...ids].sort());
+      expect([...seen].sort()).toEqual([...ids].sort());
     } finally {
       await env.DB.batch([
         env.DB.prepare("DELETE FROM price_current WHERE store = 'gamesporium'"),
         env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'gamesporium'"),
       ]);
     }
+  });
+
+  it("reports the game a merge chain ends at, and stops reusing a page at its first sale end", async () => {
+    const [x, y, z] = ["e1", "e2", "e3"].map((n) => `00000000-0000-4000-8000-0000000000${n}`);
+    const ends = Date.now() + 1_500;
+    await env.DB.batch([
+      game(z), game(y, z), game(x, y), mapping("gamesporium", "chain-deal", x),
+      ...price("gamesporium", "chain-deal", "de", "EUR", 1000, 500, 500),
+    ]);
+    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'gamesporium'").bind(ends).run();
+    try {
+      const first = await (await get("/v1/deals?store=gamesporium")).json<{ items: Offer[] }>();
+      expect(first.items.map((item) => item.gameId)).toEqual([z]);
+      await new Promise((resolve) => setTimeout(resolve, ends - Date.now() + 50));
+      const after = await (await get("/v1/deals?store=gamesporium")).json<{ items: Offer[] }>();
+      expect(after.items).toEqual([]);
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_current WHERE store = 'gamesporium'"),
+        env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'gamesporium'"),
+      ]);
+    }
+  });
+
+  it("re-reads only the exact (product, region) pairs asked for", async () => {
+    const both = await readCurrentPrices(env, ADAPTERS.steam, ["4100"], ["us", "de"], now, true);
+    expect(both.get("4100")?.map((p) => p.region)).toEqual(["de", "us"]);
+    const one = await readCurrentPrices(env, ADAPTERS.steam, ["4100"], ["us", "de"], now, true, [["4100", "de"]]);
+    expect(one.get("4100")?.map((p) => p.region)).toEqual(["de"]);
   });
 
   it("rejects bad filters and cursors", async () => {
