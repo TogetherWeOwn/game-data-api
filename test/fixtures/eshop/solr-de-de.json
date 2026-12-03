@@ -1,0 +1,25 @@
+{
+ "response": {
+  "numFound": 1,
+  "start": 0,
+  "docs": [
+   {
+    "fs_id": "2232608",
+    "url": "/de-de/Spiele/Nintendo-Switch-Download-Software/Disney-Dreamlight-Valley-2232608.html",
+    "type": "GAME",
+    "price_discounted_f": 23.99,
+    "system_type": [
+     "nintendoswitch_downloadsoftware"
+    ],
+    "nsuid_txt": [
+     "70010000033557"
+    ],
+    "price_has_discount_b": true,
+    "price_discount_percentage_f": 40.0,
+    "title": "Disney Dreamlight Valley",
+    "price_regular_f": 39.99,
+    "price_lowest_f": 23.99
+   }
+  ]
+ }
+}
