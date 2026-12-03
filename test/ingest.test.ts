@@ -115,10 +115,12 @@ describe("ingest due work (Epic)", () => {
     // Tickets not yet relayed come back (a lost reply or a dead collector strands nothing).
     const again = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 10 * 60_000 })).body as Work;
     expect(again.pages.map((page) => page.ticket)).toEqual(due.pages.map((page) => page.ticket));
-    // Once expired (30 min), unrelayed tickets are dropped; the next HOT slot issues its own.
+    // Once expired (30 min), unrelayed tickets are dead. The next HOT slot starts a new on-sale
+    // sweep (the old one ends); the full sweep's starts are re-issued with fresh tickets.
     const later = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
     expect(later.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
-    expect(later.pages).toHaveLength(18);
+    expect(later.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
+    expect(later.pages.map((page) => page.entry.key).sort()).toEqual(due.pages.map((page) => page.entry.key).sort());
   });
 });
 
@@ -271,9 +273,10 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const reply = await ingest({ type: "page", ticket: again.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
     // The same offers as page 0: a used read with nothing new.
     expect(reply.body).toMatchObject({ result: "unchanged" });
-    expect(await pagesAt(t0 + 4 * HOUR_MS)).toEqual([]);
+    // Settled: not issued again once that ticket has expired either.
+    expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
     // Its own follow-up is tracked in turn.
-    const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic' AND settled_at IS NULL").all<{ name: string }>();
+    const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic' AND settled_at IS NULL AND json_extract(job, '$.first') IS NULL").all<{ name: string }>();
     expect(rows.results.map((row) => row.name)).toEqual([expect.stringMatching(new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`))]);
   });
 
@@ -311,14 +314,38 @@ describe("ingest follow-up re-issue (Epic)", () => {
     expect(await pagesAt(t0 + 3 * HOUR_MS)).toEqual([]);
   });
 
+  it("re-issues a sweep start whose relay died after taking its ticket", async () => {
+    await openGate();
+    const startKey = "epic:us:on_sale:editions:0";
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const start = due.pages.find((page) => page.entry.key === startKey)!;
+    // The Worker died mid-relay: the ticket is consumed, nothing else happened.
+    const nonce = (JSON.parse(atob(start.ticket.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))) as { n: string }).n;
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)").bind(`ingest-ticket:${nonce}`, t0 + 2 * HOUR_MS).run();
+    const again = ((await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work).pages.filter((page) => page.entry.key === startKey);
+    expect(again).toHaveLength(1);
+    const reply = await ingest({ type: "page", ticket: again[0].ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
+    expect(reply.body).toMatchObject({ result: "written" });
+  });
+
   it("keeps a page whose read was blocked, and gives up after four issues", async () => {
     const lost = await relayFirstPage();
     const blocked = await ingest({ type: "page", ticket: lost.ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS + 60_000 });
     expect(blocked.body).toMatchObject({ result: "blocked" });
     await env.DB.prepare("DELETE FROM store_health").run();
-    for (const hour of [2, 3, 4]) expect(await pagesAt(t0 + hour * HOUR_MS)).toHaveLength(1);
-    expect(await pagesAt(t0 + 5 * HOUR_MS)).toEqual([]);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup").first("n")).toBe(0);
+    expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
+    // Issued a fourth time and lost again: given up.
+    await env.DB.prepare("UPDATE ingest_followup SET issues = 4 WHERE name LIKE '%:editions:40'").run();
+    expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE name LIKE '%:editions:40'").first("n")).toBe(0);
+  });
+
+  it("ends an older sweep's lost pages when a new sweep of its kind starts", async () => {
+    await relayFirstPage();
+    // The next on-sale slot (t0 + 3 h) starts a new sweep: the old one's page 40 is not issued again.
+    const due = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
+    expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:")).map((page) => page.entry.key)).not.toContain(followKey);
+    expect(due.pages.filter((page) => page.entry.key === "epic:us:on_sale:editions:0")).toHaveLength(1);
   });
 });
 

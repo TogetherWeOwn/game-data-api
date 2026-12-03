@@ -14,7 +14,7 @@ import {
   type EntryFetcher,
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
-import { PAGE_TICKET_MS, type FollowupJob } from "./prices/followups";
+import { PAGE_TICKET_MS, sweepStartStatements, type FollowupJob } from "./prices/followups";
 import { readBounded } from "./prices/refresh";
 import {
   FetchFailure,
@@ -239,16 +239,14 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
   const work = await dueListingWork(env, adapter, now);
   try {
     const canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
-    const issued = await pageTickets(
-      secret,
-      adapter,
-      work.pages.map((page) => ({ kind: "listing", region: page.region, sweep: page.sweep, sweepAt: now, first: true, entry: page.entry })),
-      now,
-    );
+    const starts = work.pages.map((page) => ({ region: page.region, sweep: page.sweep, sweepAt: now, entry: page.entry }));
+    const issued = await pageTickets(secret, adapter, starts.map((job) => ({ kind: "listing", ...job, first: true })), now);
+    // Tracked like follow-ups, so a start whose relay dies after taking its ticket is re-issued.
+    if (starts.length > 0) await env.DB.batch(sweepStartStatements(env.DB, adapter.store, starts, now));
     // Sweep starts handed out earlier but never relayed (a lost reply, a collector that died) are
     // handed out again until they are used or expire, so a slot's work is never stranded.
     const pages = await outstandingPages(env, secret, adapter.store, issued, now);
-    // Follow-up pages planned earlier whose tickets expired before a usable relay.
+    // Pages handed out earlier (follow-ups and sweep starts) whose tickets expired before a usable relay.
     const reissued = await reissueFollowups(env, secret, adapter, now);
     return json({ canary, pages: [...pages, ...reissued] });
   } catch (error) {
@@ -293,7 +291,7 @@ async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAd
   );
   const jobs = rows.filter((_, index) => claims[index].meta.changes === 1).map((row) => JSON.parse(row.job) as FollowupJob);
   if (jobs.length > 0) console.log({ event: "ingest_followup_reissued", store: adapter.store, count: jobs.length });
-  return pageTickets(secret, adapter, jobs.map((job) => ({ kind: "listing", ...job, first: false })), now);
+  return pageTickets(secret, adapter, jobs.map(({ first, ...job }) => ({ kind: "listing", ...job, first: first === true })), now);
 }
 
 /** The slot's canary ticket, issued once and handed out again until it is used or expires. */

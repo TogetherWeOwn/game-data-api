@@ -7,12 +7,38 @@ import type { PlanEntry, SweepKind } from "./types";
  */
 export const PAGE_TICKET_MS = 30 * 60_000;
 
-/** The job a fresh ticket is issued for when a home-line follow-up page is re-issued. */
-export type FollowupJob = { region: string; sweep: SweepKind; sweepAt: number; entry: PlanEntry };
+/** The job a fresh ticket is issued for when a lost home-line page is re-issued (`first`: a sweep start). */
+export type FollowupJob = { region: string; sweep: SweepKind; sweepAt: number; entry: PlanEntry; first?: boolean };
 
 const namePrefix = (store: string, region: string, sweep: SweepKind, sweepAt: number) => `${store}:${region}:${sweep}:${sweepAt}:`;
 
 export const followupName = (store: string, job: FollowupJob) => namePrefix(store, job.region, job.sweep, job.sweepAt) + job.entry.key;
+
+/**
+ * Rows for sweep starts handed out by a `due`. A relay that consumes one and then dies before its
+ * read commits leaves the row unsettled, so the start is re-issued like a lost follow-up. A new
+ * sweep ends the older sweeps of its region and kind: their unsettled pages are not issued again.
+ */
+export function sweepStartStatements(db: D1Database, store: string, jobs: FollowupJob[], now: number): D1PreparedStatement[] {
+  const sweeps = new Map(jobs.map((job) => [`${job.region}:${job.sweep}`, job]));
+  const ended = [...sweeps.values()].map((job) =>
+    db
+      .prepare(
+        `DELETE FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND json_extract(job, '$.region') = ?2
+           AND json_extract(job, '$.sweep') = ?3 AND json_extract(job, '$.sweepAt') < ?4`,
+      )
+      .bind(store, job.region, job.sweep, job.sweepAt),
+  );
+  const started = jobs.map((job) =>
+    db
+      .prepare(
+        `INSERT INTO ingest_followup (name, store, job, expires_at, issues, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)
+         ON CONFLICT (name) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at), issues = issues + 1`,
+      )
+      .bind(followupName(store, job), store, JSON.stringify({ ...job, first: true }), now + PAGE_TICKET_MS, now),
+  );
+  return [...ended, ...started];
+}
 
 /**
  * Statements that run in the same D1 batch as (and before) a home-line listing read's dispatch
