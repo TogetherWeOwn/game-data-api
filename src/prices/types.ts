@@ -20,6 +20,8 @@ export interface OfferMeta {
   edition?: string;
   /** Subscriptions that include the product (PS_PLUS_EXTRA, GAME_PASS, EA_PLAY, UBISOFT_PLUS). */
   subscriptions?: string[];
+  /** Steam app id a reseller lists for the product (GMG): the bridge to the catalog's steam id. */
+  steamAppId?: string;
 }
 
 export interface PricedOffer {

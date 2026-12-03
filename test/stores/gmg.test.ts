@@ -1,0 +1,141 @@
+import { describe, expect, it } from "vitest";
+import type { Offer, PricedOffer } from "../../src/prices/types";
+import { gmgAdapter } from "../../src/stores/gmg/adapter";
+import { gmgProductPageData, parseGmgProductPage, parseGmgSearchConfig, parseGmgSlice } from "../../src/stores/gmg/parse";
+import { GMG_ALGOLIA, GMG_REGIONS, gmgDetailEntry, gmgListingPlan, gmgSliceEntry, gmgSliceOfKey } from "../../src/stores/gmg/plan";
+import gb from "../fixtures/gmg/algolia-gb-58000-60000.json";
+import overCap from "../fixtures/gmg/algolia-us-over-cap.json";
+import us from "../fixtures/gmg/algolia-us-58000-60000.json";
+import castlevaniaPage from "../fixtures/gmg/pdp-castlevania-belmonts-curse-pc.html?raw";
+import dawnwalkerPage from "../fixtures/gmg/pdp-the-blood-of-dawnwalker-pc.html?raw";
+
+const region = (code: string) => GMG_REGIONS.find((candidate) => candidate.code === code)!;
+
+function slice(body: unknown, code: string, from = 58_000, until: number | null = 60_000) {
+  return parseGmgSlice(JSON.stringify(body), region(code), gmgSliceEntry(region(code), from, until));
+}
+
+function offer(result: { offers: Offer[] }, productId: string): Offer | undefined {
+  return result.offers.find((candidate) => candidate.productId === productId);
+}
+
+describe("gmg plan", () => {
+  it("covers every GameVariantId in 2,000-id slices plus an open tail", () => {
+    const plan = gmgListingPlan(region("us"));
+    expect(plan).toHaveLength(33);
+    expect(plan[0].key).toBe("gmg:us:ids:0-2000");
+    expect(plan[32].key).toBe("gmg:us:ids:64000-max");
+    expect(gmgSliceOfKey(plan[32].key)).toEqual({ from: 64_000, until: null });
+    const url = new URL(plan[29].url);
+    expect(url.host).toBe("sczizsp09z-dsn.algolia.net");
+    expect(url.pathname).toBe("/1/indexes/prod_ProductSearch_US");
+    expect(url.searchParams.get("numericFilters")).toBe("GameVariantId>=58000,GameVariantId<60000");
+    expect(url.searchParams.get("x-algolia-api-key")).toBe(GMG_ALGOLIA.searchKey);
+    expect(url.searchParams.get("attributesToRetrieve")).toContain("Regions.US.Drp");
+    // The key answers only requests that carry the store's Referer.
+    expect(plan[0].init?.headers?.Referer).toBe("https://www.greenmangaming.com/");
+    expect(new URL(gmgListingPlan(region("gb"))[0].url).pathname).toBe("/1/indexes/prod_ProductSearch_GB");
+  });
+
+  it("links and reads product pages by the store's own slug", () => {
+    expect(gmgAdapter.productUrl("castlevania-belmonts-curse-pc", "us")).toBe("https://www.greenmangaming.com/games/castlevania-belmonts-curse-pc/");
+    expect(gmgDetailEntry("dune-awakening-pc", region("us"))).toEqual({
+      key: "gmg:us:product:dune-awakening-pc", url: "https://www.greenmangaming.com/games/dune-awakening-pc/",
+    });
+    expect(gmgAdapter.productIdPattern.test("mind-zero-fd09a0b6-en.aspx")).toBe(true);
+    expect(gmgAdapter.productIdPattern.test("../etc")).toBe(false);
+  });
+});
+
+describe("gmg index slices", () => {
+  it("reads public price, was-price and status of every hit", () => {
+    const result = slice(us, "us");
+    expect(result.rejected).toEqual([]);
+    expect(result.total).toBe(24);
+    expect(result.offers).toHaveLength(24);
+    expect(offer(result, "castlevania-belmonts-curse-pc")).toEqual({
+      productId: "castlevania-belmonts-curse-pc",
+      status: "priced", currency: "USD", initialMinor: 2999, finalMinor: 2249, discountPercent: 25, saleEndsAt: undefined,
+      meta: { kind: "game", title: "Castlevania: Belmont’s Curse", steamAppId: "4231820" },
+    });
+    expect(offer(result, "final-fantasy-resonance-pc")).toMatchObject({ initialMinor: 4999, finalMinor: 4999, discountPercent: 0, saleEndsAt: null });
+    // Pre-orders are on sale; coming-soon has no price yet; out of stock and missing regions are not sold.
+    expect(offer(result, "warhammer-40000-dawn-of-war-iv-pc")).toMatchObject({ status: "priced" });
+    expect(offer(result, "cronos-lazarus-pc")).toMatchObject({ status: "no_price" });
+    expect(offer(result, "dune-awakening-pc")).toMatchObject({ status: "unavailable" });
+    expect(offer(result, "silly-polly-beast-pc")).toMatchObject({ status: "unavailable" });
+  });
+
+  it("keeps only numeric Steam app ids as catalog hints", () => {
+    const result = slice(us, "us");
+    const bundle = result.offers.find((candidate) => candidate.productId.startsWith("total-war-warhammer-iii-lords-"));
+    expect(bundle?.meta?.steamAppId).toBeUndefined();
+    expect(offer(result, "dragons-dogma-2-dark-arisen-expansion-pc")?.meta).toMatchObject({ kind: "dlc", steamAppId: "2593290" });
+  });
+
+  it("reads the GB index in pounds", () => {
+    const result = slice(gb, "gb");
+    expect(result.rejected).toEqual([]);
+    expect((offer(result, "castlevania-belmonts-curse-pc") as PricedOffer).currency).toBe("GBP");
+  });
+
+  it("refuses a hit priced in another currency or above its was-price", () => {
+    const bad = structuredClone(us);
+    bad.hits[0].Regions!.US!.CurrencyCode = "EUR";
+    bad.hits[1].Regions!.US!.Drp = 99.99;
+    const result = slice(bad, "us");
+    expect(result.rejected).toEqual([
+      { productId: "phantom-blade-zero-pc", reason: 'currency "EUR"' },
+      { productId: "final-fantasy-resonance-pc", reason: "price 9999 above was-price 4999" },
+    ]);
+  });
+
+  it("splits a slice over Algolia's 1,000-hit cap and writes nothing from it", () => {
+    const result = slice(overCap, "us", 40_000, 50_000);
+    expect(result.offers).toEqual([]);
+    expect(result.next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:40000-45000", "gmg:us:ids:45000-50000"]);
+    expect(slice(overCap, "us", 64_000, null).next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:64000-66000", "gmg:us:ids:66000-max"]);
+    expect(slice(overCap, "us", 7, 8).rejected[0].reason).toBe("3286 hits in one id");
+  });
+});
+
+describe("gmg product pages", () => {
+  it("reads the current price and the campaign end the index lacks", () => {
+    // The index still said $50.39 (Black Friday); the live page said $61.59 until 31 Dec.
+    const result = parseGmgProductPage(dawnwalkerPage, region("us"), gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us")));
+    expect(result).toEqual({
+      offers: [{
+        productId: "the-blood-of-dawnwalker-pc",
+        status: "priced", currency: "USD", initialMinor: 6999, finalMinor: 6159, discountPercent: 12,
+        saleEndsAt: Date.parse("2026-12-31T23:59:00Z"),
+        meta: { title: "The Blood of Dawnwalker", steamAppId: "3751260" },
+      }],
+      rejected: [],
+    });
+  });
+
+  it("agrees with the index when the index is current", () => {
+    const [page] = parseGmgProductPage(castlevaniaPage, region("us"), gmgDetailEntry("castlevania-belmonts-curse-pc", region("us"))).offers;
+    const listed = offer(slice(us, "us"), "castlevania-belmonts-curse-pc") as PricedOffer;
+    expect(page).toMatchObject({ initialMinor: listed.initialMinor, finalMinor: listed.finalMinor });
+  });
+
+  it("refuses a page priced in another currency or without this product", () => {
+    expect(parseGmgProductPage(castlevaniaPage, region("gb"), gmgDetailEntry("castlevania-belmonts-curse-pc", region("gb"))).rejected[0].reason)
+      .toBe('page priced in "USD"');
+    expect(parseGmgProductPage(castlevaniaPage, region("us"), gmgDetailEntry("dune-awakening-pc", region("us"))).rejected[0].reason)
+      .toBe("product not on its own page");
+    expect(parseGmgProductPage("<html></html>", region("us"), gmgDetailEntry("x", region("us"))).rejected[0].reason).toBe("no product data on the page");
+  });
+
+  it("finds the end of the product data even with braces and `};` inside strings", () => {
+    expect(gmgProductPageData('<script>var games = {"a":"};var x","b":{"c":"}"}};\nvar y = 1;</script>')).toEqual({ a: "};var x", b: { c: "}" } });
+    expect(gmgProductPageData("<script>var games = {\"a\":1</script>")).toBeNull();
+  });
+
+  it("reads the store's search key from a page, for when GMG rotates it", () => {
+    const html = "window.GMGSettings = { algoliaAppId: 'SCZIZSP09Z',\n algoliaApiKey: '5420d3ea58371da39dacf5a666ee94da',\n algoliaIndexName: 'prod_ProductSearch_US' }";
+    expect(parseGmgSearchConfig(html)).toEqual({ appId: GMG_ALGOLIA.appId, searchKey: GMG_ALGOLIA.searchKey });
+    expect(parseGmgSearchConfig("<html></html>")).toBeNull();
+  });
+});
