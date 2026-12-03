@@ -111,13 +111,15 @@ function productPrice(
   history: HistoryPoint[],
   confirmed: number,
   now: number,
+  sellableOnly: boolean,
 ) {
   // Checked by the last read that validated this product, or at least by its own change.
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const stale = isStale(adapter, row, confirmedAt, now);
   // The slice is the whole history when it starts at the product's first observation.
-  // An unavailable product keeps the currency its recorded lows were in.
-  const lowCurrency = row.currency ?? row.low_currency;
+  // Sellable-only reads (src/offers) keep an unavailable product's lows in the currency they were
+  // recorded in; the per-store routes report none for it, as before.
+  const lowCurrency = sellableOnly ? row.currency ?? row.low_currency : row.currency;
   const lows =
     lowCurrency === null
       ? null
@@ -269,7 +271,7 @@ export async function readCurrentPrices(
     const key = pairKey(row.product_id, row.region);
     const prices = pricesById.get(row.product_id) ?? [];
     pricesById.set(row.product_id, prices);
-    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now));
+    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now, sellableOnly));
   }
   return pricesById;
 }

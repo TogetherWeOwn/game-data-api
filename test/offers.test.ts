@@ -125,6 +125,8 @@ describe("review regressions", () => {
       mapping("gog", "4400", CHAIN_A),
       ...price("gog", "4400", "us", "USD", 3000, 3000, 3000),
       mapping("steam", "4500", MIXED),
+      mapping("gog", "4700", MIXED),
+      ...price("gog", "4700", "us", "USD", 1000, 1000, 1000),
       // A cheaper price from an unsellable route, then the sellable full price.
       env.DB.prepare(
         `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
@@ -159,16 +161,21 @@ describe("review regressions", () => {
     const { data } = await (await get(`/v1/games/${MIXED}/prices`)).json<{
       data: { offers: (Offer & { lows: { allTime: unknown; months12: { finalMinor: number }; months3: { finalMinor: number } } })[]; summary: { historicalLow: unknown }[] };
     }>();
-    expect(data.offers[0].lows.allTime).toBeNull();
-    expect(data.offers[0].lows.months12.finalMinor).toBe(2000);
-    expect(data.offers[0].lows.months3.finalMinor).toBe(2000);
-    expect(data.summary[0].historicalLow).toBeNull();
+    const steam = data.offers.find((offer) => offer.store === "steam")!;
+    expect(steam.lows.allTime).toBeNull();
+    expect(steam.lows.months12.finalMinor).toBe(2000);
+    expect(steam.lows.months3.finalMinor).toBe(2000);
+    // The GOG low (1000) alone would claim more than the Steam history allows us to say.
+    expect(data.summary[0]).toMatchObject({ lowest: { store: "gog", finalMinor: 1000 }, historicalLow: null });
   });
 
   it("keeps an unavailable offer's recorded low", async () => {
     const { data } = await (await get(`/v1/games/${GONE}/prices`)).json<{ data: { offers: Offer[]; summary: unknown[] } }>();
     expect(data.offers[0]).toMatchObject({ status: "unavailable", price: null, lows: { currency: "USD", allTime: { finalMinor: 500 } } });
     expect(data.summary).toEqual([expect.objectContaining({ region: "us", currency: "USD", lowest: null, historicalLow: expect.objectContaining({ finalMinor: 500 }) })]);
+    // The per-store route keeps reporting no lows for an unavailable product.
+    const legacy = await (await get("/v1/prices/steam/4600?region=us")).json<{ prices: { lows: unknown }[] }>();
+    expect(legacy.prices[0].lows).toBeNull();
   });
 
   it("caches by the region it serves, not the raw query", async () => {

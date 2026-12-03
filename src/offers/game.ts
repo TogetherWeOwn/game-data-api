@@ -65,6 +65,7 @@ function summarize(offers: readonly Offer[]) {
     lowest: { store: string; productId: string; finalMinor: number; initialMinor: number | null; discountPercent: number | null } | null;
     historicalLow: { store: string; productId: string; finalMinor: number; since: string | null } | null;
   }>();
+  const unknownLow = new Set<string>();
   for (const offer of offers) {
     const currency = offer.price?.currency ?? offer.lows?.currency ?? null;
     if (currency === null) continue;
@@ -78,11 +79,16 @@ function summarize(offers: readonly Offer[]) {
         initialMinor: offer.price.initialMinor, discountPercent: offer.price.discountPercent,
       };
     }
-    const low = offer.lows?.currency === currency ? offer.lows.allTime : null;
-    if (low && (group.historicalLow === null || low.finalMinor < group.historicalLow.finalMinor)) {
+    if (offer.lows?.currency !== currency) continue;
+    const low = offer.lows.allTime;
+    // An offer with lows but no all-time low (withheld or unknown) makes the group's unknown too:
+    // the lowest of the rest could sit above a price this offer had.
+    if (low === null) unknownLow.add(key);
+    else if (group.historicalLow === null || low.finalMinor < group.historicalLow.finalMinor) {
       group.historicalLow = { store: offer.store, productId: offer.productId, finalMinor: low.finalMinor, since: low.since };
     }
   }
+  for (const key of unknownLow) groups.get(key)!.historicalLow = null;
   return [...groups.values()].sort((a, b) => (a.region === b.region ? (a.currency < b.currency ? -1 : 1) : a.region < b.region ? -1 : 1));
 }
 
@@ -145,7 +151,7 @@ export async function resolveGames(db: D1Database, ids: readonly string[]): Prom
 const statusRank = (status: string) => (status === "priced" ? 0 : 1);
 
 /**
- * A game's offers: only the catalog id and its store products and prices. No IGDB field beyond
+ * A game's offers, per region: priced first, then by currency and final price. Only the catalog id and its store products and prices. No IGDB field beyond
  * the credit (IGDB no-resale rule, legal doc).
  */
 export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[]>) {
@@ -154,6 +160,7 @@ export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[
     .sort((a, b) =>
       a.region !== b.region ? (a.region < b.region ? -1 : 1)
         : statusRank(a.status) - statusRank(b.status)
+          || (a.price?.currency ?? "").localeCompare(b.price?.currency ?? "")
           || (a.price?.finalMinor ?? Number.MAX_SAFE_INTEGER) - (b.price?.finalMinor ?? Number.MAX_SAFE_INTEGER)
           || (a.store < b.store ? -1 : a.store > b.store ? 1 : 0));
   return {

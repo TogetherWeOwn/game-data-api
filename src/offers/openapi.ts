@@ -22,7 +22,7 @@ const gamePrices = {
   properties: {
     id: { type: "string", format: "uuid" },
     attribution: { ...igdbAttributionRef, description: "Present when IGDB maps the game. Show \"View on IGDB.com\" linking `game_url` when supplied." },
-    offers: { type: "array", items: offer, description: "Resellable offers only, per region by status then final price." },
+    offers: { type: "array", items: offer, description: "Resellable offers only; per region: priced first, then by currency and final price." },
     summary: {
       type: "array",
       description: "Per region and currency: the cheapest current offer and the lowest all-time price of any offer.",
