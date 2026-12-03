@@ -208,3 +208,15 @@ describe("parseEpicFreeGames", () => {
     expect(bread).toMatchObject({ finalMinor: 0, saleEndsAt: undefined });
   });
 });
+
+describe("Epic display scale", () => {
+  it("rejects a raw amount whose display says a different number of minor units", () => {
+    const abbreviated = structuredClone(usOnSale);
+    const total = abbreviated.data.Catalog.searchStore.elements[0].price.totalPrice;
+    total.discountPrice = 1;
+    total.fmtPrice.discountPrice = "$1";
+    expect(parseEpicSearchPage(body(abbreviated), us, now).rejected).toEqual([
+      { productId: "57237655472c422082c06251e5e48b1e", reason: "display_mismatch" },
+    ]);
+  });
+});

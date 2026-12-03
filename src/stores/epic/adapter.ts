@@ -4,7 +4,7 @@ import {
   EPIC_PAGE_SIZE,
   EPIC_PARTITIONS,
   EPIC_REGIONS,
-  epicFollowUpPages,
+  epicPageAt,
   epicFreeGamesUrl,
   epicListingPlan,
   epicNeedsHomeLine,
@@ -67,8 +67,14 @@ export async function epicCanary(read: (entry: PlanEntry) => Promise<string>, no
     storeCalls += 1;
     const entry = { key: `epic:canary:offer:${offer.productId}`, url: epicOfferUrl(US, namespace, offer.productId) };
     const [again] = parseEpicOffer(await read(entry), US, now).offers;
-    if (again?.status !== "priced" || again.initialMinor !== offer.initialMinor || again.finalMinor !== offer.finalMinor) {
-      const seen = again?.status === "priced" ? `${again.initialMinor}/${again.finalMinor}` : again?.status;
+    if (
+      again?.productId !== offer.productId ||
+      again.status !== "priced" ||
+      again.initialMinor !== offer.initialMinor ||
+      again.finalMinor !== offer.finalMinor
+    ) {
+      const seen =
+        again?.productId !== offer.productId ? "another offer" : again.status === "priced" ? `${again.initialMinor}/${again.finalMinor}` : again.status;
       failures.push(`${offer.productId}: feed ${offer.initialMinor}/${offer.finalMinor}, home line ${seen}`);
     }
   }
@@ -109,7 +115,10 @@ export const epicAdapter: ListingAdapter = {
     // Every page but the last holds 40 offers: a truncated answer fails instead of ending the sweep.
     const expected = Math.max(0, Math.min(EPIC_PAGE_SIZE, parsed.total - start));
     if (parsed.elements !== expected) throw new FetchFailure("epic search: short_page", false);
-    return start === 0 ? { ...parsed, next: epicFollowUpPages(region, partition, parsed.total, sweep) } : parsed;
+    // Chained: each page plans only the next one, from its own total, so a total that grows
+    // mid-sweep extends the sweep instead of silently truncating it.
+    const next = start + EPIC_PAGE_SIZE < parsed.total ? epicPageAt(region, partition, start + EPIC_PAGE_SIZE, sweep, parsed.total) : [];
+    return { ...parsed, next };
   },
   canary: epicCanary,
 };

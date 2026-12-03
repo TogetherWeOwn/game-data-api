@@ -87,6 +87,14 @@ export function epicFollowUpPages(region: Region, partition: EpicPartition, tota
   return entries;
 }
 
+/** The single page at `start` of a partition (chained paging), refusing to page past the index's 10k. */
+export function epicPageAt(region: Region, partition: EpicPartition, start: number, sweep: EpicSweep, total: number): PlanEntry[] {
+  if (total > 10_000) {
+    throw new Error(`epic ${partition} has ${total} offers; split the partition`);
+  }
+  return [{ key: epicListingKey(region, partition, start, sweep), url: epicSearchUrl(region, partition, start, sweep) }];
+}
+
 export function epicRequestsPerSweep(totals: Readonly<Record<EpicPartition, number>>): number {
   return PARTITION_NAMES.reduce((sum, p) => sum + Math.max(1, Math.ceil(totals[p] / EPIC_PAGE_SIZE)), 0);
 }

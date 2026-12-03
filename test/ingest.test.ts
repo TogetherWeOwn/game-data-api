@@ -106,9 +106,14 @@ describe("ingest due work (Epic)", () => {
     const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
     expect(due.pages).toHaveLength(36);
     expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
-    expect(((await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work).pages).toEqual([]);
+    // Tickets not yet relayed come back (a lost reply or a dead collector strands nothing).
+    const again = (await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work;
+    expect(again.pages.map((page) => page.ticket)).toEqual(due.pages.map((page) => page.ticket));
     const later = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
-    expect(later.pages).toHaveLength(18);
+    expect(later.pages.filter((page) => !due.pages.some((old) => old.ticket === page.ticket))).toHaveLength(18);
+    // Once expired (3 h), unrelayed tickets are dropped.
+    const expired = (await ingest({ type: "due" }, { at: t0 + 5 * HOUR_MS })).body as Work;
+    expect(expired.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
   });
 });
 
@@ -205,15 +210,18 @@ describe("ingest pages (Epic)", () => {
     expect(reply.status).toBe(200);
     expect(reply.body).toMatchObject({ result: "written", changes: 40 });
     const next = reply.body.next as { ticket: string; entry: { key: string } }[];
-    expect(next.map((page) => page.entry.key)).toEqual([40, 80, 120, 160, 200].map((start) => `epic:us:on_sale:editions:${start}`));
+    // Chained paging: each page plans the next one from its own total.
+    expect(next.map((page) => page.entry.key)).toEqual(["epic:us:on_sale:editions:40"]);
     const row = await env.DB.prepare(
       "SELECT final_minor, sale_ends_at, fetch_step, source_route FROM price_current WHERE store = 'epic' AND product_id = ?",
     )
       .bind("0".repeat(32))
       .first();
     expect(row).toMatchObject({ final_minor: 4949, sale_ends_at: Date.parse("2027-01-28T14:00:00.000Z"), fetch_step: "home_proxy", source_route: "store_api" });
-    // A ticket is single use: a replayed or repeated relay is refused.
-    expect((await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS })).status).toBe(409);
+    // A ticket is single use: a repeated relay (a retry after a lost reply) gets the stored
+    // answer with the same follow-up tickets, and writes nothing again.
+    const retry = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    expect(retry).toMatchObject({ status: 200, body: reply.body });
   });
 
   it("frees the ticket after a transient failure and fails a short page", async () => {
@@ -249,5 +257,22 @@ describe("ingest observation order (Epic)", () => {
     await ingest({ type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 3 * HOUR_MS + 1_000 });
     const final = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'epic' AND product_id = ?").bind("0".repeat(32)).first("final_minor");
     expect(final).toBe(2999);
+  });
+});
+
+describe("ingest canary identity (Epic)", () => {
+  it("fails when the home line answers for a different offer than the one asked", async () => {
+    const ticket = ((await ingest({ type: "due" })).body as Work).canary!.ticket;
+    const responses: Record<string, { status: number; body: string }> = {
+      [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
+    };
+    const elements = freeGamesUs.data.Catalog.searchStore.elements.filter((e) => e.price.totalPrice.originalPrice > 0);
+    for (const element of elements) {
+      const other = { ...structuredClone(elements[0]), id: "f".repeat(32) };
+      responses[`epic:canary:offer:${element.id}`] = { status: 200, body: JSON.stringify({ data: { Catalog: { catalogOffer: other } } }) };
+    }
+    const reply = (await ingest({ type: "canary", ticket, responses })).body;
+    expect(reply).toMatchObject({ passed: false });
+    expect(reply.failures).toContain("f0a333114190492c84a9decd2bb43875: feed 1499/0, home line another offer");
   });
 });

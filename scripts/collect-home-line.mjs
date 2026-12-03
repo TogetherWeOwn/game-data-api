@@ -10,6 +10,7 @@
 // Run hourly from cron; each run takes only the work the Worker hands out for that hour.
 import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { allowedHost as hostIn, pageReadAnswer } from "./collector-lib.mjs";
 
 /** Hosts each store's reads may go to. Anything else from the Worker is refused. */
 const READ_HOSTS = {
@@ -59,16 +60,7 @@ async function post(body) {
 }
 
 /** Only https reads to this store's hosts; returns the host or null. */
-function allowedHost(url) {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" && READ_HOSTS[store].includes(parsed.hostname) ? parsed.hostname : null;
-  } catch {
-    return null;
-  }
-}
-
-const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
+const allowedHost = (url) => hostIn(url, READ_HOSTS[store]);
 
 /**
  * One live read of a plan entry. Returns the store's answer as { status, body }, or null when no
@@ -86,18 +78,12 @@ function read(entry) {
       // page-read needs only its own config; the collector's signing key stays out of its environment.
       { maxBuffer: 32 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } },
       (error, stdout, stderr) => {
-        if (!error) {
-          const pre = /<pre[^>]*>([\s\S]*)<\/pre>/.exec(stdout);
-          const body = pre ? pre[1].replace(/&(lt|gt|quot|#39|amp);/g, (m) => ENTITIES[m]) : stdout;
-          resolve({ status: Number(/status=(\d{3})/.exec(stderr)?.[1] ?? 200), body });
-          return;
+        const answer = pageReadAnswer(Boolean(error), stdout, stderr);
+        if (answer === null) {
+          // Only page-read's own one-line verdict (bounded), never a store body.
+          console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), note: String(stderr).split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? String(error?.code ?? "") }));
         }
-        // page-read reports a store refusal on the attempt: "home: blocked (HTTP 429)", "block/challenge page", "HTTP 404".
-        const note = /::\s*\w+:\s*(.*)$/m.exec(String(stderr))?.[1] ?? "";
-        const http = /HTTP (\d{3})/.exec(note);
-        if (http) resolve({ status: Number(http[1]), body: "" });
-        else if (/challenge|blocked/.test(note)) resolve({ status: 403, body: "challenge" });
-        else resolve(null);
+        resolve(answer);
       },
     );
   });
@@ -112,9 +98,15 @@ if (due.canary?.ticket) {
     const reply = await post({ type: "canary", ticket: due.canary.ticket, responses });
     if (reply.need) {
       summary.reads += 1;
-      const answer = await read(reply.need);
+      let answer = await read(reply.need);
+      if (answer === null) {
+        // One more try: a page-read hiccup is not a failed canary.
+        summary.reads += 1;
+        answer = await read(reply.need);
+      }
       if (answer === null) {
         summary.canary = { passed: false, failures: ["no store answer for a canary read"] };
+        summary.failures += 1;
         break;
       }
       responses[reply.need.key] = answer;
@@ -148,13 +140,19 @@ async function worker() {
         answer = await read(page.entry);
       }
       if (answer === null) {
+        // No store answer (page-read or the home line is down): the run reports failure.
         summary.skipped += 1;
+        summary.failures += 1;
         continue;
       }
       const outcome = await post({ type: "page", ticket: page.ticket, ...answer });
       summary.pages += 1;
       summary.changes += outcome.changes ?? 0;
-      if (outcome.result === "failed") summary.failures += 1;
+      if (outcome.result === "failed") {
+        // Transient (the Worker freed the ticket): read the page once more, then give up.
+        if ((page.attempts ?? 0) < 1) queue.push({ ...page, attempts: (page.attempts ?? 0) + 1 });
+        else summary.failures += 1;
+      }
       if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
       for (const next of outcome.next ?? []) {
         if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;

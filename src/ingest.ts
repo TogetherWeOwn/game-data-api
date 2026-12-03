@@ -184,6 +184,29 @@ async function pageTickets(
   );
 }
 
+type IssuedPage = { ticket: string; entry: PlanEntry };
+
+async function outstandingPages(env: WorkerEnv, secret: string, store: string, issued: IssuedPage[], now: number): Promise<IssuedPage[]> {
+  const key = `ingest/outstanding/${store}.json`;
+  const stored = await env.DATA.get(key);
+  const earlier = stored === null ? [] : await stored.json<IssuedPage[]>();
+  const live: { page: IssuedPage; nonce: string }[] = [];
+  for (const page of [...earlier, ...issued]) {
+    const ticket = await openTicket(secret, store, page.ticket, now).catch(() => null);
+    if (ticket !== null) live.push({ page, nonce: ticket.n });
+  }
+  const used = new Set(
+    (
+      await env.DB.prepare("SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2")
+        .bind(JSON.stringify(live.map((item) => `ingest-ticket:${item.nonce}`)), now)
+        .all<{ name: string }>()
+    ).results.map((row) => row.name),
+  );
+  const pending = live.filter((item) => !used.has(`ingest-ticket:${item.nonce}`)).map((item) => item.page);
+  await env.DATA.put(key, JSON.stringify(pending));
+  return pending;
+}
+
 async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, now: number): Promise<Response> {
   if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
     return json({ canary: null, pages: [], backingOff: true });
@@ -192,12 +215,15 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
   const canary = work.canary
     ? { ticket: await issueTicket(secret, { v: 1, s: adapter.store, t: "canary", a: now, x: now + CANARY_TICKET_MS, n: crypto.randomUUID() }) }
     : null;
-  const pages = await pageTickets(
+  const issued = await pageTickets(
     secret,
     adapter.store,
     work.pages.map((page) => ({ kind: "listing", region: page.region, sweep: page.sweep, sweepAt: now, first: true, entry: page.entry })),
     now,
   );
+  // Sweep starts handed out earlier but never relayed (a lost reply, a collector that died) are
+  // handed out again until they are used or expire, so a slot's work is never stranded.
+  const pages = await outstandingPages(env, secret, adapter.store, issued, now);
   return json({ canary, pages });
 }
 
@@ -262,7 +288,12 @@ async function handlePage(
   if (!(await canaryGateOpen(env.DB, adapter))) {
     return errorResponse(409, "canary_gate_closed", "This store's canary has not passed for 24 h yet");
   }
-  if (!(await consumeTicket(env.DB, ticket, now))) return errorResponse(409, "ticket_used", "This read was already relayed");
+  const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
+  if (!(await consumeTicket(env.DB, ticket, now))) {
+    // A retry after a lost reply gets the same answer (with the same follow-up tickets).
+    const stored = await env.DATA.get(replyKey);
+    return stored === null ? errorResponse(409, "ticket_used", "This read was already relayed") : json(await stored.json());
+  }
   const message: PriceListingMessage | PriceDetailMessage =
     ticket.t === "detail"
       ? { kind: "price.detail", store: adapter.store, region: ticket.r, entry: ticket.e, sweepAt: ticket.a }
@@ -286,7 +317,9 @@ async function handlePage(
     ],
     now,
   );
-  return json({ result: outcome.result, changes: outcome.changes, rejected: outcome.rejected, next });
+  const reply = { result: outcome.result, changes: outcome.changes, rejected: outcome.rejected, next };
+  await env.DATA.put(replyKey, JSON.stringify(reply), { customMetadata: { expires: String(ticket.x) } });
+  return json(reply);
 }
 
 /** The ingest route. Authentication and size checks come before the body is parsed. */

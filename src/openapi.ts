@@ -324,7 +324,7 @@ export function openApiDocument() {
       "/v1/ingest/{store}": {
         post: {
           summary: "Home-line collector ingest (internal: HMAC-signed per store, Worker-issued single-use tickets)",
-          parameters: [storeParam],
+          parameters: [{ name: "store", in: "path", required: true, schema: { type: "string", enum: ["epic"] } }],
           responses: {
             "200": { description: "Due work, a canary step or a relayed read's outcome" },
             "401": { description: "Bad signature", content: jsonContent(ref("Error")) },

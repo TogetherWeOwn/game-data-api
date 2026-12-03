@@ -1,3 +1,4 @@
+import { displayToMinor } from "../gog/parse";
 import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type Region } from "../../prices/types";
 
 /** ISO 4217 exponents for every currency an Epic region can return. */
@@ -127,7 +128,6 @@ const EPIC_MAX_PAGE_ELEMENTS = 40;
 /** No game costs a million major units; a larger amount is a parse error, not a price. */
 const MAX_MINOR = 100_000_000;
 
-const digitsOf = (text: string) => text.replace(/\D/g, "").replace(/^0+(?=\d)/, "") || "0";
 
 function earliest(dates: (string | null | undefined)[]): number | undefined {
   const times = dates.map((d) => (d ? Date.parse(d) : NaN)).filter((t) => !Number.isNaN(t));
@@ -154,7 +154,7 @@ function parseElement(e: EpicElement, region: Region, now: number, saleEnd: (e: 
   if (finalMinor > initialMinor) return { reject: "final_above_base" };
   const shown = total.fmtPrice?.discountPrice;
   // The display string is in the currency's own units, so compare it with the ISO minor value.
-  if (shown !== undefined && digitsOf(shown) !== String(finalMinor)) {
+  if (shown !== undefined && displayToMinor(shown, total.currencyCode) !== finalMinor) {
     return { reject: "display_mismatch" };
   }
   const discountPercent = initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
