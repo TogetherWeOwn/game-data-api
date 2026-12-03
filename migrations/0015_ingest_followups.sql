@@ -1,6 +1,7 @@
--- Listing follow-up pages handed to a home-line collector (src/ingest.ts). A row lives from the
--- relay that planned the page until a relay of it is used; a page whose ticket expired unused, or
--- whose read was broken, blocked or deferred, is re-issued by a later `due` (bounded by `issues`).
+-- Listing follow-up pages handed to a home-line collector (src/ingest.ts, src/prices/followups.ts).
+-- A row is written with the dispatch claim of the read that planned the page and lives until a
+-- read of the page is used; a page whose ticket expired unused, or whose read was broken, blocked
+-- or deferred, is re-issued by a later `due` (bounded by `issues`).
 CREATE TABLE ingest_followup (
   -- `${store}:${region}:${sweep}:${sweepAt}:${entry key}`: one row per page of one sweep.
   name TEXT PRIMARY KEY,

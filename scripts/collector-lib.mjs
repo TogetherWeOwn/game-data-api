@@ -46,18 +46,22 @@ export function allowedHost(url, hosts) {
 
 /**
  * The answer to relay from one page-read run of a store page, judged by where the read ended up.
- * page-read follows redirects (HTTP or script) and reports the document's final URL (`final=`); a
- * read that ended off the store's hosts is the store refusing the read, relayed as a block with no
- * body, so another site's page is never relayed as the store's. A read whose final URL is not
+ * page-read follows redirects (HTTP or script) and reports the final URL of the document it reached
+ * (`final=`), also on a failed read. A read that ended off the store's hosts is the store refusing
+ * the read, relayed as a block with no body, so neither another site's page nor its status (a 404
+ * there is not the store's 404) passes for the store's. A read with a body whose final URL is not
  * reported is not relayed. `problem` names why an answer was replaced, for the log.
  */
 export function storeAnswer(failed, stdout, stderr, hosts) {
   const answer = pageReadAnswer(failed, stdout, stderr);
-  // A failed read relays a status and no body: nothing from another site.
-  if (failed || answer === null) return { answer, problem: answer === null ? "no_answer" : null };
-  const summary = String(stderr).match(/^\[page-read\] .*$/gm)?.at(-1) ?? "";
+  if (answer === null) return { answer, problem: "no_answer" };
+  // Only page-read's own fields: the verdict text after " :: " can carry upstream text.
+  const summary = (String(stderr).match(/^\[page-read\] .*$/gm)?.at(-1) ?? "").split(" :: ")[0];
   const final = /\sfinal=(\S+)/.exec(summary)?.[1];
-  if (final === undefined || final === "-") return { answer: null, problem: "final_url_missing" };
+  if (final === undefined || final === "-") {
+    // A failed read that reached no document relays only page-read's bodyless verdict.
+    return failed ? { answer, problem: null } : { answer: null, problem: "final_url_missing" };
+  }
   if (allowedHost(final, hosts) === null) return { answer: { status: 403, body: "" }, problem: "offsite_redirect" };
   return { answer, problem: null };
 }

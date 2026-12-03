@@ -70,7 +70,17 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(false, "<p>x</p>", "[page-read] ok tier=home status=200 tried=home+ final=-", hosts).answer).toBeNull();
   });
 
-  it("keeps failed reads as before: a bodyless verdict needs no final URL", () => {
+  it("judges a failed read by where it ended, so another site's 404 is a block", () => {
+    const offsite = "[page-read] FAILED tier=- status=0 cached=False changed=None tried=home- final=https://evil.example/gone :: home: HTTP 404";
+    expect(storeAnswer(true, "", offsite, hosts)).toEqual({ answer: { status: 403, body: "" }, problem: "offsite_redirect" });
+    const own = "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/gone :: home: HTTP 404";
+    expect(storeAnswer(true, "", own, hosts)).toEqual({ answer: { status: 404, body: "" }, problem: null });
+    // Verdict text after " :: " is never read as page-read's final URL.
+    const spoof = "[page-read] FAILED tier=- status=0 tried=home- final=https://evil.example/ :: home: HTTP 404 final=https://www.nuuvem.com/";
+    expect(storeAnswer(true, "", spoof, hosts).problem).toBe("offsite_redirect");
+  });
+
+  it("keeps failed reads that reached no document as before: a bodyless verdict", () => {
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)", hosts)).toEqual({ answer: { status: 429, body: "" }, problem: null });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: error: TimeoutError", hosts)).toEqual({ answer: null, problem: "no_answer" });
   });

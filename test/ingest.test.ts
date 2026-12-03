@@ -276,6 +276,22 @@ describe("ingest follow-up re-issue (Epic)", () => {
     expect(rows.results.map((row) => row.name)).toEqual([expect.stringMatching(new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`))]);
   });
 
+  it("keeps a page's follow-ups when its relay dies after claiming them", async () => {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const { ticket } = due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
+    // The reply cannot be stored: the relay fails after its dispatch claim, and is never retried.
+    const data = new Proxy(env.DATA, {
+      get: (target, property) =>
+        property === "put"
+          ? (key: string, ...rest: unknown[]) => (key.startsWith("ingest/replies/") ? Promise.reject(new Error("r2 down")) : target.put(key, ...(rest as [string])))
+          : Reflect.get(target, property).bind(target),
+    });
+    const relay = ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS, target: { ...ingestEnv, DATA: data } });
+    await expect(relay).rejects.toThrow("r2 down");
+    expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
+  });
+
   it("keeps a page whose read was blocked, and gives up after four issues", async () => {
     const lost = await relayFirstPage();
     const blocked = await ingest({ type: "page", ticket: lost.ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS + 60_000 });

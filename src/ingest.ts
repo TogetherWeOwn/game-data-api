@@ -14,6 +14,7 @@ import {
   type EntryFetcher,
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
+import { PAGE_TICKET_MS, type FollowupJob } from "./prices/followups";
 import { readBounded } from "./prices/refresh";
 import {
   FetchFailure,
@@ -47,12 +48,6 @@ import {
 const MAX_SKEW_MS = 5 * 60_000;
 /** One canary request relays every read it made: Humble's is ~5 MB of pages (2026-12-03). */
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
-/**
- * How late a relay may arrive. Chained paging issues each next ticket only when its parent page is
- * relayed, so an honest collector relays within minutes; a relay later than this is refused rather
- * than written with an arrival time that is newer than its read.
- */
-const PAGE_TICKET_MS = 30 * 60_000;
 const CANARY_TICKET_MS = 2 * 3_600_000;
 /** Statuses whose responses carry no body. */
 const BODYLESS = [204, 205, 304];
@@ -263,10 +258,6 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
   }
 }
 
-type FollowupJob = { region: string; sweep: SweepKind; sweepAt: number; entry: PlanEntry };
-
-const followupName = (store: string, job: FollowupJob) => `${store}:${job.region}:${job.sweep}:${job.sweepAt}:${job.entry.key}`;
-
 /**
  * Fresh tickets for listing follow-ups whose last ticket expired without a usable relay. Each row
  * is claimed by moving its expiry forward, so concurrent `due` requests hand a page out once, and
@@ -300,28 +291,6 @@ async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAd
   const jobs = rows.filter((_, index) => claims[index].meta.changes === 1).map((row) => JSON.parse(row.job) as FollowupJob);
   if (jobs.length > 0) console.log({ event: "ingest_followup_reissued", store: adapter.store, count: jobs.length });
   return pageTickets(secret, adapter, jobs.map((job) => ({ kind: "listing", ...job, first: false })), now);
-}
-
-/**
- * Writes down this relay's listing follow-ups, and settles the relayed page's own row when its read
- * was used. A broken, blocked or deferred read keeps its row, so the page is read again later.
- */
-function followupStatements(db: D1Database, store: string, ticket: PageTicket, result: string, next: PlanEntry[], now: number): D1PreparedStatement[] {
-  const statements = next.map((entry) => {
-    const job: FollowupJob = { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, entry };
-    // Re-planned by a retried parent: one row, on the newest ticket's expiry and count.
-    return db
-      .prepare(
-        `INSERT INTO ingest_followup (name, store, job, expires_at, issues, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)
-         ON CONFLICT(name) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at)`,
-      )
-      .bind(followupName(store, job), store, JSON.stringify(job), now + PAGE_TICKET_MS, now);
-  });
-  if (ticket.t === "listing" && !ticket.f && !["broken", "blocked", "skipped_backoff"].includes(result)) {
-    const name = followupName(store, { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, entry: ticket.e });
-    statements.push(db.prepare("DELETE FROM ingest_followup WHERE name = ?1").bind(name));
-  }
-  return statements;
 }
 
 /** The slot's canary ticket, issued once and handed out again until it is used or expires. */
@@ -447,12 +416,10 @@ async function handlePage(
   );
   const reply = { result: outcome.result, changes: outcome.changes, rejected: outcome.rejected, next };
   try {
-    const followups = followupStatements(env.DB, adapter.store, ticket, outcome.result, outcome.next, now);
-    if (followups.length > 0) await env.DB.batch(followups);
     await env.DATA.put(replyKey, JSON.stringify(reply), { customMetadata: { expires: String(ticket.x + PAGE_TICKET_MS) } });
   } catch (error) {
-    // Without a stored reply (or the follow-up rows) a retry could not recover the follow-ups: undo
-    // the dispatch claim and free the ticket, so the retried relay produces them again (prices are already idempotent).
+    // Without a stored reply a retry could not recover the follow-ups: undo the dispatch claim and
+    // free the ticket, so the retried relay produces them again (prices are already idempotent).
     if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket);
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
     throw error;
