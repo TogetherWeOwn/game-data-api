@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyHumble, humbleAdapter, humbleCanary, humbleHotListingPlan } from "../../src/stores/humble/adapter";
+import { classifyHumble, humbleAdapter, humbleCanary } from "../../src/stores/humble/adapter";
 import { flightRows, flightText, resolve } from "../../src/stores/humble/flight";
 import { parseSearchCards } from "../../src/stores/humble/parse";
 import { HUMBLE_REGIONS, entryKind, productEntry, searchEntry } from "../../src/stores/humble/plan";
@@ -101,7 +101,7 @@ describe("humble plan, classify and canary", () => {
       "https://www.humblebundle.com/search?sortBy=prd_products_sort_bestselling&page=1",
       "https://www.humblebundle.com/search?sortBy=prd_products_sort_newest&page=1",
     ]);
-    expect(humbleHotListingPlan(us)).toEqual([{ key: "humble:us:hot:store", url: "https://www.humblebundle.com/store" }]);
+    expect(humbleAdapter.hotListingPlan!(us)).toEqual([{ key: "humble:us:hot:store", url: "https://www.humblebundle.com/store" }]);
     expect(entryKind("humble:us:product:hades")).toEqual({ kind: "product", region: "us", productId: "hades" });
     expect(() => entryKind("humble:us:product:../x")).toThrow();
     expect(humbleAdapter.productUrl("hades", "us")).toBe("https://www.humblebundle.com/store/hades");

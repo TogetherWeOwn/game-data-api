@@ -1,4 +1,4 @@
-import type { ListingAdapter, ParseResult, PlanEntry, Region, ResponseClass } from "../../prices/types";
+import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, Region, ResponseClass } from "../../prices/types";
 import { isAgeGate, parseEmbeddedPrices, parseSearchPage } from "./parse";
 import { HUMBLE_PRODUCT_ID, HUMBLE_REGIONS, HUMBLE_SORTS, entryKind, humbleProductUrl, searchEntry, storeFrontEntry } from "./plan";
 
@@ -11,17 +11,11 @@ export const HUMBLE_HOT_SWEEP_EVERY_MS = 2 * HOUR_MS;
 
 const CANARY_MIN_PRICED = 100;
 
-export interface HumbleCanaryResult {
-  failures: string[];
-  storeCalls: number;
-  productsChecked: number;
-}
-
 /**
  * Live canary (pipeline §3a): the store front, a page of HOT products with exact prices. Fails on
  * a thin page, any rejected entry, or a sale that already ended.
  */
-export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<HumbleCanaryResult> {
+export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const us = HUMBLE_REGIONS[0];
   const parsed = parseEmbeddedPrices(await read(storeFrontEntry(us)), us);
   const priced = parsed.offers.filter((offer) => offer.status === "priced");
@@ -45,7 +39,7 @@ export function classifyHumble(response: { status: number; location: string | nu
   return /<html/i.test(response.body) ? "ok" : "broken";
 }
 
-function parseListing(body: string, region: Region, entry: PlanEntry): ParseResult & { total?: number; next?: PlanEntry[] } {
+function parseListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const kind = entryKind(entry.key);
   if (kind.region !== region.code) throw new Error(`humble entry ${entry.key} read for region ${region.code}`);
   if (kind.kind === "search") return parseSearchPage(body, region, kind.sort, kind.page);
@@ -64,8 +58,9 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ParseResu
  * of the 13-store estimate (pipeline §3). Reading a product page only when its card's price moved
  * needs per-product listing state in the runner: a phase 2 follow-up.
  *
- * Phase 2 (after the shared listing runner, #9, and the home-line ingest, #13) attaches
- * `sweepEveryMs`, `hotSweepEveryMs`, `hotListingPlan` and `canary` and registers the adapter.
+ * Not registered yet: a `home_proxy` store is read by the home-line collector through the signed
+ * ingest (#13, src/ingest.ts), which is not on main. Register it in ADAPTERS once #13 lands; the
+ * runner's 24 h canary gate then holds it until the route has passed.
  */
 export const humbleAdapter: ListingAdapter = {
   store: "humble",
@@ -79,6 +74,8 @@ export const humbleAdapter: ListingAdapter = {
   classify: classifyHumble,
   listingPlan: (region) => HUMBLE_SORTS.map((sort) => searchEntry(region, sort, 1)),
   parseListing,
+  sweepEveryMs: HUMBLE_SWEEP_EVERY_MS,
+  hotListingPlan: (region) => [storeFrontEntry(region)],
+  hotSweepEveryMs: HUMBLE_HOT_SWEEP_EVERY_MS,
+  canary: humbleCanary,
 };
-
-export const humbleHotListingPlan = (region: Region): PlanEntry[] => [storeFrontEntry(region)];
