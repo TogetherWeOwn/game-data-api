@@ -14,7 +14,7 @@ const offer = {
   description: "One store product's price in one region: the `Price` fields plus the store and its own product page.",
   allOf: [ref("Price")],
   required: ["store", "storeName", "productId", "storeUrl"],
-  properties: { store: stores, storeName: text, productId: text, storeUrl: { type: "string", format: "uri" } },
+  properties: { store: stores, storeName: text, productId: text, storeUrl: { type: "string", format: "uri", description: "The store's own product page (no affiliate tag); for a store whose pages need a slug we have not read yet (GOG), its catalog page." } },
 };
 const gamePrices = {
   type: "object",
@@ -28,6 +28,7 @@ const gamePrices = {
       description: "Per region and currency: the cheapest current offer and the lowest all-time price of any offer.",
       items: {
         type: "object",
+        required: ["region", "currency", "exponent", "lowest", "historicalLow"],
         properties: {
           region: text, currency: text, exponent: nullableInt,
           lowest: { type: ["object", "null"], properties: { store: text, productId: text, finalMinor: { type: "integer" }, initialMinor: nullableInt, discountPercent: nullableInt } },
@@ -50,7 +51,13 @@ export function offerOpenApiPaths(keyOp: KeyOperation) {
     "/v1/games/{id}/prices": {
       get: withErrors(
         keyOp("Every resellable store offer for a game: price per region, checked time, lows and store link", {
-          type: "object", properties: { data: { ...gamePrices, properties: { ...gamePrices.properties, region: { type: ["string", "null"] } } } },
+          type: "object", required: ["data"],
+          properties: {
+            data: {
+              ...gamePrices, required: [...gamePrices.required, "region"],
+              properties: { ...gamePrices.properties, region: { type: ["string", "null"] } },
+            },
+          },
         }, {
           description: "Amounts are integers in ISO 4217 minor units. Responses may be up to 60 seconds old.",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }, regionParam],

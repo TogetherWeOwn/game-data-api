@@ -9,10 +9,13 @@ export const OFFER_CACHE_TTL_MS = 60_000;
 const MAX_ENTRIES = 256;
 const entries = new Map<string, { at: number; body: unknown }>();
 
-/** A canonical key: path plus query parameters sorted, so parameter order cannot split entries. */
-export function cacheKey(url: URL): string {
-  const params = [...url.searchParams].sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : x > y ? 1 : 0) : a < b ? -1 : 1));
-  return `${url.pathname}?${new URLSearchParams(params)}`;
+/**
+ * A canonical key: the path and, per parameter name in sorted order, its first value (what
+ * `searchParams.get` reads), so neither parameter order nor repeats can split or mix entries.
+ */
+export function cacheKey(path: string, params: URLSearchParams): string {
+  const names = [...new Set(params.keys())].sort();
+  return `${path}?${new URLSearchParams(names.map((name) => [name, params.get(name) ?? ""]))}`;
 }
 
 /** Only a resolved body is kept: a Worker must not await another request's I/O. */

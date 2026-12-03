@@ -102,19 +102,29 @@ interface MappingRow {
   external_id: string | null;
 }
 
+/** Longer merge chains are treated as broken, as in src/stores/catalog-map.ts. */
+const MAX_MERGE_HOPS = 32;
+
 /**
- * Requested catalog ids (merged ids follow merged_into, as GET /v1/games/{id} does) to their
- * game and store mappings, including ids still on records merged into it. One statement, each
- * step an index lookup: games PK, games_merged_into, game_external_ids_game.
+ * Requested catalog ids to their game and store mappings, in one statement. A merged id follows
+ * merged_into to the game that was not merged, and the mappings of every record merged into that
+ * game (at any depth) count as its own. Each step is an index lookup: games PK going up the
+ * chain, games_merged_into coming down, game_external_ids_game for the mappings.
  */
 export async function resolveGames(db: D1Database, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
   const { results } = await db.prepare(
-    `WITH req AS MATERIALIZED (
-       SELECT r.value AS requested, coalesce(g.merged_into, g.id) AS id
-       FROM json_each(?1) AS r JOIN games AS g ON g.id = r.value),
-     members AS MATERIALIZED (
-       SELECT requested, id AS member FROM req
-       UNION SELECT req.requested, m.id FROM req JOIN games AS m ON m.merged_into = req.id)
+    `WITH RECURSIVE chain(requested, id, hops) AS (
+       SELECT value, value, 0 FROM json_each(?1)
+       UNION ALL
+       SELECT chain.requested, g.merged_into, chain.hops + 1 FROM chain JOIN games AS g ON g.id = chain.id
+       WHERE g.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}),
+     req AS MATERIALIZED (
+       SELECT chain.requested, chain.id FROM chain JOIN games AS g ON g.id = chain.id WHERE g.merged_into IS NULL),
+     members(requested, member, hops) AS (
+       SELECT requested, id, 0 FROM req
+       UNION ALL
+       SELECT members.requested, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
+       WHERE members.hops < ${MAX_MERGE_HOPS})
      SELECT req.requested, req.id, canonical.display_metadata ->> '$.igdb_game_url' AS igdb_game_url,
        x.provider, x.external_id
      FROM req JOIN games AS canonical ON canonical.id = req.id

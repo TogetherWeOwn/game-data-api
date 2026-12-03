@@ -19,7 +19,7 @@ async function gamePrices(c: RouteContext): Promise<Response> {
   if (!isGameId(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
   const region = parseRegion(c.url.searchParams.get("region"));
   const now = Date.now();
-  const body = await cached(cacheKey(c.url), now, async () => {
+  const body = await cached(cacheKey(`/v1/games/${id}/prices`, new URLSearchParams(region === null ? {} : { region })), now, async () => {
     const game = (await resolveGames(c.env.DB, [id])).get(id);
     if (game === undefined) throw new HttpError(404, "game_not_found", "Game not found");
     const [prices] = await pricesForGames(c.env, [game], region, now);

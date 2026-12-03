@@ -112,6 +112,73 @@ describe("GET /v1/games/{id}/prices", () => {
   });
 });
 
+describe("review regressions", () => {
+  const CHAIN_A = "00000000-0000-4000-8000-0000000000a1";
+  const CHAIN_B = "00000000-0000-4000-8000-0000000000a2";
+  const CHAIN_C = "00000000-0000-4000-8000-0000000000a3";
+  const MIXED = "00000000-0000-4000-8000-0000000000b1";
+  const GONE = "00000000-0000-4000-8000-0000000000c1";
+
+  beforeAll(async () => {
+    await env.DB.batch([
+      game(CHAIN_C), game(CHAIN_B, CHAIN_C), game(CHAIN_A, CHAIN_B), game(MIXED), game(GONE),
+      mapping("gog", "4400", CHAIN_A),
+      ...price("gog", "4400", "us", "USD", 3000, 3000, 3000),
+      mapping("steam", "4500", MIXED),
+      // A cheaper price from an unsellable route, then the sellable full price.
+      env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+           final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+         VALUES ('steam', '4500', 'us', ?1, 'priced', 'USD', 2000, 199, 90, 'k0', 'store_api', 'direct', 0, 'test')`,
+      ).bind(now - 3 * HOUR_MS),
+      ...price("steam", "4500", "us", "USD", 2000, 2000, 199),
+      mapping("steam", "4600", GONE),
+      env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+           final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+         VALUES ('steam', '4600', 'us', ?1, 'priced', 'USD', 500, 500, 0, 'k', 'store_api', 'direct', 1, 'test'),
+                ('steam', '4600', 'us', ?2, 'unavailable', NULL, NULL, NULL, NULL, 'gone', 'store_api', 'direct', 1, 'test')`,
+      ).bind(now - 5 * HOUR_MS, now - HOUR_MS),
+      env.DB.prepare(
+        `INSERT INTO price_current (store, product_id, region, status, state_key, changed_at, source_route, fetch_step,
+           api_sellable, source_ref, first_seen_at, low_currency, low_minor, low_since)
+         VALUES ('steam', '4600', 'us', 'unavailable', 'gone', ?1, 'store_api', 'direct', 1, 'test', ?2, 'USD', 500, ?2)`,
+      ).bind(now - HOUR_MS, now - 5 * HOUR_MS),
+    ]);
+  });
+
+  it("follows merge chains both ways", async () => {
+    for (const id of [CHAIN_A, CHAIN_B, CHAIN_C]) {
+      const { data } = await (await get(`/v1/games/${id}/prices`)).json<{ data: { id: string; offers: Offer[] } }>();
+      expect(data.id, id).toBe(CHAIN_C);
+      expect(data.offers.map((offer) => offer.productId), id).toEqual(["4400"]);
+    }
+  });
+
+  it("never reports a low from an unsellable observation", async () => {
+    const { data } = await (await get(`/v1/games/${MIXED}/prices`)).json<{
+      data: { offers: (Offer & { lows: { allTime: unknown; months12: { finalMinor: number }; months3: { finalMinor: number } } })[]; summary: { historicalLow: unknown }[] };
+    }>();
+    expect(data.offers[0].lows.allTime).toBeNull();
+    expect(data.offers[0].lows.months12.finalMinor).toBe(2000);
+    expect(data.offers[0].lows.months3.finalMinor).toBe(2000);
+    expect(data.summary[0].historicalLow).toBeNull();
+  });
+
+  it("keeps an unavailable offer's recorded low", async () => {
+    const { data } = await (await get(`/v1/games/${GONE}/prices`)).json<{ data: { offers: Offer[]; summary: unknown[] } }>();
+    expect(data.offers[0]).toMatchObject({ status: "unavailable", price: null, lows: { currency: "USD", allTime: { finalMinor: 500 } } });
+    expect(data.summary).toEqual([expect.objectContaining({ region: "us", currency: "USD", lowest: null, historicalLow: expect.objectContaining({ finalMinor: 500 }) })]);
+  });
+
+  it("caches by the region it serves, not the raw query", async () => {
+    await get(`/v1/games/${GAME}/prices?region=us&region=de`);
+    const { data } = await (await get(`/v1/games/${GAME.toUpperCase()}/prices?region=de&region=us`)).json<{ data: { region: string; offers: Offer[] } }>();
+    expect(data.region).toBe("de");
+    expect(data.offers.map((offer) => offer.region)).toEqual(["de"]);
+  });
+});
+
 it("names every price store", () => {
   expect(Object.keys(STORE_NAMES).sort()).toEqual(Object.keys(ADAPTERS).sort());
 });

@@ -33,6 +33,8 @@ interface StoredCurrentRow extends CurrentRow {
   low_currency: string | null;
   low_minor: number | null;
   low_since: number | null;
+  /** 1 when an unsellable snapshot exists for the pair (sellable-only reads; else 0). */
+  unsellable_history: number;
 }
 
 interface SnapshotRow extends CurrentRow {
@@ -114,10 +116,12 @@ function productPrice(
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const stale = isStale(adapter, row, confirmedAt, now);
   // The slice is the whole history when it starts at the product's first observation.
+  // An unavailable product keeps the currency its recorded lows were in.
+  const lowCurrency = row.currency ?? row.low_currency;
   const lows =
-    row.currency === null
+    lowCurrency === null
       ? null
-      : computeLows(history, row.currency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
+      : computeLows(history, lowCurrency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
   return {
     region: row.region,
     status: stale ? "stale" : row.status,
@@ -128,10 +132,11 @@ function productPrice(
       lows === null
         ? null
         : {
-            currency: row.currency,
+            currency: lowCurrency,
             trackedSince: iso(row.first_seen_at),
             allTime:
-              row.low_currency === row.currency && row.low_minor !== null && row.low_since !== null
+              // The stored low covers every source: withheld once an unsellable price was recorded.
+              row.low_currency === lowCurrency && row.low_minor !== null && row.low_since !== null && row.unsellable_history !== 1
                 ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
                 : null,
             months12: lowJson(lows.months12),
@@ -168,6 +173,12 @@ export async function readCurrentPrices(
   const regionList = JSON.stringify(regions);
   // Per-game views (src/offers) serve only prices the legal doc lets the API resell.
   const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
+  // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`).
+  const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END AS status" : "g.status";
+  const unsellableHistory = sellableOnly
+    ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.api_sellable = 0)`
+    : "0";
   const windowStart = now - WINDOWS.months12;
   // `pairs` is materialized first and drives the join (CROSS JOIN fixes SQLite's loop order), so
   // every snapshot read is a primary-key range on (store, product_id, region, observed_at)
@@ -187,7 +198,7 @@ export async function readCurrentPrices(
          WHERE h.store = ?1 AND h.product_id = b.product_id AND h.region = b.region AND h.observed_at >= b.since
          ORDER BY h.observed_at LIMIT 1 OFFSET ${PAIR_HISTORY_LIMIT - 1}), ${Number.MAX_SAFE_INTEGER}) AS until
        FROM bounds b)
-     SELECT g.product_id, g.region, g.observed_at, g.status, g.currency, g.final_minor
+     SELECT g.product_id, g.region, g.observed_at, ${historyStatus}, g.currency, g.final_minor
      FROM pairs p CROSS JOIN game_price_snapshot g
      WHERE g.store = ?1 AND g.product_id = p.product_id AND g.region = p.region
        AND g.observed_at >= p.since AND g.observed_at <= p.until
@@ -200,7 +211,7 @@ export async function readCurrentPrices(
   const [current, checks, ...histories] = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT c.*, s.slug AS product_slug FROM price_current c
+        `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
            AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ORDER BY c.product_id, c.region`,
