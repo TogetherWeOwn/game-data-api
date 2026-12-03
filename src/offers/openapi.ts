@@ -95,14 +95,14 @@ export function offerOpenApiPaths(keyOp: KeyOperation) {
             content: {
               "application/json": {
                 schema: {
-                  type: "object", required: ["ids"],
+                  type: "object", required: ["ids", "region"],
                   properties: { ids: { type: "array", items: text, minItems: 1, maxItems: BATCH_IDS_MAX }, region },
                 },
               },
             },
           },
         }),
-        { "400": error("No ids (`ids_required`), over the limit (`too_many_ids`), bad region or JSON.") },
+        { "400": error("No ids (`ids_required`), over the limit (`too_many_ids`), no region (`region_required`), bad region or JSON.") },
       ),
     },
     "/v1/deals": {

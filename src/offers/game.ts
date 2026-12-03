@@ -8,6 +8,8 @@ import { storeName } from "./stores";
 export interface Listing {
   store: string;
   productId: string;
+  /** Read only this region of the product (deals hydrate exactly the rows they selected). */
+  region?: string;
 }
 
 const listingKey = (store: string, productId: string) => `${store}\u0000${productId}`;
@@ -15,7 +17,8 @@ const listingKey = (store: string, productId: string) => `${store}\u0000${produc
 /**
  * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: one
  * readCurrentPrices batch per store, run in parallel. Products of stores without a price adapter,
- * ids the adapter would reject and stores that do not price `region` are skipped.
+ * ids the adapter would reject and stores that do not price the region are skipped. Per store,
+ * the regions read are `region`, else the listings' own regions, else all the store prices.
  */
 export async function readOffers(
   env: WorkerEnv,
@@ -23,20 +26,22 @@ export async function readOffers(
   region: string | null,
   now: number,
 ): Promise<Map<string, ProductPrice[]>> {
-  const idsByStore = new Map<string, Set<string>>();
-  for (const { store, productId } of listings) {
-    const adapter = adapterFor(store);
-    if (adapter === null || !adapter.productIdPattern.test(productId)) continue;
-    if (region !== null && !adapter.regions.some((candidate) => candidate.code === region)) continue;
-    const ids = idsByStore.get(store) ?? new Set<string>();
-    idsByStore.set(store, ids);
-    ids.add(productId);
+  const byStore = new Map<string, { ids: Set<string>; regions: Set<string> }>();
+  for (const listing of listings) {
+    const adapter = adapterFor(listing.store);
+    if (adapter === null || !adapter.productIdPattern.test(listing.productId)) continue;
+    const wanted = region ?? listing.region ?? null;
+    const regions = wanted === null ? adapter.regions.map((candidate) => candidate.code) : [wanted];
+    if (!regions.every((code) => adapter.regions.some((candidate) => candidate.code === code))) continue;
+    const entry = byStore.get(listing.store) ?? { ids: new Set<string>(), regions: new Set<string>() };
+    byStore.set(listing.store, entry);
+    entry.ids.add(listing.productId);
+    for (const code of regions) entry.regions.add(code);
   }
   const perStore = await Promise.all(
-    [...idsByStore].map(async ([store, ids]) => {
+    [...byStore].map(async ([store, { ids, regions }]) => {
       const adapter = adapterFor(store)!;
-      const regions = region === null ? adapter.regions.map((candidate) => candidate.code) : [region];
-      return [store, await readCurrentPrices(env, adapter, [...ids], regions, now, true)] as const;
+      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true)] as const;
     }),
   );
   const offers = new Map<string, ProductPrice[]>();

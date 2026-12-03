@@ -219,7 +219,8 @@ describe("POST /v1/games/prices", () => {
     expect((await post("/v1/games/prices", {})).status).toBe(400);
     expect((await post("/v1/games/prices", { ids: [] })).status).toBe(400);
     const tooMany = Array.from({ length: 101 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
-    expect(((await (await post("/v1/games/prices", { ids: tooMany })).json()) as { error: { code: string } }).error.code).toBe("too_many_ids");
+    expect(((await (await post("/v1/games/prices", { ids: tooMany, region: "us" })).json()) as { error: { code: string } }).error.code).toBe("too_many_ids");
+    expect(((await (await post("/v1/games/prices", { ids: [GAME] })).json()) as { error: { code: string } }).error.code).toBe("region_required");
   });
 });
 
@@ -245,27 +246,51 @@ describe("GET /v1/deals", () => {
     expect(await list("sort=recent")).toHaveLength(2);
   });
 
+  it("pages through equal discounts and product ids outside Latin-1", async () => {
+    const ids = ["spiel-ä", "spiel-日本", "spiel-z"];
+    await env.DB.batch(ids.flatMap((id) => price("gamesporium", id, "de", "EUR", 1000, 700, 700)));
+    try {
+      const seen: string[] = [];
+      let cursor: string | null = "";
+      while (cursor !== null) {
+        const response = await get(`/v1/deals?store=gamesporium&limit=1${cursor ? `&cursor=${cursor}` : ""}`);
+        expect(response.status).toBe(200);
+        const page: { items: Offer[]; next: string | null } = await response.json();
+        seen.push(...page.items.map((item) => item.productId));
+        cursor = page.next;
+      }
+      expect(seen).toEqual([...ids].sort());
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_current WHERE store = 'gamesporium'"),
+        env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'gamesporium'"),
+      ]);
+    }
+  });
+
   it("rejects bad filters and cursors", async () => {
     for (const query of ["sort=cheap", "sort=price", "max_price=5", "min_discount=0", "limit=101", "store=nope", "cursor=xyz"]) {
       expect((await get(`/v1/deals?${query}`)).status, query).toBe(400);
     }
   });
 
-  it("reads every sort in partial-index order, without a temp sort", async () => {
+  it("seeks every sort's partial index to the cursor, without a temp sort", async () => {
     const sorts = {
-      price_current_deals_discount: "discount_percent DESC",
-      price_current_deals_price: "final_minor",
-      price_current_deals_recent: "changed_at DESC",
+      price_current_deals_discount: ["discount_percent", "DESC", "<"],
+      price_current_deals_price: ["final_minor", "ASC", ">"],
+      price_current_deals_recent: ["changed_at", "DESC", "<"],
     };
-    for (const [index, order] of Object.entries(sorts)) {
+    for (const [index, [column, direction, past]] of Object.entries(sorts)) {
       const plan = await env.DB.prepare(
         `EXPLAIN QUERY PLAN SELECT store FROM price_current AS c INDEXED BY ${index}
          WHERE c.status = 'priced' AND c.api_sellable = 1 AND c.discount_percent > 0 AND c.discount_percent >= 1
            AND c.currency = 'USD' AND c.region = 'us'
-         ORDER BY c.${order}, c.store, c.product_id, c.region LIMIT 50`,
+           AND c.${column} ${past}= 50 AND (c.${column} ${past} 50 OR (c.store, c.product_id, c.region) > ('a', 'b', 'c'))
+         ORDER BY c.${column} ${direction}, c.store, c.product_id, c.region LIMIT 50`,
       ).all<{ detail: string }>();
       const detail = plan.results.map((row) => row.detail).join(" | ");
-      expect(detail).toContain(index);
+      expect(detail).toContain(`SEARCH c USING INDEX ${index}`);
+      expect(detail).toMatch(new RegExp(`${column}${past}`));
       expect(detail).not.toContain("TEMP B-TREE");
     }
   });

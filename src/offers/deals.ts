@@ -17,20 +17,30 @@ const ORDER: Record<Sort, { column: string; desc: boolean; index: string }> = {
 
 type Cursor = [sort: Sort, value: number, store: string, productId: string, region: string];
 
+/** Longest `cursor` accepted: far above any real one, so decoding stays cheap. */
+const CURSOR_MAX_LENGTH = 1_024;
+
+const base64url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** UTF-8 before base64, so product ids outside Latin-1 (Gamesporium handles) encode. */
 function encodeCursor(cursor: Cursor): string {
-  return btoa(JSON.stringify(cursor)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return base64url(new TextEncoder().encode(JSON.stringify(cursor)));
 }
 
 function decodeCursor(value: string, sort: Sort): Cursor {
-  let cursor: unknown;
-  try {
-    cursor = JSON.parse(atob(value.replace(/-/g, "+").replace(/_/g, "/")));
-  } catch {
-    cursor = null;
+  let cursor: unknown = null;
+  if (value.length <= CURSOR_MAX_LENGTH && /^[\w-]+$/.test(value)) {
+    try {
+      const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
+      cursor = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(binary, (char) => char.charCodeAt(0))));
+    } catch {
+      cursor = null;
+    }
   }
   if (
-    !Array.isArray(cursor) || cursor.length !== 5 || cursor[0] !== sort || !Number.isSafeInteger(cursor[1])
-    || !cursor.slice(2).every((part) => typeof part === "string")
+    !Array.isArray(cursor) || cursor.length !== 5 || cursor[0] !== sort || !Number.isSafeInteger(cursor[1]) || cursor[1] < 0
+    || !cursor.slice(2).every((part) => typeof part === "string" && part.length > 0 && part.length <= 256)
   ) {
     throw new HttpError(400, "invalid_cursor", "cursor must be a `next` value returned for the same sort");
   }
@@ -92,7 +102,12 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
   if (currency !== null) bind("c.currency = ?1", currency);
   if (maxPrice !== null) bind("c.final_minor <= ?1", maxPrice);
   if (cursor !== null) {
-    bind(`(c.${column} ${desc ? "<" : ">"} ?1 OR (c.${column} = ?1 AND (c.store, c.product_id, c.region) > (?2, ?3, ?4)))`, ...cursor.slice(1));
+    // The bound on the sort column alone is what lets SQLite seek into the index; the
+    // disjunction then drops the rows of the cursor's own value that were already served.
+    bind(
+      `c.${column} ${desc ? "<=" : ">="} ?1 AND (c.${column} ${desc ? "<" : ">"} ?1 OR (c.store, c.product_id, c.region) > (?2, ?3, ?4))`,
+      ...cursor.slice(1),
+    );
   }
   const { results } = await env.DB.prepare(
     `SELECT c.store, c.product_id, c.region, c.${column} AS sort_value,
@@ -104,7 +119,7 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
      LIMIT ${limit}`,
   ).bind(...binds).all<DealRow>();
 
-  const offers = await readOffers(env, results.map((row) => ({ store: row.store, productId: row.product_id })), region, now);
+  const offers = await readOffers(env, results.map((row) => ({ store: row.store, productId: row.product_id, region: row.region })), null, now);
   const items = results.flatMap((row) => {
     const price = offersFor(offers, row.store, row.product_id).find((candidate) => candidate.region === row.region);
     const discount = price?.status === "priced" ? price.price?.discountPercent ?? 0 : 0;

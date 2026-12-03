@@ -31,7 +31,7 @@ async function gamePrices(c: RouteContext): Promise<Response> {
 }
 
 /**
- * POST /v1/games/prices {"ids": [...], "region"?} — the GET /v1/games/{id}/prices body for up to
+ * POST /v1/games/prices {"ids": [...], "region"} — the GET /v1/games/{id}/prices body for up to
  * BATCH_IDS_MAX distinct games in request order. An unknown or malformed id is an item with
  * `prices: null` and an `error` code. One request, one metered unit, like GET /v1/prices/{store}?ids=.
  */
@@ -45,7 +45,9 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
   if (requested.length > BATCH_IDS_MAX) {
     throw new HttpError(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct game IDs`);
   }
+  // One region per call bounds the fan-out: 100 games x their stores, never x every region.
   const region = parseRegion(body.region);
+  if (region === null) throw new HttpError(400, "region_required", "region is required for a batch lookup");
   const valid = requested.filter(isGameId);
   const games = valid.length === 0 ? new Map() : await resolveGames(c.env.DB, valid);
   const found = valid.filter((id) => games.has(id));
