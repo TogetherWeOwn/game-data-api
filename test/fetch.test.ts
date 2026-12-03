@@ -26,9 +26,13 @@ describe("fetchStoreBody", () => {
       signal: "non_json_body",
       blocked: true,
     });
+    // Valid JSON never holds raw C0 controls; a NUL-padded body would re-serialize at 6x its size.
+    expect(await failure(new Response('{"ok":1}' + "\u0000".repeat(10)))).toMatchObject({ signal: "non_json_body", blocked: true });
+    expect(await failure(new Response('{"ok":\u001f1}'))).toMatchObject({ signal: "non_json_body" });
   });
 
-  it("returns a JSON body", async () => {
+  it("returns a JSON body, whitespace included", async () => {
     await expect(fetchStoreBody(async () => new Response('{"ok":1}'), "https://store.steampowered.com/")).resolves.toBe('{"ok":1}');
+    await expect(fetchStoreBody(async () => new Response('{\r\n\t"ok": 1}'), "https://store.steampowered.com/")).resolves.toBe('{\r\n\t"ok": 1}');
   });
 });

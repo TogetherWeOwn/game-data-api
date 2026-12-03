@@ -14,11 +14,16 @@ const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 /** Humble's rendered store front is ~3.4 MB (2026-12-03); room for it to grow. */
 export const MAX_BODY_BYTES = 8 * 1024 * 1024;
 /**
- * Characters one batch bucket may hold across all its chunk reads. A bucket keeps every body until it
- * is parsed (plus hash and raw-archive copies), so the sum, not each read, bounds the isolate's
- * memory (128 MB). Steam and Xbox buckets read a few hundred KB in practice.
+ * Batch reads keep every body of a bucket until it is parsed and archived, and each read is
+ * parsed whole, so they get much tighter caps than single reads: one read and the sum of a
+ * bucket's reads (in UTF-16 units, what the isolate holds) stay far under the 128 MB isolate.
+ * A Steam 100-id read is ~15 KB and an Xbox one ~0.5 MB; an Xbox bucket averages ~1.6 MB.
  */
-export const MAX_BUCKET_BYTES = 12 * 1024 * 1024;
+export const MAX_BATCH_READ_BYTES = 2 * 1024 * 1024;
+export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
+
+/** Raw C0 controls other than JSON whitespace never occur in valid JSON (and would expand 6x when re-serialized). */
+const JSON_FORBIDDEN_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/;
 
 export const defaultFetcher: Fetcher = (url) =>
   fetch(url, {
@@ -91,7 +96,7 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: numbe
   } catch (error) {
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
-  if (!body.trimStart().startsWith("{")) {
+  if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body)) {
     // A challenge or login page instead of the store's JSON.
     throw new FetchFailure("non_json_body", true);
   }
@@ -528,7 +533,7 @@ export async function refreshBucket(
       const url = adapter.batchUrl(productIds, region);
       outcome.storeCalls += 1;
       // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
-      const body = await fetchStoreBody(fetcher, url, Math.min(MAX_BODY_BYTES, budget));
+      const body = await fetchStoreBody(fetcher, url, Math.min(MAX_BATCH_READ_BYTES, budget));
       // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
       budget -= body.length;
       fetched.push({ url, body });
@@ -546,6 +551,8 @@ export async function refreshBucket(
   }
   const fetchedAt = now();
   // The request scope is part of the hash: the same bytes for a different id list are not "unchanged".
+  // One serialized copy at a time: with the batch caps and no raw controls (which would escape 6x),
+  // bodies + JSON + UTF-8 bytes peak well under the isolate limit.
   const bodyHash = await sha256Hex(JSON.stringify(fetched));
   outcome.productsChecked = message.productIds.length;
 
