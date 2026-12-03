@@ -119,6 +119,7 @@ describe("parseEaListing", () => {
   it("fails an implausible total or a broken envelope as broken, not as a block", () => {
     expect(() => parseEaListing(body({ ...listUs, totalItems: 5000 }), US, at20(US))).toThrow("broken_ea:list_total_5000");
     expect(() => parseEaListing(body({ items: "none" }), US, at20(US))).toThrow("broken_ea:list_shape");
+    expect(() => parseEaListing(body({ items: [], totalItems: -1 }), US, eaListingPage(US, 0))).toThrow("broken_ea:list_shape");
   });
 
   it("rejects prices it cannot trust instead of guessing", () => {
@@ -138,6 +139,9 @@ describe("parseEaListing", () => {
       { slug: "h", franchiseSlug: "f", price: price("$90071992547409.93", "$90071992547409.93", 0) },
       { slug: "i", franchiseSlug: "f" },
       { slug: "j", franchiseSlug: "f", price: "free" },
+      { slug: "k", franchiseSlug: "f", price: price("$19.99", "$0.00", 99) },
+      { slug: "l", franchiseSlug: "f", price: price("$19.99", "$0.00", 101) },
+      { slug: "m", franchiseSlug: "f", price: price("$0.00", "$0.00", 95) },
     ];
     const result = parseEaListing(body({ items, totalItems: items.length }), US, eaListingPage(US, 0));
 
@@ -152,6 +156,9 @@ describe("parseEaListing", () => {
       ["f/h", "bad_price"],
       ["f/i", "bad_price_field"],
       ["f/j", "bad_price_field"],
+      ["f/k", "discount_mismatch"],
+      ["f/l", "discount_mismatch"],
+      ["f/m", "discount_mismatch"],
     ]);
   });
 
@@ -214,6 +221,15 @@ describe("parseEaGameDetail", () => {
 
   it("fails a cut-off detail as broken instead of clearing its editions", () => {
     expect(() => parseEaGameDetail(body({ slug: "battlefield-1" }), US, bf1(US))).toThrow("broken_ea:detail_shape");
+    expect(() => parseEaGameDetail(body({ slug: "battlefield-1", platformDetails: [{ slug: "EA-APP" }] }), US, bf1(US))).toThrow(
+      "broken_ea:detail_shape",
+    );
+    expect(() => parseEaGameDetail(body({ slug: "battlefield-1", platformDetails: [], addonsInfo: {} }), US, bf1(US))).toThrow(
+      "broken_ea:detail_shape",
+    );
+    expect(
+      parseEaGameDetail(body({ slug: "battlefield-1", platformDetails: [{ slug: "EA-APP", editions: [] }], addonsInfo: { items: [] } }), US, bf1(US)),
+    ).toEqual({ offers: [], rejected: [] });
     expect(parseEaGameDetail(body({ slug: "battlefield-1", platformDetails: [] }), US, bf1(US))).toEqual({ offers: [], rejected: [] });
   });
 

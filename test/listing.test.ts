@@ -278,6 +278,23 @@ function status(code: number, body = ""): EntryFetcher {
 }
 
 describe("refreshListingEntry with classify and detail reads", () => {
+  it("queues one detail read per detail key, and none for a detail this read already is or queues", async () => {
+    // Every product of game "x" maps to the same detail page, as EA's editions and add-ons do.
+    const shared: ListingAdapter = { ...fakeAdapter, detailRequest: (id) => fakeAdapter.detailRequest!(id.slice(0, 1), us) };
+    const page = (next: unknown[] = []) => JSON.stringify({ rejected: [], offers: [priced("xa", 999), priced("xb", 999), priced("yc", 999)], next });
+
+    const once = capturingEnv();
+    await refreshListingEntry(once.env, shared, fakeMessage(), status(200, page()), () => t0);
+    expect(once.sent.map((message) => (message as { entry: { key: string } }).entry.key)).toEqual(["fake:detail:x", "fake:detail:y"]);
+
+    await env.DB.prepare("DELETE FROM price_current").run();
+    const viaNext = capturingEnv();
+    const nextDetail = shared.detailRequest!("x", us);
+    const asDetailPage: PriceListingMessage = { ...fakeMessage(), entry: shared.detailRequest!("y", us), first: false };
+    await refreshListingEntry(viaNext.env, shared, asDetailPage, status(200, page([nextDetail])), () => t0 + 1);
+    expect(viaNext.sent).toEqual([{ ...asDetailPage, entry: nextDetail, first: false }]);
+  });
+
   it("queues a detail read with its request options for every changed product, once per sweep", async () => {
     const { env: queued, sent } = capturingEnv();
     const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 1999)] });

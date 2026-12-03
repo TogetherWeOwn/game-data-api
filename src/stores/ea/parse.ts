@@ -72,16 +72,21 @@ function priceOffer(productId: string, price: unknown, region: Region, meta: Off
   if (initialMinor === null || finalMinor === null || !Number.isSafeInteger(initialMinor) || !Number.isSafeInteger(finalMinor)) {
     return { productId, reason: `bad_price:${p.displayTotal}/${p.displayTotalWithDiscount}` };
   }
+  if (typeof p.discountPercentage !== "number") {
+    return { productId, reason: "missing_discount" };
+  }
   if (initialMinor === 0 && finalMinor === 0) {
-    // Free (Apex Legends' $0.00 edition): listed without a price.
-    return { productId, status: "no_price", meta };
+    // Free (Apex Legends' $0.00 edition, stated 0%): listed without a price.
+    return p.discountPercentage === 0 ? { productId, status: "no_price", meta } : { productId, reason: `discount_mismatch:${p.discountPercentage}/0` };
   }
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
   }
-  // Validated before any status, so "$19.99 → $0.00" passes only as a stated 100% promotion.
+  // Validated before any status: a zero sale price passes only as an exact stated 100%; other
+  // prices allow rounding.
   const computed = Math.round((1 - finalMinor / initialMinor) * 100);
-  if (typeof p.discountPercentage !== "number" || Math.abs(p.discountPercentage - computed) > DISCOUNT_TOLERANCE) {
+  const tolerance = finalMinor === 0 ? 0 : DISCOUNT_TOLERANCE;
+  if (Math.abs(p.discountPercentage - (finalMinor === 0 ? 100 : computed)) > tolerance) {
     return { productId, reason: `discount_mismatch:${String(p.discountPercentage)}/${computed}` };
   }
   return {
@@ -118,7 +123,7 @@ function slugOf(value: unknown): string | null {
  */
 export function parseEaListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const data = parseJson(body);
-  if (!Array.isArray(data.items) || typeof data.totalItems !== "number" || !Number.isSafeInteger(data.totalItems)) {
+  if (!Array.isArray(data.items) || typeof data.totalItems !== "number" || !Number.isSafeInteger(data.totalItems) || data.totalItems < 0) {
     throw new FetchFailure("broken_ea:list_shape", false);
   }
   const total = data.totalItems;
@@ -167,7 +172,8 @@ export function parseEaGameDetail(body: string, region: Region, entry: PlanEntry
   }
   // A detail without its collections is a changed or cut-off response: committing it as an empty
   // game would clear every edition's and add-on's confirmation. Fail it; nothing is written.
-  if (!Array.isArray(game.platformDetails) || !(game.addonsInfo === undefined || isRecord(game.addonsInfo))) {
+  const addonsInfo = game.addonsInfo;
+  if (!Array.isArray(game.platformDetails) || !(addonsInfo === undefined || (isRecord(addonsInfo) && Array.isArray(addonsInfo.items)))) {
     throw new FetchFailure("broken_ea:detail_shape", false);
   }
   const free = game.isFreeToPlay === true;
@@ -175,7 +181,10 @@ export function parseEaGameDetail(body: string, region: Region, entry: PlanEntry
 
   const platforms = game.platformDetails.filter(isRecord);
   const eaApp = platforms.find((platform) => platform.slug === EA_APP_PLATFORM);
-  const editions = eaApp && Array.isArray(eaApp.editions) ? eaApp.editions.filter(isRecord) : [];
+  if (eaApp !== undefined && !Array.isArray(eaApp.editions)) {
+    throw new FetchFailure("broken_ea:detail_shape", false);
+  }
+  const editions = eaApp === undefined ? [] : (eaApp.editions as unknown[]).filter(isRecord);
   for (const edition of editions) {
     const editionSlug = slugOf(edition.slug);
     if (editionSlug === null) {
