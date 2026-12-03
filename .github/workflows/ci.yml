@@ -83,6 +83,8 @@ jobs:
           INGEST_KEY_NEWEGG: ${{ secrets.INGEST_KEY_NEWEGG }}
           INGEST_KEY_MACGAMESTORE: ${{ secrets.INGEST_KEY_MACGAMESTORE }}
           INGEST_KEY_WINGAMESTORE: ${{ secrets.INGEST_KEY_WINGAMESTORE }}
+          INGEST_KEY_GAMERSGATE: ${{ secrets.INGEST_KEY_GAMERSGATE }}
+          INGEST_KEY_GAMEBILLET: ${{ secrets.INGEST_KEY_GAMEBILLET }}
           # Production only: checked before any production change. Empty in staging.
           GH_TOKEN: ${{ github.token }}
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
