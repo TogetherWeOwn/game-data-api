@@ -82,9 +82,14 @@
     },
     "production": {
       "name": "game-data-api-production",
-      "vars": { "BUILD_COMMIT": "unreleased", "KEY_ENV": "live", "METERING_DATASET": "game_data_api_production_metering" },
+      "workers_dev": true,
+      "vars": { "BUILD_COMMIT": "unreleased", "KEY_ENV": "live", "METERING_DATASET": "game_data_api_production_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af" },
       "d1_databases": [
-        { "binding": "DB", "database_name": "game-data-api-production" }
+        {
+          "binding": "DB",
+          "database_name": "game-data-api-production",
+          "database_id": "a1dd15f5-a442-4fb8-8f1e-96eac721ce29"
+        }
       ],
       "r2_buckets": [
         { "binding": "DATA", "bucket_name": "game-data-api-production-data" }

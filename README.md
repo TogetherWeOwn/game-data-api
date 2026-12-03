@@ -51,11 +51,13 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 
 ## Deployments
 
-CI checks types, lint, Worker tests and a clean D1 migration on pull requests and pushes to `main`. On `main` it then applies staging D1 migrations, deploys that commit, and checks that live health returns HTTP 200 with the expected version and commit.
+CI checks types, lint, Worker tests and a clean D1 migration on pull requests and pushes to `main`. On `main` it then applies staging D1 migrations, deploys that commit, checks that live health returns HTTP 200 with the expected version, commit and D1 status, and smoke-tests the gateway (`scripts/ci-deploy.sh`, `scripts/ci-verify.sh`).
 
-The GitHub `staging` environment is restricted to `main`. It holds the `CLOUDFLARE_ACCOUNT_ID` and `STAGING_URL` variables and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets (`ADMIN_TOKEN_SHA256`, `CF_ANALYTICS_TOKEN`, and optionally `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`) are also staging environment secrets. CI uploads the ones that are set with `wrangler deploy --secrets-file`, and after health it smoke-tests the gateway. The Worker has dedicated D1, R2, Queue, Analytics Engine and Durable Object bindings. Wrangler's top-level config is for local development.
+The same run's `production` job then waits for approval in the GitHub `production` environment (required reviewer, `main` only). It runs only when that run deployed the same commit to staging, and it refuses to deploy if `main` has moved since. Approve it only after the release gate in AGENTS.md is recorded for that commit; reject superseded pending runs. It applies production D1 migrations, deploys, and runs the same health and smoke checks against production.
 
-Production has its own binding names in Wrangler. Provision and pin the production resources, configure the public route, and set up the protected production workflow as part of the first production release under the release gate in AGENTS.md.
+Each GitHub environment (`staging`, `production`) holds the `CLOUDFLARE_ACCOUNT_ID` variable, its URL variable (`STAGING_URL`, `PRODUCTION_URL`) and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets (`ADMIN_TOKEN_SHA256`, `CF_ANALYTICS_TOKEN`, `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET`, `IGDB_IMAGE_SIGNING_KEY`, `INGEST_TICKET_SECRET`, `INGEST_KEY_<STORE>`, and on staging optionally the test-mode `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`) are environment secrets too. CI uploads the ones that are set with `wrangler deploy --secrets-file`; never set them by hand with `wrangler secret put`, because the next deploy would not carry them. Production requires `ADMIN_TOKEN_SHA256`. Each environment has dedicated D1, R2, Queue, Analytics Engine and Durable Object bindings, pinned in `wrangler.jsonc`. Wrangler's top-level config is for local development.
+
+To switch production off, disable its workers.dev route (set `"workers_dev": false` under `env.production` and release) or roll back with `wrangler rollback --env production` to the previous version.
 
 ## Game catalog
 
@@ -86,7 +88,7 @@ Only catalog responses with the internal `display` entitlement include signed `c
 
 `GET /v1/img/{size}/{image_id}` verifies the URL's `expires` and `sig` parameters on every request. Missing, invalid and expired signatures return HTTP 403. The browser uses the signed URL directly. Supported sizes are `t_thumb`, `t_cover_small`, `t_cover_big`, `t_screenshot_med`, `t_720p` and `t_1080p`. The mirror fills for image IDs imported into the catalog. The edge stores a path-only JPEG entry for up to one year. Responses to clients use `Cache-Control: private, no-store`. `X-Image-Cache` reports `HIT` for an edge cache hit, `R2` for a mirror read, or `MISS` for a new mirror write. Cloudflare applies a per-IP limit of 200 edge misses per 10 seconds in each location.
 
-Generate a distinct `IGDB_IMAGE_SIGNING_KEY` for each environment with `openssl rand -hex 32`. Use `.dev.vars` for local development and the GitHub `staging` environment secret for staging. The Worker leaves image URLs unavailable when the secret is unset. For a staging smoke check, GET the `cover_url` from an internal catalog response twice from the same Cloudflare location. Confirm HTTP 200 on both and `X-Image-Cache: HIT` on the second, then remove the signature and confirm HTTP 403.
+Generate a distinct `IGDB_IMAGE_SIGNING_KEY` for each environment with `openssl rand -hex 32`. Use `.dev.vars` for local development and the GitHub `staging` and `production` environment secrets for deployed environments. The Worker leaves image URLs unavailable when the secret is unset. For a staging smoke check, GET the `cover_url` from an internal catalog response twice from the same Cloudflare location. Confirm HTTP 200 on both and `X-Image-Cache: HIT` on the second, then remove the signature and confirm HTTP 403.
 
 ### R2 cost per 10,000 games
 
