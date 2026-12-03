@@ -1,6 +1,7 @@
 import { routes } from "./api";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
+import { scheduleGlobal } from "./global/schedule";
 import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
 import { Router } from "./routes";
@@ -20,6 +21,7 @@ export default {
     await Promise.all([
       runScheduler(env, controller.scheduledTime),
       scheduleCatalogRefresh(env, controller.scheduledTime),
+      scheduleGlobal(env, controller.scheduledTime),
     ]);
   },
 

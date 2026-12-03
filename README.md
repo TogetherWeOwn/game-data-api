@@ -92,3 +92,18 @@ Sample GETs from IGDB averaged 23.4 kB for six `t_cover_big` covers and 38.7 kB 
 | 10,000 covers and 30,000 screenshots | 40,000 ($0.18) | 80,000 ($0.0288) | 1.39 GB ($0.021) |
 
 Dollar figures show proportional Standard rates before billing units and account-wide allowances. Another 40,000 edge misses add $0.0144 at that rate. Both scenarios fit within the Standard monthly free tier if the account has capacity left. R2 egress is free. The first request warms each rendition on demand. [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+
+## Global ranks and trends
+
+Global ranks come from our own samples of Steam current players (`ISteamUserStats/GetNumberOfCurrentPlayers`). Each hourly cron queues two half-hour sampling slots. The 1,000 apps with the highest 24 h peak are sampled every 30 minutes, the next 1,000 hourly, and every other tracked app daily. Spare budget sweeps the catalog's Steam mappings to find apps that have players. Every slot gets an even share, at most twice the average, of what remains of a hard cap of 90,000 Steam calls a day (Valve allows 100,000 a key). Each sample chunk claims itself and reserves its calls in one D1 transaction before calling Steam, on the UTC day the calls happen, and stops at that day's end. Queue redelivery never calls again, and chunks more than 2 hours past their slot are dropped. A sample older than the stored one never overwrites it. Chart reads come out of the same daily count (at most 95,000 with charts). An app is ranked only while its latest sample is under 26 hours old. The Steam charts (Most Played, US Weekly Top Sellers) and IGDB's own popularity types (visits, want to play, playing, played; top 500 each, only with IGDB credentials) are read at most once a day. A failed chart read retries after 6 hours, with at most 2 attempts a chart a day. IGDB popularity takes the catalog refresh's IGDB lock, so the two jobs together keep to one IGDB request a second.
+
+| Request | Result |
+| --- | --- |
+| `GET /v1/ranks?limit=50&offset=0` | Our rank by 24 h peak, rank change against the daily snapshots of 1 and 7 days ago (top 2,000), and the trend score |
+| `GET /v1/games/{id}/rank` | A game's rank and trend, plus its latest official Steam chart positions |
+| `GET /v1/charts/{steam-most-played\|steam-top-sellers}` | The latest official chart: positions as credited facts |
+| `GET /v1/ranks/status` | Operator token. Steam calls, samples and D1 rows written per day; apps per tier; catalog sweep cursor. |
+
+The trend compares the 24 h peak with the average daily peak of the prior 7 days. It needs 3 days of history. `change_7d_pct` is that change in percent, `score` runs from -100 to 100, and `label` is `rising` or `falling` at ±10 %.
+
+Ranks, rank changes, trend scores and chart positions can be resold. Raw player counts (now, 24 h, 7 d and 30 d peaks) and IGDB popularity are attribution-display only. They appear only with `?view=display`, which needs the display entitlement. Credit them “Data: Steam” with a followed link to the store page and “IGDB.com”. Never imply that Valve endorses the API. An optional `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header, never in a URL, so calls count against our key.

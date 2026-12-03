@@ -1,0 +1,216 @@
+import { IgdbClient, type IgdbCredentials } from "../catalog/igdb";
+import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
+import { acquireLease } from "../prices/scheduler";
+import { addCounters, RANK_FRESH_MS, reserveCalls, TIER_SIZE, written, type Counters, type GlobalDeps, type GlobalEnv } from "./sampler";
+import { CHARTS, readChart, type Chart } from "./steam";
+
+export const GLOBAL_HOURLY = "global.hourly";
+
+/** IGDB's own popularity types: 1 visits, 2 want to play, 3 playing, 4 played. */
+export const IGDB_POPULARITY_TYPES: Readonly<Record<number, string>> = {
+  1: "visits", 2: "want_to_play", 3: "playing", 4: "played",
+};
+const IGDB_TOP = 500;
+/** Our top ranks kept per day for rank change. */
+export const RANK_SNAPSHOT = 2 * TIER_SIZE;
+/** Charts and IGDB are read at most once a day (cached 24 h). */
+const SOURCE_LEASE_MS = 20 * HOUR_MS;
+/** A failed source read is retried no sooner than this, so a down source is read at most 4 times a day. */
+const SOURCE_RETRY_MS = 6 * HOUR_MS;
+/** Charts may top up the sampler's cap to this, still under Valve's 100,000 a day. */
+const CHART_CALL_CAP = 95_000;
+/** The Global source rules allow reading a store chart once or twice a day. */
+const CHART_ATTEMPTS_PER_DAY = 2;
+/** The catalog refresh's lease length; the popularity read holds the same lock for far less. */
+const IGDB_LOCK_MS = 180_000;
+const KEEP_DAYS = { appDay: 35, rankDay: 35, chart: 400, counters: 90 };
+
+export interface HourlyEnv extends GlobalEnv, IgdbCredentials {}
+
+export interface HourlyDeps extends GlobalDeps {
+  igdbFetch: typeof fetch;
+}
+
+function daysBefore(day: string, days: number): string {
+  return utcDay(Date.parse(`${day}T00:00:00Z`) - days * DAY_MS);
+}
+
+/** Shortens a source's lease after a failed read; the last good snapshot stays in place. */
+async function retryLater(db: D1Database, name: string, now: number): Promise<void> {
+  await db.prepare("UPDATE job_lease SET leased_until = ? WHERE name = ?").bind(now + SOURCE_RETRY_MS, name).run();
+}
+
+/**
+ * Re-ranks tracked apps into tiers by 24 h peak. Only apps whose tier changes are written; a
+ * promoted app becomes due at once so it is sampled at its new rate from the next slot.
+ */
+export function retierStatement(db: D1Database, now: number): D1PreparedStatement {
+  return db.prepare(`
+    UPDATE global_app SET tier = ranked.tier,
+      due_at = CASE WHEN ranked.tier < global_app.tier THEN min(global_app.due_at, ?1) ELSE global_app.due_at END
+    FROM (
+      SELECT appid, CASE
+        WHEN NOT ranked THEN 3
+        WHEN row_number() OVER (ORDER BY ranked DESC, peak_24h DESC, appid) <= ?2 THEN 1
+        WHEN row_number() OVER (ORDER BY ranked DESC, peak_24h DESC, appid) <= ?3 THEN 2
+        ELSE 3 END AS tier
+      FROM (SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app)
+    ) AS ranked
+    WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
+  `).bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS);
+}
+
+async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, counters: Counters): Promise<void> {
+  const lease = `global.chart:${chart}`;
+  const now = deps.now();
+  // One UTC day for the attempt, the reservation and the call, checked again just before the call.
+  const day = utcDay(now);
+  if (!(await acquireLease(env.DB, lease, now, SOURCE_LEASE_MS))) return;
+  counters.rows_written = (counters.rows_written ?? 0) + 1;
+  // At most CHART_ATTEMPTS_PER_DAY reads of a chart per UTC day, failed ones included.
+  const attempts = await env.DB.prepare(`
+    INSERT INTO job_lease (name, leased_until) SELECT ?1 || n, ?2 FROM (SELECT 1 AS n UNION ALL SELECT 2)
+    WHERE n <= ?3 AND NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?1 || n)
+    ORDER BY n LIMIT 1
+  `).bind(`global.chart-attempt:${chart}:${day}:`, now, CHART_ATTEMPTS_PER_DAY).run();
+  if (attempts.meta.changes === 0) return;
+  counters.rows_written += 1;
+  try {
+    if (!(await reserveCalls(env.DB, day, 1, CHART_CALL_CAP))) throw new Error("steam_call_cap");
+    // The call must land on the day its attempt and reservation were counted on.
+    if (utcDay(deps.now()) !== day) throw new Error("day_rollover");
+    counters.chart_calls = (counters.chart_calls ?? 0) + 1;
+    const page = await readChart(deps.steamFetch, chart, env.STEAM_WEB_API_KEY?.trim() || undefined);
+    const rows = JSON.stringify(page.entries);
+    const results = await env.DB.batch([
+      // A position Steam no longer lists for this period is removed with the new snapshot.
+      env.DB.prepare(`
+        DELETE FROM global_chart WHERE chart = ?1 AND period = ?2 AND rank NOT IN (SELECT value->>'rank' FROM json_each(?3))
+      `).bind(chart, page.period, rows),
+      env.DB.prepare(`
+        INSERT INTO global_chart (chart, period, rank, appid, last_week_rank, fetched_at)
+        SELECT ?1, ?2, value->>'rank', value->>'appid', value->>'last_week_rank', ?3 FROM json_each(?4) WHERE true
+        ON CONFLICT (chart, period, rank) DO UPDATE SET appid = excluded.appid, last_week_rank = excluded.last_week_rank,
+          fetched_at = excluded.fetched_at
+        WHERE appid <> excluded.appid OR last_week_rank IS NOT excluded.last_week_rank
+      `).bind(chart, page.period, now, rows),
+      // Charted apps are sampled from the next slot; the most played chart starts on the fast tier.
+      env.DB.prepare(`
+        INSERT INTO global_app (appid, tier, due_at) SELECT value->>'appid', ?1, ?2 FROM json_each(?3) WHERE true
+        ON CONFLICT (appid) DO NOTHING
+      `).bind(chart === "steam-most-played" ? 1 : 3, now, rows),
+    ]);
+    counters.rows_written += written(results);
+  } catch (error) {
+    await retryLater(env.DB, lease, now);
+    throw error;
+  }
+}
+
+/**
+ * IGDB popularity shares the catalog refresh's lock, so this environment never has more than one
+ * IGDB request a second in flight across both jobs. A busy lock just waits for the next hour.
+ */
+async function refreshIgdb(env: HourlyEnv, deps: HourlyDeps, counters: Counters): Promise<void> {
+  const client = IgdbClient.fromEnv(env, deps.igdbFetch);
+  if (!client) return;
+  const owner = crypto.randomUUID();
+  const locked = await env.DB.prepare(`
+    UPDATE catalog_refresh_lock SET owner = ?, expires_at = ? WHERE id = 1 AND expires_at <= ? RETURNING owner
+  `).bind(owner, deps.now() + IGDB_LOCK_MS, deps.now()).first<string>("owner");
+  if (!locked) return;
+  try {
+    await readIgdb(env, client, deps, counters);
+  } finally {
+    await client.waitForNextRequest();
+    await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1 AND owner = ?")
+      .bind(owner).run();
+  }
+}
+
+async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, counters: Counters): Promise<void> {
+  const now = deps.now();
+  if (!(await acquireLease(env.DB, "global.igdb", now, SOURCE_LEASE_MS))) return;
+  counters.rows_written = (counters.rows_written ?? 0) + 1;
+  try {
+    for (const type of Object.keys(IGDB_POPULARITY_TYPES).map(Number)) {
+      counters.igdb_calls = (counters.igdb_calls ?? 0) + 1;
+      const entries = await client.popularity(type, IGDB_TOP);
+      const rows = JSON.stringify(entries.map((entry, index) => ({ ...entry, rank: index + 1 })));
+      const results = await env.DB.batch([
+        env.DB.prepare(`
+          DELETE FROM global_igdb_popularity WHERE popularity_type = ?1
+            AND igdb_id NOT IN (SELECT value->>'igdb_id' FROM json_each(?2))
+        `).bind(type, rows),
+        env.DB.prepare(`
+          INSERT INTO global_igdb_popularity (igdb_id, popularity_type, value, rank, updated_at)
+          SELECT value->>'igdb_id', ?1, value->>'value', value->>'rank', ?2 FROM json_each(?3) WHERE true
+          ON CONFLICT (igdb_id, popularity_type) DO UPDATE SET value = excluded.value, rank = excluded.rank,
+            updated_at = excluded.updated_at
+          WHERE value <> excluded.value OR rank <> excluded.rank
+        `).bind(type, now, rows),
+      ]);
+      counters.rows_written += written(results);
+    }
+  } catch (error) {
+    await retryLater(env.DB, "global.igdb", now);
+    throw error;
+  }
+}
+
+async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
+  if (!(await acquireLease(env.DB, `global.ranks:${day}`, now, 2 * DAY_MS))) return;
+  const result = await env.DB.prepare(`
+    INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
+    SELECT ?1, appid, row_number() OVER (ORDER BY peak_24h DESC, appid) FROM global_app
+    WHERE peak_24h > 0 AND sampled_at >= ?3 ORDER BY peak_24h DESC, appid LIMIT ?2
+  `).bind(day, RANK_SNAPSHOT, now - RANK_FRESH_MS).run();
+  counters.rows_written = (counters.rows_written ?? 0) + 1 + (result.meta.rows_written ?? 0);
+}
+
+async function prune(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
+  if (!(await acquireLease(env.DB, `global.prune:${day}`, now, 2 * DAY_MS))) return;
+  const results = await env.DB.batch([
+    env.DB.prepare("DELETE FROM global_app_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.appDay)),
+    env.DB.prepare("DELETE FROM global_rank_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.rankDay)),
+    env.DB.prepare("DELETE FROM global_chart WHERE period < ?").bind(daysBefore(day, KEEP_DAYS.chart)),
+    env.DB.prepare("DELETE FROM global_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.counters)),
+    // Sample messages expire 2 h after their slot, so a day of claims is plenty.
+    env.DB.prepare("DELETE FROM global_chunk WHERE slot < ?").bind(now - DAY_MS),
+    // Old day leases of this job family are no longer needed.
+    env.DB.prepare(
+      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%') AND leased_until < ?",
+    ).bind(now - DAY_MS),
+  ]);
+  counters.rows_written = (counters.rows_written ?? 0) + 1 + written(results);
+}
+
+/**
+ * Hourly upkeep: tiers, the daily chart and IGDB reads, the daily rank snapshot and pruning.
+ * Every step runs even when another fails; a failure is rethrown so the message retries, and the
+ * steps that already ran are skipped by their leases.
+ */
+export async function runHourly(env: HourlyEnv, deps: HourlyDeps): Promise<Counters> {
+  const now = deps.now();
+  const day = utcDay(now);
+  const counters: Counters = {};
+  const errors: string[] = [];
+  const step = async (name: string, work: () => Promise<void>) => {
+    try {
+      await work();
+    } catch (error) {
+      errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  for (const chart of CHARTS) await step(chart, () => refreshChart(env, chart, deps, counters));
+  await step("igdb", () => refreshIgdb(env, deps, counters));
+  await step("retier", async () => {
+    const result = await retierStatement(env.DB, now).run();
+    counters.rows_written = (counters.rows_written ?? 0) + (result.meta.rows_written ?? 0);
+  });
+  await step("ranks", () => snapshotRanks(env, day, now, counters));
+  await step("prune", () => prune(env, day, now, counters));
+  await addCounters(env.DB, day, counters);
+  if (errors.length > 0) throw new Error(errors.join("; "));
+  return counters;
+}

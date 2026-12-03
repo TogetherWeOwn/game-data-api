@@ -133,7 +133,7 @@ export class IgdbClient {
     if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
   }
 
-  private async query(endpoint: "games" | "external_games", query: string, retryAuth = true): Promise<unknown[]> {
+  private async query(endpoint: "games" | "external_games" | "popularity_primitives", query: string, retryAuth = true): Promise<unknown[]> {
     const token = await this.token();
     await this.waitForNextRequest();
     this.nextRequestAt = Date.now() + REQUEST_INTERVAL_MS;
@@ -155,6 +155,23 @@ export class IgdbClient {
       if (tokenCache === token) tokenCache = undefined;
       return this.query(endpoint, query, false);
     }
+  }
+
+  /** The top `limit` IGDB popularity primitives of one type, highest value first. */
+  async popularity(type: number, limit: number): Promise<{ igdb_id: number; value: number }[]> {
+    const rows = await this.query("popularity_primitives",
+      `fields game_id,value,popularity_type; where popularity_type = ${type}; sort value desc; limit ${limit};`);
+    const entries = new Map<number, number>();
+    for (const raw of rows) {
+      const row = object(raw);
+      const value = row.value;
+      if (row.popularity_type !== type || typeof value !== "number" || !Number.isFinite(value)) {
+        throw new CatalogSourceError("invalid_igdb_popularity");
+      }
+      const id = idNumber(row.game_id);
+      if (!entries.has(id)) entries.set(id, value);
+    }
+    return [...entries].map(([igdb_id, value]) => ({ igdb_id, value }));
   }
 
   async page(cursor: number): Promise<{ games: IgdbGame[]; nextCursor: number | null }> {

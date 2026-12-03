@@ -1,5 +1,6 @@
 import { version } from "../package.json";
 import { catalogOpenApiPaths } from "./catalog/openapi";
+import { globalOpenApiPaths } from "./global/openapi";
 import { IMAGE_CACHE_CONTROL } from "./images/mirror";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
 
@@ -220,6 +221,7 @@ export function openApiDocument() {
     },
     paths: {
       ...catalogOpenApiPaths(keyOp),
+      ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
         get: {
           summary: "Get a mirrored IGDB image",
