@@ -28,6 +28,8 @@ beforeAll(async () => {
     igdb("1008", "Age of Empires III", [PC]),
     igdb("1009", "Mac Thing", ["Mac"]),
     igdb("1010", "Mac Thing", [PC]),
+    igdb("1011", "Silent Hill 2", [PC]),
+    igdb("1012", "Silent Hill 2", []),
   ]);
 });
 
@@ -62,6 +64,19 @@ describe("title tiers after a product's own title", () => {
     expect(Object.fromEntries(ambiguous)).toEqual({
       twin: { title: "Twin", candidates: [await game("1003"), await game("1004")].sort() },
     });
+  });
+
+  it("finds a remaster by its own name across subtitle punctuation, never its original", async () => {
+    const { mapped } = await resolveCatalogMatches(env.DB, [
+      { productId: "aoe3-de", title: "Age of Empires III - Definitive Edition", edition: "Definitive Edition", exactTitle: true },
+    ]);
+    expect(mapped.get("aoe3-de")).toEqual({ gameId: await game("1007"), method: "cleaned" });
+  });
+
+  it("separates by platform only when every candidate's platforms are known", async () => {
+    const { mapped, ambiguous } = await resolveCatalogMatches(env.DB, [{ productId: "sh2", title: "SILENT HILL 2" }]);
+    expect(mapped.has("sh2")).toBe(false);
+    expect(ambiguous.get("sh2")?.candidates).toEqual([await game("1011"), await game("1012")].sort());
   });
 
   it("keeps id evidence decisive over every title tier", async () => {

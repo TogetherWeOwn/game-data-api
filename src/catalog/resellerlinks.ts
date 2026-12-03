@@ -1,4 +1,4 @@
-import { resolveCatalogMatches, reviewStatements, storePlatform, type CatalogHint } from "../stores/catalog-map";
+import { listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type CatalogHint, type ListedReview } from "../stores/catalog-map";
 import { normalizeExternalId, type ResellerLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -34,11 +34,13 @@ export async function linkResellerProducts(
     const chunk = ids.slice(start, start + CHUNK);
     const inChunk = new Set(chunk);
     const { mapped, ambiguous } = await resolveCatalogMatches(db, valid.filter((hint) => inChunk.has(hint.productId)), storePlatform(provider));
-    const existing = await db
-      .prepare("SELECT external_id, game_id FROM game_external_ids WHERE provider = ?1 AND external_id IN (SELECT value FROM json_each(?2))")
-      .bind(provider, JSON.stringify(chunk))
-      .all<{ external_id: string; game_id: string }>();
-    const current = new Map(existing.results.map((row) => [row.external_id, row.game_id]));
+    const [existing, listed] = await db.batch<{ external_id: string; game_id: string } | ListedReview>([
+      db
+        .prepare("SELECT external_id, game_id FROM game_external_ids WHERE provider = ?1 AND external_id IN (SELECT value FROM json_each(?2))")
+        .bind(provider, JSON.stringify(chunk)),
+      listedStatement(db, provider, chunk),
+    ]);
+    const current = new Map((existing.results as { external_id: string; game_id: string }[]).map((row) => [row.external_id, row.game_id]));
     const writes: { external_id: string; game_id: string }[] = [];
     const unlinks: string[] = [];
     for (const productId of chunk) {
@@ -52,7 +54,7 @@ export async function linkResellerProducts(
       if (current.get(productId) !== gameId) writes.push({ external_id: productId, game_id: gameId });
     }
     // Ambiguous products join the review list whether or not any link changes.
-    const review = reviewStatements(db, provider, chunk, ambiguous, at);
+    const review = reviewStatements(db, provider, chunk, ambiguous, at, listed.results as ListedReview[]);
     if (writes.length === 0 && unlinks.length === 0) {
       if (review.length > 0) await db.batch(review);
       continue;

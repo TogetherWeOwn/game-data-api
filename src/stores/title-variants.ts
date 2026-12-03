@@ -24,11 +24,14 @@ const SPACES = /\s+/g;
 const PROMO_PREFIX = /^save \d{1,3}% on\s+/i;
 // Trailing tags naming where or on what the product runs, not what it is.
 const STORE_TAG = /\s*[([]\s*(?:steam|gog(?:\.com)?|epic(?: games)?(?: store)?|microsoft store|windows(?: 10| 11)?|pc|mac(?:os)?|ubisoft connect|uplay|origin|ea app|battle\.net|rockstar(?: games)? launcher)(?: (?:key|version|download))?\s*[)\]]\s*$/i;
-const PLATFORM_TAG = /\s*(?:[-–—:|]\s*)?(?:pc(?: download| version)?|steam key|steam|ps4 (?:&|and) ps5|ps5 (?:&|and) ps4|early access)\s*$/i;
+// A bare "PC" or "Steam" counts only after a separator: "Head of Steam" is a name.
+const PLATFORM_TAG = /(?:\s*[-–—:|]\s*(?:pc(?: download| version)?|steam|early access)|(?:\s*[-–—:|]\s*|\s+)(?:steam key|ps4 (?:&|and) ps5|ps5 (?:&|and) ps4))\s*$/i;
 const TRAILING_SEPARATOR = /\s*[-–—:|,]\s*$/;
-// Words an edition name is made of. "Enhanced", "Remastered" and "Director's Cut" are left alone:
-// IGDB lists those as games of their own, and a wrong base would be worse than no match.
-const EDITION_WORD = String.raw`(?:standard|deluxe|digital|super|ultra|gold|silver|platinum|ultimate|complete|definitive|premium|collector['’]?s|special|anniversary|legendary|launch|limited|champions?|elite|year(?: \d{1,2}| one| two)?|game|of|the|supporter['’]?s?|\d{1,2}(?:th|st|nd|rd))`;
+// Words an edition name is made of. Remaster names ("Definitive", "Special", "Anniversary",
+// "Legendary", "Enhanced", "Remastered", "Director's Cut") are left alone: IGDB lists those as games
+// of their own, and their base is a different, older game.
+const EDITION_WORD = String.raw`(?:standard|deluxe|digital|super|ultra|gold|silver|platinum|ultimate|complete|premium|collector['’]?s|launch|limited|champions?|elite|year(?: \d{1,2}| one| two)?|game|of|the|supporter['’]?s?|\d{1,2}(?:th|st|nd|rd))`;
+const REMASTER = /\b(?:definitive|special|anniversary|legendary|enhanced|remaster(?:ed)?|director['’]?s|redux|reforged|hd)\b/i;
 const EDITION_SUFFIX = new RegExp(String.raw`(?:\s*[-–—:|,]\s*|\s+)(?:(?:${EDITION_WORD}\s+){1,4}edition|goty(?: edition)?|game of the year(?: edition)?|(?:digital\s+)?deluxe)\s*$`, "i");
 
 function tidy(title: string): string {
@@ -48,16 +51,20 @@ function withoutEdition(title: string, edition: string | undefined): string {
   const lower = title.toLowerCase();
   const own = edition ? tidy(edition).toLowerCase() : "";
   // The store's own edition name, when the title ends with it ("Wintermost Edition").
-  if (own && own !== "standard" && lower.endsWith(own) && lower.length > own.length) {
+  if (own && own !== "standard" && !REMASTER.test(own) && lower.endsWith(own) && lower.length > own.length) {
     const rest = title.slice(0, title.length - own.length);
     if (/[\s\-–—:|,]$/.test(rest)) return rest.replace(TRAILING_SEPARATOR, "").trim();
   }
   return title.replace(EDITION_SUFFIX, "").replace(TRAILING_SEPARATOR, "").trim();
 }
 
-/** Both apostrophe forms: catalogs and stores disagree on "Assassin's" and "Assassin’s". */
+/**
+ * Spellings catalogs and stores disagree on: both apostrophe forms ("Assassin's", "Assassin’s"),
+ * and a subtitle after a dash or a colon ("Age of Empires III - Definitive Edition").
+ */
 function spellings(name: string): string[] {
-  return [...new Set([name, name.replace(/’/g, "'"), name.replace(/'/g, "’")])];
+  const subtitles = [name, name.replace(/\s+[-–—]\s+/g, ": "), name.replace(/:\s+/g, " - ")];
+  return [...new Set(subtitles.flatMap((form) => [form, form.replace(/’/g, "'"), form.replace(/'/g, "’")]))];
 }
 
 /** The names to try, in order, for a title its own exact name did not match. */

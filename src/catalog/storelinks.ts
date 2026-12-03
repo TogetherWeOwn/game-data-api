@@ -1,5 +1,5 @@
 import type { Offer } from "../prices/types";
-import { resolveCatalogMatches, reviewStatements, storePlatform } from "../stores/catalog-map";
+import { listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type ListedReview } from "../stores/catalog-map";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
 /**
@@ -90,7 +90,7 @@ export async function linkStoreProducts(
   for (let start = 0; start < products.length; start += CHUNK) {
     const chunk = products.slice(start, start + CHUNK).filter((product) => normalizeExternalId(provider, product.productId) !== null);
     const slugs = [...new Set(chunk.flatMap((product) => candidates(product).map((candidate) => candidate.slug)))];
-    const [games, existing] = await db.batch<SlugGame | { external_id: string; game_id: string }>([
+    const [games, existing, listed] = await db.batch<SlugGame | { external_id: string; game_id: string } | ListedReview>([
       db.prepare(`
         SELECT s.slug, s.game_id, g.search_name,
           (SELECT COUNT(*) FROM games AS other WHERE other.search_name = g.search_name AND other.merged_into IS NULL) AS same_name
@@ -101,6 +101,7 @@ export async function linkStoreProducts(
         SELECT external_id, game_id FROM game_external_ids
         WHERE provider = ? AND external_id IN (SELECT value FROM json_each(?))
       `).bind(provider, JSON.stringify(chunk.map((product) => product.productId))),
+      listedStatement(db, provider, chunk.map((product) => product.productId)),
     ]);
     const bySlug = new Map((games.results as SlugGame[]).map((row) => [row.slug, row]));
     const current = new Map((existing.results as { external_id: string; game_id: string }[]).map((row) => [row.external_id, row.game_id]));
@@ -113,7 +114,7 @@ export async function linkStoreProducts(
         : []),
       storePlatform(provider),
     );
-    const review = reviewStatements(db, provider, chunk.map((product) => product.productId), byTitle.ambiguous, () => at);
+    const review = reviewStatements(db, provider, chunk.map((product) => product.productId), byTitle.ambiguous, () => at, listed.results as ListedReview[]);
     if (review.length > 0) await db.batch(review);
 
     const writes: { external_id: string; game_id: string }[] = [];
