@@ -5,7 +5,7 @@ import { MAX_ACTIVE_KEYS } from "../src/accounts";
 import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
-import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
+import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 
 const origin = "https://game-data-api.test";
@@ -334,6 +334,21 @@ describe("signup and sign-in", () => {
     const busy = await postSignup({ email: uniqueEmail() });
     expect(busy.status).toBe(503);
     await env.DB.prepare("DELETE FROM signup_tokens WHERE email = 'bulk@example.com'").run();
+  });
+
+  it("deletes sign-in link rows after 2 days on the hourly run, as the privacy notice says", async () => {
+    const token = await requestLink(uniqueEmail());
+    const hash = await sha256Hex(token);
+    const now = Date.now();
+    await pruneSignupTokens(env.DB, now);
+    expect(await tokenRow(token)).not.toBeNull();
+    await env.DB.prepare("UPDATE signup_tokens SET created_at = ? WHERE token_hash = ?").bind(now - TOKEN_RETENTION_MS - 1, hash).run();
+    // Through the Worker's own cron handler (queue sends stubbed), not only the helper.
+    const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
+    const controller = { cron: "7 * * * *", scheduledTime: now, noRetry() {} } as ScheduledController;
+    await worker.scheduled(controller, { ...env, REFRESH_QUEUE: queue } as WorkerEnv);
+    expect(await tokenRow(token)).toBeNull();
+    expect(TOKEN_RETENTION_MS).toBe(2 * 24 * 3_600_000);
   });
 
   it("keeps sign-in open for existing accounts when the shared daily cap is full", async () => {

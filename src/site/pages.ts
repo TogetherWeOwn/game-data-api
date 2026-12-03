@@ -123,44 +123,62 @@ export function contactPage(): Response {
   );
 }
 
-const DRAFT_NOTICE = html`<p class="notice" role="note"><strong>Draft.</strong> This text is a draft under legal review and is not yet final. It does not yet bind you or us.</p>`;
+/** The day the current /terms and /privacy took effect. Change it with the text. */
+export const LEGAL_EFFECTIVE = "2026-12-03";
+const effective = html`<p class="muted">Effective ${LEGAL_EFFECTIVE}.</p>`;
+const contactLink = html`<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>`;
 
 export function termsPage(): Response {
   return page(
-    { title: "API Terms (draft) · Game Data API", path: "/terms" },
-    html`<h1>Game Data API Terms (draft)</h1>
-    ${DRAFT_NOTICE}
-    <p>These terms are between you and ${COMPANY}, a Texas limited liability company. Texas law applies, with venue in Bell County, Texas. The service is for businesses and developers.</p>
+    { title: "API Terms · Game Data API", path: "/terms" },
+    html`<h1>Game Data API Terms</h1>
+    ${effective}
+    <p>These terms are between you and ${COMPANY}, a Texas limited liability company (“we”). By creating an account, using an API key or paying for a plan, you accept them on your own behalf or for the organisation you represent, and you confirm you are at least 18 and may bind it. The service is for businesses and developers, not for personal, family or household use. Our <a href="/privacy">Privacy Notice</a> explains how we handle account data.</p>
     <ol>
-      <li><strong>Keys.</strong> Your API keys are secret. Do not share or resell them. You are responsible for every use of your keys. We may rotate or revoke a key.</li>
-      <li><strong>Billing.</strong> Paid plans are billed monthly through Stripe and renew until cancelled. Cancelling takes effect at the end of the paid period. Partial periods are not refunded. Taxes are added where required.</li>
-      <li><strong>Licence.</strong> We grant a non-exclusive, non-transferable, revocable licence to use the data internally and to show it to end users inside your own products. You may not resell, sublicense or redistribute the data in bulk, offer a competing data API or dataset, or publish more than display-level excerpts.</li>
-      <li><strong>Attribution.</strong> Show “Game data: Together We Own (togetherweown.com)” wherever the data appears, and pass through every field-level attribution we return, such as the store name on each price. Keep store links unmodified and do not add affiliate tags to links we return.</li>
+      <li><strong>Accounts and keys.</strong> Give a working email address. Your API keys are secret: do not share, publish or resell them. You are responsible for all use of your keys. We may rotate or revoke a key that is exposed or misused.</li>
+      <li><strong>Plans and billing.</strong> The free plan costs nothing and has the limits shown on <a href="/pricing">/pricing</a>. Paid plans (Starter, Pro, Business) are billed monthly in advance through Stripe and renew automatically each month until you cancel. Cancel any time by emailing ${contactLink}; cancellation takes effect at the end of the period you paid for, and you keep access until then. We do not refund partial periods, except where the law requires. Prices exclude taxes, which we add where required. We will give 30 days' notice by email before a price change applies to you. If a payment fails, we may move your account to the free plan or suspend it.</li>
+      <li><strong>Licence.</strong> We grant a non-exclusive, non-transferable, revocable licence to use the data internally and to show it to end users inside your own products. You may not resell, sublicense or redistribute the data in bulk, offer a competing data API or dataset, or publish more than display-level excerpts. All rights not granted stay with us. Store names, game titles and logos belong to their owners.</li>
+      <li><strong>Attribution.</strong> Show “Game data: Together We Own (togetherweown.com)” wherever the data appears. Pass through every field-level attribution we return, such as the store name and link on each price. Where you show an IGDB ID, credit it “IDs: IGDB.com” with a link to <a href="https://www.igdb.com">igdb.com</a>. Keep store links unmodified and do not add affiliate tags to links we return. We are not affiliated with or endorsed by any store, and you must not suggest that we or a store endorse you.</li>
       <li><strong>No re-identification.</strong> Do not try to identify, single out or contact any person behind an aggregate, combine our data with other data to that end, or work around our thresholds. If someone is identified by accident, delete the data and tell us within 72 hours.</li>
-      <li><strong>Acceptable use.</strong> Obey the law. No cheating tools, no circumventing rate limits, no scraping our website, no misleading price claims, and do not present the data as coming from or endorsed by a store.</li>
-      <li><strong>Accuracy.</strong> The data is provided as is, without warranty. Prices change; the store's checkout price wins. We are not liable for buying decisions.</li>
-      <li><strong>Liability.</strong> Our liability is capped at the fees you paid in the prior 12 months. You indemnify us for your misuse of the service.</li>
-      <li><strong>Suspension and termination.</strong> We may suspend for breach, non-payment or a third-party objection. We may drop a data field or source on 30 days' notice, or at once if a source requires it. After termination, delete bulk copies within 30 days.</li>
-      <li><strong>Changes.</strong> We give 30 days' notice of material changes.</li>
+      <li><strong>Acceptable use.</strong> Obey the law. No cheating tools, no circumventing rate limits, no scraping our website, no misleading price claims, and do not present the data as coming from or endorsed by a store. No sharing keys across organisations to get around plan limits, and no load-testing or security testing without our written permission.</li>
+      <li><strong>No warranty.</strong> THE SERVICE AND DATA ARE PROVIDED “AS IS” AND “AS AVAILABLE”, WITHOUT WARRANTY OF ANY KIND, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, ACCURACY AND NON-INFRINGEMENT. We do not promise uptime unless a signed contract says so. Prices change; the store's checkout price wins. We are not liable for buying or pricing decisions.</li>
+      <li><strong>Limit of liability.</strong> TO THE EXTENT THE LAW ALLOWS, NEITHER PARTY IS LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL OR PUNITIVE DAMAGES, OR LOST PROFITS, REVENUE OR DATA. OUR TOTAL LIABILITY IS LIMITED TO THE GREATER OF THE FEES YOU PAID US IN THE 12 MONTHS BEFORE THE CLAIM OR US$100. You will defend and indemnify us against third-party claims arising from your use of the data or breach of these terms.</li>
+      <li><strong>Suspension and termination.</strong> We may suspend for breach, non-payment or a third-party objection. We may drop a data field or source on 30 days' notice, or at once if a source requires it. You may stop using the service and ask us to close your account at any time. On termination your licence ends; delete bulk copies within 30 days. Sections 3 (rights reserved), 5, 7, 8 and 11 survive.</li>
+      <li><strong>Changes.</strong> We will email you and post the new version here at least 30 days before a material change takes effect. Using the service after that date means you accept it; if you don't, cancel before then.</li>
+      <li><strong>General.</strong> Texas law applies, without its conflict-of-law rules; courts in Bell County, Texas have exclusive venue. These terms, the pricing page and any signed order form are the whole agreement; a signed order form wins if they conflict. You may not assign these terms without our consent. Notices to us: ${contactLink}.</li>
     </ol>`,
   );
 }
 
 export function privacyPage(): Response {
   return page(
-    { title: "Privacy (draft) · Game Data API", path: "/privacy" },
-    html`<h1>Game Data API Privacy Notice (draft)</h1>
-    ${DRAFT_NOTICE}
-    <p>${COMPANY} (Texas, USA) runs the Game Data API. This notice covers developer accounts on this site.</p>
-    <h2>What we keep</h2>
+    { title: "Privacy Notice · Game Data API", path: "/privacy" },
+    html`<h1>Game Data API Privacy Notice</h1>
+    ${effective}
+    <p>${COMPANY} (Texas, USA) runs the Game Data API and decides how this data is used. This notice covers developer accounts and visits to this site. The API data itself (prices, ranks, game ID mappings) contains no personal data.</p>
+    <h2>What we keep and why</h2>
     <ul>
-      <li><strong>Your email address</strong>, to send sign-in links and service or billing notices.</li>
-      <li><strong>Your account and keys</strong>: plan, status and limits. Keys are stored only as a one-way hash; we cannot show a key again.</li>
-      <li><strong>Usage records</strong> per key: time, route, status and the Cloudflare location that served it, to enforce limits and show you your usage.</li>
-      <li><strong>Billing</strong> is handled by Stripe. We keep the Stripe customer and subscription IDs, never card details.</li>
+      <li><strong>Email address</strong>: to send sign-in links and service, security and billing notices. We do not send marketing email. Kept while your account exists.</li>
+      <li><strong>Account and keys</strong>: plan, status, limits, key names and the last 4 characters of each key. Keys are stored only as a one-way hash; we cannot show a key again. Kept while your account exists.</li>
+      <li><strong>Sign-in links</strong>: the address, and one-way hashes of the link, of a random browser ID and (keyed, so they can't be reversed from a database copy) of your IP address and its network, used to cap sign-ups per network. Links expire after 30 minutes; records are deleted from our database by the first hourly cleanup after they are 2 days old (database backups keep them up to 30 days longer).</li>
+      <li><strong>Usage counters</strong>: requests per key in the current minute, per account in the current month, and per account per minute for usage and checkout requests, to enforce your plan's limits and prevent abuse. They reset each minute and each month.</li>
+      <li><strong>Usage records</strong> for each request made with an API key: account and key ID, time, method, route, result and HTTP status, request ID, our gateway's processing time, whether it counted toward your quota, and the Cloudflare location that served it, to show your usage and detect abuse. Kept up to 3 months.</li>
+      <li><strong>IP address</strong>: used to rate-limit sign-up and requests. We do not store the address itself in our database, only the keyed hashes on sign-in link records described above; Cloudflare's logs, including our Worker request logs, may hold it for up to 7 days.</li>
+      <li><strong>Billing</strong>: Stripe handles payment. When you start a checkout we send Stripe your email address and account ID to set up your Stripe customer. We keep the Stripe customer and subscription IDs and a record of each checkout and billing event, never card details. Stripe uses your payment details under its own privacy policy (<a href="https://stripe.com/privacy">stripe.com/privacy</a>). We keep billing records while your account exists. When you ask us to close your account, we delete them except what tax law requires us to keep.</li>
     </ul>
-    <p>We do not sell your personal information. Our processors are Cloudflare (hosting, email delivery) and Stripe (payments).</p>
-    <h2>Your choices</h2>
-    <p>Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> to get a copy of your data or to delete your account.</p>`,
+    <h2>Cookies</h2>
+    <p>Two strictly necessary cookies, set only during sign-up and sign-in: one protects the form against forged requests, one ties a sign-in link to the browser that asked for it. Both expire after 1 hour. No analytics or advertising cookies.</p>
+    <h2>Who processes it</h2>
+    <p>Cloudflare (hosting, database, email delivery) and Stripe (payments). We do not sell or share your personal information for advertising, and we disclose it otherwise only when the law requires.</p>
+    <h2>Where it is stored</h2>
+    <p>In the United States and on Cloudflare's global network. If you are outside the US, your data is transferred there to provide the service you signed up for.</p>
+    <h2>Your rights</h2>
+    <p>Email ${contactLink} to get a copy of your data, correct it, or delete your account. Depending on where you live (for example the EU, UK or California), you may also object to or restrict processing and complain to your data-protection authority. We answer within 30 days and will not treat you differently for asking. Legal basis (EU/UK): performing our contract with you, and our legitimate interest in security and abuse prevention.</p>
+    <h2>Children</h2>
+    <p>The service is not for anyone under 18.</p>
+    <h2>Changes</h2>
+    <p>We will email account holders about material changes before they take effect.</p>
+    <h2>Contact</h2>
+    <p>${COMPANY}, 709 Stewart St, Killeen, TX 76541, USA · ${contactLink}</p>`,
   );
 }

@@ -4,7 +4,7 @@ import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
-import { landingPage, pricingPage, publicPlans } from "../src/site/pages";
+import { LEGAL_EFFECTIVE, landingPage, pricingPage, publicPlans } from "../src/site/pages";
 
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
@@ -72,13 +72,23 @@ describe("public site pages", () => {
     expect(await landingPage(origin, options).text()).toContain('href="/signup">Get a free API key');
   });
 
-  it("marks the terms and privacy pages as drafts naming TWO Gaming LLC in Texas", async () => {
+  it("publishes final terms and privacy pages with an effective date, naming TWO Gaming LLC in Texas", async () => {
     for (const path of ["/terms", "/privacy"]) {
       const body = await (await get(path)).text();
-      expect(body).toContain("<strong>Draft.</strong>");
+      expect(body).not.toMatch(/draft/i);
+      expect(body).toContain(`Effective ${LEGAL_EFFECTIVE}.`);
       expect(body).toMatch(/TWO Gaming LLC/);
       expect(body).toMatch(/Texas/);
     }
+    const terms = await (await get("/terms")).text();
+    expect(terms).toContain("IDs: IGDB.com");
+    expect(terms).toContain("Bell County, Texas");
+    expect(terms).toContain("OUR TOTAL LIABILITY IS LIMITED");
+    const privacy = await (await get("/privacy")).text();
+    expect(privacy).toContain("709 Stewart St, Killeen, TX 76541");
+    expect(privacy).toContain("Kept up to 3 months.");
+    expect(privacy).toContain("we send Stripe your email address and account ID");
+    expect(privacy).toContain("Usage counters");
   });
 });
 

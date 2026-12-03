@@ -18,7 +18,7 @@ export function signupPage(options: { plan: string | null; open: boolean; nonce:
       <input id="email" name="email" type="email" autocomplete="email" required maxlength="254" value="${options.email ?? ""}">
       <input type="hidden" name="nonce" value="${options.nonce}">
       ${plan ? html`<input type="hidden" name="plan" value="${plan}">` : ""}
-      <p class="muted">By continuing you agree to the <a href="/terms">API Terms (draft)</a> and <a href="/privacy">Privacy notice (draft)</a>.</p>
+      <p class="muted">By continuing you agree to the <a href="/terms">API Terms</a> and <a href="/privacy">Privacy Notice</a>.</p>
       <button class="button" type="submit">Email me a link</button>
     </form>`
       : html`<p class="notice" role="status">Self-serve signup is not open on this deployment yet. Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for a key.</p>`}`,
