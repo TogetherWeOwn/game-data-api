@@ -4,7 +4,7 @@ import { flightRows, flightText, resolve } from "../../src/stores/humble/flight"
 import { parseSearchCards } from "../../src/stores/humble/parse";
 import { HUMBLE_REGIONS, entryKind, productEntry, searchEntry } from "../../src/stores/humble/plan";
 import { MissingRelayBody } from "../../src/prices/refresh";
-import type { PlanEntry } from "../../src/prices/types";
+import { FetchFailure, type PlanEntry } from "../../src/prices/types";
 import ageGate from "../fixtures/humble/product_age_gate.html?raw";
 import fullPrice from "../fixtures/humble/product_full_price.html?raw";
 import sale from "../fixtures/humble/product_sale.html?raw";
@@ -149,6 +149,25 @@ describe("humble review regressions", () => {
     };
     await expect(humbleCanary(relay("search"), Date.parse("2026-12-03T00:30:00Z"))).rejects.toBeInstanceOf(MissingRelayBody);
     await expect(humbleCanary(relay("product"), Date.parse("2026-12-03T00:30:00Z"))).rejects.toBeInstanceOf(MissingRelayBody);
+  });
+
+  it("lets a block through the canary so the runner backs the store off", async () => {
+    const blocked = async (entry: PlanEntry) => {
+      if (entry.url.endsWith("/store")) return storeFront;
+      throw new FetchFailure("classified_blocked_429", true);
+    };
+    await expect(humbleCanary(blocked, Date.parse("2026-12-03T00:30:00Z"))).rejects.toMatchObject({ blocked: true });
+  });
+
+  it("rejects an unresolved price on a product page that names itself only through storePage", () => {
+    const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
+    // Drop the referencing element (it carries its own slug); keep the data object, whose slug is nested.
+    const nested = sale
+      .replace(escaped('"displayPrice":{"sku"'), escaped('"displayPrice":"$a:9:gone","displayPriceGone":{"sku"'))
+      .replaceAll(escaped('"displayPrice":"$a:1:props:data:displayPrice"'), escaped('"priceRef":"$a:1:props:data:displayPrice"'));
+    expect(read(nested, "humble:us:product:dragon-quest-vii-reimagined")).toEqual({
+      offers: [], rejected: [{ productId: "dragon-quest-vii-reimagined", reason: "unresolved_display_price" }],
+    });
   });
 
   it("classifies challenge, sign-in and redirect answers as blocks, and never a normal page", () => {

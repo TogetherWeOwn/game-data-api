@@ -1,5 +1,5 @@
 import { MissingRelayBody } from "../../prices/refresh";
-import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
+import { FetchFailure, type CanaryResult, type ListingAdapter, type ListingParse, type PlanEntry, type PricedOffer, type Region, type ResponseClass } from "../../prices/types";
 import { hasFlight, isAgeGate, parseEmbeddedPrices, parseSearchCards, parseSearchPage } from "./parse";
 import { HUMBLE_PRODUCT_ID, HUMBLE_REGIONS, HUMBLE_SORTS, entryKind, humbleProductUrl, productEntry, searchEntry, storeFrontEntry } from "./plan";
 
@@ -13,6 +13,14 @@ export const HUMBLE_HOT_SWEEP_EVERY_MS = 2 * HOUR_MS;
 const CANARY_MIN_PRICED = 100;
 const CANARY_MIN_SEARCH_CARDS = 25;
 const CANARY_PRODUCT_TRIES = 3;
+
+/**
+ * Errors the canary must not turn into a failure line: a block (the runner backs the store off
+ * only when it sees one) and the ingest asking the collector for a response not relayed yet.
+ */
+function mustPropagate(error: unknown): boolean {
+  return error instanceof MissingRelayBody || (error instanceof FetchFailure && error.blocked);
+}
 
 /**
  * Live canary (pipeline §3a) over every step the sweeps use: the store front (HOT, exact prices),
@@ -37,8 +45,7 @@ export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, 
     storeCalls += 1;
     if (search.slugs.length < CANARY_MIN_SEARCH_CARDS) failures.push(`search page 1: only ${search.slugs.length} products`);
   } catch (error) {
-    // The ingest asks the collector for a response it has not relayed yet: not a canary failure.
-    if (error instanceof MissingRelayBody) throw error;
+    if (mustPropagate(error)) throw error;
     storeCalls += 1;
     failures.push(`search page 1: ${String(error)}`);
   }
@@ -49,7 +56,7 @@ export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, 
     try {
       page = await read(productEntry(us, sample.productId));
     } catch (error) {
-      if (error instanceof MissingRelayBody) throw error;
+      if (mustPropagate(error)) throw error;
       storeCalls += 1;
       failures.push(`${sample.productId} product page: ${String(error)}`);
       compared = true;
