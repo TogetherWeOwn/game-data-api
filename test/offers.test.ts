@@ -227,6 +227,14 @@ describe("POST /v1/games/prices", () => {
     expect(games.get(GAME)?.listings.map((listing) => listing.productId).sort()).toEqual(["4100", "4200"]);
   });
 
+  it("serves batch lows without history reads: all-time only", async () => {
+    const body = await (await post("/v1/games/prices", { ids: [GAME], region: "us" })).json<{
+      items: { prices: { offers: (Offer & { lows: { allTime: { finalMinor: number } | null; months12: unknown; months3: unknown } })[] } }[];
+    }>();
+    const steam = body.items[0].prices.offers.find((offer) => offer.store === "steam")!;
+    expect(steam.lows).toMatchObject({ allTime: { finalMinor: 999 }, months12: null, months3: null });
+  });
+
   it("reads aliases of one game once and answers each", async () => {
     const body = await (await post("/v1/games/prices", { ids: [GAME, MERGED], region: "us" })).json<{ items: { id: string; prices: { id: string } }[] }>();
     expect(body.items.map((item) => [item.id, item.prices.id])).toEqual([[GAME, GAME], [MERGED, GAME]]);
@@ -447,6 +455,14 @@ describe("GET /v1/deals", () => {
       await env.DB.prepare("UPDATE price_current SET sale_ends_at = NULL WHERE store = 'gog' AND product_id = '4200'").run();
     }
   });
+});
+
+it("looks exact pairs up by primary key, not the ids x regions product", async () => {
+  const plan = await env.DB.prepare(
+    `EXPLAIN QUERY PLAN SELECT c.* FROM price_current c WHERE c.store = 'steam'
+       AND (c.product_id, c.region) IN (SELECT p.value ->> 0, p.value ->> 1 FROM json_each(?1) AS p)`,
+  ).bind(JSON.stringify([["4100", "us"]])).all<{ detail: string }>();
+  expect(plan.results.map((row) => row.detail).join(" | ")).toMatch(/SEARCH c USING PRIMARY KEY \(store=\? AND product_id=\? AND region=\?\)/);
 });
 
 it("checks for unsellable history through its partial index", async () => {

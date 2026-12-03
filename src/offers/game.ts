@@ -25,6 +25,7 @@ export async function readOffers(
   listings: readonly Listing[],
   region: string | null,
   now: number,
+  windows = true,
 ): Promise<Map<string, ProductPrice[]>> {
   const byStore = new Map<string, { ids: Set<string>; regions: Set<string>; pairs: [string, string][] | null }>();
   for (const listing of listings) {
@@ -44,7 +45,7 @@ export async function readOffers(
   const perStore = await Promise.all(
     [...byStore].map(async ([store, { ids, regions, pairs }]) => {
       const adapter = adapterFor(store)!;
-      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true, pairs ?? undefined)] as const;
+      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const;
     }),
   );
   const offers = new Map<string, ProductPrice[]>();
@@ -190,7 +191,7 @@ export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[
 }
 
 /** Prices for every resolved game in one pass: all their store products read together. */
-export async function pricesForGames(env: WorkerEnv, games: readonly ResolvedGame[], region: string | null, now: number) {
-  const offers = await readOffers(env, games.flatMap((game) => game.listings), region, now);
+export async function pricesForGames(env: WorkerEnv, games: readonly ResolvedGame[], region: string | null, now: number, windows = true) {
+  const offers = await readOffers(env, games.flatMap((game) => game.listings), region, now, windows);
   return games.map((game) => gamePrices(game, offers));
 }

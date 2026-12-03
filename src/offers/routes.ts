@@ -33,10 +33,11 @@ async function gamePrices(c: RouteContext): Promise<Response> {
 
 /**
  * POST /v1/games/prices {"ids": [...], "region"} — the GET /v1/games/{id}/prices body for up to
- * BATCH_IDS_MAX distinct games in request order. An unknown or malformed id is an item with
+ * BATCH_IDS_MAX distinct games in request order, with all-time lows only (12- and 3-month lows
+ * are null: they need each offer's history; use the single-game route). An unknown or malformed id is an item with
  * `prices: null` and an `error` code. One request, one metered unit, like GET /v1/prices/{store}?ids=.
  */
-/** Store offers one batch call may read: about 30 per game for a full batch, far above real games. */
+/** Store offers one batch response may carry, aliases counted again: 30 per game for a full batch. */
 export const BATCH_OFFERS_MAX = 3_000;
 
 async function batchGamePrices(c: RouteContext): Promise<Response> {
@@ -56,12 +57,14 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
   const games = valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(c.env.DB, valid);
   // Aliases of one game (merged ids) are read once.
   const unique = [...new Map([...games.values()].map((game) => [game.id, game])).values()];
-  const offerCount = unique.reduce((sum, game) => sum + game.listings.filter(({ store }) =>
-    adapterFor(store)?.regions.some((candidate) => candidate.code === region) === true).length, 0);
+  // Counted per requested id: every alias repeats its game's offers in the response.
+  const offerCount = valid.reduce((sum, id) => sum + (games.get(id)?.listings.filter(({ store }) =>
+    adapterFor(store)?.regions.some((candidate) => candidate.code === region) === true).length ?? 0), 0);
   if (offerCount > BATCH_OFFERS_MAX) {
     throw new HttpError(400, "too_many_offers", `These games have more than ${BATCH_OFFERS_MAX} store offers in ${region}; split the lookup`);
   }
-  const prices = await pricesForGames(c.env, unique, region, Date.now());
+  // No history reads: a batch costs its current-price rows, whatever the offers' history length.
+  const prices = await pricesForGames(c.env, unique, region, Date.now(), false);
   const byGame = new Map(unique.map((game, index) => [game.id, prices[index]]));
   const byId = new Map(valid.flatMap((id) => {
     const game = games.get(id);

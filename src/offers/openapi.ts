@@ -89,7 +89,7 @@ export function offerOpenApiPaths(keyOp: KeyOperation) {
             },
           },
         }, {
-          description: "One request: rate limited and counted against the monthly quota as one unit, whatever the id count.",
+          description: "One request: rate limited and counted against the monthly quota as one unit, whatever the id count. Lows carry the all-time low only; `months12` and `months3` are null (use `GET /v1/games/{id}/prices` for them).",
           requestBody: {
             required: true,
             content: {
