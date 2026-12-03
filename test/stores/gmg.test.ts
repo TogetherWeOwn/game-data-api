@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Offer, PricedOffer } from "../../src/prices/types";
-import { gmgAdapter } from "../../src/stores/gmg/adapter";
+import { gmgAdapter, gmgCanary } from "../../src/stores/gmg/adapter";
 import { gmgProductPageData, parseGmgProductPage, parseGmgSearchConfig, parseGmgSlice } from "../../src/stores/gmg/parse";
 import { GMG_ALGOLIA, GMG_REGIONS, gmgDetailEntry, gmgListingPlan, gmgSliceEntry, gmgSliceOfKey } from "../../src/stores/gmg/plan";
 import overCap from "../fixtures/gmg/algolia-us-over-cap.json";
@@ -175,5 +175,21 @@ describe("gmg product pages", () => {
     const html = "window.GMGSettings = { algoliaAppId: 'SCZIZSP09Z',\n algoliaApiKey: '5420d3ea58371da39dacf5a666ee94da',\n algoliaIndexName: 'prod_ProductSearch_US' }";
     expect(parseGmgSearchConfig(html)).toEqual({ appId: GMG_ALGOLIA.appId, searchKey: GMG_ALGOLIA.searchKey });
     expect(parseGmgSearchConfig("<html></html>")).toBeNull();
+  });
+});
+
+describe("gmg canary", () => {
+  const full = { ...us, hits: [...Array(20)].flatMap(() => us.hits).map((hit, index) => ({ ...hit, Url: `/games/canary-${index}/` })) };
+  full.nbHits = full.hits.length;
+
+  it("passes on a complete, clean slice with enough priced products", async () => {
+    expect(await gmgCanary(async () => JSON.stringify(full))).toEqual({ failures: [], storeCalls: 1, productsChecked: 480 });
+  });
+
+  it("fails on a thin, estimated or rejected slice", async () => {
+    expect((await gmgCanary(async () => JSON.stringify(us))).failures).toEqual(["only 12 priced products in the canary slice"]);
+    expect((await gmgCanary(async () => JSON.stringify({ ...full, exhaustiveNbHits: false }))).failures)
+      .toEqual(["canary slice is over the hit cap or its count is estimated"]);
+    expect((await gmgCanary(async () => "not json")).failures[0]).toMatch(/rejected: not an index slice/);
   });
 });
