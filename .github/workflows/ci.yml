@@ -77,6 +77,9 @@ jobs:
           INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
           INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
           INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
+          # Production only: checked before any production change. Empty in staging.
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: scripts/ci-deploy.sh staging
       - name: Verify live staging health and smoke-test the gateway
         if: steps.current.outputs.deploy == 'true'
@@ -107,15 +110,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Confirm this commit is still current on main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::main moved to $main_sha after approval; release that commit's run instead"
-            exit 1
-          fi
       - name: Apply production migrations and deploy
         env: *worker-env
         run: scripts/ci-deploy.sh production

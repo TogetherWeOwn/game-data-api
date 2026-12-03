@@ -21,10 +21,27 @@ if [[ -n "${STRIPE_SECRET_KEY:-}" && ! "$STRIPE_SECRET_KEY" =~ ^(sk|rk)_test_ ]]
   echo '::error::STRIPE_SECRET_KEY must be a Stripe test-mode key; live billing is disabled'
   exit 1
 fi
-if [[ "$env_name" == production && -z "${ADMIN_TOKEN_SHA256:-}" ]]; then
-  echo '::error::Configure ADMIN_TOKEN_SHA256 in the production environment'
+if [[ -n "${ADMIN_TOKEN_SHA256:-}" && ! "$ADMIN_TOKEN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+  echo '::error::ADMIN_TOKEN_SHA256 must be the 64-character lowercase hex SHA-256 of the operator token'
   exit 1
 fi
+if [[ "$env_name" == production ]]; then
+  : "${ADMIN_TOKEN_SHA256:?Configure ADMIN_TOKEN_SHA256 in the production environment}"
+  : "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+  : "${GH_TOKEN:?GH_TOKEN is required to confirm the commit is current on main}"
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+fi
+
+# Production deploys only the current main commit; checked before each production change.
+require_current_main() {
+  [[ "$env_name" == production ]] || return 0
+  local main_sha
+  main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+  if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+    echo "::error::main moved to $main_sha; release that commit's run instead"
+    exit 1
+  fi
+}
 
 umask 077
 secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
@@ -34,5 +51,7 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIEN
     INGEST_KEY_BATTLENET, INGEST_KEY_HUMBLE}
   | with_entries(select(.value != null and .value != ""))' > "$secrets_file"
 
+require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
+require_current_main
 npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file"
