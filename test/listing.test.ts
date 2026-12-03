@@ -442,3 +442,53 @@ describe("canary slots and scheduler leases", () => {
     expect((await dueListingWork(env, gogAdapter, t0 + HOUR_MS)).canary).toBe(true);
   });
 });
+
+describe("canary timing", () => {
+  it("ignores canaries from past slots, so a drained backlog cannot open the gate", async () => {
+    const { page, prices } = canaryFixtures(60);
+    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    for (let slot = 0; slot < 5; slot += 1) {
+      const message = { kind: "price.canary" as const, store: "gog", scheduledAt: t0 + slot * 6 * HOUR_MS };
+      const outcome = await runCanary(env, gogAdapter, message, fetcher, () => t0 + 31 * HOUR_MS);
+      expect(outcome.failures).toEqual(["stale_slot"]);
+    }
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_canary").first("n")).toBe(0);
+  });
+
+  it("frees the slot when the result cannot be recorded, so the retry runs it", async () => {
+    const { page, prices } = canaryFixtures(60);
+    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    const failingDb = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("INSERT INTO store_canary")) throw new Error("D1 unavailable");
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const message = { kind: "price.canary" as const, store: "gog", scheduledAt: t0 };
+    await expect(runCanary({ ...env, DB: failingDb }, gogAdapter, message, fetcher, () => t0)).rejects.toThrow("D1 unavailable");
+    expect((await runCanary(env, gogAdapter, message, fetcher, () => t0 + 60_000)).passed).toBe(true);
+  });
+});
+
+describe("GOG page integrity", () => {
+  it("fails a page padded with repeated products", async () => {
+    const { env: queued } = capturingEnv();
+    const padded = structuredClone(gamePage1);
+    padded.products[99] = padded.products[0];
+    await expect(refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": padded }), () => t0)).rejects.toThrow("short_page");
+  });
+
+  it("ignores price API records whose fields are not plain values", async () => {
+    const { page, prices } = canaryFixtures(60);
+    (prices._embedded.items[3]._embedded.prices[0] as { finalPrice: unknown }).finalPrice = ["249 USD"];
+    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
+    expect(outcome.failures).toEqual(["1003: missing from the price API"]);
+  });
+});

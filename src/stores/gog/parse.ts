@@ -53,6 +53,8 @@ export interface GogListingResult extends ParseResult {
  */
 export function decimalToMinor(amount: string, currency: string): number | null {
   const exponent = Object.hasOwn(EXPONENT, currency) ? EXPONENT[currency] : null;
+  // Bounded first: no price needs more than 20 characters, and the regexes stay linear.
+  if (typeof amount !== "string" || amount.length > 20) return null;
   const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
   if (exponent === null || !match) return null;
   const fraction = (match[2] ?? "").replace(/0+$/, "");
@@ -66,6 +68,7 @@ export function decimalToMinor(amount: string, currency: string): number | null 
  * `,` followed by one or two digits is the decimal mark, anything else groups thousands.
  */
 export function displayToMinor(text: string, currency: string): number | null {
+  if (typeof text !== "string" || text.length > 32) return null;
   const number = text.replace(/[^\d.,]/g, "");
   const match = /^(\d[\d.,]*?)(?:[.,](\d{1,2}))?$/.exec(number);
   if (!match) return null;
@@ -206,16 +209,19 @@ export function parseGogPrices(body: string, region: Region): Map<string, { init
   } catch {
     throw new FetchFailure("gog prices: body is not JSON", false);
   }
-  const minor = (s: string | undefined) => {
-    const m = /^(\d+) ([A-Z]{3})$/.exec(s ?? "");
+  const minor = (s: unknown) => {
+    if (typeof s !== "string" || s.length > 24) return null;
+    const m = /^(\d{1,12}) ([A-Z]{3})$/.exec(s);
     return m && m[2] === region.currency ? Number(m[1]) : null;
   };
   const items = data?._embedded?.items;
   if (!Array.isArray(items)) throw new FetchFailure("gog prices: unexpected shape", false);
   for (const item of items) {
-    const id = item._embedded?.product?.id;
-    const price = item._embedded?.prices?.find((p) => p.currency?.code === region.currency);
-    if (id === undefined || !price) continue;
+    const id = item?._embedded?.product?.id;
+    const prices = item?._embedded?.prices;
+    if (!Number.isSafeInteger(id) || !Array.isArray(prices)) continue;
+    const price = prices.find((p) => p?.currency?.code === region.currency);
+    if (!price) continue;
     const initialMinor = minor(price.basePrice);
     const finalMinor = minor(price.finalPrice);
     if (initialMinor !== null && finalMinor !== null) out.set(String(id), { initialMinor, finalMinor });

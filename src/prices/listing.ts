@@ -206,13 +206,13 @@ export async function refreshListingEntry(
 
   // Follow-up work is written down before the prices commit, so a failed send cannot lose it:
   // after a commit the same offers look unchanged and would produce no detail reads.
-  let dispatchName: string | null = null;
-  if (message.kind === "price.listing") {
+  const dispatchName =
+    message.kind === "price.listing" ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}` : null;
+  if (message.kind === "price.listing" && dispatchName !== null) {
     const detailRequest = adapter.mode === "listing" ? adapter.detailRequest?.bind(adapter) : undefined;
     const details = detailRequest ? (await changedCandidates(db, adapter.store, region.code, parsed.offers)).map((id) => detailRequest(id, region)) : [];
     const next = parsed.next ?? [];
     if (next.length > 0 || details.length > 0) {
-      dispatchName = `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}`;
       // The first read of this page in this sweep decides its follow-ups; redeliveries reuse them.
       await db
         .prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO NOTHING")
@@ -235,31 +235,37 @@ export async function refreshListingEntry(
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
-  if (message.kind === "price.listing" && dispatchName !== null) {
-    const pending = await db
-      .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
-      .bind(dispatchName)
+  if (dispatchName !== null) {
+    // Claim the row before sending, so concurrent deliveries cannot both send it; a failed send
+    // un-claims it for the redelivered read. Checked on every read of the page in this sweep,
+    // also when the retry's own parse has nothing new (its prices already committed).
+    const claim = await db
+      .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload")
+      .bind(dispatchName, fetchedAt)
       .first<string>("payload");
-    if (pending !== null) {
-      const planned = JSON.parse(pending) as { next: PlanEntry[]; details: PlanEntry[] };
+    if (claim !== null && message.kind === "price.listing") {
+      const planned = JSON.parse(claim) as { next: PlanEntry[]; details: PlanEntry[] };
       outcome.next = planned.next;
       outcome.details = planned.details;
       if (adapter.fetchStep === "direct") {
-        // A failed send leaves the row unsent, so the redelivered read sends it again.
-        await sendAll(env.REFRESH_QUEUE, [
-          ...planned.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
-          ...planned.details.map(
-            (detail): PriceDetailMessage => ({
-              kind: "price.detail",
-              store: adapter.store,
-              region: region.code,
-              entry: detail,
-              sweepAt: message.sweepAt,
-            }),
-          ),
-        ]);
+        try {
+          await sendAll(env.REFRESH_QUEUE, [
+            ...planned.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
+            ...planned.details.map(
+              (detail): PriceDetailMessage => ({
+                kind: "price.detail",
+                store: adapter.store,
+                region: region.code,
+                entry: detail,
+                sweepAt: message.sweepAt,
+              }),
+            ),
+          ]);
+        } catch (error) {
+          await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatchName).run();
+          throw error;
+        }
       }
-      await db.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL").bind(dispatchName, fetchedAt).run();
     }
   }
 
@@ -343,20 +349,22 @@ export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Pro
 }
 
 /**
- * The next canary state after the run of the slot starting at `slotStart`: pure, so the 24 h gate
- * can be tested without a clock. A pass extends the streak only if the previous slot passed too.
+ * The next canary state after a run that finished at `at`: pure, so the 24 h gate can be tested
+ * without a clock. A pass extends the streak only if the previous run passed and was at most one
+ * slot (plus an hour of cron and queue slack) earlier, so a failed or missed slot restarts it.
+ * Times are real run times: a backlog of old slots cannot add up to 24 h in minutes.
  */
 export function nextCanaryState(
   previous: CanaryState | null,
   store: string,
   passed: boolean,
   failure: string | null,
-  slotStart: number,
+  at: number,
 ): CanaryState {
   const base: CanaryState = previous ?? {
     store,
     streak_started_at: null,
-    last_run_at: slotStart,
+    last_run_at: at,
     last_pass_at: null,
     last_failure: null,
     runs: 0,
@@ -364,21 +372,22 @@ export function nextCanaryState(
     enabled_at: null,
   };
   if (!passed) {
-    return { ...base, streak_started_at: null, last_run_at: slotStart, last_failure: failure, runs: base.runs + 1 };
+    return { ...base, streak_started_at: null, last_run_at: at, last_failure: failure, runs: base.runs + 1 };
   }
   const unbroken =
     base.streak_started_at !== null &&
+    base.last_pass_at !== null &&
     base.last_pass_at === base.last_run_at &&
-    base.last_pass_at === slotStart - CANARY_EVERY_MS;
-  const streakStartedAt = unbroken ? (base.streak_started_at as number) : slotStart;
+    at - base.last_pass_at <= CANARY_EVERY_MS + HOUR_MS;
+  const streakStartedAt = unbroken ? (base.streak_started_at as number) : at;
   return {
     ...base,
     streak_started_at: streakStartedAt,
-    last_run_at: slotStart,
-    last_pass_at: slotStart,
+    last_run_at: at,
+    last_pass_at: at,
     runs: base.runs + 1,
     passes: base.passes + 1,
-    enabled_at: base.enabled_at ?? (slotStart - streakStartedAt >= CANARY_GATE_MS ? slotStart : null),
+    enabled_at: base.enabled_at ?? (at - streakStartedAt >= CANARY_GATE_MS ? at : null),
   };
 }
 
@@ -405,12 +414,36 @@ export async function runCanary(
   const canary = adapter.canary;
   if (canary === undefined) throw new Error(`${adapter.store} has no canary`);
   const slot = Math.floor(message.scheduledAt / CANARY_EVERY_MS);
+  const skip = async (reason: string): Promise<CanaryOutcome> => ({
+    passed: false,
+    failures: [reason],
+    storeCalls: 0,
+    productsChecked: 0,
+    enabledAt: (await getCanaryState(env.DB, adapter.store))?.enabled_at ?? null,
+  });
+  // A canary from a past slot (a queue backlog draining) proves nothing about now: not recorded.
+  if (now() - message.scheduledAt > CANARY_EVERY_MS) return skip("stale_slot");
   // One run per scheduled slot, claimed before any probe: a redelivery or a concurrent duplicate
   // cannot race the result of the slot.
-  if (!(await acquireLease(env.DB, `canary-run:${adapter.store}:${slot}`, now(), 2 * CANARY_EVERY_MS))) {
-    const state = await getCanaryState(env.DB, adapter.store);
-    return { passed: false, failures: ["duplicate_slot"], storeCalls: 0, productsChecked: 0, enabledAt: state?.enabled_at ?? null };
+  const lease = `canary-run:${adapter.store}:${slot}`;
+  if (!(await acquireLease(env.DB, lease, now(), 2 * CANARY_EVERY_MS))) return skip("duplicate_slot");
+  try {
+    return await probeAndRecord(env, adapter, message, fetchEntry, now);
+  } catch (error) {
+    // The slot's result was not recorded (a D1 failure): free the claim so the retry runs it.
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
+    throw error;
   }
+}
+
+async function probeAndRecord(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  message: PriceCanaryMessage,
+  fetchEntry: EntryFetcher,
+  now: () => number,
+): Promise<CanaryOutcome> {
+  const canary = adapter.canary!;
   const previous = await getCanaryState(env.DB, adapter.store);
   let failures: string[];
   let storeCalls = 0;
@@ -437,7 +470,7 @@ export async function runCanary(
   }
   const at = now();
   const passed = failures.length === 0;
-  const next = nextCanaryState(previous, adapter.store, passed, passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000), slot * CANARY_EVERY_MS);
+  const next = nextCanaryState(previous, adapter.store, passed, passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000), at);
   const bindings = [next.store, next.streak_started_at, next.last_run_at, next.last_pass_at, next.last_failure, next.runs, next.passes, next.enabled_at];
   const written =
     previous === null
@@ -450,7 +483,7 @@ export async function runCanary(
       : await env.DB.prepare(
           `UPDATE store_canary SET streak_started_at = ?2, last_run_at = ?3, last_pass_at = ?4, last_failure = ?5,
              runs = ?6, passes = ?7, enabled_at = ?8
-           WHERE store = ?1 AND runs = ?9 AND last_run_at = ?10`,
+           WHERE store = ?1 AND runs = ?9 AND last_run_at = ?10 AND last_run_at < ?3`,
         )
           .bind(...bindings, previous.runs, previous.last_run_at)
           .run();

@@ -220,3 +220,10 @@ describe("GOG parser bounds", () => {
     expect(() => parseGogPrices("{}", us)).toThrow(FetchFailure);
   });
 });
+
+describe("GOG amount length bounds", () => {
+  it("refuses amounts and display strings longer than any price", () => {
+    expect(decimalToMinor(`1.${"0".repeat(5000)}1`, "USD")).toBeNull();
+    expect(displayToMinor(`$${"1".repeat(100)}`, "USD")).toBeNull();
+  });
+});

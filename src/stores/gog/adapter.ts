@@ -26,10 +26,10 @@ function parseKey(key: string): { partition: GogPartition; page: number } {
  * retried, then caught by the next sweep. (GOG's own `pages` field is not used: it counts the
  * at-most-10,000 visible results at the request's limit.)
  */
-function checkCardinality(parsed: { total: number }, page: number, body: string): void {
-  const products = (JSON.parse(body) as { products: unknown[] }).products.length;
+function checkCardinality(parsed: { total: number; offers: unknown[]; rejected: unknown[] }, page: number): void {
+  // Distinct products (the parser drops repeats), so a page padded with duplicates is short.
+  const products = parsed.offers.length + parsed.rejected.length;
   const pages = Math.ceil(parsed.total / GOG_PAGE_SIZE);
-  if (pages === 0) return;
   const expected = page < pages ? GOG_PAGE_SIZE : page === pages ? parsed.total - GOG_PAGE_SIZE * (pages - 1) : 0;
   if (products !== expected) throw new FetchFailure("gog catalog: short_page", false);
 }
@@ -82,7 +82,7 @@ export const gogAdapter: ListingAdapter = {
   parseListing: (body, region, entry) => {
     const parsed = parseGogCatalogPage(body, region);
     const { partition, page } = parseKey(entry.key);
-    checkCardinality(parsed, page, body);
+    checkCardinality(parsed, page);
     return page === 1 ? { ...parsed, next: gogFollowUpPages(region, partition, parsed.total) } : parsed;
   },
   canary: gogCanary,
