@@ -307,7 +307,7 @@ export const routes: Route[] = [
     method: "POST",
     pattern: "/v1/ingest/:store",
     auth: "public",
-    handler: (c) => handleIngest(c.request, c.env, c.params.store, Date.now()),
+    handler: (c) => handleIngest(c.request, c.env, c.params.store, Date.now),
   },
   // Prices. The operator status route comes before /v1/prices/:store so "status" is never a store.
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },

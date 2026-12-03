@@ -20,6 +20,8 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  // Tickets handed out by earlier tests must not leak into this one.
+  await env.DATA.delete("ingest/outstanding/epic.json");
   await env.DB.batch(
     ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map(
       (table) => env.DB.prepare(`DELETE FROM ${table}`),
@@ -107,13 +109,12 @@ describe("ingest due work (Epic)", () => {
     expect(due.pages).toHaveLength(36);
     expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
     // Tickets not yet relayed come back (a lost reply or a dead collector strands nothing).
-    const again = (await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work;
+    const again = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 10 * 60_000 })).body as Work;
     expect(again.pages.map((page) => page.ticket)).toEqual(due.pages.map((page) => page.ticket));
+    // Once expired (30 min), unrelayed tickets are dropped; the next HOT slot issues its own.
     const later = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
-    expect(later.pages.filter((page) => !due.pages.some((old) => old.ticket === page.ticket))).toHaveLength(18);
-    // Once expired (3 h), unrelayed tickets are dropped.
-    const expired = (await ingest({ type: "due" }, { at: t0 + 5 * HOUR_MS })).body as Work;
-    expect(expired.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
+    expect(later.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
+    expect(later.pages).toHaveLength(18);
   });
 });
 
@@ -241,7 +242,7 @@ describe("ingest pages (Epic)", () => {
 });
 
 describe("ingest observation order (Epic)", () => {
-  it("dates a relay by its ticket, so a late older page cannot roll back a newer price", async () => {
+  it("refuses a relay after its ticket's 30-minute window, so a late older page cannot roll back a newer price", async () => {
     await openGate();
     const key = "epic:us:on_sale:editions:0";
     const older = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).pages.find((page) => page.entry.key === key)!;
@@ -254,7 +255,9 @@ describe("ingest observation order (Epic)", () => {
     expect((await ingest({ type: "page", ticket: newer.ticket, status: 200, body: JSON.stringify(cheaper) }, { at: t0 + 3 * HOUR_MS })).body).toMatchObject({
       result: "written",
     });
-    await ingest({ type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 3 * HOUR_MS + 1_000 });
+    // The older ticket's relay window has closed: refused, not written as a fresh observation.
+    const late = await ingest({ type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 3 * HOUR_MS + 1_000 });
+    expect(late.status).toBe(400);
     const final = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'epic' AND product_id = ?").bind("0".repeat(32)).first("final_minor");
     expect(final).toBe(2999);
   });
@@ -274,5 +277,26 @@ describe("ingest canary identity (Epic)", () => {
     const reply = (await ingest({ type: "canary", ticket, responses })).body;
     expect(reply).toMatchObject({ passed: false });
     expect(reply.failures).toContain("f0a333114190492c84a9decd2bb43875: feed 1499/0, home line another offer");
+  });
+});
+
+describe("ingest arrival clock", () => {
+  it("checks ticket expiry when the body has arrived, not when the request started", async () => {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const { ticket } = due.pages[0];
+    const text = JSON.stringify({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) });
+    const started = t0 + HOUR_MS + 29 * 60_000;
+    const signature = await signIngest(collectorKey, started, "epic", text);
+    const request = new Request("https://game-data-api.test/v1/ingest/epic", {
+      method: "POST",
+      headers: { "X-GDA-Timestamp": String(started), "X-GDA-Signature": signature },
+      body: text,
+    });
+    // The first clock read is the request's start; the body finishes arriving two minutes later.
+    const times = [started, started + 2 * 60_000];
+    const response = await handleIngest(request, ingestEnv, "epic", () => times.shift() ?? started + 2 * 60_000, directFeed);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "bad_ticket" } });
   });
 });

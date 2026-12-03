@@ -43,7 +43,17 @@ const local = ["127.0.0.1", "localhost"].includes(ingestUrl.hostname);
 if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:")) fail("GDA_INGEST_URL must be https");
 const caller = `game-data-api:PRICE-${store.toUpperCase()}`;
 
+/** Posts once more on a network error (not on an HTTP answer): a lost reply is recovered by ticket. */
 async function post(body) {
+  try {
+    return await postOnce(body);
+  } catch (error) {
+    if (String(error?.message ?? "").startsWith("ingest_")) throw error;
+    return postOnce(body);
+  }
+}
+
+async function postOnce(body) {
   const text = JSON.stringify(body);
   const timestamp = Date.now();
   const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
@@ -81,7 +91,8 @@ function read(entry) {
         const answer = pageReadAnswer(Boolean(error), stdout, stderr);
         if (answer === null) {
           // Only page-read's own one-line verdict (bounded), never a store body.
-          console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), note: String(stderr).split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? String(error?.code ?? "") }));
+          // A fixed code only: page-read's verdict text can carry upstream diagnostics.
+          console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code: error?.code ?? (error ? "page_read_failed" : "no_answer") }));
         }
         resolve(answer);
       },

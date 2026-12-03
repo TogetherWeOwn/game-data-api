@@ -101,10 +101,25 @@ export interface ScheduleSummary {
 }
 
 /** Hourly cron: queue the due refresh buckets, the daily seed and archive, and check staleness. */
+/**
+ * Stored ingest replies and canary snapshots (src/ingest.ts) carry an `expires` time; up to 1,000
+ * expired ones are deleted per tick, which outpaces the ~2.7k a day a full collector day writes.
+ */
+async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Promise<void> {
+  try {
+    const listed = await env.DATA.list({ prefix: "ingest/", limit: 1000, include: ["customMetadata"] });
+    const expired = listed.objects.filter((object) => Number(object.customMetadata?.expires ?? Infinity) < now).map((object) => object.key);
+    if (expired.length > 0) await env.DATA.delete(expired);
+  } catch (error) {
+    console.error({ event: "ingest_prune_failed", error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 export async function runScheduler(env: WorkerEnv, now: number): Promise<ScheduleSummary[]> {
   const summaries: ScheduleSummary[] = [];
   // Expired ingest replay records and used tickets (src/ingest.ts) are only kept while they matter.
   await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1").bind(now).run();
+  await pruneExpiredIngestObjects(env, now);
   for (const adapter of Object.values(ADAPTERS)) {
     const summary: ScheduleSummary = {
       store: adapter.store,

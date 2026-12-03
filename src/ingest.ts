@@ -43,9 +43,15 @@ import {
  */
 const MAX_SKEW_MS = 5 * 60_000;
 const MAX_REQUEST_BYTES = 6 * 1024 * 1024;
-/** A collector run reads its pages within the hour; three hours bounds how late any relay can be. */
-const PAGE_TICKET_MS = 3 * 3_600_000;
+/**
+ * How late a relay may arrive. Chained paging issues each next ticket only when its parent page is
+ * relayed, so an honest collector relays within minutes; a relay later than this is refused rather
+ * than written with an arrival time that is newer than its read.
+ */
+const PAGE_TICKET_MS = 30 * 60_000;
 const CANARY_TICKET_MS = 2 * 3_600_000;
+/** Statuses whose responses carry no body. */
+const BODYLESS = [204, 205, 304];
 /** More relayed responses than any canary reads is not a canary run. */
 const MAX_CANARY_RESPONSES = 16;
 
@@ -58,7 +64,7 @@ interface PageTicket {
   a: number;
   f: boolean;
   e: PlanEntry;
-  /** Issued at: the read's observation time, so a late relay of an older ticket cannot win. */
+  /** Issued at (diagnostics; the observation time is the relay's arrival, within PAGE_TICKET_MS). */
   i: number;
   x: number;
   n: string;
@@ -154,7 +160,7 @@ function isStoreResponse(value: unknown): value is StoreResponse {
     Number.isInteger(candidate.status) &&
     candidate.status >= 200 &&
     candidate.status <= 599 &&
-    ![204, 205, 304].includes(candidate.status)
+    !BODYLESS.includes(candidate.status)
   );
 }
 
@@ -188,8 +194,19 @@ type IssuedPage = { ticket: string; entry: PlanEntry };
 
 async function outstandingPages(env: WorkerEnv, secret: string, store: string, issued: IssuedPage[], now: number): Promise<IssuedPage[]> {
   const key = `ingest/outstanding/${store}.json`;
-  const stored = await env.DATA.get(key);
-  const earlier = stored === null ? [] : await stored.json<IssuedPage[]>();
+  // Conditional on the object read, so concurrent `due` requests cannot overwrite each other.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const stored = await env.DATA.get(key);
+    const pending = await livePages(env, secret, store, stored === null ? [] : await stored.json<IssuedPage[]>(), issued, now);
+    const written = await env.DATA.put(key, JSON.stringify(pending), {
+      onlyIf: stored === null ? { etagDoesNotMatch: "*" } : { etagMatches: stored.etag },
+    });
+    if (written !== null) return pending;
+  }
+  throw new Error("outstanding ticket list is contended");
+}
+
+async function livePages(env: WorkerEnv, secret: string, store: string, earlier: IssuedPage[], issued: IssuedPage[], now: number): Promise<IssuedPage[]> {
   const live: { page: IssuedPage; nonce: string }[] = [];
   for (const page of [...earlier, ...issued]) {
     const ticket = await openTicket(secret, store, page.ticket, now).catch(() => null);
@@ -202,9 +219,7 @@ async function outstandingPages(env: WorkerEnv, secret: string, store: string, i
         .all<{ name: string }>()
     ).results.map((row) => row.name),
   );
-  const pending = live.filter((item) => !used.has(`ingest-ticket:${item.nonce}`)).map((item) => item.page);
-  await env.DATA.put(key, JSON.stringify(pending));
-  return pending;
+  return live.filter((item) => !used.has(`ingest-ticket:${item.nonce}`)).map((item) => item.page);
 }
 
 async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, now: number): Promise<Response> {
@@ -263,17 +278,21 @@ async function handleCanary(
 function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetcher): EntryFetcher {
   return async (entry) => {
     const key = `ingest/canary/${ticket.s}/${ticket.n}/${await sha256Hex(entry.key)}.json`;
+    const replay = ({ status, body }: StoreResponse) => new Response(BODYLESS.includes(status) ? null : body, { status });
     const stored = await env.DATA.get(key);
-    if (stored !== null) {
-      const { status, body } = await stored.json<StoreResponse>();
-      return new Response(body, { status });
-    }
+    if (stored !== null) return replay(await stored.json<StoreResponse>());
     const response = await direct(entry);
-    const body = await readBounded(response, MAX_REQUEST_BYTES);
-    await env.DATA.put(key, JSON.stringify({ status: response.status, body }), {
+    const fetched = { status: response.status, body: await readBounded(response, MAX_REQUEST_BYTES) };
+    // Create-only: if a concurrent submission stored its read first, both use that one.
+    const written = await env.DATA.put(key, JSON.stringify(fetched), {
+      onlyIf: { etagDoesNotMatch: "*" },
       customMetadata: { expires: String(ticket.x) },
     });
-    return new Response(body, { status: response.status });
+    if (written === null) {
+      const winner = await env.DATA.get(key);
+      if (winner !== null) return replay(await winner.json<StoreResponse>());
+    }
+    return replay(fetched);
   };
 }
 
@@ -300,8 +319,7 @@ async function handlePage(
       : { kind: "price.listing", store: adapter.store, region: ticket.r, entry: ticket.e, sweep: ticket.w, sweepAt: ticket.a, first: ticket.f };
   let outcome;
   try {
-    // Dated by the ticket's issue time: the core write guards then keep any newer observation.
-    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, { [ticket.e.key]: response }, {}, defaultEntryFetcher), () => ticket.i);
+    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, { [ticket.e.key]: response }, {}, defaultEntryFetcher), () => now);
   } catch (error) {
     if (!(error instanceof FetchFailure)) throw error;
     // Transient: recorded on the page's check row; the ticket is freed so the collector may read again.
@@ -318,7 +336,18 @@ async function handlePage(
     now,
   );
   const reply = { result: outcome.result, changes: outcome.changes, rejected: outcome.rejected, next };
-  await env.DATA.put(replyKey, JSON.stringify(reply), { customMetadata: { expires: String(ticket.x) } });
+  try {
+    await env.DATA.put(replyKey, JSON.stringify(reply), { customMetadata: { expires: String(ticket.x + PAGE_TICKET_MS) } });
+  } catch (error) {
+    // Without a stored reply a retry could not recover the follow-ups: undo the dispatch claim and
+    // free the ticket, so the retried relay produces them again (prices are already idempotent).
+    if (message.kind === "price.listing") {
+      const dispatch = `listing:${adapter.store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
+      await env.DB.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatch).run();
+    }
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
+    throw error;
+  }
   return json(reply);
 }
 
@@ -327,9 +356,10 @@ export async function handleIngest(
   request: Request,
   env: WorkerEnv,
   store: string,
-  now: number,
+  clock: number | (() => number),
   direct: EntryFetcher = defaultEntryFetcher,
 ): Promise<Response> {
+  const time = typeof clock === "number" ? () => clock : clock;
   const adapter = adapterFor(store);
   if (adapter === null || adapter.fetchStep !== "home_proxy") {
     return errorResponse(404, "not_found", "No collector ingest for this store");
@@ -339,7 +369,7 @@ export async function handleIngest(
   if (!key || !ticketSecret) return errorResponse(503, "ingest_disabled", "Ingest is not configured");
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
   const signature = request.headers.get("X-GDA-Signature") ?? "";
-  if (!Number.isSafeInteger(timestamp) || Math.abs(now - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
+  if (!Number.isSafeInteger(timestamp) || Math.abs(time() - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
     return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
   }
   // Per-IP limit before any body is read or hashed.
@@ -355,6 +385,10 @@ export async function handleIngest(
   } catch {
     return errorResponse(413, "too_large", "Body too large");
   }
+  // Every later check (ticket expiry, leases, the observation time) uses the time the body finished
+  // arriving, so a slow upload cannot stretch a ticket's lifetime.
+  const now = time();
+  if (Math.abs(now - timestamp) > MAX_SKEW_MS) return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
   // crypto.subtle.verify compares in constant time.
   const valid = await crypto.subtle.verify("HMAC", await hmacKey(key), fromHex(signature), encoder.encode(`${timestamp}.${store}.${text}`));
   if (!valid) return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
