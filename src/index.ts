@@ -7,6 +7,7 @@ import { handleQueue } from "./queue";
 import { Router } from "./routes";
 
 export type { WorkerEnv } from "./env";
+export { IgdbImageMirror } from "./images/mirror";
 export { AccountLimiter } from "./limiter";
 
 export const router = new Router(routes);

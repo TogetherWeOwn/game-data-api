@@ -1,4 +1,5 @@
 import type { AccountLimiter } from "./limiter";
+import type { IgdbImageMirror } from "./images/mirror";
 
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
@@ -12,6 +13,8 @@ export interface WorkerEnv {
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */
   AUTH_LIMITER?: RateLimit;
+  IMAGE_LIMITER: RateLimit;
+  IMAGE_MIRROR: DurableObjectNamespace<IgdbImageMirror>;
   BUILD_COMMIT: string;
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";

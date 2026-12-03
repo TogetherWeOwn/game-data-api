@@ -1,3 +1,4 @@
+import { isIgdbImageId } from "../images/model";
 import { externalKey, normalizeExternalId, type ExternalId, type IgdbGame, type Provider } from "./model";
 import { CatalogSourceError, displayName, object, sourceJson } from "./stores";
 
@@ -74,6 +75,8 @@ function readGame(raw: unknown): IgdbGame {
   const external_id = String(idNumber(row.id));
   const name = displayName(row.name);
   if (!name) throw new CatalogSourceError("invalid_igdb_game");
+  const cover = object(row.cover).image_id;
+  const screenshots = Array.isArray(row.screenshots) ? row.screenshots : [];
   return {
     external_id,
     name,
@@ -82,6 +85,8 @@ function readGame(raw: unknown): IgdbGame {
         ? row.first_release_date : null,
       genres: names(row.genres),
       platforms: names(row.platforms),
+      cover_image_id: isIgdbImageId(cover) ? cover : null,
+      screenshot_image_ids: [...new Set(screenshots.map((shot) => object(shot).image_id).filter(isIgdbImageId))],
     },
     external_ids: [],
   };
@@ -172,7 +177,7 @@ export class IgdbClient {
   async page(cursor: number): Promise<{ games: IgdbGame[]; nextCursor: number | null }> {
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new CatalogSourceError("invalid_igdb_cursor");
     const rows = await this.query("games",
-      `fields id,name,first_release_date,genres.name,platforms.name; where id > ${cursor}; sort id asc; limit ${GAME_PAGE_SIZE};`);
+      `fields id,name,first_release_date,genres.name,platforms.name,cover.image_id,screenshots.image_id; where id > ${cursor}; sort id asc; limit ${GAME_PAGE_SIZE};`);
     const games = rows.map(readGame);
     assertPageOrder(games.map((game) => Number(game.external_id)), cursor, GAME_PAGE_SIZE);
     if (games.length === 0) return { games, nextCursor: null };

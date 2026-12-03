@@ -97,4 +97,4 @@ CREATE TABLE global_day (
   rows_written INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
-INSERT INTO schema_version (version) VALUES (6);
+INSERT INTO schema_version (version) VALUES (7);

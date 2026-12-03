@@ -76,6 +76,23 @@ The shared refresh queue seeds the keyless Steam storefront game index and GOG's
 
 Set the company's shared Twitch app credentials as Wrangler secrets named `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` in the relevant environment. Keep copies in the matching protected GitHub environment. Without both secrets, health reports `disabled: no credentials` for IGDB and store refreshes proceed.
 
+## IGDB images
+
+IGDB display metadata includes `cover_url` and `screenshot_urls` on the API's own origin. Show the catalog's IGDB attribution with these images. Existing catalog rows gain image URLs on their next IGDB refresh. A game without a cover returns `null` for `cover_url`.
+
+`GET /v1/img/{size}/{image_id}` is public. Supported sizes are `t_thumb`, `t_cover_small`, `t_cover_big`, `t_screenshot_med`, `t_720p` and `t_1080p`. The mirror fills only for image IDs imported into the catalog. A successful response is a JPEG with `Cache-Control: public, max-age=31536000, immutable`. `X-Image-Cache` reports `HIT` for an edge cache hit, `R2` for a mirror read, or `MISS` for a new mirror write. Cloudflare applies a per-IP limit of 200 edge misses per 10 seconds in each location. For a staging smoke check, GET a `cover_url` from the staging catalog twice from the same Cloudflare location and confirm HTTP 200 on both and `X-Image-Cache: HIT` on the second.
+
+### R2 cost per 10,000 games
+
+Sample GETs from IGDB averaged 23.4 kB for six `t_cover_big` covers and 38.7 kB for three `t_screenshot_med` screenshots. The estimates assume one cover and, where included, three screenshots per game, with one stored rendition per image. A first fill takes one Class A write and two Class B reads, including the mirror's check for a concurrent fill. Each additional rendition has the same operation counts and its own storage footprint. Each later edge miss takes one Class B read. Every edge hit takes zero R2 operations.
+
+| Images requested and retained | Class A for first fills | Class B for first fills | Standard storage per month |
+| --- | ---: | ---: | ---: |
+| 10,000 covers | 10,000 ($0.045) | 20,000 ($0.0072) | 0.234 GB ($0.0035) |
+| 10,000 covers and 30,000 screenshots | 40,000 ($0.18) | 80,000 ($0.0288) | 1.39 GB ($0.021) |
+
+Dollar figures show proportional Standard rates before billing units and account-wide allowances. Another 40,000 edge misses add $0.0144 at that rate. Both scenarios fit within the Standard monthly free tier if the account has capacity left. R2 egress is free. The first request warms each rendition on demand. [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+
 ## Global ranks and trends
 
 Global ranks come from our own samples of Steam current players (`ISteamUserStats/GetNumberOfCurrentPlayers`). Each hourly cron queues two half-hour sampling slots. The 1,000 apps with the highest 24 h peak are sampled every 30 minutes, the next 1,000 hourly, and every other tracked app daily. Spare budget sweeps the catalog's Steam mappings to find apps that have players. Every slot gets an even share, at most twice the average, of what remains of a hard cap of 90,000 Steam calls a day (Valve allows 100,000 a key). Each sample chunk claims itself and reserves its calls in one D1 transaction before calling Steam, on the UTC day the calls happen, and stops at that day's end. Queue redelivery never calls again, and chunks more than 2 hours past their slot are dropped. A sample older than the stored one never overwrites it. Chart reads come out of the same daily count (at most 95,000 with charts). An app is ranked only while its latest sample is under 26 hours old. The Steam charts (Most Played, US Weekly Top Sellers) and IGDB's own popularity types (visits, want to play, playing, played; top 500 each, only with IGDB credentials) are read at most once a day. A failed chart read retries after 6 hours, with at most 2 attempts a chart a day. IGDB popularity takes the catalog refresh's IGDB lock, so the two jobs together keep to one IGDB request a second.
