@@ -19,10 +19,11 @@ const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeI
 type Cursor = [sort: Sort, value: number, store: string, productId: string, region: string];
 
 /**
- * Longest `cursor` and cursor field accepted. A product id is at most 255 code points (Gamesporium
- * handles; 4 UTF-8 bytes, 2 UTF-16 units each), so a real cursor stays under ~1.5 KB encoded.
+ * Longest `cursor` accepted: a cursor field of CURSOR_FIELD_MAX UTF-16 units is at most 3 KB of
+ * UTF-8, so every cursor the route emits (store, product id, region) encodes well under this.
  */
-const CURSOR_MAX_LENGTH = 4_096;
+const CURSOR_MAX_LENGTH = 8_192;
+/** Longest product id a deal can carry: candidates past it are never read, so never a cursor. */
 const CURSOR_FIELD_MAX = 1_024;
 
 const base64url = (bytes: Uint8Array) =>
@@ -128,6 +129,8 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
     const price = offersFor(offers, row.store, row.product_id).find((candidate) => candidate.region === row.region);
     // Changed since the page was chosen (another currency, price or order): left out.
     if (price === undefined || price.changedAt !== new Date(row.changed_at).toISOString()) return [];
+    // Stale (unconfirmed too long) or no longer discounted at the re-read: not a current deal.
+    if (price.status !== "priced" || price.price === null || (price.price.discountPercent ?? 0) <= 0) return [];
     return [{ gameId: gameIds.get(`${row.store}\u0000${row.product_id}`) ?? null, ...offerView(row.store, row.product_id, price) }];
   });
   // Past the last match on a full page, else past every candidate examined.
@@ -182,7 +185,11 @@ export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string |
   const { column, desc, index: allStores, storeIndex } = ORDER[filter.sort];
   const index = filter.store === null ? allStores : storeIndex;
   const binds: (string | number)[] = [];
-  const where = ["c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0"];
+  const where = [
+    "c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0",
+    // Some stores' ids are unbounded slugs; one longer than a cursor field could strand paging.
+    `length(c.product_id) <= ${CURSOR_FIELD_MAX}`,
+  ];
   const param = (value: string | number) => {
     binds.push(value);
     return `?${binds.length}`;

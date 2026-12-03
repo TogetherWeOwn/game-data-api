@@ -126,32 +126,42 @@ const MAX_MERGE_HOPS = 32;
  * chain, games_merged_into coming down, game_external_ids_game for the mappings.
  */
 export async function resolveGames(db: D1Database, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
-  const { results } = await db.prepare(
-    `WITH RECURSIVE chain(requested, id, hops) AS (
+  // Aliases of one game resolve to the same terminal id, whose mappings are read once.
+  const chain = `WITH RECURSIVE chain(requested, id, hops) AS (
        SELECT value, value, 0 FROM json_each(?1)
        UNION ALL
        SELECT chain.requested, g.merged_into, chain.hops + 1 FROM chain JOIN games AS g ON g.id = chain.id
        WHERE g.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}),
      req AS MATERIALIZED (
-       SELECT chain.requested, chain.id FROM chain JOIN games AS g ON g.id = chain.id WHERE g.merged_into IS NULL),
-     members(requested, member, hops) AS (
-       SELECT requested, id, 0 FROM req
-       UNION ALL
-       SELECT members.requested, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
-       WHERE members.hops < ${MAX_MERGE_HOPS})
-     SELECT req.requested, req.id, canonical.display_metadata ->> '$.igdb_game_url' AS igdb_game_url,
-       x.provider, x.external_id
-     FROM req JOIN games AS canonical ON canonical.id = req.id
-     LEFT JOIN members ON members.requested = req.requested
-     LEFT JOIN game_external_ids AS x ON x.game_id = members.member
-     ORDER BY req.requested, x.provider, x.external_id`,
-  ).bind(JSON.stringify(ids)).all<MappingRow>();
-  const games = new Map<string, ResolvedGame>();
-  for (const row of results) {
-    const game = games.get(row.requested) ?? { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] };
-    games.set(row.requested, game);
+       SELECT chain.requested, chain.id FROM chain JOIN games AS g ON g.id = chain.id WHERE g.merged_into IS NULL)`;
+  const [requests, mappings] = await db.batch([
+    db.prepare(`${chain} SELECT requested, id FROM req`).bind(JSON.stringify(ids)),
+    db.prepare(
+      `${chain},
+       terminal AS MATERIALIZED (SELECT DISTINCT id FROM req),
+       members(id, member, hops) AS (
+         SELECT id, id, 0 FROM terminal
+         UNION ALL
+         SELECT members.id, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
+         WHERE members.hops < ${MAX_MERGE_HOPS})
+       SELECT terminal.id, canonical.display_metadata ->> '$.igdb_game_url' AS igdb_game_url, x.provider, x.external_id
+       FROM terminal JOIN games AS canonical ON canonical.id = terminal.id
+       LEFT JOIN members ON members.id = terminal.id
+       LEFT JOIN game_external_ids AS x ON x.game_id = members.member
+       ORDER BY terminal.id, x.provider, x.external_id`,
+    ).bind(JSON.stringify(ids)),
+  ]);
+  const byId = new Map<string, ResolvedGame>();
+  for (const row of mappings.results as unknown as Omit<MappingRow, "requested">[]) {
+    const game = byId.get(row.id) ?? { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] };
+    byId.set(row.id, game);
     if (row.provider === "igdb") game.igdb = true;
     else if (row.provider !== null && row.external_id !== null) game.listings.push({ store: row.provider, productId: row.external_id });
+  }
+  const games = new Map<string, ResolvedGame>();
+  for (const row of requests.results as unknown as { requested: string; id: string }[]) {
+    const game = byId.get(row.id);
+    if (game !== undefined) games.set(row.requested, game);
   }
   return games;
 }

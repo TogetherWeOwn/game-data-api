@@ -35,6 +35,8 @@ interface StoredCurrentRow extends CurrentRow {
   low_since: number | null;
   /** 1 when an unsellable snapshot exists for the pair (sellable-only reads; else 0). */
   unsellable_history: number;
+  /** 1 when the product's first observation came from an unsellable route (sellable-only reads; else 0). */
+  first_unsellable: number;
 }
 
 interface SnapshotRow extends CurrentRow {
@@ -137,7 +139,8 @@ function productPrice(
         ? null
         : {
             currency: lowCurrency,
-            trackedSince: unsellableHistory ? null : iso(row.first_seen_at),
+            // The first observation's time describes an unsellable read when that one was.
+            trackedSince: unsellableHistory || (sellableOnly && row.first_unsellable === 1) ? null : iso(row.first_seen_at),
             allTime:
               // The stored low covers every source: withheld once an unsellable price was recorded.
               row.low_currency === lowCurrency && row.low_minor !== null && row.low_since !== null && row.unsellable_history !== 1
@@ -187,6 +190,11 @@ export async function readCurrentPrices(
   // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`);
   // only an unsellable *price* withholds the stored all-time low.
   const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END AS status" : "g.status";
+  // A primary-key point lookup: the snapshot at the product's first_seen_at.
+  const firstUnsellable = sellableOnly
+    ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
+    : "0";
   const unsellableHistory = sellableOnly
     ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
@@ -223,7 +231,7 @@ export async function readCurrentPrices(
   const [current, checks, ...histories] = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history FROM price_current c
+        `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
            AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ${onlyPairs("?4")} ORDER BY c.product_id, c.region`,

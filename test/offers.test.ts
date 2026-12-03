@@ -5,6 +5,7 @@ import { HOUR_MS } from "../src/prices/engine";
 import { clearOfferCache } from "../src/offers/cache";
 import { dealsQuery } from "../src/offers/deals";
 import { readCurrentPrices } from "../src/prices/read";
+import { resolveGames } from "../src/offers/game";
 import { STORE_NAMES } from "../src/offers/stores";
 import { ADAPTERS } from "../src/prices/engine";
 
@@ -23,7 +24,7 @@ interface Offer {
   status: string;
   storeUrl: string;
   price: { currency: string; finalMinor: number; discountPercent: number | null } | null;
-  lows: { allTime: { finalMinor: number } | null } | null;
+  lows: { allTime: { finalMinor: number } | null; trackedSince?: string | null } | null;
   gameId?: string | null;
 }
 
@@ -183,8 +184,11 @@ describe("review regressions", () => {
       ).bind(now - 3 * HOUR_MS),
       ...price("steam", "4800", "us", "USD", 2000, 2000, 2000),
     ]);
+    // Tracked since the unsellable observation, which must not show.
+    await env.DB.prepare("UPDATE price_current SET first_seen_at = ?1 WHERE store = 'steam' AND product_id = '4800'").bind(now - 3 * HOUR_MS).run();
     const { data } = await (await get(`/v1/games/${id}/prices`)).json<{ data: { offers: Offer[]; summary: { historicalLow: unknown }[] } }>();
     expect(data.offers[0].lows?.allTime?.finalMinor).toBe(2000);
+    expect(data.offers[0].lows).toMatchObject({ trackedSince: null });
     expect(data.summary[0].historicalLow).toMatchObject({ finalMinor: 2000 });
   });
 
@@ -215,6 +219,12 @@ describe("POST /v1/games/prices", () => {
     expect(body.items.map((item) => [item.id, item.error ?? item.prices?.offers.length])).toEqual([
       [BARE, 0], [GAME, 2], ["bad", "invalid_game_id"], ["00000000-0000-4000-8000-00000000ffff", "game_not_found"],
     ]);
+  });
+
+  it("resolves aliases of one game to one shared game", async () => {
+    const games = await resolveGames(env.DB, [GAME, MERGED]);
+    expect(games.get(MERGED)).toBe(games.get(GAME));
+    expect(games.get(GAME)?.listings.map((listing) => listing.productId).sort()).toEqual(["4100", "4200"]);
   });
 
   it("reads aliases of one game once and answers each", async () => {
@@ -345,6 +355,35 @@ describe("GET /v1/deals", () => {
       await env.DB.batch([
         env.DB.prepare("DELETE FROM price_current WHERE store = 'gamesporium'"),
         env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'gamesporium'"),
+      ]);
+    }
+  });
+
+  it("leaves out stale deals and ids too long for a cursor, and keeps paging past them", async () => {
+    const long = `a${"-b".repeat(600)}`;
+    await env.DB.batch([
+      ...price("zoom", "fresh-deal", "us", "USD", 1000, 300, 300),
+      ...price("zoom", long, "us", "USD", 1000, 200, 200),
+      ...price("zoom", "stale-deal", "us", "USD", 1000, 100, 100),
+    ]);
+    // Last confirmed 80 h ago: past STALE_AFTER_MS.
+    await env.DB.prepare("UPDATE price_current SET changed_at = ?1 WHERE store = 'zoom' AND product_id = 'stale-deal'").bind(now - 80 * HOUR_MS).run();
+    await env.DB.prepare("UPDATE game_price_snapshot SET observed_at = ?1 WHERE store = 'zoom' AND product_id = 'stale-deal'").bind(now - 80 * HOUR_MS).run();
+    try {
+      const seen: string[] = [];
+      let cursor: string | null = "";
+      while (cursor !== null) {
+        const response = await get(`/v1/deals?store=zoom&limit=1${cursor ? `&cursor=${cursor}` : ""}`);
+        expect(response.status).toBe(200);
+        const page: { items: Offer[]; next: string | null } = await response.json();
+        seen.push(...page.items.map((item) => item.productId));
+        cursor = page.next;
+      }
+      expect(seen).toEqual(["fresh-deal"]);
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_current WHERE store = 'zoom'"),
+        env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'zoom'"),
       ]);
     }
   });
