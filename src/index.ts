@@ -27,10 +27,9 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
   ] as const;
   const outcomes = await Promise.allSettled(jobs.map(([, run]) => run()));
-  const failed = outcomes.flatMap((outcome, index) => outcome.status === "rejected"
-    ? [`${jobs[index][0]}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`]
-    : []);
-  if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join("; ")}`);
+  // Only job names leave this handler: exception text can carry fragments of stored or upstream data.
+  const failed = outcomes.flatMap((outcome, index) => outcome.status === "rejected" ? [jobs[index][0]] : []);
+  if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
 }
 
 export default {

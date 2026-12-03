@@ -29,7 +29,7 @@ it("lets every hourly job finish when one fails, then reports the failure", asyn
   const scheduledTime = Date.parse("2026-12-03T20:07:00Z");
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
   await expect(worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue } as WorkerEnv))
-    .rejects.toThrow("signup_prune: prune failed");
+    .rejects.toThrow("scheduled jobs failed: signup_prune");
   // The Global hourly message went out, carrying the hour it was queued for.
   expect(sent).toContainEqual({ kind: "global.hourly", hour: Math.floor(scheduledTime / HOUR_MS) * HOUR_MS });
 });

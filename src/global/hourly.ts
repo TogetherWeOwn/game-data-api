@@ -239,16 +239,19 @@ export interface HourlyMessage {
 /**
  * Hourly upkeep: tiers, the daily chart and IGDB reads, the hourly Twitch read, the daily rank
  * snapshot, the hourly blended snapshot and pruning, for the clock hour the message was queued for.
- * A delivery after that hour has ended is dropped: the next hour's own message does its work.
+ * A delivery outside that hour, or without an exact hour, is dropped: the next hour's own message
+ * does its work.
  * Every step runs even when another fails; a failure is rethrown so the message retries. Each
  * step that succeeds records itself for the hour, so a retry or a replayed delivery in the same
  * hour runs only the steps still unfinished.
  */
 export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Partial<HourlyMessage> = {}): Promise<Counters> {
   const now = deps.now();
-  // Messages queued before the hour was carried fall back to the hour they run in.
-  const hour = typeof message.hour === "number" && Number.isSafeInteger(message.hour) ? message.hour : hourOf(now);
-  if (now < hour || now >= hour + HOUR_MS) return { expired: 1 };
+  // Only the cron's own message for the current clock hour runs. Anything else (a late delivery,
+  // an off-hour or malformed hour, a message queued before the hour was carried) is dropped before
+  // any D1 work; the next cron's message does the hour's upkeep.
+  const hour = hourOf(now);
+  if (message.hour !== hour) return { expired: 1 };
   const day = utcDay(now);
   const counters: Counters = {};
   const errors: string[] = [];

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
 import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, snapshots, sourceScore } from "../src/global/blend";
-import { runHourly, type HourlyDeps } from "../src/global/hourly";
+import { runHourly as runHourlyMessage, type HourlyDeps, type HourlyMessage } from "../src/global/hourly";
 import { trendOf } from "../src/global/read";
 import {
   DAILY_CALL_CAP, foldSample, MAX_SLOT_BUDGET, GLOBAL_SAMPLE, GLOBAL_SLOT, MAX_DISCOVERY_PER_SLOT, planSlot, sampleChunk, SAMPLE_CHUNK,
@@ -15,6 +15,13 @@ import { handleQueue } from "../src/queue";
 import { migrate } from "./helpers";
 
 const t0 = Date.parse("2026-12-03T10:00:00Z");
+
+/** The cron's message for the hour the test's clock starts in, unless a test passes its own. */
+function runHourly(env: Parameters<typeof runHourlyMessage>[0], deps: HourlyDeps, message?: Partial<HourlyMessage>) {
+  const start = deps.now();
+  const clock = { ...deps, now: (() => { let first = true; return () => (first ? ((first = false), start) : deps.now()); })() };
+  return runHourlyMessage(env, clock, message ?? { kind: "global.hourly", hour: Math.floor(start / HOUR_MS) * HOUR_MS });
+}
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const players = (count: number) => json({ response: { player_count: count, result: 1 } });
@@ -478,7 +485,7 @@ describe("queue dispatch", () => {
       messages: [
         message("slot", { kind: GLOBAL_SLOT, slot: t0 }),
         message("sample", { kind: GLOBAL_SAMPLE, slot: t0, chunk: 99, appids: [1], discover: true }),
-        message("hourly", { kind: "global.hourly" }),
+        message("hourly", { kind: "global.hourly", hour: t0 }),
       ],
       ackAll: () => undefined,
       retryAll: () => undefined,
@@ -497,7 +504,7 @@ describe("queue dispatch", () => {
       await handleQueue({
         queue: "test",
         messages: [{
-          id: "hourly", body: { kind: "global.hourly" }, attempts: 1, timestamp: new Date(),
+          id: "hourly", body: { kind: "global.hourly", hour: t0 }, attempts: 1, timestamp: new Date(),
           ack: () => outcome.push("ack"), retry: () => outcome.push("retry"),
         }],
         ackAll: () => undefined,
@@ -738,6 +745,11 @@ describe("Global blend and Twitch", () => {
     await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (8, 3, ?, 0, 40)").bind(t0).run();
     // A 09:07 message replayed at 10:02 does nothing: no snapshot lands in 10:00 ahead of its own message.
     expect(await runHourly(env, deps(steam({}), t0 + 2 * 60_000), { hour: t0 - HOUR_MS })).toEqual({ expired: 1 });
+    // So is an off-hour, a malformed or a missing hour, even within the current hour.
+    for (const message of [{ hour: t0 + 60_000 }, { hour: String(t0) as unknown as number }, {}]) {
+      expect(await runHourly(env, deps(steam({}), t0 + 2 * 60_000), message)).toEqual({ expired: 1 });
+    }
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease").first("n")).toBe(0);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend").first("n")).toBe(0);
     expect(await app(8)).toMatchObject({ tier: 3 });
 
