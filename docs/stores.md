@@ -1,0 +1,65 @@
+# Official-store registry
+
+Every official store that CheapShark, IsThereAnyDeal or gg.deals supports, and whether this API has a price adapter for it. **Store id** is the adapter key in `src/prices/engine.ts` `ADAPTERS` and the `provider` value in `game_external_ids`; ids of stores not built yet are reserved here, so every batch uses the same one. **Status** is `have` (the adapter is registered) or the dispatch queue row that owns building it (`STORES-A` … `STORES-D` in `t3-handoff/progress/game-data-api.queue.md`). The batch that ships or drops a store updates its row here in the same PR.
+
+Sources were read on 2026-12-03 for this list only. None of them is a price source: CheapShark, IsThereAnyDeal and gg.deals are banned as data sources (AGENTS.md, Data sources).
+
+- CheapShark `GET /api/1.0/stores`: 35 stores; `inactive` = `isActive: 0`.
+- IsThereAnyDeal `GET /service/shops/v1`: 35 shops.
+- gg.deals `/stores/`, read once through `page-read` on the home line: 36 stores tagged Official Store. Its 27 keyshops are excluded (below).
+
+| Store | CheapShark | ITAD | gg.deals | Store id | Status |
+|---|---|---|---|---|---|
+| AllYouPlay | yes | yes | yes | `allyouplay` | queue STORES-B |
+| Amazon (PC digital) | inactive |  | yes | `amazon` | queue STORES-D |
+| Battle.net (Blizzard Shop) | inactive | yes | yes | `battlenet` | have |
+| Discover Games Store |  |  | yes | `discover` | queue STORES-D |
+| DLGamer | inactive | yes |  | `dlgamer` | queue STORES-B |
+| DreamGame | yes | yes | yes | `dreamgame` | queue STORES-B |
+| EA app / EA Store (was Origin) | inactive | yes | yes | `ea` | have |
+| Epic Games Store | yes | yes | yes | `epic` | have |
+| Fanatical | yes | yes | yes | `fanatical` | have |
+| FireFlower Games |  | yes |  | `fireflower` | queue STORES-D |
+| Fortuna Digital |  | yes | yes | `fortuna` | queue STORES-D |
+| 2Game | inactive |  |  | `2game` | have |
+| GameBillet | yes | yes | yes | `gamebillet` | queue STORES-A |
+| GamersGate | yes | yes | yes | `gamersgate` | queue STORES-A |
+| Gamesload | inactive | yes | yes | `gamesload` | queue STORES-B |
+| Gamesplanet DE |  | yes | yes | `gamesplanet` | queue STORES-A |
+| Gamesplanet FR |  | yes | yes | `gamesplanet` | queue STORES-A |
+| Gamesplanet UK |  | yes | yes | `gamesplanet` | queue STORES-A |
+| Gamesplanet US | yes¹ | yes | yes | `gamesplanet` | queue STORES-A |
+| Gamesporium |  | yes | yes | `gamesporium` | queue STORES-D |
+| GameStop (PC digital) | inactive |  | yes | `gamestop` | **unassigned** |
+| GOG | yes | yes | yes | `gog` | have |
+| Green Man Gaming | yes | yes | yes | `gmg` | have |
+| Humble Store | inactive | yes | yes | `humble` | have |
+| IndieGala Store | yes | yes |  | `indiegala` | queue STORES-A |
+| JoyBuggy |  | yes | yes | `joybuggy` | queue STORES-C |
+| MacGameStore |  | yes |  | `macgamestore` | queue STORES-C |
+| Microsoft Store / Xbox |  | yes | yes | `xbox` | have |
+| Muve |  | yes |  | `muve` | queue STORES-D |
+| Newegg |  | yes | yes | `newegg` | queue STORES-C |
+| Nintendo eShop |  |  | yes | `eshop` | have |
+| Nuuvem |  | yes | yes | `nuuvem` | queue STORES-B |
+| PlanetPlay |  | yes | yes | `planetplay` | queue STORES-C |
+| PlayerLand |  | yes | yes | `playerland` | queue STORES-C |
+| PlayStation Store |  |  | yes | `psn` | have |
+| Playsum |  | yes | yes | `playsum` | queue STORES-C |
+| Rockstar Store |  |  | yes | `rockstar` | queue STORES-D |
+| Startselect |  |  | yes | `startselect` | **unassigned** |
+| Steam | yes | yes | yes | `steam` | have |
+| Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
+| WinGameStore | yes | yes | yes | `wingamestore` | queue STORES-A |
+| Zapagames |  | yes | yes | `zapagames` | queue STORES-D |
+| ZOOM Platform |  | yes |  | `zoom` | queue STORES-D |
+
+¹ CheapShark lists Gamesplanet as a single store; the four regional Gamesplanet storefronts are separate rows here, as ITAD and gg.deals list them. They are one store id, `gamesplanet`, with regions `us`, `gb`, `de` and `fr`.
+
+**Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
+
+## Excluded
+
+**Keyshops and grey-market resellers**, as gg.deals tags them: Bitcodes, Difmark, Driffle, Eldorado.gg, Electronic First, Eneba, Eww.gg, G2A, G2Play, GameBoost, Gameplug.net, GamerAll, Gamers-Outlet, GAMESEAL, GAMIVO, HRK Game, Instant Gaming, K4G.com, Keycense, Kinguin, LDShop, Loaded, LootBar, MTCGame, Play-Asia, PremiumCDKeys, Yuplay. A queued store that turns out to resell grey-market keys is dropped and listed here with the reason.
+
+**Closed stores** that CheapShark still lists as inactive: Desura, Direct2Drive, FunStockDigital, Games Republic, Gamesrocket, Get Games, ImperialGames, IndieGameStand, Noctre, Playfield, Razer Game Store, Shiny Loot, SilaGames, Voidu.
