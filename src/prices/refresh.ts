@@ -13,6 +13,12 @@ const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 /** Largest store body read. Steam's 100-app batch is about 15 KB and a search page about 200 KB. */
 /** Humble's rendered store front is ~3.4 MB (2026-12-03); room for it to grow. */
 export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+/**
+ * Characters one batch bucket may hold across all its chunk reads. A bucket keeps every body until it
+ * is parsed (plus hash and raw-archive copies), so the sum, not each read, bounds the isolate's
+ * memory (128 MB). Steam and Xbox buckets read a few hundred KB in practice.
+ */
+export const MAX_BUCKET_BYTES = 12 * 1024 * 1024;
 
 export const defaultFetcher: Fetcher = (url) =>
   fetch(url, {
@@ -61,7 +67,7 @@ export async function readBounded(response: Response, limit: number): Promise<st
  * dropped connection or body) back the whole store off; other 4xx statuses and oversized bodies
  * fail only this read.
  */
-export async function fetchStoreBody(fetcher: Fetcher, url: string): Promise<string> {
+export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
   let response: Response;
   try {
     response = await fetcher(url);
@@ -81,7 +87,7 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string): Promise<str
   }
   let body: string;
   try {
-    body = await readBounded(response, MAX_BODY_BYTES);
+    body = await readBounded(response, limit);
   } catch (error) {
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
@@ -516,11 +522,16 @@ export async function refreshBucket(
 
   const chunks = chunk(message.productIds, adapter.maxBatch);
   const fetched: { url: string; body: string }[] = [];
+  let budget = MAX_BUCKET_BYTES;
   try {
     for (const productIds of chunks) {
       const url = adapter.batchUrl(productIds, region);
       outcome.storeCalls += 1;
-      fetched.push({ url, body: await fetchStoreBody(fetcher, url) });
+      // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
+      const body = await fetchStoreBody(fetcher, url, Math.min(MAX_BODY_BYTES, budget));
+      // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
+      budget -= body.length;
+      fetched.push({ url, body });
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {

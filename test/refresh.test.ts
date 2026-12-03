@@ -100,6 +100,18 @@ describe("refreshBucket", () => {
     expect(JSON.parse(archived[0].body)["620"].data.price_overview.final).toBe(499);
   });
 
+  it("bounds a bucket's bodies by a shared budget, not per read", async () => {
+    // Five one-id reads of 5 MiB each: every read fits the per-read cap, but the third
+    // exceeds what is left of the bucket's 12 MiB budget and fails before it is buffered.
+    const calls: string[] = [];
+    const big = "{" + " ".repeat(5 * 1024 * 1024);
+    const oneByOne = { ...steamAdapter, maxBatch: 1 };
+    await expect(
+      refreshBucket(env, oneByOne, message(ids, "us", 950), fetcherFor(big, calls), () => t0 + 20 * HOUR_MS),
+    ).rejects.toThrow("body_too_large");
+    expect(calls).toHaveLength(3);
+  });
+
   it("ignores a read older than the stored change", async () => {
     const outcome = await refreshBucket(env, steamAdapter, message(ids, "us", 901), fetcherFor(us), () => t0 + HOUR_MS);
     // The body hash is per check row, so bucket 901 parses and compares, but every guarded write is skipped.
