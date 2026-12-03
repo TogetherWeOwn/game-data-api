@@ -13,6 +13,40 @@ const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 /** Largest store body read. Steam's 100-app batch is about 15 KB and a search page about 200 KB. */
 /** Humble's rendered store front is ~3.4 MB (2026-12-03); room for it to grow. */
 export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+/**
+ * Batch reads keep every body of a bucket until it is parsed and archived, and each read is
+ * parsed whole, so they get much tighter caps than single reads: one read and the sum of a
+ * bucket's reads (in UTF-16 units, what the isolate holds) stay far under the 128 MB isolate.
+ * A Steam 100-id read is ~15 KB and an Xbox one ~0.5 MB; an Xbox bucket averages ~1.6 MB.
+ */
+export const MAX_BATCH_READ_BYTES = 2 * 1024 * 1024;
+export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
+
+/** Raw C0 controls never occur in valid JSON and would expand 6x when re-serialized (form feed, 2x, is tolerated). */
+const JSON_FORBIDDEN_CONTROL = /[\u0000-\u0008\u000B\u000E-\u001F]/;
+/** Store JSON nests a handful of levels; deeper nesting is refused before JSON.parse builds it. */
+export const MAX_JSON_DEPTH = 64;
+
+/** Whether `text`'s arrays and objects nest deeper than `max`, ignoring brackets inside strings. */
+export function nestsDeeperThan(text: string, max: number): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (inString) {
+      if (code === 0x5c) index += 1; // backslash: skip the escaped character
+      else if (code === 0x22) inString = false;
+    } else if (code === 0x22) {
+      inString = true;
+    } else if (code === 0x7b || code === 0x5b) {
+      depth += 1;
+      if (depth > max) return true;
+    } else if (code === 0x7d || code === 0x5d) {
+      depth -= 1;
+    }
+  }
+  return false;
+}
 
 export const defaultFetcher: Fetcher = (url) =>
   fetch(url, {
@@ -33,27 +67,28 @@ export async function readBounded(response: Response, limit: number): Promise<st
     return "";
   }
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  // Chunks are copied into one growing buffer as they arrive: keeping each chunk object would let a
+  // body sent in tiny chunks cost far more memory than its byte count.
+  let bytes = new Uint8Array(Math.min(limit, 64 * 1024));
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
       break;
     }
-    total += value.byteLength;
-    if (total > limit) {
+    if (total + value.byteLength > limit) {
       await reader.cancel();
       throw new FetchFailure("body_too_large", false);
     }
-    chunks.push(value);
+    if (total + value.byteLength > bytes.byteLength) {
+      const grown = new Uint8Array(Math.min(limit, Math.max(bytes.byteLength * 2, total + value.byteLength)));
+      grown.set(bytes.subarray(0, total));
+      bytes = grown;
+    }
+    bytes.set(value, total);
+    total += value.byteLength;
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
 /**
@@ -61,7 +96,7 @@ export async function readBounded(response: Response, limit: number): Promise<st
  * dropped connection or body) back the whole store off; other 4xx statuses and oversized bodies
  * fail only this read.
  */
-export async function fetchStoreBody(fetcher: Fetcher, url: string): Promise<string> {
+export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
   let response: Response;
   try {
     response = await fetcher(url);
@@ -81,11 +116,11 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string): Promise<str
   }
   let body: string;
   try {
-    body = await readBounded(response, MAX_BODY_BYTES);
+    body = await readBounded(response, limit);
   } catch (error) {
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
-  if (!body.trimStart().startsWith("{")) {
+  if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body) || nestsDeeperThan(body, MAX_JSON_DEPTH)) {
     // A challenge or login page instead of the store's JSON.
     throw new FetchFailure("non_json_body", true);
   }
@@ -516,11 +551,16 @@ export async function refreshBucket(
 
   const chunks = chunk(message.productIds, adapter.maxBatch);
   const fetched: { url: string; body: string }[] = [];
+  let budget = MAX_BUCKET_BYTES;
   try {
     for (const productIds of chunks) {
       const url = adapter.batchUrl(productIds, region);
       outcome.storeCalls += 1;
-      fetched.push({ url, body: await fetchStoreBody(fetcher, url) });
+      // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
+      const body = await fetchStoreBody(fetcher, url, Math.min(MAX_BATCH_READ_BYTES, budget));
+      // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
+      budget -= body.length;
+      fetched.push({ url, body });
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {
@@ -535,6 +575,8 @@ export async function refreshBucket(
   }
   const fetchedAt = now();
   // The request scope is part of the hash: the same bytes for a different id list are not "unchanged".
+  // One serialized copy at a time: with the batch caps and no raw controls (which would escape 6x),
+  // bodies + JSON + UTF-8 bytes peak well under the isolate limit.
   const bodyHash = await sha256Hex(JSON.stringify(fetched));
   outcome.productsChecked = message.productIds.length;
 

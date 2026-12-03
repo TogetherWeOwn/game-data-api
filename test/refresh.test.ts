@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { bucketCheckKey, bucketOf, BUCKETS, CYCLE_HOURS, DAY_MS, HOUR_MS, sha256Hex } from "../src/prices/engine";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
 import { priceHandlers } from "../src/prices/read";
-import { applyOffers, KeyedSteamWebApiRead, refreshBucket, type Fetcher } from "../src/prices/refresh";
+import { applyOffers, KeyedSteamWebApiRead, MAX_BATCH_READ_BYTES, refreshBucket, type Fetcher } from "../src/prices/refresh";
 import type { PricedOffer } from "../src/prices/types";
 import { dueBucketMessages, runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
@@ -98,6 +98,27 @@ describe("refreshBucket", () => {
     expect(raw).not.toBeNull();
     const archived = await raw!.json<{ url: string; body: string }[]>();
     expect(JSON.parse(archived[0].body)["620"].data.price_overview.final).toBe(499);
+  });
+
+  it("bounds a bucket's bodies by a shared budget, not per read", async () => {
+    // Five one-id reads of 1.9 MiB each: every read fits the 2 MiB batch-read cap, but the fifth
+    // exceeds what is left of the bucket's 8 MiB budget and fails before it is buffered.
+    const calls: string[] = [];
+    const big = "{" + " ".repeat(1.9 * 1024 * 1024);
+    const oneByOne = { ...steamAdapter, maxBatch: 1 };
+    await expect(
+      refreshBucket(env, oneByOne, message(ids, "us", 950), fetcherFor(big, calls), () => t0 + 20 * HOUR_MS),
+    ).rejects.toThrow("body_too_large");
+    expect(calls).toHaveLength(5);
+  });
+
+  it("caps each batch read at 2 MiB", async () => {
+    const calls: string[] = [];
+    const over = "{" + " ".repeat(MAX_BATCH_READ_BYTES);
+    await expect(
+      refreshBucket(env, steamAdapter, message(ids, "us", 951), fetcherFor(over, calls), () => t0 + 21 * HOUR_MS),
+    ).rejects.toThrow("body_too_large");
+    expect(calls).toHaveLength(1);
   });
 
   it("ignores a read older than the stored change", async () => {
