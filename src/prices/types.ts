@@ -137,8 +137,11 @@ export interface ListingAdapter extends AdapterBase {
   /**
    * `next` lists follow-up requests found while reading this page (continuation tokens, or an
    * index slice over its hit cap split into smaller slices); they run in the same sweep.
+   *
+   * `fetchedAt` is when the response was read (epoch ms); stores whose answer is a price timeline
+   * (2Game) price that moment, so the written price matches the observation time.
    */
-  parseListing(body: string, region: Region, entry: PlanEntry): ListingParse;
+  parseListing(body: string, region: Region, entry: PlanEntry, fetchedAt?: number): ListingParse;
   /** How often a full sweep of every region starts. */
   sweepEveryMs: number;
   /** Required for listing stores: their whole route is gated by it. */

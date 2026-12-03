@@ -5,34 +5,74 @@ import { importStoreGames, resolveExternalGameId } from "../../src/catalog/repos
 import { resolveCatalogGames } from "../../src/stores/catalog-map";
 import { twoGameTitleSlug } from "../../src/stores/twogame/parse";
 
+const steam = async (id: string) => (await resolveExternalGameId(env.DB, "steam", id))!;
+const gog = async (id: string) => (await resolveExternalGameId(env.DB, "gog", id))!;
+const merge = (from: string, into: string) => env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?").bind(into, from).run();
+
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   await importStoreGames(env.DB, "steam", [
     { external_id: "4231820", name: "Castlevania: Belmont’s Curse" },
     { external_id: "3751260", name: "The Blood of Dawnwalker" },
+    { external_id: "20001", name: "Old Title" },
+    { external_id: "20002", name: "Chain A" },
+    { external_id: "20003", name: "Chain B" },
+    { external_id: "20004", name: "Chain C" },
+    { external_id: "20005", name: "Loop A" },
+    { external_id: "20006", name: "Loop B" },
   ]);
   await importStoreGames(env.DB, "gog", [{ external_id: "1207666", name: "Absolum" }]);
 });
 
 describe("reseller products to catalog games", () => {
-  it("maps by Steam app id first, then by exact title slug, and leaves the rest unmapped", async () => {
-    const castlevania = await resolveExternalGameId(env.DB, "steam", "4231820");
-    const absolum = await resolveExternalGameId(env.DB, "gog", "1207666");
+  it("maps by Steam app id first, then by current title, and leaves the rest unmapped", async () => {
     const mapped = await resolveCatalogGames(env.DB, [
-      { productId: "castlevania-belmonts-curse-pc", steamAppId: "4231820", title: "Something Else Entirely" },
-      { productId: "ztorm-87225", title: twoGameTitleSlug("absolum-steam-key") },
+      { productId: "castlevania-belmonts-curse-pc", steamAppId: "4231820", title: "Absolum" },
+      { productId: "ztorm-87225", title: twoGameTitleSlug("absolum-steam-key")! },
+      { productId: "ztorm-1", title: "ABSOLUM" },
       { productId: "dead-by-daylight-gold-edition", title: "Dead by Daylight - Gold Edition" },
       { productId: "unknown-steam", steamAppId: "999999999" },
     ]);
-    expect(castlevania).not.toBeNull();
-    expect(Object.fromEntries(mapped)).toEqual({ "castlevania-belmonts-curse-pc": castlevania, "ztorm-87225": absolum });
+    expect(Object.fromEntries(mapped)).toEqual({
+      "castlevania-belmonts-curse-pc": await steam("4231820"),
+      "ztorm-87225": await gog("1207666"),
+      "ztorm-1": await gog("1207666"),
+    });
   });
 
-  it("answers for the game a match was merged into", async () => {
-    const from = (await resolveExternalGameId(env.DB, "steam", "3751260"))!;
-    const into = (await resolveExternalGameId(env.DB, "gog", "1207666"))!;
-    await env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?").bind(into, from).run();
-    const mapped = await resolveCatalogGames(env.DB, [{ productId: "the-blood-of-dawnwalker-pc", steamAppId: "3751260" }]);
-    expect(mapped.get("the-blood-of-dawnwalker-pc")).toBe(into);
+  it("pools a product's hints: Steam evidence wins over any title, conflicting Steam ids map nothing", async () => {
+    const mapped = await resolveCatalogGames(env.DB, [
+      { productId: "p", steamAppId: "4231820" },
+      { productId: "p", title: "Absolum" },
+      { productId: "q", steamAppId: "4231820" },
+      { productId: "q", steamAppId: "3751260" },
+      { productId: "q", title: "Absolum" },
+    ]);
+    expect(Object.fromEntries(mapped)).toEqual({ p: await steam("4231820") });
+  });
+
+  it("does not match a title another game used before it was renamed", async () => {
+    const renamed = await steam("20001");
+    await importStoreGames(env.DB, "steam", [{ external_id: "20001", name: "New Title" }]);
+    await importStoreGames(env.DB, "gog", [{ external_id: "30001", name: "Old Title" }]);
+    // "old-title" still points at the renamed game in game_slugs; the current "Old Title" is another game.
+    const mapped = await resolveCatalogGames(env.DB, [{ productId: "x", title: "Old Title" }, { productId: "y", title: "old-title" }]);
+    expect(mapped.get("x")).toBe(await gog("30001"));
+    expect(mapped.get("x")).not.toBe(renamed);
+    expect(mapped.get("y")).not.toBe(renamed);
+  });
+
+  it("follows a merge chain to its end and leaves a merge cycle unmapped", async () => {
+    const [a, b, c] = [await steam("20002"), await steam("20003"), await steam("20004")];
+    await merge(a, b);
+    await merge(b, c);
+    const [x, y] = [await steam("20005"), await steam("20006")];
+    await merge(x, y);
+    await merge(y, x);
+    const mapped = await resolveCatalogGames(env.DB, [
+      { productId: "chain", steamAppId: "20002" },
+      { productId: "loop", steamAppId: "20005" },
+    ]);
+    expect(Object.fromEntries(mapped)).toEqual({ chain: c });
   });
 });

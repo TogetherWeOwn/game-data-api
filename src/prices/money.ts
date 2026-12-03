@@ -109,7 +109,7 @@ export function displayToMinor(formatted: string, currency: string): number | nu
  */
 export function decimalTextToMinor(text: string, currency: string): number | null {
   const exponent = currencyExponent(currency);
-  const parts = /^(\d{1,15})(?:\.(\d{1,6}))?$/.exec(text);
+  const parts = /^(\d{1,16})(?:\.(\d{1,12}))?$/.exec(text);
   if (exponent === null || parts === null) {
     return null;
   }

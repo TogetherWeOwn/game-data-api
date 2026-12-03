@@ -43,6 +43,9 @@ describe("2game money", () => {
     expect(decimalTextToMinor("1,99", "EUR")).toBeNull();
     expect(decimalTextToMinor("1e3", "USD")).toBeNull();
     expect(decimalTextToMinor("1.00", "XXX")).toBeNull();
+    expect(decimalTextToMinor("1000000000000000", "JPY")).toBe(1e15);
+    expect(decimalTextToMinor("1.0000000", "USD")).toBe(100);
+    expect(decimalTextToMinor("90071992547409.92", "USD")).toBeNull();
   });
 });
 
@@ -130,7 +133,61 @@ describe("2game shards", () => {
     const result = parse(bad, "us");
     expect(result.rejected).toEqual([{ productId: "06ad56bf-5267-4451-8262-d6a0f2b9a36e", reason: 'unreadable price "39,99"' }]);
     expect(result.offers).toHaveLength(8);
-    expect(parse(usShard, "us", 1_900_000_000_000).rejected.filter((entry) => entry.reason === "no price segment covers now")).toHaveLength(7);
+  });
+
+  it("refuses a shard whose embedded release differs, or read outside its validity window", () => {
+    const other = structuredClone(usShard);
+    other.prices.release.manifestSha256 = "f".repeat(64);
+    expect(parse(other, "us").rejected[0].reason).toBe("shard is not the requested release");
+    // Past the horizon the book says nothing, not even which products are unsold.
+    const late = parse(usShard, "us", 1_900_000_000_000);
+    expect(late.offers).toEqual([]);
+    expect(late.rejected).toEqual([{ productId: "2game:us:shard:34", reason: "shard read outside its validity window" }]);
+    expect(parse(usShard, "us", 1_796_255_000_000).rejected[0].reason).toBe("shard read outside its validity window");
+  });
+
+  it("refuses overlapping or empty price windows rather than picking one by order", () => {
+    const id = "01aed71a-9b81-4337-88fe-49ff20b0a269";
+    const overlap = structuredClone(usShard);
+    const segments = (overlap.prices.parents[id] as { choices: { segments: { from: number; until: number }[] }[] }).choices[0].segments;
+    segments[1].from = segments[0].until - 60;
+    expect(parse(overlap, "us").rejected).toEqual([{ productId: id, reason: "overlapping price windows" }]);
+    segments[1].from = segments[1].until;
+    expect(parse(overlap, "us").rejected).toEqual([{ productId: id, reason: "segment with an empty time window" }]);
+  });
+
+  it("ends a sale at the first price change, through windows that repeat it", () => {
+    const id = "01aed71a-9b81-4337-88fe-49ff20b0a269";
+    const split = structuredClone(usShard);
+    type Seg = { from: number; until: number; price: string; compareAt: string | null };
+    const parent = split.prices.parents[id] as { choices: { segments: Seg[] }[] };
+    const [sale, after] = parent.choices[0].segments;
+    const middle = 1_796_300_000;
+    parent.choices[0].segments = [{ ...sale, until: middle }, { ...sale, from: middle }, after];
+    expect(priced(parse(split, "us"), id).saleEndsAt).toBe(SALE_ENDS);
+    // A last discounted window that stops before the horizon ends the sale there.
+    parent.choices[0].segments = [sale];
+    expect(priced(parse(split, "us"), id).saleEndsAt).toBe(SALE_ENDS);
+  });
+
+  it("breaks a tie between equally cheap choices by choice id, not by response order", () => {
+    const id = "0f576434-7492-443f-82c5-2068431abd7c";
+    const tie = structuredClone(usShard);
+    type Choice = { childId: string; segments: { compareAt: string | null }[] };
+    const parent = tie.prices.parents[id] as { choices: Choice[] };
+    parent.choices[1].segments[0].compareAt = "24.99";
+    const first = priced(parse(tie, "us"), id);
+    parent.choices.reverse();
+    expect(priced(parse(tie, "us"), id)).toEqual(first);
+    const lowest = [...parent.choices].sort((a, b) => (a.childId < b.childId ? -1 : 1))[0];
+    expect(first.initialMinor).toBe(lowest.segments[0].compareAt === "24.99" ? 2499 : 1999);
+  });
+
+  it("prices the moment the runner read the response", () => {
+    if (twoGameAdapter.mode !== "listing") throw new Error("listing adapter");
+    const entry = twoGameShardEntry(region("us"), RELEASE, 34);
+    const read = twoGameAdapter.parseListing(JSON.stringify(usShard), region("us"), entry, AFTER_SALE);
+    expect(read.offers.find((offer) => offer.productId === "01aed71a-9b81-4337-88fe-49ff20b0a269")).toMatchObject({ finalMinor: 999 });
   });
 });
 
@@ -150,8 +207,9 @@ describe("2game catalog hints", () => {
     const slug = twoGameSlugFromLocation("https://www.2game.com/en-us/product/absolum-steam-key");
     expect(slug).toBe("absolum-steam-key");
     expect(twoGameTitleSlug(slug!)).toBe("absolum");
-    expect(twoGameTitleSlug("mahjong-city-dynasty-key")).toBe("mahjong-city-dynasty");
-    expect(twoGameTitleSlug("some-game-steam-key-88768")).toBe("some-game");
+    // Only the storefront's `-steam-key` suffix is stripped; "Escape Key" stays no hint at all.
+    expect(twoGameTitleSlug("escape-key")).toBeNull();
+    expect(twoGameTitleSlug("some-game-steam-key-88768")).toBeNull();
     expect(twoGameSlugFromLocation("https://evil.example/en-us/product/x")).toBeNull();
     expect(twoGameSlugFromLocation(null)).toBeNull();
   });

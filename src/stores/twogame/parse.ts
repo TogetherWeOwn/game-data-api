@@ -67,6 +67,9 @@ function readSegment(value: unknown, currency: string): Segment | string {
   if (segment === null || !Number.isSafeInteger(segment.from) || !Number.isSafeInteger(segment.until)) {
     return "segment without a time window";
   }
+  if ((segment.from as number) >= (segment.until as number)) {
+    return "segment with an empty time window";
+  }
   const priceMinor = typeof segment.price === "string" ? decimalTextToMinor(segment.price, currency) : null;
   if (priceMinor === null) {
     return `unreadable price ${JSON.stringify(segment.price)}`;
@@ -82,17 +85,19 @@ function readSegment(value: unknown, currency: string): Segment | string {
 }
 
 interface Current {
+  /** The store's id for the purchasable choice; breaks ties between equally cheap choices. */
+  childId: string;
   finalMinor: number;
   initialMinor: number;
-  /** epoch ms; null = no discount; undefined = discounted but the book's horizon hides the end. */
+  /** epoch ms; null = no discount; undefined = discounted past the book's horizon (end not known). */
   saleEndsAt: number | null | undefined;
 }
 
-/** The choice's segment in force at `nowSec`, or why there is none. */
-function currentOfChoice(value: unknown, currency: string, nowSec: number): Current | string | null {
+/** The choice's price in force at `nowSec` (null when no window covers it), or why it is unreadable. */
+function currentOfChoice(value: unknown, currency: string, nowSec: number, horizonSec: number): Current | string | null {
   const choice = object(value);
-  if (choice === null || !Array.isArray(choice.segments)) {
-    return "choice without segments";
+  if (choice === null || typeof choice.childId !== "string" || !Array.isArray(choice.segments)) {
+    return "choice without an id or segments";
   }
   const segments: Segment[] = [];
   for (const raw of choice.segments) {
@@ -102,27 +107,48 @@ function currentOfChoice(value: unknown, currency: string, nowSec: number): Curr
     }
     segments.push(segment);
   }
-  const current = segments.find((segment) => segment.from <= nowSec && nowSec < segment.until);
-  if (current === undefined) {
+  segments.sort((a, b) => a.from - b.from);
+  for (let index = 1; index < segments.length; index += 1) {
+    if (segments[index].from < segments[index - 1].until) {
+      return "overlapping price windows";
+    }
+  }
+  const at = segments.findIndex((segment) => segment.from <= nowSec && nowSec < segment.until);
+  if (at === -1) {
     return null;
   }
+  const current = segments[at];
   const initialMinor = current.compareAtMinor ?? current.priceMinor;
   if (initialMinor < current.priceMinor) {
     return `compare-at ${initialMinor} below price ${current.priceMinor}`;
   }
   let saleEndsAt: number | null | undefined = null;
   if (initialMinor > current.priceMinor) {
-    // A later segment means the store already knows when this price stops.
-    saleEndsAt = segments.some((segment) => segment.from >= current.until) ? current.until * 1000 : undefined;
+    // The sale runs through every following window that touches it with the same prices.
+    let last = at;
+    while (
+      last + 1 < segments.length &&
+      segments[last + 1].from === segments[last].until &&
+      segments[last + 1].priceMinor === current.priceMinor &&
+      (segments[last + 1].compareAtMinor ?? segments[last + 1].priceMinor) === initialMinor
+    ) {
+      last += 1;
+    }
+    // A run cut off by the book's horizon has not told us its end yet.
+    saleEndsAt = segments[last].until >= horizonSec ? undefined : segments[last].until * 1000;
   }
-  return { finalMinor: current.priceMinor, initialMinor, saleEndsAt };
+  return { childId: choice.childId, finalMinor: current.priceMinor, initialMinor, saleEndsAt };
 }
 
 function discountPercent(initialMinor: number, finalMinor: number): number {
   return initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
 }
 
-function parseParent(productId: string, value: unknown, region: Region, nowSec: number): Offer | string {
+function cheaper(a: Current, b: Current): boolean {
+  return a.finalMinor !== b.finalMinor ? a.finalMinor < b.finalMinor : a.childId < b.childId;
+}
+
+function parseParent(productId: string, value: unknown, region: Region, nowSec: number, horizonSec: number): Offer | string {
   const parent = object(value);
   if (parent === null || parent.parentId !== productId) {
     return "entry does not name its own parent id";
@@ -134,14 +160,15 @@ function parseParent(productId: string, value: unknown, region: Region, nowSec: 
     return `unknown status ${JSON.stringify(parent.status)}`;
   }
   // Several choices are the same game for different platforms or regions; the store's cards show
-  // the lowest ("From $x"), and so do we.
+  // the lowest ("From $x"), and so do we. Equal prices fall to the lowest choice id, so the
+  // choice order in the response never changes what we write.
   let best: Current | null = null;
   for (const choice of parent.choices) {
-    const current = currentOfChoice(choice, region.currency, nowSec);
+    const current = currentOfChoice(choice, region.currency, nowSec, horizonSec);
     if (typeof current === "string") {
       return current;
     }
-    if (current !== null && (best === null || current.finalMinor < best.finalMinor)) {
+    if (current !== null && (best === null || cheaper(current, best))) {
       best = current;
     }
   }
@@ -162,18 +189,31 @@ function parseParent(productId: string, value: unknown, region: Region, nowSec: 
   };
 }
 
-/** One shard of the price book, read at `nowMs`. */
-export function parseTwoGameShard(body: string, region: Region, entry: PlanEntry, nowMs: number): ParseResult {
+/** One shard of the price book, priced at `fetchedAtMs` (when the response was read). */
+export function parseTwoGameShard(body: string, region: Region, entry: PlanEntry, fetchedAtMs: number): ParseResult {
   const where = shardOfUrl(entry.url);
   const page = object(parseJson(body));
   const prices = object(page?.prices);
   const scope = object(prices?.scope);
+  const release = object(prices?.release);
   const failure = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId: entry.key, reason }] });
   if (where === null) {
     return failure("not a shard url");
   }
-  if (page === null || prices === null || prices.status !== "ok" || page.release !== where.release) {
+  if (
+    page === null || prices === null || prices.status !== "ok" ||
+    page.release !== where.release || release?.manifestSha256 !== where.release
+  ) {
     return failure("shard is not the requested release");
+  }
+  const nowSec = Math.floor(fetchedAtMs / 1000);
+  const { generatedAt, horizonUntil } = release;
+  if (!Number.isSafeInteger(generatedAt) || !Number.isSafeInteger(horizonUntil)) {
+    return failure("shard without a validity window");
+  }
+  // Outside its window the book says nothing about now, not even which products are unsold.
+  if (nowSec < (generatedAt as number) || nowSec >= (horizonUntil as number)) {
+    return failure("shard read outside its validity window");
   }
   if (scope?.currency !== region.currency || scope?.store !== region.code.toUpperCase()) {
     return failure(`shard scope ${JSON.stringify(scope?.store)}/${JSON.stringify(scope?.currency)}`);
@@ -183,13 +223,12 @@ export function parseTwoGameShard(body: string, region: Region, entry: PlanEntry
     return failure("shard without parents");
   }
   const result: ParseResult = { offers: [], rejected: [] };
-  const nowSec = Math.floor(nowMs / 1000);
   for (const [productId, value] of Object.entries(parents)) {
     if (!TWOGAME_PRODUCT_ID.test(productId) || twoGameShardOf(productId) !== where.shard) {
       result.rejected.push({ productId, reason: "id does not belong in this shard" });
       continue;
     }
-    const offer = parseParent(productId, value, region, nowSec);
+    const offer = parseParent(productId, value, region, nowSec, horizonUntil as number);
     if (typeof offer === "string") {
       result.rejected.push({ productId, reason: offer });
     } else {
@@ -236,10 +275,11 @@ export function twoGameSlugFromLocation(location: string | null): string | null 
 }
 
 /**
- * A product slug without the storefront's key suffix: `absolum-steam-key` → `absolum`. Of 4,983
- * en-us sitemap products (2026-12-03), 4,865 end `-steam-key`, most others `-key`, and a few add
- * a de-duplicating `-key-<n>`.
+ * A title hint from a redirect slug, used only when no real title is known: the slug minus the
+ * storefront's `-steam-key` suffix (4,865 of 4,983 en-us sitemap products, 2026-12-03). Other
+ * endings (`-key`, `-key-<n>`) can be part of the title or a de-duplicator, so they give no hint.
  */
-export function twoGameTitleSlug(slug: string): string {
-  return slug.replace(/-(?:steam-)?key(?:-[0-9a-f]{1,12})?$/, "");
+export function twoGameTitleSlug(slug: string): string | null {
+  const match = /^([a-z0-9][a-z0-9-]*)-steam-key$/.exec(slug);
+  return match?.[1] ?? null;
 }

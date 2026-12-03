@@ -22,9 +22,9 @@ export const twoGameAdapter: ListingAdapter = {
   productIdPattern: TWOGAME_PRODUCT_ID,
   productUrl: twoGameProductUrl,
   listingPlan: (region) => [twoGameManifestEntry(region)],
-  parseListing(body, region, entry): ParseResult & { next?: ReturnType<typeof twoGameShardPlan> } {
+  parseListing(body, region, entry, fetchedAt): ParseResult & { next?: ReturnType<typeof twoGameShardPlan> } {
     if (shardOfUrl(entry.url) !== null) {
-      return parseTwoGameShard(body, region, entry, Date.now());
+      return parseTwoGameShard(body, region, entry, fetchedAt ?? Date.now());
     }
     const manifest = parseTwoGameManifest(body);
     if (manifest === null) {
