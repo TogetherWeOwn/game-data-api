@@ -72,6 +72,7 @@ jobs:
           INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
           INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
           INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
+          INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
         run: |
           : "${CLOUDFLARE_ACCOUNT_ID:?Configure CLOUDFLARE_ACCOUNT_ID in the staging environment}"
           : "${CLOUDFLARE_API_TOKEN:?Configure CLOUDFLARE_API_TOKEN in the staging environment}"
@@ -85,7 +86,7 @@ jobs:
           secrets_file="$(mktemp "$RUNNER_TEMP/worker-secrets.XXXXXX.json")"
           trap 'rm -f -- "$secrets_file"' EXIT
           jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_IMAGE_SIGNING_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
-              INGEST_TICKET_SECRET, INGEST_KEY_EPIC, INGEST_KEY_GMG, INGEST_KEY_BATTLENET}
+              INGEST_TICKET_SECRET, INGEST_KEY_EPIC, INGEST_KEY_GMG, INGEST_KEY_BATTLENET, INGEST_KEY_HUMBLE}
             | with_entries(select(.value != null and .value != ""))' > "$secrets_file"
           npx --no-install wrangler d1 migrations apply DB --env staging --remote
           npx --no-install wrangler deploy --env staging --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file"
