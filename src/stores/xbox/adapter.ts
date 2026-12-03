@@ -1,4 +1,4 @@
-import type { BatchAdapter, CanaryResult, PlanEntry, PricedOffer, Region } from "../../prices/types";
+import { FetchFailure, type BatchAdapter, type CanaryResult, type PlanEntry, type PricedOffer, type Region } from "../../prices/types";
 import { HOUR_MS, MIN_PARSE_RATE } from "../shared";
 import { parseDisplayCatalog, parseEmeraldBrowse } from "./parse";
 import {
@@ -56,9 +56,10 @@ export const xboxAdapter = {
     const sentSkip = entrySkip(entry);
     const continuation =
       position === null || sentSkip === null ? null : nextContinuation(page.continuation, position.page, sentSkip);
-    if (continuation === "page_cap") {
-      // Reported as an anomaly so the runner's health record shows it; the chain stops here.
-      return { offers: page.offers, rejected: [...page.rejected, { productId: "*", reason: "page_cap" }], total: page.total };
+    if (continuation === "page_cap" || continuation === "invalid") {
+      // The sweep cannot finish: fail this page so the runner records it and alerts (a `broken_`
+      // signal is not retried), instead of reporting a truncated sweep as a good one.
+      throw new FetchFailure(`broken_continuation_${continuation}`, false);
     }
     const next =
       position !== null && continuation !== null ? [emeraldBrowseEntry(position.listing, market, continuation)] : undefined;

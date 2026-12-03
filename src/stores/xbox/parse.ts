@@ -57,10 +57,18 @@ export function parseDisplayCatalog(body: string, productIds: readonly string[],
     return result;
   }
 
+  // A record we cannot identify might be any requested product: none of the unmatched ids can
+  // then be called unavailable.
+  if (products.some((product) => !isRecord(product) || typeof product.ProductId !== "string")) {
+    for (const productId of productIds) {
+      result.rejected.push({ productId, reason: "malformed_body" });
+    }
+    return result;
+  }
   const requested = new Set(productIds);
   const seen = new Set<string>();
-  for (const product of products) {
-    if (!isRecord(product) || typeof product.ProductId !== "string") {
+  for (const product of products as Record<string, unknown>[]) {
+    if (typeof product.ProductId !== "string") {
       continue;
     }
     const productId = product.ProductId;
@@ -98,7 +106,11 @@ function parseCatalogProduct(productId: string, product: Record<string, unknown>
       return "malformed_availabilities";
     }
     for (const availability of sku.Availabilities) {
-      if (!isRecord(availability) || !Array.isArray(availability.Actions)) {
+      if (
+        !isRecord(availability) ||
+        !Array.isArray(availability.Actions) ||
+        !availability.Actions.every((action) => typeof action === "string")
+      ) {
         return "malformed_availabilities";
       }
       if (price === undefined && availability.Actions.includes("Purchase")) {
@@ -130,20 +142,34 @@ function parseCatalogProduct(productId: string, product: Record<string, unknown>
   return pricedOffer(productId, market.currency, Math.max(list, msrp), sale, meta);
 }
 
-/** Emerald's `MM/DD/YYYY HH:mm:ss` UTC timestamps; null for the open-ended sentinel or garbage. */
-export function parseEmeraldDate(value: unknown): number | null {
+/**
+ * Emerald's `MM/DD/YYYY HH:mm:ss` UTC timestamps. null only for Microsoft's open-ended sentinel
+ * (year 9998); undefined for a missing or impossible date, so the engine keeps a known end
+ * instead of clearing it.
+ */
+export function parseEmeraldDate(value: unknown): number | null | undefined {
   if (typeof value !== "string") {
-    return null;
+    return undefined;
   }
   const match = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2})$/.exec(value);
   if (match === null) {
-    return null;
+    return undefined;
   }
   const [, month, day, year, hour, minute, second] = match.map(Number);
   if (year >= OPEN_ENDED_YEAR) {
     return null;
   }
-  return Date.UTC(year, month - 1, day, hour, minute, second);
+  const time = Date.UTC(year, month - 1, day, hour, minute, second);
+  const date = new Date(time);
+  // Date.UTC rolls 02/30 into March; only a date that reads back unchanged is real.
+  const real =
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day &&
+    date.getUTCHours() === hour &&
+    date.getUTCMinutes() === minute &&
+    date.getUTCSeconds() === second;
+  return real ? time : undefined;
 }
 
 export interface EmeraldPage extends ParseResult {
@@ -175,6 +201,7 @@ export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPag
 
   for (const summary of json.productSummaries) {
     if (!isRecord(summary) || typeof summary.productId !== "string") {
+      page.rejected.push({ productId: "?", reason: "malformed_summary" });
       continue;
     }
     const productId = summary.productId;
@@ -199,7 +226,8 @@ function parseEmeraldSummary(productId: string, summary: Record<string, unknown>
     meta.subscriptions = [...new Set(passes)].sort();
   }
   const prices = isRecord(summary.specificPrices) ? summary.specificPrices.purchaseable : undefined;
-  if (!Array.isArray(prices)) {
+  // Every entry must be readable before "no public offer" can mean the product is not sold.
+  if (!Array.isArray(prices) || !prices.every((entry) => isRecord(entry) && isRecord(entry.eligibilityInfo))) {
     return "malformed_prices";
   }
   const offer = prices.find(

@@ -1,9 +1,10 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { migrate } from "../helpers";
 import indexXml from "../fixtures/xbox/sitemap-index.xml?raw";
 import pdpXml from "../fixtures/xbox/sitemap-pdp-en-US.xml?raw";
 import { manifestKey, type ProductManifest } from "../../src/prices/engine";
-import { FetchFailure } from "../../src/prices/types";
+import { getStoreHealth, isBackingOff } from "../../src/prices/health";
 import {
   MIN_XBOX_PRODUCTS,
   parseSitemapIndex,
@@ -12,6 +13,10 @@ import {
   SitemapIdScanner,
   XBOX_SITEMAP_INDEX,
 } from "../../src/stores/xbox/seed";
+
+beforeAll(async () => {
+  await migrate();
+});
 
 function gzip(text: string): ReadableStream<Uint8Array> {
   const bytes = new TextEncoder().encode(text);
@@ -85,7 +90,10 @@ describe("Xbox seed", () => {
     expect(manifest.store).toBe("xbox");
     expect(manifest.productIds).toHaveLength(half * 2 + 3);
     expect(manifest.productIds).toContain("9MV3MNP9K5VD");
-    expect(manifest.sources).toEqual([{ listing: "sitemap:en-US", pages: 2, added: half * 2 + 3 }]);
+    expect(manifest.sources).toEqual([
+      { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-0.xml.gz", pages: 1, added: half + 3 },
+      { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz", pages: 1, added: half * 2 },
+    ]);
     expect(await env.DATA.head("manifests/xbox/2026-12-03.json")).not.toBeNull();
   });
 
@@ -133,12 +141,43 @@ describe("Xbox seed", () => {
 
   it("refuses an oversized index without buffering it", async () => {
     const huge = `<sitemapindex>${"x".repeat(3 * 1024 * 1024)}</sitemapindex>`;
-    await expect(seedXboxFromSitemaps(env, async () => new Response(huge), () => 0)).rejects.toMatchObject({
+    expect(await seedXboxFromSitemaps(env, async () => new Response(huge), () => 0)).toMatchObject({
+      result: "failed",
       signal: "body_too_large",
     });
   });
 
   it("fails the run on a missing sitemap file instead of publishing a partial list", async () => {
-    await expect(seedXboxFromSitemaps(env, fetcherFor({}), () => 0)).rejects.toBeInstanceOf(FetchFailure);
+    expect(await seedXboxFromSitemaps(env, fetcherFor({}), () => 0)).toMatchObject({ result: "failed", signal: "http_404" });
+  });
+
+  it("holds back a list when the index stops naming a shard the previous list came from", async () => {
+    // The published list names shards 0 and 1; an index naming only shard 0 is unexplained.
+    const onlyFirst = indexXml.replace(/<sitemap>\s*<loc>https:\/\/www\.xbox\.com\/sitemap\/pdp-en-US-sitemap-1[\s\S]*?<\/sitemap>/, "");
+    const result = await seedXboxFromSitemaps(
+      env,
+      async (url) =>
+        url === XBOX_SITEMAP_INDEX ? new Response(onlyFirst) : new Response(gzip(bigSitemap(MIN_XBOX_PRODUCTS * 2))),
+      () => Date.UTC(2026, 11, 8),
+    );
+    expect(result).toMatchObject({ result: "failed", signal: "shard_missing" });
+  });
+
+  it("records a blocked read as a store block, then waits out the back-off", async () => {
+    const blocked = await seedXboxFromSitemaps(env, async () => new Response("slow down", { status: 429 }), () => Date.UTC(2026, 11, 9));
+    expect(blocked).toMatchObject({ result: "failed", signal: "http_429" });
+    const health = await getStoreHealth(env.DB, "xbox");
+    expect(isBackingOff(health, Date.UTC(2026, 11, 9) + 60_000)).toBe(true);
+    let calls = 0;
+    const skipped = await seedXboxFromSitemaps(
+      env,
+      async () => {
+        calls += 1;
+        return new Response(indexXml);
+      },
+      () => Date.UTC(2026, 11, 9) + 60_000,
+    );
+    expect(skipped).toEqual({ result: "skipped", reason: "store_backing_off" });
+    expect(calls).toBe(0);
   });
 });

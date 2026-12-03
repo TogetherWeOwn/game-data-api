@@ -46,8 +46,8 @@ describe("Xbox emerald plan", () => {
     const ct = token({ HasMore: true, SkipCount: 58, TotalCount: 2769, PreviousPageProductIds: ["9NJ6F163VF8C"] });
     const next = nextContinuation(ct, 1, 29);
     expect(next).toEqual({ page: 2, token: ct });
-    expect(next).not.toBe("page_cap");
-    const entry = emeraldBrowseEntry("sale", US, next === null || next === "page_cap" ? undefined : next);
+    if (next === null || typeof next === "string") throw new Error(`expected a continuation, got ${next}`);
+    const entry = emeraldBrowseEntry("sale", US, next);
     expect(entry.key).toBe("xbox:sale:us:p2");
     expect(body(entry).EncodedCT).toBe(ct);
     expect(entrySkip(entry)).toBe(58);
@@ -55,25 +55,30 @@ describe("Xbox emerald plan", () => {
   });
 
   it("stops at the end, and on a token that would wrap or stand still", () => {
+    // Done: the listing says so, or the skip reached the total.
     expect(nextContinuation(token({ HasMore: false, SkipCount: 2775, TotalCount: 2769 }), 110, 2750)).toBeNull();
     expect(nextContinuation(token({ HasMore: true, SkipCount: 2775, TotalCount: 2769 }), 110, 2750)).toBeNull();
-    expect(nextContinuation(token({ HasMore: true, SkipCount: 25, TotalCount: 2769 }), 5, 125)).toBeNull();
-    expect(nextContinuation(token({ HasMore: true, SkipCount: 125, TotalCount: 2769 }), 5, 125)).toBeNull();
-    expect(nextContinuation("not base64 json", 0, 0)).toBeNull();
+    expect(nextContinuation(undefined, 0, 0)).toBeNull();
+    // More is promised but cannot be followed safely: reported, never silently dropped.
+    expect(nextContinuation(token({ HasMore: true, SkipCount: 25, TotalCount: 2769 }), 5, 125)).toBe("invalid");
+    expect(nextContinuation(token({ HasMore: true, SkipCount: 125, TotalCount: 2769 }), 5, 125)).toBe("invalid");
+    expect(nextContinuation("not base64 json", 0, 0)).toBe("invalid");
     // 1e999 parses to Infinity: not a count.
-    expect(nextContinuation(btoa('{"HasMore":true,"SkipCount":50,"TotalCount":1e999}'), 1, 25)).toBeNull();
-    expect(nextContinuation(token({ HasMore: true, SkipCount: 50.5, TotalCount: 2769 }), 1, 25)).toBeNull();
+    expect(nextContinuation(btoa('{"HasMore":true,"SkipCount":50,"TotalCount":1e999}'), 1, 25)).toBe("invalid");
+    expect(nextContinuation(token({ HasMore: true, SkipCount: 50.5, TotalCount: 2769 }), 1, 25)).toBe("invalid");
   });
 
-  it("stops a chain at the page cap instead of following it", () => {
+  it("fails the page, as broken, at the page cap or on a continuation it cannot follow", () => {
     const ct = token({ HasMore: true, SkipCount: 10_100, TotalCount: 50_000 });
     expect(nextContinuation(ct, EMERALD_MAX_PAGES - 1, 10_000)).toBe("page_cap");
-    const entry = emeraldBrowseEntry("sale", US, { page: EMERALD_MAX_PAGES - 1, token: token({ HasMore: true, SkipCount: 10_000, TotalCount: 50_000 }) });
-    const page = { ...saleUs, channels: { BROWSE: { ...saleUs.channels.BROWSE, encodedCT: ct } } };
-    const result = xboxAdapter.parseHotListing(JSON.stringify(page), US, entry);
-    expect(result.next).toBeUndefined();
-    expect(result.rejected).toContainEqual({ productId: "*", reason: "page_cap" });
-    expect(nextContinuation(undefined, 0, 0)).toBeNull();
+    const atCap = emeraldBrowseEntry("sale", US, { page: EMERALD_MAX_PAGES - 1, token: token({ HasMore: true, SkipCount: 10_000, TotalCount: 50_000 }) });
+    const page = (encodedCT: string) => JSON.stringify({ ...saleUs, channels: { BROWSE: { ...saleUs.channels.BROWSE, encodedCT } } });
+    expect(() => xboxAdapter.parseHotListing(page(ct), US, atCap)).toThrow(
+      expect.objectContaining({ signal: "broken_continuation_page_cap", blocked: false }),
+    );
+    expect(() => xboxAdapter.parseHotListing(page("garbage"), US, emeraldBrowseEntry("sale", US))).toThrow(
+      expect.objectContaining({ signal: "broken_continuation_invalid", blocked: false }),
+    );
   });
 
   it("reads the listing and page back from an entry key", () => {
@@ -129,7 +134,35 @@ describe("Xbox emerald parse", () => {
   it("parses emerald dates and treats year 9998 as open-ended", () => {
     expect(parseEmeraldDate("01/07/2027 09:59:59")).toBe(Date.UTC(2027, 0, 7, 9, 59, 59));
     expect(parseEmeraldDate("12/30/9998 00:00:00")).toBeNull();
-    expect(parseEmeraldDate("soon")).toBeNull();
+    // Missing or impossible dates are unknown (undefined), not "no end" (null).
+    expect(parseEmeraldDate("soon")).toBeUndefined();
+    expect(parseEmeraldDate(undefined)).toBeUndefined();
+    expect(parseEmeraldDate("02/30/2026 10:00:00")).toBeUndefined();
+    expect(parseEmeraldDate("13/01/2026 10:00:00")).toBeUndefined();
+  });
+
+  it("leaves the sale end out when emerald's date is missing, so a known end is kept", () => {
+    const [first, ...rest] = saleUs.productSummaries;
+    const purchaseable = first.specificPrices.purchaseable.map((p) => ({ ...p, endDateUtc: "" }));
+    const body = { ...saleUs, productSummaries: [{ ...first, specificPrices: { ...first.specificPrices, purchaseable } }, ...rest] };
+    const offer = parseEmeraldBrowse(JSON.stringify(body), US).offers.find((o) => o.productId === first.productId);
+    expect(offer).toMatchObject({ status: "priced" });
+    expect(offer).not.toHaveProperty("saleEndsAt");
+  });
+
+  it("counts malformed summaries and price entries as rejections, never as unavailable", () => {
+    const [first, second, ...rest] = saleUs.productSummaries;
+    const body = {
+      ...saleUs,
+      productSummaries: [{ title: "no id" }, null, { ...first, specificPrices: { purchaseable: [null] } }, second, ...rest],
+    };
+    const page = parseEmeraldBrowse(JSON.stringify(body), US);
+    expect(page.rejected).toEqual([
+      { productId: "?", reason: "malformed_summary" },
+      { productId: "?", reason: "malformed_summary" },
+      { productId: first.productId, reason: "malformed_prices" },
+    ]);
+    expect(page.offers.find((o) => o.productId === first.productId)).toBeUndefined();
   });
 });
 
@@ -177,6 +210,23 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
     ]);
   });
 
+  it("rejects every requested id when a record cannot be identified", () => {
+    const madden = catalogUs.Products.find((p) => p.ProductId === "9NJ6F163VF8C");
+    const result = parseDisplayCatalog(JSON.stringify({ Products: [madden, { ProductKind: "Game" }] }), ["9NJ6F163VF8C", "9PN8DW2WTFF8"], US);
+    expect(result.offers).toEqual([]);
+    expect(result.rejected.map((r) => r.reason)).toEqual(["malformed_body", "malformed_body"]);
+  });
+
+  it("rejects actions that are not strings", () => {
+    const product = {
+      ProductId: "9NJ6F163VF8C",
+      DisplaySkuAvailabilities: [{ Availabilities: [{ Actions: [1, null], OrderManagementData: { Price: {} } }] }],
+    };
+    expect(parseDisplayCatalog(JSON.stringify({ Products: [product] }), ["9NJ6F163VF8C"], US).rejected).toEqual([
+      { productId: "9NJ6F163VF8C", reason: "malformed_availabilities" },
+    ]);
+  });
+
   it("ignores products it did not ask for and repeats", () => {
     const madden = catalogUs.Products.find((p) => p.ProductId === "9NJ6F163VF8C");
     const gta = catalogUs.Products.find((p) => p.ProductId === "9PN8DW2WTFF8");
@@ -212,8 +262,10 @@ describe("Xbox adapter", () => {
     const result = xboxAdapter.parseHotListing(JSON.stringify(allJp), JP, first);
     expect(result.next?.map((e) => e.key)).toEqual(["xbox:gamepass:jp:p1"]);
     expect(body(result.next?.[0] as PlanEntry).EncodedCT).toBe(allJp.channels.BROWSE.encodedCT);
-    // The same continuation read back on page 1 does not move forward: stop.
-    expect(xboxAdapter.parseHotListing(JSON.stringify(allJp), JP, result.next?.[0] as PlanEntry).next).toBeUndefined();
+    // The same continuation read back on page 1 does not move forward: a stuck chain, reported.
+    expect(() => xboxAdapter.parseHotListing(JSON.stringify(allJp), JP, result.next?.[0] as PlanEntry)).toThrow(
+      expect.objectContaining({ signal: "broken_continuation_invalid" }),
+    );
   });
 
   it("runs the HOT sweep on sales and Game Pass, without the sale listing where emerald ignores it", () => {

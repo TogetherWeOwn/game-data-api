@@ -162,23 +162,39 @@ export function entrySkip(entry: PlanEntry): number | null {
 export const EMERALD_MAX_PAGES = 400;
 
 /**
- * The continuation to follow after a page that was asked for with `sentSkip` as page `page`:
- * null when the listing is done or the token would not move forward below the total (a wrapped or
- * garbled token), `"page_cap"` when it would pass EMERALD_MAX_PAGES.
+ * What follows a page that was asked for with `sentSkip` as page `page`:
+ * - the next continuation;
+ * - null when the listing says it is done (`HasMore` false or no token);
+ * - `"invalid"` when it says there is more but the token cannot be followed safely (unreadable,
+ *   not moving forward, at or past the total: a wrap);
+ * - `"page_cap"` when following it would pass EMERALD_MAX_PAGES.
  */
-export function nextContinuation(token: unknown, page: number, sentSkip: number): EmeraldContinuation | "page_cap" | null {
-  const decoded = decodeContinuation(token);
-  if (decoded === null) {
+export function nextContinuation(
+  token: unknown,
+  page: number,
+  sentSkip: number,
+): EmeraldContinuation | "invalid" | "page_cap" | null {
+  if (token === undefined || token === null) {
     return null;
   }
+  const decoded = decodeContinuation(token);
+  if (decoded === null) {
+    return "invalid";
+  }
   const { HasMore, SkipCount, TotalCount } = decoded;
+  if (HasMore === false) {
+    return null;
+  }
   if (
     HasMore !== true ||
     !Number.isSafeInteger(SkipCount) ||
     !Number.isSafeInteger(TotalCount) ||
-    (SkipCount as number) <= sentSkip ||
-    (SkipCount as number) >= (TotalCount as number)
+    (SkipCount as number) <= sentSkip
   ) {
+    return "invalid";
+  }
+  if ((SkipCount as number) >= (TotalCount as number)) {
+    // Emerald reports HasMore up to the end; a skip at the total is the end, not a wrap.
     return null;
   }
   if (page + 1 >= EMERALD_MAX_PAGES) {
