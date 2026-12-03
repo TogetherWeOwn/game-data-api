@@ -5,6 +5,7 @@ import { titleSlug } from "../../src/catalog/model";
 import { importStoreGames, resolveExternalGameId } from "../../src/catalog/repository";
 import { linkResellerProducts } from "../../src/catalog/resellerlinks";
 import { refreshListingEntry, type EntryFetcher } from "../../src/prices/listing";
+import { slugUpsert } from "../../src/prices/slugstore";
 import { linkResellerPage, readSlugRedirects, SLUG_READ_BUDGET_MS, SLUG_READS_PER_PAGE, type SlugFetcher } from "../../src/prices/slugs";
 import type { PriceListingMessage, PriceSlugsMessage } from "../../src/prices/types";
 import { gmgAdapter } from "../../src/stores/gmg/adapter";
@@ -46,7 +47,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch(
-    ["DELETE FROM game_external_ids WHERE provider IN ('gmg', '2game')", "DELETE FROM reseller_link_judged", "DELETE FROM store_product_slug", "DELETE FROM job_lease", "DELETE FROM price_check"].map(
+    ["DELETE FROM game_external_ids WHERE provider IN ('gmg', '2game')", "DELETE FROM reseller_link_judged", "DELETE FROM store_product_slug", "DELETE FROM store_product_slug_gone", "DELETE FROM job_lease", "DELETE FROM price_check"].map(
       (sql) => env.DB.prepare(sql),
     ),
   );
@@ -225,6 +226,33 @@ describe("2Game slugs", () => {
     await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0 + 31 * 86_400_000);
     expect(await links("2game")).toEqual({});
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM store_product_slug WHERE store = '2game'").first<number>("n"))).toBe(0);
+  });
+
+  it("reads a gone product again when its unlink failed, and keeps an older redirect from bringing its slug back", async () => {
+    const { answers, asked, fetchSlug } = redirects();
+    const message: PriceSlugsMessage = { kind: "price.slugs", store: "2game", productIds: ["ztorm-87225"] };
+    await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0);
+    answers["ztorm-87225"] = () => new Response(null, { status: 404 });
+    const goneAt = t0 + 31 * 86_400_000;
+    // Only the unlink fails.
+    const prepare = (db: D1Database) => (sql: string) => {
+      if (sql.includes("DELETE FROM game_external_ids")) throw new Error("D1 down");
+      return db.prepare(sql);
+    };
+    const failing = { ...env, DB: new Proxy(env.DB, { get: (db, key) => (key === "prepare" ? prepare(db) : Reflect.get(db, key).bind(db)) }) };
+    await expect(readSlugRedirects(failing, twoGameAdapter, message, fetchSlug, () => goneAt)).rejects.toThrow("D1 down");
+    expect(await links("2game")).toEqual({ "ztorm-87225": await gog("1207666") });
+
+    await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => goneAt + 1000);
+    expect(asked).toHaveLength(3);
+    expect(await links("2game")).toEqual({});
+
+    // A delayed delivery whose 308 was read before the 404 writes nothing back.
+    await slugUpsert(env.DB, "2game", "ztorm-87225", "absolum-steam-key", goneAt - 1000).run();
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_product_slug WHERE store = '2game'").first<number>("n")).toBe(0);
+    // A later redirect does.
+    await slugUpsert(env.DB, "2game", "ztorm-87225", "absolum-steam-key", goneAt + 2000).run();
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM store_product_slug WHERE store = '2game'").first<number>("n")).toBe(1);
   });
 
   it("judges a stored slug's link as of when the slug was seen, so an older snapshot cannot undo a rename", async () => {

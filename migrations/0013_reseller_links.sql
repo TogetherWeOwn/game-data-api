@@ -26,4 +26,13 @@ CREATE TABLE reseller_link_judged (
   PRIMARY KEY (provider, external_id)
 ) STRICT, WITHOUT ROWID;
 
+-- When a slug redirect last found a product's page gone: a delayed older read cannot bring its
+-- slug back.
+CREATE TABLE store_product_slug_gone (
+  store TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  gone_at INTEGER NOT NULL,
+  PRIMARY KEY (store, product_id)
+) STRICT, WITHOUT ROWID;
+
 INSERT INTO schema_version (version) VALUES (13);

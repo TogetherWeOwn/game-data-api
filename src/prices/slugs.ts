@@ -1,7 +1,7 @@
 import { isResellerLinkedProvider } from "../catalog/model";
 import { linkResellerProducts } from "../catalog/resellerlinks";
 import type { WorkerEnv } from "../env";
-import { slugUpsert } from "./slugstore";
+import { forgetSlug, slugUpsert } from "./slugstore";
 import type { CatalogHint, Offer, OfferMeta, PriceSlugsMessage, StoreAdapter } from "./types";
 
 const MINUTE_MS = 60_000;
@@ -130,7 +130,6 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
   const busy = await activeLeases(db, [cooldownLease(store), ...ids.map((id) => readLease(store, id))], started);
   if (busy.has(cooldownLease(store))) outcome.stopped = "cooldown";
   const toRead = outcome.stopped === null ? ids.filter((id) => !busy.has(readLease(store, id))) : [];
-  const gone: { productId: string; at: number }[] = [];
   for (const [index, productId] of toRead.entries()) {
     if (now() - started >= SLUG_READ_BUDGET_MS) {
       const rest: PriceSlugsMessage = { kind: "price.slugs", store, productIds: toRead.slice(index) };
@@ -167,9 +166,10 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
       outcome.slugs += 1;
     } else if (status === 404 || status === 410) {
       // The product page is gone: its slug no longer names anything, and neither does its link.
-      const forget = db.prepare("DELETE FROM store_product_slug WHERE store = ?1 AND product_id = ?2 AND observed_at <= ?3").bind(store, productId, at);
-      await db.batch([forget, markRead]);
-      gone.push({ productId, at });
+      // Unlink first (judged at this read, so a newer slug's link stands): if it fails, nothing
+      // below committed and the redelivery reads the product again.
+      if (isResellerLinkedProvider(store)) await linkResellerProducts(db, store, [{ productId }], at);
+      await db.batch([...forgetSlug(db, store, productId, at), markRead]);
     } else {
       await markRead.run();
     }
@@ -183,14 +183,11 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
     console.warn({ event: "slug_reads_stopped", store, signal: outcome.stopped });
   }
   // Link every product of the message by its stored slug, also those a failed delivery already
-  // read, each judged as of when its slug was seen; products found gone lose their link.
+  // read, each judged as of when its slug was seen.
   if (isResellerLinkedProvider(store)) {
     const slugs = await storedSlugs(db, store, ids);
-    const goneAt = new Map(gone.filter(({ productId }) => !slugs.has(productId)).map(({ productId, at }) => [productId, at]));
-    const hints = [...hintsFor(adapter, [...slugs.keys()].map((productId) => ({ productId })), slugs), ...[...goneAt.keys()].map((productId) => ({ productId }))];
-    if (hints.length > 0) {
-      await linkResellerProducts(db, store, hints, (productId) => goneAt.get(productId) ?? slugs.get(productId)!.observedAt);
-    }
+    const hints = hintsFor(adapter, [...slugs.keys()].map((productId) => ({ productId })), slugs);
+    if (hints.length > 0) await linkResellerProducts(db, store, hints, (productId) => slugs.get(productId)!.observedAt);
   }
   return outcome;
 }
