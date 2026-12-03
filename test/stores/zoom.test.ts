@@ -50,6 +50,9 @@ describe("zoom records", () => {
 
   it("rejects a card whose sale flag is not a boolean instead of pricing it at the regular price", () => {
     expect(zoomOffer({ ...product.product, onsale: null, sale_price: 1.49 }, us)).toBe("unreadable sale flag");
+    const noFlag = { ...product.product, onsale: undefined };
+    const parsed = parseZoomList(JSON.stringify([{ title: "x", products: [noFlag] }]), us, zoomListEntry(us, "sale"));
+    expect(parsed.rejected).toEqual([{ productId: noFlag.slug, reason: "unreadable sale flag" }]);
   });
 });
 

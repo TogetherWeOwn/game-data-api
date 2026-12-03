@@ -35,13 +35,19 @@ function countryVariant(product: Record<string, unknown>, region: Region): Recor
 export function gamesporiumOffer(product: Record<string, unknown>, productId: string, region: Region, meta: OfferMeta): Offer | string {
   // Shopify always sends variants: a product without them is a cut record, not a product gone.
   if (!Array.isArray(product.variants)) return "missing variants";
+  // option1 is the country: a variant without one could be the region's, so nothing is concluded.
+  if (product.variants.some((variant) => !isRecord(variant) || typeof variant.option1 !== "string")) return "unreadable variant";
   const variant = countryVariant(product, region);
   if (variant === undefined || variant.available === false) return { productId, status: "unavailable", meta };
   // Shopify always says whether a variant is available: without it the record is cut short.
   if (variant.available !== true) return "unreadable availability";
   const price = major(variant.price, region.currency);
   if (price === null) return "unreadable price";
-  const compare = variant.compare_at_price === null || variant.compare_at_price === undefined ? null : major(variant.compare_at_price, region.currency);
+  const noCompare = variant.compare_at_price === null || variant.compare_at_price === undefined || variant.compare_at_price === "";
+  const compare = noCompare ? null : major(variant.compare_at_price, region.currency);
+  // An unreadable compare-at price may be a sale's regular price: reading the sale as regular
+  // would write a false price change.
+  if (compare === null && !noCompare) return "unreadable compare-at price";
   return compare !== null && compare > price
     ? pricedOffer(productId, region.currency, compare, { major: price }, meta)
     : pricedOffer(productId, region.currency, price, null, meta);
@@ -56,7 +62,10 @@ export function parseGamesporiumPage(body: string, region: Region, entry: PlanEn
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   for (const product of json.products) {
-    if (!isRecord(product)) continue;
+    if (!isRecord(product)) {
+      rejected.push({ productId: entry.key, reason: "unreadable product record" });
+      continue;
+    }
     const productId = typeof product.handle === "string" ? product.handle : "";
     const title = typeof product.title === "string" ? product.title.trim() : "";
     if (!GAMESPORIUM_PRODUCT_ID.test(productId) || title === "") {

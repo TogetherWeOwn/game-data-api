@@ -81,6 +81,18 @@ describe("gamesporium records", () => {
     expect(parsed.rejected).toEqual([{ productId: page1.products[0].handle, reason: "unreadable availability" }]);
   });
 
+  it("rejects records it cannot fully read instead of concluding unavailable or regular price", () => {
+    const first = page1.products[0];
+    const withVariant = (change: (variant: (typeof first.variants)[number]) => object) => ({
+      ...page1,
+      products: page1.products.map((item, n) => (n === 0 ? { ...item, variants: item.variants.map((variant) => (variant.option1 === "DE" ? change(variant) : variant)) } : item)),
+    });
+    const parse = (body: object) => parseGamesporiumPage(JSON.stringify(body), de, gamesporiumPageEntry(de, 1)).rejected;
+    expect(parse(withVariant((variant) => ({ ...variant, option1: undefined })))).toEqual([{ productId: first.handle, reason: "unreadable variant" }]);
+    expect(parse(withVariant((variant) => ({ ...variant, compare_at_price: "44,99" })))).toEqual([{ productId: first.handle, reason: "unreadable compare-at price" }]);
+    expect(parse({ products: [null] })).toEqual([{ productId: "gamesporium:de:page:1", reason: "unreadable product record" }]);
+  });
+
   it("keeps a handle with symbols, up to Shopify's 255 characters, as its catalog id", () => {
     expect(normalizeExternalId("gamesporium", "a".repeat(255))).toBe("a".repeat(255));
     expect(normalizeExternalId("gamesporium", "a".repeat(256))).toBeNull();
@@ -95,6 +107,7 @@ describe("gamesporium adapter", () => {
     expect(classifyGamesporium({ status: 403, location: null, body: "<title>Just a moment...</title>" })).toBe("blocked");
     expect(classifyGamesporium({ status: 200, location: null, body: "<html><title>Just a moment...</title>" })).toBe("blocked");
     expect(classifyGamesporium({ status: 200, location: null, body: '{"products":[]}' })).toBe("ok");
+    expect(classifyGamesporium({ status: 404, location: null, body: "" })).toBe("broken");
     expect(classifyGamesporium({ status: 200, location: null, body: "<html>maintenance</html>" })).toBe("broken");
   });
 

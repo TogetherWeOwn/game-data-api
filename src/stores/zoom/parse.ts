@@ -6,7 +6,9 @@ import { ZOOM_PRODUCT_ID } from "./plan";
 function cards(value: unknown, found: Record<string, unknown>[] = []): Record<string, unknown>[] {
   if (Array.isArray(value)) for (const item of value) cards(item, found);
   else if (isRecord(value)) {
-    if (typeof value.slug === "string" && "price" in value && "onsale" in value) found.push(value);
+    // A card is anything with a slug and a price; a card missing its other fields is rejected by
+    // zoomOffer instead of being skipped unseen.
+    if (typeof value.slug === "string" && "price" in value) found.push(value);
     else for (const item of Object.values(value)) cards(item, found);
   }
   return found;

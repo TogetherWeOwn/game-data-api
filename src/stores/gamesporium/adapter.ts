@@ -14,7 +14,8 @@ const CANARY_PRODUCTS = 2;
 export function classifyGamesporium(response: { status: number; location: string | null; body: string }): ResponseClass {
   if (/<title>\s*(?:Just a moment|Attention Required)|\bcf-chl-/i.test(response.body) || [403, 429, 503].includes(response.status)) return "blocked";
   if (response.status >= 300 && response.status < 400) return "blocked";
-  if (response.status === 404) return "empty";
+  // products.json and .js always exist: a 404 is a broken route, never an empty page (which
+  // would clear the page's products and stop paging).
   if (response.status !== 200) return "broken";
   return /^\s*[[{]/.test(response.body) ? "ok" : "broken";
 }
