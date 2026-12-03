@@ -10,6 +10,8 @@ import { gmgAdapter } from "../stores/gmg/adapter";
 import { gogAdapter } from "../stores/gog/adapter";
 import { humbleAdapter } from "../stores/humble/adapter";
 import { indieGalaAdapter } from "../stores/indiegala/adapter";
+import { joyBuggyAdapter } from "../stores/joybuggy/adapter";
+import { planetPlayAdapter } from "../stores/planetplay/adapter";
 import { psnAdapter } from "../stores/psn/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
@@ -35,6 +37,8 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   dreamgame: dreamgameAdapter,
   gamesplanet: gamesplanetAdapter,
   indiegala: indieGalaAdapter,
+  joybuggy: joyBuggyAdapter,
+  planetplay: planetPlayAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {
