@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
+import { normalizeExternalId } from "../../src/catalog/model";
 import { FetchFailure, type PlanEntry } from "../../src/prices/types";
 import { classifyGamesporium, gamesporiumAdapter, gamesporiumCanary } from "../../src/stores/gamesporium/adapter";
 import { parseGamesporiumPage, parseGamesporiumProduct } from "../../src/stores/gamesporium/parse";
@@ -54,8 +55,8 @@ describe("gamesporium canary", () => {
   it("checks page 1 against the product reads (thin fixture aside)", async () => {
     const result = await gamesporiumCanary(reads());
     expect(result.storeCalls).toBe(3);
-    // The second sample shares the first's product body; the trimmed page is thin.
-    expect(result.failures).toEqual(["only 4 priced products on page 1", "edge-of-memories: listing 3149/3499, product 4049/4499"]);
+    // The second sample is answered with the first's product body, which names another handle.
+    expect(result.failures).toEqual(["only 4 priced products on page 1", "edge-of-memories product: answered for edge-of-memories-deluxe-edition"]);
   });
 
   it("lets a block through so the runner backs the store off", async () => {
@@ -64,6 +65,20 @@ describe("gamesporium canary", () => {
       return JSON.stringify(page1);
     };
     await expect(gamesporiumCanary(blocked)).rejects.toThrow("classified_blocked_403");
+  });
+});
+
+describe("gamesporium records", () => {
+  it("rejects a product record cut short of its variants instead of marking it unavailable", () => {
+    const cut = { ...page1, products: page1.products.map((item, n) => (n === 0 ? { ...item, variants: undefined } : item)) };
+    const parsed = parseGamesporiumPage(JSON.stringify(cut), de, gamesporiumPageEntry(de, 1));
+    expect(parsed.rejected).toEqual([{ productId: page1.products[0].handle, reason: "missing variants" }]);
+  });
+
+  it("keeps a handle with symbols as its catalog id", () => {
+    expect(normalizeExternalId("gamesporium", "darkest-dungeon®-the-crimson-court")).toBe("darkest-dungeon®-the-crimson-court");
+    expect(normalizeExternalId("gamesporium", "a b")).toBeNull();
+    expect(normalizeExternalId("gog", "darkest-dungeon®")).toBeNull();
   });
 });
 

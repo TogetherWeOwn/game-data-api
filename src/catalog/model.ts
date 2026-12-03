@@ -59,6 +59,8 @@ export function normalizeExternalId(provider: Provider, value: unknown): string 
   if (provider === "igdb" || provider === "steam" || provider === "gog") {
     return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
   }
+  // Shopify handles keep the title's symbols ("darkest-dungeon®-the-crimson-court").
+  if (provider === "gamesporium") return /^[^\s/?#%]{1,200}$/u.test(trimmed) ? trimmed : null;
   return /^[\w][\w.:/-]{0,199}$/.test(trimmed) ? trimmed : null;
 }
 

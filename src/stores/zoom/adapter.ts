@@ -24,6 +24,8 @@ export async function zoomCanary(read: (entry: PlanEntry) => Promise<string>): P
   for (const sample of samples) {
     const own = parseZoomProduct(await read(zoomProductEntry(us, sample.productId)), us);
     if (typeof own === "string") failures.push(`${sample.productId} product: ${own}`);
+    // A product read answering for another product (a redirect, a merged listing) proves nothing.
+    else if (own.productId !== sample.productId) failures.push(`${sample.productId} product: answered for ${own.productId}`);
     else if (own.status !== "priced") failures.push(`${sample.productId} product: ${own.status}`);
     else if (own.initialMinor !== sample.initialMinor || own.finalMinor !== sample.finalMinor) {
       failures.push(`${sample.productId}: card ${sample.finalMinor}/${sample.initialMinor}, product ${own.finalMinor}/${own.initialMinor}`);

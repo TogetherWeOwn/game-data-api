@@ -47,8 +47,9 @@ describe("zoom canary", () => {
   it("checks the sale list against product reads (thin fixture aside)", async () => {
     const result = await zoomCanary(reads());
     expect(result.storeCalls).toBe(3);
-    // The trimmed fixture holds 8 priced products, under the live floor.
-    expect(result.failures).toEqual(["only 8 priced products on sale_twelfth"]);
+    // The trimmed fixture holds 8 priced products, under the live floor; the second sample is
+    // answered with the first's product body, which is another product.
+    expect(result.failures).toEqual(["only 8 priced products on sale_twelfth", "duke-nukem-manhattan-project product: answered for duke-nukem-3d-atomic-edition"]);
   });
 
   it("fails when a product's own price disagrees with its card", async () => {

@@ -33,6 +33,8 @@ function countryVariant(product: Record<string, unknown>, region: Region): Recor
  * available, is not sold there.
  */
 export function gamesporiumOffer(product: Record<string, unknown>, productId: string, region: Region, meta: OfferMeta): Offer | string {
+  // Shopify always sends variants: a product without them is a cut record, not a product gone.
+  if (!Array.isArray(product.variants)) return "missing variants";
   const variant = countryVariant(product, region);
   if (variant === undefined || variant.available !== true) return { productId, status: "unavailable", meta };
   const price = major(variant.price, region.currency);
@@ -73,6 +75,8 @@ export function parseGamesporiumPage(body: string, region: Region, entry: PlanEn
 export function parseGamesporiumProduct(body: string, productId: string, region: Region): PricedOffer | string {
   const json = parseJson(body);
   if (!isRecord(json)) return "unreadable product";
+  // A read answering for another product (a redirect, a renamed handle) proves nothing.
+  if (json.handle !== productId) return `answered for ${String(json.handle)}`;
   const offer = gamesporiumOffer(json, productId, region, {});
   if (typeof offer === "string") return offer;
   return offer.status === "priced" ? offer : `product ${offer.status}`;
