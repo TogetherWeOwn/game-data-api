@@ -179,12 +179,18 @@ export function parseEaGameDetail(body: string, region: Region, entry: PlanEntry
   const free = game.isFreeToPlay === true;
   const result: ParseResult = { offers: [], rejected: [] };
 
-  const platforms = game.platformDetails.filter(isRecord);
+  // Every collection entry must be an object: silently skipping a malformed one would commit the
+  // detail without it and clear that edition's or add-on's confirmation.
+  const records = (items: unknown[]): Record<string, unknown>[] => {
+    if (!items.every(isRecord)) throw new FetchFailure("broken_ea:detail_shape", false);
+    return items;
+  };
+  const platforms = records(game.platformDetails);
   const eaApp = platforms.find((platform) => platform.slug === EA_APP_PLATFORM);
   if (eaApp !== undefined && !Array.isArray(eaApp.editions)) {
     throw new FetchFailure("broken_ea:detail_shape", false);
   }
-  const editions = eaApp === undefined ? [] : (eaApp.editions as unknown[]).filter(isRecord);
+  const editions = eaApp === undefined ? [] : records(eaApp.editions as unknown[]);
   for (const edition of editions) {
     const editionSlug = slugOf(edition.slug);
     if (editionSlug === null) {
@@ -201,7 +207,7 @@ export function parseEaGameDetail(body: string, region: Region, entry: PlanEntry
     push(result, priceOffer(`${gameId}:${editionSlug}`, edition.price, region, meta, free || edition.isFree === true));
   }
 
-  const addons = isRecord(game.addonsInfo) && Array.isArray(game.addonsInfo.items) ? game.addonsInfo.items.filter(isRecord) : [];
+  const addons = isRecord(game.addonsInfo) && Array.isArray(game.addonsInfo.items) ? records(game.addonsInfo.items) : [];
   for (const addon of addons) {
     const addonSlug = slugOf(addon.slug);
     if (addonSlug === null) {
