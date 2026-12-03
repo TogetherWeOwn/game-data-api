@@ -77,7 +77,8 @@ export function checkPage(result: Record<string, unknown>, page: number, name: s
   if (typeof nbHits !== "number" || !Number.isSafeInteger(nbHits) || result.page !== page) {
     throw new FetchFailure(`allyouplay ${name}: not page ${page}`, true);
   }
-  if (result.hitsPerPage !== HITS_PER_PAGE) throw new FetchFailure(`allyouplay ${name}: page size ${String(result.hitsPerPage)}`, true);
+  // Fixed text and numbers this code computed or validated only: no upstream field reaches the signal.
+  if (result.hitsPerPage !== HITS_PER_PAGE) throw new FetchFailure(`allyouplay ${name}: wrong page size`, true);
   const expected = Math.max(0, Math.min(HITS_PER_PAGE, Math.min(nbHits, PAGINATION_LIMIT) - page * HITS_PER_PAGE));
   const hits = Array.isArray(result.hits) ? result.hits.length : -1;
   if (hits !== expected) throw new FetchFailure(`allyouplay ${name} page ${page}: ${hits} hits, expected ${expected}`, true);

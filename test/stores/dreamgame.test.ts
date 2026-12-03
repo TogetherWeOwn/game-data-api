@@ -61,13 +61,17 @@ describe("dreamgame parse", () => {
     const euro = deals.replace('"Price": "$47.99"', '"Price": "47,99 €"');
     expect(parseListingPage(euro, us, "hot", 1).rejected).toEqual([{ productId: "69f9e12eb34db7b3e9b5cf9c", reason: "currency_mismatch" }]);
     expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(/without its catalog model/);
-    expect(() => parseListingPage(deals, us, "hot", 2)).toThrow(/answered as page 1/);
+    expect(() => parseListingPage(deals, us, "hot", 2)).toThrow(/^dreamgame page 2 answered as another page$/);
     expect(pageModel(deals)!.Name).toBe("Dream Deals™");
     const emptied = deals.replace(/"Products": \[.*\], "Id"/s, '"Products": [], "Id"');
     expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(/page 1 empty in a listing of 370/);
     // The page count must follow from the item count, or planned pages would skip products.
-    expect(() => parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1)).toThrow(/370 items in 0 pages of 24/);
-    expect(() => parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1)).toThrow(/pages of 12/);
+    expect(() => parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1)).toThrow(/370 items in 0 pages, not pages of 24/);
+    expect(() => parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
+    // Upstream values never reach the failure text, however large or whatever their type.
+    for (const size of ['"' + "x".repeat(5000) + '"', '{"a": [1, 2]}', "1e308"]) {
+      expect(() => parseListingPage(deals.replace('"PageSize": 24', `"PageSize": ${size}`), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
+    }
   });
 });
 

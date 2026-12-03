@@ -67,9 +67,10 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
   // The page count must follow from the item count at the page size the store says it uses, or
   // the planned pages would skip part of the listing.
   if (paging.PageSize !== PAGE_SIZE || totalPages !== Math.ceil(totalItems / PAGE_SIZE)) {
-    throw new FetchFailure(`dreamgame paging ${totalItems} items in ${totalPages} pages of ${String(paging.PageSize)}`, true);
+    // Fixed text and validated numbers only: no upstream field reaches the signal.
+    throw new FetchFailure(`dreamgame paging ${totalItems} items in ${totalPages} pages, not pages of ${PAGE_SIZE}`, true);
   }
-  if (paging.PageNumber !== page) throw new Error(`dreamgame page ${page} answered as page ${String(paging.PageNumber)}`);
+  if (paging.PageNumber !== page) throw new Error(`dreamgame page ${page} answered as another page`);
   if (model.Products.length > PAGE_SIZE) throw new FetchFailure(`dreamgame page with ${model.Products.length} products`, true);
   // A page inside the listing's count that lists nothing is a block or a broken render, not an empty listing.
   if (model.Products.length === 0 && page <= totalPages) throw new FetchFailure(`dreamgame page ${page} empty in a listing of ${totalItems}`, true);

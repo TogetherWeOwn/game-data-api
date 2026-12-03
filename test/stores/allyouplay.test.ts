@@ -104,7 +104,10 @@ describe("allyouplay parse", () => {
     const read = (first: unknown) => () => parseQueries(JSON.stringify({ results: [first, result([], 0)] }), us, sliceEntry(36000), "full");
     expect(read(result(fill(50), 266, 1))).toThrow(FetchFailure);
     expect(read(result(fill(50), 266, 1))).toThrow(/not page 0/);
-    expect(read({ ...result(fill(30), 266), hitsPerPage: 30 })).toThrow(/page size 30/);
+    expect(read({ ...result(fill(30), 266), hitsPerPage: 30 })).toThrow(/^allyouplay slice \d+: wrong page size$/);
+    for (const size of ["x".repeat(5000), { a: [1, 2] }, null]) {
+      expect(read({ ...result(fill(30), 266), hitsPerPage: size })).toThrow(/^allyouplay slice \d+: wrong page size$/);
+    }
     expect(read(result([], 266))).toThrow(/0 hits, expected 50/);
     expect(read(result(fill(5), 6))).toThrow(/5 hits, expected 6/);
   });
@@ -166,7 +169,7 @@ describe("allyouplay registration and canary", () => {
       "discounted: 1 rejected: bad_id",
     ]);
     const wrong = await allyouplayCanary(reader([result(fill(50), 1417, 3), { ...result(fill(30), 6388), hitsPerPage: 30 }]));
-    expect(wrong.failures).toEqual(["allyouplay discounted: not page 0", "allyouplay US: page size 30"]);
+    expect(wrong.failures).toEqual(["allyouplay discounted: not page 0", "allyouplay US: wrong page size"]);
     const short = await allyouplayCanary(reader([result(fill(50), 1417), result(fill(10), 6388)]));
     expect(short.failures).toEqual(["allyouplay US page 0: 10 hits, expected 50"]);
   });
