@@ -70,13 +70,16 @@ export function searchName(name: string): string {
   return name.normalize("NFKC").trim().toLowerCase();
 }
 
-export function titleSlug(name: string): string {
+/** Longest slug titleSlug makes; longer titles are cut. */
+export const TITLE_SLUG_MAX = 72;
+
+export function titleSlug(name: string, max: number = TITLE_SLUG_MAX): string {
   return name
     .normalize("NFKD")
     .replace(/\p{Mark}/gu, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
-    .slice(0, 72)
+    .slice(0, max)
     .replace(/-$/, "");
 }

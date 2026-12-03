@@ -121,9 +121,12 @@ export const gmgAdapter: ListingAdapter = {
   detailRequest: gmgDetailEntry,
   parseDetail: parseGmgProductPage,
   listingIsSignalOnly: true,
-  // Catalog links from the index: games only (an add-on must not name its base game).
+  // Catalog links from the index: games only. An add-on must not name its base game, so a product
+  // the index calls an add-on is judged with no evidence, which drops any link it had.
   catalogHint(productId, meta) {
-    if (meta?.kind !== "game" || (meta.steamAppId === undefined && meta.title === undefined)) return null;
+    if (meta === undefined) return null;
+    if (meta.kind !== "game") return { productId };
+    if (meta.steamAppId === undefined && meta.title === undefined) return null;
     return { productId, steamAppId: meta.steamAppId, title: meta.title };
   },
   detailsPerPage: GMG_DETAILS_PER_SLICE,

@@ -16,3 +16,14 @@ SELECT provider, external_id, game_id, store_game_id FROM game_external_ids;
 DROP TABLE game_external_ids;
 ALTER TABLE game_external_ids_next RENAME TO game_external_ids;
 CREATE INDEX game_external_ids_game ON game_external_ids(game_id);
+
+-- When each reseller product's link was last changed from (an observation time): a delayed older
+-- listing read or slug read cannot undo a link, or an unlink, a newer one made.
+CREATE TABLE reseller_link_judged (
+  provider TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  judged_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, external_id)
+) STRICT, WITHOUT ROWID;
+
+INSERT INTO schema_version (version) VALUES (13);

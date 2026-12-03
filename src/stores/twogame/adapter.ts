@@ -67,9 +67,11 @@ export const twoGameAdapter: ListingAdapter = {
   listingPlan: (region) => [twoGameManifestEntry(region)],
   // The price book has no titles: a product's slug (from its id URL's redirect) is the title hint.
   slugRedirect: { url: (productId) => twoGameProductUrl(productId, "us"), slugOf: twoGameSlugFromLocation },
+  // A slug without the `-steam-key` title form (a gift card, a key) is judged with no evidence.
   catalogHint(productId, _meta, slug) {
-    const title = slug === null ? null : twoGameTitleSlug(slug);
-    return title === null ? null : { productId, title };
+    if (slug === null) return null;
+    const title = twoGameTitleSlug(slug);
+    return title === null ? { productId } : { productId, title };
   },
   parseListing(body, region, entry, fetchedAt): ParseResult & { next?: PlanEntry[] } {
     if (shardOfUrl(entry.url) !== null) {

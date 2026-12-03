@@ -1,6 +1,7 @@
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
+import { recordSlugs } from "./slugstore";
 import type { WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
@@ -325,10 +326,12 @@ export async function refreshListingEntry(
       console.log({ event: "store_link_failed", store: adapter.store, key: entry.key, error: String(error) });
     }
   }
-  // Resellers (GMG, 2Game) link by the Steam app id or title they list, and queue slug reads.
+  // Resellers (GMG, 2Game) link by the Steam app id or title they list, and queue slug reads. A
+  // page a newer read of it already superseded links nothing.
   if (message.kind === "price.listing" && message.sweep === "full" && isResellerLinkedProvider(adapter.store)) {
     try {
-      await linkResellerPage(env, adapter, parsed.offers, fetchedAt);
+      const superseded = signals?.superseded ?? (await checkSuperseded(db, adapter.store, region.code, entry.key, fetchedAt));
+      if (!superseded) await linkResellerPage(env, adapter, parsed.offers, fetchedAt);
     } catch (error) {
       console.log({ event: "store_link_failed", store: adapter.store, key: entry.key, error: String(error) });
     }
@@ -497,6 +500,15 @@ interface SignalRow {
  * A product is confirmed only while its page read is no older than SIGNAL_CONFIRM_MAX_AGE_MS and
  * its stored sale has not ended, so an unchanged index cannot keep an old page price fresh forever.
  */
+/** A newer read of this listing page has already committed its check. */
+async function checkSuperseded(db: D1Database, store: string, region: string, checkKey: string, at: number): Promise<boolean> {
+  const newer = await db
+    .prepare("SELECT 1 AS newer FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND last_success_at > ?4")
+    .bind(store, region, checkKey, at)
+    .first<number>("newer");
+  return newer !== null;
+}
+
 async function listingSignals(
   db: D1Database,
   store: string,
@@ -506,11 +518,7 @@ async function listingSignals(
   at: number,
   budget: number,
 ): Promise<ListingSignals> {
-  const newer = await db
-    .prepare("SELECT 1 AS newer FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND last_success_at > ?4")
-    .bind(store, region, pageKey, at)
-    .first<number>("newer");
-  if (newer !== null) return { pending: [], confirmed: [], superseded: true };
+  if (await checkSuperseded(db, store, region, pageKey, at)) return { pending: [], confirmed: [], superseded: true };
   if (offers.length === 0) return { pending: [], confirmed: [], superseded: false };
   const stored = await db
     .prepare(
@@ -635,22 +643,6 @@ async function recordPageRead(
     )
     .bind(store, region, productId, readAt)
     .run();
-}
-
-/**
- * Keeps the store's URL slug for every product on the page (adapters validate the format). The
- * upsert writes only when a slug is new or changed, so a re-read costs reads, not writes.
- */
-export async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], observedAt: number): Promise<void> {
-  const slugs = offers.filter((offer) => offer.meta?.slug);
-  if (slugs.length === 0) return;
-  // Only a newer observation may change a slug, so a delayed older read cannot undo a rename.
-  const upsert = db.prepare(
-    `INSERT INTO store_product_slug (store, product_id, slug, observed_at) VALUES (?1, ?2, ?3, ?4)
-     ON CONFLICT (store, product_id) DO UPDATE SET slug = excluded.slug, observed_at = excluded.observed_at
-     WHERE store_product_slug.observed_at < excluded.observed_at AND store_product_slug.slug <> excluded.slug`,
-  );
-  await db.batch(slugs.map((offer) => upsert.bind(store, offer.productId, offer.meta!.slug!, observedAt)));
 }
 
 export interface CanaryState {

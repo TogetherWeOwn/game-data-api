@@ -1,19 +1,36 @@
 import { isResellerLinkedProvider } from "../catalog/model";
 import { linkResellerProducts } from "../catalog/resellerlinks";
 import type { WorkerEnv } from "../env";
-import { DAY_MS } from "./engine";
-import { acquireLease } from "./lease";
-import { recordSlugs } from "./listing";
+import { slugUpsert } from "./slugstore";
 import type { CatalogHint, Offer, OfferMeta, PriceSlugsMessage, StoreAdapter } from "./types";
 
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
 /** Slug redirects one listing page may ask for per sweep (the rest wait for later sweeps). */
 export const SLUG_READS_PER_PAGE = 40;
-/** A product's slug redirect is read at most once in this long, whatever the answer. */
-const SLUG_READ_EVERY_MS = 7 * DAY_MS;
-const FETCH_TIMEOUT_MS = 20_000;
+/**
+ * How long a read product waits for its next read: a week without a slug, a month with one (the
+ * redirect is read again so a renamed or re-pointed product relinks).
+ */
+const READ_AGAIN_MS = 7 * DAY_MS;
+const REVALIDATE_MS = 30 * DAY_MS;
+/** A queued ask holds its products this long, so the regions of one sweep ask for each once. */
+const ASK_HOLD_MS = 60 * MINUTE_MS;
+/** After a refusal, no slug message of the store reads anything for this long. */
+const COOLDOWN_MS = 60 * MINUTE_MS;
+/**
+ * Wall clock one message may spend reading: a consumer batch of 10 messages stays far inside the
+ * queue's 15 minutes. What is left goes back on the queue as a new message.
+ */
+export const SLUG_READ_BUDGET_MS = 60_000;
+const FETCH_TIMEOUT_MS = 10_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; catalog link)";
 
-const leaseName = (store: string, productId: string) => `slug-read:${store}:${productId}`;
+/** Held from a read until the product is due again; written with the read's result. */
+const readLease = (store: string, productId: string) => `slug-read:${store}:${productId}`;
+/** Held from the ask until the read message runs. */
+const askLease = (store: string, productId: string) => `slug-ask:${store}:${productId}`;
+const cooldownLease = (store: string) => `slug-cooldown:${store}`;
 
 async function storedSlugs(db: D1Database, store: string, productIds: readonly string[]): Promise<Map<string, string>> {
   if (productIds.length === 0) return new Map();
@@ -24,6 +41,15 @@ async function storedSlugs(db: D1Database, store: string, productIds: readonly s
   return new Map(rows.results.map((row) => [row.product_id, row.slug]));
 }
 
+async function activeLeases(db: D1Database, names: readonly string[], now: number): Promise<Set<string>> {
+  if (names.length === 0) return new Set();
+  const rows = await db
+    .prepare("SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2")
+    .bind(JSON.stringify(names), now)
+    .all<{ name: string }>();
+  return new Set(rows.results.map((row) => row.name));
+}
+
 function hintsFor(adapter: StoreAdapter, products: readonly { productId: string; meta?: OfferMeta }[], slugs: Map<string, string>): CatalogHint[] {
   const hint = adapter.catalogHint;
   if (hint === undefined) return [];
@@ -31,26 +57,36 @@ function hintsFor(adapter: StoreAdapter, products: readonly { productId: string;
 }
 
 /**
- * Catalog links from one full-sweep listing page of a reseller (GMG, 2Game): links every product
- * the page gives hints for, and, for a store whose listing has no slugs, queues the slug redirects
- * of products without one (at most SLUG_READS_PER_PAGE, none read in the last week).
+ * Catalog links from one full-sweep listing page of a reseller (GMG, 2Game), read at `at`: links every product the page gives hints for, and, for a store whose listing has
+ * no slugs, queues the slug redirects of products that are due (no slug first, then slugs not read
+ * this month), at most SLUG_READS_PER_PAGE. Each ask claims its products for an hour, so the
+ * regions of one sweep do not ask for the same product twice.
  */
-export async function linkResellerPage(env: WorkerEnv, adapter: StoreAdapter, offers: readonly Offer[], now: number): Promise<void> {
+export async function linkResellerPage(env: WorkerEnv, adapter: StoreAdapter, offers: readonly Offer[], at: number): Promise<void> {
   if (!isResellerLinkedProvider(adapter.store) || adapter.catalogHint === undefined || offers.length === 0) return;
-  const ids = offers.map((offer) => offer.productId);
-  const slugs = adapter.slugRedirect === undefined ? new Map<string, string>() : await storedSlugs(env.DB, adapter.store, ids);
-  await linkResellerProducts(env.DB, adapter.store, hintsFor(adapter, offers, slugs));
+  const store = adapter.store;
+  const ids = [...new Set(offers.map((offer) => offer.productId))];
+  const slugs = adapter.slugRedirect === undefined ? new Map<string, string>() : await storedSlugs(env.DB, store, ids);
+  await linkResellerProducts(env.DB, store, hintsFor(adapter, offers, slugs), at);
   if (adapter.slugRedirect === undefined || adapter.fetchStep !== "direct") return;
-  const missing = ids.filter((id) => !slugs.has(id));
-  if (missing.length === 0) return;
-  const leased = await env.DB
-    .prepare("SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2")
-    .bind(JSON.stringify(missing.map((id) => leaseName(adapter.store, id))), now)
+  const busy = await activeLeases(env.DB, [cooldownLease(store), ...ids.flatMap((id) => [readLease(store, id), askLease(store, id)])], at);
+  if (busy.has(cooldownLease(store))) return;
+  const due = ids.filter((id) => !busy.has(readLease(store, id)) && !busy.has(askLease(store, id)));
+  const wanted = [...due.filter((id) => !slugs.has(id)), ...due.filter((id) => slugs.has(id))].slice(0, SLUG_READS_PER_PAGE);
+  if (wanted.length === 0) return;
+  // Claim set-based: a concurrent page of another region keeps whatever it claimed first.
+  const claimed = await env.DB
+    .prepare(
+      `INSERT INTO job_lease (name, leased_until) SELECT value, ?2 FROM json_each(?1) WHERE true
+       ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until WHERE job_lease.leased_until <= ?3
+       RETURNING name`,
+    )
+    .bind(JSON.stringify(wanted.map((id) => askLease(store, id))), at + ASK_HOLD_MS, at)
     .all<{ name: string }>();
-  const busy = new Set(leased.results.map((row) => row.name));
-  const productIds = missing.filter((id) => !busy.has(leaseName(adapter.store, id))).slice(0, SLUG_READS_PER_PAGE);
+  const mine = new Set(claimed.results.map((row) => row.name));
+  const productIds = wanted.filter((id) => mine.has(askLease(store, id)));
   if (productIds.length === 0) return;
-  const message: PriceSlugsMessage = { kind: "price.slugs", store: adapter.store, productIds };
+  const message: PriceSlugsMessage = { kind: "price.slugs", store, productIds };
   await env.REFRESH_QUEUE.send(message, { contentType: "json" });
 }
 
@@ -62,54 +98,73 @@ export const defaultSlugFetcher: SlugFetcher = (url) =>
 export interface SlugReadOutcome {
   read: number;
   slugs: number;
+  /** Why reading stopped early: a refusal (`http_429`, `network`), `cooldown`, or `budget` (the rest re-queued). */
   stopped: string | null;
 }
 
 /**
  * Reads slug redirects (one plain GET each, never followed), keeps the slugs found and links the
- * products they name. Each product is read at most once a week (job_lease), so a redelivery or a
- * product without a slug page costs nothing more. A refusal (403, 429, 5xx) stops the batch and
- * frees that product for a later sweep.
+ * message's products by their stored slugs. A product's slug and its next-read time commit
+ * together, so a redelivery after a failed write reads it again, and one after a later failure
+ * reads nothing more but still links. A refusal (403, 429, 5xx, network) stops this message and
+ * cools the store down for an hour; the asked products are asked again by a later sweep. A message
+ * that runs out of its time budget queues the rest.
  */
 export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, message: PriceSlugsMessage, fetchSlug: SlugFetcher, now: () => number): Promise<SlugReadOutcome> {
   const redirect = adapter.slugRedirect;
   if (redirect === undefined) throw new Error(`${adapter.store} has no slug redirects`);
+  const store = adapter.store;
+  const db = env.DB;
   const outcome: SlugReadOutcome = { read: 0, slugs: 0, stopped: null };
-  const found: Offer[] = [];
-  for (const productId of message.productIds.slice(0, SLUG_READS_PER_PAGE)) {
-    if (!adapter.productIdPattern.test(productId)) continue;
-    const lease = leaseName(adapter.store, productId);
-    if (!(await acquireLease(env.DB, lease, now(), SLUG_READ_EVERY_MS))) continue;
+  const started = now();
+  const ids = [...new Set(message.productIds)].filter((id) => adapter.productIdPattern.test(id)).slice(0, SLUG_READS_PER_PAGE);
+  const busy = await activeLeases(db, [cooldownLease(store), ...ids.map((id) => readLease(store, id))], started);
+  if (busy.has(cooldownLease(store))) outcome.stopped = "cooldown";
+  const toRead = outcome.stopped === null ? ids.filter((id) => !busy.has(readLease(store, id))) : [];
+  for (const [index, productId] of toRead.entries()) {
+    if (now() - started >= SLUG_READ_BUDGET_MS) {
+      const rest: PriceSlugsMessage = { kind: "price.slugs", store, productIds: toRead.slice(index) };
+      await env.REFRESH_QUEUE.send(rest, { contentType: "json" });
+      outcome.stopped = "budget";
+      break;
+    }
     let response: Response;
     try {
       response = await fetchSlug(redirect.url(productId));
     } catch {
       outcome.stopped = "network";
-    }
-    if (outcome.stopped === null) {
-      outcome.read += 1;
-      await response!.body?.cancel();
-      const status = response!.status;
-      if (status === 403 || status === 429 || status >= 500) outcome.stopped = `http_${status}`;
-      else {
-        const slug = status >= 300 && status < 400 ? redirect.slugOf(response!.headers.get("Location")) : null;
-        if (slug !== null) found.push({ productId, status: "unavailable", meta: { slug } });
-      }
-    }
-    if (outcome.stopped !== null) {
-      await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1").bind(lease).run();
       break;
     }
+    await response.body?.cancel();
+    const status = response.status;
+    if (status === 403 || status === 429 || status >= 500) {
+      outcome.stopped = `http_${status}`;
+      break;
+    }
+    outcome.read += 1;
+    const slug = status >= 300 && status < 400 ? redirect.slugOf(response.headers.get("Location")) : null;
+    const at = now();
+    const leaseUntil = at + (slug === null ? READ_AGAIN_MS : REVALIDATE_MS);
+    const markRead = db
+      .prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until")
+      .bind(readLease(store, productId), leaseUntil);
+    await db.batch(slug === null ? [markRead] : [slugUpsert(db, store, productId, slug, at), markRead]);
+    if (slug !== null) outcome.slugs += 1;
   }
-  if (found.length > 0) {
-    // recordSlugs reads only `productId` and `meta.slug`.
-    await recordSlugs(env.DB, adapter.store, found, now());
-    outcome.slugs = found.length;
-    if (isResellerLinkedProvider(adapter.store)) {
-      const slugs = new Map(found.map((offer) => [offer.productId, offer.meta!.slug!]));
-      await linkResellerProducts(env.DB, adapter.store, hintsFor(adapter, found.map(({ productId }) => ({ productId })), slugs));
+  if (outcome.stopped !== null && outcome.stopped !== "budget" && outcome.stopped !== "cooldown") {
+    const at = now();
+    await db
+      .prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until")
+      .bind(cooldownLease(store), at + COOLDOWN_MS)
+      .run();
+    console.warn({ event: "slug_reads_stopped", store, signal: outcome.stopped });
+  }
+  // Link every product of the message by its stored slug, also those a failed delivery already read.
+  if (isResellerLinkedProvider(store)) {
+    const slugs = await storedSlugs(db, store, ids);
+    if (slugs.size > 0) {
+      await linkResellerProducts(db, store, hintsFor(adapter, [...slugs.keys()].map((productId) => ({ productId })), slugs), now());
     }
   }
-  if (outcome.stopped !== null) console.warn({ event: "slug_reads_stopped", store: adapter.store, signal: outcome.stopped });
   return outcome;
 }

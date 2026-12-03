@@ -69,9 +69,14 @@ async function matches(db: D1Database, sql: string, keys: string[]): Promise<Mat
   return { games, found: new Set(found.map((row) => row.key)) };
 }
 
-/** The slug a catalog import gives this title: `game-…` is reserved, so imports store `title-game-…`. */
-function catalogSlug(title: string): string {
+/**
+ * The slug a catalog import gives this title: `game-…` is reserved, so imports store `title-game-…`.
+ * Null when the title's slug is cut (TITLE_SLUG_MAX): a cut slug also names every longer title
+ * sharing its start (a soundtrack or DLC of the game), so it identifies nothing.
+ */
+function catalogSlug(title: string): string | null {
   const slug = titleSlug(title);
+  if (titleSlug(title, Infinity) !== slug) return null;
   return slug.startsWith("game-") ? `title-${slug}` : slug;
 }
 
@@ -100,11 +105,11 @@ export async function resolveCatalogGames(db: D1Database, hints: readonly Catalo
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
   const byName = await matches(db, NAME_SQL, titles.map((title) => searchName(title)));
   // Titles like "大神" have no slug; they still match by name.
-  const bySlug = await matches(db, SLUG_SQL, titles.map((title) => catalogSlug(title)).filter(Boolean));
-  const titleGames = (title: string) => [
-    ...(byName.games.get(searchName(title)) ?? []),
-    ...(bySlug.games.get(catalogSlug(title)) ?? []),
-  ];
+  const bySlug = await matches(db, SLUG_SQL, titles.flatMap((title) => catalogSlug(title) || []));
+  const titleGames = (title: string) => {
+    const slug = catalogSlug(title);
+    return [...(byName.games.get(searchName(title)) ?? []), ...(slug ? (bySlug.games.get(slug) ?? []) : [])];
+  };
 
   const mapped = new Map<string, string>();
   for (const [productId, product] of products) {
