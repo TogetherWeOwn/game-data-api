@@ -1,0 +1,152 @@
+{
+ "hits": [
+  {
+   "platformCode": "NINTENDO_SWITCH_2",
+   "title": "Granblue Fantasy: Relink - Endless Ragnarok (Standard Edition)",
+   "topLevelCategory": "Games",
+   "urlKey": "granblue-fantasy-relink-endless-ragnarok-standard-edition-switch-2",
+   "dlcType": null,
+   "editions": [
+    "Digital",
+    "Demo available",
+    "Games with DLC"
+   ],
+   "eshopDetails": {
+    "__typename": "EshopDetails",
+    "productType": "TITLE",
+    "isPreorderable": false,
+    "isPurchasable": true,
+    "regularPrice": 59.99,
+    "discountPrice": 38.99,
+    "discountPriceStart": "2026-12-02T08:00:00Z",
+    "discountPriceEnd": "2026-12-17T07:59:59Z",
+    "discountPriceEndTimestamp": 1797494399,
+    "goldPointOfferType": null,
+    "goldPointOfferValue": null,
+    "goldPoints": 0,
+    "baseGoldPoints": 0,
+    "currency": "USD"
+   },
+   "nsuid": "70010000112254",
+   "objectID": "7100112254"
+  },
+  {
+   "platformCode": "NINTENDO_SWITCH_2",
+   "title": "The Legend of Zelda™: Ocarina of Time",
+   "topLevelCategory": "Games",
+   "urlKey": "the-legend-of-zelda-ocarina-of-time-switch-2",
+   "dlcType": null,
+   "editions": [
+    "Digital",
+    "Physical"
+   ],
+   "eshopDetails": {
+    "__typename": "EshopDetails",
+    "productType": "TITLE",
+    "isPreorderable": false,
+    "isPurchasable": true,
+    "regularPrice": 59.99,
+    "discountPrice": null,
+    "discountPriceStart": null,
+    "discountPriceEnd": null,
+    "discountPriceEndTimestamp": null,
+    "goldPointOfferType": null,
+    "goldPointOfferValue": null,
+    "goldPoints": 0,
+    "baseGoldPoints": 0,
+    "currency": "USD"
+   },
+   "nsuid": "70010000130792",
+   "objectID": "7100130792"
+  },
+  {
+   "platformCode": "NINTENDO_SWITCH_2",
+   "title": "Village in the Shade - Art Book & Soundtrack",
+   "topLevelCategory": "Games",
+   "urlKey": "village-in-the-shade-art-book-and-soundtrack-70050000082370-switch-2",
+   "dlcType": "Individual",
+   "editions": [
+    "Digital",
+    "DLC"
+   ],
+   "eshopDetails": {
+    "__typename": "EshopDetails",
+    "productType": "ADD_ON_CONTENT",
+    "isPreorderable": false,
+    "isPurchasable": true,
+    "regularPrice": 19.99,
+    "discountPrice": null,
+    "discountPriceStart": null,
+    "discountPriceEnd": null,
+    "discountPriceEndTimestamp": null,
+    "goldPointOfferType": null,
+    "goldPointOfferValue": null,
+    "goldPoints": 0,
+    "baseGoldPoints": 0,
+    "currency": "USD"
+   },
+   "nsuid": "70050000082370",
+   "objectID": "7500082370"
+  },
+  {
+   "platformCode": "NINTENDO_SWITCH_2",
+   "title": "WWE 2K25 Ringside Pass",
+   "topLevelCategory": "Games",
+   "urlKey": "wwe-2k25-ringside-pass-70070000027899-switch-2",
+   "dlcType": "Bundle",
+   "editions": [
+    "DLC"
+   ],
+   "eshopDetails": {
+    "__typename": "EshopDetails",
+    "productType": "BUNDLE",
+    "isPreorderable": false,
+    "isPurchasable": true,
+    "regularPrice": 59.99,
+    "discountPrice": null,
+    "discountPriceStart": null,
+    "discountPriceEnd": null,
+    "discountPriceEndTimestamp": null,
+    "goldPointOfferType": null,
+    "goldPointOfferValue": null,
+    "goldPoints": 0,
+    "baseGoldPoints": 0,
+    "currency": "USD"
+   },
+   "nsuid": "70070000027899",
+   "objectID": "7700027899"
+  },
+  {
+   "platformCode": "NINTENDO_SWITCH",
+   "title": "Virtual Boy™ – Nintendo Classics",
+   "topLevelCategory": "Games",
+   "urlKey": "virtual-boy-nintendo-classics-switch",
+   "dlcType": null,
+   "editions": [
+    "Digital"
+   ],
+   "eshopDetails": {
+    "__typename": "EshopDetails",
+    "productType": "TITLE",
+    "isPreorderable": false,
+    "isPurchasable": true,
+    "regularPrice": 0,
+    "discountPrice": null,
+    "discountPriceStart": null,
+    "discountPriceEnd": null,
+    "discountPriceEndTimestamp": null,
+    "goldPointOfferType": null,
+    "goldPointOfferValue": null,
+    "goldPoints": 0,
+    "baseGoldPoints": 0,
+    "currency": "USD"
+   },
+   "nsuid": "70010000116685",
+   "objectID": "7100116685"
+  }
+ ],
+ "nbHits": 5,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 1
+}

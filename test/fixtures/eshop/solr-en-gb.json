@@ -1,0 +1,81 @@
+{
+ "response": {
+  "numFound": 24174,
+  "start": 0,
+  "docs": [
+   {
+    "fs_id": "2232608",
+    "url": "/en-gb/Games/Nintendo-Switch-download-software/Disney-Dreamlight-Valley-2232608.html",
+    "type": "GAME",
+    "price_discounted_f": 20.09,
+    "system_type": [
+     "nintendoswitch_downloadsoftware"
+    ],
+    "nsuid_txt": [
+     "70010000033557"
+    ],
+    "price_has_discount_b": true,
+    "price_discount_percentage_f": 40.0,
+    "title": "Disney Dreamlight Valley",
+    "price_regular_f": 33.49,
+    "price_lowest_f": 20.09
+   },
+   {
+    "fs_id": "1025152",
+    "url": "/en-gb/Games/Nintendo-Switch-download-software/RIVE-Ultimate-Edition-1025152.html",
+    "type": "GAME",
+    "system_type": [
+     "nintendoswitch_downloadsoftware"
+    ],
+    "nsuid_txt": [
+     "70010000000691"
+    ],
+    "price_has_discount_b": false,
+    "price_discount_percentage_f": 0.0,
+    "title": "RIVE: Ultimate Edition",
+    "price_regular_f": 13.49,
+    "price_lowest_f": 13.49
+   },
+   {
+    "fs_id": "1365202",
+    "url": "/en-gb/DLC/Mario-Rabbids-Kingdom-Battle-Pixel-Pack-1365202.html",
+    "type": "DLC",
+    "price_has_discount_b": false,
+    "price_discount_percentage_f": 0.0,
+    "title": "Mario + Rabbids® Kingdom Battle : Pixel Pack",
+    "price_regular_f": 2.49,
+    "price_lowest_f": 2.49,
+    "nsuid_txt": [
+     "70050000000583"
+    ]
+   },
+   {
+    "fs_id": "1234174",
+    "url": "/en-gb/Games/Nintendo-Switch-games/Rocket-League--1234174.html",
+    "type": "GAME",
+    "system_type": [
+     "nintendoswitch_digitaldistribution,nintendoswitch_gamecard"
+    ],
+    "nsuid_txt": [
+     "70010000000458"
+    ],
+    "price_has_discount_b": false,
+    "price_discount_percentage_f": 0.0,
+    "title": "Rocket League®",
+    "price_regular_f": 0.0,
+    "price_lowest_f": 0.0
+   },
+   {
+    "fs_id": "1007235",
+    "url": "/en-gb/Games/Nintendo-3DS-download-software/Fullblox-1007235.html",
+    "type": "GAME",
+    "system_type": [
+     "3ds_downloadsoftware"
+    ],
+    "price_discount_percentage_f": 0.0,
+    "title": "Fullblox",
+    "price_lowest_f": -1.0
+   }
+  ]
+ }
+}

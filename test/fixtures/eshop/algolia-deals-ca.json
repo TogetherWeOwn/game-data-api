@@ -1,0 +1,66 @@
+{
+ "hits": [
+  {
+   "platformCode": "NINTENDO_SWITCH_2",
+   "title": "Kirby™ and the Forgotten Land – Nintendo Switch™ 2 Edition + Star-Crossed World",
+   "topLevelCategory": "Games",
+   "urlKey": "kirby-and-the-forgotten-land-nintendo-switch-2-edition-plus-star-crossed-world-switch-2",
+   "dlcType": null,
+   "editions": [
+    "Digital",
+    "Physical"
+   ],
+   "eshopDetails": {
+    "__typename": "EshopDetails",
+    "productType": "TITLE",
+    "isPreorderable": false,
+    "isPurchasable": true,
+    "regularPrice": 114.99,
+    "discountPrice": 80.49,
+    "discountPriceStart": "2026-11-19T17:00:00Z",
+    "discountPriceEnd": "2026-12-03T07:59:59Z",
+    "discountPriceEndTimestamp": 1796284799,
+    "goldPointOfferType": null,
+    "goldPointOfferValue": null,
+    "goldPoints": 0,
+    "baseGoldPoints": 0,
+    "currency": "CAD"
+   },
+   "nsuid": "70010000096829",
+   "objectID": "7100096829"
+  },
+  {
+   "platformCode": "NINTENDO_SWITCH_2",
+   "title": "Xenoblade Chronicles™: Definitive Edition – Nintendo Switch™ 2 Edition",
+   "topLevelCategory": "Games",
+   "urlKey": "xenoblade-chronicles-definitive-edition-nintendo-switch-2-edition-switch-2",
+   "dlcType": null,
+   "editions": [
+    "Digital",
+    "Physical"
+   ],
+   "eshopDetails": {
+    "__typename": "EshopDetails",
+    "productType": "TITLE",
+    "isPreorderable": false,
+    "isPurchasable": true,
+    "regularPrice": 99.99,
+    "discountPrice": 69.99,
+    "discountPriceStart": "2026-11-19T17:00:00Z",
+    "discountPriceEnd": "2026-12-03T07:59:59Z",
+    "discountPriceEndTimestamp": 1796284799,
+    "goldPointOfferType": null,
+    "goldPointOfferValue": null,
+    "goldPoints": 0,
+    "baseGoldPoints": 0,
+    "currency": "CAD"
+   },
+   "nsuid": "70010000122671",
+   "objectID": "7100122671"
+  }
+ ],
+ "nbHits": 2,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 2
+}
