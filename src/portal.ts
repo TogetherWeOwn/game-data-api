@@ -6,7 +6,9 @@ import type { BaseContext, Route } from "./routes";
 import {
   browserId,
   checkFormOrigin,
+  clientNetworkHashes,
   createSignupToken,
+  issueEmailedLink,
   formNonce,
   gateSignup,
   isSignupToken,
@@ -15,7 +17,6 @@ import {
   readForm,
   redeemSignupToken,
   requestBrowserId,
-  sendSignupEmail,
   signupDelivery,
 } from "./signup";
 import { assetResponse } from "./site/assets";
@@ -62,7 +63,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
     pageRoute("POST", "/signup", async (c) => {
       const delivery = signupDelivery(c.env);
       if (!delivery) return withNonce((nonce) => signupPage({ plan: null, open: false, nonce, status: 503 }));
-      await gateSignup(c.request, c.env);
+      await gateSignup(c.request, c.env, "request");
       const form = await readForm(c.request);
       checkFormOrigin(c.request, form, c.url.origin);
       const plan = paidPlan(form.get("plan"));
@@ -72,18 +73,31 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         return withNonce((nonce) => signupPage({ plan, open: true, nonce, status: 400, error: "Enter a valid email address.", email: typed }));
       }
       const browser = browserId(c.request);
-      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now());
+      const ip = c.request.headers.get("CF-Connecting-IP");
+      if (delivery === "email") {
+        // Emailed links (production): the response is built before any account-dependent work,
+        // and the same for every request. Issuing the link (whose caps differ for an account and
+        // a new address) and sending it both run after the response, so neither the status, the
+        // body, the cookie nor the response time shows whether an account exists, a cap refused
+        // the link, or the send failed.
+        const now = Date.now();
+        c.ctx.waitUntil(issueEmailedLink(c.env, email, plan, browser.id, now, ip, c.url.origin));
+        const response = linkSentPage(email, null);
+        response.headers.append("Set-Cookie", browser.cookie);
+        return response;
+      }
+      const networks = await clientNetworkHashes(c.env, ip);
+      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
       // The token rides in the fragment: browsers never send it, so no log records it.
       const link = `${c.url.origin}/signup/verify#token=${token}`;
-      if (delivery === "email") await sendSignupEmail(c.env, email, link, token);
-      const response = linkSentPage(email, delivery === "email" ? null : link);
+      const response = linkSentPage(email, link);
       response.headers.append("Set-Cookie", browser.cookie);
       return response;
     }),
     // No database read here: mail scanners open links, and only the POST spends one.
     pageRoute("GET", "/signup/verify", async () => withNonce((nonce) => confirmPage(nonce))),
     pageRoute("POST", "/signup/verify", async (c) => {
-      await gateSignup(c.request, c.env);
+      await gateSignup(c.request, c.env, "redeem");
       const form = await readForm(c.request);
       checkFormOrigin(c.request, form, c.url.origin);
       const token = form.get("token");
