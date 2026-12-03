@@ -95,6 +95,24 @@ describe("GET /v1/health", () => {
     expect(batches).toBe(2);
   });
 
+  it("never reuses a failed or in-flight read: overlapping misses each read, a failure is not cached", async () => {
+    let calls = 0;
+    const db = {
+      prepare: () => ({}),
+      batch: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("D1 down");
+        return [{ results: [] }, { results: [] }, { results: [] }];
+      },
+    } as unknown as D1Database;
+    const t = 2_000_000_000_000;
+    const [failed, ok] = await Promise.allSettled([cachedPriceHealth({ DB: db }, t), cachedPriceHealth({ DB: db }, t)]);
+    expect(failed.status).toBe("rejected");
+    expect(ok.status).toBe("fulfilled");
+    await expect(cachedPriceHealth({ DB: db }, t + 1)).resolves.toBeDefined();
+    expect(calls).toBe(2);
+  });
+
   it("returns a reference ID and 503 when the database query fails", async () => {
     const response = await worker.fetch(new Request(healthUrl), { ...env, DB: env.UNMIGRATED_DB }, createExecutionContext());
 

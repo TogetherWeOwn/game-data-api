@@ -221,6 +221,7 @@ describe("steam canary", () => {
     expect(result.failures).toEqual([
       "top sellers listing returned 30 appids",
       expect.stringMatching(/^HOT appdetails parse rate 0\/20 \(2272360:currency_mismatch/),
+      "HOT appdetails priced no top seller besides the anchor",
       "anchor 1091500 not priced (currency_mismatch)",
     ]);
   });
@@ -245,7 +246,10 @@ describe("steam canary", () => {
     );
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
     expect(hot).toContain("1091500");
-    expect(result.failures).toEqual([expect.stringMatching(/^HOT appdetails parse rate 1\/20 \(2272360:unavailable/)]);
+    expect(result.failures).toEqual([
+      expect.stringMatching(/^HOT appdetails parse rate 1\/20 \(2272360:unavailable/),
+      "HOT appdetails priced no top seller besides the anchor",
+    ]);
   });
 
   it("fails when HOT products parse but the anchor game is not priced", async () => {
@@ -255,7 +259,22 @@ describe("steam canary", () => {
     );
     const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
     expect(new URL(urls[1]).searchParams.get("appids")!.split(",")).toHaveLength(21);
-    expect(result).toEqual({ failures: ["anchor 1091500 not priced (no_price)"], storeCalls: 2, productsChecked: 21 });
+    expect(result).toEqual({
+      failures: ["HOT appdetails priced no top seller besides the anchor", "anchor 1091500 not priced (no_price)"],
+      storeCalls: 2,
+      productsChecked: 21,
+    });
+  });
+
+  it("fails when every HOT title loses its price while the anchor stays priced", async () => {
+    const hot = top100.ids.filter((appid) => appid !== "1091500").slice(0, 20);
+    const { read } = reader(listingBody([...hot, ...top100.ids.slice(40)]), (url) =>
+      hotBody(url.searchParams.get("appids")!.split(","), (appid) =>
+        appid === "1091500" ? (top100.regions.us as Record<string, unknown>)[appid] : { success: true, data: [] },
+      ),
+    );
+    const result = await steamAdapter.canary!(read, Date.UTC(2026, 11, 3));
+    expect(result.failures).toEqual(["HOT appdetails priced no top seller besides the anchor"]);
   });
 });
 
@@ -266,6 +285,9 @@ describe("keyed Steam Web API prices", () => {
     expect(isKeyedSteamWebApi("https://store.steampowered.com/api/appdetails?appids=1&cc=us")).toBe(false);
     expect(isKeyedSteamWebApi("https://catalog.gog.com/v1/catalog?key=abc")).toBe(false);
     expect(isKeyedSteamWebApi("not a url")).toBe(false);
+    expect(isKeyedSteamWebApi("https://partner.steam-api.com/IInventoryService/x/v1/?key=k")).toBe(true);
+    expect(isKeyedSteamWebApi("https://api.steampowered.com./ISteamApps/x/v1/")).toBe(true);
+    expect(isKeyedSteamWebApi("https://store.steampowered.com./api/appdetails?appids=1&KEY=k")).toBe(true);
 
   });
 

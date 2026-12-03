@@ -175,6 +175,10 @@ async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise
       .map((appid) => `${appid}:${byId.get(appid)?.status ?? prices.rejected.find((entry) => entry.productId === appid)?.reason}`);
     failures.push(`HOT appdetails parse rate ${healthy.length}/${hot.length} (${reasons.join(", ")})`);
   }
+  // Free and unlisted-price titles are valid, but a HOT list where none is priced means prices vanished.
+  if (hot.length > 0 && !hot.some((appid) => appid !== STEAM_CANARY_ANCHOR && byId.get(appid)?.status === "priced")) {
+    failures.push("HOT appdetails priced no top seller besides the anchor");
+  }
   const anchor = byId.get(STEAM_CANARY_ANCHOR);
   if (anchor?.status !== "priced") {
     const reason = anchor?.status ?? prices.rejected.find((entry) => entry.productId === STEAM_CANARY_ANCHOR)?.reason;
