@@ -20,14 +20,13 @@ export interface GmgRegion extends Region {
 }
 
 /**
- * Only the two indexes that exist (checked 2026-12-03: `prod_ProductSearch_{US,GB}`; CA, AU, EU,
- * DE, FR and XX do not). The US index also carries `XX` (EUR), `A1` and `T1` price keys whose
- * countries GMG does not document, so they are not mapped to a region.
+ * US only. GMG has two indexes (`prod_ProductSearch_{US,GB}`, checked 2026-12-03; CA, AU, EU, DE,
+ * FR and XX do not exist), but the index lags the store by up to a day, so a price is written only
+ * after the product page confirms it, and the owner home line sees product pages priced in USD.
+ * GB returns when a current GBP source is found. The US index's `XX` (EUR), `A1` and `T1` keys
+ * are undocumented and not mapped.
  */
-export const GMG_REGIONS: readonly GmgRegion[] = [
-  { code: "us", currency: "USD", index: "US" },
-  { code: "gb", currency: "GBP", index: "GB" },
-];
+export const GMG_REGIONS: readonly GmgRegion[] = [{ code: "us", currency: "USD", index: "US" }];
 
 export function gmgRegion(region: Region): GmgRegion {
   const found = GMG_REGIONS.find((candidate) => candidate.code === region.code);
@@ -44,8 +43,10 @@ export const GMG_PRODUCT_ID = /^[a-z0-9][a-z0-9._-]{0,199}$/;
 export const GMG_MAX_HITS = 1000;
 /** 2,000 ids per slice keeps most slices under the cap (densest measured: ~1,818 per 5,000). */
 export const GMG_SLICE_WIDTH = 2000;
-/** Highest GameVariantId seen 2026-12-03 was 61,170; a last open slice catches growth. */
+/** Highest GameVariantId seen 2026-12-03 was 61,170; one wide last slice catches growth. */
 export const GMG_SLICED_UNTIL = 64_000;
+/** The last slice ends here; an over-cap slice is bisected, so a far cluster costs ~log2 reads. */
+export const GMG_ID_CEILING = 100_000_000;
 
 const RETRIEVED = ["GameVariantId", "Url", "DisplayName", "SteamAppId", "IsDlc", "IsFreeToPlay"];
 const REGION_FIELDS = ["CurrencyCode", "Rrp", "Drp", "IsComingSoon", "ReleaseDateStatus", "IsHideDrp", "IsExcludeFromCurrentCountry"];
@@ -54,8 +55,8 @@ export function gmgSearchHeaders(): Record<string, string> {
   return { Referer: `${GMG_ORIGIN}/`, Origin: GMG_ORIGIN };
 }
 
-/** One slice `[from, until)` of GameVariantIds; `until` null is the open tail. */
-export function gmgSliceEntry(region: Region, from: number, until: number | null): PlanEntry {
+/** One slice `[from, until)` of GameVariantIds. */
+export function gmgSliceEntry(region: Region, from: number, until: number): PlanEntry {
   const { index } = gmgRegion(region);
   const url = new URL(`https://${GMG_ALGOLIA.appId.toLowerCase()}-dsn.algolia.net/1/indexes/prod_ProductSearch_${index}`);
   url.searchParams.set("x-algolia-application-id", GMG_ALGOLIA.appId);
@@ -69,10 +70,10 @@ export function gmgSliceEntry(region: Region, from: number, until: number | null
   );
   url.searchParams.set(
     "numericFilters",
-    until === null ? `GameVariantId>=${from}` : `GameVariantId>=${from},GameVariantId<${until}`,
+    `GameVariantId>=${from},GameVariantId<${until}`,
   );
   return {
-    key: `gmg:${region.code}:ids:${from}-${until ?? "max"}`,
+    key: `gmg:${region.code}:ids:${from}-${until}`,
     url: url.toString(),
     init: { method: "GET", headers: gmgSearchHeaders() },
   };
@@ -83,17 +84,17 @@ export function gmgListingPlan(region: Region): PlanEntry[] {
   for (let from = 0; from < GMG_SLICED_UNTIL; from += GMG_SLICE_WIDTH) {
     plan.push(gmgSliceEntry(region, from, from + GMG_SLICE_WIDTH));
   }
-  plan.push(gmgSliceEntry(region, GMG_SLICED_UNTIL, null));
+  plan.push(gmgSliceEntry(region, GMG_SLICED_UNTIL, GMG_ID_CEILING));
   return plan;
 }
 
-/** `gmg:<region>:ids:<from>-<until|max>` → the slice bounds. */
-export function gmgSliceOfKey(key: string): { from: number; until: number | null } | null {
-  const match = /^gmg:[a-z]{2}:ids:(\d{1,9})-(\d{1,9}|max)$/.exec(key);
-  if (match === null) {
+/** `gmg:<region>:ids:<from>-<until>` → the slice bounds. */
+export function gmgSliceOfKey(key: string): { from: number; until: number } | null {
+  const match = /^gmg:[a-z]{2}:ids:(\d{1,9})-(\d{1,9})$/.exec(key);
+  if (match === null || Number(match[1]) >= Number(match[2])) {
     return null;
   }
-  return { from: Number(match[1]), until: match[2] === "max" ? null : Number(match[2]) };
+  return { from: Number(match[1]), until: Number(match[2]) };
 }
 
 export function gmgProductUrl(productId: string): string {

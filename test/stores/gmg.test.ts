@@ -3,7 +3,6 @@ import type { Offer, PricedOffer } from "../../src/prices/types";
 import { gmgAdapter } from "../../src/stores/gmg/adapter";
 import { gmgProductPageData, parseGmgProductPage, parseGmgSearchConfig, parseGmgSlice } from "../../src/stores/gmg/parse";
 import { GMG_ALGOLIA, GMG_REGIONS, gmgDetailEntry, gmgListingPlan, gmgSliceEntry, gmgSliceOfKey } from "../../src/stores/gmg/plan";
-import gb from "../fixtures/gmg/algolia-gb-58000-60000.json";
 import overCap from "../fixtures/gmg/algolia-us-over-cap.json";
 import us from "../fixtures/gmg/algolia-us-58000-60000.json";
 import castlevaniaPage from "../fixtures/gmg/pdp-castlevania-belmonts-curse-pc.html?raw";
@@ -11,7 +10,7 @@ import dawnwalkerPage from "../fixtures/gmg/pdp-the-blood-of-dawnwalker-pc.html?
 
 const region = (code: string) => GMG_REGIONS.find((candidate) => candidate.code === code)!;
 
-function slice(body: unknown, code: string, from = 58_000, until: number | null = 60_000) {
+function slice(body: unknown, code: string, from = 58_000, until = 60_000) {
   return parseGmgSlice(JSON.stringify(body), region(code), gmgSliceEntry(region(code), from, until));
 }
 
@@ -24,8 +23,9 @@ describe("gmg plan", () => {
     const plan = gmgListingPlan(region("us"));
     expect(plan).toHaveLength(33);
     expect(plan[0].key).toBe("gmg:us:ids:0-2000");
-    expect(plan[32].key).toBe("gmg:us:ids:64000-max");
-    expect(gmgSliceOfKey(plan[32].key)).toEqual({ from: 64_000, until: null });
+    expect(plan[32].key).toBe("gmg:us:ids:64000-100000000");
+    expect(gmgSliceOfKey(plan[32].key)).toEqual({ from: 64_000, until: 100_000_000 });
+    expect(gmgSliceOfKey("gmg:us:ids:5-5")).toBeNull();
     const url = new URL(plan[29].url);
     expect(url.host).toBe("sczizsp09z-dsn.algolia.net");
     expect(url.pathname).toBe("/1/indexes/prod_ProductSearch_US");
@@ -34,7 +34,9 @@ describe("gmg plan", () => {
     expect(url.searchParams.get("attributesToRetrieve")).toContain("Regions.US.Drp");
     // The key answers only requests that carry the store's Referer.
     expect(plan[0].init?.headers?.Referer).toBe("https://www.greenmangaming.com/");
-    expect(new URL(gmgListingPlan(region("gb"))[0].url).pathname).toBe("/1/indexes/prod_ProductSearch_GB");
+    // US only until a current GBP source exists; listing rows are change signals only.
+    expect(GMG_REGIONS.map((entry) => entry.code)).toEqual(["us"]);
+    expect(gmgAdapter.mode === "listing" && gmgAdapter.listingIsSignalOnly).toBe(true);
   });
 
   it("links and reads product pages by the store's own slug", () => {
@@ -73,10 +75,10 @@ describe("gmg index slices", () => {
     expect(offer(result, "dragons-dogma-2-dark-arisen-expansion-pc")?.meta).toMatchObject({ kind: "dlc", steamAppId: "2593290" });
   });
 
-  it("reads the GB index in pounds", () => {
-    const result = slice(gb, "gb");
-    expect(result.rejected).toEqual([]);
-    expect((offer(result, "castlevania-belmonts-curse-pc") as PricedOffer).currency).toBe("GBP");
+  it("never prices a free-to-play hit", () => {
+    const f2p = structuredClone(us);
+    (f2p.hits[0] as { IsFreeToPlay: boolean }).IsFreeToPlay = true;
+    expect(offer(slice(f2p, "us"), "phantom-blade-zero-pc")).toMatchObject({ status: "no_price" });
   });
 
   it("refuses a hit priced in another currency or above its was-price", () => {
@@ -90,11 +92,19 @@ describe("gmg index slices", () => {
     ]);
   });
 
+  it("accepts only an exhaustive count that equals the hits returned", () => {
+    const estimated = { ...us, exhaustiveNbHits: false, exhaustive: { nbHits: false, typo: true } };
+    expect(slice(estimated, "us").next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:58000-59000", "gmg:us:ids:59000-60000"]);
+    expect(slice(estimated, "us").offers).toEqual([]);
+    expect(slice({ ...us, nbHits: 3 }, "us").rejected[0].reason).toBe("inconsistent count 3 for 24 hits");
+    expect(slice({ ...us, nbHits: -1 }, "us").offers).toEqual([]);
+  });
+
   it("splits a slice over Algolia's 1,000-hit cap and writes nothing from it", () => {
     const result = slice(overCap, "us", 40_000, 50_000);
     expect(result.offers).toEqual([]);
     expect(result.next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:40000-45000", "gmg:us:ids:45000-50000"]);
-    expect(slice(overCap, "us", 64_000, null).next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:64000-66000", "gmg:us:ids:66000-max"]);
+    expect(slice(overCap, "us", 64_000, 100_000_000).next?.map((entry) => entry.key)).toEqual(["gmg:us:ids:64000-50032000", "gmg:us:ids:50032000-100000000"]);
     expect(slice(overCap, "us", 7, 8).rejected[0].reason).toBe("3286 hits in one id");
   });
 });
@@ -121,15 +131,32 @@ describe("gmg product pages", () => {
   });
 
   it("refuses a page priced in another currency or without this product", () => {
-    expect(parseGmgProductPage(castlevaniaPage, region("gb"), gmgDetailEntry("castlevania-belmonts-curse-pc", region("gb"))).rejected[0].reason)
+    const gbRegion = { code: "gb", currency: "GBP" };
+    expect(parseGmgProductPage(castlevaniaPage, gbRegion, gmgDetailEntry("castlevania-belmonts-curse-pc", gbRegion)).rejected[0].reason)
       .toBe('page priced in "USD"');
     expect(parseGmgProductPage(castlevaniaPage, region("us"), gmgDetailEntry("dune-awakening-pc", region("us"))).rejected[0].reason)
       .toBe("product not on its own page");
     expect(parseGmgProductPage("<html></html>", region("us"), gmgDetailEntry("x", region("us"))).rejected[0].reason).toBe("no product data on the page");
   });
 
+  it("rejects a malformed or inconsistent was-price instead of clearing the sale", () => {
+    const entry = gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us"));
+    const asText = dawnwalkerPage.replaceAll('"OldPrice": 69.99', '"OldPrice": "69.99"');
+    expect(parseGmgProductPage(asText, region("us"), entry).rejected[0].reason).toBe('unreadable was-price "69.99"');
+    const below = dawnwalkerPage.replaceAll('"OldPrice": 69.99', '"OldPrice": 9.99');
+    expect(parseGmgProductPage(below, region("us"), entry).rejected[0].reason).toBe("price 6159 above was-price 999");
+  });
+
+  it("reads the product data from a script assignment, not an earlier mention in page text", () => {
+    const page = `<p>var games = {"oops": true}</p>${dawnwalkerPage.replace("var games = ", "var  games=")}`;
+    expect(parseGmgProductPage(page, region("us"), gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us"))).offers[0])
+      .toMatchObject({ finalMinor: 6159 });
+    expect(gmgProductPageData('<script>var games = {"Currency":"USD"};</script>')).toBeNull();
+  });
+
   it("finds the end of the product data even with braces and `};` inside strings", () => {
-    expect(gmgProductPageData('<script>var games = {"a":"};var x","b":{"c":"}"}};\nvar y = 1;</script>')).toEqual({ a: "};var x", b: { c: "}" } });
+    expect(gmgProductPageData('<script>var games = {"Currency":"USD","platforms":[],"a":"};var x","b":{"c":"}"}};\nvar y = 1;</script>'))
+      .toEqual({ Currency: "USD", platforms: [], a: "};var x", b: { c: "}" } });
     expect(gmgProductPageData("<script>var games = {\"a\":1</script>")).toBeNull();
   });
 

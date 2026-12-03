@@ -1,6 +1,6 @@
 import { majorToMinor } from "../../prices/money";
 import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
-import { GMG_PRODUCT_ID, GMG_SLICE_WIDTH, gmgRegion, gmgSliceEntry, gmgSliceOfKey } from "./plan";
+import { GMG_PRODUCT_ID, gmgRegion, gmgSliceEntry, gmgSliceOfKey } from "./plan";
 
 /*
  * Field meanings, checked against rendered product pages 2026-12-03:
@@ -54,7 +54,7 @@ function offerOfHit(hit: Json, region: Region, index: string): Offer | { product
   if (entry.CurrencyCode !== region.currency) {
     return { productId, reason: `currency ${JSON.stringify(entry.CurrencyCode)}` };
   }
-  if (entry.IsComingSoon === true || entry.IsHideDrp === true) {
+  if (entry.IsComingSoon === true || entry.IsHideDrp === true || hit.IsFreeToPlay === true) {
     return { productId, status: "no_price", meta };
   }
   const initialMinor = typeof entry.Rrp === "number" ? majorToMinor(entry.Rrp, region.currency) : null;
@@ -81,11 +81,8 @@ function offerOfHit(hit: Json, region: Region, index: string): Offer | { product
   };
 }
 
-/** Splits an over-cap slice in two; the open tail keeps its open end. */
-function halves(region: Region, from: number, until: number | null): PlanEntry[] | null {
-  if (until === null) {
-    return [gmgSliceEntry(region, from, from + GMG_SLICE_WIDTH), gmgSliceEntry(region, from + GMG_SLICE_WIDTH, null)];
-  }
+/** Splits an over-cap slice in two; a one-id slice cannot split. */
+function halves(region: Region, from: number, until: number): PlanEntry[] | null {
   if (until - from < 2) {
     return null;
   }
@@ -105,7 +102,12 @@ export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): P
     return { offers: [], rejected: [{ productId: entry.key, reason: "not an index slice" }] };
   }
   const total = page.nbHits as number;
-  if (total > page.hits.length) {
+  // Algolia may estimate counts; only an exhaustive count equal to the hits returned is complete.
+  const exhaustive = page.exhaustiveNbHits === true || object(page.exhaustive)?.nbHits === true;
+  if (total < 0 || total < page.hits.length) {
+    return { offers: [], rejected: [{ productId: entry.key, reason: `inconsistent count ${total} for ${page.hits.length} hits` }] };
+  }
+  if (!exhaustive || total > page.hits.length) {
     const next = halves(region, slice.from, slice.until);
     return next === null
       ? { offers: [], rejected: [{ productId: entry.key, reason: `${total} hits in one id` }] }
@@ -132,17 +134,8 @@ export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): P
   return result;
 }
 
-/** The JSON object a GMG product page assigns to `var games = …;`, or null. */
-export function gmgProductPageData(html: string): Json | null {
-  const marker = /\bvar games = /.exec(html);
-  if (marker === null) {
-    return null;
-  }
-  const start = marker.index + marker[0].length;
-  if (html[start] !== "{") {
-    return null;
-  }
-  // Walk to the matching brace, skipping string contents, then let JSON.parse judge the rest.
+/** The balanced `{…}` starting at `start` (string contents skipped), or null. */
+function balancedObject(html: string, start: number): string | null {
   let depth = 0;
   let inString = false;
   for (let index = start; index < html.length; index += 1) {
@@ -156,7 +149,24 @@ export function gmgProductPageData(html: string): Json | null {
       depth += 1;
     } else if (char === "}") {
       depth -= 1;
-      if (depth === 0) return object(parseJson(html.slice(start, index + 1)));
+      if (depth === 0) return html.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+/**
+ * The product data a GMG page assigns in a script (`var games = {…};`): the first assignment
+ * inside a <script> whose object parses and has the expected shape.
+ */
+export function gmgProductPageData(html: string): Json | null {
+  for (const script of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+    for (const marker of script[1].matchAll(/\bvar\s+games\s*=\s*(?=\{)/g)) {
+      const text = balancedObject(script[1], marker.index + marker[0].length);
+      const data = text === null ? null : object(parseJson(text));
+      if (data !== null && typeof data.Currency === "string" && Array.isArray(data.platforms)) {
+        return data;
+      }
     }
   }
   return null;
@@ -213,11 +223,16 @@ export function parseGmgProductPage(html: string, region: Region, entry: PlanEnt
     return { offers: [{ productId, status: "no_price", meta }], rejected: [] };
   }
   const finalMinor = typeof edition.Price === "number" ? majorToMinor(edition.Price, region.currency) : null;
-  const oldMinor = typeof edition.OldPrice === "number" ? majorToMinor(edition.OldPrice, region.currency) : null;
+  const initialMinor = typeof edition.OldPrice === "number" ? majorToMinor(edition.OldPrice, region.currency) : null;
   if (finalMinor === null) {
     return fail(`unreadable price ${JSON.stringify(edition.Price)}`);
   }
-  const initialMinor = oldMinor !== null && oldMinor > finalMinor ? oldMinor : finalMinor;
+  if (initialMinor === null) {
+    return fail(`unreadable was-price ${JSON.stringify(edition.OldPrice)}`);
+  }
+  if (initialMinor < finalMinor) {
+    return fail(`price ${finalMinor} above was-price ${initialMinor}`);
+  }
   const discounted = initialMinor > finalMinor;
   return {
     offers: [{

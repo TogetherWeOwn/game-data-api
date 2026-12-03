@@ -153,6 +153,12 @@ export interface ListingAdapter extends AdapterBase {
    * `changedProductIds`), for data the listing lacks: every edition, add-ons, sale end.
    */
   detailRequest?(productId: string, region: Region): PlanEntry;
+  /**
+   * The listing lags the store (GMG's index is rebuilt about daily), so its rows are change
+   * signals only: a runner writes nothing from them and reads `detailRequest` for every product
+   * whose listing entry is new or changed, writing that verified result instead.
+   */
+  listingIsSignalOnly?: boolean;
   parseDetail?(body: string, region: Region, entry: PlanEntry): ParseResult;
 }
 
