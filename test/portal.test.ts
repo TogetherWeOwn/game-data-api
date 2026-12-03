@@ -5,7 +5,7 @@ import { MAX_ACTIVE_KEYS } from "../src/accounts";
 import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
-import { LINKS_PER_DAY, LINKS_PER_NETWORK_PER_DAY, clientNetworkOf, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
+import { LINKS_PER_DAY, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 
 const origin = "https://game-data-api.test";
@@ -18,7 +18,7 @@ beforeAll(async () => {
 // Every test request comes from the same local client: start each test with a fresh
 // per-network signup count (the per-network cap has its own tests).
 beforeEach(async () => {
-  await env.DB.prepare("UPDATE signup_tokens SET ip_hash = NULL").run();
+  await env.DB.prepare("UPDATE signup_tokens SET ip_hash = NULL, net_hash = NULL").run();
 });
 
 // Never reach the real Stripe: pages read plan prices through stripeHttp.
@@ -352,38 +352,58 @@ describe("signup and sign-in", () => {
     }
   });
 
-  it("caps links per client network per day, sign-in links included, and leaves other networks alone", async () => {
+  it("caps new-account links per client network per day; sign-in and other networks stay open", async () => {
     const ip = { "CF-Connecting-IP": `203.0.113.${Math.floor(Math.random() * 250) + 1}` };
     const existing = uniqueEmail();
     await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, created_at, updated_at) VALUES (?1, 'net test', ?2, 'free', ?3, ?3)")
       .bind(`acct_net${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
       .run();
     const statuses = [];
-    for (let i = 0; i < LINKS_PER_NETWORK_PER_DAY - 1; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, {}, ip)).status);
+    for (let i = 0; i < LINKS_PER_NETWORK_PER_DAY; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, {}, ip)).status);
     expect(statuses.every((status) => status === 200)).toBe(true);
-    // A sign-in link spends the network's last slot like any other link...
+    expect((await postSignup({ email: uniqueEmail() }, {}, ip)).status).toBe(429);
+    // A customer behind the same busy network (NAT, carrier) can still get a sign-in link.
     expect((await postSignup({ email: existing }, {}, ip)).status).toBe(200);
-    // ...so a new address and a sign-in now get the same answer (no account enumeration).
-    const refused = await postSignup({ email: uniqueEmail() }, {}, ip);
-    expect(refused.status).toBe(429);
-    expect((await postSignup({ email: existing }, {}, ip)).status).toBe(429);
     expect((await postSignup({ email: uniqueEmail() }, {}, { "CF-Connecting-IP": "198.51.100.7" })).status).toBe(200);
   });
 
-  it("counts an IPv6 /64 as one network and a missing address as one shared network", () => {
-    expect(clientNetworkOf("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
-    expect(clientNetworkOf("2001:0db8:0001:0002:ffff:ffff:ffff:ffff")).toBe("2001:db8:1:2::/64");
-    expect(clientNetworkOf("2001:db8::5")).toBe("2001:db8:0:0::/64");
-    expect(clientNetworkOf("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
-    expect(clientNetworkOf("::1")).toBe("0:0:0:0::/64");
+  it("caps new-account links per IPv6 /48 across its /64s", async () => {
+    const prefix = `2001:db8:${(Math.floor(Math.random() * 0xfff0) + 1).toString(16)}`;
+    let ok = 0;
+    for (let subnet = 0; ok < LINKS_PER_WIDE_NETWORK_PER_DAY; subnet += 1) {
+      for (let i = 0; i < LINKS_PER_NETWORK_PER_DAY && ok < LINKS_PER_WIDE_NETWORK_PER_DAY; i += 1) {
+        expect((await postSignup({ email: uniqueEmail() }, {}, { "CF-Connecting-IP": `${prefix}:${subnet}::${i + 1}` })).status).toBe(200);
+        ok += 1;
+      }
+    }
+    expect((await postSignup({ email: uniqueEmail() }, {}, { "CF-Connecting-IP": `${prefix}:ff::1` })).status).toBe(429);
+  });
+
+  it("answers a quietly refused new address like a sent link where links are emailed", async () => {
+    const ip = { "CF-Connecting-IP": `192.0.2.${Math.floor(Math.random() * 250) + 1}` };
+    for (let i = 0; i < LINKS_PER_NETWORK_PER_DAY; i += 1) expect((await postSignup({ email: uniqueEmail() }, emailDelivery, ip)).status).toBe(200);
+    const before = sent.length;
+    const refused = await postSignup({ email: uniqueEmail() }, emailDelivery, ip);
+    expect(refused.status).toBe(200);
+    expect(await refused.text()).toContain("Check your email");
+    expect(sent.length).toBe(before);
+  });
+
+  it("counts an IPv6 /64 and /48 as networks and a missing or malformed address as one shared network", () => {
+    const host = (ip: string | null) => clientNetworksOf(ip).host;
+    expect(clientNetworksOf("2001:db8:1:2:aaaa::1")).toEqual({ host: "2001:db8:1:2::/64", wide: "2001:db8:1::/48" });
+    expect(host("2001:0db8:0001:0002:ffff:ffff:ffff:ffff")).toBe("2001:db8:1:2::/64");
+    expect(host("2001:db8::5")).toBe("2001:db8:0:0::/64");
+    expect(host("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
+    expect(host("::1")).toBe("0:0:0:0::/64");
     // A dotted IPv4 tail is two groups: both spellings are one network.
-    expect(clientNetworkOf("2001:db8::1:2:3:192.0.2.9")).toBe(clientNetworkOf("2001:db8:0:1:2:3:c000:209"));
+    expect(host("2001:db8::1:2:3:192.0.2.9")).toBe(host("2001:db8:0:1:2:3:c000:209"));
     // IPv4-mapped addresses count as their IPv4 address, not as one shared ::ffff network.
-    expect(clientNetworkOf("::ffff:192.0.2.9")).toBe("192.0.2.9");
-    expect(clientNetworkOf("::ffff:c633:6407")).toBe("198.51.100.7");
-    expect(clientNetworkOf("203.0.113.9")).toBe("203.0.113.9");
-    for (const bad of [null, "", "not-an-ip", "1.2.3", "256.1.1.1", "1::2::3", "1:2:3:4:5:6:7:8:9", "2001:db8::g"]) {
-      expect(clientNetworkOf(bad)).toBe("unknown");
+    expect(clientNetworksOf("::ffff:192.0.2.9")).toEqual({ host: "192.0.2.9", wide: "192.0.2.0/24" });
+    expect(host("::ffff:c633:6407")).toBe("198.51.100.7");
+    expect(clientNetworksOf("203.0.113.9")).toEqual({ host: "203.0.113.9", wide: "203.0.113.0/24" });
+    for (const bad of [null, "", "not-an-ip", "1.2.3", "256.1.1.1", "1::2::3", "1:2:3:4:5:6:7:8:9", "2001:db8::g", "2001:db8::1%", "2001:db8::1%a b"]) {
+      expect(clientNetworksOf(bad)).toEqual({ host: "unknown", wide: "unknown" });
     }
   });
 
@@ -398,7 +418,7 @@ describe("signup and sign-in", () => {
     expect((await row())?.new_account).toBe(1);
     // A later link to the same address is a sign-in link and takes no shared slot.
     await requestLink(email);
-    const classes = await env.DB.prepare("SELECT new_account FROM signup_tokens WHERE email = ? ORDER BY created_at").bind(email).all<{ new_account: number }>();
+    const classes = await env.DB.prepare("SELECT new_account FROM signup_tokens WHERE email = ? ORDER BY created_at, rowid").bind(email).all<{ new_account: number }>();
     expect(classes.results.map((r) => r.new_account)).toEqual([1, 0]);
   });
 
@@ -422,12 +442,18 @@ describe("signup and sign-in", () => {
     }
   });
 
-  it("stores no client network and skips the network cap without an admin secret", async () => {
+  it("stores no client network and skips the network caps without an admin secret", async () => {
     const ip = { "CF-Connecting-IP": "192.0.2.77" };
+    const marker = `nokey${crypto.randomUUID().slice(0, 8)}`;
     const statuses = [];
-    for (let i = 0; i <= LINKS_PER_NETWORK_PER_DAY; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, { ADMIN_TOKEN_SHA256: undefined }, ip)).status);
+    for (let i = 0; i <= LINKS_PER_NETWORK_PER_DAY; i += 1) {
+      statuses.push((await postSignup({ email: `${marker}.${i}@example.com` }, { ADMIN_TOKEN_SHA256: undefined }, ip)).status);
+    }
     expect(statuses.every((status) => status === 200)).toBe(true);
-    expect(await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE ip_hash IS NULL AND created_at > ?").bind(Date.now() - 60_000).first("n")).toBeGreaterThan(LINKS_PER_NETWORK_PER_DAY);
+    const rows = await env.DB.prepare("SELECT count(*) AS n, count(ip_hash) AS hashed, count(net_hash) AS wide FROM signup_tokens WHERE email LIKE ?")
+      .bind(`${marker}.%`)
+      .first();
+    expect(rows).toEqual({ n: LINKS_PER_NETWORK_PER_DAY + 1, hashed: 0, wide: 0 });
   });
 
   it("rate limits signup posts per IP", async () => {
