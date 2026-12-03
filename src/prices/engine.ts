@@ -1,5 +1,6 @@
 import { fanaticalAdapter } from "../stores/fanatical/adapter";
 import { epicAdapter } from "../stores/epic/adapter";
+import { eaAdapter } from "../stores/ea";
 import { gogAdapter } from "../stores/gog/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
@@ -13,6 +14,7 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   fanatical: fanaticalAdapter,
   epic: epicAdapter,
   ubisoft: ubisoftAdapter,
+  ea: eaAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {

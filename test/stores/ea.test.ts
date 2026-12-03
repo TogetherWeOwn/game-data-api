@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   EA_REGIONS,
   createEaAdapter,
+  eaAdapter,
+  eaCanary,
   eaDetailRequest,
   eaListingPlan,
   eaSubscriptionPlan,
@@ -9,6 +11,7 @@ import {
   parseEaListing,
   parseEaSubscriptionPage,
 } from "../../src/stores/ea";
+import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, type PricedOffer } from "../../src/prices/types";
 import apexUs from "../fixtures/ea/game-apex-legends-us.json";
 import bf1De from "../fixtures/ea/game-battlefield-1-de.json";
@@ -208,5 +211,60 @@ describe("createEaAdapter", () => {
     expect(adapter.productUrl("battlefield/battlefield-1/battlefield-1-battlepack", "de")).toBe(
       "https://www.ea.com/games/battlefield/battlefield-1/buy/addon/battlefield-1-battlepack",
     );
+  });
+});
+
+describe("eaCanary", () => {
+  const priceOf = (displayTotal: string, displayTotalWithDiscount: string, discountPercentage: number) => ({
+    displayTotal,
+    displayTotalWithDiscount,
+    discountPercentage,
+    currency: "USD",
+  });
+  const listing = (price: object) =>
+    body({
+      totalItems: 204,
+      items: [
+        { slug: "big-money", franchiseSlug: "big-money", price: {} },
+        { slug: "battlefield-1", franchiseSlug: "battlefield", price },
+      ],
+    });
+  const reader = (listingBody: string) => {
+    const urls: string[] = [];
+    const read = async (entry: { url: string }) => {
+      urls.push(entry.url);
+      return entry.url.includes("/game/list") ? listingBody : body(bf1Us);
+    };
+    return { urls, read };
+  };
+
+  it("passes when the listing's lowest edition matches an edition on the product detail", async () => {
+    const { urls, read } = reader(listing(priceOf("$19.99", "$0.99", 95)));
+    const result = await eaCanary(read);
+
+    expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 3 });
+    expect(urls[1]).toBe("https://drop-api.ea.com/game/battlefield-1?locale=en&override-country-code=US");
+  });
+
+  it("reports a listing price no edition has, and a collapsed listing", async () => {
+    const { read } = reader(listing(priceOf("$19.99", "$4.99", 75)).replace('"totalItems":204', '"totalItems":12'));
+    const result = await eaCanary(read);
+
+    expect(result.failures).toEqual([
+      "listing total 12",
+      "battlefield/battlefield-1: listing 1999/499 matches no edition (1999/99, 3999/199)",
+    ]);
+  });
+
+  it("fails after three listing pages without a priced game", async () => {
+    const { read } = reader(body({ totalItems: 204, items: [{ slug: "big-money", franchiseSlug: "big-money", price: {} }] }));
+    const result = await eaCanary(read);
+    expect(result).toEqual({ failures: ["no priced game in the first 3 listing pages"], storeCalls: 3, productsChecked: 0 });
+  });
+
+  it("is registered behind the canary gate with a 6 h sweep", () => {
+    expect(adapterFor("ea")).toBe(eaAdapter);
+    expect(eaAdapter).toMatchObject({ mode: "listing", sweepEveryMs: 6 * 3_600_000 });
+    expect(typeof eaAdapter.canary).toBe("function");
   });
 });
