@@ -3,6 +3,7 @@ import { classifyHumble, humbleAdapter, humbleCanary } from "../../src/stores/hu
 import { flightRows, flightText, resolve } from "../../src/stores/humble/flight";
 import { parseSearchCards } from "../../src/stores/humble/parse";
 import { HUMBLE_REGIONS, entryKind, productEntry, searchEntry } from "../../src/stores/humble/plan";
+import { MissingRelayBody } from "../../src/prices/refresh";
 import type { PlanEntry } from "../../src/prices/types";
 import ageGate from "../fixtures/humble/product_age_gate.html?raw";
 import fullPrice from "../fixtures/humble/product_full_price.html?raw";
@@ -128,6 +129,26 @@ describe("humble review regressions", () => {
     ]);
     const flat = sale.replace(escaped(`"basePrice":${ref}`), escaped('"basePrice":"$a:1:props:data:displayPrice:currentPrice"'));
     expect(read(flat, "humble:us:product:dragon-quest-vii-reimagined").rejected[0].reason).toBe("sale_without_list_price");
+  });
+
+  it("rejects a product whose price reference does not resolve instead of reading an empty page", () => {
+    const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
+    const broken = sale
+      .replaceAll(escaped('"displayPrice":"$a:1:props:data:displayPrice"'), escaped('"displayPrice":"$a:9:gone"'))
+      .replace(escaped('"displayPrice":{"sku"'), escaped('"displayPriceGone":{"sku"'));
+    expect(read(broken, "humble:us:product:dragon-quest-vii-reimagined")).toEqual({
+      offers: [], rejected: [{ productId: "dragon-quest-vii-reimagined", reason: "unresolved_display_price" }],
+    });
+  });
+
+  it("lets the ingest's request for an unrelayed response through the canary", async () => {
+    const relay = (missing: "search" | "product") => async (entry: PlanEntry) => {
+      if (entry.url.endsWith("/store")) return storeFront;
+      if ((missing === "search") === entry.url.includes("/search?")) throw new MissingRelayBody(entry.key);
+      return entry.url.includes("/search?") ? search : ageGate;
+    };
+    await expect(humbleCanary(relay("search"), Date.parse("2026-12-03T00:30:00Z"))).rejects.toBeInstanceOf(MissingRelayBody);
+    await expect(humbleCanary(relay("product"), Date.parse("2026-12-03T00:30:00Z"))).rejects.toBeInstanceOf(MissingRelayBody);
   });
 
   it("classifies challenge, sign-in and redirect answers as blocks, and never a normal page", () => {

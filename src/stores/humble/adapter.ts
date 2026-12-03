@@ -1,3 +1,4 @@
+import { MissingRelayBody } from "../../prices/refresh";
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
 import { hasFlight, isAgeGate, parseEmbeddedPrices, parseSearchCards, parseSearchPage } from "./parse";
 import { HUMBLE_PRODUCT_ID, HUMBLE_REGIONS, HUMBLE_SORTS, entryKind, humbleProductUrl, productEntry, searchEntry, storeFrontEntry } from "./plan";
@@ -36,6 +37,8 @@ export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, 
     storeCalls += 1;
     if (search.slugs.length < CANARY_MIN_SEARCH_CARDS) failures.push(`search page 1: only ${search.slugs.length} products`);
   } catch (error) {
+    // The ingest asks the collector for a response it has not relayed yet: not a canary failure.
+    if (error instanceof MissingRelayBody) throw error;
     storeCalls += 1;
     failures.push(`search page 1: ${String(error)}`);
   }
@@ -46,6 +49,7 @@ export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, 
     try {
       page = await read(productEntry(us, sample.productId));
     } catch (error) {
+      if (error instanceof MissingRelayBody) throw error;
       storeCalls += 1;
       failures.push(`${sample.productId} product page: ${String(error)}`);
       compared = true;

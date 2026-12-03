@@ -74,7 +74,16 @@ export function parseEmbeddedPrices(html: string, region: Region): ParseResult {
   for (const row of rows.values()) {
     for (const object of objects(row)) {
       const displayPrice = resolve(rows, object.displayPrice);
-      if (displayPrice === null || typeof displayPrice !== "object" || Array.isArray(displayPrice)) continue;
+      if (displayPrice === null || typeof displayPrice !== "object" || Array.isArray(displayPrice)) {
+        // A price reference that does not resolve is a parse failure for that product, never an
+        // empty page that would confirm nothing changed.
+        const unresolvedSlug = typeof object.slug === "string" ? object.slug : undefined;
+        if (typeof object.displayPrice === "string" && object.displayPrice.startsWith("$") && unresolvedSlug && !seen.has(unresolvedSlug)) {
+          seen.add(unresolvedSlug);
+          rejected.push({ productId: unresolvedSlug.slice(0, 100), reason: "unresolved_display_price" });
+        }
+        continue;
+      }
       const storePage = resolve(rows, object.storePage) as Record<string, unknown> | undefined;
       const slug = typeof object.slug === "string" ? object.slug : storePage?.slug;
       if (typeof slug !== "string" || seen.has(slug)) continue;
