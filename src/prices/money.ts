@@ -101,3 +101,22 @@ export function displayToMinor(formatted: string, currency: string): number | nu
   const minor = decimals[2] === "--" ? 0 : Number(decimals[2]);
   return major * 10 ** exponent + minor;
 }
+
+/**
+ * Converts a store's plain decimal text ("19.99", "1950", JPY "1950.00", IDR "444500.00") into
+ * ISO minor units. Digits beyond the currency's exponent must be zeros; anything else (signs,
+ * separators, exponents, extra precision) returns null rather than a rounded price.
+ */
+export function decimalTextToMinor(text: string, currency: string): number | null {
+  const exponent = currencyExponent(currency);
+  const parts = /^(\d{1,16})(?:\.(\d{1,12}))?$/.exec(text);
+  if (exponent === null || parts === null) {
+    return null;
+  }
+  const fraction = parts[2] ?? "";
+  if (/[^0]/.test(fraction.slice(exponent))) {
+    return null;
+  }
+  const minor = Number(parts[1]) * 10 ** exponent + Number(fraction.slice(0, exponent).padEnd(exponent, "0") || "0");
+  return Number.isSafeInteger(minor) ? minor : null;
+}

@@ -1,0 +1,240 @@
+{
+ "release": "b0f73ec63573beacf6c98e0bf190c81656d48a6c7b2e5afa174206dfa7a20c3b",
+ "prices": {
+  "status": "ok",
+  "scope": {
+   "store": "US",
+   "channelCode": "system1-US-USD",
+   "referenceCountry": "US",
+   "currency": "USD"
+  },
+  "release": {
+   "manifestSha256": "b0f73ec63573beacf6c98e0bf190c81656d48a6c7b2e5afa174206dfa7a20c3b",
+   "revision": 1032,
+   "generatedAt": 1796255561,
+   "horizonUntil": 1796341961,
+   "contentReleaseId": "e492336765b7fc37ba47ccdd1f85e27a240ec2d754e3aa67342499f5b5af154c",
+   "registrySha256": "a3e557edb8e16cfe12b08d083f5283e8517e3cf6d7c3f72e9b574f3bf2173a8c",
+   "mappingSha256": "2a3c105154a35fcb94e1b22ef3c5fdcfb5a04a2cda9ac64710e3fbbb4762b38e"
+  },
+  "parents": {
+   "0f576434-7492-443f-82c5-2068431abd7c": {
+    "status": "priced",
+    "parentId": "0f576434-7492-443f-82c5-2068431abd7c",
+    "choices": [
+     {
+      "childId": "ztorm:40398",
+      "nativeSku": "ztorm:40398",
+      "variantId": "13853",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796320800,
+        "price": "4.25",
+        "compareAt": "19.99",
+        "off": "75.000",
+        "extra": "15"
+       },
+       {
+        "from": 1796320800,
+        "until": 1796341961,
+        "price": "19.99",
+        "compareAt": null
+       }
+      ]
+     },
+     {
+      "childId": "ztorm:40399",
+      "nativeSku": "ztorm:40399",
+      "variantId": "13852",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796320800,
+        "price": "4.25",
+        "compareAt": "19.99",
+        "off": "75.000",
+        "extra": "15"
+       },
+       {
+        "from": 1796320800,
+        "until": 1796341961,
+        "price": "19.99",
+        "compareAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "01aed71a-9b81-4337-88fe-49ff20b0a269": {
+    "status": "priced",
+    "parentId": "01aed71a-9b81-4337-88fe-49ff20b0a269",
+    "choices": [
+     {
+      "childId": "ztorm:81224",
+      "nativeSku": "ztorm:81224",
+      "variantId": "7000",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796320800,
+        "price": "2.10",
+        "compareAt": "9.99",
+        "off": "75.000",
+        "extra": "15"
+       },
+       {
+        "from": 1796320800,
+        "until": 1796341961,
+        "price": "9.99",
+        "compareAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "0bee05b9-420f-491e-9560-322bda099f4f": {
+    "status": "priced",
+    "parentId": "0bee05b9-420f-491e-9560-322bda099f4f",
+    "choices": [
+     {
+      "childId": "ztorm:50907",
+      "nativeSku": "ztorm:50907",
+      "variantId": "12755",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796320800,
+        "price": "4.25",
+        "compareAt": "19.99",
+        "off": "75.000",
+        "extra": "15"
+       },
+       {
+        "from": 1796320800,
+        "until": 1796341961,
+        "price": "19.99",
+        "compareAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "ae730a58-97a6-46d7-8db1-f5f0a35e132e": {
+    "status": "priced",
+    "parentId": "ae730a58-97a6-46d7-8db1-f5f0a35e132e",
+    "choices": [
+     {
+      "childId": "ztorm:75611",
+      "nativeSku": "ztorm:75611",
+      "variantId": "10110",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796320800,
+        "price": "9.90",
+        "compareAt": "29.99",
+        "off": "67.000"
+       },
+       {
+        "from": 1796320800,
+        "until": 1796341961,
+        "price": "29.99",
+        "compareAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "06ad56bf-5267-4451-8262-d6a0f2b9a36e": {
+    "status": "priced",
+    "parentId": "06ad56bf-5267-4451-8262-d6a0f2b9a36e",
+    "choices": [
+     {
+      "childId": "ztorm:87181",
+      "nativeSku": "ztorm:87181",
+      "variantId": "2735",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796341961,
+        "price": "39.99",
+        "compareAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "4a08ab15-92e3-4c95-bac1-2a9c0e1826e6": {
+    "status": "priced",
+    "parentId": "4a08ab15-92e3-4c95-bac1-2a9c0e1826e6",
+    "choices": [
+     {
+      "childId": "ztorm:86766",
+      "nativeSku": "ztorm:86766",
+      "variantId": "3087",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796341961,
+        "price": "4.99",
+        "compareAt": null
+       }
+      ]
+     }
+    ]
+   },
+   "695ddb1d-aaf8-5526-b6a2-c6e50d892cc5": {
+    "status": "priced",
+    "parentId": "695ddb1d-aaf8-5526-b6a2-c6e50d892cc5",
+    "choices": [
+     {
+      "childId": "ztorm:90666",
+      "nativeSku": "ztorm:90666",
+      "variantId": "23599",
+      "segments": [
+       {
+        "from": 1796255561,
+        "until": 1796341961,
+        "price": "8.00",
+        "compareAt": "19.99",
+        "off": "60.000"
+       }
+      ]
+     }
+    ]
+   },
+   "ztorm-35947": {
+    "status": "none",
+    "parentId": "ztorm-35947",
+    "outOfStock": null
+   },
+   "ztorm-37581": {
+    "status": "none",
+    "parentId": "ztorm-37581",
+    "outOfStock": null
+   }
+  }
+ },
+ "labelsBound": {
+  "0f576434-7492-443f-82c5-2068431abd7c": true
+ },
+ "labels": {
+  "0f576434-7492-443f-82c5-2068431abd7c": [
+   {
+    "childId": "ztorm:40398",
+    "name": "Titan Quest Anniversary Edition (ztorm:40398)",
+    "region": "Active",
+    "platform": "PC Windows",
+    "launcher": "Steam"
+   },
+   {
+    "childId": "ztorm:40399",
+    "name": "Titan Quest Anniversary Edition (ztorm:40399)",
+    "region": "Active",
+    "platform": "PC Windows",
+    "launcher": "Steam"
+   }
+  ]
+ }
+}
