@@ -65,6 +65,9 @@ describe("dreamgame parse", () => {
     expect(pageModel(deals)!.Name).toBe("Dream Deals™");
     const emptied = deals.replace(/"Products": \[.*\], "Id"/s, '"Products": [], "Id"');
     expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(/page 1 empty in a listing of 370/);
+    // The page count must follow from the item count, or planned pages would skip products.
+    expect(() => parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1)).toThrow(/370 items in 0 pages of 24/);
+    expect(() => parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1)).toThrow(/pages of 12/);
   });
 });
 
@@ -73,7 +76,7 @@ describe("dreamgame registration and canary", () => {
     expect(adapterFor("dreamgame")).toBe(dreamgameAdapter);
     expect(dreamgameAdapter).toMatchObject({ route: "scrape", fetchStep: "home_proxy", apiSellable: true });
     expect(dreamgameAdapter.productUrl("x", "us", "rounds-4")).toBe("https://www.dreamgame.com/en/rounds-4");
-    expect(dreamgameAdapter.catalogHint!("a", { kind: "game", title: "ROUNDS", steamAppId: "1557740" }, null)).toEqual({ productId: "a", title: "ROUNDS" });
+    expect(dreamgameAdapter.catalogHint!("a", { kind: "game", title: "ROUNDS", steamAppId: "1557740" }, null)).toEqual({ productId: "a", title: "ROUNDS", exactTitle: true });
     expect(dreamgameAdapter.catalogHint!("a", { kind: "dlc", title: "X Soundtrack" }, null)).toEqual({ productId: "a" });
   });
 
@@ -92,7 +95,7 @@ describe("dreamgame registration and canary", () => {
   });
 
   it("fails on a thin listing or a currency change", async () => {
-    const thin = gamesPage1.replace('"TotalItems": 2218', '"TotalItems": 12');
+    const thin = gamesPage1.replace('"TotalItems": 2218', '"TotalItems": 12').replace('"TotalPages": 93', '"TotalPages": 1');
     const euro = deals.replace(/"Price": "\$/g, '"Price": "€');
     const result = await dreamgameCanary(reader(euro, thin));
     expect(result.failures).toEqual(["only 12 games", "only 0 discounted prices on deals page 1", "7 rejected: currency_mismatch"]);

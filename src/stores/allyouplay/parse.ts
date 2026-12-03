@@ -1,4 +1,4 @@
-import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
+import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
 import {
   ALLYOUPLAY_PRODUCT_ID,
@@ -68,10 +68,26 @@ export function parseHits(hits: unknown, region: Region): ParseResult {
 }
 
 /**
+ * A result must be the page asked for, at the page size the sweep's offsets assume, holding every
+ * hit its count says it holds: a short or empty page (a store-side change) would skip products.
+ * Fails the read as a block signal, so the runner records it and backs off.
+ */
+export function checkPage(result: Record<string, unknown>, page: number, name: string): void {
+  const nbHits = result.nbHits;
+  if (typeof nbHits !== "number" || !Number.isSafeInteger(nbHits) || result.page !== page) {
+    throw new FetchFailure(`allyouplay ${name}: not page ${page}`, true);
+  }
+  if (result.hitsPerPage !== HITS_PER_PAGE) throw new FetchFailure(`allyouplay ${name}: page size ${String(result.hitsPerPage)}`, true);
+  const expected = Math.max(0, Math.min(HITS_PER_PAGE, Math.min(nbHits, PAGINATION_LIMIT) - page * HITS_PER_PAGE));
+  const hits = Array.isArray(result.hits) ? result.hits.length : -1;
+  if (hits !== expected) throw new FetchFailure(`allyouplay ${name} page ${page}: ${hits} hits, expected ${expected}`, true);
+}
+
+/**
  * Reads one multi-query response. On the page-0 pass each slice reports its size: its further
  * pages become one `next` request per slice, keyed by the slice (`s<lo>`, at most 19 pages), so a
  * key means the same products from sweep to sweep. A slice over Algolia's 1,000-hit reach is an
- * anomaly. A page its slice says holds hits but that comes back empty fails the read.
+ * anomaly. A page that does not hold the hits its slice's count says it holds fails the read.
  */
 export function parseQueries(body: string, region: Region, entry: PlanEntry, sweep: SweepKind): ParseResult & { total?: number; next: PlanEntry[] } {
   const sent = JSON.parse(entry.init?.body ?? "{}") as { requests?: { params?: string }[] };
@@ -88,14 +104,9 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry, swe
   let firstPass = false;
   results.forEach((result: unknown, index) => {
     const slice = sliceOf(sent.requests![index].params ?? "");
-    const nbHits = isRecord(result) ? result.nbHits : undefined;
-    if (!isRecord(result) || typeof nbHits !== "number" || !Number.isSafeInteger(nbHits) || result.page !== slice.page) {
-      throw new Error(`allyouplay result ${index} without hit counts`);
-    }
-    const expected = Math.min(nbHits, PAGINATION_LIMIT) - slice.page * HITS_PER_PAGE;
-    if (expected > 0 && (!Array.isArray(result.hits) || result.hits.length === 0)) {
-      throw new Error(`allyouplay slice ${slice.lo} page ${slice.page} empty with ${nbHits} hits`);
-    }
+    if (!isRecord(result)) throw new FetchFailure(`allyouplay result ${index} is not a result`, true);
+    checkPage(result, slice.page, `slice ${slice.lo}`);
+    const nbHits = result.nbHits as number;
     if (slice.page === 0) {
       firstPass = true;
       total += nbHits;

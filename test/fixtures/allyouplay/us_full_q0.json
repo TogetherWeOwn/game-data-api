@@ -137,15 +137,17 @@
      "objectID": "36157"
     }
    ],
-   "nbHits": 266,
-   "nbPages": 6,
-   "page": 0
+   "nbHits": 6,
+   "nbPages": 1,
+   "page": 0,
+   "hitsPerPage": 50
   },
   {
    "hits": [],
    "nbHits": 0,
    "nbPages": 0,
-   "page": 0
+   "page": 0,
+   "hitsPerPage": 50
   }
  ]
 }

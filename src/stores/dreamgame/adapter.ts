@@ -78,6 +78,6 @@ export const dreamgameAdapter: ListingAdapter = {
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
     if (meta.kind !== "game" || meta.title === undefined) return { productId };
-    return { productId, title: meta.title };
+    return { productId, title: meta.title, exactTitle: true };
   },
 };

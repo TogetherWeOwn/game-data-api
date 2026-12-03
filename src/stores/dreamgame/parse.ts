@@ -1,11 +1,11 @@
-import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
+import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
 import { balancedObject, editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import { DREAMGAME_PRODUCT_ID, pageEntry, type SweepKind } from "./plan";
 
 /** More pages than this is not the store's catalog (2,218 games are 93 pages). */
 const MAX_PAGES = 500;
-/** A page holds 24 products; more is not a store listing page. */
-const MAX_PRODUCTS = 48;
+/** The store's fixed page size (`AllowCustomersToSelectPageSize: false`). */
+const PAGE_SIZE = 24;
 
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection)\b/i;
@@ -61,13 +61,18 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
   if (model === null || paging === null || !Array.isArray(model.Products)) throw new Error("dreamgame page without its catalog model");
   const totalItems = paging.TotalItems;
   const totalPages = paging.TotalPages;
-  if (typeof totalItems !== "number" || typeof totalPages !== "number" || !Number.isSafeInteger(totalPages) || totalPages > MAX_PAGES) {
+  if (typeof totalItems !== "number" || !Number.isSafeInteger(totalItems) || typeof totalPages !== "number" || !Number.isSafeInteger(totalPages) || totalPages > MAX_PAGES) {
     throw new Error("dreamgame page without a page count");
   }
+  // The page count must follow from the item count at the page size the store says it uses, or
+  // the planned pages would skip part of the listing.
+  if (paging.PageSize !== PAGE_SIZE || totalPages !== Math.ceil(totalItems / PAGE_SIZE)) {
+    throw new FetchFailure(`dreamgame paging ${totalItems} items in ${totalPages} pages of ${String(paging.PageSize)}`, true);
+  }
   if (paging.PageNumber !== page) throw new Error(`dreamgame page ${page} answered as page ${String(paging.PageNumber)}`);
-  if (model.Products.length > MAX_PRODUCTS) throw new Error(`dreamgame page with ${model.Products.length} products`);
-  // A page inside the listing's count that lists nothing is a broken render, not an empty listing.
-  if (model.Products.length === 0 && totalItems > 0 && page <= totalPages) throw new Error(`dreamgame page ${page} empty in a listing of ${totalItems}`);
+  if (model.Products.length > PAGE_SIZE) throw new FetchFailure(`dreamgame page with ${model.Products.length} products`, true);
+  // A page inside the listing's count that lists nothing is a block or a broken render, not an empty listing.
+  if (model.Products.length === 0 && page <= totalPages) throw new FetchFailure(`dreamgame page ${page} empty in a listing of ${totalItems}`, true);
 
   const offers = new Map<string, Offer>();
   const rejected: ParseResult["rejected"] = [];

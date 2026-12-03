@@ -85,7 +85,7 @@ export function queryParams(region: Region, sweep: SweepKind, slice: SliceQuery)
     attributesToHighlight: "[]",
     attributesToSnippet: "[]",
     // Only what the parser reads, so an unchanged page hashes the same between sweeps.
-    responseFields: JSON.stringify(["hits", "nbHits", "nbPages", "page"]),
+    responseFields: JSON.stringify(["hits", "nbHits", "nbPages", "page", "hitsPerPage"]),
     analytics: "false",
     clickAnalytics: "false",
   }).toString();

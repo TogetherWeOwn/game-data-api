@@ -30,6 +30,11 @@ export interface CatalogHint {
   steamAppId?: string;
   /** A title, or a title slug. */
   title?: string;
+  /**
+   * The title must equal a catalog game's name (normalised); no slug match. For stores whose
+   * titles are their only evidence (DreamGame), where "Game+" must not reach "Game" by its slug.
+   */
+  exactTitle?: boolean;
 }
 
 export interface PricedOffer {

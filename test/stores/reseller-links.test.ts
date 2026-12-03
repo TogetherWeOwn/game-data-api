@@ -71,6 +71,17 @@ describe("reseller catalog links", () => {
     expect(Object.keys(await links("gmg"))).toEqual(["castlevania-belmonts-curse-pc"]);
   });
 
+  it("matches an exact-title hint only by the catalog name, never by a slug the title shares", async () => {
+    // "Absolum+" slugs to "absolum", the catalog game's slug; only a plain hint may use that.
+    const exact = await linkResellerProducts(env.DB, "gmg", [
+      { productId: "plus-pc", title: "Absolum+", exactTitle: true },
+      { productId: "same-pc", title: "absolum", exactTitle: true },
+    ], t0);
+    expect(exact).toMatchObject({ linked: 1, unmatched: 1 });
+    expect(await links("gmg")).toEqual({ "same-pc": await gog("1207666") });
+    expect(await linkResellerProducts(env.DB, "gmg", [{ productId: "plus-pc", title: "Absolum+" }], t0 + 1)).toMatchObject({ linked: 1 });
+  });
+
   it("lets no older observation undo a newer link or unlink", async () => {
     await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Absolum" }], t0 + 10);
     const olderUnlink = await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Something Else" }], t0 + 5);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
-import type { PlanEntry, Region } from "../../src/prices/types";
+import { FetchFailure, type PlanEntry, type Region } from "../../src/prices/types";
 import { allyouplayAdapter, allyouplayCanary, classifyAllyouplay } from "../../src/stores/allyouplay/adapter";
 import { parseHits, parseKeyResponse, parseQueries } from "../../src/stores/allyouplay/parse";
 import {
@@ -19,11 +19,14 @@ import key from "../fixtures/allyouplay/key.json";
 import usFullQ0 from "../fixtures/allyouplay/us_full_q0.json";
 
 // Live fixtures from 2026-12-03: the config's key is replaced by a dummy, and one id slice's
-// page 0 is trimmed to a hit of each kind (USD prices only).
+// page 0 is trimmed to a hit of each kind (USD prices only), its count cut to match.
 
 const region = (code: string): Region => ALLYOUPLAY_REGIONS.find((candidate) => candidate.code === code)!;
 const us = region("us");
 const keyBody = JSON.stringify(key);
+/** `count` real-shaped hits with distinct ids: a full page where a test needs one. */
+const fill = (count: number, from = 40_000) => Array.from({ length: count }, (_, index) => ({ ...usFullQ0.results[0].hits[0], id: from + index }));
+const result = (hits: unknown[], nbHits: number, page = 0) => ({ hits, nbHits, page, hitsPerPage: 50 });
 const sliceEntry = (lo: number): PlanEntry =>
   queryEntries(us, "full", key.SecuredApiKey, [{ lo, hi: lo + SLICE_WIDTH, page: 0 }, { lo: lo + SLICE_WIDTH, hi: lo + 2 * SLICE_WIDTH, page: 0 }], (index) => `q${index}`)[0];
 
@@ -74,7 +77,7 @@ describe("allyouplay parse", () => {
   it("prices from the currency's own amounts, never from hasDiscount", () => {
     const parsed = parseQueries(JSON.stringify(usFullQ0), us, sliceEntry(36000), "full");
     expect(parsed.rejected).toEqual([]);
-    expect(parsed.total).toBe(266);
+    expect(parsed.total).toBe(6);
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
     expect(byId.get("36033")).toMatchObject({ status: "priced", currency: "USD", initialMinor: 2999, finalMinor: 223, discountPercent: 93 });
     expect(byId.get("36033")).not.toHaveProperty("saleEndsAt");
@@ -85,25 +88,33 @@ describe("allyouplay parse", () => {
   });
 
   it("asks for each slice's further pages, keyed by the slice", () => {
-    const parsed = parseQueries(JSON.stringify(usFullQ0), us, sliceEntry(36000), "full");
+    const parsed = parseQueries(JSON.stringify({ results: [result(fill(50), 266), result([], 0)] }), us, sliceEntry(36000), "full");
     expect(parsed.next.map((entry) => entry.key)).toEqual(["allyouplay:us:full:s36000"]);
     const pages = (JSON.parse(parsed.next[0].init!.body!) as { requests: { params: string }[] }).requests.map((request) => sliceOf(request.params));
     expect(pages).toEqual([1, 2, 3, 4, 5].map((page) => ({ lo: 36000, hi: 37000, page })));
     expect(parsed.next[0].init!.headers!["x-algolia-api-key"]).toBe(key.SecuredApiKey);
-    // A further page reports no slice total and asks for nothing more.
-    const hit = usFullQ0.results[0].hits[0];
-    const furtherBody = { results: pages.map((slice) => ({ hits: [hit], nbHits: 250, nbPages: 6, page: slice.page })) };
-    const further = parseQueries(JSON.stringify(furtherBody), us, parsed.next[0], "full");
+    // A further page reports no slice total and asks for nothing more; the last page holds the rest.
+    const further = parseQueries(JSON.stringify({ results: pages.map((slice) => result(fill(slice.page < 5 ? 50 : 16, 40_000 + 50 * slice.page), 266, slice.page)) }), us, parsed.next[0], "full");
     expect(further.total).toBeUndefined();
     expect(further.next).toEqual([]);
-    // A page the slice's count says holds hits, answered empty, fails the read.
-    const empty = { results: pages.map((slice) => ({ hits: [], nbHits: 266, nbPages: 6, page: slice.page })) };
-    expect(() => parseQueries(JSON.stringify(empty), us, parsed.next[0], "full")).toThrow(/slice 36000 page 1 empty with 266 hits/);
+    expect(further.offers).toHaveLength(216);
+  });
+
+  it("fails a page that is not the one asked for, at another page size, or short of its hits", () => {
+    const read = (first: unknown) => () => parseQueries(JSON.stringify({ results: [first, result([], 0)] }), us, sliceEntry(36000), "full");
+    expect(read(result(fill(50), 266, 1))).toThrow(FetchFailure);
+    expect(read(result(fill(50), 266, 1))).toThrow(/not page 0/);
+    expect(read({ ...result(fill(30), 266), hitsPerPage: 30 })).toThrow(/page size 30/);
+    expect(read(result([], 266))).toThrow(/0 hits, expected 50/);
+    expect(read(result(fill(5), 6))).toThrow(/5 hits, expected 6/);
   });
 
   it("marks a slice over the hit cap and out-of-stock or inconsistent records", () => {
-    const over = { results: [{ hits: [usFullQ0.results[0].hits[0]], nbHits: 1200, page: 0 }, { hits: [], nbHits: 0, page: 0 }] };
-    expect(parseQueries(JSON.stringify(over), us, sliceEntry(0), "full").rejected).toEqual([{ productId: "slice:0-1000", reason: "over_cap_200_unreachable" }]);
+    const over = { results: [result(fill(50), 1200), result([], 0)] };
+    const overParsed = parseQueries(JSON.stringify(over), us, sliceEntry(0), "full");
+    expect(overParsed.rejected).toEqual([{ productId: "slice:0-1000", reason: "over_cap_200_unreachable" }]);
+    // Only the 1,000 reachable hits are paged.
+    expect((JSON.parse(overParsed.next[0].init!.body!) as { requests: unknown[] }).requests).toHaveLength(19);
     const hit = usFullQ0.results[0].hits[0];
     const usd = { ...hit.prices.USD };
     const parsed = parseHits(
@@ -140,23 +151,23 @@ describe("allyouplay registration and canary", () => {
   });
 
   const discounted = usFullQ0.results[0].hits[0];
-  const page = Array.from({ length: 50 }, (_, index) => ({ ...discounted, id: 1000 + index }));
   const reader = (results: unknown[]) => async (entry: PlanEntry) => (entry.url === ALLYOUPLAY_KEY_URL ? keyBody : JSON.stringify({ results }));
 
   it("passes on a full discounted page and a full US page", async () => {
-    const result = await allyouplayCanary(reader([{ hits: page, nbHits: 1417, page: 0 }, { hits: page, nbHits: 6388, page: 0 }]));
-    expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 100 });
+    const passed = await allyouplayCanary(reader([result(fill(50), 1417), result(fill(50), 6388)]));
+    expect(passed).toEqual({ failures: [], storeCalls: 2, productsChecked: 100 });
   });
 
-  it("fails on a thin page, a thin listing, a wrong page or a rejected entry", async () => {
-    const thin = await allyouplayCanary(reader([{ hits: [discounted, { ...discounted, id: "x" }], nbHits: 2, page: 0 }, { hits: [], nbHits: 6388, page: 0 }]));
+  it("fails on a thin page, a thin listing, a wrong or short page, or a rejected entry", async () => {
+    const thin = await allyouplayCanary(reader([result([discounted, { ...discounted, id: "x" }], 2), result(fill(50), 6388)]));
     expect(thin.failures).toEqual([
       "discounted: only 2 products in the index",
       "discounted: only 1 priced products on page 1",
       "discounted: 1 rejected: bad_id",
-      "US: only 0 priced products on page 1",
     ]);
-    const wrongPage = await allyouplayCanary(reader([{ hits: page, nbHits: 1417, page: 3 }, { hits: page, nbHits: 10, page: 0 }]));
-    expect(wrongPage.failures).toEqual(["discounted: not the page asked for", "US: only 10 products in the index"]);
+    const wrong = await allyouplayCanary(reader([result(fill(50), 1417, 3), { ...result(fill(30), 6388), hitsPerPage: 30 }]));
+    expect(wrong.failures).toEqual(["allyouplay discounted: not page 0", "allyouplay US: page size 30"]);
+    const short = await allyouplayCanary(reader([result(fill(50), 1417), result(fill(10), 6388)]));
+    expect(short.failures).toEqual(["allyouplay US page 0: 10 hits, expected 50"]);
   });
 });

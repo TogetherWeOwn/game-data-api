@@ -1,6 +1,6 @@
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
 import { HOUR_MS, isRecord, parseJson } from "../shared";
-import { parseHits, parseKeyEntry, parseKeyResponse, parseQueries } from "./parse";
+import { checkPage, parseHits, parseKeyEntry, parseKeyResponse, parseQueries } from "./parse";
 import {
   ALLYOUPLAY_KEY_URL,
   ALLYOUPLAY_PRODUCT_ID,
@@ -11,7 +11,7 @@ import {
   queryEntries,
 } from "./plan";
 
-/** Full sweep: ~8k products, 1 key read + ~10 Algolia requests per region. */
+/** Full sweep: ~8k products, 1 key read + ~40 Algolia requests per region. */
 export const ALLYOUPLAY_SWEEP_EVERY_MS = 6 * HOUR_MS;
 /** Discounted products only (~1.4k in USD on 2026-12-03). */
 export const ALLYOUPLAY_HOT_SWEEP_EVERY_MS = 3 * HOUR_MS;
@@ -46,14 +46,21 @@ export async function allyouplayCanary(read: (entry: PlanEntry) => Promise<strin
   ];
   checks.forEach((check, index) => {
     const result: unknown = results[index];
-    if (!isRecord(result) || result.page !== 0 || typeof result.nbHits !== "number") {
-      failures.push(`${check.name}: not the page asked for`);
+    if (!isRecord(result)) {
+      failures.push(`${check.name}: not a result`);
       return;
     }
+    try {
+      checkPage(result, 0, check.name);
+    } catch (error) {
+      failures.push(String((error as Error).message));
+      return;
+    }
+    const nbHits = result.nbHits as number;
     const parsed = parseHits(result.hits, us);
     productsChecked += parsed.offers.length + parsed.rejected.length;
     const priced = parsed.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && (!check.onSale || offer.finalMinor < offer.initialMinor));
-    if (result.nbHits < check.minHits) failures.push(`${check.name}: only ${result.nbHits} products in the index`);
+    if (nbHits < check.minHits) failures.push(`${check.name}: only ${nbHits} products in the index`);
     if (priced.length < check.min) failures.push(`${check.name}: only ${priced.length} priced products on page 1`);
     if (parsed.rejected.length > 0) failures.push(`${check.name}: ${parsed.rejected.length} rejected: ${parsed.rejected[0].reason}`);
   });
@@ -83,8 +90,9 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
  * storefront's own Algolia index (`store_api`). Only the one-hour search key needs the home line;
  * the collector relays it and the Worker reads every Algolia request itself (`readsDirectly`).
  * Measured 2026-12-03: 8,287 records, prices in up to 20 currencies each, exact to the cent.
- * Per region a full sweep is 1 home-line read + ~10 Algolia requests, a HOT sweep 1 + 5: at 4 full
- * and 8 HOT sweeps a day over 5 regions, ~60 home-line reads and ~600 Algolia requests a day.
+ * Per region a full sweep is 1 home-line read + ~40 Algolia requests (5 page-0 requests, then one
+ * per slice with further pages), a HOT sweep 1 + ~14: at 4 full and 8 HOT sweeps a day over 5
+ * regions, ~60 home-line reads and ~1,400 Algolia requests a day.
  *
  * The key is bound to the store's server country (NL) and every query filters on the region's
  * country: a product sold in the region but not in NL is missed rather than mispriced. Sale ends

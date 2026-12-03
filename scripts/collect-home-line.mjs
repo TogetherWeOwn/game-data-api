@@ -74,13 +74,26 @@ try {
 }
 process.on("exit", () => rmSync(lockDir, { recursive: true, force: true }));
 
-/** Posts once more on a network error (not on an HTTP answer): a lost reply is recovered by ticket. */
+/** Ingest's per-IP limit (src/ingest.ts) answers 429: wait and post again, well inside a ticket's life. */
+const RATE_LIMIT_WAITS_MS = [2_000, 5_000, 10_000, 20_000];
+
+/**
+ * Posts once more on a network error (a lost reply is recovered by ticket), and again after a
+ * rate limit (429), each time freshly signed. Other HTTP answers are final.
+ */
 async function post(body) {
-  try {
-    return await postOnce(body);
-  } catch (error) {
-    if (String(error?.message ?? "").startsWith("ingest_")) throw error;
-    return postOnce(body);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      try {
+        return await postOnce(body);
+      } catch (error) {
+        if (String(error?.message ?? "").startsWith("ingest_")) throw error;
+        return await postOnce(body);
+      }
+    } catch (error) {
+      if (!String(error?.message ?? "").startsWith("ingest_429_") || attempt >= RATE_LIMIT_WAITS_MS.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_WAITS_MS[attempt]));
+    }
   }
 }
 
