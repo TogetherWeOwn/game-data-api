@@ -37,6 +37,10 @@ describe("collector: read hosts", () => {
     expect(allowedHost("http://store.epicgames.com/graphql", hosts)).toBeNull();
     expect(allowedHost("https://evil.example/graphql", hosts)).toBeNull();
     expect(allowedHost("-rf", hosts)).toBeNull();
+    // Another service on the store's hostname, or credentials in the URL.
+    expect(allowedHost("https://store.epicgames.com:8443/graphql", hosts)).toBeNull();
+    expect(allowedHost("https://user:pw@store.epicgames.com/graphql", hosts)).toBeNull();
+    expect(allowedHost("https://store.epicgames.com:443/graphql", hosts)).toBe("store.epicgames.com");
   });
 });
 
@@ -63,6 +67,16 @@ describe("collector: redirects off the store's hosts", () => {
   it("judges by page-read's own summary line, never by text a store put on stderr before it", () => {
     const stderr = "warning final=https://www.nuuvem.com/\n[page-read] ok tier=home status=200 tried=home+ final=https://evil.example/\n";
     expect(storeAnswer(false, "<p>x</p>", stderr, hosts).problem).toBe("offsite_redirect");
+  });
+
+  it("judges an off-site read before page-read's verdict on it (an empty page there is a block)", () => {
+    const empty = "[page-read] FAILED tier=- status=0 tried=home- final=https://evil.example/ :: home: empty page";
+    expect(storeAnswer(true, "", empty, hosts)).toEqual({ answer: { status: 403, body: "" }, problem: "offsite_redirect" });
+  });
+
+  it("takes the status only from page-read's summary line", () => {
+    const stderr = "debug status=404 here\n[page-read] ok tier=home status=200 tried=home+ final=https://www.nuuvem.com/\n";
+    expect(storeAnswer(false, "<p>x</p>", stderr, hosts).answer).toEqual({ status: 200, body: "<p>x</p>" });
   });
 
   it("relays nothing when page-read does not report the final URL", () => {

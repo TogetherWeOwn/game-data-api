@@ -264,24 +264,27 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
  * a page is never handed out while an earlier ticket for it can still be relayed.
  */
 async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAdapter, now: number): Promise<IssuedPage[]> {
-  const dropped = await env.DB.prepare(
-    "DELETE FROM ingest_followup WHERE store = ?1 AND expires_at <= ?2 AND (issues >= ?3 OR created_at <= ?4)",
-  )
-    .bind(adapter.store, now, MAX_FOLLOWUP_ISSUES, now - FOLLOWUP_MAX_AGE_MS)
-    .run();
+  const maxAge = Math.min(adapter.followupReissueMs ?? FOLLOWUP_MAX_AGE_MS, FOLLOWUP_MAX_AGE_MS);
+  const [dropped] = await env.DB.batch([
+    env.DB.prepare(
+      "DELETE FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 AND (issues >= ?3 OR created_at <= ?4)",
+    ).bind(adapter.store, now, MAX_FOLLOWUP_ISSUES, now - maxAge),
+    // Settled rows only stop a page being issued again in their sweep.
+    env.DB.prepare("DELETE FROM ingest_followup WHERE store = ?1 AND created_at <= ?2").bind(adapter.store, now - FOLLOWUP_MAX_AGE_MS),
+  ]);
   if (dropped.meta.changes > 0) {
     // Given up: the page waits for the store's next sweep.
     console.warn({ event: "ingest_followup_dropped", store: adapter.store, count: dropped.meta.changes });
   }
   const rows = (
-    await env.DB.prepare("SELECT name, job FROM ingest_followup WHERE store = ?1 AND expires_at <= ?2 ORDER BY created_at LIMIT ?3")
+    await env.DB.prepare("SELECT name, job FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 ORDER BY created_at LIMIT ?3")
       .bind(adapter.store, now, MAX_FOLLOWUPS_PER_DUE)
       .all<{ name: string; job: string }>()
   ).results;
   if (rows.length === 0) return [];
   const claims = await env.DB.batch(
     rows.map((row) =>
-      env.DB.prepare("UPDATE ingest_followup SET expires_at = ?1, issues = issues + 1 WHERE name = ?2 AND expires_at <= ?3").bind(
+      env.DB.prepare("UPDATE ingest_followup SET expires_at = ?1, issues = issues + 1 WHERE name = ?2 AND settled_at IS NULL AND expires_at <= ?3").bind(
         now + PAGE_TICKET_MS,
         row.name,
         now,

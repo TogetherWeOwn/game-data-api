@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
+import { followupClaimStatements } from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
@@ -272,7 +273,7 @@ describe("ingest follow-up re-issue (Epic)", () => {
     expect(reply.body).toMatchObject({ result: "unchanged" });
     expect(await pagesAt(t0 + 4 * HOUR_MS)).toEqual([]);
     // Its own follow-up is tracked in turn.
-    const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic'").all<{ name: string }>();
+    const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic' AND settled_at IS NULL").all<{ name: string }>();
     expect(rows.results.map((row) => row.name)).toEqual([expect.stringMatching(new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`))]);
   });
 
@@ -290,6 +291,24 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const relay = ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS, target: { ...ingestEnv, DATA: data } });
     await expect(relay).rejects.toThrow("r2 down");
     expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
+  });
+
+  it("never issues a settled page again in its sweep, even when another parent plans it", async () => {
+    const lost = await relayFirstPage();
+    const reply = await ingest({ type: "page", ticket: lost.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS + 60_000 });
+    expect(reply.body).toMatchObject({ result: "unchanged" });
+    // A second parent of this sweep plans page 40 again: its row stays settled, with one more issue.
+    const name = (await env.DB.prepare("SELECT name FROM ingest_followup WHERE name LIKE '%:editions:40'").first<string>("name"))!;
+    const dispatch = `listing:epic:us:${name.split(":")[2]}:second-parent:${t0 + HOUR_MS}`;
+    await env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)")
+      .bind(dispatch, JSON.stringify({ next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }], details: [] }), t0)
+      .run();
+    const [sweep] = name.split(":").slice(2, 3) as ["full"];
+    await env.DB.batch([
+      ...followupClaimStatements(env.DB, "epic", { region: "us", sweep, sweepAt: t0 + HOUR_MS }, dispatch, { key: "second-parent", url: "https://store.epicgames.com/x" }, t0 + HOUR_MS + 2 * 60_000),
+    ]);
+    expect(await env.DB.prepare("SELECT issues, settled_at IS NOT NULL AS settled FROM ingest_followup WHERE name = ?1").bind(name).first()).toEqual({ issues: 2, settled: 1 });
+    expect(await pagesAt(t0 + 3 * HOUR_MS)).toEqual([]);
   });
 
   it("keeps a page whose read was blocked, and gives up after four issues", async () => {

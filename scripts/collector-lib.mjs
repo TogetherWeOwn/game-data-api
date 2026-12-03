@@ -10,19 +10,32 @@ const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;
  * "home: HTTP 404"); its block verdict wins over a bare status.
  */
 export function pageReadAnswer(failed, stdout, stderr) {
+  // Only page-read's own summary line: anything else on stderr is diagnostics.
+  const { fields, verdict } = pageReadSummary(stderr);
   if (!failed) {
     // Only a document that is nothing but a <pre> of JSON (tags before it, closing tags after
     // it) is the viewer; a store's HTML page with a <pre> anywhere in it is relayed whole.
     const pre = /^\s*(?:<[^>]+>\s*)*<pre[^>]*>([^<]*)<\/pre>\s*(?:<\/[^>]+>\s*)*$/.exec(stdout);
     const unwrapped = pre ? pre[1].replace(/&(lt|gt|quot|#39|amp);/g, (m) => ENTITIES[m]) : null;
     const body = unwrapped !== null && isJson(unwrapped) ? unwrapped : stdout;
-    return { status: Number(/status=(\d{3})/.exec(stderr)?.[1] ?? 200), body };
+    return { status: Number(/(?:^|\s)status=(\d{3})(?:\s|$)/.exec(fields)?.[1] ?? 200), body };
   }
-  const note = /::\s*\w+:\s*(.*)$/m.exec(String(stderr))?.[1] ?? "";
+  // `<tier>: <verdict>` (the collector reads one tier).
+  const note = verdict.replace(/^\w+:\s*/, "");
   const http = Number(/HTTP (\d{3})/.exec(note)?.[1] ?? 0);
   if (/challenge|blocked/.test(note)) return { status: [403, 429, 503].includes(http) ? http : 403, body: "" };
   if (http >= 400) return { status: http, body: "" };
   return null;
+}
+
+/**
+ * page-read's last `[page-read]` line, split into its own fields and the attempts' verdict text
+ * (after " :: "), which can carry upstream text and is never read for fields.
+ */
+function pageReadSummary(stderr) {
+  const line = String(stderr).match(/^\[page-read\] .*$/gm)?.at(-1) ?? "";
+  const cut = line.indexOf(" :: ");
+  return cut < 0 ? { fields: line, verdict: "" } : { fields: line.slice(0, cut), verdict: line.slice(cut + 4) };
 }
 
 function isJson(text) {
@@ -34,11 +47,12 @@ function isJson(text) {
   }
 }
 
-/** Only https reads to the store's own hosts; returns the host or null. */
+/** Only https reads to the store's own hosts (default port, no credentials); returns the host or null. */
 export function allowedHost(url, hosts) {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" && hosts.includes(parsed.hostname) ? parsed.hostname : null;
+    const plain = parsed.protocol === "https:" && parsed.port === "" && parsed.username === "" && parsed.password === "";
+    return plain && hosts.includes(parsed.hostname) ? parsed.hostname : null;
   } catch {
     return null;
   }
@@ -53,15 +67,14 @@ export function allowedHost(url, hosts) {
  * reported is not relayed. `problem` names why an answer was replaced, for the log.
  */
 export function storeAnswer(failed, stdout, stderr, hosts) {
+  const final = /(?:^|\s)final=(\S+)/.exec(pageReadSummary(stderr).fields)?.[1];
+  // Where the read ended is judged first, whatever page-read made of the page there.
+  if (final !== undefined && final !== "-" && allowedHost(final, hosts) === null) {
+    return { answer: { status: 403, body: "" }, problem: "offsite_redirect" };
+  }
   const answer = pageReadAnswer(failed, stdout, stderr);
   if (answer === null) return { answer, problem: "no_answer" };
-  // Only page-read's own fields: the verdict text after " :: " can carry upstream text.
-  const summary = (String(stderr).match(/^\[page-read\] .*$/gm)?.at(-1) ?? "").split(" :: ")[0];
-  const final = /\sfinal=(\S+)/.exec(summary)?.[1];
-  if (final === undefined || final === "-") {
-    // A failed read that reached no document relays only page-read's bodyless verdict.
-    return failed ? { answer, problem: null } : { answer: null, problem: "final_url_missing" };
-  }
-  if (allowedHost(final, hosts) === null) return { answer: { status: 403, body: "" }, problem: "offsite_redirect" };
+  // A failed read that reached no document relays only page-read's bodyless verdict.
+  if (!failed && (final === undefined || final === "-")) return { answer: null, problem: "final_url_missing" };
   return { answer, problem: null };
 }
