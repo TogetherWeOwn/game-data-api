@@ -7,10 +7,10 @@ export const EA_API = "https://drop-api.ea.com";
 export const EA_PAGE_SIZE = 20;
 
 /**
- * Pages planned per listing sweep. EA lists 204 games (2026-12-02); 240 leaves room for
- * growth, and a `totalItems` above it is reported as a truncated sweep.
+ * Most games a listing sweep follows. EA lists 204 (2026-12-02); a reported total above this is
+ * a changed API, not growth, and fails the sweep as broken.
  */
-export const EA_LISTING_CAP = 240;
+export const EA_LISTING_MAX = 1000;
 
 /** Subscription catalogues (EA Play 83, EA Play Pro 109 games on 2026-12-02). */
 export const EA_SUBSCRIPTION_CAP: Readonly<Record<EaSubscriptionLevel, number>> = {
@@ -27,18 +27,16 @@ export const EA_SUBSCRIPTION_ID: Readonly<Record<EaSubscriptionLevel, string>> =
 };
 
 /**
- * Countries EA prices in, with the currency drop-api answers in for each (checked live via
- * `override-country-code`). MX and TR are charged in USD; CN gets HKD and is left out.
+ * Countries EA prices in, one per currency. drop-api echoes no country, and an ignored
+ * `override-country-code` falls back to geo-IP pricing, so the currency is the only proof the
+ * override took effect: every region here has a currency no other region uses. Left out: FR, ES,
+ * IT, NL (EUR, identical to DE when sampled 2026-12-02), MX and TR (charged in USD), CN (HKD).
  */
 export const EA_REGIONS: readonly Region[] = [
   { code: "us", currency: "USD" },
   { code: "ca", currency: "CAD" },
   { code: "gb", currency: "GBP" },
   { code: "de", currency: "EUR" },
-  { code: "fr", currency: "EUR" },
-  { code: "es", currency: "EUR" },
-  { code: "it", currency: "EUR" },
-  { code: "nl", currency: "EUR" },
   { code: "pl", currency: "PLN" },
   { code: "se", currency: "SEK" },
   { code: "dk", currency: "DKK" },
@@ -48,8 +46,6 @@ export const EA_REGIONS: readonly Region[] = [
   { code: "jp", currency: "JPY" },
   { code: "kr", currency: "KRW" },
   { code: "br", currency: "BRL" },
-  { code: "mx", currency: "USD" },
-  { code: "tr", currency: "USD" },
 ];
 
 function apiUrl(path: string, region: Region, extra: Record<string, string> = {}): string {
@@ -69,15 +65,34 @@ function pages(cap: number, keyPrefix: string, url: (offset: number) => string):
   return plan;
 }
 
+/** One page of `/game/list`. `sweep` keeps the full and the recheck sweeps' check rows apart. */
+export function eaListingPage(region: Region, offset: number, sweep: "list" | "recheck" = "list"): PlanEntry {
+  return {
+    key: `ea:${sweep}:${region.code}:${offset}`,
+    url: apiUrl("/game/list", region, { offset: String(offset), limit: String(EA_PAGE_SIZE) }),
+  };
+}
+
+/** The page offset of a listing entry. */
+export function eaOffsetOf(entry: PlanEntry): number {
+  return Number(new URL(entry.url).searchParams.get("offset") ?? "0");
+}
+
 /**
- * The bulk sweep for one region: every page of EA's store game list. Each entry carries the
- * game's lowest-priced edition, so one sweep is 12 requests for ~200 games. drop-api sends
- * an ETag and `max-age=600`, so the engine can use conditional GETs.
+ * The bulk sweep for one region: the first page of EA's store game list. Its parse returns the
+ * rest of the list as `next`, bounded by the reported total. Each entry carries the game's
+ * lowest-priced edition: ~11 requests for ~200 games. drop-api sends an ETag and `max-age=600`.
  */
 export function eaListingPlan(region: Region): PlanEntry[] {
-  return pages(EA_LISTING_CAP, `ea:list:${region.code}`, (offset) =>
-    apiUrl("/game/list", region, { offset: String(offset), limit: String(EA_PAGE_SIZE) }),
-  );
+  return [eaListingPage(region, 0)];
+}
+
+/**
+ * The daily recheck (the runner's HOT sweep): the same listing, but every listed game's detail is
+ * read too, so edition and add-on prices are confirmed even when the game's own price is unchanged.
+ */
+export function eaRecheckPlan(region: Region): PlanEntry[] {
+  return [eaListingPage(region, 0, "recheck")];
 }
 
 /** EA product ids: `<franchise>/<game>`, `<franchise>/<game>:<edition>`, `<franchise>/<game>/<addon>`. */
@@ -91,8 +106,8 @@ export function eaGameId(productId: string): string {
 const DETAIL_KEY = "ea:game:";
 
 /**
- * Product detail for one game: every edition and add-on with its price. Read only when the
- * game is new or its listing entry changed (pipeline §2.1). Accepts any of the game's ids.
+ * Product detail for one game: every edition and add-on with its price. Read when the game is new
+ * or its listing entry changed (pipeline §2.1), and daily by the recheck. Accepts any of its ids.
  */
 export function eaDetailRequest(productId: string, region: Region): PlanEntry {
   const gameId = eaGameId(productId);
@@ -104,6 +119,10 @@ export function eaDetailRequest(productId: string, region: Region): PlanEntry {
 }
 
 /** The game id a detail entry was planned for, or null for any other entry. */
+export function isEaDetailEntry(entry: PlanEntry): boolean {
+  return entry.key.startsWith(DETAIL_KEY);
+}
+
 export function eaGameIdOf(entry: PlanEntry): string | null {
   if (!entry.key.startsWith(DETAIL_KEY)) {
     return null;

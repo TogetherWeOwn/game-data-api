@@ -1,6 +1,14 @@
 import { displayToMinor } from "../../prices/money";
-import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
-import { EA_LISTING_CAP, EA_SUBSCRIPTION_ID, eaGameIdOf, type EaSubscriptionLevel } from "./plan";
+import {
+  FetchFailure,
+  type ListingParse,
+  type Offer,
+  type OfferMeta,
+  type ParseResult,
+  type PlanEntry,
+  type Region,
+} from "../../prices/types";
+import { EA_LISTING_MAX, EA_PAGE_SIZE, EA_SUBSCRIPTION_ID, eaGameIdOf, eaListingPage, eaOffsetOf, type EaSubscriptionLevel } from "./plan";
 
 /** One product's membership in a subscription catalogue. */
 export interface SubscriptionAvailability {
@@ -43,7 +51,12 @@ function parseJson(body: string): Record<string, unknown> {
  * region's fails the whole response rather than storing another country's price.
  */
 function priceOffer(productId: string, price: unknown, region: Region, meta: OfferMeta, free: boolean): Offer | Rejection {
-  if (!isRecord(price) || Object.keys(price).length === 0) {
+  // EA says "no EA app price" with `price: null` (mobile and console games) or `price: {}`;
+  // a missing or mistyped field is a broken entry and must not overwrite a stored price.
+  if (price !== null && !isRecord(price)) {
+    return { productId, reason: "bad_price_field" };
+  }
+  if (price === null || Object.keys(price).length === 0) {
     // Listed on ea.com but not sold in the EA app in this region (retired, console-only, …).
     return free ? { productId, status: "no_price", meta } : { productId, status: "unavailable", meta };
   }
@@ -56,18 +69,20 @@ function priceOffer(productId: string, price: unknown, region: Region, meta: Off
   }
   const initialMinor = displayToMinor(p.displayTotal, region.currency);
   const finalMinor = displayToMinor(p.displayTotalWithDiscount, region.currency);
-  if (initialMinor === null || finalMinor === null) {
+  if (initialMinor === null || finalMinor === null || !Number.isSafeInteger(initialMinor) || !Number.isSafeInteger(finalMinor)) {
     return { productId, reason: `bad_price:${p.displayTotal}/${p.displayTotalWithDiscount}` };
   }
-  if (finalMinor === 0) {
+  if (initialMinor === 0 && finalMinor === 0) {
+    // Free (Apex Legends' $0.00 edition): listed without a price.
     return { productId, status: "no_price", meta };
   }
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
   }
+  // Validated before any status, so "$19.99 → $0.00" passes only as a stated 100% promotion.
   const computed = Math.round((1 - finalMinor / initialMinor) * 100);
-  if (typeof p.discountPercentage === "number" && Math.abs(p.discountPercentage - computed) > DISCOUNT_TOLERANCE) {
-    return { productId, reason: `discount_mismatch:${p.discountPercentage}/${computed}` };
+  if (typeof p.discountPercentage !== "number" || Math.abs(p.discountPercentage - computed) > DISCOUNT_TOLERANCE) {
+    return { productId, reason: `discount_mismatch:${String(p.discountPercentage)}/${computed}` };
   }
   return {
     productId,
@@ -96,17 +111,31 @@ function slugOf(value: unknown): string | null {
 
 /**
  * One page of `/game/list`: one offer per game (product id `<franchise>/<game>`, the path of its
- * ea.com page) at its lowest-priced edition. A game whose entry changed is re-read with
+ * ea.com page) at its lowest-priced edition. The first page returns the rest of the list as
+ * `next`, bounded by the reported total; a page at or past the total (the list shrank mid-sweep)
+ * is a valid end, not an empty page. A game whose entry changed is re-read with
  * `parseEaGameDetail`.
  */
-export function parseEaListing(body: string, region: Region): ParseResult & { total: number } {
+export function parseEaListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const data = parseJson(body);
-  if (!Array.isArray(data.items) || typeof data.totalItems !== "number") {
-    throw new FetchFailure("ea:no_items", false);
+  if (!Array.isArray(data.items) || typeof data.totalItems !== "number" || !Number.isSafeInteger(data.totalItems)) {
+    throw new FetchFailure("broken_ea:list_shape", false);
   }
-  const result: ParseResult & { total: number } = { offers: [], rejected: [], total: data.totalItems };
-  if (data.totalItems > EA_LISTING_CAP) {
-    result.rejected.push({ productId: "*", reason: `listing_truncated:${EA_LISTING_CAP}/${data.totalItems}` });
+  const total = data.totalItems;
+  if (total > EA_LISTING_MAX) {
+    throw new FetchFailure(`broken_ea:list_total_${total}`, false);
+  }
+  const offset = eaOffsetOf(entry);
+  if (data.items.length === 0 && offset >= total) {
+    return { offers: [], rejected: [] };
+  }
+  const result: ListingParse = { offers: [], rejected: [], total };
+  if (offset === 0) {
+    const sweep = entry.key.startsWith("ea:recheck:") ? "recheck" : "list";
+    result.next = [];
+    for (let next = EA_PAGE_SIZE; next < total; next += EA_PAGE_SIZE) {
+      result.next.push(eaListingPage(region, next, sweep));
+    }
   }
   for (const item of data.items as unknown[]) {
     const slug = isRecord(item) ? slugOf(item.slug) : null;
@@ -136,10 +165,15 @@ export function parseEaGameDetail(body: string, region: Region, entry: PlanEntry
   if (gameId === null || game.slug !== gameId.split("/")[1]) {
     throw new FetchFailure(`ea:detail_mismatch:${entry.key}/${String(game.slug)}`, false);
   }
+  // A detail without its collections is a changed or cut-off response: committing it as an empty
+  // game would clear every edition's and add-on's confirmation. Fail it; nothing is written.
+  if (!Array.isArray(game.platformDetails) || !(game.addonsInfo === undefined || isRecord(game.addonsInfo))) {
+    throw new FetchFailure("broken_ea:detail_shape", false);
+  }
   const free = game.isFreeToPlay === true;
   const result: ParseResult = { offers: [], rejected: [] };
 
-  const platforms = Array.isArray(game.platformDetails) ? game.platformDetails.filter(isRecord) : [];
+  const platforms = game.platformDetails.filter(isRecord);
   const eaApp = platforms.find((platform) => platform.slug === EA_APP_PLATFORM);
   const editions = eaApp && Array.isArray(eaApp.editions) ? eaApp.editions.filter(isRecord) : [];
   for (const edition of editions) {

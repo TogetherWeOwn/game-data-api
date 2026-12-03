@@ -1,23 +1,50 @@
-import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer, Region } from "../../prices/types";
+import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region } from "../../prices/types";
 import { parseEaGameDetail, parseEaListing } from "./parse";
-import { EA_PRODUCT_ID, EA_REGIONS, eaDetailRequest, eaListingPlan, eaProductUrl } from "./plan";
+import {
+  EA_PRODUCT_ID,
+  EA_REGIONS,
+  eaDetailRequest,
+  eaListingPage,
+  eaListingPlan,
+  eaProductUrl,
+  eaRecheckPlan,
+  isEaDetailEntry,
+} from "./plan";
 
 export { parseEaGameDetail, parseEaListing, parseEaSubscriptionPage, type SubscriptionAvailability } from "./parse";
 export {
-  EA_LISTING_CAP,
+  EA_LISTING_MAX,
   EA_PRODUCT_ID,
   EA_REGIONS,
   EA_SUBSCRIPTION_ID,
   eaDetailRequest,
   eaGameId,
-  eaProductUrl,
+  eaListingPage,
   eaListingPlan,
+  eaProductUrl,
+  eaRecheckPlan,
   eaSubscriptionPlan,
   type EaSubscriptionLevel,
 } from "./plan";
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
+
+/** Any EA page: a game detail entry (from a recheck `next`) or a listing page. */
+export function parseEaPage(body: string, region: Region, entry: PlanEntry): ListingParse {
+  return isEaDetailEntry(entry) ? parseEaGameDetail(body, region, entry) : parseEaListing(body, region, entry);
+}
+
+/**
+ * A recheck page: the listing page as usual, plus every listed game's detail as `next`, so
+ * editions and add-ons are confirmed daily even when the game's own price never moves.
+ */
+export function parseEaRecheck(body: string, region: Region, entry: PlanEntry): ListingParse {
+  const parsed = parseEaPage(body, region, entry);
+  if (isEaDetailEntry(entry)) return parsed;
+  const details = parsed.offers.filter((offer) => offer.status !== "unavailable").map((offer) => eaDetailRequest(offer.productId, region));
+  return { ...parsed, next: [...(parsed.next ?? []), ...details] };
+}
 
 /** The store lists ~200 games; far fewer means the listing is broken, not that EA shrank. */
 const CANARY_MIN_TOTAL = 150;
@@ -26,24 +53,25 @@ const CANARY_MAX_PAGES = 3;
 
 /**
  * The live canary (pipeline §3a): reads US listing pages until one has a priced game, then that
- * game's product detail, a second drop-api endpoint, and checks the listing's lowest-edition price
- * is one of the EA app editions' prices. 2–4 store calls.
+ * game's product detail, a second drop-api endpoint. Fails on an empty in-range page, a collapsed
+ * total, rejections, or a listing price that is not the cheapest EA app edition's price.
+ * 2–4 store calls.
  */
 export async function eaCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const failures: string[] = [];
-  const pages = eaListingPlan(US).slice(0, CANARY_MAX_PAGES);
   let storeCalls = 0;
   let game: PricedOffer | undefined;
-  for (const page of pages) {
-    const listing = parseEaListing(await read(page), US);
+  for (let page = 0; page < CANARY_MAX_PAGES && game === undefined; page += 1) {
+    const entry = eaListingPage(US, page * 20);
+    const listing = parseEaListing(await read(entry), US, entry);
     storeCalls += 1;
-    if (page === pages[0] && listing.total < CANARY_MIN_TOTAL) failures.push(`listing total ${listing.total}`);
-    if (listing.rejected.length > 0) failures.push(`${page.key}: ${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
+    if (page === 0 && (listing.total ?? 0) < CANARY_MIN_TOTAL) failures.push(`listing total ${listing.total ?? 0}`);
+    if (listing.offers.length + listing.rejected.length === 0) failures.push(`${entry.key}: empty page in range`);
+    if (listing.rejected.length > 0) failures.push(`${entry.key}: ${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
     game = listing.offers.find((offer): offer is PricedOffer => offer.status === "priced");
-    if (game !== undefined) break;
   }
   if (game === undefined) {
-    failures.push(`no priced game in the first ${pages.length} listing pages`);
+    failures.push(`no priced game in the first ${CANARY_MAX_PAGES} listing pages`);
     return { failures, storeCalls, productsChecked: 0 };
   }
 
@@ -52,10 +80,14 @@ export async function eaCanary(read: (entry: PlanEntry) => Promise<string>): Pro
   storeCalls += 1;
   if (detail.rejected.length > 0) failures.push(`${game.productId} detail: ${detail.rejected.length} rejected (${detail.rejected[0].reason})`);
   const editions = detail.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.productId.includes(":"));
-  const lowest = game;
-  if (!editions.some((edition) => edition.initialMinor === lowest.initialMinor && edition.finalMinor === lowest.finalMinor)) {
+  const cheapest = Math.min(...editions.map((edition) => edition.finalMinor));
+  const listed = game;
+  if (
+    listed.finalMinor !== cheapest ||
+    !editions.some((edition) => edition.finalMinor === cheapest && edition.initialMinor === listed.initialMinor)
+  ) {
     failures.push(
-      `${game.productId}: listing ${game.initialMinor}/${game.finalMinor} matches no edition (${editions.map((e) => `${e.initialMinor}/${e.finalMinor}`).join(", ")})`,
+      `${game.productId}: listing ${game.initialMinor}/${game.finalMinor} is not the cheapest edition (${editions.map((e) => `${e.initialMinor}/${e.finalMinor}`).join(", ")})`,
     );
   }
   return { failures, storeCalls, productsChecked: 1 + editions.length };
@@ -63,9 +95,9 @@ export async function eaCanary(read: (entry: PlanEntry) => Promise<string>): Pro
 
 /**
  * PRICE-EA: EA app prices from drop-api.ea.com, the JSON API behind EA's own store pages
- * (store_api, read by the Worker itself). A sweep is 19 regions × 12 listing pages (each game at
- * its lowest-priced edition) every 6 h; the runner reads `/game/{slug}` for games whose entry
- * changed, for every edition and add-on.
+ * (store_api, read by the Worker itself). Every 6 h a sweep reads 13 regions' game lists (~11
+ * pages each, each game at its lowest-priced edition), and the runner reads `/game/{slug}` for
+ * games whose entry changed. Daily, the recheck (HOT sweep) re-reads every listed game's detail.
  */
 export function createEaAdapter(options: { regions?: readonly Region[] } = {}): ListingAdapter {
   return {
@@ -77,7 +109,10 @@ export function createEaAdapter(options: { regions?: readonly Region[] } = {}): 
     mode: "listing",
     sweepEveryMs: 6 * HOUR_MS,
     listingPlan: eaListingPlan,
-    parseListing: (body, region) => parseEaListing(body, region),
+    parseListing: (body, region, entry) => parseEaPage(body, region, entry),
+    hotListingPlan: eaRecheckPlan,
+    hotSweepEveryMs: 24 * HOUR_MS,
+    parseHotListing: parseEaRecheck,
     detailRequest: eaDetailRequest,
     parseDetail: parseEaGameDetail,
     productIdPattern: EA_PRODUCT_ID,

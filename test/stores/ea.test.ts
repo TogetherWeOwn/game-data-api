@@ -5,7 +5,11 @@ import {
   eaAdapter,
   eaCanary,
   eaDetailRequest,
+  eaListingPage,
   eaListingPlan,
+  eaRecheckPlan,
+  parseEaPage,
+  parseEaRecheck,
   eaSubscriptionPlan,
   parseEaGameDetail,
   parseEaListing,
@@ -29,22 +33,33 @@ const DE = { code: "de", currency: "EUR" };
 const JP = { code: "jp", currency: "JPY" };
 const PL = { code: "pl", currency: "PLN" };
 const body = (fixture: unknown) => JSON.stringify(fixture);
+const at20 = (region: { code: string; currency: string }) => eaListingPage(region, 20);
 const find = (offers: { productId: string }[], id: string) => offers.find((offer) => offer.productId === id) as PricedOffer;
 
 describe("EA plans", () => {
-  it("sweeps the game list 20 at a time with the region as override-country-code", () => {
-    const plan = eaListingPlan(JP);
-    const last = new URL(plan[plan.length - 1].url);
+  it("starts at the first page of the game list with the region as override-country-code", () => {
+    const [first] = eaListingPlan(JP);
+    const url = new URL(first.url);
 
-    expect(plan).toHaveLength(12);
-    expect(plan[0].key).toBe("ea:list:jp:0");
-    expect(last.origin + last.pathname).toBe("https://drop-api.ea.com/game/list");
-    expect(Object.fromEntries(last.searchParams)).toEqual({
-      locale: "en",
-      "override-country-code": "JP",
-      offset: "220",
-      limit: "20",
-    });
+    expect(eaListingPlan(JP)).toHaveLength(1);
+    expect(first.key).toBe("ea:list:jp:0");
+    expect(url.origin + url.pathname).toBe("https://drop-api.ea.com/game/list");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ locale: "en", "override-country-code": "JP", offset: "0", limit: "20" });
+    expect(eaRecheckPlan(JP)[0].key).toBe("ea:recheck:jp:0");
+  });
+
+  it("follows the first page with the rest of the list, bounded by the reported total", () => {
+    const first = parseEaListing(body({ ...listUs, totalItems: 204 }), US, eaListingPlan(US)[0]);
+    expect(first.next?.map((entry) => entry.key)).toEqual(Array.from({ length: 10 }, (_, i) => `ea:list:us:${(i + 1) * 20}`));
+
+    const recheck = parseEaListing(body(listUs), US, eaRecheckPlan(US)[0]);
+    expect(recheck.next?.[0].key).toBe("ea:recheck:us:20");
+    expect(parseEaListing(body(listUs), US, at20(US)).next).toBeUndefined();
+  });
+
+  it("treats a page past the total as the end of the list, not an empty page", () => {
+    expect(parseEaListing(body({ items: [], totalItems: 204 }), US, eaListingPage(US, 220))).toEqual({ offers: [], rejected: [] });
+    expect(parseEaListing(body({ items: [], totalItems: 204 }), US, eaListingPage(US, 40)).total).toBe(204);
   });
 
   it("reads product detail and EA Play catalogues from the same API", () => {
@@ -59,17 +74,16 @@ describe("EA plans", () => {
     expect(new URL(eaSubscriptionPlan("ea-play-pro")[0].url).searchParams.get("subscriptionLevel")).toBe("ea-play-pro");
   });
 
-  it("costs 12 listing requests per region plus 13 EA Play requests per full sweep", () => {
-    const listing = EA_REGIONS.flatMap(eaListingPlan).length;
-    const subscriptions = eaSubscriptionPlan("ea-play").length + eaSubscriptionPlan("ea-play-pro").length;
-    expect(EA_REGIONS).toHaveLength(19);
-    expect(listing + subscriptions).toBe(241);
+  it("prices one region per currency, so the currency proves the country override took", () => {
+    const currencies = EA_REGIONS.map((region) => region.currency);
+    expect(EA_REGIONS).toHaveLength(13);
+    expect(new Set(currencies).size).toBe(currencies.length);
   });
 });
 
 describe("parseEaListing", () => {
   it("reads each game's lowest edition with base, sale price and discount", () => {
-    const result = parseEaListing(body(listUs), US);
+    const result = parseEaListing(body(listUs), US, at20(US));
 
     expect(result.total).toBe(204);
     expect(result.rejected).toEqual([]);
@@ -87,24 +101,24 @@ describe("parseEaListing", () => {
   });
 
   it("marks games EA lists without an EA app price unavailable", () => {
-    const result = parseEaListing(body(listUs), US);
+    const result = parseEaListing(body(listUs), US, at20(US));
     expect(result.offers.find((offer) => offer.productId === "big-money/big-money")?.status).toBe("unavailable");
     expect(result.offers.filter((offer) => offer.status === "unavailable")).toHaveLength(5);
   });
 
   it("reads decimal-comma, zero-decimal and suffix-symbol display prices", () => {
-    expect(find(parseEaListing(body(listDe), DE).offers, "simcity/simcity-4")).toMatchObject({ initialMinor: 1999, finalMinor: 499 });
-    expect(find(parseEaListing(body(listJp), JP).offers, "simcity/simcity-4")).toMatchObject({ initialMinor: 2000, finalMinor: 500 });
-    expect(find(parseEaListing(body(listPl), PL).offers, "simcity/simcity-4")).toMatchObject({ initialMinor: 6990, finalMinor: 1747 });
+    expect(find(parseEaListing(body(listDe), DE, at20(DE)).offers, "simcity/simcity-4")).toMatchObject({ initialMinor: 1999, finalMinor: 499 });
+    expect(find(parseEaListing(body(listJp), JP, at20(JP)).offers, "simcity/simcity-4")).toMatchObject({ initialMinor: 2000, finalMinor: 500 });
+    expect(find(parseEaListing(body(listPl), PL, at20(PL)).offers, "simcity/simcity-4")).toMatchObject({ initialMinor: 6990, finalMinor: 1747 });
   });
 
   it("fails the page when drop-api answers in another country's currency", () => {
-    expect(() => parseEaListing(body(listDe), US)).toThrow("ea:currency_mismatch:us/USD/EUR");
+    expect(() => parseEaListing(body(listDe), US, at20(US))).toThrow("ea:currency_mismatch:us/USD/EUR");
   });
 
-  it("flags a catalogue larger than the planned sweep", () => {
-    const result = parseEaListing(body({ ...listUs, totalItems: 300 }), US);
-    expect(result.rejected).toContainEqual({ productId: "*", reason: "listing_truncated:240/300" });
+  it("fails an implausible total or a broken envelope as broken, not as a block", () => {
+    expect(() => parseEaListing(body({ ...listUs, totalItems: 5000 }), US, at20(US))).toThrow("broken_ea:list_total_5000");
+    expect(() => parseEaListing(body({ items: "none" }), US, at20(US))).toThrow("broken_ea:list_shape");
   });
 
   it("rejects prices it cannot trust instead of guessing", () => {
@@ -120,8 +134,12 @@ describe("parseEaListing", () => {
       { slug: "c", franchiseSlug: "f", price: price("Free", "Free", 0) },
       { slug: "d", franchiseSlug: "f", price: price("$19", "$19", 0) },
       { slug: "../e", franchiseSlug: "f", price: price("$1.00", "$1.00", 0) },
+      { slug: "g", franchiseSlug: "f", price: price("$19.99", "$0.00", 0) },
+      { slug: "h", franchiseSlug: "f", price: price("$90071992547409.93", "$90071992547409.93", 0) },
+      { slug: "i", franchiseSlug: "f" },
+      { slug: "j", franchiseSlug: "f", price: "free" },
     ];
-    const result = parseEaListing(body({ items, totalItems: 3 }), US);
+    const result = parseEaListing(body({ items, totalItems: items.length }), US, eaListingPage(US, 0));
 
     expect(result.offers).toEqual([]);
     expect(result.rejected.map((r) => [r.productId, r.reason.split(":")[0]])).toEqual([
@@ -130,13 +148,27 @@ describe("parseEaListing", () => {
       ["f/c", "bad_price"],
       ["f/d", "bad_price"],
       ["?", "missing_slug"],
+      ["f/g", "discount_mismatch"],
+      ["f/h", "bad_price"],
+      ["f/i", "bad_price_field"],
+      ["f/j", "bad_price_field"],
     ]);
+  });
+
+  it("keeps a validated 100% promotion as a priced zero, and a free game as no_price", () => {
+    const items = [
+      { slug: "promo", franchiseSlug: "f", price: { displayTotal: "$9.99", displayTotalWithDiscount: "$0.00", discountPercentage: 100, currency: "USD" } },
+      { slug: "f2p", franchiseSlug: "f", isFreeToPlay: true, price: { displayTotal: "$0.00", displayTotalWithDiscount: "$0.00", discountPercentage: 0, currency: "USD" } },
+    ];
+    const result = parseEaListing(body({ items, totalItems: 2 }), US, eaListingPage(US, 0));
+    expect(find(result.offers, "f/promo")).toMatchObject({ status: "priced", initialMinor: 999, finalMinor: 0, discountPercent: 100 });
+    expect(result.offers.find((offer) => offer.productId === "f/f2p")?.status).toBe("no_price");
   });
 
   it("treats an HTML body as a block", () => {
     const error = (() => {
       try {
-        parseEaListing("<html><title>Access Denied</title></html>", US);
+        parseEaListing("<html><title>Access Denied</title></html>", US, at20(US));
       } catch (caught) {
         return caught;
       }
@@ -178,6 +210,11 @@ describe("parseEaGameDetail", () => {
     expect(result.offers).toEqual([
       { productId: "apex-legends/apex-legends:standard", status: "no_price", meta: expect.objectContaining({ kind: "edition" }) },
     ]);
+  });
+
+  it("fails a cut-off detail as broken instead of clearing its editions", () => {
+    expect(() => parseEaGameDetail(body({ slug: "battlefield-1" }), US, bf1(US))).toThrow("broken_ea:detail_shape");
+    expect(parseEaGameDetail(body({ slug: "battlefield-1", platformDetails: [] }), US, bf1(US))).toEqual({ offers: [], rejected: [] });
   });
 
   it("fails a detail body for a different game than the entry asked for", () => {
@@ -252,8 +289,25 @@ describe("eaCanary", () => {
 
     expect(result.failures).toEqual([
       "listing total 12",
-      "battlefield/battlefield-1: listing 1999/499 matches no edition (1999/99, 3999/199)",
+      "battlefield/battlefield-1: listing 1999/499 is not the cheapest edition (1999/99, 3999/199)",
     ]);
+  });
+
+  it("fails a listing that matches a pricier edition rather than the cheapest", async () => {
+    const { read } = reader(listing(priceOf("$39.99", "$1.99", 95)));
+    expect((await eaCanary(read)).failures).toEqual([
+      "battlefield/battlefield-1: listing 3999/199 is not the cheapest edition (1999/99, 3999/199)",
+    ]);
+  });
+
+  it("fails an empty first page that claims a full catalogue, as the sweep would", async () => {
+    let calls = 0;
+    const read = async (entry: { url: string }) => {
+      calls += 1;
+      if (!entry.url.includes("/game/list")) return body(bf1Us);
+      return calls === 1 ? body({ totalItems: 204, items: [] }) : listing(priceOf("$19.99", "$0.99", 95));
+    };
+    expect((await eaCanary(read)).failures).toEqual(["ea:list:us:0: empty page in range"]);
   });
 
   it("fails after three listing pages without a priced game", async () => {
@@ -262,9 +316,24 @@ describe("eaCanary", () => {
     expect(result).toEqual({ failures: ["no priced game in the first 3 listing pages"], storeCalls: 3, productsChecked: 0 });
   });
 
-  it("is registered behind the canary gate with a 6 h sweep", () => {
+  it("is registered behind the canary gate with a 6 h sweep and a daily detail recheck", () => {
     expect(adapterFor("ea")).toBe(eaAdapter);
-    expect(eaAdapter).toMatchObject({ mode: "listing", sweepEveryMs: 6 * 3_600_000 });
+    expect(eaAdapter).toMatchObject({ mode: "listing", sweepEveryMs: 6 * 3_600_000, hotSweepEveryMs: 24 * 3_600_000 });
     expect(typeof eaAdapter.canary).toBe("function");
+  });
+});
+
+describe("EA recheck", () => {
+  it("adds every sold game's detail to the recheck page, and parses those details as details", () => {
+    const page = parseEaRecheck(body(listUs), US, eaListingPage(US, 20, "recheck"));
+    const details = (page.next ?? []).filter((entry) => entry.key.startsWith("ea:game:"));
+    const sold = page.offers.filter((offer) => offer.status !== "unavailable");
+
+    expect(details.map((entry) => entry.key)).toEqual(sold.map((offer) => `ea:game:us:${offer.productId}`));
+    expect(details.length).toBeGreaterThan(10);
+
+    const entry = eaDetailRequest("battlefield/battlefield-1", US);
+    expect(parseEaRecheck(body(bf1Us), US, entry)).toEqual(parseEaGameDetail(body(bf1Us), US, entry));
+    expect(parseEaPage(body(bf1Us), US, entry).offers).toHaveLength(7);
   });
 });
