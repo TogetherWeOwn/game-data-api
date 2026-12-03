@@ -1,0 +1,133 @@
+import { PLANS } from "../plans";
+import { CONTACT_EMAIL, html, page, type SafeHtml } from "./html";
+
+/** Signup, sign-in link and key pages. All carry `no-store`: they hold tokens or keys. */
+
+const plansWithCheckout = ["starter", "pro", "business"] as const;
+
+export function signupPage(options: { plan: string | null; open: boolean; nonce: string; error?: string; email?: string; status?: number }): Response {
+  const plan = plansWithCheckout.find((id) => id === options.plan) ?? null;
+  return page(
+    { title: "Get an API key · Game Data API", path: "/signup", status: options.status, cache: "no-store" },
+    html`<h1>Get an API key</h1>
+    ${options.open
+      ? html`<p class="lead">Enter your email. We send a link that creates your free account and shows your key${plan ? html`; then you can start the ${PLANS[plan].name} plan from the dashboard` : ""}. Already have an account? The same link signs you in and issues a new key.</p>
+    ${options.error ? html`<p class="notice" role="alert">${options.error}</p>` : ""}
+    <form class="stack" method="post" action="/signup">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email" required maxlength="254" value="${options.email ?? ""}">
+      <input type="hidden" name="nonce" value="${options.nonce}">
+      ${plan ? html`<input type="hidden" name="plan" value="${plan}">` : ""}
+      <p class="muted">By continuing you agree to the <a href="/terms">API Terms (draft)</a> and <a href="/privacy">Privacy notice (draft)</a>.</p>
+      <button class="button" type="submit">Email me a link</button>
+    </form>`
+      : html`<p class="notice" role="status">Self-serve signup is not open on this deployment yet. Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for a key.</p>`}`,
+  );
+}
+
+export function linkSentPage(email: string, link: string | null): Response {
+  return page(
+    { title: "Check your email · Game Data API", path: "/signup", cache: "no-store" },
+    html`<h1>Check your email</h1>
+    <p>We sent a sign-in link to <strong>${email}</strong>. Open it in this browser: it works only here, once, for 30 minutes.</p>
+    ${link
+      ? html`<p class="notice" role="note"><strong>Test environment:</strong> email delivery is off here, so the link is shown instead.</p>
+    <p><a class="button" href="${link}">Open the sign-in link</a></p>`
+      : ""}`,
+  );
+}
+
+/** The token arrives in the URL fragment (never sent to the server); the script copies it into the form. */
+export function confirmPage(nonce: string): Response {
+  return page(
+    { title: "Confirm sign-in · Game Data API", path: "/signup", cache: "no-store", script: "/assets/signup.js" },
+    html`<h1>Confirm</h1>
+    <p>Continue to create your account, or sign in, and see your API key.</p>
+    <form method="post" action="/signup/verify" id="confirm-form">
+      <input type="hidden" name="token" id="token">
+      <input type="hidden" name="nonce" value="${nonce}">
+      <button class="button" type="submit" id="confirm-button" disabled>Show my API key</button>
+    </form>
+    <p class="muted" id="no-token" hidden>This link is incomplete. Open the full link from your email, or <a href="/signup">ask for a new one</a>.</p>
+    <noscript><p class="notice">This step needs JavaScript, so the link's secret never leaves your browser until you confirm.</p></noscript>`,
+  );
+}
+
+export function keyIssuedPage(options: { secret: string; accountId: string; created: boolean; plan: string | null }): Response {
+  const next = options.plan ? `/dashboard?plan=${options.plan}` : "/dashboard";
+  return page(
+    { title: "Your API key · Game Data API", path: "/signup", cache: "no-store", script: "/assets/dashboard.js" },
+    html`<h1>${options.created ? "Your account is ready" : "You're signed in"}</h1>
+    <p>Account <code>${options.accountId}</code>. Copy your API key now: we store only its hash and cannot show it again.</p>
+    <p class="card secret" id="issued-key" data-key="${options.secret}">${options.secret}</p>
+    <p class="actions"><a class="button" href="${next}" id="to-dashboard">${options.plan ? "Continue to checkout" : "Open the dashboard"}</a> <a class="button secondary" href="/docs#quick-start">Quick start</a></p>
+    <p class="muted">Keep the key on your server. If it leaks, rotate or revoke it from the dashboard.</p>`,
+  );
+}
+
+export function messagePage(title: string, message: string, status: number, headers: Record<string, string> = {}): Response {
+  const response = page(
+    { title: `${title} · Game Data API`, path: "/signup", status, cache: "no-store" },
+    html`<h1>${title}</h1><p role="alert">${message}</p><p><a href="/signup">Ask for a new link</a> or <a href="/contact">contact us</a>.</p>`,
+  );
+  for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+  return response;
+}
+
+function planButtons(): SafeHtml {
+  return html`${plansWithCheckout.map((id) => html`<button class="button secondary" type="button" data-checkout="${id}">${PLANS[id].name}</button> `)}`;
+}
+
+export function dashboardPage(checkoutOpen: boolean): Response {
+  return page(
+    { title: "Dashboard · Game Data API", path: "/dashboard", cache: "no-store", script: "/assets/dashboard.js" },
+    html`<h1>Dashboard</h1>
+    <section id="signin" aria-labelledby="signin-title">
+      <h2 id="signin-title">Use your API key</h2>
+      <p>The dashboard talks to the API with your key. It stays in this browser tab only and is cleared when you close it.</p>
+      <form class="stack" id="key-form">
+        <label for="key">API key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" required pattern="gda_(test|live)_[a-z2-7]{16}_[0-9A-Za-z]{38}">
+        <button class="button" type="submit" id="key-submit" disabled>Open dashboard</button>
+      </form>
+      <noscript><p class="notice">The dashboard needs JavaScript.</p></noscript>
+      <p class="muted">Lost your key? <a href="/signup">Get a sign-in link by email</a>; it issues a new key.</p>
+    </section>
+    <div id="app" hidden>
+      <p class="actions"><button class="button secondary" type="button" id="signout">Forget key in this tab</button></p>
+      <p id="status" role="status" aria-live="polite"></p>
+      <section aria-labelledby="account-title">
+        <h2 id="account-title">Account</h2>
+        <dl id="account"></dl>
+      </section>
+      <section aria-labelledby="usage-title">
+        <h2 id="usage-title">Usage this month</h2>
+        <dl id="usage"></dl>
+      </section>
+      <section aria-labelledby="plan-title" id="upgrade">
+        <h2 id="plan-title">Plan</h2>
+        ${checkoutOpen
+          ? html`<p id="upgrade-offer">Upgrade with Stripe Checkout: ${planButtons()}</p>`
+          : html`<p>Paid plans are not open for checkout here. <a href="/contact">Contact us</a>.</p>`}
+        <p id="plan-manage" hidden>To change or cancel your subscription, <a href="/contact">contact us</a>.</p>
+        <p><a href="/pricing">Compare plans</a></p>
+      </section>
+      <section aria-labelledby="keys-title">
+        <h2 id="keys-title">API keys</h2>
+        <div id="new-key" class="notice" hidden>
+          <p><strong>New key.</strong> Copy it now; it is not shown again.</p>
+          <p class="secret" id="new-key-value"></p>
+        </div>
+        <table>
+          <thead><tr><th scope="col">Name</th><th scope="col">Key</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="keys"></tbody>
+        </table>
+        <form class="stack" id="create-key">
+          <label for="key-name">New key name (optional)</label>
+          <input id="key-name" name="name" type="text" maxlength="100">
+          <button class="button secondary" type="submit">Create key</button>
+        </form>
+      </section>
+    </div>`,
+  );
+}

@@ -14,13 +14,15 @@ export type PlanAmounts = Partial<Record<PlanId, string>>;
 
 export interface PricingOptions {
   amounts: PlanAmounts;
-  /** Self-serve signup and Checkout are live on this deployment. */
+  /** Self-serve signup is open on this deployment. */
   selfServe: boolean;
+  /** Stripe Checkout is configured, so paid plans can be bought here. */
+  checkout: boolean;
 }
 
 function planCta(plan: Plan, options: PricingOptions): SafeHtml {
-  if (!options.selfServe) return html`<a class="button secondary" href="/contact">Contact us</a>`;
-  if (plan.id === "free") return html`<a class="button" href="/signup">Get a free key</a>`;
+  if (plan.id === "free" && options.selfServe) return html`<a class="button" href="/signup">Get a free key</a>`;
+  if (!options.selfServe || !options.checkout) return html`<a class="button secondary" href="/contact">Contact us</a>`;
   return html`<a class="button" href="/signup?plan=${plan.id}">Choose ${plan.name}</a>`;
 }
 
@@ -28,7 +30,7 @@ function planCards(options: PricingOptions): SafeHtml {
   return html`<div class="grid">${publicPlans().map(
     (plan) => html`<section class="card plan" aria-labelledby="plan-${plan.id}">
       <h3 id="plan-${plan.id}">${plan.name}</h3>
-      <p class="price">${plan.id === "free" ? "$0" : options.amounts[plan.id] ?? (options.selfServe ? "Price shown at checkout" : "Contact us for pricing")}</p>
+      <p class="price">${plan.id === "free" ? "$0" : options.amounts[plan.id] ?? (options.selfServe && options.checkout ? "Price shown at checkout" : "Contact us for pricing")}</p>
       <ul>
         <li>${number.format(plan.monthlyQuota)} requests a month</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
@@ -94,7 +96,7 @@ export function pricingPage(options: PricingOptions): Response {
     <p class="lead">Start free. Upgrade when you need more requests. Plans renew monthly and you can cancel at any time.</p>
     ${planCards(options)}
     <h2>Questions</h2>
-    <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code>.</p>
+    <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code> and starting a checkout, so you can always check usage and upgrade.</p>
     <p><strong>What happens at the limit?</strong> You get <code>429</code> with <code>Retry-After</code>. Nothing is billed beyond your plan.</p>
     <p><strong>Need more?</strong> <a href="/contact">Contact us</a> for a custom contract.</p>`,
   );

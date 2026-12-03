@@ -1,11 +1,21 @@
 import { exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, publicPlans } from "../src/site/pages";
 
 const origin = "https://game-data-api.test";
+const realFetch = stripeHttp.fetch;
+// Pages read plan prices through stripeHttp; never reach the real Stripe from tests.
+beforeAll(() => {
+  stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
+});
+afterAll(() => {
+  stripeHttp.fetch = realFetch;
+});
+
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
 describe("public site pages", () => {
@@ -47,12 +57,13 @@ describe("public site pages", () => {
     for (const name of ["Free", "Starter", "Pro", "Business"]) expect(body).toContain(`>${name}</h3>`);
     expect(body).not.toContain("Internal");
     expect(body).toContain("250,000 requests a month");
-    expect(body).toContain("Contact us for pricing");
-    expect(body).toContain('href="/contact">Contact us');
+    // Tests run with a Stripe test key and signup open, so paid plans offer Checkout.
+    expect(body).toContain("Price shown at checkout");
+    expect(body).toContain('href="/signup">Get a free key');
   });
 
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
-    const options = { amounts: { starter: "$49 / month" }, selfServe: true };
+    const options = { amounts: { starter: "$49 / month" }, selfServe: true, checkout: true };
     const pricing = await pricingPage(options).text();
     expect(pricing).toContain("$49 / month");
     expect(pricing).toContain("Price shown at checkout");

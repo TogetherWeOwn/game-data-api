@@ -25,12 +25,16 @@ import {
 import {
   accessFor,
   billingChangeFor,
+  billingConfig,
   checkoutEnabled,
   fetchSubscription,
   createCheckoutSession,
+  expireCheckoutSession,
+  fetchCheckoutSession,
+  httpsUrl,
   parseSignatureHeader,
+  stripeMode,
   verifyStripeSignature,
-  type BillingConfig,
   type StripeEvent,
 } from "./billing";
 import type { WorkerEnv } from "./env";
@@ -39,26 +43,20 @@ import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
 import { openApiDocument } from "./openapi";
-import { isPlanId, PLANS } from "./plans";
+import { isPlanId, PLANS, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
+import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
 
-function billingConfig(env: WorkerEnv): BillingConfig {
-  return {
-    secretKey: env.STRIPE_SECRET_KEY,
-    webhookSecret: env.STRIPE_WEBHOOK_SECRET,
-    prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
-  };
-}
 
 /**
  * Pushes an account's limits and status to its limiter. Best effort: if this fails, the
  * next refill carries the same revision from D1 and the limiter adopts it then.
  */
-async function syncLimiter(env: WorkerEnv, account: AccountRow): Promise<void> {
+export async function syncLimiter(env: WorkerEnv, account: AccountRow): Promise<void> {
   try {
     await limiterStub(env, account.id).configure({ limits: limitsOf(account), status: account.status, revision: account.revision });
   } catch {
@@ -132,7 +130,12 @@ async function health(c: BaseContext): Promise<Response> {
   }
 }
 
-async function getUsage(c: RouteContext): Promise<Response> {
+/**
+ * Throttle for routes that skip the quota lease (usage, checkout): the limiter's
+ * per-account read budget, then a direct D1 check of the key. A customer who used up the
+ * month's quota can still see usage and upgrade.
+ */
+async function managementGate(c: RouteContext) {
   const { principal, env } = c;
   const snapshot = await limiterStub(env, principal.accountId).usage(
     principal.keyId,
@@ -146,13 +149,19 @@ async function getUsage(c: RouteContext): Promise<Response> {
   }
   if (snapshot.limited) {
     const retryAfter = String(Math.max(1, Math.ceil(snapshot.limited.retryAfterMs / 1000)));
-    throw new HttpError(429, "rate_limited", "Too many usage reads; try again shortly", { "Retry-After": retryAfter });
+    throw new HttpError(429, "rate_limited", "Too many usage or checkout requests; try again shortly", { "Retry-After": retryAfter });
   }
   // After the read throttle, check D1 directly: a cached principal may predate a revoke or
   // suspension whose limiter update failed.
   if (!(await keyIsActive(env.DB, principal.keyId))) {
     throw new HttpError(401, "api_key_revoked", "This API key is no longer active", { "WWW-Authenticate": 'Bearer realm="game-data-api"' });
   }
+  return snapshot;
+}
+
+async function getUsage(c: RouteContext): Promise<Response> {
+  const { principal, env } = c;
+  const snapshot = await managementGate(c);
   const analyticsConfig = { accountId: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET };
   let breakdown: unknown = { available: analyticsConfigured(analyticsConfig) };
   if (c.url.searchParams.get("breakdown") === "true") {
@@ -176,6 +185,8 @@ async function getUsage(c: RouteContext): Promise<Response> {
 }
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
+/** Stripe's minimum Checkout lifetime; an open session blocks a second one until then. */
+const CHECKOUT_TTL_SECONDS = 35 * 60;
 
 async function handleWebhook(c: BaseContext): Promise<Response> {
   const config = billingConfig(c.env);
@@ -202,9 +213,10 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   ) {
     throw new HttpError(400, "invalid_event", "Webhook payload is not a Stripe event");
   }
-  if (event.livemode !== false) {
-    // Live money is off: a live event is acknowledged and ignored, never applied.
-    return json({ received: true, applied: false, reason: "live_mode_disabled" });
+  const mode = stripeMode(config);
+  if (!mode || event.livemode !== (mode === "live")) {
+    // Events of the other mode (or with billing off) are acknowledged, never applied.
+    return json({ received: true, applied: false, reason: event.livemode === true ? "live_mode_disabled" : "mode_mismatch" });
   }
   const change = billingChangeFor(config, event);
   if (change.kind === "ignore") return json({ received: true, applied: false });
@@ -215,9 +227,16 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
 
   // Which account: a session this deployment created, or the account whose current
   // subscription this is. Old subscriptions and foreign sessions never touch an account.
+  const session =
+    change.kind === "link"
+      ? await db
+          .prepare("SELECT account_id, plan, price_id, completed_at FROM checkout_sessions WHERE id = ?")
+          .bind(change.sessionId)
+          .first<{ account_id: string; plan: PlanId; price_id: string; completed_at: string | null }>()
+      : null;
   const accountId =
     change.kind === "link"
-      ? await db.prepare("SELECT account_id FROM checkout_sessions WHERE id = ? AND completed_at IS NULL").bind(change.sessionId).first<string>("account_id")
+      ? (session?.account_id ?? null)
       : await db.prepare("SELECT id FROM accounts WHERE stripe_subscription_id = ?").bind(change.subscriptionId).first<string>("id");
   if (!accountId) {
     return json({ received: true, applied: false, reason: change.kind === "link" ? "unknown_session" : "not_current_subscription" });
@@ -225,72 +244,93 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
 
   // Access follows the subscription's current state in Stripe, not the event payload, so a
   // cancellation delivered before the Checkout event (or any other reordering) cannot
-  // leave paid access behind.
-  const subscription = await fetchSubscription(config, change.subscriptionId);
-  const access = accessFor(config, subscription);
-  if (change.kind === "link" && (!access || access.ended || subscription.customer !== change.customerId)) {
-    return json({ received: true, applied: false, reason: "subscription_not_active" });
-  }
-  if (!access) return json({ received: true, applied: false, reason: "no_access_change" });
+  // leave paid access behind. A Checkout fulfils the plan it sold when Stripe shows the
+  // price we recorded for it; other prices fall back to our own Checkout records, so a
+  // retired price still maps to the plan it was sold as.
+  const accessNow = async () => {
+    const subscription = await fetchSubscription(config, change.subscriptionId);
+    const sold = session && subscription.priceId === session.price_id ? session.plan : await retiredPlan(db, subscription.priceId);
+    return { subscription, access: accessFor(config, subscription, sold) };
+  };
+  const now = () => new Date().toISOString();
+  const claim = () => db.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, ?, ?)").bind(event.id, event.type, now());
+  let applied = false;
 
-  const now = new Date().toISOString();
-  const claim = db.prepare("INSERT INTO billing_events (id, type, received_at) VALUES (?, ?, ?)").bind(event.id, event.type, now);
-  const statements =
-    change.kind === "link"
-      ? [
-          claim,
-          db
-            .prepare(
-              `UPDATE accounts SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ?,
-                 revision = revision + 1, billing_event_at = ?, updated_at = ?
-               WHERE id = ? AND plan != 'internal' AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
-                 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
-                 AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL)`,
-            )
-            .bind(access.plan, change.customerId, change.subscriptionId, event.created, now, accountId, change.customerId, change.subscriptionId, change.sessionId, accountId),
-          // Each session links once.
-          db.prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL").bind(now, change.sessionId),
-        ]
-      : [
-          claim,
-          db
-            .prepare(
-              `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
-                 revision = revision + 1, billing_event_at = ?, updated_at = ?
-               WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'`,
-            )
-            .bind(access.plan, access.ended ? 1 : 0, event.created, now, accountId, change.subscriptionId),
-        ];
-
-  let results: D1Result[];
-  try {
-    // The event record and the account change commit together or not at all.
-    results = await db.batch(statements);
-  } catch (error) {
-    if (await isDuplicate()) return json({ received: true, applied: false, reason: "duplicate" });
-    throw error;
-  }
-  const applied = results[1].meta.changes === 1;
-  if (applied && change.kind === "link") {
-    // A cancellation webhook that raced this one returned before the link existed. Stripe's
-    // state already reflects it, so read it once more now that the link is committed.
-    const latest = accessFor(config, await fetchSubscription(config, change.subscriptionId));
-    if (latest && (latest.ended || latest.plan !== access.plan)) {
-      await db
-        .prepare(
-          `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
-             revision = revision + 1, updated_at = ?
-           WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'`,
-        )
-        .bind(latest.plan, latest.ended ? 1 : 0, new Date().toISOString(), accountId, change.subscriptionId)
-        .run();
+  if (change.kind === "link" && session) {
+    if (!session.completed_at) {
+      const { subscription, access } = await accessNow();
+      if (!access || access.ended || subscription.customer !== change.customerId || subscription.priceId !== session.price_id) {
+        return json({ received: true, applied: false, reason: "subscription_not_active" });
+      }
+      // Each session links once (the session update and the account update commit together).
+      const [linked] = await db.batch([
+        db
+          .prepare(
+            `UPDATE accounts SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ?,
+               revision = revision + 1, billing_event_at = ?, updated_at = ?
+             WHERE id = ? AND plan != 'internal' AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
+               AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
+               AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL)`,
+          )
+          .bind(access.plan, change.customerId, change.subscriptionId, event.created, now(), accountId, change.customerId, change.subscriptionId, change.sessionId, accountId),
+        db.prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL").bind(now(), change.sessionId),
+      ]);
+      applied = linked.meta.changes === 1;
     }
+    // A cancellation webhook that raced the link returned before the link existed, so read
+    // Stripe once more now that it is committed. The event is claimed only after this
+    // succeeds: if it fails, Stripe's retry lands here again (the link is not repeated).
+    const holder = await db.prepare("SELECT plan FROM accounts WHERE id = ? AND stripe_subscription_id = ?").bind(accountId, change.subscriptionId).first<string>("plan");
+    if (holder !== null) {
+      const { access: latest } = await accessNow();
+      if (latest && (latest.ended || latest.plan !== holder)) {
+        const result = await db
+          .prepare(
+            `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+               revision = revision + 1, updated_at = ?
+             WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'`,
+          )
+          .bind(latest.plan, latest.ended ? 1 : 0, now(), accountId, change.subscriptionId)
+          .run();
+        applied ||= result.meta.changes === 1;
+      }
+    }
+    await claim().run();
+    if (session.completed_at && !applied) return json({ received: true, applied: false, reason: "already_linked" });
+  } else {
+    const { access } = await accessNow();
+    if (!access) return json({ received: true, applied: false, reason: "no_access_change" });
+    let results: D1Result[];
+    try {
+      // The event record and the account change commit together or not at all.
+      results = await db.batch([
+        db.prepare("INSERT INTO billing_events (id, type, received_at) VALUES (?, ?, ?)").bind(event.id, event.type, now()),
+        db
+          .prepare(
+            `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+               revision = revision + 1, billing_event_at = ?, updated_at = ?
+             WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal'`,
+          )
+          .bind(access.plan, access.ended ? 1 : 0, event.created, now(), accountId, change.subscriptionId),
+      ]);
+    } catch (error) {
+      if (await isDuplicate()) return json({ received: true, applied: false, reason: "duplicate" });
+      throw error;
+    }
+    applied = results[1].meta.changes === 1;
   }
   if (applied) {
     const account = await db.prepare("SELECT * FROM accounts WHERE id = ?").bind(accountId).first<AccountRow>();
     if (account) await syncLimiter(c.env, account);
   }
   return json({ received: true, applied });
+}
+
+/** The plan a price was sold as at our own Checkout (for prices no longer configured). */
+async function retiredPlan(db: D1Database, priceId: string | null): Promise<PlanId | null> {
+  if (!priceId) return null;
+  const plan = await db.prepare("SELECT plan FROM checkout_sessions WHERE price_id = ? ORDER BY created_at DESC LIMIT 1").bind(priceId).first<string>("plan");
+  return isPlanId(plan) && PLANS[plan].purchasable ? plan : null;
 }
 
 function parseGrace(body: Record<string, unknown>): number {
@@ -303,6 +343,7 @@ function parseGrace(body: Record<string, unknown>): number {
 
 export const routes: Route[] = [
   ...siteRoutes,
+  ...portalRoutes({ syncLimiter }),
   ...catalogRoutes,
   ...offerRoutes,
   ...globalRoutes,
@@ -370,7 +411,9 @@ export const routes: Route[] = [
     method: "POST",
     pattern: "/v1/billing/checkout",
     auth: "key",
+    quota: false,
     handler: async (c) => {
+      await managementGate(c);
       const body = await readJsonObject(c.request);
       const config = billingConfig(c.env);
       if (!checkoutEnabled(config)) throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
@@ -379,24 +422,78 @@ export const routes: Route[] = [
       // One subscription per account: plan changes go through that subscription, so a
       // delayed Checkout can never replace a newer one.
       if (account.stripe_subscription_id) throw new HttpError(409, "subscription_exists", "This account already has a subscription");
+      const plan = body.plan;
+      if (!isPlanId(plan) || !PLANS[plan].purchasable) throw new HttpError(400, "invalid_plan", "plan must be one of: starter, pro, business");
+      const successUrl = httpsUrl(body.successUrl, "successUrl");
+      const cancelUrl = httpsUrl(body.cancelUrl, "cancelUrl");
+      // One Checkout per account at a time. Every session without a webhook result, however
+      // old, is checked with Stripe first: an open one is handed back (identical request) or
+      // refused, a paid one blocks until its webhook lands unless Stripe shows its
+      // subscription ended, and expired ones are set aside. Two sessions never both charge.
+      const db = c.env.DB;
+      const UNRESOLVED = `account_id = ? AND completed_at IS NULL AND (expires_at IS NULL OR expires_at > 0)`;
+      const unresolved = await db
+        .prepare(`SELECT id, plan, price_id, url, success_url, cancel_url FROM checkout_sessions WHERE ${UNRESOLVED} ORDER BY created_at DESC LIMIT 5`)
+        .bind(account.id)
+        .all<{ id: string; plan: PlanId; price_id: string; url: string | null; success_url: string | null; cancel_url: string | null }>();
+      for (const pending of unresolved.results) {
+        const state = await fetchCheckoutSession(config, pending.id);
+        // Paid, but the subscription it made has ended (e.g. an async payment failed): no
+        // longer blocks a new purchase.
+        const ended =
+          state.status === "complete" && state.subscriptionId !== null && accessFor(config, await fetchSubscription(config, state.subscriptionId))?.ended === true;
+        if (state.status === "expired" || ended) {
+          await db.prepare("UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL").bind(pending.id).run();
+          continue;
+        }
+        if (state.status === "complete") {
+          throw new HttpError(409, "checkout_processing", "A payment for this account is being processed. Your plan updates in a moment.");
+        }
+        const url = state.url ?? pending.url;
+        // Handed back only to an identical request: same plan, price and return URLs.
+        const same =
+          pending.plan === plan && pending.price_id === config.prices[plan] && pending.success_url === successUrl && pending.cancel_url === cancelUrl;
+        if (!same || !url) {
+          throw new HttpError(409, "checkout_pending", `A ${PLANS[pending.plan].name} checkout is already open for this account. Finish it, or wait for it to expire (within 35 minutes).`);
+        }
+        return json({ checkoutUrl: url, sessionId: pending.id, plan: pending.plan, reused: true });
+      }
+      // More unresolved sessions than one request checks: settle them before opening another.
+      if (unresolved.results.length === 5) {
+        const left = await db.prepare(`SELECT 1 AS n FROM checkout_sessions WHERE ${UNRESOLVED} LIMIT 1`).bind(account.id).first("n");
+        if (left !== null) throw new HttpError(409, "checkout_pending", "Earlier checkouts are still being checked. Try again.", { "Retry-After": "1" });
+      }
+      // A few minutes over Stripe's 30-minute minimum, so network time can't push it under.
       const session = await createCheckoutSession(config, {
         accountId: account.id,
         stripeCustomerId: account.stripe_customer_id,
         email: account.email,
-        plan: body.plan,
-        successUrl: body.successUrl,
-        cancelUrl: body.cancelUrl,
+        plan,
+        successUrl,
+        cancelUrl,
+        expiresAt: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SECONDS,
       });
       const now = new Date().toISOString();
-      await c.env.DB.batch([
-        c.env.DB
-          .prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(session.sessionId, account.id, session.plan, session.priceId, now),
-        c.env.DB
+      const [insert] = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at, success_url, cancel_url)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED})
+               AND EXISTS (SELECT 1 FROM accounts WHERE id = ? AND status = 'active' AND plan != 'internal' AND stripe_subscription_id IS NULL)`,
+          )
+          .bind(session.sessionId, account.id, session.plan, session.priceId, now, session.url, session.expiresAt, successUrl, cancelUrl, account.id, account.id),
+        db
           .prepare("UPDATE accounts SET stripe_customer_id = ?, updated_at = ? WHERE id = ? AND stripe_customer_id IS NULL")
           .bind(session.customerId, now, account.id),
       ]);
-      return json({ checkoutUrl: session.url, sessionId: session.sessionId }, 201);
+      if (insert.meta.changes !== 1) {
+        // A parallel request recorded its session first, or a webhook linked a subscription
+        // meanwhile. Ours was never shown to anyone; expire it so it can't be paid.
+        await expireCheckoutSession(config, session.sessionId);
+        throw new HttpError(409, "checkout_pending", "A checkout for this account was just opened. Try again.");
+      }
+      return json({ checkoutUrl: session.url, sessionId: session.sessionId, plan: session.plan }, 201);
     },
   },
 

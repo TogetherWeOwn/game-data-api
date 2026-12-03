@@ -1,0 +1,660 @@
+import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { MAX_ACTIVE_KEYS } from "../src/accounts";
+import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
+import worker from "../src/index";
+import { sha256Hex } from "../src/keys";
+import { LINKS_PER_DAY, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
+import type { WorkerEnv } from "../src/env";
+
+const origin = "https://game-data-api.test";
+const realFetch = stripeHttp.fetch;
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+// Never reach the real Stripe: pages read plan prices through stripeHttp.
+const noStripe = (async () => Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
+beforeEach(() => {
+  stripeHttp.fetch = noStripe;
+});
+afterEach(() => {
+  stripeHttp.fetch = realFetch;
+});
+
+function call(path: string, init?: RequestInit, overrides: Partial<WorkerEnv> = {}) {
+  if (!Object.keys(overrides).length) return exports.default.fetch(`${origin}${path}`, init);
+  return worker.fetch(new Request(`${origin}${path}`, init), { ...env, ...overrides } as WorkerEnv, createExecutionContext());
+}
+
+/** Loads a form page like a browser: returns its nonce and the cookie binding it. */
+async function formSession(path: string, overrides: Partial<WorkerEnv> = {}): Promise<{ nonce: string; cookie: string }> {
+  const response = await call(path, undefined, overrides);
+  const cookie = (response.headers.get("Set-Cookie") ?? "").split(";")[0];
+  const nonce = /name="nonce" value="([A-Za-z0-9_-]{43})"/.exec(await response.text())?.[1] ?? "";
+  expect(cookie).toBe(`__Host-gda_form=${nonce}`);
+  return { nonce, cookie };
+}
+
+/** A same-origin form POST with this browser's cookie and nonce. */
+function post(fields: Record<string, string>, session: { nonce: string; cookie: string }, headers: Record<string, string> = {}): RequestInit {
+  return {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "CF-Connecting-IP": "203.0.113.9",
+      Origin: origin,
+      "Sec-Fetch-Site": "same-origin",
+      Cookie: session.cookie,
+      ...headers,
+    },
+    body: new URLSearchParams({ nonce: session.nonce, ...fields }).toString(),
+  };
+}
+
+const uniqueEmail = () => `dev-${crypto.randomUUID().slice(0, 8)}@example.com`;
+
+/** The browser cookie set by the last link request, and the cookie that asked for each token. */
+let lastBrowser = "";
+const browsers = new Map<string, string>();
+
+async function postSignup(fields: Record<string, string>, overrides: Partial<WorkerEnv> = {}, headers: Record<string, string> = {}) {
+  const response = await call("/signup", post(fields, await formSession("/signup", overrides), headers), overrides);
+  const browser = /__Host-gda_browser=[A-Za-z0-9_-]{43}/.exec(response.headers.get("Set-Cookie") ?? "")?.[0];
+  if (browser) lastBrowser = browser;
+  return response;
+}
+
+async function requestLink(email: string, plan?: string): Promise<string> {
+  const response = await postSignup({ email, ...(plan ? { plan } : {}) });
+  expect(response.status).toBe(200);
+  const match = /href="https:\/\/game-data-api\.test\/signup\/verify#token=([A-Za-z0-9_-]{43})"/.exec(await response.text());
+  expect(match).not.toBeNull();
+  browsers.set(match![1], lastBrowser);
+  return match![1];
+}
+
+const sent: { to: string; from: { email: string }; subject: string; text: string }[] = [];
+const mailer = { send: async (message: (typeof sent)[number]) => (sent.push(message), { messageId: "m1" }) } as unknown as SendEmail;
+const emailDelivery = { SIGNUP_DELIVERY: "email" as const, SIGNUP_EMAIL: mailer, EMAIL_FROM: "no-reply@example.com" };
+
+/** A link delivered by email (the only kind that may sign in to an existing account). */
+async function emailLink(email: string, plan?: string): Promise<string> {
+  const response = await postSignup({ email, ...(plan ? { plan } : {}) }, emailDelivery);
+  expect(response.status).toBe(200);
+  const token = /\/signup\/verify#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
+  browsers.set(token, lastBrowser);
+  return token;
+}
+
+async function redeem(token: string, headers: Record<string, string> = {}): Promise<{ status: number; body: string; key: string | null }> {
+  const session = await formSession("/signup/verify");
+  const browser = browsers.get(token) ?? lastBrowser;
+  const response = await call("/signup/verify", post({ token }, session, { Cookie: `${session.cookie}; ${browser}`, ...headers }));
+  const body = await response.text();
+  return { status: response.status, body, key: /data-key="(gda_test_[^"]+)"/.exec(body)?.[1] ?? null };
+}
+
+const bearer = (key: string) => ({ headers: { Authorization: `Bearer ${key}` } });
+const tokenRow = async (token: string) =>
+  env.DB.prepare("SELECT used_at, redemption FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ used_at: number | null }>();
+
+describe("signup pages", () => {
+  it("serves the signup form with a bound nonce, keeps a chosen paid plan and ignores an unknown one", async () => {
+    const response = await call("/signup?plan=pro");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("Set-Cookie")).toMatch(/^__Host-gda_form=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+    const body = await response.text();
+    expect(body).toContain('<form class="stack" method="post" action="/signup">');
+    expect(body).toContain('<input type="hidden" name="plan" value="pro">');
+    expect(await (await call("/signup?plan=internal")).text()).not.toContain('name="plan"');
+  });
+
+  it("shows signup as closed and refuses posts where no delivery is configured", async () => {
+    const closed = await call("/signup", undefined, { SIGNUP_DELIVERY: undefined });
+    expect(await closed.text()).toContain("not open on this deployment");
+    const nonce = "A".repeat(43);
+    const posted = await call("/signup", post({ email: uniqueEmail() }, { nonce, cookie: `__Host-gda_form=${nonce}` }), { SIGNUP_DELIVERY: undefined });
+    expect(posted.status).toBe(503);
+    expect(await (await call("/pricing", undefined, { SIGNUP_DELIVERY: undefined })).text()).toContain("Contact us for pricing");
+  });
+
+  it("refuses cross-site and nonce-less form posts", async () => {
+    const session = await formSession("/signup");
+    const email = uniqueEmail();
+    const attacks: Record<string, string>[] = [{ Origin: "https://evil.example" }, { "Sec-Fetch-Site": "cross-site" }, { Cookie: "" }, { Cookie: "__Host-gda_form=" + "B".repeat(43) }];
+    for (const headers of attacks) {
+      const response = await call("/signup", post({ email }, session, headers));
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain("This form has expired");
+    }
+    expect((await call("/signup", post({ email, nonce: "short" }, session))).status).toBe(403);
+    const verify = await redeem(await requestLink(uniqueEmail()), { Origin: "https://evil.example" });
+    expect(verify.status).toBe(403);
+  });
+
+  it("rejects bad emails and non-form bodies with a page", async () => {
+    const bad = await postSignup({ email: "not an email<script>" });
+    expect(bad.status).toBe(400);
+    expect(bad.headers.get("Set-Cookie")).toMatch(/^__Host-gda_form=/);
+    const body = await bad.text();
+    expect(body).toContain("Enter a valid email address.");
+    expect(body).toContain('value="not an email&lt;script&gt;"');
+    const json = await call("/signup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    expect(json.status).toBe(415);
+    expect(json.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+  });
+
+  it("answers oversized forms, missing fields and database failures sensibly", async () => {
+    const big = await postSignup({ email: "a".repeat(5000) });
+    expect(big.status).toBe(413);
+    expect(await big.text()).toContain("Something went wrong");
+    expect((await postSignup({})).status).toBe(400);
+    const broken = await postSignup({ email: uniqueEmail() }, { DB: env.UNMIGRATED_DB });
+    expect(broken.status).toBe(500);
+    expect(await broken.json()).toMatchObject({ error: { code: "internal_error" } });
+  });
+
+  it("keeps the token out of the request: the confirm page reads it from the fragment", async () => {
+    const confirm = await call("/signup/verify");
+    expect(confirm.status).toBe(200);
+    const body = await confirm.text();
+    expect(body).toContain('<script type="module" src="/assets/signup.js"></script>');
+    expect(body).toContain('<input type="hidden" name="token" id="token">');
+    expect(body).toContain('id="confirm-button" disabled');
+    const script = await (await call("/assets/signup.js")).text();
+    expect(script).toContain("location.hash");
+    expect(script).toContain("history.replaceState");
+    expect((await redeem("short")).status).toBe(400);
+    expect((await redeem("A".repeat(43))).status).toBe(400);
+  });
+
+  it("serves the dashboard and its script; the key field is never submitted", async () => {
+    const page = await call("/dashboard");
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
+    const body = await page.text();
+    expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
+    expect(body).toContain('data-checkout="business"');
+    expect(body).toContain('<input id="key" type="password"');
+    expect(body).not.toMatch(/name="key"/);
+    expect(body).toContain('id="key-submit" disabled');
+    const closed = await (await call("/dashboard", undefined, { STRIPE_WEBHOOK_SECRET: undefined })).text();
+    expect(closed).toContain("Paid plans are not open for checkout here.");
+    const script = await call("/assets/dashboard.js");
+    expect(script.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
+    const source = await script.text();
+    expect(source).toContain("sessionStorage");
+    expect(source).toContain("generation++");
+    expect(source).not.toContain("innerHTML");
+  });
+});
+
+describe("signup and sign-in", () => {
+  it("creates a free account with a working key from a confirmed link, once", async () => {
+    const email = uniqueEmail();
+    const token = await requestLink(email);
+    const first = await redeem(token);
+    expect(first.status).toBe(200);
+    expect(first.body).toContain("Your account is ready");
+    expect(first.key).not.toBeNull();
+
+    const account = await call("/v1/account", bearer(first.key!));
+    expect(account.status).toBe(200);
+    expect(await account.json()).toMatchObject({ account: { email, plan: "free", status: "active" } });
+
+    const again = await redeem(token);
+    expect(again.status).toBe(400);
+    expect(again.body).toContain("expired or was already used");
+  });
+
+  it("signs an existing account in with an emailed link, on the same account", async () => {
+    const email = uniqueEmail();
+    const first = await redeem(await requestLink(email));
+    const second = await redeem(await emailLink(email, "pro"));
+    expect(second.body).toContain("You&#39;re signed in");
+    expect(second.body).toContain('href="/dashboard?plan=pro"');
+    const a = (await (await call("/v1/account", bearer(first.key!))).json()) as { account: { id: string } };
+    const b = (await (await call("/v1/account", bearer(second.key!))).json()) as { account: { id: string } };
+    expect(b.account.id).toBe(a.account.id);
+  });
+
+  it("never signs in to an existing account with an on-page (test) link", async () => {
+    const email = uniqueEmail();
+    expect((await redeem(await requestLink(email))).status).toBe(200);
+    const token = await requestLink(email);
+    const refused = await redeem(token);
+    expect(refused.status).toBe(403);
+    expect(refused.body).toContain("links only create new accounts");
+    expect((await tokenRow(token))?.used_at).toBeNull();
+  });
+
+  it("signs in only to the one account with exactly that address", async () => {
+    const stored = `Mixed-${crypto.randomUUID().slice(0, 6)}@example.com`;
+    expect((await redeem(await requestLink(stored))).status).toBe(200);
+    const other = await redeem(await emailLink(stored.toLowerCase()));
+    expect(other.status).toBe(403);
+    expect(other.body).toContain("different spelling");
+
+    const shared = uniqueEmail();
+    const now = new Date().toISOString();
+    for (const suffix of ["c", "d"]) {
+      await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at) VALUES (?, 'dup', ?, 'free', 'active', ?, ?)")
+        .bind(`acct_${crypto.randomUUID().replace(/[^a-z]/g, "").padEnd(15, "q").slice(0, 15)}${suffix}`, shared, now, now).run();
+    }
+    const ambiguous = await redeem(await emailLink(shared));
+    expect(ambiguous.status).toBe(409);
+    expect(ambiguous.key).toBeNull();
+  });
+
+  it("refuses expired links, internal accounts and suspended accounts", async () => {
+    const expired = await requestLink(uniqueEmail());
+    await env.DB.prepare("UPDATE signup_tokens SET expires_at = ? WHERE token_hash = ?").bind(Date.now() - 1, await sha256Hex(expired)).run();
+    expect((await redeem(expired)).status).toBe(400);
+
+    const internalEmail = uniqueEmail();
+    const now = new Date().toISOString();
+    await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at) VALUES (?, 'TWO web', ?, 'internal', 'active', ?, ?)")
+      .bind(`acct_${crypto.randomUUID().replace(/[^a-z]/g, "").padEnd(16, "w").slice(0, 16)}`, internalEmail, now, now).run();
+    const internal = await redeem(await emailLink(internalEmail));
+    expect(internal.status).toBe(403);
+    expect(internal.key).toBeNull();
+
+    const suspendedEmail = uniqueEmail();
+    expect((await redeem(await requestLink(suspendedEmail))).status).toBe(200);
+    await env.DB.prepare("UPDATE accounts SET status = 'suspended' WHERE email = ?").bind(suspendedEmail).run();
+    const suspended = await redeem(await emailLink(suspendedEmail));
+    expect(suspended.status).toBe(403);
+    expect(suspended.body).toContain("suspended");
+  });
+
+  it("leaves the link usable when the account is at its key limit", async () => {
+    const email = uniqueEmail();
+    const { key } = await redeem(await requestLink(email));
+    for (let i = 1; i < MAX_ACTIVE_KEYS; i++) {
+      expect((await call("/v1/keys", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: "{}" })).status).toBe(201);
+    }
+    const token = await emailLink(email);
+    const full = await redeem(token);
+    expect(full.status).toBe(409);
+    expect((await tokenRow(token))?.used_at).toBeNull();
+  });
+
+  it("lets only the browser that asked for a link spend it", async () => {
+    const email = uniqueEmail();
+    const token = await requestLink(email);
+    const asker = browsers.get(token)!;
+    // A forwarded link, opened in a browser with no cookie or another one, is refused.
+    expect((await redeem(token, { Cookie: (await formSession("/signup/verify")).cookie })).status).toBe(403);
+    browsers.set(token, "__Host-gda_browser=" + "B".repeat(43));
+    const other = await redeem(token);
+    expect(other.status).toBe(403);
+    expect(other.body).toContain("browser where you asked for it");
+    expect((await tokenRow(token))?.used_at).toBeNull();
+    // The same browser keeps its id across requests, so its earlier link still works.
+    const session = await formSession("/signup");
+    const again = await call("/signup", post({ email: uniqueEmail() }, session, { Cookie: `${session.cookie}; ${asker}` }));
+    expect(again.headers.get("Set-Cookie")).toContain(asker);
+    browsers.set(token, asker);
+    expect((await redeem(token)).status).toBe(200);
+  });
+
+  it("counts case variants of an address against one cap", async () => {
+    const local = `Dev${crypto.randomUUID().slice(0, 8)}`;
+    const variants = [local, local.toLowerCase(), local.toUpperCase(), local[0].toLowerCase() + local.slice(1).toUpperCase()];
+    const statuses = [];
+    for (const variant of variants) statuses.push((await postSignup({ email: `${variant}@example.com` })).status);
+    expect(statuses).toEqual([200, 200, 200, 429]);
+  });
+
+  it("caps links per email per hour and per day, atomically", async () => {
+    const email = uniqueEmail();
+    const results = await Promise.all(Array.from({ length: 6 }, () => postSignup({ email })));
+    expect(results.filter((r) => r.status === 200)).toHaveLength(3);
+    const limited = results.find((r) => r.status === 429)!;
+    expect(limited.headers.get("Retry-After")).toBe("3600");
+
+    const now = Date.now();
+    const rows = Array.from({ length: LINKS_PER_DAY }, (_, i) =>
+      env.DB.prepare("INSERT INTO signup_tokens (token_hash, email, delivery, created_at, expires_at, browser_hash) VALUES (?, 'bulk@example.com', 'email', ?, ?, ?)")
+        .bind(i.toString(16).padStart(64, "0"), now - 1000, now + TOKEN_TTL_MS, "0".repeat(64)));
+    await env.DB.batch(rows);
+    const busy = await postSignup({ email: uniqueEmail() });
+    expect(busy.status).toBe(503);
+    await env.DB.prepare("DELETE FROM signup_tokens WHERE email = 'bulk@example.com'").run();
+  });
+
+  it("rate limits signup posts per IP", async () => {
+    const limiter = { limit: async () => ({ success: false }) } as unknown as RateLimit;
+    const response = await postSignup({ email: uniqueEmail() }, { SIGNUP_LIMITER: limiter });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("60");
+    const session = await formSession("/signup/verify");
+    expect((await call("/signup/verify", post({ token: "A".repeat(43) }, session), { SIGNUP_LIMITER: limiter })).status).toBe(429);
+  });
+
+  it("emails the link where delivery is email, and withdraws it when the send fails", async () => {
+    const email = uniqueEmail();
+    const response = await postSignup({ email }, emailDelivery);
+    const body = await response.text();
+    expect(response.status).toBe(200);
+    expect(body).toContain("Check your email");
+    expect(body).not.toContain("/signup/verify#token=");
+    expect(sent.at(-1)).toMatchObject({ to: email, from: { email: "no-reply@example.com" } });
+    expect(sent.at(-1)!.text).toMatch(/https:\/\/game-data-api\.test\/signup\/verify#token=[A-Za-z0-9_-]{43}/);
+    const token = /#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
+    expect((await redeem(token)).status).toBe(200);
+
+    const failing = uniqueEmail();
+    const broken = { send: async () => { throw new Error("E_SENDER_DOMAIN_NOT_AVAILABLE"); } } as unknown as SendEmail;
+    const failed = await postSignup({ email: failing }, { ...emailDelivery, SIGNUP_EMAIL: broken });
+    expect(failed.status).toBe(503);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(failing).first("n")).toBe(0);
+  });
+
+  it("picks the delivery per environment and never shows links on live keys", () => {
+    const base = env as unknown as WorkerEnv;
+    expect(signupDelivery({ ...base, SIGNUP_DELIVERY: "response", KEY_ENV: "test" })).toBe("response");
+    expect(signupDelivery({ ...base, SIGNUP_DELIVERY: "response", KEY_ENV: "live" })).toBeNull();
+    expect(signupDelivery({ ...base, SIGNUP_DELIVERY: "email", SIGNUP_EMAIL: undefined })).toBeNull();
+    expect(signupDelivery({ ...base, SIGNUP_DELIVERY: "email", SIGNUP_EMAIL: {} as SendEmail, EMAIL_FROM: "a@b.co" })).toBe("email");
+    expect(signupDelivery({ ...base, SIGNUP_DELIVERY: undefined })).toBeNull();
+  });
+
+  it("lower-cases only the domain and validates addresses", () => {
+    expect(normalizeEmail("  Dev@Example.COM ")).toBe("Dev@example.com");
+    for (const bad of [42, "", "a@b", "@b.co", "a b@c.de", "a@b.c\r\nBcc: x@y.z", "<a@b.co>", `${"a".repeat(65)}@b.co`, `a@${"b".repeat(250)}.co`]) {
+      expect(normalizeEmail(bad)).toBeNull();
+    }
+  });
+});
+
+describe("test-mode purchase end to end", () => {
+  it("signs up, buys Pro through Checkout and keeps a working key on the Pro plan", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail(), "pro"))).key!;
+    const subscription = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    let sessionId = "";
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/customers")) return Response.json({ id: "cus_e2e", livemode: false });
+      if (url.endsWith("/checkout/sessions")) {
+        sessionId = `cs_test_${crypto.randomUUID().slice(0, 8)}`;
+        expect(new URLSearchParams(String(init?.body)).get("line_items[0][price]")).toBe("price_test_pro");
+        return Response.json({ id: sessionId, url: `https://checkout.stripe.com/c/pay/${sessionId}`, livemode: false });
+      }
+      return Response.json({ id: subscription, livemode: false, customer: "cus_e2e", status: "active", items: { data: [{ price: { id: "price_test_pro" } }] } });
+    }) as typeof fetch;
+
+    const checkout = await call("/v1/billing/checkout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ plan: "pro", successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard?checkout=cancel` }),
+    });
+    expect(checkout.status).toBe(201);
+    expect(await checkout.json()).toMatchObject({ checkoutUrl: expect.stringMatching(/^https:\/\/checkout\.stripe\.com\//) });
+
+    const event = JSON.stringify({
+      id: `evt_${crypto.randomUUID()}`,
+      type: "checkout.session.completed",
+      livemode: false,
+      created: Math.floor(Date.now() / 1000),
+      data: { object: { id: sessionId, mode: "subscription", payment_status: "paid", customer: "cus_e2e", subscription } },
+    });
+    const webhook = await call("/v1/billing/webhook", { method: "POST", body: event, headers: { "Stripe-Signature": await sign(event) } });
+    expect(await webhook.json()).toEqual({ received: true, applied: true });
+
+    const account = await call("/v1/account", bearer(key));
+    expect(account.status).toBe(200);
+    expect(await account.json()).toMatchObject({ account: { plan: "pro", billing: { subscriptionActive: true } } });
+    const usage = (await (await call("/v1/usage", bearer(key))).json()) as { plan: string; quota: { limit: number } };
+    expect(usage.quota.limit).toBe(2_000_000);
+  });
+});
+
+async function sign(payload: string): Promise<string> {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("whsec_test_only_secret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${timestamp}.${payload}`));
+  return `t=${timestamp},v1=${[...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+describe("Stripe live switch and display prices", () => {
+  it("accepts live objects with a live key only where live is allowed", async () => {
+    const live = { secretKey: "sk_live_abc", webhookSecret: "whsec_live", prices: { pro: "price_live_pro" }, mode: "live" as const };
+    const fetcher = (async (input: RequestInfo | URL) =>
+      String(input).includes("subscriptions")
+        ? Response.json({ id: "sub_1", customer: "cus_1", status: "active", livemode: true, items: { data: [{ price: { id: "price_live_pro" } }] } })
+        : Response.json({ id: String(input).endsWith("/customers") ? "cus_1" : "cs_live_1", url: "https://checkout.stripe.com/c/pay/cs_live_1", livemode: true })) as unknown as typeof fetch;
+    const input = { accountId: "acct_x", stripeCustomerId: null, email: null, plan: "pro", successUrl: `${origin}/s`, cancelUrl: `${origin}/c` };
+    await expect(createCheckoutSession(live, input, fetcher)).resolves.toMatchObject({ sessionId: "cs_live_1" });
+    await expect(fetchSubscription(live, "sub_1", fetcher)).resolves.toMatchObject({ priceId: "price_live_pro" });
+    // A test-mode object under a live key is refused.
+    const testObjects = (async () => Response.json({ id: "cus_1", livemode: false })) as unknown as typeof fetch;
+    await expect(createCheckoutSession(live, input, testObjects)).rejects.toMatchObject({ code: "billing_unavailable" });
+  });
+
+  it("acknowledges events of the other mode without applying them", async () => {
+    const payload = JSON.stringify({ id: "evt_mode", type: "customer.subscription.updated", livemode: false, created: 1, data: { object: { id: "sub_x" } } });
+    const response = await call("/v1/billing/webhook", { method: "POST", body: payload, headers: { "Stripe-Signature": await sign(payload) } }, { KEY_ENV: "live", STRIPE_SECRET_KEY: "sk_live_abc" });
+    expect(await response.json()).toEqual({ received: true, applied: false, reason: "mode_mismatch" });
+  });
+
+  it("formats recurring prices, including zero-decimal currencies", () => {
+    expect(formatPrice({ unit_amount: 4900, currency: "usd", recurring: { interval: "month" } })).toBe("$49 / month");
+    expect(formatPrice({ unit_amount: 4950, currency: "usd", recurring: { interval: "month" } })).toBe("$49.50 / month");
+    expect(formatPrice({ unit_amount: 5000, currency: "jpy", recurring: { interval: "month" } })).toBe("¥5,000 / month");
+    expect(formatPrice({ unit_amount: null, currency: "usd", recurring: { interval: "month" } })).toBeNull();
+    expect(formatPrice({ unit_amount: 100, currency: "usd", recurring: null })).toBeNull();
+  });
+
+  it("reads plan prices from Stripe once and serves them from cache; failures fall back", async () => {
+    const calls: string[] = [];
+    const fetcher = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      if (String(input).endsWith("price_test_pro")) return Response.json({ livemode: false, unit_amount: 19900, currency: "usd", recurring: { interval: "month" } });
+      return Response.json({ error: {} }, { status: 404 });
+    }) as unknown as typeof fetch;
+    const store = new Map<string, Response>();
+    const cache = {
+      match: async (key: string) => store.get(key)?.clone(),
+      put: async (key: string, value: Response) => void store.set(key, value),
+    } as unknown as Cache;
+    const config = { secretKey: "sk_test_x", prices: { starter: "price_test_starter", pro: "price_test_pro", business: "bad id" } };
+    expect(await planAmounts(config, fetcher, cache)).toEqual({ pro: "$199 / month" });
+    expect(await planAmounts(config, fetcher, cache)).toEqual({ pro: "$199 / month" });
+    expect(calls.filter((url) => url.endsWith("price_test_pro"))).toHaveLength(1);
+    expect(await planAmounts({ ...config, secretKey: undefined }, fetcher, cache)).toEqual({});
+    const throwing = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+    expect(await planAmounts(config, throwing, undefined)).toEqual({});
+    const liveObject = (async () => Response.json({ livemode: true, unit_amount: 1, currency: "usd", recurring: { interval: "month" } })) as unknown as typeof fetch;
+    expect(await planAmounts(config, liveObject, undefined)).toEqual({});
+  });
+
+  it("shows Stripe prices and signup links on the pricing page", async () => {
+    stripeHttp.fetch = (async () => Response.json({ livemode: false, unit_amount: 4900, currency: "usd", recurring: { interval: "month" } })) as unknown as typeof fetch;
+    const body = await (await call("/pricing")).text();
+    expect(body).toContain('href="/signup?plan=pro">Choose Pro');
+    expect(body).toMatch(/\$49 \/ month|Price shown at checkout/);
+  });
+});
+
+describe("one open Checkout per account", () => {
+  const body = (plan: string) => JSON.stringify({ plan, successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard` });
+  const startCheckout = (key: string, plan = "starter") => call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: body(plan) });
+
+  /** A fake Stripe: creates sessions, reports each one's status from `states`, records expiries. */
+  function fakeStripe(states: Map<string, string>) {
+    const log = { created: [] as string[], expired: [] as string[], read: [] as string[], expiresAt: [] as number[] };
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/customers")) return Response.json({ id: `cus_${crypto.randomUUID().slice(0, 8)}`, livemode: false });
+      if (url.endsWith("/expire")) {
+        log.expired.push(url.split("/").at(-2)!);
+        return Response.json({ id: "x", livemode: false });
+      }
+      if (url.endsWith("/checkout/sessions")) {
+        const id = `cs_test_${crypto.randomUUID().slice(0, 8)}`;
+        const expiresAt = Number(new URLSearchParams(String(init?.body)).get("expires_at"));
+        log.created.push(id);
+        log.expiresAt.push(expiresAt);
+        states.set(id, "open");
+        // Stripe's own expiry (a little different from the one asked for) is what gets stored.
+        return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt + 7 });
+      }
+      const id = decodeURIComponent(url.split("/").at(-1)!);
+      if (url.includes("/subscriptions/")) {
+        return Response.json({ id, customer: "cus_x", status: states.get(id) ?? "active", livemode: false, items: { data: [{ price: { id: "price_test_pro" } }] } });
+      }
+      log.read.push(id);
+      // "complete:sub_…" is a paid session and the subscription it made.
+      const [status, subscription] = (states.get(id) ?? "expired").split(":");
+      return Response.json({ id, status, subscription: subscription ?? null, url: status === "open" ? `https://checkout.stripe.com/c/pay/${id}` : null, livemode: false });
+    }) as typeof fetch;
+    return log;
+  }
+
+  const accountOf = async (key: string) => ((await (await call("/v1/account", bearer(key))).json()) as { account: { id: string } }).account.id;
+  const sessionRow = (id: string) => env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(id).first<{ expires_at: number | null }>();
+
+  it("asks Stripe for at least 30 minutes and stores the expiry it returns", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    const before = Math.floor(Date.now() / 1000);
+    expect((await startCheckout(key)).status).toBe(201);
+    expect(log.expiresAt[0]).toBeGreaterThanOrEqual(before + 30 * 60 + 60);
+    expect((await sessionRow(log.created[0]))?.expires_at).toBe(log.expiresAt[0] + 7);
+  });
+
+  it("hands back the open session for the same plan and refuses another plan", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    const first = await startCheckout(key);
+    expect(first.status).toBe(201);
+    const id = log.created[0];
+    const second = await startCheckout(key);
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({ checkoutUrl: `https://checkout.stripe.com/c/pay/${id}`, sessionId: id, plan: "starter", reused: true });
+    const otherReturn = await call("/v1/billing/checkout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ plan: "starter", successUrl: "https://elsewhere.example/ok", cancelUrl: `${origin}/dashboard` }),
+    });
+    expect(otherReturn.status).toBe(409);
+    const other = await startCheckout(key, "pro");
+    expect(other.status).toBe(409);
+    expect(await other.json()).toMatchObject({ error: { code: "checkout_pending", message: expect.stringContaining("Starter") } });
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("waits for the webhook when Stripe says a session was paid, however old and even without a stored expiry", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_paidlegacy', ?, 'pro', 'price_test_pro', ?)")
+      .bind(await accountOf(key), new Date(Date.now() - 3 * 86_400_000).toISOString()).run();
+    const log = fakeStripe(new Map([["cs_test_paidlegacy", "complete:sub_paidlegacy"]]));
+    const response = await startCheckout(key);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "checkout_processing" } });
+    expect(log.created).toHaveLength(0);
+  });
+
+  it("settles a backlog of old sessions before opening a new one", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const accountId = await accountOf(key);
+    for (let i = 0; i < 6; i++) {
+      await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES (?, ?, 'pro', 'price_test_pro', ?)")
+        .bind(`cs_test_backlog${i}_${accountId}`, accountId, new Date(Date.now() - i * 1000).toISOString()).run();
+    }
+    const log = fakeStripe(new Map());
+    const first = await startCheckout(key);
+    expect(first.status).toBe(409);
+    expect(log.created).toHaveLength(0);
+    expect((await startCheckout(key)).status).toBe(201);
+  });
+
+  it("sets aside a paid session whose subscription has ended", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_failedpay', ?, 'pro', 'price_test_pro', ?)")
+      .bind(await accountOf(key), new Date().toISOString()).run();
+    const log = fakeStripe(new Map([["cs_test_failedpay", "complete:sub_failedpay"], ["sub_failedpay", "incomplete_expired"]]));
+    expect((await startCheckout(key)).status).toBe(201);
+    expect((await sessionRow("cs_test_failedpay"))?.expires_at).toBe(0);
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("withdraws its new session when a webhook links a subscription meanwhile", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const accountId = await accountOf(key);
+    const log = fakeStripe(new Map());
+    const fake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/checkout/sessions")) {
+        await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = 'sub_linked_meanwhile' WHERE id = ?").bind(accountId).run();
+      }
+      return fake(input, init);
+    }) as typeof fetch;
+    const response = await startCheckout(key);
+    expect(response.status).toBe(409);
+    expect(log.expired).toEqual([log.created[0]]);
+  });
+
+  it("treats an empty Stripe answer as unreachable", async () => {
+    const config = { secretKey: "sk_test_x", webhookSecret: "whsec_x", prices: {} };
+    await expect(fetchCheckoutSession(config, "cs_test_x", (async () => Response.json(null)) as unknown as typeof fetch)).rejects.toMatchObject({ status: 502 });
+    await expect(fetchSubscription(config, "sub_x", (async () => Response.json(null)) as unknown as typeof fetch)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("sets aside sessions Stripe has expired and opens a new one", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, expires_at) VALUES ('cs_test_gone', ?, 'pro', 'price_test_pro', ?, ?)")
+      .bind(await accountOf(key), new Date().toISOString(), Math.floor(Date.now() / 1000) + 60).run();
+    const log = fakeStripe(new Map([["cs_test_gone", "expired"]]));
+    expect((await startCheckout(key)).status).toBe(201);
+    expect(log.read).toEqual(["cs_test_gone"]);
+    expect((await sessionRow("cs_test_gone"))?.expires_at).toBe(0);
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("refuses to open a session when Stripe can't confirm the old one's state", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_unknown', ?, 'starter', 'price_test_starter', ?)")
+      .bind(await accountOf(key), new Date().toISOString()).run();
+    let created = 0;
+    stripeHttp.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/checkout/sessions")) created++;
+      return Response.json({ error: {} }, { status: 500 });
+    }) as unknown as typeof fetch;
+    expect((await startCheckout(key)).status).toBe(502);
+    expect(created).toBe(0);
+  });
+
+  it("withdraws its own session when a parallel request opened one first", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const accountId = await accountOf(key);
+    const states = new Map<string, string>();
+    const log = fakeStripe(states);
+    const fake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/checkout/sessions")) {
+        // The parallel request commits its session while ours is being created.
+        await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at, success_url, cancel_url) VALUES ('cs_test_first', ?, 'starter', 'price_test_starter', ?, ?, ?, ?, ?)")
+          .bind(accountId, new Date().toISOString(), "https://checkout.stripe.com/c/pay/cs_test_first", Math.floor(Date.now() / 1000) + 2100, `${origin}/dashboard?checkout=success`, `${origin}/dashboard`).run();
+        states.set("cs_test_first", "open");
+      }
+      return fake(input, init);
+    }) as typeof fetch;
+    const response = await startCheckout(key);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "checkout_pending" } });
+    expect(log.expired).toEqual([log.created[0]]);
+    // The retry hands back the session that won.
+    stripeHttp.fetch = fake;
+    expect(await (await startCheckout(key)).json()).toMatchObject({ sessionId: "cs_test_first", reused: true });
+  });
+
+  it("shows multi-interval prices only at checkout", () => {
+    expect(formatPrice({ unit_amount: 9900, currency: "usd", recurring: { interval: "month", interval_count: 3 } })).toBeNull();
+    expect(formatPrice({ unit_amount: 9900, currency: "usd", recurring: { interval: "year", interval_count: 1 } })).toBe("$99 / year");
+  });
+});
