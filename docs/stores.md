@@ -50,7 +50,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Startselect |  |  | yes | `startselect` | **unassigned** |
 | Steam | yes | yes | yes | `steam` | have |
 | Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
-| WinGameStore | yes | yes | yes | `wingamestore` | queue STORES-A |
+| WinGameStore | yes | yes | yes | `wingamestore` | have (USD only¹¹) |
 | Zapagames |  | yes | yes | `zapagames` | queue STORES-D |
 | ZOOM Platform |  | yes |  | `zoom` | queue STORES-D |
 
@@ -74,11 +74,12 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 ¹⁰ Newegg: www.newegg.com answers our server with a challenge, so the home-line collector reads its "Downloadable Games" search pages, "Sold by Newegg" only (no marketplace sellers). It sweeps the Game, DLC, mDLC and Bundle Type partitions (about 4,780 items). About 1,800 listings carry no Type facet and are not reachable, and points/credits and subscriptions are left out.
 
+¹¹ WinGameStore (checked 2026-12-03) sells in USD only. It has no feed or JSON API, so its public pages are scraped through Camoufox on the home line (`page-read`, caller `game-data-api:PRICE-WINGAMESTORE`). Its listings (`/listing/all/` and `/listing/Specials/`, 100 a page) show only the price now and the discount percent, so they are change signals; each new or changed product's own page gives the written price: the regular price, and a timed sale's end from its countdown (JSON-LD `priceValidUntil` is a rolling six-month date on other products, so it is not read).
+
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
 
 **Routes found for the rest of STORES-A** (2026-12-03, not built yet):
 - GamersGate: the storefront's catalog JSON (`/api/games/?page=N`, 90 per page, ~118 pages; robots.txt allows `*/api/games/`). It prices by the reader's IP country with no currency switch, so it needs the home line (which reads USD).
-- WinGameStore: USD only. Listing pages (`/listing/<name>/?page=N`, 50 per page), an 8.6k-product sitemap and product-page JSON-LD with `priceValidUntil`; the Worker can read them.
 - GameBillet: every path answers a Cloudflare challenge to our server; robots.txt reads through the home line. No public feed or search JSON found yet.
 
 ## Excluded

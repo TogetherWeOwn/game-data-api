@@ -29,6 +29,7 @@ const READ_HOSTS = {
   nuuvem: ["www.nuuvem.com"],
   newegg: ["www.newegg.com"],
   macgamestore: ["www.macgamestore.com"],
+  wingamestore: ["www.wingamestore.com"],
 };
 const HOME_LINE_HOSTS = {
   epic: ["store.epicgames.com"],
@@ -40,11 +41,13 @@ const HOME_LINE_HOSTS = {
   nuuvem: ["www.nuuvem.com"],
   newegg: ["www.newegg.com"],
   macgamestore: ["www.macgamestore.com"],
+  wingamestore: ["www.wingamestore.com"],
 };
 /** page-read caller per store (the job names on the owner's queue). */
 const CALLER_JOB = {
   epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
   dreamgame: "PRICE-DREAMGAME", nuuvem: "PRICE-NUUVEM", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
+  wingamestore: "PRICE-WINGAMESTORE",
 };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;

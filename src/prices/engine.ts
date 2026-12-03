@@ -18,6 +18,7 @@ import { neweggAdapter } from "../stores/newegg/adapter";
 import { psnAdapter } from "../stores/psn/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
+import { wingamestoreAdapter } from "../stores/wingamestore/adapter";
 import { xboxAdapter } from "../stores/xbox/adapter";
 import { steamAdapter } from "./steam";
 import type { MemberPrice, Offer, StoreAdapter } from "./types";
@@ -45,6 +46,7 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   nuuvem: nuuvemAdapter,
   macgamestore: macGameStoreAdapter,
   newegg: neweggAdapter,
+  wingamestore: wingamestoreAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {
