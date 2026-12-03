@@ -82,11 +82,13 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
 
 /**
  * Whether page-read ended on another page than the one asked for (its `final=` URL, after any
- * redirect): host, path (trailing slash aside) or query differ. False when it reports no final URL.
+ * redirect, from page-read's own summary line only): host, path (trailing slash aside) or query
+ * differ, or no final URL is reported.
  */
 export function pageReadMoved(stderr, url) {
   const final = /(?:^|\s)final=(\S+)/.exec(pageReadSummary(stderr).fields)?.[1];
-  if (final === undefined || final === "-") return false;
+  // No final URL reported: where the read ended is unknown, so it is never taken for this page.
+  if (final === undefined || final === "-") return true;
   const key = (text) => {
     const parsed = new URL(text);
     return `${parsed.hostname.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}${parsed.search}`;

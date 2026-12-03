@@ -248,14 +248,10 @@ export async function refreshListingEntry(
   }
 
   const detailBudget = adapter.mode === "listing" ? (adapter.detailsPerPage ?? Infinity) : Infinity;
-  const signalListing = signalOnly && message.kind === "price.listing";
-  // A signal-only listing's exact offers are written from the listing; only the rest are signals.
-  const exactIds = new Set(signalListing ? (parsed.exactIds ?? []) : []);
-  const exactOffers = parsed.offers.filter((offer) => exactIds.has(offer.productId));
-  const signalOffers = exactIds.size === 0 ? parsed.offers : parsed.offers.filter((offer) => !exactIds.has(offer.productId));
-  const signals = signalListing
-    ? await listingSignals(db, adapter.store, region.code, entry.key, signalOffers, fetchedAt, detailBudget)
-    : null;
+  const signals =
+    signalOnly && message.kind === "price.listing"
+      ? await listingSignals(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt, detailBudget)
+      : null;
   // A product page read after a newer read of it was accepted is stale: it writes nothing.
   if (productPage && (await pageReadSuperseded(db, adapter.store, region.code, entry, readStart(message, fetchedAt)))) {
     return { ...outcome, productsChecked: entries, result: "unchanged" };
@@ -300,14 +296,11 @@ export async function refreshListingEntry(
   }
 
   // The signal bookkeeping commits in the prices' own transaction, so neither survives without the
-  // other. Exact offers record their read before their prices (a product page asked for earlier and
-  // committing later then finds this newer read and writes nothing) and again after the signals
-  // (for products this read signalled for the first time).
+  // other.
   const signalsDue = signals !== null && !signals.superseded;
-  const exactReads = signalsDue ? exactReadsStatement(db, adapter.store, region.code, entry.key, exactOffers, fetchedAt) : null;
   const readAt = readStart(message, fetchedAt);
   const after = signalsDue
-    ? [signalsStatement(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt), exactReads]
+    ? [signalsStatement(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt)]
     : productPage
       ? [pageReadStatement(db, adapter.store, region.code, entry, parsed.offers, readAt)]
       : [];
@@ -317,14 +310,11 @@ export async function refreshListingEntry(
     // A product page's own key orders nothing (no row is written): see `recordCheck`.
     checkKey: checkKey ?? entry.key,
     recordCheck: !productPage,
-    // A signal-only listing writes only its exact offers: it confirms the products its pages already validated.
-    offers: signals === null ? parsed.offers : exactOffers,
-    // Exact offers confirm themselves: this read wrote their prices.
-    confirmedIds: signals === null ? undefined : [...signals.confirmed, ...exactOffers.map((offer) => offer.productId)],
-    // Product reads (a page, or this listing's exact offers) write only while no newer read of the
-    // product is recorded.
-    ...(productPage ? { pageReadAt: readAt } : signals !== null && exactOffers.length > 0 ? { pageReadAt: fetchedAt } : {}),
-    before: exactReads === null ? [] : [exactReads],
+    // A signal-only listing writes no price: it confirms the products its pages already validated.
+    offers: signals === null ? parsed.offers : [],
+    confirmedIds: signals?.confirmed,
+    // A product page writes only while no newer read of its product is recorded.
+    ...(productPage && { pageReadAt: readAt }),
     after: after.filter((statement) => statement !== null),
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
@@ -612,34 +602,6 @@ function signalsStatement(
        WHERE listing_signal.signal_key <> excluded.signal_key AND listing_signal.signal_since < excluded.signal_since`,
     )
     .bind(store, region, JSON.stringify(offers.map((offer) => [offer.productId, stateKey(offer)])), observedAt, pageKey);
-}
-
-/**
- * A signal-only listing's exact offers validate themselves: their signal is read as of this
- * listing read (never moved back), as a product page read would. Nothing changes once a newer read
- * of this listing page committed or a newer listing read changed the product's signal, and only
- * attempts asked for before this read are cleared, so an overtaken read never undoes newer state.
- */
-function exactReadsStatement(
-  db: D1Database,
-  store: string,
-  region: string,
-  pageKey: string,
-  offers: readonly Offer[],
-  readAt: number,
-): D1PreparedStatement | null {
-  if (offers.length === 0) return null;
-  return db
-    .prepare(
-      `UPDATE listing_signal SET read_at = MAX(COALESCE(read_at, 0), ?4),
-         attempts = CASE WHEN attempted_at IS NULL OR attempted_at <= ?4 THEN 0 ELSE attempts END,
-         attempted_at = CASE WHEN attempted_at IS NULL OR attempted_at <= ?4 THEN NULL ELSE attempted_at END
-       WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3)) AND signal_since <= ?4
-         AND NOT EXISTS (
-           SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5 AND last_success_at > ?4
-         )`,
-    )
-    .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)), readAt, pageKey);
 }
 
 /** Counts a page read as asked for, so the product waits before it is asked for again. */

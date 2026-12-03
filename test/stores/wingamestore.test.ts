@@ -46,14 +46,6 @@ describe("wingamestore listing", () => {
     expect(parsed.total).toBe(8626);
     // Pages are chained: each page plans only the next one.
     expect(parsed.next).toEqual([wingamestorePageEntry(us, "full", 2)]);
-    // Products not on sale are exact; discounted ones are signals for their product page.
-    expect(parsed.exactIds).toEqual(parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId));
-    expect(parsed.exactIds).toContain("18719");
-    expect(parsed.exactIds).not.toContain("6398");
-    // A sale whose percent badge changed markup is never read as an exact full price.
-    const renamed = parseWingamestoreListing(all.replaceAll('class="percentoff"', 'class="pct"'), us, wingamestorePageEntry(us, "full", 1));
-    expect(renamed.exactIds).not.toContain("8093");
-    expect(renamed.rejected.find((entry) => entry.productId === "8093")?.reason).toBe("sale_without_percent");
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
     expect(byId.get("6398")).toMatchObject({
       status: "priced",
@@ -71,6 +63,8 @@ describe("wingamestore listing", () => {
     expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 87)).next).toEqual([]);
     // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
     expect(() => parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
+    // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
+    expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 88))).toEqual({ offers: [], rejected: [], next: [] });
     // A listing that shrank mid-sweep: an empty later page ends the chain.
     const empty = all.replace(/<li id="searchpage[\s\S]*<\/ul>/, "</ul>");
     expect(parseWingamestoreListing(empty, us, wingamestorePageEntry(us, "full", 5))).toMatchObject({ offers: [], next: [] });
@@ -81,7 +75,6 @@ describe("wingamestore listing", () => {
     expect(parsed.rejected).toEqual([]);
     expect(parsed.total).toBe(3393);
     expect(parsed.next).toEqual([wingamestorePageEntry(us, "hot", 2)]);
-    expect(parsed.exactIds).toEqual([]);
     expect(parsed.offers.every((offer) => offer.status === "priced" && offer.discountPercent > 0)).toBe(true);
   });
 

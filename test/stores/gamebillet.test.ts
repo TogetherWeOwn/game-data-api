@@ -61,13 +61,11 @@ describe("gamebillet listing", () => {
     expect(() => parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
     // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
     expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 362))).toEqual({ offers: [], rejected: [], next: [] });
-    expect(parsed.exactIds).toBeUndefined();
   });
 
   it("reads cards off sale as change signals only: a card does not show where the key activates", () => {
     const parsed = parseGamebilletListing(listing250, us, gamebilletPageEntry(us, "full", 250));
     expect(parsed.rejected).toEqual([]);
-    expect(parsed.exactIds).toBeUndefined();
     expect(parsed.offers.find((offer) => offer.productId === "samurai-maiden")).toMatchObject({ status: "priced", initialMinor: 5999, finalMinor: 5999, discountPercent: 0 });
     expect(parsed.next).toEqual([gamebilletPageEntry(us, "full", 251)]);
   });

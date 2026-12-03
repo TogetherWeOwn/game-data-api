@@ -110,9 +110,16 @@ describe("collector: page-read's final URL", () => {
     expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/samurai-maiden", asked)).toBe(true);
     expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/", asked)).toBe(true);
   });
-  it("accepts the same page, a trailing slash aside, and a missing final URL", () => {
+  it("accepts the same page, a trailing slash aside", () => {
     expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/hackgu", asked)).toBe(false);
     expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/hackgu/", asked)).toBe(false);
-    expect(pageReadMoved("[page-read] ok tier=home status=200", asked)).toBe(false);
+  });
+  it("never takes an unknown final URL, or one named outside page-read's summary line, for the page", () => {
+    expect(pageReadMoved("[page-read] ok tier=home status=200", asked)).toBe(true);
+    expect(pageReadMoved("[page-read] ok tier=home status=200 final=-", asked)).toBe(true);
+    const diagnostic = "note: final=https://www.gamebillet.com/hackgu\n[page-read] ok tier=home status=200 final=https://www.gamebillet.com/samurai-maiden";
+    expect(pageReadMoved(diagnostic, asked)).toBe(true);
+    const verdict = "[page-read] ok tier=home status=200 final=https://www.gamebillet.com/samurai-maiden :: home: final=https://www.gamebillet.com/hackgu";
+    expect(pageReadMoved(verdict, asked)).toBe(true);
   });
 });
