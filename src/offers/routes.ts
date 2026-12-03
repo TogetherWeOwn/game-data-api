@@ -1,7 +1,9 @@
 import { isGameId } from "../catalog/routes";
-import { HttpError, json } from "../http";
+import { HttpError, json, readJsonObject } from "../http";
+import { BATCH_IDS_MAX } from "../prices/read";
 import type { Route, RouteContext } from "../routes";
 import { cached, cacheKey } from "./cache";
+import { listDeals } from "./deals";
 import { pricesForGames, resolveGames } from "./game";
 import { ALL_REGIONS } from "./stores";
 
@@ -28,6 +30,44 @@ async function gamePrices(c: RouteContext): Promise<Response> {
   return json(body);
 }
 
+/**
+ * POST /v1/games/prices {"ids": [...], "region"?} — the GET /v1/games/{id}/prices body for up to
+ * BATCH_IDS_MAX distinct games in request order. An unknown or malformed id is an item with
+ * `prices: null` and an `error` code. One request, one metered unit, like GET /v1/prices/{store}?ids=.
+ */
+async function batchGamePrices(c: RouteContext): Promise<Response> {
+  const body = await readJsonObject(c.request);
+  if (!Array.isArray(body.ids) || !body.ids.every((id) => typeof id === "string")) {
+    throw new HttpError(400, "ids_required", "ids must be an array of catalog game IDs");
+  }
+  const requested = [...new Set((body.ids as string[]).map((id) => id.trim().toLowerCase()))];
+  if (requested.length === 0) throw new HttpError(400, "ids_required", "ids must list at least one game ID");
+  if (requested.length > BATCH_IDS_MAX) {
+    throw new HttpError(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct game IDs`);
+  }
+  const region = parseRegion(body.region);
+  const valid = requested.filter(isGameId);
+  const games = valid.length === 0 ? new Map() : await resolveGames(c.env.DB, valid);
+  const found = valid.filter((id) => games.has(id));
+  const prices = await pricesForGames(c.env, found.map((id) => games.get(id)!), region, Date.now());
+  const byId = new Map(found.map((id, index) => [id, prices[index]]));
+  return json({
+    region,
+    items: requested.map((id) => {
+      const game = byId.get(id);
+      if (game !== undefined) return { id, prices: game };
+      return { id, prices: null, error: isGameId(id) ? "game_not_found" : "invalid_game_id" };
+    }),
+  });
+}
+
+async function deals(c: RouteContext): Promise<Response> {
+  const now = Date.now();
+  return json(await cached(cacheKey("/v1/deals", c.url.searchParams), now, () => listDeals(c.env, c.url, now)));
+}
+
 export const offerRoutes: Route[] = [
   { method: "GET", pattern: "/v1/games/:id/prices", auth: "key", handler: gamePrices },
+  { method: "POST", pattern: "/v1/games/prices", auth: "key", handler: batchGamePrices },
+  { method: "GET", pattern: "/v1/deals", auth: "key", handler: deals },
 ];
