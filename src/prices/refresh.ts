@@ -285,6 +285,32 @@ export function addRefreshDay(
     .run();
 }
 
+/**
+ * Whether a request went through the keyed Steam Web API (api.steampowered.com or any
+ * steam-api.com host such as partner.steam-api.com, or a `key` parameter to a Steam host). Prices read that way are never resold (legal doc, Steam limit 6), so
+ * the engine refuses to store them at all: they never reach D1, the R2 raw archive or the API.
+ */
+export function isKeyedSteamWebApi(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const within = (domain: string) => host === domain || host.endsWith(`.${domain}`);
+  // The Web API hosts: public (api.steampowered.com) and publisher (partner.steam-api.com).
+  if (host === "api.steampowered.com" || within("steam-api.com")) return true;
+  const steamHost = within("steampowered.com") || within("steamcommunity.com");
+  return steamHost && [...parsed.searchParams.keys()].some((name) => name.toLowerCase() === "key");
+}
+
+export class KeyedSteamWebApiRead extends Error {
+  constructor(store: string) {
+    super(`${store}: refusing to store prices read through the keyed Steam Web API`);
+  }
+}
+
 function offerBindings(
   adapter: StoreAdapter,
   region: string,
@@ -374,6 +400,9 @@ export function parseConfirmed(text: string | null | undefined): ConfirmedMap {
  * adapters and the collector ingest all end here.
  */
 export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: ApplyInput): Promise<ApplyResult> {
+  if (input.rawResponses.some((response) => isKeyedSteamWebApi(response.url))) {
+    throw new KeyedSteamWebApiRead(adapter.store);
+  }
   const db = env.DB;
   const { offers } = input;
   const statements: D1PreparedStatement[] = [];

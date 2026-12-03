@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { bucketCheckKey, bucketOf, BUCKETS, CYCLE_HOURS, DAY_MS, HOUR_MS, sha256Hex } from "../src/prices/engine";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
 import { priceHandlers } from "../src/prices/read";
-import { applyOffers, refreshBucket, type Fetcher } from "../src/prices/refresh";
+import { applyOffers, KeyedSteamWebApiRead, refreshBucket, type Fetcher } from "../src/prices/refresh";
 import type { PricedOffer } from "../src/prices/types";
 import { dueBucketMessages, runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
@@ -677,6 +677,29 @@ describe("queue", () => {
   });
 });
 
+describe("keyed Steam Web API reads", () => {
+  it("are refused before anything reaches R2 or D1", async () => {
+    const keyedUrl = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?key=SECRETKEY";
+    const before = (await env.DATA.list({ prefix: "raw/steam/us/bucket_77/" })).objects.length;
+    await expect(
+      applyOffers(env, steamAdapter, {
+        region: "us",
+        checkKey: "bucket:77",
+        offers: [{ productId: "424242", status: "priced", currency: "USD", initialMinor: 999, finalMinor: 999, discountPercent: 0 }],
+        unconfirmedIds: [],
+        rawResponses: [{ url: keyedUrl, body: "{}" }],
+        bodyHash: "0".repeat(64),
+        fetchedAt: t0,
+      }),
+    ).rejects.toBeInstanceOf(KeyedSteamWebApiRead);
+    expect((await env.DATA.list({ prefix: "raw/steam/us/bucket_77/" })).objects.length).toBe(before);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'steam' AND check_key = 'bucket:77'").first("n")).toBe(0);
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'steam' AND product_id = '424242' AND observed_at = ?").bind(t0).first("n"),
+    ).toBe(0);
+  });
+});
+
 describe("queue dispatch", () => {
   const batchOf = (...bodies: unknown[]) => {
     const acked: number[] = [];
@@ -703,6 +726,20 @@ describe("queue dispatch", () => {
     expect(acked).toEqual([0, 2, 3]);
     expect(retried).toEqual([1]);
     expect(await env.DATA.head("history/steam/2026/11/20/_complete.json")).not.toBeNull();
+  });
+
+  it("acks a Steam refresh delivered before the canary gate opened without reading the store", async () => {
+    await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
+    let storeCalls = 0;
+    const counting: Fetcher = async () => {
+      storeCalls += 1;
+      return new Response("{}");
+    };
+    const { batch, acked } = batchOf(message(["620"], "us", 5));
+    await handleQueue(batch, env, { fetcher: counting, now: () => t0 });
+    expect(acked).toEqual([0]);
+    expect(storeCalls).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'steam' AND check_key = 'bucket:5'").first("n")).toBe(0);
   });
 });
 
@@ -758,13 +795,15 @@ describe("scheduler", () => {
     await env.DB.prepare("DELETE FROM store_health").run();
     const [first] = await runScheduler(scheduledEnv, t0);
     // Seven unarchived days are queued once; the leases hold them while in flight.
-    expect(first).toMatchObject({ seedQueued: true, archiveQueued: 7, refreshQueued: 0 });
+    // The only refresh-path message is the 6-hourly route canary: no bucket runs before its gate.
+    expect(first).toMatchObject({ seedQueued: true, archiveQueued: 7, refreshQueued: 1 });
+    expect(sent).toContainEqual({ kind: "price.canary", store: "steam", scheduledAt: t0 });
     const [second] = await runScheduler(scheduledEnv, t0 + HOUR_MS);
     expect(second).toMatchObject({ seedQueued: false, archiveQueued: 0 });
     expect(sent).toContainEqual({ kind: "price.archive", store: "steam", day: "2026-12-01" });
     expect(sent).toContainEqual({ kind: "price.seed", store: "steam", scheduledAt: t0 });
     // Other registered stores schedule their own jobs; this test counts Steam's.
-    expect(sent.filter((body) => (body as { store?: string }).store === "steam")).toHaveLength(8);
+    expect(sent.filter((body) => (body as { store?: string }).store === "steam")).toHaveLength(9);
 
     // An archived day is never queued again; a missing one is re-queued after its lease.
     await archiveDay(env, "steam", "2026-12-01");
@@ -774,6 +813,13 @@ describe("scheduler", () => {
     expect(sent).not.toContainEqual({ kind: "price.archive", store: "steam", day: "2026-12-01" });
 
     await env.DATA.put("manifests/steam/top.json", JSON.stringify(manifest));
+    // With a list but no 24 h canary pass, Steam queues no bucket refresh.
+    sent.length = 0;
+    await runScheduler(scheduledEnv, t0 + 4 * HOUR_MS);
+    expect(sent.filter((body) => (body as { kind: string }).kind === "price.refresh")).toEqual([]);
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?1, ?2, ?2, 5, 5, ?2)",
+    ).bind(t0 - DAY_MS, t0).run();
     const [third] = await runScheduler(scheduledEnv, t0 + 4 * HOUR_MS);
     expect(third.refreshQueued).toBeGreaterThan(0);
     expect(third.seedQueued).toBe(false);

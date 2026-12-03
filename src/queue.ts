@@ -6,7 +6,7 @@ import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, 
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
-import { defaultEntryFetcher, refreshListingEntry, runCanary, type EntryFetcher, type ListingOutcome } from "./prices/listing";
+import { canaryGateOpen, defaultEntryFetcher, refreshListingEntry, runCanary, type EntryFetcher, type ListingOutcome } from "./prices/listing";
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
 import { seedSteamTopList } from "./prices/seed";
 import type {
@@ -63,6 +63,10 @@ const HANDLERS: Record<string, Handler> = {
     const adapter = adapterFor(body.store);
     if (adapter?.mode !== "batch") {
       throw new Error(`No batch adapter for store ${body.store}`);
+    }
+    // A refresh queued before the store had a canary (or redelivered since) waits for the gate too.
+    if (!(await canaryGateOpen(env.DB, adapter))) {
+      return { result: "skipped_canary_gate" };
     }
     return refreshBucket(env, adapter, body, deps.fetcher, deps.now);
   },
