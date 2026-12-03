@@ -169,6 +169,21 @@ describe("review regressions", () => {
     expect(data.summary[0]).toMatchObject({ lowest: { store: "gog", finalMinor: 1000 }, historicalLow: null });
   });
 
+  it("keeps the all-time low when the only unsellable snapshot had no price", async () => {
+    const id = "00000000-0000-4000-8000-0000000000d1";
+    await env.DB.batch([
+      game(id), mapping("steam", "4800", id),
+      env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, state_key, source_route, fetch_step, api_sellable, source_ref)
+         VALUES ('steam', '4800', 'us', ?1, 'unavailable', 'gone', 'store_api', 'direct', 0, 'test')`,
+      ).bind(now - 3 * HOUR_MS),
+      ...price("steam", "4800", "us", "USD", 2000, 2000, 2000),
+    ]);
+    const { data } = await (await get(`/v1/games/${id}/prices`)).json<{ data: { offers: Offer[]; summary: { historicalLow: unknown }[] } }>();
+    expect(data.offers[0].lows?.allTime?.finalMinor).toBe(2000);
+    expect(data.summary[0].historicalLow).toMatchObject({ finalMinor: 2000 });
+  });
+
   it("keeps an unavailable offer's recorded low", async () => {
     const { data } = await (await get(`/v1/games/${GONE}/prices`)).json<{ data: { offers: Offer[]; summary: unknown[] } }>();
     expect(data.offers[0]).toMatchObject({ status: "unavailable", price: null, lows: { currency: "USD", allTime: { finalMinor: 500 } } });

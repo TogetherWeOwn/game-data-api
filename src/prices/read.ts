@@ -175,11 +175,12 @@ export async function readCurrentPrices(
   const regionList = JSON.stringify(regions);
   // Per-game views (src/offers) serve only prices the legal doc lets the API resell.
   const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
-  // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`).
+  // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`);
+  // only an unsellable *price* withholds the stored all-time low.
   const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END AS status" : "g.status";
   const unsellableHistory = sellableOnly
     ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
-         AND h.region = c.region AND h.api_sellable = 0)`
+         AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
     : "0";
   const windowStart = now - WINDOWS.months12;
   // `pairs` is materialized first and drives the join (CROSS JOIN fixes SQLite's loop order), so
