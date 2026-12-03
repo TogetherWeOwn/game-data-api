@@ -64,7 +64,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
     pageRoute("POST", "/signup", async (c) => {
       const delivery = signupDelivery(c.env);
       if (!delivery) return withNonce((nonce) => signupPage({ plan: null, open: false, nonce, status: 503 }));
-      await gateSignup(c.request, c.env);
+      await gateSignup(c.request, c.env, "request");
       const form = await readForm(c.request);
       checkFormOrigin(c.request, form, c.url.origin);
       const plan = paidPlan(form.get("plan"));
@@ -75,30 +75,33 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       }
       const browser = browserId(c.request);
       const networks = await clientNetworkHashes(c.env, c.request.headers.get("CF-Connecting-IP"));
-      let token: string;
-      try {
-        token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
-      } catch (error) {
-        // Emailed links: a new address refused by a shared or network cap gets the same page as a
-        // sent link (no email follows), so the answer doesn't reveal whether an account exists.
-        if (delivery === "email" && error instanceof HttpError && QUIET_REFUSALS.has(error.code)) {
-          const response = linkSentPage(email, null);
-          response.headers.append("Set-Cookie", browser.cookie);
-          return response;
+      if (delivery === "email") {
+        // Emailed links (production): every request gets the same page, whatever happened. A cap
+        // refusal sends nothing, and the email goes out after the response, so neither the
+        // status, the body, the cookie nor the response time shows whether an account exists or
+        // the send failed (a failed send withdraws its link and logs `signup_email_failed`).
+        try {
+          const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
+          const link = `${c.url.origin}/signup/verify#token=${token}`;
+          c.ctx.waitUntil(sendSignupEmail(c.env, email, link, token).catch(() => undefined));
+        } catch (error) {
+          if (!(error instanceof HttpError && QUIET_REFUSALS.has(error.code))) throw error;
         }
-        throw error;
+        const response = linkSentPage(email, null);
+        response.headers.append("Set-Cookie", browser.cookie);
+        return response;
       }
+      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
       // The token rides in the fragment: browsers never send it, so no log records it.
       const link = `${c.url.origin}/signup/verify#token=${token}`;
-      if (delivery === "email") await sendSignupEmail(c.env, email, link, token);
-      const response = linkSentPage(email, delivery === "email" ? null : link);
+      const response = linkSentPage(email, link);
       response.headers.append("Set-Cookie", browser.cookie);
       return response;
     }),
     // No database read here: mail scanners open links, and only the POST spends one.
     pageRoute("GET", "/signup/verify", async () => withNonce((nonce) => confirmPage(nonce))),
     pageRoute("POST", "/signup/verify", async (c) => {
-      await gateSignup(c.request, c.env);
+      await gateSignup(c.request, c.env, "redeem");
       const form = await readForm(c.request);
       checkFormOrigin(c.request, form, c.url.origin);
       const token = form.get("token");

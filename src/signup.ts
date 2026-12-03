@@ -139,11 +139,14 @@ export async function readForm(request: Request): Promise<URLSearchParams> {
   return new URLSearchParams(await readBoundedText(request, MAX_FORM_BYTES));
 }
 
-/** Per-IP gate on every signup POST. */
-export async function gateSignup(request: Request, env: WorkerEnv): Promise<void> {
+/**
+ * Per-IP gate on every signup POST, with separate buckets for asking for a link and redeeming
+ * one, so link requests from a busy shared IP cannot stop a customer spending a valid link.
+ */
+export async function gateSignup(request: Request, env: WorkerEnv, action: "request" | "redeem"): Promise<void> {
   if (!env.SIGNUP_LIMITER) return;
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  const { success } = await env.SIGNUP_LIMITER.limit({ key: ip });
+  const { success } = await env.SIGNUP_LIMITER.limit({ key: `${action}:${ip}` });
   if (!success) throw new HttpError(429, "too_many_signup_attempts", "Too many requests. Wait a minute and try again.", { "Retry-After": "60" });
 }
 
@@ -263,11 +266,11 @@ export async function createSignupToken(
 }
 
 /**
- * Refusals that only a new address can get (the shared and per-network caps). Where links are
- * emailed they are answered like a sent link, so the response never shows whether an address
- * has an account.
+ * Cap refusals. Where links are emailed they are answered like a sent link, so the response
+ * never shows whether an address has an account (only new addresses meet the shared and
+ * per-network caps, and those refusals leave no row for the per-address cap to count).
  */
-export const QUIET_REFUSALS = new Set(["too_many_signups", "signup_busy"]);
+export const QUIET_REFUSALS = new Set(["too_many_links", "too_many_signups", "signup_busy"]);
 
 /** Sends the link by Email Service; on failure the link is withdrawn so it does not count. */
 export async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string): Promise<void> {
