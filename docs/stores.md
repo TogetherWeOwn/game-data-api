@@ -94,7 +94,7 @@ Official stores checked for a route and not built yet (STORES-D, 2026-12-03). Ea
 - **Amazon (PC digital)** (`amazon`): the Product Advertising API needs an Associates account and its licence allows website use only, not the paid API (legal doc, limit 6). Scraping amazon.com search and product pages on the home line is the remaining route and needs its own design (anti-bot pages, mixed sellers, physical vs digital).
 
 Partial coverage in built adapters:
-- **Discover Games** reads EUR only: its listing converts other currencies by exchange rate, so USD/GBP/BRL/CAD prices need one product read each (per-country SKUs).
+- **Discover Games** reads EUR only, from the German SKU of each product read: its listing prices by the reader's IP country (whatever region is asked) and converts by exchange rate, so listing cards are change signals only (discount and its end). Other currencies would need their country's SKU.
 - **ZOOM Platform** reads its public front-page and sale-event lists: 432 of ~950 products. Its full search needs a session (Laravel CSRF).
 - **Gamesporium** reads Germany's EUR variant: other countries' variants are EUR amounts converted at checkout.
 

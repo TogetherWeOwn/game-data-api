@@ -8,10 +8,9 @@ export const DISCOVER_PAGE_SIZE = 100;
 export const DISCOVER_MAX_PAGES = 50;
 
 /**
- * EUR only. The listing prices every card from the store's default region and converts other
- * currencies by exchange rate (US listing $15.19 where the US SKU charges $14.99, 2026-12-03);
- * in EUR it matched the German SKU on 12 of 12 products. Other currencies need a product read
- * each (its per-country SKUs), which this adapter does not do.
+ * EUR only, priced from the German SKU of each product read. The listing prices every card from
+ * the SKU of the reader's IP country whatever region it is asked for (parse.ts, discoverSignal), so
+ * it only signals which products to read. Other currencies would need their own country's SKU.
  */
 export const DISCOVER_REGIONS: readonly Region[] = [{ code: "de", currency: "EUR" }];
 
@@ -37,7 +36,10 @@ export function discoverListingEntry(region: Region, page = 0): PlanEntry {
   };
 }
 
-/** One product's page data, with a SKU and price per country: the canary's second rendering. */
+/** Every product read's check key starts with this (one region). */
+export const DISCOVER_DETAIL_PREFIX = "discover:de:product:";
+
+/** One product's page data, with a SKU and price per country: the written price (`detailRequest`). */
 export function discoverProductEntry(region: Region, productId: string): PlanEntry {
   return {
     key: `discover:${region.code}:product:${productId}`,

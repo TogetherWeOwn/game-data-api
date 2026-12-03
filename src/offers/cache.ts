@@ -7,7 +7,7 @@
  */
 export const OFFER_CACHE_TTL_MS = 60_000;
 const MAX_ENTRIES = 256;
-const entries = new Map<string, { at: number; body: unknown }>();
+const entries = new Map<string, { at: number; until: number; body: unknown }>();
 
 /**
  * A canonical key: the path and, per parameter name in sorted order, its first value (what
@@ -18,15 +18,23 @@ export function cacheKey(path: string, params: URLSearchParams): string {
   return `${path}?${new URLSearchParams(names.map((name) => [name, params.get(name) ?? ""]))}`;
 }
 
-/** Only a resolved body is kept: a Worker must not await another request's I/O. */
-export async function cached<T>(key: string, now: number, produce: () => Promise<T>): Promise<T> {
+/**
+ * Only a resolved body is kept: a Worker must not await another request's I/O. `expiresAt` ends
+ * reuse earlier than the TTL (deals: the first recorded sale end on the page).
+ */
+export async function cached<T>(
+  key: string,
+  now: number,
+  produce: () => Promise<T>,
+  expiresAt: (body: T) => number | null = () => null,
+): Promise<T> {
   const hit = entries.get(key);
-  if (hit !== undefined && now >= hit.at && now - hit.at < OFFER_CACHE_TTL_MS) {
+  if (hit !== undefined && now >= hit.at && now < hit.until) {
     return hit.body as T;
   }
   const body = await produce();
   entries.delete(key);
-  entries.set(key, { at: now, body });
+  entries.set(key, { at: now, until: Math.min(now + OFFER_CACHE_TTL_MS, expiresAt(body) ?? Number.POSITIVE_INFINITY), body });
   if (entries.size > MAX_ENTRIES) {
     entries.delete(entries.keys().next().value as string);
   }
