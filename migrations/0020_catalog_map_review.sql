@@ -13,4 +13,4 @@ CREATE TABLE catalog_map_review (
   PRIMARY KEY (provider, external_id)
 ) STRICT, WITHOUT ROWID;
 
-INSERT INTO schema_version (version) VALUES (19);
+INSERT INTO schema_version (version) VALUES (20);
