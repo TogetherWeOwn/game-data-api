@@ -42,6 +42,26 @@ export async function readManifest(env: WorkerEnv, store: string): Promise<Produ
   return object === null ? null : object.json<ProductManifest>();
 }
 
+/**
+ * The newest dated daily list (`manifests/<store>/YYYY-MM-DD.json`) written at or before `cutoff`,
+ * or null. Subfolders such as seed progress are not listed (delimiter).
+ */
+export async function newestManifestBefore(env: WorkerEnv, store: string, cutoff: number): Promise<string | null> {
+  let newest: { key: string; at: number } | null = null;
+  let cursor: string | undefined;
+  do {
+    const page = await env.DATA.list({ prefix: `manifests/${store}/`, delimiter: "/", cursor });
+    for (const object of page.objects) {
+      const at = object.uploaded.getTime();
+      if (/\/\d{4}-\d{2}-\d{2}\.json$/.test(object.key) && at <= cutoff && (newest === null || at > newest.at)) {
+        newest = { key: object.key, at };
+      }
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  return newest?.key ?? null;
+}
+
 /** The buckets due in the hour containing `now`: every bucket comes up once per cycle. */
 export function dueBucketMessages(manifest: ProductManifest, regions: readonly string[], now: number): PriceRefreshMessage[] {
   const slot = Math.floor(now / HOUR_MS) % CYCLE_HOURS;
@@ -144,14 +164,25 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
 
     // Every bucket the list has needed for over a day must have succeeded within a day, in every
     // region, including while the store backs off. A bucket is "expected" once it is also in the
-    // list built two days ago (so a newly added bucket gets its own grace period); before such a
-    // list exists, once the store has had a list for a day. No list at all is its own alert.
+    // newest daily list stored at least a day ago (so a newly added bucket gets its own grace
+    // period, even if a day's copy is missing); before any such list exists, once the store has had
+    // a list for a day. No list at all is its own alert.
     if (manifest === null) {
       console.error({ event: "price_manifest_missing", store: adapter.store });
     } else if (adapter.mode === "batch") {
-      const older = await env.DATA.get(`manifests/${adapter.store}/${utcDay(now - 2 * DAY_MS)}.json`);
-      const olderBuckets =
-        older === null ? null : new Set((await older.json<ProductManifest>()).productIds.map(bucketOf));
+      // A failed R2 lookup must not abort the cron for later stores: fall back to the list-age rule.
+      let olderBuckets: Set<number> | null = null;
+      try {
+        const olderKey = await newestManifestBefore(env, adapter.store, now - STALE_ALERT_MS);
+        const older = olderKey === null ? null : await env.DATA.get(olderKey);
+        olderBuckets = older === null ? null : new Set((await older.json<ProductManifest>()).productIds.map(bucketOf));
+      } catch (error) {
+        console.error({
+          event: "price_stale_check_degraded",
+          store: adapter.store,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       const listAge = now - (manifest.firstGeneratedAt ?? manifest.generatedAt);
       const expectedBuckets = [...new Set(manifest.productIds.map(bucketOf))].filter((bucket) =>
         olderBuckets === null ? listAge > STALE_ALERT_MS : olderBuckets.has(bucket),
