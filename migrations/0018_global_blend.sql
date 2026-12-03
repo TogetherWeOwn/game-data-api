@@ -31,4 +31,4 @@ CREATE INDEX global_twitch_igdb ON global_twitch(igdb_id);
 
 ALTER TABLE global_day ADD COLUMN twitch_calls INTEGER NOT NULL DEFAULT 0;
 
-INSERT INTO schema_version (version) VALUES (17);
+INSERT INTO schema_version (version) VALUES (18);
