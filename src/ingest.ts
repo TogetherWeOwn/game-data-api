@@ -1,0 +1,318 @@
+import type { WorkerEnv } from "./env";
+import { errorResponse, json } from "./http";
+import { adapterFor } from "./prices/engine";
+import { getStoreHealth, isBackingOff } from "./prices/health";
+import { acquireLease } from "./prices/lease";
+import {
+  canaryGateOpen,
+  defaultEntryFetcher,
+  dueListingWork,
+  refreshListingEntry,
+  runCanary,
+  type EntryFetcher,
+} from "./prices/listing";
+import { MissingRelayBody, readBounded } from "./prices/refresh";
+import {
+  FetchFailure,
+  type PlanEntry,
+  type PriceDetailMessage,
+  type PriceListingMessage,
+  type StoreAdapter,
+  type SweepKind,
+} from "./prices/types";
+
+/**
+ * Signed ingest for home-line collectors (pipeline §0). A store the Worker cannot read itself is
+ * read on the ops server through `page-read --tier home`, and the store's raw answer is relayed
+ * here. The Worker decides every job and does all parsing, validation and writes, so a
+ * collector can only relay what it was asked to read.
+ *
+ * POST /v1/ingest/<store>
+ *   X-GDA-Timestamp: epoch ms (±5 min)
+ *   X-GDA-Signature: hex HMAC-SHA256(INGEST_KEY_<STORE>, `${timestamp}.${store}.${body}`), single use
+ * Bodies:
+ *   { type: "due" } → { canary: { ticket } | null, pages: [{ ticket, entry }] }
+ *   { type: "canary", ticket, responses: { [entryKey]: { status, body } } }
+ *       → { need: entry } until every read is relayed, then the canary result
+ *   { type: "page", ticket, status, body } → the read's outcome, with `next` as [{ ticket, entry }]
+ *
+ * Tickets are issued here, HMAC-bound with INGEST_TICKET_SECRET (never on the collector), expire,
+ * and are single use: every job field (region, sweep, entry, sweep start) comes from the ticket.
+ */
+const MAX_SKEW_MS = 5 * 60_000;
+const MAX_REQUEST_BYTES = 6 * 1024 * 1024;
+const PAGE_TICKET_MS = 26 * 3_600_000;
+const CANARY_TICKET_MS = 2 * 3_600_000;
+/** More relayed responses than any canary reads is not a canary run. */
+const MAX_CANARY_RESPONSES = 16;
+
+interface PageTicket {
+  v: 1;
+  s: string;
+  t: "listing" | "detail";
+  r: string;
+  w: SweepKind;
+  a: number;
+  f: boolean;
+  e: PlanEntry;
+  x: number;
+  n: string;
+}
+
+interface CanaryTicket {
+  v: 1;
+  s: string;
+  t: "canary";
+  a: number;
+  x: number;
+  n: string;
+}
+
+type Ticket = PageTicket | CanaryTicket;
+
+export interface StoreResponse {
+  status: number;
+  body: string;
+}
+
+const encoder = new TextEncoder();
+
+async function hmacKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+const toHex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+const fromHex = (hex: string) => new Uint8Array(hex.match(/../g)!.map((pair) => parseInt(pair, 16)));
+
+export async function signIngest(secret: string, timestamp: number, store: string, body: string): Promise<string> {
+  return toHex(await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(`${timestamp}.${store}.${body}`)));
+}
+
+function base64url(text: string): string {
+  return btoa(String.fromCharCode(...encoder.encode(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64url(text: string): string {
+  const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+}
+
+async function issueTicket(secret: string, ticket: Ticket): Promise<string> {
+  const payload = base64url(JSON.stringify(ticket));
+  return `${payload}.${toHex(await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(payload)))}`;
+}
+
+async function openTicket(secret: string, store: string, text: unknown, now: number): Promise<Ticket | null> {
+  if (typeof text !== "string" || text.length > 64 * 1024) return null;
+  const [payload, signature] = text.split(".");
+  if (!payload || !/^[0-9a-f]{64}$/.test(signature ?? "")) return null;
+  if (!(await crypto.subtle.verify("HMAC", await hmacKey(secret), fromHex(signature), encoder.encode(payload)))) return null;
+  const ticket = JSON.parse(fromBase64url(payload)) as Ticket;
+  return ticket.v === 1 && ticket.s === store && ticket.x > now ? ticket : null;
+}
+
+/** Marks a ticket used. Returns false if it already was. */
+function consumeTicket(db: D1Database, ticket: Ticket, now: number): Promise<boolean> {
+  return acquireLease(db, `ingest-ticket:${ticket.n}`, now, ticket.x - now + MAX_SKEW_MS);
+}
+
+function ticketUsed(db: D1Database, ticket: Ticket, now: number): Promise<boolean> {
+  return db
+    .prepare("SELECT 1 AS used FROM job_lease WHERE name = ?1 AND leased_until > ?2")
+    .bind(`ingest-ticket:${ticket.n}`, now)
+    .first<number>("used")
+    .then((used) => used !== null);
+}
+
+/** A fetcher that answers only from what the collector read, except entries the Worker reads itself. */
+function relayFetcher(
+  adapter: StoreAdapter,
+  responses: Record<string, StoreResponse>,
+  asked: { entry?: PlanEntry },
+  direct: EntryFetcher,
+): EntryFetcher {
+  return async (entry) => {
+    if (adapter.readsDirectly?.(entry)) return direct(entry);
+    const response = Object.hasOwn(responses, entry.key) ? responses[entry.key] : undefined;
+    if (response === undefined) {
+      asked.entry = entry;
+      throw new MissingRelayBody(entry.key);
+    }
+    return new Response(response.body, { status: response.status });
+  };
+}
+
+function isStoreResponse(value: unknown): value is StoreResponse {
+  const candidate = value as StoreResponse | null;
+  return (
+    typeof candidate?.body === "string" &&
+    Number.isInteger(candidate.status) &&
+    candidate.status >= 200 &&
+    candidate.status <= 599
+  );
+}
+
+async function pageTickets(
+  secret: string,
+  store: string,
+  pages: { kind: "listing" | "detail"; region: string; sweep: SweepKind; sweepAt: number; first: boolean; entry: PlanEntry }[],
+  now: number,
+): Promise<{ ticket: string; entry: PlanEntry }[]> {
+  return Promise.all(
+    pages.map(async (page) => ({
+      entry: page.entry,
+      ticket: await issueTicket(secret, {
+        v: 1,
+        s: store,
+        t: page.kind,
+        r: page.region,
+        w: page.sweep,
+        a: page.sweepAt,
+        f: page.first,
+        e: page.entry,
+        x: now + PAGE_TICKET_MS,
+        n: crypto.randomUUID(),
+      }),
+    })),
+  );
+}
+
+async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, now: number): Promise<Response> {
+  if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
+    return json({ canary: null, pages: [], backingOff: true });
+  }
+  const work = await dueListingWork(env, adapter, now);
+  const canary = work.canary
+    ? { ticket: await issueTicket(secret, { v: 1, s: adapter.store, t: "canary", a: now, x: now + CANARY_TICKET_MS, n: crypto.randomUUID() }) }
+    : null;
+  const pages = await pageTickets(
+    secret,
+    adapter.store,
+    work.pages.map((page) => ({ kind: "listing", region: page.region, sweep: page.sweep, sweepAt: now, first: true, entry: page.entry })),
+    now,
+  );
+  return json({ canary, pages });
+}
+
+async function handleCanary(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  ticket: CanaryTicket,
+  responses: Record<string, StoreResponse>,
+  now: number,
+  direct: EntryFetcher,
+): Promise<Response> {
+  if (adapter.canary === undefined) return errorResponse(404, "not_found", "This store has no canary");
+  if (await ticketUsed(env.DB, ticket, now)) return errorResponse(409, "ticket_used", "This canary run is already complete");
+  // Dry run first: a missing read is asked for without touching any state.
+  const asked: { entry?: PlanEntry } = {};
+  try {
+    await adapter.canary(async (entry) => {
+      const response = await relayFetcher(adapter, responses, asked, direct)(entry);
+      return response.text();
+    }, now);
+  } catch (error) {
+    if (error instanceof MissingRelayBody && asked.entry) return json({ need: asked.entry });
+    // Any other failure is the canary's verdict, recorded by the real run below.
+  }
+  if (!(await consumeTicket(env.DB, ticket, now))) return errorResponse(409, "ticket_used", "This canary run is already complete");
+  const message = { kind: "price.canary" as const, store: adapter.store, scheduledAt: ticket.a };
+  return json(await runCanary(env, adapter, message, relayFetcher(adapter, responses, {}, direct), () => now));
+}
+
+async function handlePage(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  secret: string,
+  ticket: PageTicket,
+  response: StoreResponse,
+  now: number,
+): Promise<Response> {
+  if (!(await canaryGateOpen(env.DB, adapter))) {
+    return errorResponse(409, "canary_gate_closed", "This store's canary has not passed for 24 h yet");
+  }
+  if (!(await consumeTicket(env.DB, ticket, now))) return errorResponse(409, "ticket_used", "This read was already relayed");
+  const message: PriceListingMessage | PriceDetailMessage =
+    ticket.t === "detail"
+      ? { kind: "price.detail", store: adapter.store, region: ticket.r, entry: ticket.e, sweepAt: ticket.a }
+      : { kind: "price.listing", store: adapter.store, region: ticket.r, entry: ticket.e, sweep: ticket.w, sweepAt: ticket.a, first: ticket.f };
+  let outcome;
+  try {
+    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, { [ticket.e.key]: response }, {}, defaultEntryFetcher), () => now);
+  } catch (error) {
+    if (!(error instanceof FetchFailure)) throw error;
+    // Transient: recorded on the page's check row; the ticket is freed so the collector may read again.
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
+    return json({ result: "failed", signal: error.signal, next: [] });
+  }
+  const next = await pageTickets(
+    secret,
+    adapter.store,
+    [
+      ...outcome.next.map((entry) => ({ kind: "listing" as const, region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, first: false, entry })),
+      ...outcome.details.map((entry) => ({ kind: "detail" as const, region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, first: false, entry })),
+    ],
+    now,
+  );
+  return json({ result: outcome.result, changes: outcome.changes, rejected: outcome.rejected, next });
+}
+
+/** The ingest route. Authentication and size checks come before the body is parsed. */
+export async function handleIngest(
+  request: Request,
+  env: WorkerEnv,
+  store: string,
+  now: number,
+  direct: EntryFetcher = defaultEntryFetcher,
+): Promise<Response> {
+  const adapter = adapterFor(store);
+  if (adapter === null || adapter.fetchStep !== "home_proxy") {
+    return errorResponse(404, "not_found", "No collector ingest for this store");
+  }
+  const key = env[`INGEST_KEY_${store.toUpperCase()}`];
+  const ticketSecret = env.INGEST_TICKET_SECRET;
+  if (!key || !ticketSecret) return errorResponse(503, "ingest_disabled", "Ingest is not configured");
+  const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
+  const signature = request.headers.get("X-GDA-Signature") ?? "";
+  if (!Number.isSafeInteger(timestamp) || Math.abs(now - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
+    return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
+  }
+  let text: string;
+  try {
+    text = await readBounded(new Response(request.body), MAX_REQUEST_BYTES);
+  } catch {
+    return errorResponse(413, "too_large", "Body too large");
+  }
+  // crypto.subtle.verify compares in constant time.
+  const valid = await crypto.subtle.verify("HMAC", await hmacKey(key), fromHex(signature), encoder.encode(`${timestamp}.${store}.${text}`));
+  if (!valid) return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
+  if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
+    return errorResponse(409, "replayed", "This signed request was already received");
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return errorResponse(400, "bad_body", "Body is not JSON");
+  }
+  if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now);
+  const ticket = await openTicket(ticketSecret, store, body?.ticket, now).catch(() => null);
+  if (ticket === null) return errorResponse(400, "bad_ticket", "Unknown, expired or foreign ticket");
+  if (body.type === "canary" && ticket.t === "canary") {
+    const responses = body.responses as Record<string, unknown> | undefined;
+    if (
+      typeof responses !== "object" ||
+      responses === null ||
+      Object.keys(responses).length > MAX_CANARY_RESPONSES ||
+      !Object.values(responses).every(isStoreResponse)
+    ) {
+      return errorResponse(400, "bad_body", "Bad canary responses");
+    }
+    return handleCanary(env, adapter, ticket, responses as Record<string, StoreResponse>, now, direct);
+  }
+  if (body.type === "page" && ticket.t !== "canary" && isStoreResponse(body)) {
+    return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body }, now);
+  }
+  return errorResponse(400, "bad_body", "Unrecognised ingest body");
+}

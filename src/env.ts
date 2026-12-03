@@ -33,4 +33,8 @@ export interface WorkerEnv {
   STRIPE_PRICE_STARTER?: string;
   STRIPE_PRICE_PRO?: string;
   STRIPE_PRICE_BUSINESS?: string;
+  /** Secret: signs ingest work tickets. Worker only; collectors never hold it. */
+  INGEST_TICKET_SECRET?: string;
+  /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
+  [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
 }

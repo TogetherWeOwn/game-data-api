@@ -321,6 +321,17 @@ export function openApiDocument() {
       "/v1/billing/webhook": {
         post: { summary: "Stripe webhook (signature verified, idempotent per event id)", responses: { "200": { description: "Received" }, "400": { description: "Bad signature", content: jsonContent(ref("Error")) } } },
       },
+      "/v1/ingest/{store}": {
+        post: {
+          summary: "Home-line collector ingest (internal: HMAC-signed per store, Worker-issued single-use tickets)",
+          parameters: [storeParam],
+          responses: {
+            "200": { description: "Due work, a canary step or a relayed read's outcome" },
+            "401": { description: "Bad signature", content: jsonContent(ref("Error")) },
+            "409": { description: "Replayed request, used ticket or closed canary gate", content: jsonContent(ref("Error")) },
+          },
+        },
+      },
       "/v1/prices/{store}": {
         get: keyOp(
           "Current prices in one region, in product-id order (keyset paged with `after`)",
