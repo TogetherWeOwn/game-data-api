@@ -7,9 +7,11 @@ import type { PlanEntry, Region } from "../../prices/types";
  * publisher (every product has one): the catalog's page 1 lists every publisher, each publisher's
  * page 1 reports its last page, and a publisher past 30 pages is split by platform.
  *
- * Publisher reads are chained, CHAINS at a time (each publisher's page 1 asks for the publisher
- * CHAINS further on), so the ingest hands out tickets as the collector gets to them instead of
- * ~640 at once that would outlive their 30-minute life.
+ * Publisher reads are chained, CHAINS at a time, so the ingest hands out tickets as the collector
+ * gets to them instead of ~640 at once that would outlive their 30-minute life. A publisher's chain
+ * is fixed by its slug (chainOf), and each publisher's page 1 asks for the next slug of its chain
+ * in its own filter list (nextInChain): a publisher added or removed mid-sweep moves no other
+ * publisher to another chain, so no chain skips or repeats one.
  */
 export const NUUVEM_REGIONS: readonly Region[] = [
   { code: "br", currency: "BRL" },
@@ -21,6 +23,28 @@ const LOCALES: Readonly<Record<string, string>> = { br: "br-en", us: "us-en" };
 /** robots.txt: `Allow` only for pages 1–30 of a listing. */
 export const MAX_PAGES = 30;
 export const CHAINS = 6;
+/** The chain a publisher belongs to: a fixed hash of its slug. */
+export function chainOf(slug: string): number {
+  let hash = 0;
+  for (let index = 0; index < slug.length; index += 1) hash = (hash * 31 + slug.charCodeAt(index)) >>> 0;
+  return hash % CHAINS;
+}
+
+/** The first publisher of each chain, in slug order. */
+export function chainStarts(all: readonly string[]): string[] {
+  const starts = new Map<number, string>();
+  for (const slug of [...all].sort()) if (!starts.has(chainOf(slug))) starts.set(chainOf(slug), slug);
+  return [...starts.values()];
+}
+
+/** The publisher after `slug` in its chain, in slug order; null at the chain's end. */
+export function nextInChain(all: readonly string[], slug: string): string | null {
+  const chain = chainOf(slug);
+  let next: string | null = null;
+  for (const other of all) if (chainOf(other) === chain && other > slug && (next === null || other < next)) next = other;
+  return next;
+}
+
 export const PLATFORMS = ["pc", "xbox", "playstation", "nintendo", "mobile"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 const isPlatform = (value: string): value is Platform => (PLATFORMS as readonly string[]).includes(value);

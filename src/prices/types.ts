@@ -227,6 +227,12 @@ export interface ListingAdapter extends AdapterBase {
    */
   listingIsSignalOnly?: boolean;
   /**
+   * The store's published sale end is when its discount stops, and a sweep may not see the product
+   * again soon after: past the end the stored discount is served without an amount until a read
+   * confirms the price again.
+   */
+  saleEndsAreFirm?: boolean;
+  /**
    * Most product page reads one listing page may ask for per sweep (signal-only stores, whose
    * pages cost a home-line read each). The rest stay pending for the next sweep.
    */

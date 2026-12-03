@@ -47,13 +47,15 @@ const PERIOD_LOOKBACK = 50;
 const iso = (epochMs: number | null): string | null => (epochMs === null ? null : new Date(epochMs).toISOString());
 
 /**
- * Served without an amount: a price nothing has confirmed for STALE_AFTER_MS, and a signal-only
- * store's (GMG's) discount past its stored end, until its product page is read again (the index,
- * which lags, is no evidence of the price after the sale).
+ * Served without an amount: a price nothing has confirmed for STALE_AFTER_MS, and a discount past
+ * its stored end at a signal-only store (GMG: the index lags, so only its product page is evidence
+ * of the price after the sale) or a store whose sale ends are firm (Nuuvem: an ended sale drops
+ * the product from the promo listing, and only the next full sweep reads its price again).
  */
 function isStale(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number, now: number): boolean {
   if (now - confirmedAt > STALE_AFTER_MS) return true;
-  return adapter.mode === "listing" && adapter.listingIsSignalOnly === true && row.sale_ends_at !== null && row.sale_ends_at <= now;
+  if (adapter.mode !== "listing" || (adapter.listingIsSignalOnly !== true && adapter.saleEndsAreFirm !== true)) return false;
+  return row.sale_ends_at !== null && row.sale_ends_at <= now;
 }
 
 function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor" | "discount_percent">) {

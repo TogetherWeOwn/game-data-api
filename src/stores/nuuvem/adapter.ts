@@ -1,7 +1,7 @@
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
 import { HOUR_MS } from "../shared";
-import { lastPage, parseListingPage, publishers } from "./parse";
-import { MAX_PAGES, NUUVEM_PRODUCT_ID, NUUVEM_REGIONS, entryKind, listingEntry, nuuvemProductUrl } from "./plan";
+import { pager, parseListingPage, publishers } from "./parse";
+import { MAX_PAGES, NUUVEM_PRODUCT_ID, NUUVEM_REGIONS, entryKind, listingEntry, nuuvemProductUrl, type Listing, type SweepKind } from "./plan";
 
 /** Full sweep: ~640 publisher pages plus their further pages, ~900 home-line reads per region. */
 export const NUUVEM_SWEEP_EVERY_MS = 48 * HOUR_MS;
@@ -11,39 +11,56 @@ export const NUUVEM_HOT_SWEEP_EVERY_MS = 6 * HOUR_MS;
 const CANARY_MIN_DISCOUNTED = 15;
 const CANARY_MIN_PROMO_PAGES = MAX_PAGES;
 const CANARY_MIN_PUBLISHERS = 300;
+/** A large, long-lived Brazilian publisher; a page 1 of its with under 5 priced products is broken. */
+const CANARY_PUBLISHER = "2k";
+const CANARY_MIN_PUBLISHER_PRICED = 5;
 
 /**
- * Live canary (pipeline §3a): the Brazilian promo listing's page 1 and the catalog's page 1. Fails
- * on a thin page, a sale whose end has passed, too few publishers to partition by, or any rejected
- * entry.
+ * Live canary (pipeline §3a), every listing kind a sweep reads: the promo listing's page 1 in
+ * Brazil and in the US, the catalog's page 1 and one publisher's page 1 in Brazil. Fails on a thin
+ * page, a sale whose end has passed, too few publishers to partition by, a catalog page without
+ * readable cards, or any rejected entry.
  */
 export async function nuuvemCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
-  const br = NUUVEM_REGIONS[0];
+  const [br, us] = NUUVEM_REGIONS;
   const failures: string[] = [];
-  const promoEntry = listingEntry(br, "hot", { kind: "promo" }, 1);
-  const promoPage = await read(promoEntry);
-  const promo = parseListingPage(promoPage, br, "hot", { kind: "promo" }, 1, promoEntry);
-  const discounted = promo.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.finalMinor < offer.initialMinor);
-  if (discounted.length < CANARY_MIN_DISCOUNTED) failures.push(`only ${discounted.length} discounted prices on promo page 1`);
-  if (lastPage(promoPage, promoEntry) < CANARY_MIN_PROMO_PAGES) failures.push(`promo listing has only ${lastPage(promoPage, promoEntry)} pages`);
-  const ended = discounted.find((offer) => typeof offer.saleEndsAt === "number" && offer.saleEndsAt <= now);
-  if (ended) failures.push(`${ended.productId}: sale ended ${new Date(ended.saleEndsAt!).toISOString()}`);
-  const indexEntry = listingEntry(br, "full", { kind: "index" }, 1);
-  const indexPage = await read(indexEntry);
-  const count = publishers(indexPage).length;
+  const rejected: { productId: string; reason: string }[] = [];
+  let productsChecked = 0;
+  const readPage = async (region: Region, sweep: SweepKind, listing: Listing) => {
+    const entry = listingEntry(region, sweep, listing, 1);
+    const body = await read(entry);
+    const parsed = parseListingPage(body, region, sweep, listing, 1, entry);
+    productsChecked += parsed.offers.length + parsed.rejected.length;
+    rejected.push(...parsed.rejected);
+    return { body, parsed, priced: parsed.offers.filter((offer): offer is PricedOffer => offer.status === "priced") };
+  };
+  for (const region of [br, us]) {
+    const promo = await readPage(region, "hot", { kind: "promo" });
+    const discounted = promo.priced.filter((offer) => offer.finalMinor < offer.initialMinor);
+    if (discounted.length < CANARY_MIN_DISCOUNTED) failures.push(`${region.code}: only ${discounted.length} discounted prices on promo page 1`);
+    const pages = pager(promo.body, 1).totalPages;
+    if (pages < CANARY_MIN_PROMO_PAGES) failures.push(`${region.code}: promo listing has only ${pages} pages`);
+    const ended = discounted.find((offer) => typeof offer.saleEndsAt === "number" && offer.saleEndsAt <= now);
+    if (ended) failures.push(`${region.code} ${ended.productId}: sale ended ${new Date(ended.saleEndsAt!).toISOString()}`);
+  }
+  const index = await readPage(br, "full", { kind: "index" });
+  const count = publishers(index.body).length;
   if (count < CANARY_MIN_PUBLISHERS) failures.push(`only ${count} publishers in the catalog filter`);
-  if (promo.rejected.length > 0) failures.push(`${promo.rejected.length} rejected: ${promo.rejected[0].reason}`);
-  return { failures, storeCalls: 2, productsChecked: promo.offers.length + promo.rejected.length };
+  if (index.priced.length === 0) failures.push("no priced products on catalog page 1");
+  const publisher = await readPage(br, "full", { kind: "publisher", publisher: CANARY_PUBLISHER });
+  if (publisher.priced.length < CANARY_MIN_PUBLISHER_PRICED) failures.push(`only ${publisher.priced.length} priced products on publisher page 1`);
+  if (rejected.length > 0) failures.push(`${rejected.length} rejected: ${rejected[0].reason}`);
+  return { failures, storeCalls: 4, productsChecked };
 }
 
 /**
  * The collector relays page-read's answer. Fastly answers a blocked reader with an empty 403
  * (`waf-tags BLOCKED`); that, a rate limit or a redirect is a block. Every page carries a hidden
- * waiting-room modal, so its text is no block signal.
+ * waiting-room modal, so its text is no block signal. Every planned page was linked by the store,
+ * so a 404 is a lost read (`broken`), never an empty listing.
  */
 export function classifyNuuvem(response: { status: number; location: string | null; body: string }): ResponseClass {
   if ([403, 429, 503].includes(response.status) || (response.status >= 300 && response.status < 400)) return "blocked";
-  if (response.status === 404 || response.status === 410) return "empty";
   if (response.status !== 200) return "broken";
   return /<html/i.test(response.body) ? "ok" : "blocked";
 }
@@ -78,4 +95,5 @@ export const nuuvemAdapter: ListingAdapter = {
   hotListingPlan: (region) => [listingEntry(region, "hot", { kind: "promo" }, 1)],
   hotSweepEveryMs: NUUVEM_HOT_SWEEP_EVERY_MS,
   canary: nuuvemCanary,
+  saleEndsAreFirm: true,
 };
