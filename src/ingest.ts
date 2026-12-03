@@ -58,6 +58,15 @@ const CANARY_TICKET_MS = 2 * 3_600_000;
 const BODYLESS = [204, 205, 304];
 /** More relayed responses than any canary reads is not a canary run. */
 const MAX_CANARY_RESPONSES = 16;
+/**
+ * A listing follow-up page is handed out at most this many times in all (its first ticket and its
+ * re-issues), and never after this long: a page lost to an expired ticket, a dead run, or a broken,
+ * blocked or deferred read is re-issued by later `due` requests within these bounds.
+ */
+const MAX_FOLLOWUP_ISSUES = 4;
+const FOLLOWUP_MAX_AGE_MS = 24 * 3_600_000;
+/** Re-issued follow-ups per `due` reply. */
+const MAX_FOLLOWUPS_PER_DUE = 500;
 
 interface PageTicket {
   v: 1;
@@ -244,12 +253,75 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
     // Sweep starts handed out earlier but never relayed (a lost reply, a collector that died) are
     // handed out again until they are used or expire, so a slot's work is never stranded.
     const pages = await outstandingPages(env, secret, adapter.store, issued, now);
-    return json({ canary, pages });
+    // Follow-up pages planned earlier whose tickets expired before a usable relay.
+    const reissued = await reissueFollowups(env, secret, adapter, now);
+    return json({ canary, pages: [...pages, ...reissued] });
   } catch (error) {
     // The work could not be saved for re-handing: free its leases so the next `due` issues it.
     await releaseLeases(env.DB, work.leases);
     throw error;
   }
+}
+
+type FollowupJob = { region: string; sweep: SweepKind; sweepAt: number; entry: PlanEntry };
+
+const followupName = (store: string, job: FollowupJob) => `${store}:${job.region}:${job.sweep}:${job.sweepAt}:${job.entry.key}`;
+
+/**
+ * Fresh tickets for listing follow-ups whose last ticket expired without a usable relay. Each row
+ * is claimed by moving its expiry forward, so concurrent `due` requests hand a page out once, and
+ * a page is never handed out while an earlier ticket for it can still be relayed.
+ */
+async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAdapter, now: number): Promise<IssuedPage[]> {
+  const dropped = await env.DB.prepare(
+    "DELETE FROM ingest_followup WHERE store = ?1 AND expires_at <= ?2 AND (issues >= ?3 OR created_at <= ?4)",
+  )
+    .bind(adapter.store, now, MAX_FOLLOWUP_ISSUES, now - FOLLOWUP_MAX_AGE_MS)
+    .run();
+  if (dropped.meta.changes > 0) {
+    // Given up: the page waits for the store's next sweep.
+    console.warn({ event: "ingest_followup_dropped", store: adapter.store, count: dropped.meta.changes });
+  }
+  const rows = (
+    await env.DB.prepare("SELECT name, job FROM ingest_followup WHERE store = ?1 AND expires_at <= ?2 ORDER BY created_at LIMIT ?3")
+      .bind(adapter.store, now, MAX_FOLLOWUPS_PER_DUE)
+      .all<{ name: string; job: string }>()
+  ).results;
+  if (rows.length === 0) return [];
+  const claims = await env.DB.batch(
+    rows.map((row) =>
+      env.DB.prepare("UPDATE ingest_followup SET expires_at = ?1, issues = issues + 1 WHERE name = ?2 AND expires_at <= ?3").bind(
+        now + PAGE_TICKET_MS,
+        row.name,
+        now,
+      ),
+    ),
+  );
+  const jobs = rows.filter((_, index) => claims[index].meta.changes === 1).map((row) => JSON.parse(row.job) as FollowupJob);
+  if (jobs.length > 0) console.log({ event: "ingest_followup_reissued", store: adapter.store, count: jobs.length });
+  return pageTickets(secret, adapter, jobs.map((job) => ({ kind: "listing", ...job, first: false })), now);
+}
+
+/**
+ * Writes down this relay's listing follow-ups, and settles the relayed page's own row when its read
+ * was used. A broken, blocked or deferred read keeps its row, so the page is read again later.
+ */
+function followupStatements(db: D1Database, store: string, ticket: PageTicket, result: string, next: PlanEntry[], now: number): D1PreparedStatement[] {
+  const statements = next.map((entry) => {
+    const job: FollowupJob = { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, entry };
+    // Re-planned by a retried parent: one row, on the newest ticket's expiry and count.
+    return db
+      .prepare(
+        `INSERT INTO ingest_followup (name, store, job, expires_at, issues, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)
+         ON CONFLICT(name) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at)`,
+      )
+      .bind(followupName(store, job), store, JSON.stringify(job), now + PAGE_TICKET_MS, now);
+  });
+  if (ticket.t === "listing" && !ticket.f && !["broken", "blocked", "skipped_backoff"].includes(result)) {
+    const name = followupName(store, { region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, entry: ticket.e });
+    statements.push(db.prepare("DELETE FROM ingest_followup WHERE name = ?1").bind(name));
+  }
+  return statements;
 }
 
 /** The slot's canary ticket, issued once and handed out again until it is used or expires. */
@@ -375,10 +447,12 @@ async function handlePage(
   );
   const reply = { result: outcome.result, changes: outcome.changes, rejected: outcome.rejected, next };
   try {
+    const followups = followupStatements(env.DB, adapter.store, ticket, outcome.result, outcome.next, now);
+    if (followups.length > 0) await env.DB.batch(followups);
     await env.DATA.put(replyKey, JSON.stringify(reply), { customMetadata: { expires: String(ticket.x + PAGE_TICKET_MS) } });
   } catch (error) {
-    // Without a stored reply a retry could not recover the follow-ups: undo the dispatch claim and
-    // free the ticket, so the retried relay produces them again (prices are already idempotent).
+    // Without a stored reply (or the follow-up rows) a retry could not recover the follow-ups: undo
+    // the dispatch claim and free the ticket, so the retried relay produces them again (prices are already idempotent).
     if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket);
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
     throw error;

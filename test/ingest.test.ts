@@ -23,7 +23,7 @@ beforeEach(async () => {
   // Tickets handed out by earlier tests must not leak into this one.
   await env.DATA.delete(["ingest/outstanding/epic.json", "ingest/outstanding-canary/epic.json"]);
   await env.DB.batch(
-    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map(
+    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch", "ingest_followup"].map(
       (table) => env.DB.prepare(`DELETE FROM ${table}`),
     ),
   );
@@ -241,6 +241,49 @@ describe("ingest pages (Epic)", () => {
     const reply = await ingest({ type: "page", ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS });
     expect(reply.body).toMatchObject({ result: "blocked" });
     expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'epic'").first("last_signal")).toBe("http_403");
+  });
+});
+
+describe("ingest follow-up re-issue (Epic)", () => {
+  const followKey = "epic:us:on_sale:editions:40";
+  const pagesAt = async (at: number) => ((await ingest({ type: "due" }, { at })).body as Work).pages.filter((page) => page.entry.key === followKey);
+
+  async function relayFirstPage() {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const { ticket } = due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
+    const reply = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    return (reply.body.next as { ticket: string; entry: { key: string } }[])[0];
+  }
+
+  it("re-issues a follow-up whose ticket expired unused, once per expiry, and settles it when relayed", async () => {
+    const lost = await relayFirstPage();
+    expect(lost.entry.key).toBe(followKey);
+    // Its ticket can still be relayed: not handed out again yet.
+    expect(await pagesAt(t0 + HOUR_MS + 10 * 60_000)).toEqual([]);
+    const [again] = await pagesAt(t0 + 2 * HOUR_MS);
+    expect(again.ticket).not.toBe(lost.ticket);
+    // Concurrent `due` requests hand it out once.
+    expect(await pagesAt(t0 + 2 * HOUR_MS)).toEqual([]);
+    // The lost ticket is dead; the fresh one is used, and the page is settled.
+    expect((await ingest({ type: "page", ticket: lost.ticket, status: 200, body: "{}" }, { at: t0 + 2 * HOUR_MS })).status).toBe(400);
+    const reply = await ingest({ type: "page", ticket: again.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
+    // The same offers as page 0: a used read with nothing new.
+    expect(reply.body).toMatchObject({ result: "unchanged" });
+    expect(await pagesAt(t0 + 4 * HOUR_MS)).toEqual([]);
+    // Its own follow-up is tracked in turn.
+    const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic'").all<{ name: string }>();
+    expect(rows.results.map((row) => row.name)).toEqual([expect.stringMatching(new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`))]);
+  });
+
+  it("keeps a page whose read was blocked, and gives up after four issues", async () => {
+    const lost = await relayFirstPage();
+    const blocked = await ingest({ type: "page", ticket: lost.ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS + 60_000 });
+    expect(blocked.body).toMatchObject({ result: "blocked" });
+    await env.DB.prepare("DELETE FROM store_health").run();
+    for (const hour of [2, 3, 4]) expect(await pagesAt(t0 + hour * HOUR_MS)).toHaveLength(1);
+    expect(await pagesAt(t0 + 5 * HOUR_MS)).toEqual([]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup").first("n")).toBe(0);
   });
 });
 

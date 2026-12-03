@@ -13,7 +13,7 @@ import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { allowedHost as hostIn, pageReadAnswer } from "./collector-lib.mjs";
+import { allowedHost as hostIn, storeAnswer } from "./collector-lib.mjs";
 
 /** Battle.net's regional shops: plain browser GETs of public pages, never signed in. */
 const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.battle.net", "tw.shop.battle.net"];
@@ -162,11 +162,13 @@ function read(entry) {
       // page-read needs only its own config; the collector's signing key stays out of its environment.
       { maxBuffer: 32 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } },
       (error, stdout, stderr) => {
-        const answer = pageReadAnswer(Boolean(error), stdout, stderr);
-        if (answer === null) {
-          // Only page-read's own one-line verdict (bounded), never a store body.
-          // A fixed code only: page-read's verdict text can carry upstream diagnostics.
-          console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code: error?.code ?? (error ? "page_read_failed" : "no_answer") }));
+        // Checked against the store's hosts after every redirect: an off-site read is a block.
+        const { answer, problem } = storeAnswer(Boolean(error), stdout, stderr, READ_HOSTS[store]);
+        if (problem !== null) {
+          // A fixed code only, never a store body or page-read's verdict text (it can carry
+          // upstream diagnostics) or the off-site URL.
+          const code = problem === "no_answer" ? (error?.code ?? (error ? "page_read_failed" : "no_answer")) : problem;
+          console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code }));
         }
         resolve(answer);
       },
