@@ -111,6 +111,8 @@ curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage</code></pre>
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
+  <h3>Game prices</h3>
+  <p><code>GET /v1/games/{id}/prices</code> returns every resellable store offer for a game with its checked time, lows and store link, and per region and currency the cheapest offer and lowest recorded price. It carries no IGDB data beyond the credit.</p>
   <h3>Rank and popularity</h3>
   <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
   <h3>Attribution</h3>

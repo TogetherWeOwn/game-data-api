@@ -33,6 +33,8 @@ interface StoredCurrentRow extends CurrentRow {
   low_currency: string | null;
   low_minor: number | null;
   low_since: number | null;
+  /** 1 when an unsellable snapshot exists for the pair (sellable-only reads; else 0). */
+  unsellable_history: number;
 }
 
 interface SnapshotRow extends CurrentRow {
@@ -101,7 +103,7 @@ function parseRegion(adapter: StoreAdapter, url: URL): string | null | Response 
 /** Most distinct product ids one batch lookup (`GET /v1/prices/{store}?ids=`) accepts. */
 export const BATCH_IDS_MAX = 100;
 
-type ProductPrice = ReturnType<typeof productPrice>;
+export type ProductPrice = ReturnType<typeof productPrice>;
 
 function productPrice(
   adapter: StoreAdapter,
@@ -109,15 +111,19 @@ function productPrice(
   history: HistoryPoint[],
   confirmed: number,
   now: number,
+  sellableOnly: boolean,
 ) {
   // Checked by the last read that validated this product, or at least by its own change.
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const stale = isStale(adapter, row, confirmedAt, now);
   // The slice is the whole history when it starts at the product's first observation.
+  // Sellable-only reads (src/offers) keep an unavailable product's lows in the currency they were
+  // recorded in; the per-store routes report none for it, as before.
+  const lowCurrency = sellableOnly ? row.currency ?? row.low_currency : row.currency;
   const lows =
-    row.currency === null
+    lowCurrency === null
       ? null
-      : computeLows(history, row.currency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
+      : computeLows(history, lowCurrency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
   return {
     region: row.region,
     status: stale ? "stale" : row.status,
@@ -128,10 +134,11 @@ function productPrice(
       lows === null
         ? null
         : {
-            currency: row.currency,
+            currency: lowCurrency,
             trackedSince: iso(row.first_seen_at),
             allTime:
-              row.low_currency === row.currency && row.low_minor !== null && row.low_since !== null
+              // The stored low covers every source: withheld once an unsellable price was recorded.
+              row.low_currency === lowCurrency && row.low_minor !== null && row.low_since !== null && row.unsellable_history !== 1
                 ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
                 : null,
             months12: lowJson(lows.months12),
@@ -157,14 +164,24 @@ const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
  * how long its price had run), capped at PAIR_HISTORY_LIMIT rows in SQL. All-time low and
  * first-seen live on the current row.
  */
-async function readCurrentPrices(
+export async function readCurrentPrices(
   env: WorkerEnv,
   adapter: StoreAdapter,
   productIds: string[],
   regions: string[],
   now: number,
+  sellableOnly = false,
 ): Promise<Map<string, ProductPrice[]>> {
   const regionList = JSON.stringify(regions);
+  // Per-game views (src/offers) serve only prices the legal doc lets the API resell.
+  const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
+  // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`);
+  // only an unsellable *price* withholds the stored all-time low.
+  const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END AS status" : "g.status";
+  const unsellableHistory = sellableOnly
+    ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
+         AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
+    : "0";
   const windowStart = now - WINDOWS.months12;
   // `pairs` is materialized first and drives the join (CROSS JOIN fixes SQLite's loop order), so
   // every snapshot read is a primary-key range on (store, product_id, region, observed_at)
@@ -177,14 +194,14 @@ async function readCurrentPrices(
          ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
        FROM price_current c
        WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-         AND c.region IN (SELECT value FROM json_each(?3))),
+         AND c.region IN (SELECT value FROM json_each(?3)) ${sellable}),
      pairs AS MATERIALIZED (
        SELECT b.product_id, b.region, b.since, COALESCE((
          SELECT h.observed_at FROM game_price_snapshot h
          WHERE h.store = ?1 AND h.product_id = b.product_id AND h.region = b.region AND h.observed_at >= b.since
          ORDER BY h.observed_at LIMIT 1 OFFSET ${PAIR_HISTORY_LIMIT - 1}), ${Number.MAX_SAFE_INTEGER}) AS until
        FROM bounds b)
-     SELECT g.product_id, g.region, g.observed_at, g.status, g.currency, g.final_minor
+     SELECT g.product_id, g.region, g.observed_at, ${historyStatus}, g.currency, g.final_minor
      FROM pairs p CROSS JOIN game_price_snapshot g
      WHERE g.store = ?1 AND g.product_id = p.product_id AND g.region = p.region
        AND g.observed_at >= p.since AND g.observed_at <= p.until
@@ -197,10 +214,10 @@ async function readCurrentPrices(
   const [current, checks, ...histories] = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT c.*, s.slug AS product_slug FROM price_current c
+        `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-           AND c.region IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id, c.region`,
+           AND c.region IN (SELECT value FROM json_each(?3)) ${sellable} ORDER BY c.product_id, c.region`,
       )
       .bind(adapter.store, JSON.stringify(productIds), regionList),
     // A batch store confirms a product only in its own hash bucket's row (checked per product
@@ -255,7 +272,7 @@ async function readCurrentPrices(
     const key = pairKey(row.product_id, row.region);
     const prices = pricesById.get(row.product_id) ?? [];
     pricesById.set(row.product_id, prices);
-    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now));
+    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now, sellableOnly));
   }
   return pricesById;
 }
@@ -447,14 +464,17 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
   });
 }
 
-/** GET /v1/prices/status?days= — refresh volume, D1 writes and route health per store and day. */
+/**
+ * GET /v1/prices/status?days= — refresh volume, D1 writes and route health per store and day, and
+ * each store's canary with its last failure text (operator only: /v1/health shows states only).
+ */
 async function getStatus(env: WorkerEnv, url: URL, now: number) {
   const days = Number(url.searchParams.get("days") ?? "7");
   if (!Number.isInteger(days) || days < 1 || days > 90) {
     return errorResponse(400, "invalid_days", "days must be an integer from 1 to 90");
   }
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
-  const [daily, health, freshness] = await env.DB.batch([
+  const [daily, health, freshness, canaries] = await env.DB.batch([
     env.DB.prepare(
       `SELECT day, store, SUM(store_calls) AS storeCalls, SUM(products_checked) AS productsChecked,
          SUM(unchanged_bodies) AS unchangedBodies, SUM(changes) AS changes, SUM(rejected) AS rejected,
@@ -468,6 +488,10 @@ async function getStatus(env: WorkerEnv, url: URL, now: number) {
          MIN(last_success_at) AS oldestSuccess, MAX(last_success_at) AS newestSuccess,
          SUM(last_error IS NOT NULL) AS checkUnitsWithError
        FROM price_check GROUP BY store, region ORDER BY store, region`,
+    ),
+    env.DB.prepare(
+      `SELECT store, runs, passes, streak_runs AS streakRuns, last_run_at AS lastRunAt, last_pass_at AS lastPassAt,
+         last_failure AS lastFailure, enabled_at AS gateOpenedAt FROM store_canary ORDER BY store`,
     ),
   ]);
   return json({
@@ -484,6 +508,12 @@ async function getStatus(env: WorkerEnv, url: URL, now: number) {
       ...row,
       oldestSuccess: iso(row.oldestSuccess as number | null),
       newestSuccess: iso(row.newestSuccess as number | null),
+    })),
+    canaries: (canaries.results as Record<string, number | string | null>[]).map((row) => ({
+      ...row,
+      lastRunAt: iso(row.lastRunAt as number | null),
+      lastPassAt: iso(row.lastPassAt as number | null),
+      gateOpenedAt: iso(row.gateOpenedAt as number | null),
     })),
   });
 }

@@ -241,6 +241,33 @@ describe("ingest pages (Epic)", () => {
     expect(retry.body).toMatchObject({ result: "written" });
   });
 
+  it("answers 409 canary_gate_closed, commits no prices and frees the ticket when the gate closes mid-relay", async () => {
+    const { ticket } = await onSaleTicket();
+    // A late canary failure closes the gate after the relay's own gate check, just before the write.
+    const db = env.DB;
+    const racingDb = new Proxy(db, {
+      get(target, property) {
+        if (property === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            await target.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'epic'").run();
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const body = { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) };
+    const raced = await ingest(body, { at: t0 + HOUR_MS, target: { ...ingestEnv, DB: racingDb } });
+    expect(raced).toMatchObject({ status: 409, body: { error: { code: "canary_gate_closed" } } });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM price_current WHERE store = 'epic'").first("n")).toBe(0);
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'epic'").first("n")).toBe(0);
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM job_lease WHERE name LIKE 'ingest-ticket:%'").first("n")).toBe(0);
+    // Once the gate is open again, the same ticket relays and writes.
+    await db.prepare("UPDATE store_canary SET enabled_at = ?1 WHERE store = 'epic'").bind(t0).run();
+    expect((await ingest(body, { at: t0 + HOUR_MS })).body).toMatchObject({ result: "written", changes: 40 });
+  });
+
   it("turns a relayed Cloudflare challenge into a store block", async () => {
     const { ticket } = await onSaleTicket();
     const reply = await ingest({ type: "page", ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS });

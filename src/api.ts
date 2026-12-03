@@ -48,6 +48,7 @@ import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
+import { offerRoutes } from "./offers/routes";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
 
 
@@ -344,6 +345,7 @@ export const routes: Route[] = [
   ...siteRoutes,
   ...portalRoutes({ syncLimiter }),
   ...catalogRoutes,
+  ...offerRoutes,
   ...globalRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },

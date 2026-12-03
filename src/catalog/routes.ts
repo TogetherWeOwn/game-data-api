@@ -11,6 +11,11 @@ const storeAttribution = {
   gog: { label: "GOG", url: "https://www.gog.com/" },
 } as const;
 
+const GAME_ID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+
+/** A lower-case catalog game ID (UUID). */
+export const isGameId = (id: string): boolean => GAME_ID.test(id);
+
 async function imageUrls(cover: unknown, screenshots: unknown, signImage: ImageUrlSigner | null) {
   if (!signImage) return { cover_url: null, screenshot_urls: [] };
   const [cover_url, screenshot_urls] = await Promise.all([
@@ -93,7 +98,7 @@ export const catalogRoutes: Route[] = [
     method: "GET", pattern: "/v1/games/:id", auth: "key",
     handler: async (c) => {
       const id = c.params.id.toLowerCase();
-      if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)) {
+      if (!isGameId(id)) {
         throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
       }
       return lookup(c, { id });

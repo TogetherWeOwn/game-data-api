@@ -2,6 +2,7 @@ import { version } from "../package.json";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { globalOpenApiPaths } from "./global/openapi";
+import { offerOpenApiPaths } from "./offers/openapi";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
 import { IMAGE_CLIENT_CACHE_CONTROL } from "./images/route";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
@@ -252,6 +253,7 @@ export function openApiDocument() {
       "/assets/dashboard.js": { get: { summary: "Dashboard script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
+      ...offerOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
         get: {
@@ -445,7 +447,7 @@ export function openApiDocument() {
       },
       "/v1/prices/status": {
         get: adminOp(
-          "Refresh volume, D1 rows written (estimate), route health and freshness per store and region",
+          "Refresh volume, D1 rows written (estimate), route health and freshness per store and region, and each store's canary with its last failure",
           { type: "object" },
           { parameters: [{ name: "days", in: "query", schema: { type: "integer", minimum: 1, maximum: 90 } }] },
         ),

@@ -15,7 +15,7 @@ import {
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
 import { PAGE_TICKET_MS, sweepStartStatements, type FollowupJob } from "./prices/followups";
-import { readBounded } from "./prices/refresh";
+import { CanaryGateClosed, readBounded } from "./prices/refresh";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -395,6 +395,8 @@ function unclaimDispatch(db: D1Database, store: string, ticket: PageTicket): Pro
   return db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatch).run();
 }
 
+const gateClosed = () => errorResponse(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
+
 async function handlePage(
   env: WorkerEnv,
   adapter: StoreAdapter,
@@ -405,7 +407,7 @@ async function handlePage(
   direct: EntryFetcher,
 ): Promise<Response> {
   if (!(await canaryGateOpen(env.DB, adapter))) {
-    return errorResponse(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
+    return gateClosed();
   }
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
   if (!(await consumeTicket(env.DB, ticket, now))) {
@@ -420,7 +422,7 @@ async function handlePage(
   let outcome;
   try {
     const relayed: Record<string, StoreResponse> = response === null ? {} : { [ticket.e.key]: response };
-    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, relayed, {}, direct), () => now);
+    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, relayed, {}, direct), () => now, { requireOpenGate: true });
   } catch (error) {
     // Whatever failed (a transient store failure, or D1 mid-write), the ticket is freed so the
     // collector may relay again and a `due` hands a sweep start out again: every write is idempotent.
@@ -429,6 +431,8 @@ async function handlePage(
       await unclaimDispatch(env.DB, adapter.store, ticket);
     }
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
+    // Lost the race with a late canary failure: the same answer as a relay arriving after it.
+    if (error instanceof CanaryGateClosed) return gateClosed();
     if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
   }
