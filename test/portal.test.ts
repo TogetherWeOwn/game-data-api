@@ -56,8 +56,15 @@ function post(fields: Record<string, string>, session: { nonce: string; cookie: 
 
 const uniqueEmail = () => `dev-${crypto.randomUUID().slice(0, 8)}@example.com`;
 
+/** The browser cookie set by the last link request, and the cookie that asked for each token. */
+let lastBrowser = "";
+const browsers = new Map<string, string>();
+
 async function postSignup(fields: Record<string, string>, overrides: Partial<WorkerEnv> = {}, headers: Record<string, string> = {}) {
-  return call("/signup", post(fields, await formSession("/signup", overrides), headers), overrides);
+  const response = await call("/signup", post(fields, await formSession("/signup", overrides), headers), overrides);
+  const browser = /__Host-gda_browser=[A-Za-z0-9_-]{43}/.exec(response.headers.get("Set-Cookie") ?? "")?.[0];
+  if (browser) lastBrowser = browser;
+  return response;
 }
 
 async function requestLink(email: string, plan?: string): Promise<string> {
@@ -65,6 +72,7 @@ async function requestLink(email: string, plan?: string): Promise<string> {
   expect(response.status).toBe(200);
   const match = /href="https:\/\/game-data-api\.test\/signup\/verify#token=([A-Za-z0-9_-]{43})"/.exec(await response.text());
   expect(match).not.toBeNull();
+  browsers.set(match![1], lastBrowser);
   return match![1];
 }
 
@@ -76,11 +84,15 @@ const emailDelivery = { SIGNUP_DELIVERY: "email" as const, SIGNUP_EMAIL: mailer,
 async function emailLink(email: string, plan?: string): Promise<string> {
   const response = await postSignup({ email, ...(plan ? { plan } : {}) }, emailDelivery);
   expect(response.status).toBe(200);
-  return /\/signup\/verify#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
+  const token = /\/signup\/verify#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
+  browsers.set(token, lastBrowser);
+  return token;
 }
 
 async function redeem(token: string, headers: Record<string, string> = {}): Promise<{ status: number; body: string; key: string | null }> {
-  const response = await call("/signup/verify", post({ token }, await formSession("/signup/verify"), headers));
+  const session = await formSession("/signup/verify");
+  const browser = browsers.get(token) ?? lastBrowser;
+  const response = await call("/signup/verify", post({ token }, session, { Cookie: `${session.cookie}; ${browser}`, ...headers }));
   const body = await response.text();
   return { status: response.status, body, key: /data-key="(gda_test_[^"]+)"/.exec(body)?.[1] ?? null };
 }
@@ -270,6 +282,33 @@ describe("signup and sign-in", () => {
     expect((await tokenRow(token))?.used_at).toBeNull();
   });
 
+  it("lets only the browser that asked for a link spend it", async () => {
+    const email = uniqueEmail();
+    const token = await requestLink(email);
+    const asker = browsers.get(token)!;
+    // A forwarded link, opened in a browser with no cookie or another one, is refused.
+    expect((await redeem(token, { Cookie: (await formSession("/signup/verify")).cookie })).status).toBe(403);
+    browsers.set(token, "__Host-gda_browser=" + "B".repeat(43));
+    const other = await redeem(token);
+    expect(other.status).toBe(403);
+    expect(other.body).toContain("browser where you asked for it");
+    expect((await tokenRow(token))?.used_at).toBeNull();
+    // The same browser keeps its id across requests, so its earlier link still works.
+    const session = await formSession("/signup");
+    const again = await call("/signup", post({ email: uniqueEmail() }, session, { Cookie: `${session.cookie}; ${asker}` }));
+    expect(again.headers.get("Set-Cookie")).toContain(asker);
+    browsers.set(token, asker);
+    expect((await redeem(token)).status).toBe(200);
+  });
+
+  it("counts case variants of an address against one cap", async () => {
+    const local = `Dev${crypto.randomUUID().slice(0, 8)}`;
+    const variants = [local, local.toLowerCase(), local.toUpperCase(), local[0].toLowerCase() + local.slice(1).toUpperCase()];
+    const statuses = [];
+    for (const variant of variants) statuses.push((await postSignup({ email: `${variant}@example.com` })).status);
+    expect(statuses).toEqual([200, 200, 200, 429]);
+  });
+
   it("caps links per email per hour and per day, atomically", async () => {
     const email = uniqueEmail();
     const results = await Promise.all(Array.from({ length: 6 }, () => postSignup({ email })));
@@ -279,8 +318,8 @@ describe("signup and sign-in", () => {
 
     const now = Date.now();
     const rows = Array.from({ length: LINKS_PER_DAY }, (_, i) =>
-      env.DB.prepare("INSERT INTO signup_tokens (token_hash, email, delivery, created_at, expires_at) VALUES (?, 'bulk@example.com', 'email', ?, ?)")
-        .bind(i.toString(16).padStart(64, "0"), now - 1000, now + TOKEN_TTL_MS));
+      env.DB.prepare("INSERT INTO signup_tokens (token_hash, email, delivery, created_at, expires_at, browser_hash) VALUES (?, 'bulk@example.com', 'email', ?, ?, ?)")
+        .bind(i.toString(16).padStart(64, "0"), now - 1000, now + TOKEN_TTL_MS, "0".repeat(64)));
     await env.DB.batch(rows);
     const busy = await postSignup({ email: uniqueEmail() });
     expect(busy.status).toBe(503);
@@ -491,6 +530,12 @@ describe("one open Checkout per account", () => {
     const second = await startCheckout(key);
     expect(second.status).toBe(200);
     expect(await second.json()).toEqual({ checkoutUrl: `https://checkout.stripe.com/c/pay/${id}`, sessionId: id, plan: "starter", reused: true });
+    const otherReturn = await call("/v1/billing/checkout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ plan: "starter", successUrl: "https://elsewhere.example/ok", cancelUrl: `${origin}/dashboard` }),
+    });
+    expect(otherReturn.status).toBe(409);
     const other = await startCheckout(key, "pro");
     expect(other.status).toBe(409);
     expect(await other.json()).toMatchObject({ error: { code: "checkout_pending", message: expect.stringContaining("Starter") } });
@@ -541,8 +586,8 @@ describe("one open Checkout per account", () => {
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/checkout/sessions")) {
         // The parallel request commits its session while ours is being created.
-        await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at) VALUES ('cs_test_first', ?, 'starter', 'price_test_starter', ?, ?, ?)")
-          .bind(accountId, new Date().toISOString(), "https://checkout.stripe.com/c/pay/cs_test_first", Math.floor(Date.now() / 1000) + 2100).run();
+        await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at, success_url, cancel_url) VALUES ('cs_test_first', ?, 'starter', 'price_test_starter', ?, ?, ?, ?, ?)")
+          .bind(accountId, new Date().toISOString(), "https://checkout.stripe.com/c/pay/cs_test_first", Math.floor(Date.now() / 1000) + 2100, `${origin}/dashboard?checkout=success`, `${origin}/dashboard`).run();
         states.set("cs_test_first", "open");
       }
       return fake(input, init);

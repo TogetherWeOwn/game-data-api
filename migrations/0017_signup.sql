@@ -12,10 +12,14 @@ CREATE TABLE signup_tokens (
   expires_at INTEGER NOT NULL,
   used_at INTEGER,
   -- Random id of the redemption that spent the link; its key writes commit with it.
-  redemption TEXT
+  redemption TEXT,
+  -- SHA-256 of the browser cookie of whoever asked for the link: only that browser can
+  -- spend it, so a forwarded link can't sign someone else in.
+  browser_hash TEXT NOT NULL CHECK (length(browser_hash) = 64)
 ) STRICT;
 
-CREATE INDEX signup_tokens_email ON signup_tokens (email, created_at);
+-- Per-address caps count case variants together (most mailboxes ignore case).
+CREATE INDEX signup_tokens_email ON signup_tokens (lower(email), created_at);
 
 CREATE INDEX signup_tokens_created ON signup_tokens (created_at);
 
@@ -25,6 +29,9 @@ CREATE INDEX accounts_email_lower ON accounts (lower(email));
 -- One open Checkout per account: its URL and Stripe expiry (Unix seconds).
 ALTER TABLE checkout_sessions ADD COLUMN url TEXT;
 ALTER TABLE checkout_sessions ADD COLUMN expires_at INTEGER;
+-- Return URLs of the session: an open one is handed back only to the same request.
+ALTER TABLE checkout_sessions ADD COLUMN success_url TEXT;
+ALTER TABLE checkout_sessions ADD COLUMN cancel_url TEXT;
 
 CREATE INDEX checkout_sessions_open ON checkout_sessions (account_id, completed_at, expires_at);
 

@@ -4,6 +4,7 @@ import type { WorkerEnv } from "./env";
 import { HttpError } from "./http";
 import type { BaseContext, Route } from "./routes";
 import {
+  browserId,
   checkFormOrigin,
   createSignupToken,
   formNonce,
@@ -13,6 +14,7 @@ import {
   paidPlan,
   readForm,
   redeemSignupToken,
+  requestBrowserId,
   sendSignupEmail,
   signupDelivery,
 } from "./signup";
@@ -69,14 +71,14 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         const typed = (form.get("email") ?? "").slice(0, 254);
         return withNonce((nonce) => signupPage({ plan, open: true, nonce, status: 400, error: "Enter a valid email address.", email: typed }));
       }
-      const token = await createSignupToken(c.env.DB, email, plan, delivery, Date.now());
+      const browser = browserId(c.request);
+      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now());
       // The token rides in the fragment: browsers never send it, so no log records it.
       const link = `${c.url.origin}/signup/verify#token=${token}`;
-      if (delivery === "email") {
-        await sendSignupEmail(c.env, email, link, token);
-        return linkSentPage(email, null);
-      }
-      return linkSentPage(email, link);
+      if (delivery === "email") await sendSignupEmail(c.env, email, link, token);
+      const response = linkSentPage(email, delivery === "email" ? null : link);
+      response.headers.append("Set-Cookie", browser.cookie);
+      return response;
     }),
     // No database read here: mail scanners open links, and only the POST spends one.
     pageRoute("GET", "/signup/verify", async () => withNonce((nonce) => confirmPage(nonce))),
@@ -86,7 +88,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       checkFormOrigin(c.request, form, c.url.origin);
       const token = form.get("token");
       if (!isSignupToken(token)) throw new HttpError(400, "link_invalid", "This link is not valid. Ask for a new one.");
-      const redeemed = await redeemSignupToken(c.env, token, Date.now());
+      const redeemed = await redeemSignupToken(c.env, token, requestBrowserId(c.request), Date.now());
       if (redeemed.created) await deps.syncLimiter(c.env, redeemed.account);
       return keyIssuedPage({
         secret: redeemed.key.plaintext,

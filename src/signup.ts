@@ -19,6 +19,8 @@ export const LINKS_PER_DAY = 500;
 const TOKEN_RETENTION_MS = 2 * 24 * 3_600_000;
 const MAX_FORM_BYTES = 4 * 1024;
 export const CSRF_COOKIE = "__Host-gda_form";
+/** Identifies the browser that asked for a link; only that browser can spend it. */
+export const BROWSER_COOKIE = "__Host-gda_browser";
 
 export type Delivery = "email" | "response";
 
@@ -89,6 +91,21 @@ export function formNonce(): { nonce: string; cookie: string } {
   return { nonce, cookie: `${CSRF_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600` };
 }
 
+const cookieValue = (request: Request, name: string) =>
+  new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]{43})(?:;|$)`).exec(request.headers.get("Cookie") ?? "")?.[1];
+
+/**
+ * This browser's id (reused while its cookie lasts, so earlier links keep working) and the
+ * cookie that sets it. It lasts a little longer than a link.
+ */
+export function browserId(request: Request): { id: string; cookie: string } {
+  const id = cookieValue(request, BROWSER_COOKIE) ?? randomToken();
+  return { id, cookie: `${BROWSER_COOKIE}=${id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600` };
+}
+
+/** The id of the browser posting this request, if it has one. */
+export const requestBrowserId = (request: Request) => cookieValue(request, BROWSER_COOKIE) ?? null;
+
 /**
  * Refuses cross-site form posts: the Origin must be this site (when sent) and the form's
  * nonce must match this browser's cookie.
@@ -96,7 +113,7 @@ export function formNonce(): { nonce: string; cookie: string } {
 export function checkFormOrigin(request: Request, form: URLSearchParams, origin: string): void {
   const sentOrigin = request.headers.get("Origin");
   const site = request.headers.get("Sec-Fetch-Site");
-  const cookie = /(?:^|;\s*)__Host-gda_form=([A-Za-z0-9_-]{43})(?:;|$)/.exec(request.headers.get("Cookie") ?? "")?.[1];
+  const cookie = cookieValue(request, CSRF_COOKIE);
   const nonce = form.get("nonce") ?? "";
   if (
     (sentOrigin !== null && sentOrigin !== origin) ||
@@ -114,26 +131,33 @@ export function checkFormOrigin(request: Request, form: URLSearchParams, origin:
  * caps are checked in the same statement as the insert, so parallel requests cannot pass
  * them together. Old rows are pruned in the same batch.
  */
-export async function createSignupToken(db: D1Database, email: string, plan: PaidPlan | null, delivery: Delivery, now: number): Promise<string> {
+export async function createSignupToken(
+  db: D1Database,
+  email: string,
+  plan: PaidPlan | null,
+  delivery: Delivery,
+  browser: string,
+  now: number,
+): Promise<string> {
   const token = randomToken();
   const [, insert] = await db.batch([
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
       .prepare(
-        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at)
-         SELECT ?, ?, ?, ?, ?, ?
-         WHERE (SELECT count(*) FROM signup_tokens WHERE email = ? AND created_at > ?) < ?
+        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash)
+         SELECT ?, ?, ?, ?, ?, ?, ?
+         WHERE (SELECT count(*) FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?) < ?
            AND (SELECT count(*) FROM signup_tokens WHERE created_at > ?) < ?`,
       )
       .bind(
-        await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS,
+        await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser),
         email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR,
         now - 86_400_000, LINKS_PER_DAY,
       ),
   ]);
   if (insert.meta.changes === 1) return token;
   const recent = await db
-    .prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ? AND created_at > ?")
+    .prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?")
     .bind(email, now - 3_600_000)
     .first<number>("n");
   if ((recent ?? 0) >= LINKS_PER_EMAIL_PER_HOUR) {
@@ -174,14 +198,19 @@ const INVALID_LINK = () => new HttpError(400, "link_invalid", "This link has exp
  * Spends a link and issues a key, committing both in one batch: the key insert requires
  * the link to have been spent by this redemption, and a refused key un-spends it.
  */
-export async function redeemSignupToken(env: WorkerEnv, token: string, now: number): Promise<Redeemed> {
+export async function redeemSignupToken(env: WorkerEnv, token: string, browser: string | null, now: number): Promise<Redeemed> {
   const db = env.DB;
   const tokenHash = await sha256Hex(token);
   const row = await db
-    .prepare("SELECT email, plan, delivery FROM signup_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
+    .prepare("SELECT email, plan, delivery, browser_hash FROM signup_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
     .bind(tokenHash, now)
-    .first<{ email: string; plan: string | null; delivery: Delivery }>();
+    .first<{ email: string; plan: string | null; delivery: Delivery; browser_hash: string }>();
   if (!row) throw INVALID_LINK();
+  // Only the browser that asked for the link may spend it (no signing in through a
+  // forwarded or planted link).
+  if (!browser || !timingSafeEqualText(await sha256Hex(browser), row.browser_hash)) {
+    throw new HttpError(403, "link_other_browser", "Open this link in the browser where you asked for it, or ask for a new link here.");
+  }
   const plan = paidPlan(row.plan);
   const at = new Date(now).toISOString();
 
@@ -226,9 +255,10 @@ export async function redeemSignupToken(env: WorkerEnv, token: string, now: numb
              SELECT ?, ?, 'email sign-in', ?, ?, 'active', ?
              WHERE ${spentByUs}
                AND EXISTS (SELECT 1 FROM accounts WHERE id = ? AND email = ? AND status = 'active' AND plan != 'internal')
+               AND (SELECT count(*) FROM accounts WHERE lower(email) = lower(?)) = 1
                AND ${CAPPED_KEYS} < ?`,
           )
-          .bind(key.id, existing.id, key.hash, key.last4, at, tokenHash, redemption, existing.id, row.email, existing.id, at, MAX_ACTIVE_KEYS),
+          .bind(key.id, existing.id, key.hash, key.last4, at, tokenHash, redemption, existing.id, row.email, row.email, existing.id, at, MAX_ACTIVE_KEYS),
         unspendUnless(key.id),
       ]);
       if (spent.meta.changes !== 1) throw INVALID_LINK();

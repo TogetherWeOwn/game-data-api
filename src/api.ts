@@ -31,6 +31,7 @@ import {
   createCheckoutSession,
   expireCheckoutSession,
   fetchCheckoutSession,
+  httpsUrl,
   parseSignatureHeader,
   stripeMode,
   verifyStripeSignature,
@@ -393,6 +394,8 @@ export const routes: Route[] = [
       if (account.stripe_subscription_id) throw new HttpError(409, "subscription_exists", "This account already has a subscription");
       const plan = body.plan;
       if (!isPlanId(plan) || !PLANS[plan].purchasable) throw new HttpError(400, "invalid_plan", "plan must be one of: starter, pro, business");
+      const successUrl = httpsUrl(body.successUrl, "successUrl");
+      const cancelUrl = httpsUrl(body.cancelUrl, "cancelUrl");
       // One Checkout per account at a time. Every session of the last 24 h (Stripe's longest
       // lifetime) without a webhook result is checked with Stripe first: an open one is
       // handed back (same plan) or refused (other plan), a paid one blocks until its webhook
@@ -401,9 +404,9 @@ export const routes: Route[] = [
       const since = new Date(Date.now() - 86_400_000).toISOString();
       const UNRESOLVED = `account_id = ? AND completed_at IS NULL AND (expires_at IS NULL OR expires_at > 0) AND created_at > ?`;
       const unresolved = await db
-        .prepare(`SELECT id, plan, url FROM checkout_sessions WHERE ${UNRESOLVED} ORDER BY created_at DESC LIMIT 5`)
+        .prepare(`SELECT id, plan, price_id, url, success_url, cancel_url FROM checkout_sessions WHERE ${UNRESOLVED} ORDER BY created_at DESC LIMIT 5`)
         .bind(account.id, since)
-        .all<{ id: string; plan: PlanId; url: string | null }>();
+        .all<{ id: string; plan: PlanId; price_id: string; url: string | null; success_url: string | null; cancel_url: string | null }>();
       for (const pending of unresolved.results) {
         const state = await fetchCheckoutSession(config, pending.id);
         if (state.status === "expired") {
@@ -414,7 +417,10 @@ export const routes: Route[] = [
           throw new HttpError(409, "checkout_processing", "A payment for this account is being processed. Your plan updates in a moment.");
         }
         const url = state.url ?? pending.url;
-        if (pending.plan !== plan || !url) {
+        // Handed back only to an identical request: same plan, price and return URLs.
+        const same =
+          pending.plan === plan && pending.price_id === config.prices[plan] && pending.success_url === successUrl && pending.cancel_url === cancelUrl;
+        if (!same || !url) {
           throw new HttpError(409, "checkout_pending", `A ${PLANS[pending.plan].name} checkout is already open for this account. Finish it, or wait for it to expire (within 35 minutes).`);
         }
         return json({ checkoutUrl: url, sessionId: pending.id, plan: pending.plan, reused: true });
@@ -425,18 +431,18 @@ export const routes: Route[] = [
         stripeCustomerId: account.stripe_customer_id,
         email: account.email,
         plan,
-        successUrl: body.successUrl,
-        cancelUrl: body.cancelUrl,
+        successUrl,
+        cancelUrl,
         expiresAt: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SECONDS,
       });
       const now = new Date().toISOString();
       const [insert] = await db.batch([
         db
           .prepare(
-            `INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at)
-             SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED})`,
+            `INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at, success_url, cancel_url)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED})`,
           )
-          .bind(session.sessionId, account.id, session.plan, session.priceId, now, session.url, session.expiresAt, account.id, since),
+          .bind(session.sessionId, account.id, session.plan, session.priceId, now, session.url, session.expiresAt, successUrl, cancelUrl, account.id, since),
         db
           .prepare("UPDATE accounts SET stripe_customer_id = ?, updated_at = ? WHERE id = ? AND stripe_customer_id IS NULL")
           .bind(session.customerId, now, account.id),

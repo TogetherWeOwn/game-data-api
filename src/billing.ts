@@ -90,7 +90,7 @@ async function stripeRequest(
   return body;
 }
 
-function httpsUrl(value: unknown, field: string): string {
+export function httpsUrl(value: unknown, field: string): string {
   if (typeof value !== "string" || value.length > 2048) {
     throw new HttpError(400, "invalid_request", `${field} must be an https URL`);
   }
