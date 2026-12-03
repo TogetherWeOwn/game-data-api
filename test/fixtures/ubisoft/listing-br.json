@@ -1,0 +1,102 @@
+{
+ "hits": [
+  {
+   "name": "Tom Clancy's Rainbow Six Siege - Elite Edition",
+   "price": {
+    "BRL": 99.99,
+    "ARS": 18499,
+    "CLP": 17999,
+    "COP": 79900,
+    "CRC": 10000,
+    "MXN": 399,
+    "PEN": 73.99,
+    "UYU": 769,
+    "USD": 19.99
+   },
+   "Game": "Rainbow Six",
+   "Free_offer": "",
+   "Edition": "Elite Edition",
+   "Platform": "PC (Digital)",
+   "id": "678a6d7b5d3e5372206a0640",
+   "MasterID": "67c1bc71f98b730ad03b5d48",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/ofertas/tom-clancys-rainbow-six-siege---elite-edition/678a6d7b5d3e5372206a0640.html?lang=default",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "BRL": 99.99,
+    "USD": 19.99,
+    "ARS": 18499,
+    "CLP": 17999,
+    "COP": 79900,
+    "MXN": 399,
+    "PEN": 73.99,
+    "UYU": 769,
+    "CRC": 10000
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2025-06-10T14:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics"
+   ],
+   "objectID": "678a6d7b5d3e5372206a0640"
+  },
+  {
+   "name": "Assassin's Creed Unity",
+   "price": {
+    "BRL": 59.99,
+    "ARS": 23999,
+    "CLP": 14900,
+    "COP": 59900,
+    "CRC": 15990,
+    "MXN": 599,
+    "PEN": 59.99,
+    "UYU": 799,
+    "USD": 29.99
+   },
+   "Game": "Assassin's Creed",
+   "Free_offer": "",
+   "Edition": "Standard Edition",
+   "Platform": "PC (Digital)",
+   "id": "56c4948388a7e300458b4704",
+   "MasterID": "56c4947a88a7e300458b45d6",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/ofertas/assassins-creed-unity/56c4948388a7e300458b4704.html?lang=default",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "BRL": 59.99,
+    "USD": 29.99,
+    "ARS": 23999,
+    "CLP": 14900,
+    "COP": 59900,
+    "MXN": 599,
+    "PEN": 59.99,
+    "UYU": 799,
+    "CRC": 15990
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2014-11-13T00:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics",
+    "Ubisoft+ Premium"
+   ],
+   "objectID": "56c4948388a7e300458b4704"
+  }
+ ],
+ "nbHits": 2,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 1000,
+ "exhaustiveNbHits": true,
+ "query": "",
+ "params": "<trimmed>"
+}

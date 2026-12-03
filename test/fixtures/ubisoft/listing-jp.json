@@ -1,0 +1,96 @@
+{
+ "hits": [
+  {
+   "name": "Tom Clancy's Rainbow Six Siege - Elite Edition",
+   "price": {
+    "JPY": 2780
+   },
+   "Game": "Rainbow Six",
+   "Free_offer": "",
+   "Edition": "Elite Edition",
+   "Platform": "PC (Digital)",
+   "id": "678a6d7b5d3e5372206a0640",
+   "MasterID": "67c1bc71f98b730ad03b5d48",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/jp/tom-clancy-s-rainbow-six-siege---elite-edition/678a6d7b5d3e5372206a0640.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "JPY": 2780
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2025-06-10T14:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics"
+   ],
+   "objectID": "678a6d7b5d3e5372206a0640"
+  },
+  {
+   "name": "Tom Clancy's The Division 2",
+   "price": {
+    "JPY": 3960
+   },
+   "Game": "The Division",
+   "Free_offer": "demo",
+   "Edition": "Standard Edition",
+   "Platform": "PC (Digital)",
+   "id": "5b06a3994e0165fa45ffdcdf",
+   "MasterID": "5b06a3984e0165fa45ffdcc5",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/jp/tom-clancy-s-the-division-2/5b06a3994e0165fa45ffdcdf.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "JPY": 3960
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2019-03-14T13:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics"
+   ],
+   "objectID": "5b06a3994e0165fa45ffdcdf"
+  },
+  {
+   "name": "Assassin's Creed Shadows",
+   "price": {
+    "JPY": 9790
+   },
+   "Game": "Assassin's Creed",
+   "Free_offer": "",
+   "Edition": "Standard Edition",
+   "Platform": "PC (Digital)",
+   "id": "6619637e377f0142317a71c0",
+   "MasterID": "660e5a03fbff4e2940488bcd",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/jp/assassin-s-creed-shadows/6619637e377f0142317a71c0.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "JPY": 9790
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": false,
+   "release_date": "2025-03-19T12:00:00.000Z",
+   "partofSubscriptionOffer": [],
+   "objectID": "6619637e377f0142317a71c0"
+  }
+ ],
+ "nbHits": 3,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 1000,
+ "exhaustiveNbHits": true,
+ "query": "",
+ "params": "<trimmed>"
+}

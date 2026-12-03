@@ -1,0 +1,203 @@
+import { majorToMinor } from "../../prices/money";
+import {
+  FetchFailure,
+  type Offer,
+  type OfferMeta,
+  type ParseResult,
+  type PlanEntry,
+  type Region,
+  type ResponseClass,
+} from "../../prices/types";
+import { ubisoftSlices } from "./plan";
+
+/** One Algolia hit, as far as the parser trusts it. Every field is checked before use. */
+interface UbisoftHit {
+  id?: unknown;
+  name?: unknown;
+  Edition?: unknown;
+  dlcType?: unknown;
+  link?: unknown;
+  product_type?: unknown;
+  price?: unknown;
+  default_price?: unknown;
+  promotion_percentage?: unknown;
+  availability?: unknown;
+  partofSubscriptionOffer?: unknown;
+}
+
+export interface UbisoftListingResult extends ParseResult {
+  /**
+   * Products the index (or slice) says it holds. Left out when the page hands off to `next`
+   * slices, so the runner's empty-page-with-total block check does not fire on the hand-off.
+   */
+  total?: number;
+  /** Per-product-type slices when the index holds more than one page returns. */
+  next?: PlanEntry[];
+}
+
+/** Ubisoft+ plan names as the index spells them, mapped to stored subscription ids. */
+const SUBSCRIPTION_ID: Readonly<Record<string, string>> = {
+  "Ubisoft+ Premium": "UBISOFT_PLUS_PREMIUM",
+  "Ubisoft+ Classics": "UBISOFT_PLUS_CLASSICS",
+};
+
+const INVALID_KEY = "Invalid Application-ID or API key";
+
+/**
+ * Store-specific response classes: a rejected search key is `broken` (re-read the key from a
+ * store page and alert) rather than a block; anything that is not Algolia JSON is a block.
+ */
+export function classifyUbisoftResponse(response: { status: number; body: string }): ResponseClass {
+  if (response.body.includes(INVALID_KEY)) {
+    return "broken";
+  }
+  if (response.status === 403 || response.status === 429 || response.status >= 500 || !response.body.trimStart().startsWith("{")) {
+    return "blocked";
+  }
+  return response.status === 200 ? "ok" : "broken";
+}
+
+/** A stated percent may differ from the recomputed one by rounding, never by more. */
+const DISCOUNT_TOLERANCE = 1;
+
+/**
+ * Turns one Ubisoft search-index response into offers for `region`.
+ *
+ * - `price` is the current price and `default_price` the base, both keyed by currency.
+ * - A product without the region's currency is not sold there (`unavailable`).
+ * - Price 0 is free to play or not yet priced (`no_price`).
+ * - Products with no `product_type` are Ubisoft+ subscription SKUs, not games, and are skipped.
+ * - Ubisoft+ membership goes to `meta.subscriptions`.
+ * - Ubisoft publishes no sale end date, so `saleEndsAt` is null.
+ * - An index holding more than one page returns per-product-type slices as `next`; a slice
+ *   that is itself over the cap is reported as a truncated sweep.
+ */
+export function parseUbisoftListing(body: string, region: Region, entry?: PlanEntry): UbisoftListingResult {
+  let data: { hits?: unknown; nbHits?: unknown; message?: unknown };
+  try {
+    data = JSON.parse(body);
+  } catch {
+    throw new FetchFailure("ubisoft:unparseable", true);
+  }
+  if (!Array.isArray(data.hits) || typeof data.nbHits !== "number") {
+    const message = typeof data.message === "string" ? data.message : "no hits";
+    throw new FetchFailure(`ubisoft:${message}`, false);
+  }
+
+  const hits = data.hits as UbisoftHit[];
+  const currency = region.currency;
+  if (hits.length > 0 && !hits.some((hit) => isRecord(hit.price) && currency in hit.price)) {
+    // The site answered in other currencies only: the region/site map is wrong.
+    throw new FetchFailure(`ubisoft:currency_mismatch:${region.code}/${currency}`, false);
+  }
+
+  const result: UbisoftListingResult = { offers: [], rejected: [], total: data.nbHits };
+  if (hits.length < data.nbHits) {
+    const slices = entry === undefined ? [] : ubisoftSlices(entry);
+    if (slices.length > 0) {
+      // The slices re-read every product; this page's partial hits are dropped.
+      return { offers: [], rejected: [], next: slices };
+    }
+    result.rejected.push({ productId: "*", reason: `listing_truncated:${hits.length}/${data.nbHits}` });
+  }
+
+  for (const hit of hits) {
+    if (typeof hit.id !== "string" || hit.id === "") {
+      result.rejected.push({ productId: "?", reason: "missing_id" });
+      continue;
+    }
+    const kind = kindOf(hit);
+    if (kind === null) {
+      continue;
+    }
+    const offer = toOffer(hit.id, hit, currency, metaOf(hit, kind));
+    if ("reason" in offer) {
+      result.rejected.push(offer);
+    } else {
+      result.offers.push(offer);
+    }
+  }
+  return result;
+}
+
+function toOffer(
+  productId: string,
+  hit: UbisoftHit,
+  currency: string,
+  meta: OfferMeta,
+): Offer | { productId: string; reason: string } {
+  const finalRaw = isRecord(hit.price) ? hit.price[currency] : undefined;
+  if (finalRaw === undefined || hit.availability === 0) {
+    return { productId, status: "unavailable", meta };
+  }
+  const finalMinor = typeof finalRaw === "number" ? majorToMinor(finalRaw, currency) : null;
+  if (finalMinor === null) {
+    return { productId, reason: `bad_price:${String(finalRaw)}` };
+  }
+  if (finalMinor === 0) {
+    return { productId, status: "no_price", meta };
+  }
+  const baseRaw = isRecord(hit.default_price) ? hit.default_price[currency] : undefined;
+  const initialMinor =
+    baseRaw === undefined || baseRaw === null ? finalMinor : typeof baseRaw === "number" ? majorToMinor(baseRaw, currency) : null;
+  if (initialMinor === null) {
+    return { productId, reason: `bad_base_price:${String(baseRaw)}` };
+  }
+  if (initialMinor < finalMinor) {
+    return { productId, reason: "base_below_final" };
+  }
+  const computed = Math.round((1 - finalMinor / initialMinor) * 100);
+  const stated = hit.promotion_percentage;
+  if (typeof stated === "number" && Math.abs(stated - computed) > DISCOUNT_TOLERANCE) {
+    return { productId, reason: `discount_mismatch:${stated}/${computed}` };
+  }
+  return {
+    productId,
+    status: "priced",
+    currency,
+    initialMinor,
+    finalMinor,
+    discountPercent: computed,
+    saleEndsAt: null,
+    meta,
+  };
+}
+
+function kindOf(hit: UbisoftHit): OfferMeta["kind"] | null {
+  switch (hit.product_type) {
+    case "Games":
+      return "game";
+    case "DLCs":
+      return hit.dlcType === "currency" ? "currency" : "dlc";
+    default:
+      return null;
+  }
+}
+
+function metaOf(hit: UbisoftHit, kind: OfferMeta["kind"]): OfferMeta {
+  const meta: OfferMeta = { kind };
+  if (typeof hit.name === "string") {
+    meta.title = hit.name;
+  }
+  if (typeof hit.Edition === "string" && hit.Edition !== "") {
+    meta.edition = hit.Edition;
+  }
+  const plans = Array.isArray(hit.partofSubscriptionOffer)
+    ? hit.partofSubscriptionOffer.filter((plan): plan is string => typeof plan === "string" && plan !== "")
+    : [];
+  if (plans.length > 0) {
+    meta.subscriptions = plans.map((plan) => SUBSCRIPTION_ID[plan] ?? plan.toUpperCase().replace(/\W+/g, "_"));
+  }
+  if (typeof hit.link === "string") {
+    // https://store.ubisoft.com/us/<slug>/<id>.html?lang=en_US
+    const slug = /store\.ubisoft\.com\/[a-z]+\/([^/]+)\/[0-9a-f]+\.html/.exec(hit.link)?.[1];
+    if (slug !== undefined) {
+      meta.slug = decodeURIComponent(slug);
+    }
+  }
+  return meta;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

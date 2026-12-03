@@ -1,0 +1,210 @@
+import { describe, expect, it } from "vitest";
+import { FetchFailure, type PricedOffer } from "../../src/prices/types";
+import {
+  UBISOFT_REGIONS,
+  classifyUbisoftResponse,
+  createUbisoftAdapter,
+  extractUbisoftSearchConfig,
+  parseUbisoftListing,
+  ubisoftListingPlan,
+} from "../../src/stores/ubisoft";
+import anz from "../fixtures/ubisoft/listing-anz.json";
+import br from "../fixtures/ubisoft/listing-br.json";
+import fr from "../fixtures/ubisoft/listing-fr.json";
+import jp from "../fixtures/ubisoft/listing-jp.json";
+
+const FAKE_KEY = "0123456789abcdef0123456789abcdef";
+const body = (fixture: unknown) => JSON.stringify(fixture);
+const priced = (offers: { productId: string }[], id: string) =>
+  offers.find((offer) => offer.productId === id) as PricedOffer;
+
+describe("ubisoftListingPlan", () => {
+  it("is one GET of the region's site index with credentials in the query", () => {
+    const [page] = ubisoftListingPlan({ code: "nz", currency: "NZD" }, FAKE_KEY);
+    const url = new URL(page.url);
+
+    expect(page.key).toBe("ubisoft:anz");
+    expect(url.host).toBe("xely3u4lod-dsn.algolia.net");
+    expect(url.pathname).toBe("/1/indexes/production__anz_ubisoft__products__default__best_sellers");
+    expect(url.searchParams.get("hitsPerPage")).toBe("1000");
+    expect(url.searchParams.get("x-algolia-api-key")).toBe(FAKE_KEY);
+    expect(url.searchParams.get("attributesToRetrieve")).toContain("default_price");
+  });
+
+  it("costs one request per storefront site for a full refresh of every region", () => {
+    const keys = new Set(UBISOFT_REGIONS.flatMap((region) => ubisoftListingPlan(region, FAKE_KEY)).map((p) => p.key));
+    expect(UBISOFT_REGIONS).toHaveLength(38);
+    expect(keys.size).toBe(18);
+  });
+
+  it("gives regions on one site an identical entry so the runner fetches it once", () => {
+    expect(ubisoftListingPlan({ code: "au", currency: "AUD" }, FAKE_KEY)).toEqual(
+      ubisoftListingPlan({ code: "nz", currency: "NZD" }, FAKE_KEY),
+    );
+  });
+
+  it("refuses a region whose currency does not match its site", () => {
+    expect(() => ubisoftListingPlan({ code: "nz", currency: "AUD" }, FAKE_KEY)).toThrow();
+    expect(() => ubisoftListingPlan({ code: "zz", currency: "USD" }, FAKE_KEY)).toThrow();
+  });
+});
+
+describe("parseUbisoftListing", () => {
+  it("reads base, sale price and discount during the France sale", () => {
+    const result = parseUbisoftListing(body(fr), { code: "fr", currency: "EUR" });
+
+    expect(result.rejected).toEqual([]);
+    expect(result.total).toBe(9);
+    expect(priced(result.offers, "678a6d7b5d3e5372206a0640")).toEqual({
+      productId: "678a6d7b5d3e5372206a0640",
+      status: "priced",
+      currency: "EUR",
+      initialMinor: 1999,
+      finalMinor: 999,
+      discountPercent: 50,
+      saleEndsAt: null,
+      meta: {
+        kind: "game",
+        title: "Tom Clancy's Rainbow Six Siege - Elite Edition",
+        edition: "Elite Edition",
+        slug: "tom-clancys-rainbow-six-siege---elite-edition",
+        subscriptions: ["UBISOFT_PLUS_CLASSICS"],
+      },
+    });
+    expect(priced(result.offers, "5b06a3994e0165fa45ffdcdf")).toMatchObject({ initialMinor: 2999, finalMinor: 750, discountPercent: 75 });
+    expect(priced(result.offers, "670fe5d873531623d4a15a4e")).toMatchObject({
+      finalMinor: 2449,
+      discountPercent: 30,
+      meta: { kind: "dlc" },
+    });
+    expect(priced(result.offers, "6a732c5979d838687e489de1")).toMatchObject({ initialMinor: 1999, finalMinor: 1999, discountPercent: 0 });
+  });
+
+  it("marks free-to-play and unpriced upcoming games no_price and skips subscription SKUs", () => {
+    const result = parseUbisoftListing(body(fr), { code: "fr", currency: "EUR" });
+    const status = Object.fromEntries(result.offers.map((offer) => [offer.productId, offer.status]));
+
+    expect(status["69850f86f2b83a7aabb12779"]).toBe("no_price");
+    expect(status["6a5940e9f78c815fb4757211"]).toBe("no_price");
+    expect(status["693af554f7adb16cf95c7960"]).toBe("no_price");
+    expect(status["5ebe5e920d253c3638a9521b"]).toBeUndefined();
+    expect(result.offers).toHaveLength(8);
+  });
+
+  it("carries Ubisoft+ membership on each offer", () => {
+    const result = parseUbisoftListing(body(fr), { code: "fr", currency: "EUR" });
+    const members = result.offers
+      .filter((offer) => offer.meta?.subscriptions)
+      .map((offer) => [offer.productId, offer.meta?.subscriptions]);
+
+    expect(members).toEqual([
+      ["678a6d7b5d3e5372206a0640", ["UBISOFT_PLUS_CLASSICS"]],
+      ["5b06a3994e0165fa45ffdcdf", ["UBISOFT_PLUS_CLASSICS"]],
+      ["67d3f9683e47486df66eb87e", ["UBISOFT_PLUS_PREMIUM"]],
+    ]);
+  });
+
+  it("files in-game currency packs as currency", () => {
+    const hits = [{ ...fr.hits[1], id: "credits", dlcType: "currency" }];
+    const [offer] = parseUbisoftListing(body({ hits, nbHits: 1 }), { code: "fr", currency: "EUR" }).offers;
+    expect(offer.meta?.kind).toBe("currency");
+  });
+
+  it("picks the region's currency out of a multi-currency index", () => {
+    const au = parseUbisoftListing(body(anz), { code: "au", currency: "AUD" });
+    const nz = parseUbisoftListing(body(anz), { code: "nz", currency: "NZD" });
+
+    expect(priced(au.offers, "5b06a3994e0165fa45ffdcdf")).toMatchObject({ currency: "AUD", finalMinor: 4495 });
+    expect(priced(nz.offers, "5b06a3994e0165fa45ffdcdf")).toMatchObject({ currency: "NZD", finalMinor: 4999 });
+  });
+
+  it("keeps zero-decimal currencies whole", () => {
+    const jpy = parseUbisoftListing(body(jp), { code: "jp", currency: "JPY" });
+    const clp = parseUbisoftListing(body(br), { code: "cl", currency: "CLP" });
+    const mxn = parseUbisoftListing(body(br), { code: "mx", currency: "MXN" });
+
+    expect(priced(jpy.offers, "6619637e377f0142317a71c0")).toMatchObject({ initialMinor: 9790, finalMinor: 9790 });
+    expect(priced(clp.offers, "678a6d7b5d3e5372206a0640")).toMatchObject({ finalMinor: 17999 });
+    expect(priced(mxn.offers, "678a6d7b5d3e5372206a0640")).toMatchObject({ finalMinor: 39900 });
+  });
+
+  it("marks a product without the region's currency unavailable", () => {
+    const hits = [
+      { ...fr.hits[0], price: { GBP: 7.99 }, default_price: { GBP: 7.99 } },
+      { ...fr.hits[1], id: "nogbp" },
+    ];
+    const result = parseUbisoftListing(body({ hits, nbHits: 2 }), { code: "gb", currency: "GBP" });
+
+    expect(result.offers.find((offer) => offer.productId === "nogbp")?.status).toBe("unavailable");
+  });
+
+  it("rejects prices it cannot trust instead of guessing", () => {
+    const base = fr.hits[0];
+    const hits = [
+      { ...base, id: "a", price: { EUR: 9.999 } },
+      { ...base, id: "b", price: { EUR: 29.99 }, default_price: { EUR: 19.99 } },
+      { ...base, id: "c", price: { EUR: 9.99 }, default_price: { EUR: 19.99 }, promotion_percentage: 20 },
+    ];
+    const result = parseUbisoftListing(body({ hits, nbHits: 3 }), { code: "fr", currency: "EUR" });
+
+    expect(result.offers).toEqual([]);
+    expect(result.rejected.map((r) => [r.productId, r.reason.split(":")[0]])).toEqual([
+      ["a", "bad_price"],
+      ["b", "base_below_final"],
+      ["c", "discount_mismatch"],
+    ]);
+  });
+
+  it("splits an index over the hit cap into per-type slices, and flags a slice over it", () => {
+    const region = { code: "jp", currency: "JPY" };
+    const [entry] = ubisoftListingPlan(region, FAKE_KEY);
+    const over = body({ ...jp, nbHits: 1200 });
+    const first = parseUbisoftListing(over, region, entry);
+
+    expect(first.offers).toEqual([]);
+    expect(first.total).toBeUndefined();
+    expect(first.next?.map((next) => next.key)).toEqual(["ubisoft:jp:Games", "ubisoft:jp:DLCs"]);
+    expect(new URL(first.next![0].url).searchParams.get("facetFilters")).toBe('["product_type:Games"]');
+
+    const slice = parseUbisoftListing(over, region, first.next![0]);
+    expect(slice.next).toBeUndefined();
+    expect(slice.rejected).toContainEqual({ productId: "*", reason: "listing_truncated:3/1200" });
+  });
+
+  it("raises a fetch failure for a non-JSON body, an Algolia error or a currency mismatch", () => {
+    const region = { code: "fr", currency: "EUR" };
+    expect(() => parseUbisoftListing("<html>Access Denied</html>", region)).toThrow(FetchFailure);
+    expect(() => parseUbisoftListing(JSON.stringify({ message: "Invalid Application-ID or API key", status: 403 }), region)).toThrow(
+      "ubisoft:Invalid Application-ID or API key",
+    );
+    expect(() => parseUbisoftListing(body(jp), region)).toThrow("ubisoft:currency_mismatch:fr/EUR");
+  });
+});
+
+describe("classifyUbisoftResponse", () => {
+  it("treats a rejected search key as broken and non-JSON or throttling as blocked", () => {
+    expect(classifyUbisoftResponse({ status: 200, body: body(jp) })).toBe("ok");
+    expect(classifyUbisoftResponse({ status: 403, body: '{"message":"Invalid Application-ID or API key","status":403}' })).toBe("broken");
+    expect(classifyUbisoftResponse({ status: 429, body: '{"message":"Too many requests"}' })).toBe("blocked");
+    expect(classifyUbisoftResponse({ status: 200, body: "<html>challenge</html>" })).toBe("blocked");
+  });
+});
+
+describe("extractUbisoftSearchConfig", () => {
+  it("reads the public search key from a store page", () => {
+    const html = `<mooncake-data>{"SEARCH_ENGINE_ID":"algolia","ALGOLIA_API_ID":"XELY3U4LOD","ALGOLIA_API_KEY":"${FAKE_KEY}","ALGOLIA_HITS_PER_PAGE":18}</mooncake-data>`;
+    expect(extractUbisoftSearchConfig(html)).toEqual({ appId: "XELY3U4LOD", searchKey: FAKE_KEY });
+    expect(extractUbisoftSearchConfig("<html></html>")).toBeNull();
+  });
+});
+
+describe("createUbisoftAdapter", () => {
+  it("is a direct store_api listing adapter", () => {
+    const adapter = createUbisoftAdapter({ searchKey: FAKE_KEY });
+    expect(adapter).toMatchObject({ store: "ubisoft", route: "store_api", fetchStep: "direct", apiSellable: true, mode: "listing" });
+    expect(adapter.listingPlan({ code: "us", currency: "USD" })).toHaveLength(1);
+    expect(adapter.productIdPattern.test("678a6d7b5d3e5372206a0640")).toBe(true);
+    expect(adapter.productIdPattern.test("../678a6d7b5d3e5372206a0640")).toBe(false);
+    expect(adapter.productUrl("678a6d7b5d3e5372206a0640", "nz")).toBe("https://store.ubisoft.com/anz/678a6d7b5d3e5372206a0640.html");
+  });
+});
