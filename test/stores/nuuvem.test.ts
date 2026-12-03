@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
-import type { PlanEntry, PricedOffer } from "../../src/prices/types";
+import { FetchFailure, type PlanEntry, type PricedOffer } from "../../src/prices/types";
 import { classifyNuuvem, nuuvemAdapter, nuuvemCanary } from "../../src/stores/nuuvem/adapter";
 import { lastPage, parseCards, publishers } from "../../src/stores/nuuvem/parse";
 import { CHAINS, NUUVEM_REGIONS, entryKind, listingEntry, nuuvemProductUrl } from "../../src/stores/nuuvem/plan";
@@ -101,8 +101,12 @@ describe("nuuvem parse", () => {
     expect(parseCards(broken, br).rejected).toEqual([{ productId: "563ba53769702d0c6b004c3d", reason: "unreadable_price" }]);
   });
 
-  it("fails on a page without the region's store links", () => {
+  it("fails on a page without the region's store links, or a later or promo page without products", () => {
     expect(() => parse("<html><body></body></html>", nuuvemAdapter.listingPlan(br)[0])).toThrow(/region's store links/);
+    const bare = '<html><body><a href="/br-en/catalog">Catalog</a></body></html>';
+    expect(() => parse(bare, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 2))).toThrow(FetchFailure);
+    expect(() => parse(bare, listingEntry(br, "hot", { kind: "promo" }, 1))).toThrow(/promo page 1 without products/);
+    expect(parse(bare, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 1)).offers).toEqual([]);
   });
 });
 

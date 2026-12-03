@@ -1,5 +1,5 @@
 import { CURRENCY_EXPONENT } from "../../prices/money";
-import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
+import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
 import { isRecord, parseJson } from "../shared";
 import { CHAINS, MAX_PAGES, NUUVEM_PRODUCT_ID, PLATFORMS, isSlug, listingEntry, locale, type Listing, type SweepKind } from "./plan";
 
@@ -63,9 +63,9 @@ function parseCard(classes: string, productId: string, segment: string, region: 
 }
 
 /** Every product card on a page, keeping the first of a product the page repeats. */
-export function parseCards(html: string, region: Region): ParseResult {
+export function parseCards(html: string, region: Region): ParseResult & { cards: number } {
   const cards = [...html.matchAll(/<article class="([^"]{0,300})" data-product-id="([^"]{0,64})"/g)];
-  if (cards.length > MAX_CARDS) throw new Error(`nuuvem page with ${cards.length} cards`);
+  if (cards.length > MAX_CARDS) throw new FetchFailure(`nuuvem page with ${cards.length} cards`, true);
   const offers = new Map<string, Offer>();
   const rejected: ParseResult["rejected"] = [];
   cards.forEach((card, index) => {
@@ -80,7 +80,7 @@ export function parseCards(html: string, region: Region): ParseResult {
     if ("reason" in parsed) rejected.push(parsed);
     else if (!offers.has(parsed.productId)) offers.set(parsed.productId, parsed);
   });
-  return { offers: [...offers.values()], rejected };
+  return { offers: [...offers.values()], rejected, cards: cards.length };
 }
 
 /** The last page a listing's pagination links to (1 when it has none). */
@@ -112,7 +112,12 @@ function pagesOf(region: Region, sweep: SweepKind, listing: Listing, last: numbe
  */
 export function parseListingPage(html: string, region: Region, sweep: SweepKind, listing: Listing, page: number, entry: PlanEntry): ParseResult & { next: PlanEntry[] } {
   if (!html.includes(`/${locale(region)}/`)) throw new Error("nuuvem page without the region's store links");
-  const parsed = parseCards(html, region);
+  const { cards, ...parsed } = parseCards(html, region);
+  // A later page exists only because page 1 linked it, and the promo listing is never empty: no
+  // cards there is a block or a broken render. A publisher's page 1 may be empty in a region.
+  if (cards === 0 && (page > 1 || listing.kind === "promo")) {
+    throw new FetchFailure(`nuuvem ${listing.kind} page ${page} without products`, true);
+  }
   if (page !== 1) return { ...parsed, next: [] };
   const last = lastPage(html, entry);
   const next: PlanEntry[] = [];
