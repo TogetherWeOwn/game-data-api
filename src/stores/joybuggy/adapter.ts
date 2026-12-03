@@ -1,11 +1,11 @@
 import { majorToMinor } from "../../prices/money";
 import type { CanaryResult, ListingAdapter, PlanEntry } from "../../prices/types";
 import { HOUR_MS } from "../shared";
-import { parseJoyBuggyDetail, parseJoyBuggyListing, parseJoyBuggyPage } from "./parse";
+import { classifyJoyBuggy, parseJoyBuggyDetail, parseJoyBuggyListing, parseJoyBuggyPage } from "./parse";
 import { JOYBUGGY_PRODUCT_ID, JOYBUGGY_REGIONS, joyBuggyDetailEntry, joyBuggyPageEntry, joyBuggyProductUrl } from "./plan";
 
-/** A live page 1 held 200 products, all priced, on 2026-12-03. */
-const CANARY_MIN_PRICED = 150;
+/** A live page 1 held 200 products on 2026-12-03, 131 of them in stock with a worldwide or North American key. */
+const CANARY_MIN_PRICED = 100;
 
 /**
  * Two store calls: catalog page 1, then the product endpoint for the first discounted product on
@@ -49,6 +49,8 @@ export const joyBuggyAdapter: ListingAdapter = {
   regions: JOYBUGGY_REGIONS,
   productIdPattern: JOYBUGGY_PRODUCT_ID,
   productUrl: joyBuggyProductUrl,
+  // List pages are JSON arrays, which the default rules (a body must start with "{") would block.
+  classify: classifyJoyBuggy,
   sweepEveryMs: 6 * HOUR_MS,
   listingPlan: (region) => [joyBuggyPageEntry(region, 1)],
   parseListing: parseJoyBuggyListing,

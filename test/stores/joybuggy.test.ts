@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
+import { readEntry } from "../../src/prices/listing";
 import { FetchFailure, type PlanEntry, type PricedOffer } from "../../src/prices/types";
-import { joyBuggyCanary } from "../../src/stores/joybuggy/adapter";
-import { parseJoyBuggyListing, parseJoyBuggyPage } from "../../src/stores/joybuggy/parse";
+import { joyBuggyAdapter, joyBuggyCanary } from "../../src/stores/joybuggy/adapter";
+import { classifyJoyBuggy, parseJoyBuggyListing, parseJoyBuggyPage } from "../../src/stores/joybuggy/parse";
 import { JOYBUGGY_REGIONS, joyBuggyPageEntry, joyBuggyProductUrl } from "../../src/stores/joybuggy/plan";
 import detail from "../fixtures/joybuggy/detail_probe.json";
 import page1 from "../fixtures/joybuggy/page1.json";
@@ -11,7 +12,8 @@ const [us] = JOYBUGGY_REGIONS;
 const body = (fixture: unknown) => JSON.stringify(fixture);
 const row = (fields: Record<string, unknown>) => ({
   _id: "6a752191fed33f4e18c89a44", productId: "6a75218efed33f4e18c89a43", title: "3SwitcheD", slug: "3switched", editionName: null,
-  price: 9.99, salePrice: 2.0, saleEndDate: "2026-12-04T23:59:59", isSaleActive: true, isActive: true, ...fields,
+  region: "GLBL", gn_stock: 1, price: 9.99, salePrice: 2.0, saleEndDate: "2026-12-04T23:59:59", isSaleActive: true, isActive: true,
+  ...fields,
 });
 
 describe("JoyBuggy plan", () => {
@@ -36,7 +38,9 @@ describe("JoyBuggy parse", () => {
     expect(parsed.count).toBe(200);
     expect(parsed.rejected).toEqual([]);
     const priced = parsed.offers.filter((offer): offer is PricedOffer => offer.status === "priced");
-    expect(priced).toHaveLength(200);
+    // 131 in stock with a worldwide or North American key; the rest are unavailable in the US.
+    expect(priced).toHaveLength(131);
+    expect(parsed.offers.filter((offer) => offer.status === "unavailable")).toHaveLength(69);
     expect(priced.some((offer) => offer.finalMinor < offer.initialMinor)).toBe(true);
   });
 
@@ -50,6 +54,17 @@ describe("JoyBuggy parse", () => {
       discountPercent: 80, meta: { title: "3SwitcheD", kind: "game", slug: "3switched" },
     });
     expect(scheduled).toMatchObject({ initialMinor: 999, finalMinor: 999, meta: { kind: "edition", edition: "Deluxe Edition" } });
+  });
+
+  it("marks out-of-stock and non-US keys unavailable", () => {
+    const parsed = parseJoyBuggyPage(body([
+      row({ gn_stock: 0 }),
+      row({ productId: "6a75218efed33f4e18c89a46", region: "EU (Apr 2024)" }),
+      row({ productId: "6a75218efed33f4e18c89a47", region: "ROW (2024)" }),
+      row({ productId: "6a75218efed33f4e18c89a48", region: "WW (JUN 2024)" }),
+      row({ productId: "6a75218efed33f4e18c89a49", region: null }),
+    ]), us);
+    expect(parsed.offers.map((offer) => offer.status)).toEqual(["unavailable", "unavailable", "unavailable", "priced", "unavailable"]);
   });
 
   it("marks inactive products and rejects bad rows", () => {
@@ -89,6 +104,23 @@ describe("JoyBuggy canary", () => {
     const changed = { ...detail, platforms: detail.platforms.map((platform) => ({ ...platform, salePrice: 41 })) };
     const result = await joyBuggyCanary(reader(body(changed)));
     expect(result.failures).toHaveLength(1);
-    expect(result.failures[0]).toMatch(/^6a75505f1241800f947b7410: listing 7999\/4000/);
+    expect(result.failures[0]).toMatch(/^6a75218efed33f4e18c89a43: listing 999\/200/);
+  });
+});
+
+describe("JoyBuggy responses", () => {
+  it("accepts JSON lists and objects and blocks anything else", () => {
+    expect(classifyJoyBuggy({ status: 200, location: null, body: "[]" })).toBe("ok");
+    expect(classifyJoyBuggy({ status: 200, location: null, body: body(detail) })).toBe("ok");
+    expect(classifyJoyBuggy({ status: 200, location: null, body: "<!DOCTYPE html><title>Just a moment...</title>" })).toBe("blocked");
+    expect(classifyJoyBuggy({ status: 403, location: null, body: "[]" })).toBe("blocked");
+    expect(classifyJoyBuggy({ status: 404, location: null, body: "{\"error\":\"Not Found\"}" })).toBe("broken");
+  });
+
+  it("lets the runner read a list page and the terminal empty page", async () => {
+    const entry = joyBuggyPageEntry(us, 1);
+    for (const page of [body(page1), "[]"]) {
+      expect(await readEntry(joyBuggyAdapter, async () => new Response(page, { status: 200 }), entry)).toBe(page);
+    }
   });
 });

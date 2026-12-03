@@ -6,7 +6,9 @@ import { PLANETPLAY_MAX_PAGES, PLANETPLAY_PAGE_SIZE, PLANETPLAY_PRODUCT_ID, plan
  * GET /assets/search?page=&size=&country=&hideNonSellable=true&sortBy=title&sortOrder=asc
  *   → { assets: [{ id, title, assetType, price, discountedPrice, currency, soldOut, ... }], filters }
  * `price` is the regular price and `discountedPrice` the price now, both in major units of
- * `currency`; a product with no price yet has both null or absent. No sale end is published.
+ * `currency`; a product with no price yet has both null or absent. `soldOut` or `outOfStock` means
+ * it cannot be bought now. The listing carries no sale end (only the per-product endpoint has
+ * `discount.expiresAt`), so sales are written without one and the sweep runs every 3 h.
  */
 
 /** Asset types that are games or their add-ons; gift cards, merchandise (IRL) and carbon units are not. */
@@ -28,7 +30,7 @@ function parseAsset(asset: Record<string, unknown>, region: Region): Offer | { p
   const title = planetPlayTitle(asset.title);
   const edition = kind === "game" ? editionFromTitle(title) : undefined;
   const meta: OfferMeta = { title, kind: edition === undefined ? kind : "edition", ...(edition && { edition }) };
-  if (asset.soldOut === true) return { productId, status: "unavailable", meta };
+  if (asset.soldOut === true || asset.outOfStock === true) return { productId, status: "unavailable", meta };
   if (asset.price == null && asset.discountedPrice == null) return { productId, status: "no_price", meta };
   if (asset.currency !== region.currency) return { productId, reason: `currency_${String(asset.currency)}` };
   const { price, discountedPrice } = asset;

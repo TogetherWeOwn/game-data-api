@@ -1,4 +1,4 @@
-import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type PlanEntry, type Region } from "../../prices/types";
+import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type PlanEntry, type Region, type ResponseClass } from "../../prices/types";
 import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import { JOYBUGGY_MAX_PAGES, JOYBUGGY_PAGE_SIZE, JOYBUGGY_PRODUCT_ID, JOYBUGGY_SLUG, joyBuggyPageEntry, joyBuggyPageOf } from "./plan";
 
@@ -9,7 +9,13 @@ import { JOYBUGGY_MAX_PAGES, JOYBUGGY_PAGE_SIZE, JOYBUGGY_PRODUCT_ID, JOYBUGGY_S
  * One row per product (its listed platform); `price` is the regular USD price and `salePrice`
  * the price while `isSaleActive`. Sale dates carry no time zone (the storefront reads them in the
  * buyer's local time), so no sale end is recorded.
+ *
+ * `region` is the key's activation territory as the distributor names it. Only worldwide and North
+ * American keys are US offers: "ROW" (rest of world) territories, EU, EFIGS and the like may
+ * exclude the US, so those products are recorded as unavailable here. `gn_stock` 0 is out of stock
+ * (the product page offers "Reserve Now" instead of "Add to Cart").
  */
+const US_TERRITORY = /^(?:GLBL|WW|NA|US|EU_NA|WORLDWIDE|GLOBAL)\b/i;
 
 type Rejection = { productId: string; reason: string };
 
@@ -21,7 +27,8 @@ function parseRow(row: Record<string, unknown>, region: Region): Offer | Rejecti
   const edition = typeof row.editionName === "string" && row.editionName.trim() !== "" ? row.editionName.trim() : editionFromTitle(title);
   const meta: OfferMeta = { title, kind: edition === undefined ? "game" : "edition", ...(edition && { edition }) };
   if (typeof row.slug === "string" && JOYBUGGY_SLUG.test(row.slug)) meta.slug = row.slug;
-  if (row.isActive === false) return { productId, status: "unavailable", meta };
+  if (row.isActive === false || row.gn_stock === 0) return { productId, status: "unavailable", meta };
+  if (typeof row.region !== "string" || !US_TERRITORY.test(row.region.trim())) return { productId, status: "unavailable", meta };
   const { price, salePrice } = row;
   if (typeof price !== "number" || !(price > 0)) return { productId, reason: "bad_price" };
   let sale: { major: number } | null = null;
@@ -70,4 +77,12 @@ export function parseJoyBuggyDetail(body: string): { price: number; salePrice: n
       ? [{ price: platform.price, salePrice: typeof platform.salePrice === "number" ? platform.salePrice : null }]
       : [],
   );
+}
+
+/** The API answers JSON (a list page or a product object); anything else is a block page. */
+export function classifyJoyBuggy(response: { status: number; location: string | null; body: string }): ResponseClass {
+  const start = response.body.trimStart()[0];
+  if (response.status === 200) return start === "[" || start === "{" ? "ok" : "blocked";
+  if (response.status === 404 && start === "{") return "broken";
+  return "blocked";
 }

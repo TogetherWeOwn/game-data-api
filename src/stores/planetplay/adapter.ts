@@ -33,7 +33,8 @@ export async function planetPlayCanary(read: (entry: PlanEntry) => Promise<strin
 /**
  * PlanetPlay: the storefront's own catalog API (prod-ecs-api.planetplay.com), read by the Worker
  * itself (plain reads from our server worked 2026-12-03). Keys come from official distributors
- * (Ztorm, Genba, VaultN). A sweep is ~30 pages of 200 per region, 6 regions, every 6 h (WARM).
+ * (Ztorm, Genba, VaultN). A sweep is ~30 pages of 200 per region, 6 regions, every 3 h (HOT
+ * tier): the listing has no sale ends, so the sweep interval bounds how long an ended sale shows.
  */
 export const planetPlayAdapter: ListingAdapter = {
   store: "planetplay",
@@ -44,7 +45,7 @@ export const planetPlayAdapter: ListingAdapter = {
   regions: PLANETPLAY_REGIONS,
   productIdPattern: PLANETPLAY_PRODUCT_ID,
   productUrl: planetPlayProductUrl,
-  sweepEveryMs: 6 * HOUR_MS,
+  sweepEveryMs: 3 * HOUR_MS,
   listingPlan: (region) => [planetPlayPageEntry(region, 1)],
   parseListing: parsePlanetPlayListing,
   canary: planetPlayCanary,

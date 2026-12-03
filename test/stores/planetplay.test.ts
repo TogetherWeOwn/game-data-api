@@ -58,6 +58,7 @@ describe("PlanetPlay parse", () => {
   it("marks sold-out and unpriced products, skips non-game assets and rejects bad rows", () => {
     const parsed = parsePlanetPlayPage(page([
       asset({ soldOut: true }),
+      asset({ id: "6a6cb903475ecb8f34e03407", outOfStock: true, soldOut: false }),
       asset({ id: "6a6cb903475ecb8f34e03403", price: undefined, discountedPrice: undefined }),
       asset({ id: "6a6cb903475ecb8f34e03404", assetType: "giftCard" }),
       asset({ id: "6a6cb903475ecb8f34e03405", currency: "EUR" }),
@@ -65,7 +66,7 @@ describe("PlanetPlay parse", () => {
       asset({ id: "bad" }),
       asset({}),
     ]), us);
-    expect(parsed.offers.map((offer) => offer.status)).toEqual(["unavailable", "no_price"]);
+    expect(parsed.offers.map((offer) => offer.status)).toEqual(["unavailable", "unavailable", "no_price"]);
     expect(parsed.rejected).toEqual([
       { productId: "6a6cb903475ecb8f34e03405", reason: "currency_EUR" },
       { productId: "6a6cb903475ecb8f34e03406", reason: "inconsistent_discount" },
