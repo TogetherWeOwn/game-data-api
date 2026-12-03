@@ -1,3 +1,5 @@
+import { isStoreLinkedProvider } from "../catalog/model";
+import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import type { WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
@@ -93,9 +95,35 @@ export interface ListingOutcome extends Omit<RefreshOutcome, "result"> {
   details: PlanEntry[];
 }
 
+/**
+ * Cloudflare Queues takes at most 100 messages and 256 KB per sendBatch. Plan entries can carry
+ * request bodies (a Fanatical multi-query is ~15 KB), so batches are cut by size as well as count,
+ * with headroom for per-message overhead.
+ */
+const QUEUE_SEND_BYTES = 200_000;
+
+export function queueBatches<T extends object>(bodies: readonly T[]): T[][] {
+  const encoder = new TextEncoder();
+  const batches: T[][] = [];
+  let batch: T[] = [];
+  let bytes = 0;
+  for (const body of bodies) {
+    const size = encoder.encode(JSON.stringify(body)).byteLength;
+    if (batch.length > 0 && (batch.length >= QUEUE_SEND_BATCH || bytes + size > QUEUE_SEND_BYTES)) {
+      batches.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(body);
+    bytes += size;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
 async function sendAll(queue: Queue, bodies: readonly object[]): Promise<void> {
-  for (let start = 0; start < bodies.length; start += QUEUE_SEND_BATCH) {
-    await queue.sendBatch(bodies.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })));
+  for (const batch of queueBatches(bodies)) {
+    await queue.sendBatch(batch.map((body) => ({ body, contentType: "json" })));
   }
 }
 
@@ -243,6 +271,16 @@ export async function refreshListingEntry(
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
+
+  // Stores IGDB has no ids for link their games to the catalog from full sweeps (#10).
+  if (message.kind === "price.listing" && message.sweep === "full" && isStoreLinkedProvider(adapter.store)) {
+    try {
+      await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers));
+    } catch (error) {
+      // A catalog link is never worth losing a price read over; the next full sweep retries it.
+      console.log({ event: "store_link_failed", store: adapter.store, key: entry.key, error: String(error) });
+    }
+  }
 
   if (dispatchName !== null) {
     // Claim the row before sending, so concurrent deliveries cannot both send it; a failed send

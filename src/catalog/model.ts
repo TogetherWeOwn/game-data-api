@@ -1,4 +1,11 @@
-export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop"] as const;
+export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical"] as const;
+/** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
+export const STORE_LINKED_PROVIDERS = ["humble", "fanatical"] as const;
+export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
+
+export function isStoreLinkedProvider(value: string): value is StoreLinkedProvider {
+  return STORE_LINKED_PROVIDERS.some((provider) => provider === value);
+}
 export type Provider = (typeof PROVIDERS)[number];
 export type StoreSource = "steam" | "gog";
 export type CatalogSource = StoreSource | "igdb";
