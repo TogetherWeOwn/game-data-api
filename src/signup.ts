@@ -23,23 +23,53 @@ export const LINKS_PER_DAY = 500;
 /** Links per client network (IPv4 address or IPv6 /64) per day, so one source cannot spend the daily cap. */
 export const LINKS_PER_NETWORK_PER_DAY = 20;
 
-/** The client's network: an IPv4 address, or the /64 of an IPv6 one; `unknown` without the header. */
+const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+/** The eight 16-bit groups of an IPv6 address (zone dropped, dotted IPv4 tail folded), or null. */
+function ipv6Groups(text: string): number[] | null {
+  let address = text.toLowerCase().split("%")[0];
+  const dotted = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(address);
+  if (dotted) {
+    if (!IPV4.test(dotted[2])) return null;
+    const [a, b, c, d] = dotted[2].split(".").map(Number);
+    address = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = address.split("::");
+  if (halves.length > 2) return null;
+  const part = (half: string) => (half === "" ? [] : half.split(":"));
+  const left = part(halves[0]);
+  const right = halves.length === 2 ? part(halves[1]) : [];
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null;
+  return groups.map((group) => parseInt(group, 16));
+}
+
+/**
+ * The client's network for the per-network cap: an IPv4 address (also when IPv4-mapped), or the
+ * /64 of an IPv6 one. A missing or malformed address counts as the one shared `unknown` network.
+ */
 export function clientNetworkOf(ip: string | null): string {
-  if (ip === null || ip === "") return "unknown";
-  if (!ip.includes(":")) return ip;
-  const [head, tail = ""] = ip.toLowerCase().split("::");
-  const left = head === "" ? [] : head.split(":");
-  const right = tail === "" ? [] : tail.split(":");
-  const groups = ip.includes("::") ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
-  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+  const text = (ip ?? "").trim();
+  if (IPV4.test(text)) return text;
+  const groups = text.includes(":") ? ipv6Groups(text) : null;
+  if (groups === null) return "unknown";
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
+  }
+  return `${groups.slice(0, 4).map((group) => group.toString(16)).join(":")}::/64`;
 }
 
 /**
  * Keyed hash of the client's network for the per-network cap: an HMAC under a key derived from
- * the Worker's admin secret, so a database copy cannot be matched against the IPv4 space.
+ * the Worker's admin secret, so a database copy cannot be matched against the IPv4 space. Null
+ * where no admin secret is configured (local, or a staging deploy without one): nothing about
+ * the client is stored and the per-network cap does not apply.
  */
-export async function clientNetworkHash(env: WorkerEnv, ip: string | null): Promise<string> {
-  const material = new TextEncoder().encode(`gda-signup-network:${env.ADMIN_TOKEN_SHA256 ?? "local"}`);
+export async function clientNetworkHash(env: WorkerEnv, ip: string | null): Promise<string | null> {
+  if (!env.ADMIN_TOKEN_SHA256) return null;
+  const material = new TextEncoder().encode(`gda-signup-network:${env.ADMIN_TOKEN_SHA256}`);
   const key = await crypto.subtle.importKey("raw", material, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(clientNetworkOf(ip))));
   return [...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -166,14 +196,16 @@ export async function createSignupToken(
   delivery: Delivery,
   browser: string,
   now: number,
-  clientNetwork: string,
+  clientNetwork: string | null,
 ): Promise<string> {
   const token = randomToken();
   // Sign-in links (an account has this address) are exempt from the shared daily cap only;
   // the per-address and per-network caps apply to every link, so their answers don't reveal
   // whether an address has an account.
   const hasAccount = `EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`;
-  const [, insert] = await db.batch([
+  // The refusal reason is read in the same transaction as the insert, so a link withdrawn
+  // concurrently (a failed send) cannot change the answer.
+  const [, insert, perAddress, perNetwork] = await db.batch([
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
       .prepare(
@@ -191,20 +223,15 @@ export async function createSignupToken(
         email,
         now - 86_400_000, LINKS_PER_DAY,
       ),
+    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?").bind(email, now - 3_600_000),
+    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE ip_hash = ? AND created_at > ?").bind(clientNetwork, now - 86_400_000),
   ]);
   if (insert.meta.changes === 1) return token;
-  const recent = await db
-    .prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?")
-    .bind(email, now - 3_600_000)
-    .first<number>("n");
-  if ((recent ?? 0) >= LINKS_PER_EMAIL_PER_HOUR) {
+  const count = (result: D1Result) => (result.results[0] as { n: number } | undefined)?.n ?? 0;
+  if (count(perAddress) >= LINKS_PER_EMAIL_PER_HOUR) {
     throw new HttpError(429, "too_many_links", "Too many links were requested for this address. Try again in an hour.", { "Retry-After": "3600" });
   }
-  const fromNetwork = await db
-    .prepare("SELECT count(*) AS n FROM signup_tokens WHERE ip_hash = ? AND created_at > ?")
-    .bind(clientNetwork, now - 86_400_000)
-    .first<number>("n");
-  if ((fromNetwork ?? 0) >= LINKS_PER_NETWORK_PER_DAY) {
+  if (count(perNetwork) >= LINKS_PER_NETWORK_PER_DAY) {
     throw new HttpError(429, "too_many_signups", "Too many links were requested from this network today. Try again tomorrow or contact us.", { "Retry-After": "3600" });
   }
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });

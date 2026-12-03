@@ -374,17 +374,60 @@ describe("signup and sign-in", () => {
     expect(clientNetworkOf("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
     expect(clientNetworkOf("2001:0db8:0001:0002:ffff:ffff:ffff:ffff")).toBe("2001:db8:1:2::/64");
     expect(clientNetworkOf("2001:db8::5")).toBe("2001:db8:0:0::/64");
+    expect(clientNetworkOf("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
     expect(clientNetworkOf("::1")).toBe("0:0:0:0::/64");
+    // A dotted IPv4 tail is two groups: both spellings are one network.
+    expect(clientNetworkOf("2001:db8::1:2:3:192.0.2.9")).toBe(clientNetworkOf("2001:db8:0:1:2:3:c000:209"));
+    // IPv4-mapped addresses count as their IPv4 address, not as one shared ::ffff network.
+    expect(clientNetworkOf("::ffff:192.0.2.9")).toBe("192.0.2.9");
+    expect(clientNetworkOf("::ffff:c633:6407")).toBe("198.51.100.7");
     expect(clientNetworkOf("203.0.113.9")).toBe("203.0.113.9");
-    expect(clientNetworkOf(null)).toBe("unknown");
+    for (const bad of [null, "", "not-an-ip", "1.2.3", "256.1.1.1", "1::2::3", "1:2:3:4:5:6:7:8:9", "2001:db8::g"]) {
+      expect(clientNetworkOf(bad)).toBe("unknown");
+    }
   });
 
-  it("counts a link toward the shared daily cap by what it was when issued", async () => {
+  it("counts a link toward the shared daily cap by what it was when issued, also after redemption", async () => {
     const email = uniqueEmail();
-    await postSignup({ email });
-    const row = await env.DB.prepare("SELECT new_account, ip_hash FROM signup_tokens WHERE email = ?").bind(email).first<{ new_account: number; ip_hash: string }>();
-    expect(row?.new_account).toBe(1);
-    expect(row?.ip_hash).toMatch(/^[0-9a-f]{64}$/);
+    const token = await requestLink(email);
+    const row = () =>
+      env.DB.prepare("SELECT new_account, ip_hash FROM signup_tokens WHERE email = ?").bind(email).first<{ new_account: number; ip_hash: string }>();
+    expect(await row()).toMatchObject({ new_account: 1, ip_hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    // Redeeming creates the account; the link it was issued as still holds its shared slot.
+    expect((await redeem(token)).status).toBe(200);
+    expect((await row())?.new_account).toBe(1);
+    // A later link to the same address is a sign-in link and takes no shared slot.
+    await requestLink(email);
+    const classes = await env.DB.prepare("SELECT new_account FROM signup_tokens WHERE email = ? ORDER BY created_at").bind(email).all<{ new_account: number }>();
+    expect(classes.results.map((r) => r.new_account)).toEqual([1, 0]);
+  });
+
+  it("keeps a redeemed new-account link in the shared daily cap", async () => {
+    const now = Date.now();
+    // Links earlier tests issued today count too: fill up to one slot short of the cap.
+    const counted = (await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND created_at > ?").bind(now - 86_400_000).first<number>("n")) ?? 0;
+    await env.DB.batch(
+      Array.from({ length: LINKS_PER_DAY - 1 - counted }, (_, i) =>
+        env.DB.prepare("INSERT INTO signup_tokens (token_hash, email, delivery, created_at, expires_at, browser_hash) VALUES (?, ?, 'email', ?, ?, ?)")
+          .bind(`d${i.toString(16).padStart(63, "0")}`, `fill${i}@example.com`, now - 1000, now + TOKEN_TTL_MS, "0".repeat(64)),
+      ),
+    );
+    try {
+      // The 500th link of the day goes to a new address, which then becomes an account...
+      expect((await redeem(await requestLink(uniqueEmail()))).status).toBe(200);
+      // ...and its link still fills the cap: the next new address is refused.
+      expect((await postSignup({ email: uniqueEmail() })).status).toBe(503);
+    } finally {
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE email LIKE 'fill%@example.com'").run();
+    }
+  });
+
+  it("stores no client network and skips the network cap without an admin secret", async () => {
+    const ip = { "CF-Connecting-IP": "192.0.2.77" };
+    const statuses = [];
+    for (let i = 0; i <= LINKS_PER_NETWORK_PER_DAY; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, { ADMIN_TOKEN_SHA256: undefined }, ip)).status);
+    expect(statuses.every((status) => status === 200)).toBe(true);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE ip_hash IS NULL AND created_at > ?").bind(Date.now() - 60_000).first("n")).toBeGreaterThan(LINKS_PER_NETWORK_PER_DAY);
   });
 
   it("rate limits signup posts per IP", async () => {
