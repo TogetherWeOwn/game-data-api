@@ -14,8 +14,14 @@ import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey 
 export const TOKEN_TTL_MS = 30 * 60_000;
 /** Links per email address per hour. */
 export const LINKS_PER_EMAIL_PER_HOUR = 3;
-/** Links per deployment per day: caps email spend and bulk abuse. */
+/**
+ * Links per deployment per day for addresses with no account yet: caps email spend and bulk
+ * abuse. Sign-in links for existing accounts neither count nor are refused by it, so filling
+ * it cannot lock customers out.
+ */
 export const LINKS_PER_DAY = 500;
+/** New-account links per client IP per day, so one source cannot spend the daily cap. */
+export const NEW_LINKS_PER_IP_PER_DAY = 20;
 const TOKEN_RETENTION_MS = 2 * 24 * 3_600_000;
 const MAX_FORM_BYTES = 4 * 1024;
 export const CSRF_COOKIE = "__Host-gda_form";
@@ -138,21 +144,32 @@ export async function createSignupToken(
   delivery: Delivery,
   browser: string,
   now: number,
+  ip: string | null = null,
 ): Promise<string> {
   const token = randomToken();
+  const ipHash = ip === null ? null : await sha256Hex(ip);
+  // Addresses with an account (sign-in) are exempt from the shared and per-IP caps; the
+  // per-address cap still applies to every link.
+  const newAddress = `NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`;
   const [, insert] = await db.batch([
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
       .prepare(
-        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash)
-         SELECT ?, ?, ?, ?, ?, ?, ?
+        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash)
+         SELECT ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${newAddress} THEN ? END
          WHERE (SELECT count(*) FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?) < ?
-           AND (SELECT count(*) FROM signup_tokens WHERE created_at > ?) < ?`,
+           AND (NOT ${newAddress} OR (
+             (SELECT count(*) FROM signup_tokens t WHERE t.created_at > ?
+                AND NOT EXISTS (SELECT 1 FROM accounts a WHERE lower(a.email) = lower(t.email))) < ?
+             AND (? IS NULL OR (SELECT count(*) FROM signup_tokens WHERE ip_hash = ? AND created_at > ?) < ?)))`,
       )
       .bind(
         await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser),
+        email, ipHash,
         email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR,
+        email,
         now - 86_400_000, LINKS_PER_DAY,
+        ipHash, ipHash, now - 86_400_000, NEW_LINKS_PER_IP_PER_DAY,
       ),
   ]);
   if (insert.meta.changes === 1) return token;
@@ -162,6 +179,15 @@ export async function createSignupToken(
     .first<number>("n");
   if ((recent ?? 0) >= LINKS_PER_EMAIL_PER_HOUR) {
     throw new HttpError(429, "too_many_links", "Too many links were requested for this address. Try again in an hour.", { "Retry-After": "3600" });
+  }
+  if (ipHash !== null) {
+    const fromIp = await db
+      .prepare("SELECT count(*) AS n FROM signup_tokens WHERE ip_hash = ? AND created_at > ?")
+      .bind(ipHash, now - 86_400_000)
+      .first<number>("n");
+    if ((fromIp ?? 0) >= NEW_LINKS_PER_IP_PER_DAY) {
+      throw new HttpError(429, "too_many_signups", "Too many signups from this network today. Try again tomorrow or contact us.", { "Retry-After": "3600" });
+    }
   }
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
 }

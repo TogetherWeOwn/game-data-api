@@ -5,7 +5,7 @@ import { MAX_ACTIVE_KEYS } from "../src/accounts";
 import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
-import { LINKS_PER_DAY, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
+import { LINKS_PER_DAY, NEW_LINKS_PER_IP_PER_DAY, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 
 const origin = "https://game-data-api.test";
@@ -13,6 +13,12 @@ const realFetch = stripeHttp.fetch;
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+// Every test request comes from the same local client IP: start each test with a fresh
+// per-IP signup count (the per-IP cap has its own test).
+beforeEach(async () => {
+  await env.DB.prepare("UPDATE signup_tokens SET ip_hash = NULL").run();
 });
 
 // Never reach the real Stripe: pages read plan prices through stripeHttp.
@@ -324,6 +330,40 @@ describe("signup and sign-in", () => {
     const busy = await postSignup({ email: uniqueEmail() });
     expect(busy.status).toBe(503);
     await env.DB.prepare("DELETE FROM signup_tokens WHERE email = 'bulk@example.com'").run();
+  });
+
+  it("keeps sign-in open for existing accounts when the shared daily cap is full", async () => {
+    const existing = uniqueEmail();
+    await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, created_at, updated_at) VALUES (?1, 'cap test', ?2, 'free', ?3, ?3)")
+      .bind(`acct_cap${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
+      .run();
+    const now = Date.now();
+    await env.DB.batch(
+      Array.from({ length: LINKS_PER_DAY }, (_, i) =>
+        env.DB.prepare("INSERT INTO signup_tokens (token_hash, email, delivery, created_at, expires_at, browser_hash) VALUES (?, ?, 'email', ?, ?, ?)")
+          .bind(`c${i.toString(16).padStart(63, "0")}`, `bulk${i}@example.com`, now - 1000, now + TOKEN_TTL_MS, "0".repeat(64)),
+      ),
+    );
+    try {
+      expect((await postSignup({ email: uniqueEmail() })).status).toBe(503);
+      expect((await postSignup({ email: existing })).status).toBe(200);
+    } finally {
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE email LIKE 'bulk%@example.com'").run();
+    }
+  });
+
+  it("caps new-account links per client IP per day, but not sign-in links", async () => {
+    const ip = { "CF-Connecting-IP": `203.0.113.${Math.floor(Math.random() * 250) + 1}` };
+    const statuses = [];
+    for (let i = 0; i <= NEW_LINKS_PER_IP_PER_DAY; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, {}, ip)).status);
+    expect(statuses.filter((status) => status === 200)).toHaveLength(NEW_LINKS_PER_IP_PER_DAY);
+    expect(statuses.at(-1)).toBe(429);
+    const existing = uniqueEmail();
+    await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, created_at, updated_at) VALUES (?1, 'ip test', ?2, 'free', ?3, ?3)")
+      .bind(`acct_ip${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
+      .run();
+    expect((await postSignup({ email: existing }, {}, ip)).status).toBe(200);
+    expect((await postSignup({ email: uniqueEmail() }, {}, { "CF-Connecting-IP": "198.51.100.7" })).status).toBe(200);
   });
 
   it("rate limits signup posts per IP", async () => {
