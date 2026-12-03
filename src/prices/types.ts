@@ -258,7 +258,13 @@ export interface ListingAdapter extends AdapterBase {
    * pages cost a home-line read each). The rest stay pending for the next sweep.
    */
   detailsPerPage?: number;
-  parseDetail?(body: string, region: Region, entry: PlanEntry): ParseResult;
+  /**
+   * Signal-only stores: how long after a product page read an unchanged listing entry has its page
+   * read again (default SIGNAL_REVALIDATE_AFTER_MS, 28 days). Shorter where the signal cannot see a
+   * regular-price change (Discover's signal is only the discount and its end).
+   */
+  signalRevalidateAfterMs?: number;
+  parseDetail?(body: string, region: Region, entry: PlanEntry, fetchedAt?: number): ParseResult;
 }
 
 export type StoreAdapter = BatchAdapter | ListingAdapter;

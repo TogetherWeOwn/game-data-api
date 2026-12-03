@@ -253,7 +253,7 @@ export async function refreshListingEntry(
   const detailBudget = adapter.mode === "listing" ? (adapter.detailsPerPage ?? Infinity) : Infinity;
   const signals =
     signalOnly && message.kind === "price.listing"
-      ? await listingSignals(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt, detailBudget)
+      ? await listingSignals(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt, detailBudget, adapter.signalRevalidateAfterMs ?? SIGNAL_REVALIDATE_AFTER_MS)
       : null;
   // A product page read after a newer read of it was accepted is stale: it writes nothing.
   if (productPage && (await pageReadSuperseded(db, adapter.store, region.code, entry, readStart(message, fetchedAt)))) {
@@ -535,6 +535,7 @@ async function listingSignals(
   offers: readonly Offer[],
   at: number,
   budget: number,
+  revalidateAfterMs: number,
 ): Promise<ListingSignals> {
   if (await checkSuperseded(db, store, region, pageKey, at)) return { pending: [], confirmed: [], superseded: true };
   if (offers.length === 0) return { pending: [], confirmed: [], superseded: false };
@@ -564,7 +565,7 @@ async function listingSignals(
     if (waiting) continue;
     const everRead = row?.read_at != null;
     if ((changed && everRead) || (validated && saleEnded)) urgent.push({ id: offer.productId, rank: 0 });
-    else if (validated && at - row.read_at! >= SIGNAL_REVALIDATE_AFTER_MS) urgent.push({ id: offer.productId, rank: 1 });
+    else if (validated && at - row.read_at! >= revalidateAfterMs) urgent.push({ id: offer.productId, rank: 1 });
     else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 2 });
     else if (!validated && (row?.attempts ?? 0) === 0) firstReads.push({ id: offer.productId, rank: offer.meta?.steamAppId ? 0 : 1 });
     else if (!validated) firstReads.push({ id: offer.productId, rank: 2 });
