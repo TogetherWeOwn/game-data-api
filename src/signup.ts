@@ -14,8 +14,84 @@ import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey 
 export const TOKEN_TTL_MS = 30 * 60_000;
 /** Links per email address per hour. */
 export const LINKS_PER_EMAIL_PER_HOUR = 3;
-/** Links per deployment per day: caps email spend and bulk abuse. */
+/**
+ * Links per deployment per day for addresses with no account when the link was issued: caps
+ * email spend and bulk abuse. Sign-in links neither count nor are refused by it, so filling
+ * it cannot lock customers out.
+ */
 export const LINKS_PER_DAY = 500;
+/**
+ * New-account links per client network per day, so one source cannot spend the shared cap: per
+ * IPv4 address or IPv6 /64, and per IPv4 /24 or IPv6 /48 (a delegated prefix holds many /64s).
+ * Sign-in links are exempt, so a busy shared network (NAT, a carrier) can't lock customers out.
+ */
+export const LINKS_PER_NETWORK_PER_DAY = 20;
+export const LINKS_PER_WIDE_NETWORK_PER_DAY = 100;
+
+const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+/** The eight 16-bit groups of an IPv6 address (zone dropped, dotted IPv4 tail folded), or null. */
+function ipv6Groups(text: string): number[] | null {
+  const [bare, zone] = text.toLowerCase().split(/%(.*)/s);
+  if (zone !== undefined && !/^[0-9a-z._-]+$/.test(zone)) return null;
+  let address = bare;
+  const dotted = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(address);
+  if (dotted) {
+    if (!IPV4.test(dotted[2])) return null;
+    const [a, b, c, d] = dotted[2].split(".").map(Number);
+    address = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = address.split("::");
+  if (halves.length > 2) return null;
+  const part = (half: string) => (half === "" ? [] : half.split(":"));
+  const left = part(halves[0]);
+  const right = halves.length === 2 ? part(halves[1]) : [];
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null;
+  return groups.map((group) => parseInt(group, 16));
+}
+
+export interface ClientNetworks {
+  /** IPv4 address, or IPv6 /64. */
+  host: string;
+  /** IPv4 /24, or IPv6 /48. */
+  wide: string;
+}
+
+/**
+ * The client's networks for the per-network caps (IPv4-mapped addresses count as IPv4). A missing
+ * or malformed address counts as the one shared `unknown` network.
+ */
+export function clientNetworksOf(ip: string | null): ClientNetworks {
+  const text = (ip ?? "").trim();
+  const v4 = (address: string): ClientNetworks => ({ host: address, wide: `${address.split(".").slice(0, 3).join(".")}.0/24` });
+  if (IPV4.test(text)) return v4(text);
+  const groups = text.includes(":") ? ipv6Groups(text) : null;
+  if (groups === null) return { host: "unknown", wide: "unknown" };
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    return v4([groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join("."));
+  }
+  const hex = groups.map((group) => group.toString(16));
+  return { host: `${hex.slice(0, 4).join(":")}::/64`, wide: `${hex.slice(0, 3).join(":")}::/48` };
+}
+
+/**
+ * Keyed hashes of the client's networks: HMACs under a key derived from the Worker's admin
+ * secret, so a database copy cannot be matched against the IPv4 space. Null where no admin
+ * secret is configured (local, or a staging deploy without one): nothing about the client is
+ * stored and the per-network caps do not apply.
+ */
+export async function clientNetworkHashes(env: WorkerEnv, ip: string | null): Promise<ClientNetworks | null> {
+  if (!env.ADMIN_TOKEN_SHA256) return null;
+  const material = new TextEncoder().encode(`gda-signup-network:${env.ADMIN_TOKEN_SHA256}`);
+  const key = await crypto.subtle.importKey("raw", material, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = async (value: string) =>
+    [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const networks = clientNetworksOf(ip);
+  return { host: await mac(`host:${networks.host}`), wide: await mac(`wide:${networks.wide}`) };
+}
 const TOKEN_RETENTION_MS = 2 * 24 * 3_600_000;
 const MAX_FORM_BYTES = 4 * 1024;
 export const CSRF_COOKIE = "__Host-gda_form";
@@ -43,6 +119,8 @@ export function normalizeEmail(value: unknown): string | null {
   const at = email.lastIndexOf("@");
   const local = email.slice(0, at);
   const domain = email.slice(at + 1).toLowerCase();
+  // No control characters anywhere (a NUL would end the string early in SQLite's length()).
+  if (/[\u0000-\u001f\u007f]/.test(email)) return null;
   if (at < 1 || local.length > 64 || !/^[^\s@<>()",;:\\[\]]+$/.test(local)) return null;
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) return null;
   return `${local}@${domain}`;
@@ -63,11 +141,14 @@ export async function readForm(request: Request): Promise<URLSearchParams> {
   return new URLSearchParams(await readBoundedText(request, MAX_FORM_BYTES));
 }
 
-/** Per-IP gate on every signup POST. */
-export async function gateSignup(request: Request, env: WorkerEnv): Promise<void> {
+/**
+ * Per-IP gate on every signup POST, with separate buckets for asking for a link and redeeming
+ * one, so link requests from a busy shared IP cannot stop a customer spending a valid link.
+ */
+export async function gateSignup(request: Request, env: WorkerEnv, action: "request" | "redeem"): Promise<void> {
   if (!env.SIGNUP_LIMITER) return;
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  const { success } = await env.SIGNUP_LIMITER.limit({ key: ip });
+  const { success } = await env.SIGNUP_LIMITER.limit({ key: `${action}:${ip}` });
   if (!success) throw new HttpError(429, "too_many_signup_attempts", "Too many requests. Wait a minute and try again.", { "Retry-After": "60" });
 }
 
@@ -138,32 +219,80 @@ export async function createSignupToken(
   delivery: Delivery,
   browser: string,
   now: number,
+  networks: ClientNetworks | null,
 ): Promise<string> {
   const token = randomToken();
-  const [, insert] = await db.batch([
+  const host = networks?.host ?? null;
+  const wide = networks?.wide ?? null;
+  // Sign-in links (an account has this address) are exempt from the shared and per-network caps,
+  // so neither a full day nor a busy shared network locks customers out. Only the per-address
+  // cap applies to every link.
+  const hasAccount = `EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`;
+  const since = now - 86_400_000;
+  // The refusal reason is read in the same transaction as the insert, so a link withdrawn
+  // concurrently (a failed send) cannot change the answer.
+  const [, insert, perAddress, perHost, perWide] = await db.batch([
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
       .prepare(
-        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash)
-         SELECT ?, ?, ?, ?, ?, ?, ?
+        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash, net_hash, new_account)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${hasAccount} THEN 0 ELSE 1 END
          WHERE (SELECT count(*) FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?) < ?
-           AND (SELECT count(*) FROM signup_tokens WHERE created_at > ?) < ?`,
+           AND (${hasAccount} OR (
+             (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND created_at > ?) < ?
+             AND (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND ip_hash = ? AND created_at > ?) < ?
+             AND (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?) < ?))`,
       )
       .bind(
-        await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser),
+        await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser), host, wide,
+        email,
         email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR,
-        now - 86_400_000, LINKS_PER_DAY,
+        email,
+        since, LINKS_PER_DAY,
+        host, since, LINKS_PER_NETWORK_PER_DAY,
+        wide, since, LINKS_PER_WIDE_NETWORK_PER_DAY,
       ),
+    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?").bind(email, now - 3_600_000),
+    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND ip_hash = ? AND created_at > ?").bind(host, since),
+    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?").bind(wide, since),
   ]);
   if (insert.meta.changes === 1) return token;
-  const recent = await db
-    .prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?")
-    .bind(email, now - 3_600_000)
-    .first<number>("n");
-  if ((recent ?? 0) >= LINKS_PER_EMAIL_PER_HOUR) {
+  const count = (result: D1Result) => (result.results[0] as { n: number } | undefined)?.n ?? 0;
+  if (count(perAddress) >= LINKS_PER_EMAIL_PER_HOUR) {
     throw new HttpError(429, "too_many_links", "Too many links were requested for this address. Try again in an hour.", { "Retry-After": "3600" });
   }
+  if (count(perHost) >= LINKS_PER_NETWORK_PER_DAY || count(perWide) >= LINKS_PER_WIDE_NETWORK_PER_DAY) {
+    throw new HttpError(429, "too_many_signups", "Too many signups from this network today. Try again tomorrow or contact us.", { "Retry-After": "3600" });
+  }
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
+}
+
+/** Cap refusals: where links are emailed, these send nothing (the caller has already answered). */
+const QUIET_REFUSALS = new Set(["too_many_links", "too_many_signups", "signup_busy"]);
+
+/**
+ * Issues and emails a link after the response was sent (ctx.waitUntil). Never throws: a cap
+ * refusal sends nothing, and any other failure is logged by code and name only.
+ */
+export async function issueEmailedLink(
+  env: WorkerEnv,
+  email: string,
+  plan: PaidPlan | null,
+  browser: string,
+  now: number,
+  ip: string | null,
+  origin: string,
+): Promise<void> {
+  try {
+    const networks = await clientNetworkHashes(env, ip);
+    const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks);
+    await sendSignupEmail(env, email, `${origin}/signup/verify#token=${token}`, token);
+  } catch (error) {
+    if (error instanceof HttpError && QUIET_REFUSALS.has(error.code)) return;
+    if (!(error instanceof HttpError && error.code === "email_unavailable")) {
+      console.error({ code: "signup_link_failed", name: (error as Error)?.name });
+    }
+  }
 }
 
 /** Sends the link by Email Service; on failure the link is withdrawn so it does not count. */
@@ -180,7 +309,12 @@ export async function sendSignupEmail(env: WorkerEnv, email: string, link: strin
     });
   } catch (error) {
     console.error({ code: "signup_email_failed", name: (error as Error)?.name });
-    await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+    try {
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+    } catch (cleanup) {
+      // The unsent link then holds its cap slot until it ages out; say so.
+      console.error({ code: "signup_link_withdraw_failed", name: (cleanup as Error)?.name });
+    }
     throw new HttpError(503, "email_unavailable", "We could not send the email. Try again later or contact us.");
   }
 }

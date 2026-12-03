@@ -29,7 +29,10 @@ export function linkSentPage(email: string, link: string | null): Response {
   return page(
     { title: "Check your email · Game Data API", path: "/signup", cache: "no-store" },
     html`<h1>Check your email</h1>
-    <p>We sent a sign-in link to <strong>${email}</strong>. Open it in this browser: it works only here, once, for 30 minutes.</p>
+    ${link
+      ? html`<p>Your sign-in link for <strong>${email}</strong> is ready. Open it in this browser: it works only here, once, for 30 minutes.</p>`
+      : html`<p>If <strong>${email}</strong> can receive a sign-in link, it is on its way. Open it in this browser: it works only here, once, for 30 minutes.</p>
+    <p class="muted">No email after a few minutes? Check spam, then try again in an hour. Links are limited per address and per network, so a request can be refused without notice. If it still doesn't arrive, <a href="/contact">contact us</a>.</p>`}
     ${link
       ? html`<p class="notice" role="note"><strong>Test environment:</strong> email delivery is off here, so the link is shown instead.</p>
     <p><a class="button" href="${link}">Open the sign-in link</a></p>`
