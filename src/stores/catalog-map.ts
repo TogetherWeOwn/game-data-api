@@ -1,25 +1,27 @@
-import { searchName, titleSlug } from "../catalog/model";
+import type { CatalogHint } from "../prices/types";
+import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
 
 /**
  * What a reseller tells us about one of its products that can tie it to a catalog game. IGDB has
  * no ids for resellers (GMG, 2Game), so the bridge is the Steam app id the reseller lists, then
  * the game's current title. Several hints for one product are pooled.
  */
-export interface CatalogHint {
-  productId: string;
-  steamAppId?: string;
-  /** A title, or a title slug; compared with each game's current title and current slug. */
-  title?: string;
-}
+export type { CatalogHint };
 
 const BATCH = 500;
 /** Longer merge chains are treated as broken and left unmapped. */
 const MAX_MERGE_HOPS = 32;
 
-async function rows(db: D1Database, sql: string, keys: string[]): Promise<{ key: string; game_id: string }[]> {
-  const found: { key: string; game_id: string }[] = [];
+interface Row {
+  key: string;
+  game_id: string;
+  name?: string;
+}
+
+async function rows(db: D1Database, sql: string, keys: string[]): Promise<Row[]> {
+  const found: Row[] = [];
   for (let offset = 0; offset < keys.length; offset += BATCH) {
-    const { results } = await db.prepare(sql).bind(JSON.stringify(keys.slice(offset, offset + BATCH))).all<{ key: string; game_id: string }>();
+    const { results } = await db.prepare(sql).bind(JSON.stringify(keys.slice(offset, offset + BATCH))).all<Row>();
     found.push(...results);
   }
   return found;
@@ -36,7 +38,7 @@ const STEAM_SQL = `SELECT ids.external_id AS key, ids.game_id AS game_id
 export const NAME_SQL = `SELECT keys.value AS key, games.id AS game_id
   FROM json_each(?) AS keys
   JOIN games INDEXED BY games_search_name_all ON games.search_name = keys.value`;
-export const SLUG_SQL = `SELECT keys.value AS key, games.id AS game_id
+export const SLUG_SQL = `SELECT keys.value AS key, games.id AS game_id, games.display_name AS name
   FROM json_each(?) AS keys
   JOIN games ON games.slug = keys.value`;
 // Follows merged_into to the game that was not merged; a cycle never reaches one.
@@ -61,8 +63,8 @@ interface Matches {
   found: Set<string>;
 }
 
-async function matches(db: D1Database, sql: string, keys: string[]): Promise<Matches> {
-  const found = await rows(db, sql, [...new Set(keys)]);
+async function matches(db: D1Database, sql: string, keys: string[], keep: (row: Row) => boolean = () => true): Promise<Matches> {
+  const found = (await rows(db, sql, [...new Set(keys)])).filter(keep);
   const canonical = await terminals(db, found.map((row) => row.game_id));
   const games = new Map<string, Set<string>>();
   for (const row of found) {
@@ -73,9 +75,14 @@ async function matches(db: D1Database, sql: string, keys: string[]): Promise<Mat
   return { games, found: new Set(found.map((row) => row.key)) };
 }
 
-/** The slug a catalog import gives this title: `game-…` is reserved, so imports store `title-game-…`. */
-function catalogSlug(title: string): string {
+/**
+ * The slug a catalog import gives this title: `game-…` is reserved, so imports store `title-game-…`.
+ * Null when the title's slug is cut (TITLE_SLUG_MAX): a cut slug also names every longer title
+ * sharing its start (a soundtrack or DLC of the game), so it identifies nothing.
+ */
+function catalogSlug(title: string): string | null {
   const slug = titleSlug(title);
+  if (titleSlug(title, Infinity) !== slug) return null;
   return slug.startsWith("game-") ? `title-${slug}` : slug;
 }
 
@@ -104,11 +111,19 @@ export async function resolveCatalogGames(db: D1Database, hints: readonly Catalo
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
   const byName = await matches(db, NAME_SQL, titles.map((title) => searchName(title)));
   // Titles like "大神" have no slug; they still match by name.
-  const bySlug = await matches(db, SLUG_SQL, titles.map((title) => catalogSlug(title)).filter(Boolean));
-  const titleGames = (title: string) => [
-    ...(byName.games.get(searchName(title)) ?? []),
-    ...(bySlug.games.get(catalogSlug(title)) ?? []),
-  ];
+  // A catalog slug long enough to be cut (71-72 characters) counts only when the game's own whole
+  // title makes it: a cut slug may belong to a longer title (a soundtrack owning the characters
+  // it shares with its game). Shorter slugs are whole, also IGDB's own ("belmonts" for "Belmont’s").
+  const bySlug = await matches(
+    db,
+    SLUG_SQL,
+    titles.flatMap((title) => catalogSlug(title) || []),
+    (row) => row.key.length < TITLE_SLUG_MAX - 1 || catalogSlug(row.name ?? "") === row.key,
+  );
+  const titleGames = (title: string) => {
+    const slug = catalogSlug(title);
+    return [...(byName.games.get(searchName(title)) ?? []), ...(slug ? (bySlug.games.get(slug) ?? []) : [])];
+  };
 
   const mapped = new Map<string, string>();
   for (const [productId, product] of products) {

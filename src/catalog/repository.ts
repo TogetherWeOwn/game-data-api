@@ -1,6 +1,6 @@
 import { isIgdbImageId } from "../images/model";
 import {
-  externalKey, normalizeExternalId, searchName, STORE_LINKED_PROVIDERS, titleSlug,
+  externalKey, LISTING_LINKED_PROVIDERS, normalizeExternalId, searchName, titleSlug,
   type ExternalId, type IgdbGame, type Provider, type StoreGame, type StoreSource,
 } from "./model";
 
@@ -181,7 +181,7 @@ export async function importIgdbGames(
     SELECT * FROM game_external_ids
     WHERE game_id IN (SELECT value FROM json_each(?)) AND provider <> 'igdb'
       AND provider NOT IN (SELECT value FROM json_each(?))
-  `).bind(JSON.stringify(canonicalIds), JSON.stringify(STORE_LINKED_PROVIDERS)).all<Link>()).results;
+  `).bind(JSON.stringify(canonicalIds), JSON.stringify(LISTING_LINKED_PROVIDERS)).all<Link>()).results;
   const previousByGame = Map.groupBy(previous, (link) => link.game_id);
 
   const imageIds = new Set<string>();

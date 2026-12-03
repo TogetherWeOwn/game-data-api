@@ -1,4 +1,4 @@
-export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical"] as const;
+export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game"] as const;
 /** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
 export const STORE_LINKED_PROVIDERS = ["humble", "fanatical"] as const;
 export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
@@ -6,6 +6,20 @@ export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
 export function isStoreLinkedProvider(value: string): value is StoreLinkedProvider {
   return STORE_LINKED_PROVIDERS.some((provider) => provider === value);
 }
+
+/**
+ * Resellers linked by the Steam app id or title they list (src/catalog/resellerlinks.ts), never
+ * from IGDB.
+ */
+export const RESELLER_LINKED_PROVIDERS = ["gmg", "2game"] as const;
+export type ResellerLinkedProvider = (typeof RESELLER_LINKED_PROVIDERS)[number];
+
+export function isResellerLinkedProvider(value: string): value is ResellerLinkedProvider {
+  return RESELLER_LINKED_PROVIDERS.some((provider) => provider === value);
+}
+
+/** Every provider whose links come from a store's own data, which IGDB imports leave alone. */
+export const LISTING_LINKED_PROVIDERS = [...STORE_LINKED_PROVIDERS, ...RESELLER_LINKED_PROVIDERS] as const;
 export type Provider = (typeof PROVIDERS)[number];
 export type StoreSource = "steam" | "gog";
 export type CatalogSource = StoreSource | "igdb";
@@ -56,13 +70,16 @@ export function searchName(name: string): string {
   return name.normalize("NFKC").trim().toLowerCase();
 }
 
-export function titleSlug(name: string): string {
+/** Longest slug titleSlug makes; longer titles are cut. */
+export const TITLE_SLUG_MAX = 72;
+
+export function titleSlug(name: string, max: number = TITLE_SLUG_MAX): string {
   return name
     .normalize("NFKD")
     .replace(/\p{Mark}/gu, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
-    .slice(0, 72)
+    .slice(0, max)
     .replace(/-$/, "");
 }

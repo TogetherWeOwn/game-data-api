@@ -24,6 +24,14 @@ export interface OfferMeta {
   steamAppId?: string;
 }
 
+/** A reseller's hint toward a catalog game (src/stores/catalog-map.ts). */
+export interface CatalogHint {
+  productId: string;
+  steamAppId?: string;
+  /** A title, or a title slug. */
+  title?: string;
+}
+
 export interface PricedOffer {
   productId: string;
   status: "priced";
@@ -109,6 +117,17 @@ interface AdapterBase {
    * canary has passed for 24 h without a break.
    */
   canary?(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
+  /**
+   * Resellers IGDB has no ids for (GMG, 2Game): what the store tells about a product that can tie
+   * it to a catalog game (a Steam app id, a title or title slug), from a full-sweep listing's
+   * offer meta or the product's stored store slug. Null: nothing to go on.
+   */
+  catalogHint?(productId: string, meta: OfferMeta | undefined, slug: string | null): CatalogHint | null;
+  /**
+   * Stores whose listing carries no slug: the URL that redirects to a product's slug page, and the
+   * slug in that redirect's Location. Read for products without a stored slug (src/prices/slugs.ts).
+   */
+  slugRedirect?: { url(productId: string): string; slugOf(location: string | null): string | null };
   /**
    * Home-line stores: entries the Worker can read itself (an official feed that answers
    * Cloudflare). The ingest reads these directly instead of trusting the collector's copy, and
@@ -255,6 +274,13 @@ export interface PriceSeedMessage {
   scheduledAt: number;
   /** Set on continuation steps: which run, where the step starts, and the claim version it expects. */
   step?: { run: number; listing: "topsellers" | "reviews"; start: number; version: number };
+}
+
+/** Slug redirects to read for products without a stored slug (src/prices/slugs.ts). */
+export interface PriceSlugsMessage {
+  kind: "price.slugs";
+  store: string;
+  productIds: string[];
 }
 
 export interface PriceArchiveMessage {
