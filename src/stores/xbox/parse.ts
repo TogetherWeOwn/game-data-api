@@ -40,7 +40,11 @@ interface CatalogPrice {
  *
  * - No Purchase availability: the store does not sell it here (`unavailable`).
  * - First Purchase availability at 0: free or included only (`no_price`).
- * - Requested ids missing from the response are `unavailable` in this market.
+ * - Requested ids missing from a well-formed response are `unavailable` in this market.
+ * - A product without the availability structure is rejected, never read as unavailable, so a
+ *   template change cannot overwrite real prices. Unrequested and repeated products are ignored.
+ * - The browse template has no sale end; a discount here leaves `saleEndsAt` out so the end the
+ *   HOT listing recorded for the same sale is kept.
  */
 export function parseDisplayCatalog(body: string, productIds: readonly string[], market: XboxMarket): ParseResult {
   const result: ParseResult = { offers: [], rejected: [] };
@@ -53,12 +57,16 @@ export function parseDisplayCatalog(body: string, productIds: readonly string[],
     return result;
   }
 
+  const requested = new Set(productIds);
   const seen = new Set<string>();
   for (const product of products) {
     if (!isRecord(product) || typeof product.ProductId !== "string") {
       continue;
     }
     const productId = product.ProductId;
+    if (!requested.has(productId) || seen.has(productId)) {
+      continue;
+    }
     seen.add(productId);
     const outcome = parseCatalogProduct(productId, product, market);
     if (typeof outcome === "string") {
@@ -80,18 +88,25 @@ function parseCatalogProduct(productId: string, product: Record<string, unknown>
   const title = isRecord(localized) && typeof localized.ProductTitle === "string" ? localized.ProductTitle : "";
   const meta = metaFor(product.ProductKind, title);
 
+  const skus = product.DisplaySkuAvailabilities;
+  if (!Array.isArray(skus)) {
+    return "malformed_availabilities";
+  }
   let price: CatalogPrice | undefined;
-  const skus = Array.isArray(product.DisplaySkuAvailabilities) ? product.DisplaySkuAvailabilities : [];
-  outer: for (const sku of skus) {
-    const availabilities = isRecord(sku) && Array.isArray(sku.Availabilities) ? sku.Availabilities : [];
-    for (const availability of availabilities) {
+  for (const sku of skus) {
+    if (!isRecord(sku) || !Array.isArray(sku.Availabilities)) {
+      return "malformed_availabilities";
+    }
+    for (const availability of sku.Availabilities) {
       if (!isRecord(availability) || !Array.isArray(availability.Actions)) {
-        continue;
+        return "malformed_availabilities";
       }
-      if (availability.Actions.includes("Purchase")) {
+      if (price === undefined && availability.Actions.includes("Purchase")) {
         const management = availability.OrderManagementData;
-        price = isRecord(management) && isRecord(management.Price) ? management.Price : {};
-        break outer;
+        if (!isRecord(management) || !isRecord(management.Price)) {
+          return "malformed_price";
+        }
+        price = management.Price;
       }
     }
   }
@@ -111,7 +126,7 @@ function parseCatalogProduct(productId: string, product: Record<string, unknown>
   }
   // MSRP is the regular price and ListPrice what the store charges now. A ListPrice above MSRP
   // is what the buyer pays, so it becomes the regular price rather than being hidden.
-  const sale = list < msrp ? { major: list, endsAt: null } : null;
+  const sale = list < msrp ? { major: list } : null;
   return pricedOffer(productId, market.currency, Math.max(list, msrp), sale, meta);
 }
 

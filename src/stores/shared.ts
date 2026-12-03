@@ -6,6 +6,12 @@ import type { OfferMeta, PricedOffer } from "../prices/types";
 /** A canary listing page parsing below this share of entries counts as broken (pipeline §4). */
 export const MIN_PARSE_RATE = 0.8;
 
+/**
+ * Defined here, not imported from prices/engine: engine imports every adapter, so an adapter
+ * reading engine's constants at load time would see them before they are initialised (NaN).
+ */
+export const HOUR_MS = 3_600_000;
+
 /** Whole-number discount from minor units; never 0 while the final price is below the initial. */
 export function discountPercent(initialMinor: number, finalMinor: number): number {
   if (finalMinor >= initialMinor || initialMinor === 0) {
@@ -16,13 +22,15 @@ export function discountPercent(initialMinor: number, finalMinor: number): numbe
 
 /**
  * Builds a priced offer from major-unit amounts, or returns the rejection reason.
- * `sale` is the discounted price and its end; null means no discount.
+ * `sale` is the discounted price and its end; null means no discount. A sale whose source does not
+ * report an end (`endsAt` undefined) leaves `saleEndsAt` out, so the engine keeps the end another
+ * source recorded for the same sale instead of clearing it.
  */
 export function pricedOffer(
   productId: string,
   currency: string,
   regularMajor: number,
-  sale: { major: number; endsAt: number | null } | null,
+  sale: { major: number; endsAt?: number | null } | null,
   meta: OfferMeta,
 ): PricedOffer | string {
   const initialMinor = majorToMinor(regularMajor, currency);
@@ -34,16 +42,20 @@ export function pricedOffer(
     return "inconsistent_discount";
   }
   const discounted = saleMinor < initialMinor;
-  return {
+  const offer: PricedOffer = {
     productId,
     status: "priced",
     currency,
     initialMinor,
     finalMinor: saleMinor,
     discountPercent: discountPercent(initialMinor, saleMinor),
-    saleEndsAt: discounted && sale !== null ? sale.endsAt : null,
+    saleEndsAt: discounted && sale !== null ? (sale.endsAt ?? null) : null,
     meta,
   };
+  if (discounted && sale !== null && sale.endsAt === undefined) {
+    delete offer.saleEndsAt;
+  }
+  return offer;
 }
 
 const NAMED_EDITIONS =

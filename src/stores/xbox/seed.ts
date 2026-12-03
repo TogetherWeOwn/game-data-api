@@ -19,6 +19,11 @@ const MAX_SITEMAP_GZ_BYTES = 16 * 1024 * 1024;
 const MAX_SITEMAP_XML_BYTES = 256 * 1024 * 1024;
 /** Below this the sitemaps are treated as broken and the previous list is kept. */
 export const MIN_XBOX_PRODUCTS = 10_000;
+/**
+ * A new list smaller than this share of the previous one is held back: a shard the index stopped
+ * listing, or one that came back as a valid but empty file, would otherwise drop its products.
+ */
+export const MIN_SHARE_OF_PREVIOUS = 0.9;
 
 const SITEMAP_FILE = /<loc>(https:\/\/www\.xbox\.com\/sitemap\/pdp-en-US-sitemap-\d{1,3}\.xml\.gz)<\/loc>/g;
 const PRODUCT_LOC = /<loc>https:\/\/www\.xbox\.com\/en-US\/games\/store\/[^<\/]{0,300}\/([0-9a-zA-Z]{12})<\/loc>/g;
@@ -37,11 +42,14 @@ export function parseSitemapIndex(xml: string): string[] {
 export class SitemapIdScanner {
   private tail = "";
   readonly ids = new Set<string>();
+  /** Product entries read so far, repeats included; lets a caller see an empty shard. */
+  matches = 0;
 
   push(text: string): void {
     const buffer = this.tail + text;
     let consumed = 0;
     for (const match of buffer.matchAll(PRODUCT_LOC)) {
+      this.matches += 1;
       this.ids.add(match[1].toUpperCase());
       consumed = (match.index ?? 0) + match[0].length;
     }
@@ -65,43 +73,56 @@ async function fetchOk(fetcher: Fetcher, url: string): Promise<Response> {
   return response;
 }
 
+/** Passes bytes through, failing as soon as more than `limit` have gone by. */
+function byteCap(limit: number): TransformStream<Uint8Array, Uint8Array> {
+  let total = 0;
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      total += chunk.byteLength;
+      if (total > limit) {
+        throw new FetchFailure("body_too_large", false);
+      }
+      controller.enqueue(chunk);
+    },
+  });
+}
+
+// workers-types declares these streams' writable sides as BufferSource; bytes are fine.
+function gunzip(): TransformStream<Uint8Array, Uint8Array> {
+  return new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>;
+}
+function decodeText(): TransformStream<Uint8Array, string> {
+  return new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>;
+}
+
 async function readIndex(fetcher: Fetcher): Promise<string[]> {
   const response = await fetchOk(fetcher, XBOX_SITEMAP_INDEX);
-  const text = await response.text();
-  if (text.length > MAX_INDEX_BYTES) {
-    throw new FetchFailure("body_too_large", false);
+  if (response.body === null) {
+    throw new FetchFailure("empty_body", false);
   }
-  return parseSitemapIndex(text);
+  const reader = response.body.pipeThrough(byteCap(MAX_INDEX_BYTES)).pipeThrough(decodeText()).getReader();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return parseSitemapIndex(text);
+    }
+    text += value;
+  }
 }
 
 /** Streams one gzipped sitemap into the scanner without holding the XML in memory. */
 export async function scanSitemap(body: ReadableStream<Uint8Array>, scanner: SitemapIdScanner): Promise<void> {
-  let gzBytes = 0;
-  let xmlBytes = 0;
-  const counted = body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        gzBytes += chunk.byteLength;
-        if (gzBytes > MAX_SITEMAP_GZ_BYTES) {
-          throw new FetchFailure("body_too_large", false);
-        }
-        controller.enqueue(chunk);
-      },
-    }),
-  );
-  // workers-types declares these streams' writable sides as BufferSource; bytes are fine.
-  const gunzip = new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>;
-  const decode = new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>;
-  const reader = counted.pipeThrough(gunzip).pipeThrough(decode).getReader();
+  const reader = body
+    .pipeThrough(byteCap(MAX_SITEMAP_GZ_BYTES))
+    .pipeThrough(gunzip())
+    .pipeThrough(byteCap(MAX_SITEMAP_XML_BYTES))
+    .pipeThrough(decodeText())
+    .getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
       return;
-    }
-    xmlBytes += value.length;
-    if (xmlBytes > MAX_SITEMAP_XML_BYTES) {
-      await reader.cancel();
-      throw new FetchFailure("body_too_large", false);
     }
     scanner.push(value);
   }
@@ -113,30 +134,42 @@ export type XboxSeedOutcome =
 
 /**
  * Builds the Xbox product list from the sitemaps and publishes it as the store's manifest, in
- * the same shape and places as the Steam seed. A failed or short read keeps the previous list.
+ * the same shape and places as the Steam seed. A failed read, a shard with no products, a list
+ * under MIN_XBOX_PRODUCTS or one much smaller than the previous list keeps the previous list.
  */
 export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now: () => number): Promise<XboxSeedOutcome> {
   const scanner = new SitemapIdScanner();
   const files = await readIndex(fetcher);
+  const fail = (signal: string): XboxSeedOutcome => {
+    console.warn({ event: "price_seed_failed", store: "xbox", signal, found: scanner.ids.size, files: files.length });
+    return { result: "failed", signal, products: scanner.ids.size };
+  };
   for (const url of files) {
     const response = await fetchOk(fetcher, url);
     if (response.body === null) {
       throw new FetchFailure("empty_body", false);
     }
+    const before = scanner.matches;
     try {
       await scanSitemap(response.body, scanner);
     } catch (error) {
       throw error instanceof FetchFailure ? error : new FetchFailure("sitemap_unreadable", false);
     }
+    if (scanner.matches === before) {
+      return fail("empty_shard");
+    }
   }
   if (scanner.ids.size < MIN_XBOX_PRODUCTS) {
-    console.warn({ event: "price_seed_too_small", store: "xbox", found: scanner.ids.size, files: files.length });
-    return { result: "failed", signal: "too_small", products: scanner.ids.size };
+    return fail("too_small");
   }
 
-  const generatedAt = now();
   const previous = await env.DATA.get(manifestKey("xbox"));
   const previousManifest = previous === null ? null : await previous.json<Partial<ProductManifest>>();
+  const previousCount = Array.isArray(previousManifest?.productIds) ? previousManifest.productIds.length : 0;
+  if (scanner.ids.size < previousCount * MIN_SHARE_OF_PREVIOUS) {
+    return fail("shrunk");
+  }
+  const generatedAt = now();
   const manifest: ProductManifest = {
     store: "xbox",
     generatedAt,

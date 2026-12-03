@@ -1,6 +1,5 @@
-import { HOUR_MS } from "../../prices/engine";
 import type { BatchAdapter, CanaryResult, PlanEntry, PricedOffer, Region } from "../../prices/types";
-import { MIN_PARSE_RATE } from "../shared";
+import { HOUR_MS, MIN_PARSE_RATE } from "../shared";
 import { parseDisplayCatalog, parseEmeraldBrowse } from "./parse";
 import {
   DISPLAYCATALOG_MAX_BATCH,
@@ -57,6 +56,10 @@ export const xboxAdapter = {
     const sentSkip = entrySkip(entry);
     const continuation =
       position === null || sentSkip === null ? null : nextContinuation(page.continuation, position.page, sentSkip);
+    if (continuation === "page_cap") {
+      // Reported as an anomaly so the runner's health record shows it; the chain stops here.
+      return { offers: page.offers, rejected: [...page.rejected, { productId: "*", reason: "page_cap" }], total: page.total };
+    }
     const next =
       position !== null && continuation !== null ? [emeraldBrowseEntry(position.listing, market, continuation)] : undefined;
     return { offers: page.offers, rejected: page.rejected, total: page.total, next };
@@ -82,7 +85,7 @@ export const xboxAdapter = {
     } else {
       storeCalls += 1;
       const body = await read({ key: `xbox:canary:dc:${hot.productId}`, url: displayCatalogUrl([hot.productId], US) });
-      const check = parseDisplayCatalog(body, [hot.productId], US).offers[0];
+      const check = parseDisplayCatalog(body, [hot.productId], US).offers.find((offer) => offer.productId === hot.productId);
       if (check?.status !== "priced" || check.initialMinor !== hot.initialMinor || check.finalMinor !== hot.finalMinor) {
         failures.push(`${hot.productId}: listing ${hot.initialMinor}/${hot.finalMinor}, displaycatalog ${JSON.stringify(check)}`);
       }

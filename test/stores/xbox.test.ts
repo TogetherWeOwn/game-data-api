@@ -12,6 +12,7 @@ import {
   displayCatalogUrl,
   emeraldBrowseEntry,
   emeraldEntryPage,
+  EMERALD_MAX_PAGES,
   entrySkip,
   nextContinuation,
   fullRefreshRequestCount,
@@ -45,7 +46,8 @@ describe("Xbox emerald plan", () => {
     const ct = token({ HasMore: true, SkipCount: 58, TotalCount: 2769, PreviousPageProductIds: ["9NJ6F163VF8C"] });
     const next = nextContinuation(ct, 1, 29);
     expect(next).toEqual({ page: 2, token: ct });
-    const entry = emeraldBrowseEntry("sale", US, next ?? undefined);
+    expect(next).not.toBe("page_cap");
+    const entry = emeraldBrowseEntry("sale", US, next === null || next === "page_cap" ? undefined : next);
     expect(entry.key).toBe("xbox:sale:us:p2");
     expect(body(entry).EncodedCT).toBe(ct);
     expect(entrySkip(entry)).toBe(58);
@@ -58,6 +60,19 @@ describe("Xbox emerald plan", () => {
     expect(nextContinuation(token({ HasMore: true, SkipCount: 25, TotalCount: 2769 }), 5, 125)).toBeNull();
     expect(nextContinuation(token({ HasMore: true, SkipCount: 125, TotalCount: 2769 }), 5, 125)).toBeNull();
     expect(nextContinuation("not base64 json", 0, 0)).toBeNull();
+    // 1e999 parses to Infinity: not a count.
+    expect(nextContinuation(btoa('{"HasMore":true,"SkipCount":50,"TotalCount":1e999}'), 1, 25)).toBeNull();
+    expect(nextContinuation(token({ HasMore: true, SkipCount: 50.5, TotalCount: 2769 }), 1, 25)).toBeNull();
+  });
+
+  it("stops a chain at the page cap instead of following it", () => {
+    const ct = token({ HasMore: true, SkipCount: 10_100, TotalCount: 50_000 });
+    expect(nextContinuation(ct, EMERALD_MAX_PAGES - 1, 10_000)).toBe("page_cap");
+    const entry = emeraldBrowseEntry("sale", US, { page: EMERALD_MAX_PAGES - 1, token: token({ HasMore: true, SkipCount: 10_000, TotalCount: 50_000 }) });
+    const page = { ...saleUs, channels: { BROWSE: { ...saleUs.channels.BROWSE, encodedCT: ct } } };
+    const result = xboxAdapter.parseHotListing(JSON.stringify(page), US, entry);
+    expect(result.next).toBeUndefined();
+    expect(result.rejected).toContainEqual({ productId: "*", reason: "page_cap" });
     expect(nextContinuation(undefined, 0, 0)).toBeNull();
   });
 
@@ -133,6 +148,9 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
 
   it("takes the public price, not the member-only EA Play offer listed after it", () => {
     expect(byId.get("9NJ6F163VF8C")).toMatchObject({ initialMinor: 6999, finalMinor: 3499, discountPercent: 50 });
+    // No sale end in this source: left out so the engine keeps the one the HOT listing recorded.
+    expect(byId.get("9NJ6F163VF8C")).not.toHaveProperty("saleEndsAt");
+    expect(byId.get("9PN8DW2WTFF8")).toHaveProperty("saleEndsAt", null);
     expect(byId.get("9PN8DW2WTFF8")).toMatchObject({ initialMinor: 9999, meta: { edition: "Ultimate Edition" } });
   });
 
@@ -142,6 +160,30 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
     expect(byId.get("9PNJXVCVWD4K")?.status).toBe("unavailable");
     expect(byId.get("9ZZZZZZZZZZZ")).toEqual({ productId: "9ZZZZZZZZZZZ", status: "unavailable" });
     expect(rejected).toEqual([]);
+  });
+
+  it("rejects a product without its availability structure instead of calling it unavailable", () => {
+    const products = [
+      { ProductId: "9NJ6F163VF8C" },
+      { ProductId: "9PN8DW2WTFF8", DisplaySkuAvailabilities: [{ Availabilities: [{ Actions: ["Purchase"] }] }] },
+      { ProductId: "BQW8C3BW2FR8", DisplaySkuAvailabilities: [{}] },
+    ];
+    const result = parseDisplayCatalog(JSON.stringify({ Products: products }), products.map((p) => p.ProductId), US);
+    expect(result.offers).toEqual([]);
+    expect(result.rejected).toEqual([
+      { productId: "9NJ6F163VF8C", reason: "malformed_availabilities" },
+      { productId: "9PN8DW2WTFF8", reason: "malformed_price" },
+      { productId: "BQW8C3BW2FR8", reason: "malformed_availabilities" },
+    ]);
+  });
+
+  it("ignores products it did not ask for and repeats", () => {
+    const madden = catalogUs.Products.find((p) => p.ProductId === "9NJ6F163VF8C");
+    const gta = catalogUs.Products.find((p) => p.ProductId === "9PN8DW2WTFF8");
+    const body = JSON.stringify({ Products: [gta, madden, { ...madden, DisplaySkuAvailabilities: [] }] });
+    const result = parseDisplayCatalog(body, ["9NJ6F163VF8C"], US);
+    expect(result.offers).toHaveLength(1);
+    expect(result.offers[0]).toMatchObject({ productId: "9NJ6F163VF8C", finalMinor: 3499 });
   });
 
   it("keeps yen whole and rejects a body that is not a catalog response", () => {

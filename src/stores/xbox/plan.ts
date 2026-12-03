@@ -152,15 +152,21 @@ export function entrySkip(entry: PlanEntry): number | null {
     return 0;
   }
   const skip = decodeContinuation(token)?.SkipCount;
-  return typeof skip === "number" ? skip : null;
+  return Number.isSafeInteger(skip) ? (skip as number) : null;
 }
 
 /**
- * The continuation to follow after a page that was asked for with `sentSkip` as page `page`, or
- * null when the listing is done or the token would not move forward below the total (a wrapped or
- * garbled token).
+ * Most pages one listing sweep follows (10,000 products). The US sale listing is ~111 pages and
+ * Game Pass ~41, so reaching this means the listing misbehaves; it is reported, not followed.
  */
-export function nextContinuation(token: unknown, page: number, sentSkip: number): EmeraldContinuation | null {
+export const EMERALD_MAX_PAGES = 400;
+
+/**
+ * The continuation to follow after a page that was asked for with `sentSkip` as page `page`:
+ * null when the listing is done or the token would not move forward below the total (a wrapped or
+ * garbled token), `"page_cap"` when it would pass EMERALD_MAX_PAGES.
+ */
+export function nextContinuation(token: unknown, page: number, sentSkip: number): EmeraldContinuation | "page_cap" | null {
   const decoded = decodeContinuation(token);
   if (decoded === null) {
     return null;
@@ -168,12 +174,15 @@ export function nextContinuation(token: unknown, page: number, sentSkip: number)
   const { HasMore, SkipCount, TotalCount } = decoded;
   if (
     HasMore !== true ||
-    typeof SkipCount !== "number" ||
-    typeof TotalCount !== "number" ||
-    SkipCount <= sentSkip ||
-    SkipCount >= TotalCount
+    !Number.isSafeInteger(SkipCount) ||
+    !Number.isSafeInteger(TotalCount) ||
+    (SkipCount as number) <= sentSkip ||
+    (SkipCount as number) >= (TotalCount as number)
   ) {
     return null;
+  }
+  if (page + 1 >= EMERALD_MAX_PAGES) {
+    return "page_cap";
   }
   return { page: page + 1, token: token as string };
 }

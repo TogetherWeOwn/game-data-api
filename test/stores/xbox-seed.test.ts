@@ -102,6 +102,42 @@ describe("Xbox seed", () => {
     expect(await env.DATA.head("manifests/xbox/2026-12-04.json")).toBeNull();
   });
 
+  it("holds back a list with an empty shard", async () => {
+    const result = await seedXboxFromSitemaps(
+      env,
+      fetcherFor({
+        "https://www.xbox.com/sitemap/pdp-en-US-sitemap-0.xml.gz": bigSitemap(MIN_XBOX_PRODUCTS + 10),
+        "https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz": "<html>Service unavailable</html>",
+      }),
+      () => Date.UTC(2026, 11, 5),
+    );
+    expect(result).toMatchObject({ result: "failed", signal: "empty_shard" });
+    expect(await env.DATA.head("manifests/xbox/2026-12-05.json")).toBeNull();
+  });
+
+  it("holds back a list much smaller than the previous one", async () => {
+    const seed = (count: number, day: number) =>
+      seedXboxFromSitemaps(
+        env,
+        fetcherFor({
+          "https://www.xbox.com/sitemap/pdp-en-US-sitemap-0.xml.gz": bigSitemap(count),
+          "https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz": pdpXml,
+        }),
+        () => Date.UTC(2026, 11, day),
+      );
+    expect(await seed(13_000, 6)).toMatchObject({ result: "done", products: 13_003 });
+    // 10,503 is above the floor but under 90% of 13,003.
+    expect(await seed(10_500, 7)).toMatchObject({ result: "failed", signal: "shrunk" });
+    expect(await env.DATA.head("manifests/xbox/2026-12-07.json")).toBeNull();
+  });
+
+  it("refuses an oversized index without buffering it", async () => {
+    const huge = `<sitemapindex>${"x".repeat(3 * 1024 * 1024)}</sitemapindex>`;
+    await expect(seedXboxFromSitemaps(env, async () => new Response(huge), () => 0)).rejects.toMatchObject({
+      signal: "body_too_large",
+    });
+  });
+
   it("fails the run on a missing sitemap file instead of publishing a partial list", async () => {
     await expect(seedXboxFromSitemaps(env, fetcherFor({}), () => 0)).rejects.toBeInstanceOf(FetchFailure);
   });
