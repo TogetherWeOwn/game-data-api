@@ -55,14 +55,14 @@ function parseProduct(product: Record<string, unknown>, region: Region): Offer |
  * Reads one listing page. Page 1 reports the listing's page count, and its `next` is every
  * further page. A page without its model is an error, not an empty listing.
  */
-export function parseListingPage(html: string, region: Region, sweep: SweepKind, page: number): ParseResult & { total: number; next: PlanEntry[] } {
+export function parseListingPage(html: string, region: Region, sweep: SweepKind, page: number): ParseResult & { total?: number; next: PlanEntry[] } {
   const model = pageModel(html);
   const paging = model !== null && isRecord(model.PagingFilteringContext) ? model.PagingFilteringContext : null;
-  if (model === null || paging === null || !Array.isArray(model.Products)) throw new Error("dreamgame page without its catalog model");
+  if (model === null || paging === null || !Array.isArray(model.Products)) throw new FetchFailure("dreamgame page without its catalog model", true);
   const totalItems = paging.TotalItems;
   const totalPages = paging.TotalPages;
   if (typeof totalItems !== "number" || !Number.isSafeInteger(totalItems) || typeof totalPages !== "number" || !Number.isSafeInteger(totalPages) || totalPages > MAX_PAGES) {
-    throw new Error("dreamgame page without a page count");
+    throw new FetchFailure("dreamgame page without a page count", true);
   }
   // The page count must follow from the item count at the page size the store says it uses, or
   // the planned pages would skip part of the listing.
@@ -70,7 +70,7 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
     // Fixed text and validated numbers only: no upstream field reaches the signal.
     throw new FetchFailure(`dreamgame paging ${totalItems} items in ${totalPages} pages, not pages of ${PAGE_SIZE}`, true);
   }
-  if (paging.PageNumber !== page) throw new Error(`dreamgame page ${page} answered as another page`);
+  if (paging.PageNumber !== page) throw new FetchFailure(`dreamgame page ${page} answered as another page`, true);
   if (model.Products.length > PAGE_SIZE) throw new FetchFailure(`dreamgame page with ${model.Products.length} products`, true);
   // A page inside the listing's count that lists nothing is a block or a broken render, not an empty listing.
   if (model.Products.length === 0 && page <= totalPages) throw new FetchFailure(`dreamgame page ${page} empty in a listing of ${totalItems}`, true);
@@ -83,5 +83,8 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
     else if (!offers.has(parsed.productId)) offers.set(parsed.productId, parsed);
   }
   const next = page === 1 ? Array.from({ length: Math.max(0, totalPages - 1) }, (_, index) => pageEntry(region, sweep, index + 2)) : [];
+  // A page past the listing's end (it shrank during the sweep) is empty by right: without a total,
+  // so the runner does not read it as a page emptied by a block.
+  if (model.Products.length === 0) return { offers: [], rejected: [], next: [] };
   return { offers: [...offers.values()], rejected, total: totalItems, next };
 }

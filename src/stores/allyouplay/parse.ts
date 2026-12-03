@@ -19,10 +19,10 @@ export interface AllyouplayKey {
 /** The site's Algolia config: `SecuredApiKey` and its expiry (unix seconds). */
 export function parseKeyResponse(body: string): AllyouplayKey {
   const value = parseJson(body);
-  if (!isRecord(value)) throw new Error("allyouplay key response is not JSON");
+  if (!isRecord(value)) throw new FetchFailure("allyouplay key response is not JSON", true);
   const key = value.SecuredApiKey;
   if (typeof key !== "string" || !/^[A-Za-z0-9+/=]{40,4000}$/.test(key) || typeof value.SecuredApiKeyValidUntil !== "number") {
-    throw new Error("allyouplay key response without a key");
+    throw new FetchFailure("allyouplay key response without a key", true);
   }
   return { key, validUntil: value.SecuredApiKeyValidUntil };
 }
@@ -56,7 +56,7 @@ function parseHit(hit: Record<string, unknown>, region: Region): Offer | { produ
 
 /** Reads one page of hits, keeping the first record of a product a page repeats. */
 export function parseHits(hits: unknown, region: Region): ParseResult {
-  if (!Array.isArray(hits)) throw new Error("allyouplay result without hits");
+  if (!Array.isArray(hits)) throw new FetchFailure("allyouplay result without hits", true);
   const offers = new Map<string, Offer>();
   const rejected: ParseResult["rejected"] = [];
   for (const raw of hits) {
@@ -96,7 +96,7 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry, swe
   const response = parseJson(body);
   const results = isRecord(response) ? response.results : undefined;
   if (!Array.isArray(sent.requests) || !Array.isArray(results) || results.length !== sent.requests.length) {
-    throw new Error("allyouplay multi-query response does not match its request");
+    throw new FetchFailure("allyouplay multi-query response does not match its request", true);
   }
   const offers = new Map<string, Offer>();
   const rejected: ParseResult["rejected"] = [];

@@ -135,6 +135,7 @@ describe("allyouplay parse", () => {
 
   it("throws on a response that does not match its request", () => {
     expect(() => parseQueries(JSON.stringify({ results: [] }), us, sliceEntry(0), "full")).toThrow(/does not match/);
+    expect(() => parseQueries(JSON.stringify({ results: [] }), us, sliceEntry(0), "full")).toThrow(FetchFailure);
   });
 });
 

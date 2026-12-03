@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
-import type { PlanEntry } from "../../src/prices/types";
+import { FetchFailure, type PlanEntry } from "../../src/prices/types";
 import { classifyDreamgame, dreamgameAdapter, dreamgameCanary } from "../../src/stores/dreamgame/adapter";
 import { pageModel, parseListingPage } from "../../src/stores/dreamgame/parse";
 import { DREAMGAME_REGIONS, entryKind } from "../../src/stores/dreamgame/plan";
@@ -61,10 +61,14 @@ describe("dreamgame parse", () => {
     const euro = deals.replace('"Price": "$47.99"', '"Price": "47,99 €"');
     expect(parseListingPage(euro, us, "hot", 1).rejected).toEqual([{ productId: "69f9e12eb34db7b3e9b5cf9c", reason: "currency_mismatch" }]);
     expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(/without its catalog model/);
+    expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(FetchFailure);
     expect(() => parseListingPage(deals, us, "hot", 2)).toThrow(/^dreamgame page 2 answered as another page$/);
     expect(pageModel(deals)!.Name).toBe("Dream Deals™");
     const emptied = deals.replace(/"Products": \[.*\], "Id"/s, '"Products": [], "Id"');
     expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(/page 1 empty in a listing of 370/);
+    // The listing shrank during the sweep: a page past its new end is empty by right, without a total.
+    const shrunk = emptied.replace('"TotalItems": 370', '"TotalItems": 24').replace('"TotalPages": 16', '"TotalPages": 1').replace('"PageNumber": 1', '"PageNumber": 2');
+    expect(parseListingPage(shrunk, us, "hot", 2)).toEqual({ offers: [], rejected: [], next: [] });
     // The page count must follow from the item count, or planned pages would skip products.
     expect(() => parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1)).toThrow(/370 items in 0 pages, not pages of 24/);
     expect(() => parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);

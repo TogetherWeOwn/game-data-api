@@ -24,8 +24,8 @@ export async function dreamgameCanary(read: (entry: PlanEntry) => Promise<string
   const deals = parseListingPage(await read(pageEntry(us, "hot", 1)), us, "hot", 1);
   const games = parseListingPage(await read(pageEntry(us, "full", 1)), us, "full", 1);
   const discounted = deals.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.finalMinor < offer.initialMinor);
-  if (deals.total < CANARY_MIN_DEALS) failures.push(`only ${deals.total} deals`);
-  if (games.total < CANARY_MIN_GAMES) failures.push(`only ${games.total} games`);
+  if ((deals.total ?? 0) < CANARY_MIN_DEALS) failures.push(`only ${deals.total ?? 0} deals`);
+  if ((games.total ?? 0) < CANARY_MIN_GAMES) failures.push(`only ${games.total ?? 0} games`);
   if (discounted.length < CANARY_MIN_DISCOUNTED) failures.push(`only ${discounted.length} discounted prices on deals page 1`);
   const priced = games.offers.filter((offer) => offer.status === "priced").length;
   if (priced < CANARY_MIN_PRICED) failures.push(`only ${priced} priced games on games page 1`);
