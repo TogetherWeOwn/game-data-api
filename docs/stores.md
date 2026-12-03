@@ -10,12 +10,12 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 | Store | CheapShark | ITAD | gg.deals | Store id | Status |
 |---|---|---|---|---|---|
-| AllYouPlay | yes | yes | yes | `allyouplay` | queue STORES-B |
+| AllYouPlay | yes | yes | yes | `allyouplay` | have |
 | Amazon (PC digital) | inactive |  | yes | `amazon` | queue STORES-D |
 | Battle.net (Blizzard Shop) | inactive | yes | yes | `battlenet` | have |
 | Discover Games Store |  |  | yes | `discover` | queue STORES-D |
-| DLGamer | inactive | yes |  | `dlgamer` | queue STORES-B |
-| DreamGame | yes | yes | yes | `dreamgame` | queue STORES-B |
+| DLGamer | inactive | yes |  | `dlgamer` | no route³ |
+| DreamGame | yes | yes | yes | `dreamgame` | have (USD only²) |
 | EA app / EA Store (was Origin) | inactive | yes | yes | `ea` | have |
 | Epic Games Store | yes | yes | yes | `epic` | have |
 | Fanatical | yes | yes | yes | `fanatical` | have |
@@ -24,7 +24,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | 2Game | inactive |  |  | `2game` | have |
 | GameBillet | yes | yes | yes | `gamebillet` | queue STORES-A |
 | GamersGate | yes | yes | yes | `gamersgate` | queue STORES-A |
-| Gamesload | inactive | yes | yes | `gamesload` | queue STORES-B |
+| Gamesload | inactive | yes | yes | `gamesload` | no route⁴ |
 | Gamesplanet DE |  | yes | yes | `gamesplanet` | queue STORES-A |
 | Gamesplanet FR |  | yes | yes | `gamesplanet` | queue STORES-A |
 | Gamesplanet UK |  | yes | yes | `gamesplanet` | queue STORES-A |
@@ -55,6 +55,12 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | ZOOM Platform |  | yes |  | `zoom` | queue STORES-D |
 
 ¹ CheapShark lists Gamesplanet as a single store; the four regional Gamesplanet storefronts are separate rows here, as ITAD and gg.deals list them. They are one store id, `gamesplanet`, with regions `us`, `gb`, `de` and `fr`.
+
+² DreamGame prices in the reader's country currency, and its only switch (`/changecurrency`) is disallowed by its robots.txt, so only the home line's own region (US, USD) is read.
+
+³ DLGamer (checked 2026-12-03): no feed, API or public search JSON (its search API needs a server token). Its pages, read on the home line, show every product out of stock, publish no regular price (only the sale price and a percentage), keep discounts flagged after their end dates, and fix the currency by the reader's IP. Revisit if a European home-line read shows stock, or DLGamer offers a priced feed.
+
+⁴ Gamesload (checked 2026-12-03): every path, sitemap and API URL answers 503 "This site is currently under maintenance", and has since 2026-10-21.
 
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
 
