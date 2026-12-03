@@ -110,6 +110,7 @@ it("activates on the next day, streams all three CSVs and writes only changed me
   await importIgdbGames(env.DB, [
     { ...known, metadata: { ...known.metadata, ...{
       cover_image_id: "co123", screenshot_image_ids: ["shot123"], summary: "API summary",
+      igdb_game_url: "https://www.igdb.com/games/the-witcher-3-wild-hunt",
     } } },
     { ...known, external_id: "3457", name: "Newer API title, fixed", external_ids: [] },
     { ...known, external_id: "3458", name: "Unchanged", metadata: { ...known.metadata, first_release_date: 0 }, external_ids: [] },
@@ -136,6 +137,7 @@ it("activates on the next day, streams all three CSVs and writes only changed me
   expect(JSON.parse(game!.display_metadata!)).toEqual({
     first_release_date: 1_431_993_600, genres: ["Adventure", "Role-playing (RPG)"], platforms: ["PC (Microsoft Windows)"],
     cover_image_id: "co123", screenshot_image_ids: ["shot123"], summary: "API summary",
+    igdb_game_url: "https://www.igdb.com/games/the-witcher-3-wild-hunt",
   });
   const { results: images } = await env.DB.prepare("SELECT image_id FROM catalog_image_ids ORDER BY image_id").all();
   expect(images).toEqual([{ image_id: "co123" }, { image_id: "shot123" }]);
@@ -218,6 +220,10 @@ it("rejects malformed rows and lookup files before creating catalog identities",
   const noNames = new Map<number, string>();
   const valid = { id: "1", name: "Game", first_release_date: "2020-12-01T12:00:00.500Z", genres: "5", platforms: "null" };
   expect(dumpGame(valid, noNames, noNames).metadata).toEqual({ first_release_date: 1_606_824_000, genres: [], platforms: [] });
+  const gameUrl = "https://www.igdb.com/games/fixture-game";
+  expect(dumpGame({ ...valid, url: gameUrl }, noNames, noNames).metadata).toHaveProperty("igdb_game_url", gameUrl);
+  expect(dumpGame({ ...valid, url: "https://example.com/games/fixture-game" }, noNames, noNames).metadata)
+    .not.toHaveProperty("igdb_game_url");
   for (const bad of [{ id: "0" }, { first_release_date: "not a date" }, { first_release_date: "2020-99-99 00:00:00" }]) {
     expect(() => dumpGame({ ...valid, ...bad }, noNames, noNames)).toThrow("invalid_igdb_dump_csv");
   }
