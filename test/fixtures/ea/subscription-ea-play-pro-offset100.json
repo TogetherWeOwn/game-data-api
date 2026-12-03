@@ -1,0 +1,140 @@
+{
+ "items": [
+  {
+   "slug": "wing-commander-2-vengeance-of-the-kilrathi-35th-anniversary-edition",
+   "title": "Wing Commander™ II: Vengeance of the Kilrathi: 35th Anniversary Edition",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$9.99",
+    "displayTotalWithDiscount": "$9.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "wing-commander-2-vengeance-of-the-kilrathi"
+  },
+  {
+   "slug": "wing-commander-3-heart-of-the-tiger-30th-anniversary",
+   "title": "Wing Commander™ III: Heart of the Tiger: 30th Anniversary Edition",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$9.99",
+    "displayTotalWithDiscount": "$9.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "wing-commander-3-heart-of-the-tiger"
+  },
+  {
+   "slug": "wing-commander-35th-anniversary-edition",
+   "title": "Wing Commander™: 35th Anniversary Edition",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$9.99",
+    "displayTotalWithDiscount": "$9.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "wing-commander"
+  },
+  {
+   "slug": "wing-commander-academy",
+   "title": "Wing Commander™: Academy",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$4.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "wing-commander-academy"
+  },
+  {
+   "slug": "wing-commander-armada",
+   "title": "Wing Commander™: Armada",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$4.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "wing-commander-armada"
+  },
+  {
+   "slug": "wing-commander-privateer",
+   "title": "Wing Commander™: Privateer",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$4.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "wing-commander-privateer"
+  },
+  {
+   "slug": "wing-commander-privateer-2-the-darkening-30th-anniversary-edition",
+   "title": "Privateer™ 2: The Darkening: 30th Anniversary Edition\n",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$9.99",
+    "displayTotalWithDiscount": "$9.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "privateer-2-the-darkening-pc-ww"
+  },
+  {
+   "slug": "wing-commander-prophecy-30th-anniversary-edition",
+   "title": "Wing Commander™ Prophecy: 30th Anniversary Edition",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$9.99",
+    "displayTotalWithDiscount": "$9.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "wing-commander-5-prophecy-gold-edition"
+  },
+  {
+   "slug": "wing-commander-strike-commander",
+   "title": "Strike Commander™\n",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$4.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "wing-commander",
+   "tier": "Tier4",
+   "releaseDate": "2026-11-05T18:00:00.000Z",
+   "externalSystemSlug": "strike-commander"
+  }
+ ],
+ "totalItems": 109
+}

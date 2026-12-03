@@ -1,0 +1,159 @@
+{
+ "slug": "apex-legends",
+ "name": "Apex Legends",
+ "isFreeToPlay": true,
+ "isPreorder": false,
+ "isPurchasableGame": true,
+ "promotions": [
+  {
+   "type": {
+    "slug": "advertising",
+    "name": "Advertising"
+   },
+   "title": "APEX LEGENDS™",
+   "subtitle": null,
+   "media": {
+    "type": "Image",
+    "name": "Apex Legends homepage hero",
+    "description": null,
+    "alternateText": "Apex Legends homepage hero",
+    "ar1X1": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg?im=AspectCrop=(1,1),xPosition=0.4140625,yPosition=0.33984375",
+    "ar2X1": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg?im=AspectCrop=(2,1),xPosition=0.4140625,yPosition=0.33984375",
+    "ar2X3": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg?im=AspectCrop=(2,3),xPosition=0.4140625,yPosition=0.33984375",
+    "ar3X1": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg?im=AspectCrop=(3,1),xPosition=0.4140625,yPosition=0.33984375",
+    "ar3X4": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg?im=AspectCrop=(3,4),xPosition=0.4140625,yPosition=0.33984375",
+    "ar4X3": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg",
+    "ar9X16": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg?im=AspectCrop=(9,16),xPosition=0.4140625,yPosition=0.33984375",
+    "ar16X9": "https://drop-assets.ea.com/images/4fsyjLMi8DxrRRHvmDrNPV/8f77c5e8f2aa371cc419fd9cfb4c9c4e/Apex_S31_Godzilla-Keyart-4x3.jpg?im=AspectCrop=(16,9),xPosition=0.4140625,yPosition=0.33984375"
+   },
+   "link": {
+    "name": "Learn More",
+    "url": "/games/apex-legends/apex-legends/news/street-fighter-6-event",
+    "showThirdPartyWarning": false
+   },
+   "tagline": null,
+   "mediaImage": null,
+   "mediaVideo": {
+    "name": "Apex Legends: Breach Hero Video",
+    "version": {
+     "url": "https://drop-assets.ea.com/videos/5HLMPABNbUr7pV5kLvRolo/dd9a24f2f3959df64f07277e21f0120c/Apex_S28-Gameplay_16x9.mp4",
+     "title": "Apex Legends: Breach Hero video",
+     "description": null,
+     "thumbnail": null,
+     "rating": null
+    },
+    "coverImage": {
+     "type": "Image",
+     "name": "Apex Legends Breach Gameplay Trailer thumbnail",
+     "description": null,
+     "alternateText": "Thumbnail for the gameplay trailer for Apex Legends™: Breach.",
+     "ar1X1": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(1,1),xPosition=0.5057291666666667,yPosition=0.5203703703703704",
+     "ar2X1": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(2,1),xPosition=0.5057291666666667,yPosition=0.5203703703703704",
+     "ar2X3": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(2,3),xPosition=0.5057291666666667,yPosition=0.5203703703703704",
+     "ar3X1": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(3,1),xPosition=0.5057291666666667,yPosition=0.5203703703703704",
+     "ar3X4": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(3,4),xPosition=0.5057291666666667,yPosition=0.5203703703703704",
+     "ar4X3": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(4,3),xPosition=0.5057291666666667,yPosition=0.5203703703703704",
+     "ar9X16": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(9,16),xPosition=0.5057291666666667,yPosition=0.5203703703703704",
+     "ar16X9": "https://drop-assets.ea.com/images/6DmUcqQowjG11HbALSIk9n/562429e95ecccc97bf9227116d4c1e6e/Copy_of_Apex_S28_Gameplay_Trailer_Thumbnail_3840x2160.jpg?im=AspectCrop=(16,9),xPosition=0.5057291666666667,yPosition=0.5203703703703704"
+    },
+    "publishingDate": "2026-02-03T00:00:00.000-07:00",
+    "videoType": "Mp4"
+   },
+   "logo": null,
+   "body": "\nSURVIVE THE MONSTER, OR BECOME A MONSTER in the The Apex Legends | Godzilla Event.\n",
+   "endDate": null,
+   "hasBuyFlow": null,
+   "theme": null,
+   "videoPlayLabel": null
+  }
+ ],
+ "editions": [
+  {
+   "slug": "standard",
+   "name": "Apex Legends Standard Edition",
+   "price": {
+    "displayTotal": "$0.00",
+    "displayTotalWithDiscount": "$0.00",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "checkoutId": "Origin.OFR.50.0002694",
+   "isFree": true
+  }
+ ],
+ "platformDetails": [
+  {
+   "slug": "EA-APP",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition",
+     "price": {
+      "displayTotal": "$0.00",
+      "displayTotalWithDiscount": "$0.00",
+      "discountPercentage": 0,
+      "currency": "USD"
+     },
+     "checkoutId": "Origin.OFR.50.0002694"
+    }
+   ]
+  },
+  {
+   "slug": "steam",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    }
+   ]
+  },
+  {
+   "slug": "epic-games",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    }
+   ]
+  },
+  {
+   "slug": "ps4",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    }
+   ]
+  },
+  {
+   "slug": "ps5",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    }
+   ]
+  },
+  {
+   "slug": "xbox",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    }
+   ]
+  },
+  {
+   "slug": "nintendo-switch",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    }
+   ]
+  }
+ ],
+ "addonsInfo": {
+  "items": []
+ }
+}

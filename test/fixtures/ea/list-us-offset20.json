@@ -1,0 +1,260 @@
+{
+ "items": [
+  {
+   "slug": "big-money",
+   "title": "Big Money™",
+   "isFreeToPlay": false,
+   "price": {},
+   "franchiseSlug": "big-money",
+   "tier": "Tier4",
+   "releaseDate": "2002-06-04"
+  },
+  {
+   "slug": "simcity-4",
+   "title": "SimCity 4",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$19.99",
+    "displayTotalWithDiscount": "$4.99",
+    "discountPercentage": 75,
+    "currency": "USD"
+   },
+   "franchiseSlug": "simcity",
+   "tier": "Tier4",
+   "releaseDate": "2003-09-22T00:00:00.000Z"
+  },
+  {
+   "slug": "insaniquarium",
+   "title": "Insaniquarium™",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "insaniquarium",
+   "tier": "Tier4",
+   "releaseDate": "2004-09-01T00:00:00.000Z"
+  },
+  {
+   "slug": "medal-of-honor-pacific-assault",
+   "title": "Medal of Honor Pacific Assault",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$9.99",
+    "displayTotalWithDiscount": "$4.99",
+    "discountPercentage": 50,
+    "currency": "USD"
+   },
+   "franchiseSlug": "medal-of-honor",
+   "tier": "Tier4",
+   "releaseDate": "2004-11-04T00:00:00.000Z"
+  },
+  {
+   "slug": "jade-empire",
+   "title": "Jade Empire™: Special Edition",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$14.99",
+    "displayTotalWithDiscount": "$3.74",
+    "discountPercentage": 75,
+    "currency": "USD"
+   },
+   "franchiseSlug": "jade-empire",
+   "tier": "Tier4",
+   "releaseDate": "2005-04-12T00:00:00.000Z"
+  },
+  {
+   "slug": "feeding-frenzy",
+   "title": "Feeding Frenzy",
+   "isFreeToPlay": false,
+   "price": null,
+   "franchiseSlug": "feeding-frenzy",
+   "tier": "Tier4",
+   "releaseDate": "2006-03-09T16:00:00.000+01:00"
+  },
+  {
+   "slug": "feeding-frenzy-2",
+   "title": "Feeding Frenzy 2",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "feeding-frenzy",
+   "tier": "Tier4",
+   "releaseDate": "2006-08-30T18:00:00.000Z"
+  },
+  {
+   "slug": "mystery-p-i-the-lottery-ticket",
+   "title": "Mystery P.I.™ - The Lottery Ticket",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "mystery-pi",
+   "tier": "Tier4",
+   "releaseDate": "2007-06-26T00:00:00.000Z"
+  },
+  {
+   "slug": "medal-of-honor-airborne",
+   "title": "Medal of Honor Airborne™",
+   "isFreeToPlay": false,
+   "price": {},
+   "franchiseSlug": "medal-of-honor",
+   "tier": "Tier4",
+   "releaseDate": "2007-09-07T00:00:00.000Z"
+  },
+  {
+   "slug": "peggle-nights",
+   "title": "Peggle® Nights",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "peggle",
+   "tier": "Tier4",
+   "releaseDate": "2007-09-16T09:00:14.000Z"
+  },
+  {
+   "slug": "crysis",
+   "title": "Crysis",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$19.99",
+    "displayTotalWithDiscount": "$19.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "crysis",
+   "tier": "Tier4",
+   "releaseDate": "2007-11-16T00:00:00.000Z"
+  },
+  {
+   "slug": "amazing-adventures-the-lost-tomb",
+   "title": "Amazing Adventures The Lost Tomb™",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.24",
+    "discountPercentage": 95,
+    "currency": "USD"
+   },
+   "franchiseSlug": "amazing-adventures",
+   "tier": "Tier4",
+   "releaseDate": "2008-01-21T18:00:00.000Z"
+  },
+  {
+   "slug": "mystery-p-i-the-vegas-heist",
+   "title": "Mystery P.I.™ – The Vegas Heist ",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "mystery-pi",
+   "tier": "Tier4",
+   "releaseDate": "2008-04-01T00:00:00.000Z"
+  },
+  {
+   "slug": "mass-effect",
+   "title": "Mass Effect™ (2007)",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$29.99",
+    "displayTotalWithDiscount": "$5.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "mass-effect",
+   "tier": "Tier4",
+   "releaseDate": "2008-05-27T17:00:00.000Z"
+  },
+  {
+   "slug": "spore-creature-creator",
+   "title": "SPORE Creature Creator",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$9.99",
+    "displayTotalWithDiscount": "$1.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "spore",
+   "tier": "Tier4",
+   "releaseDate": "2008-06-18T00:00:00.000Z"
+  },
+  {
+   "slug": "amazing-adventures-around-the-world",
+   "title": "Amazing Adventures Around the World™",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$4.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "amazing-adventures",
+   "tier": "Tier4",
+   "releaseDate": "2008-06-26T18:00:42.000Z"
+  },
+  {
+   "slug": "command-and-conquer-3-kanes-wrath",
+   "title": "Command and Conquer 3: Kane's Wrath",
+   "isFreeToPlay": false,
+   "price": null,
+   "franchiseSlug": "command-and-conquer",
+   "tier": "Tier4",
+   "releaseDate": "2008-06-27T00:00:00.000+01:00"
+  },
+  {
+   "slug": "spore",
+   "title": "SPORE",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$19.99",
+    "displayTotalWithDiscount": "$3.99",
+    "discountPercentage": 80,
+    "currency": "USD"
+   },
+   "franchiseSlug": "spore",
+   "tier": "Tier4",
+   "releaseDate": "2008-09-03T22:00:00.000Z"
+  },
+  {
+   "slug": "crysis-warhead",
+   "title": "Crysis Warhead®",
+   "isFreeToPlay": false,
+   "price": {
+    "displayTotal": "$19.99",
+    "displayTotalWithDiscount": "$19.99",
+    "discountPercentage": 0,
+    "currency": "USD"
+   },
+   "franchiseSlug": "crysis",
+   "tier": "Tier4",
+   "releaseDate": "2008-09-17T00:00:00.000Z"
+  },
+  {
+   "slug": "dead-space-classic",
+   "title": "Dead Space™ (2008)",
+   "isFreeToPlay": false,
+   "price": {},
+   "franchiseSlug": "dead-space",
+   "tier": "Tier4",
+   "releaseDate": "2008-10-24T00:00:00.000Z"
+  }
+ ],
+ "totalItems": 204
+}

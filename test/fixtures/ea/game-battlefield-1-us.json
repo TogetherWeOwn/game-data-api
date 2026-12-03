@@ -1,0 +1,171 @@
+{
+ "slug": "battlefield-1",
+ "name": "Battlefield 1",
+ "isFreeToPlay": false,
+ "isPreorder": false,
+ "isPurchasableGame": true,
+ "promotions": [],
+ "editions": [
+  {
+   "slug": "standard",
+   "name": "Standard Edition",
+   "price": {
+    "displayTotal": "$19.99",
+    "displayTotalWithDiscount": "$0.99",
+    "discountPercentage": 95,
+    "currency": "USD"
+   },
+   "checkoutId": "Origin.OFR.50.0000557",
+   "isFree": false
+  },
+  {
+   "slug": "revolution-edition",
+   "name": "Revolution Edition",
+   "price": {
+    "displayTotal": "$39.99",
+    "displayTotalWithDiscount": "$1.99",
+    "discountPercentage": 95,
+    "currency": "USD"
+   },
+   "checkoutId": "Origin.OFR.50.0002321",
+   "isFree": false
+  }
+ ],
+ "platformDetails": [
+  {
+   "slug": "EA-APP",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition",
+     "price": {
+      "displayTotal": "$19.99",
+      "displayTotalWithDiscount": "$0.99",
+      "discountPercentage": 95,
+      "currency": "USD"
+     },
+     "checkoutId": "Origin.OFR.50.0000557"
+    },
+    {
+     "slug": "revolution-edition",
+     "name": "Revolution Edition",
+     "price": {
+      "displayTotal": "$39.99",
+      "displayTotalWithDiscount": "$1.99",
+      "discountPercentage": 95,
+      "currency": "USD"
+     },
+     "checkoutId": "Origin.OFR.50.0002321"
+    }
+   ]
+  },
+  {
+   "slug": "ps4",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    },
+    {
+     "slug": "revolution-edition",
+     "name": "Revolution Edition"
+    }
+   ]
+  },
+  {
+   "slug": "xbox",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    },
+    {
+     "slug": "revolution-edition",
+     "name": "Revolution Edition"
+    }
+   ]
+  },
+  {
+   "slug": "steam",
+   "editions": [
+    {
+     "slug": "standard",
+     "name": "Standard Edition"
+    },
+    {
+     "slug": "revolution-edition",
+     "name": "Revolution Edition"
+    }
+   ]
+  }
+ ],
+ "addonsInfo": {
+  "items": [
+   {
+    "slug": "battlefield-1-shortcut-kit-assault-bundle",
+    "title": "Battlefield™ 1 Shortcut Kit: Assault Bundle",
+    "price": {
+     "displayTotal": "$9.99",
+     "displayTotalWithDiscount": "$9.99",
+     "discountPercentage": 0,
+     "currency": "USD"
+    },
+    "addonType": {
+     "slug": "bundle-packs"
+    }
+   },
+   {
+    "slug": "battlefield-1-shortcut-kit-infantry-bundle",
+    "title": "Battlefield™ 1 Shortcut Kit: Infantry Bundle",
+    "price": {
+     "displayTotal": "$29.99",
+     "displayTotalWithDiscount": "$29.99",
+     "discountPercentage": 0,
+     "currency": "USD"
+    },
+    "addonType": {
+     "slug": "bundle-packs"
+    }
+   },
+   {
+    "slug": "battlefield-1-battlepack",
+    "title": "Battlefield™ 1 Battlepack",
+    "price": {
+     "displayTotal": "$1.99",
+     "displayTotalWithDiscount": "$1.99",
+     "discountPercentage": 0,
+     "currency": "USD"
+    },
+    "addonType": {
+     "slug": "microcontent"
+    }
+   },
+   {
+    "slug": "battlefield-1-battlepacks-x-10",
+    "title": "Battlefield™ 1 Battlepacks x 10",
+    "price": {
+     "displayTotal": "$16.99",
+     "displayTotalWithDiscount": "$16.99",
+     "discountPercentage": 0,
+     "currency": "USD"
+    },
+    "addonType": {
+     "slug": "microcontent"
+    }
+   },
+   {
+    "slug": "battlefield-1-battlepacks-x-40",
+    "title": "Battlefield™ 1 Battlepacks x 40",
+    "price": {
+     "displayTotal": "$54.99",
+     "displayTotalWithDiscount": "$54.99",
+     "discountPercentage": 0,
+     "currency": "USD"
+    },
+    "addonType": {
+     "slug": "microcontent"
+    }
+   }
+  ]
+ }
+}
