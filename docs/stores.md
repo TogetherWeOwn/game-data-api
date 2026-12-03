@@ -41,7 +41,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Muve |  | yes |  | `muve` | queue STORES-D |
 | Newegg |  | yes | yes | `newegg` | queue STORES-C |
 | Nintendo eShop |  |  | yes | `eshop` | have |
-| Nuuvem |  | yes | yes | `nuuvem` | queue STORES-B |
+| Nuuvem |  | yes | yes | `nuuvem` | have (BR, US⁸) |
 | PlanetPlay |  | yes | yes | `planetplay` | have |
 | PlayerLand |  | yes | yes | `playerland` | no route⁶ |
 | PlayStation Store |  |  | yes | `psn` | have |
@@ -67,6 +67,8 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 ⁶ PlayerLand (checked 2026-12-03): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
 
 ⁷ Playsum (checked 2026-12-03): store.playsum.live is server-rendered (Astro). Its product API (`api.playsum.live/v1/shop/product/*`) answers 403 to outside callers, and a search page is ~2.5 MB per 48 products (~90 pages per sweep), priced in the country of the reader's IP with no country or currency switch. That is too heavy for the home line, and a Worker cannot choose its country. It will be revisited if Playsum publishes a feed or API.
+
+⁸ Nuuvem sells in many Latin American currencies; the adapter reads Brazil (BRL) and the US (USD). Its robots.txt allows pages 1–30 of a listing, so the full sweep partitions the catalog by publisher. Its partner Store API needs a token tied to a store account, which our rules (never sign in to a store) leave out.
 
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
 
