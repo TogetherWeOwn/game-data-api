@@ -189,7 +189,7 @@ describe("Xbox adapter", () => {
     const result = await xboxAdapter.canary(async (entry) => {
       reads.push(entry.key);
       return entry.url.includes("displaycatalog") ? JSON.stringify(catalogCanary) : JSON.stringify(saleUs);
-    }, 0);
+    });
     expect(reads).toEqual(["xbox:sale:us:p0", "xbox:canary:dc:9P8RQH67TTT1"]);
     expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 5 });
   });
@@ -197,14 +197,13 @@ describe("Xbox adapter", () => {
   it("fails the canary when displaycatalog disagrees with the listing", async () => {
     const result = await xboxAdapter.canary(
       async (entry) => (entry.url.includes("displaycatalog") ? JSON.stringify(catalogUs) : JSON.stringify(saleUs)),
-      0,
     );
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]).toMatch(/^9P8RQH67TTT1: listing 3999\/1999/);
   });
 
   it("fails the canary on an empty or broken listing", async () => {
-    const result = await xboxAdapter.canary(async () => "{}", 0);
+    const result = await xboxAdapter.canary(async () => "{}");
     expect(result.failures).toEqual(["sale listing returned no products", "sale listing has no discounted product"]);
   });
 });

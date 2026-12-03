@@ -1,5 +1,6 @@
-import type { PlanEntry, PricedOffer, Region } from "../../prices/types";
-import { HOUR_MS, MIN_PARSE_RATE, type BatchStoreAdapter, type CanaryResult } from "../contract";
+import { HOUR_MS } from "../../prices/engine";
+import type { BatchAdapter, CanaryResult, PlanEntry, PricedOffer, Region } from "../../prices/types";
+import { MIN_PARSE_RATE } from "../shared";
 import { parseDisplayCatalog, parseEmeraldBrowse } from "./parse";
 import {
   DISPLAYCATALOG_MAX_BATCH,
@@ -21,11 +22,11 @@ const US = XBOX_MARKETS[0];
  * the emerald sale and Game Pass listings add sale end dates and Game Pass tiers. The canary
  * cross-checks a discounted game between the two sources.
  */
-export const xboxAdapter: BatchStoreAdapter = {
+export const xboxAdapter = {
   store: "xbox",
-  mode: "batch",
-  route: "store_api",
-  fetchStep: "direct",
+  mode: "batch" as const,
+  route: "store_api" as const,
+  fetchStep: "direct" as const,
   apiSellable: true,
   regions: XBOX_MARKETS.map(({ code, currency }) => ({ code, currency })),
   productIdPattern: PRODUCT_ID,
@@ -88,4 +89,4 @@ export const xboxAdapter: BatchStoreAdapter = {
     }
     return { failures, storeCalls, productsChecked: listing.offers.length + (hot ? 1 : 0) };
   },
-};
+} satisfies BatchAdapter;

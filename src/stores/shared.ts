@@ -3,6 +3,9 @@ import type { OfferMeta, PricedOffer } from "../prices/types";
 
 /** Helpers shared by the store price adapters under src/stores/. */
 
+/** A canary listing page parsing below this share of entries counts as broken (pipeline §4). */
+export const MIN_PARSE_RATE = 0.8;
+
 /** Whole-number discount from minor units; never 0 while the final price is below the initial. */
 export function discountPercent(initialMinor: number, finalMinor: number): number {
   if (finalMinor >= initialMinor || initialMinor === 0) {
