@@ -19,6 +19,10 @@ const SOURCE_LEASE_MS = 20 * HOUR_MS;
 const SOURCE_RETRY_MS = 6 * HOUR_MS;
 /** Charts may top up the sampler's cap to this, still under Valve's 100,000 a day. */
 const CHART_CALL_CAP = 95_000;
+/** The Global source rules allow reading a store chart once or twice a day. */
+const CHART_ATTEMPTS_PER_DAY = 2;
+/** The catalog refresh's lease length; the popularity read holds the same lock for far less. */
+const IGDB_LOCK_MS = 180_000;
 const KEEP_DAYS = { appDay: 35, rankDay: 35, chart: 400, counters: 90 };
 
 export interface HourlyEnv extends GlobalEnv, IgdbCredentials {}
@@ -58,11 +62,22 @@ export function retierStatement(db: D1Database, now: number): D1PreparedStatemen
 
 async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, counters: Counters): Promise<void> {
   const lease = `global.chart:${chart}`;
-  const now = deps.now();
-  if (!(await acquireLease(env.DB, lease, now, SOURCE_LEASE_MS))) return;
+  if (!(await acquireLease(env.DB, lease, deps.now(), SOURCE_LEASE_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
+  // At most CHART_ATTEMPTS_PER_DAY reads of a chart per UTC day, failed ones included.
+  const attempts = await env.DB.prepare(`
+    INSERT INTO job_lease (name, leased_until) SELECT ?1 || n, ?2 FROM (SELECT 1 AS n UNION ALL SELECT 2)
+    WHERE n <= ?3 AND NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?1 || n)
+    ORDER BY n LIMIT 1
+  `).bind(`global.chart-attempt:${chart}:${utcDay(deps.now())}:`, deps.now(), CHART_ATTEMPTS_PER_DAY).run();
+  if (attempts.meta.changes === 0) return;
+  counters.rows_written += 1;
+  const now = deps.now();
   try {
-    if (!(await reserveCalls(env.DB, utcDay(now), 1, CHART_CALL_CAP))) throw new Error("steam_call_cap");
+    const day = utcDay(now);
+    if (!(await reserveCalls(env.DB, day, 1, CHART_CALL_CAP))) throw new Error("steam_call_cap");
+    // The call must land on the day it was reserved on.
+    if (utcDay(deps.now()) !== day) throw new Error("day_rollover");
     counters.chart_calls = (counters.chart_calls ?? 0) + 1;
     const page = await readChart(deps.steamFetch, chart, env.STEAM_WEB_API_KEY?.trim() || undefined);
     const rows = JSON.stringify(page.entries);
@@ -91,9 +106,28 @@ async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, coun
   }
 }
 
+/**
+ * IGDB popularity shares the catalog refresh's lock, so this environment never has more than one
+ * IGDB request a second in flight across both jobs. A busy lock just waits for the next hour.
+ */
 async function refreshIgdb(env: HourlyEnv, deps: HourlyDeps, counters: Counters): Promise<void> {
   const client = IgdbClient.fromEnv(env, deps.igdbFetch);
   if (!client) return;
+  const owner = crypto.randomUUID();
+  const locked = await env.DB.prepare(`
+    UPDATE catalog_refresh_lock SET owner = ?, expires_at = ? WHERE id = 1 AND expires_at <= ? RETURNING owner
+  `).bind(owner, deps.now() + IGDB_LOCK_MS, deps.now()).first<string>("owner");
+  if (!locked) return;
+  try {
+    await readIgdb(env, client, deps, counters);
+  } finally {
+    await client.waitForNextRequest();
+    await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1 AND owner = ?")
+      .bind(owner).run();
+  }
+}
+
+async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, counters: Counters): Promise<void> {
   const now = deps.now();
   if (!(await acquireLease(env.DB, "global.igdb", now, SOURCE_LEASE_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
@@ -140,9 +174,11 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
     env.DB.prepare("DELETE FROM global_rank_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.rankDay)),
     env.DB.prepare("DELETE FROM global_chart WHERE period < ?").bind(daysBefore(day, KEEP_DAYS.chart)),
     env.DB.prepare("DELETE FROM global_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.counters)),
+    // Sample messages expire 2 h after their slot, so a day of claims is plenty.
+    env.DB.prepare("DELETE FROM global_chunk WHERE slot < ?").bind(now - DAY_MS),
     // Old day leases of this job family are no longer needed.
     env.DB.prepare(
-      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chunk:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%') AND leased_until < ?",
+      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%') AND leased_until < ?",
     ).bind(now - DAY_MS),
   ]);
   counters.rows_written = (counters.rows_written ?? 0) + 1 + written(results);

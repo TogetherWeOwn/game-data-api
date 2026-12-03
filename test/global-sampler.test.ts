@@ -71,7 +71,7 @@ beforeAll(migrate);
 
 beforeEach(async () => {
   await env.DB.batch([
-    "global_app", "global_app_day", "global_rank_day", "global_chart", "global_igdb_popularity", "global_day", "job_lease",
+    "global_app", "global_app_day", "global_rank_day", "global_chart", "global_igdb_popularity", "global_day", "job_lease", "global_chunk",
   ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   await env.DB.prepare("UPDATE global_sweep SET cursor = '', cycles = 0").run();
 });
@@ -244,14 +244,49 @@ describe("sampling", () => {
     await env.DB.prepare("INSERT INTO global_day (day, steam_calls) VALUES ('2026-12-04', ?)").bind(DAILY_CALL_CAP - 2).run();
     const calls: string[] = [];
     // A chunk planned on the 3rd that runs after midnight spends the 4th's budget.
+    const slot = Date.parse("2026-12-03T23:30:00Z");
     const late = deps(steam({ 1: 1, 2: 1, 3: 1 }, calls), Date.parse("2026-12-04T00:05:00Z"));
-    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 7, appids: [1, 2, 3], discover: true }, late))
+    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot, chunk: 7, appids: [1, 2, 3], discover: true }, late))
       .toMatchObject({ skipped: "budget", calls: 0 });
     expect(calls).toHaveLength(0);
-    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 8, appids: [1, 2], discover: true }, late))
+    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot, chunk: 8, appids: [1, 2], discover: true }, late))
       .toMatchObject({ calls: 2, discovered: 2 });
     expect(await day("2026-12-04")).toMatchObject({ steam_calls: DAILY_CALL_CAP });
     expect(await day("2026-12-03")).toBeNull();
+  });
+
+  it("stops calling Steam at the end of the day its calls were reserved on", async () => {
+    let clock = Date.parse("2026-12-03T23:59:59.990Z");
+    const calls: string[] = [];
+    const ticking: Fetch = async (url) => {
+      clock += 5;
+      return steam({ 1: 1, 2: 1, 3: 1, 4: 1 }, calls)(url);
+    };
+    const slot = Date.parse("2026-12-03T23:30:00Z");
+    const outcome = await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot, chunk: 0, appids: [1, 2, 3, 4], discover: true },
+      { ...deps(ticking), now: () => clock });
+    expect(outcome.calls).toBeLessThan(4);
+    expect(calls).toHaveLength(outcome.calls);
+    expect(await day("2026-12-03")).toMatchObject({ steam_calls: 4 });
+  });
+
+  it("drops expired messages and lets a chunk whose claim failed run on retry", async () => {
+    const calls: string[] = [];
+    expect(await sampleChunk(env, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids: [1], discover: true },
+      deps(steam({ 1: 1 }, calls), t0 + 3 * HOUR_MS))).toMatchObject({ skipped: "expired" });
+    let failures = 1;
+    const flaky = {
+      prepare: (query: string) => env.DB.prepare(query),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (failures-- > 0) throw new Error("D1 unavailable");
+        return env.DB.batch(statements);
+      },
+    } as unknown as D1Database;
+    const body: SampleMessage = { kind: GLOBAL_SAMPLE, slot: t0, chunk: 1, appids: [1], discover: true };
+    await expect(sampleChunk({ ...env, DB: flaky }, body, deps(steam({ 1: 1 }, calls)))).rejects.toThrow("D1 unavailable");
+    expect(await day("2026-12-03")).toBeNull();
+    expect(await sampleChunk({ ...env, DB: flaky }, body, deps(steam({ 1: 1 }, calls)))).toMatchObject({ calls: 1, discovered: 1 });
+    expect(calls).toHaveLength(1);
   });
 
   it("keeps another chunk's newer sample and the tier's current interval", async () => {
@@ -262,7 +297,7 @@ describe("sampling", () => {
       prepare: (query: string) => env.DB.prepare(query),
       batch: async (statements: D1PreparedStatement[]) => {
         await env.DB.batch([
-          env.DB.prepare("UPDATE global_app SET sampled_at = 6, players = 99 WHERE appid = 1"),
+          env.DB.prepare("UPDATE global_app SET sampled_at = ?, players = 99 WHERE appid = 1").bind(t0 + HOUR_MS),
           env.DB.prepare("UPDATE global_app SET tier = 1 WHERE appid = 2"),
         ]);
         return env.DB.batch(statements);
@@ -270,7 +305,7 @@ describe("sampling", () => {
     } as unknown as D1Database;
     await sampleChunk({ ...env, DB: racingDb }, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids: [1, 2], discover: false },
       deps(steam({ 1: 10, 2: 20 })));
-    expect(await app(1)).toMatchObject({ sampled_at: 6, players: 99 });
+    expect(await app(1)).toMatchObject({ sampled_at: t0 + HOUR_MS, players: 99 });
     expect(await app(2)).toMatchObject({ players: 20, due_at: t0 + SLOT_MS });
   });
 
@@ -332,14 +367,19 @@ describe("hourly upkeep", () => {
     expect((await day("2026-12-03"))!.chart_calls).toBe(2);
   });
 
-  it("retries a failed source after 6 hours at the earliest, and reports the failure", async () => {
-    const failing: Fetch = async () => new Response("", { status: 500 });
-    await expect(runHourly(env, deps(failing))).rejects.toThrow("steam-most-played: steam-most-played: http_500");
+  it("retries a failed chart after 6 hours at the earliest and at most twice a day", async () => {
     const calls: string[] = [];
-    await runHourly(env, deps(steam({}, calls), t0 + HOUR_MS));
-    expect(calls).toHaveLength(0);
-    await runHourly(env, deps(steam({}, calls), t0 + 6 * HOUR_MS));
+    const failing: Fetch = async (url) => {
+      calls.push(url);
+      return new Response("", { status: 500 });
+    };
+    await expect(runHourly(env, deps(failing))).rejects.toThrow("steam-most-played: steam-most-played: http_500");
+    await runHourly(env, deps(failing, t0 + HOUR_MS));
     expect(calls).toHaveLength(2);
+    await expect(runHourly(env, deps(failing, t0 + 6 * HOUR_MS))).rejects.toThrow("http_500");
+    expect(calls).toHaveLength(4);
+    await runHourly(env, deps(failing, t0 + 12 * HOUR_MS));
+    expect(calls).toHaveLength(4);
     // Chart calls count against the same daily Steam budget.
     expect((await day("2026-12-03"))!.steam_calls).toBe(4);
   });
@@ -364,9 +404,14 @@ describe("hourly upkeep", () => {
       return json([{ game_id: 77, value: 0.5 / type, popularity_type: type }, { game_id: 77, value: 0.1, popularity_type: type }]);
     }) as typeof fetch;
     const igdbEnv = { ...env, IGDB_CLIENT_ID: "client", IGDB_CLIENT_SECRET: "secret" };
-    const counters = await runHourly(igdbEnv, { ...deps(steam({})), igdbFetch });
+    // While the catalog refresh holds the IGDB lock, popularity waits for a later hour.
+    await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = 'catalog', expires_at = ? WHERE id = 1").bind(t0 + 60_000).run();
+    expect((await runHourly(igdbEnv, { ...deps(steam({})), igdbFetch })).igdb_calls).toBeUndefined();
+    await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1").run();
+    const counters = await runHourly(igdbEnv, { ...deps(steam({}), t0 + HOUR_MS), igdbFetch });
     expect(counters.igdb_calls).toBe(4);
     expect(queries[0]).toContain("where popularity_type = 1; sort value desc; limit 500;");
+    expect(await env.DB.prepare("SELECT owner FROM catalog_refresh_lock").first("owner")).toBeNull();
     expect(await env.DB.prepare("SELECT igdb_id, popularity_type, value, rank FROM global_igdb_popularity ORDER BY popularity_type").all()
       .then((result) => result.results)).toEqual([1, 2, 3, 4].map((type) => ({ igdb_id: 77, popularity_type: type, value: 0.5 / type, rank: 1 })));
 
@@ -375,7 +420,7 @@ describe("hourly upkeep", () => {
       : json([{ game_id: 77, value: "high", popularity_type: 1 }])) as typeof fetch;
     await env.DB.prepare("DELETE FROM job_lease").run();
     await expect(runHourly(igdbEnv, { ...deps(steam({})), igdbFetch: bad })).rejects.toThrow("invalid_igdb_popularity");
-  });
+  }, 20_000); // IGDB requests are paced one a second.
 });
 
 describe("queue dispatch", () => {

@@ -72,6 +72,15 @@ CREATE TABLE global_sweep (
 
 INSERT INTO global_sweep (id) VALUES (1);
 
+-- Sample chunks claimed for a run. The claim and the call reservation commit together, keyed by
+-- a per-delivery token, so a redelivered chunk never calls Steam again.
+CREATE TABLE global_chunk (
+  slot INTEGER NOT NULL,
+  chunk INTEGER NOT NULL CHECK (chunk >= 0),
+  token TEXT NOT NULL,
+  PRIMARY KEY (slot, chunk)
+) STRICT, WITHOUT ROWID;
+
 -- Daily counters: the source for Steam calls/day and D1 rows written/day.
 CREATE TABLE global_day (
   day TEXT PRIMARY KEY,
