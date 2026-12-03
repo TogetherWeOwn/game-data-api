@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { adapterFor } from "../../src/prices/engine";
+import type { PlanEntry } from "../../src/prices/types";
+import { classifyDreamgame, dreamgameAdapter, dreamgameCanary } from "../../src/stores/dreamgame/adapter";
+import { pageModel, parseListingPage } from "../../src/stores/dreamgame/parse";
+import { DREAMGAME_REGIONS, entryKind } from "../../src/stores/dreamgame/plan";
+import deals from "../fixtures/dreamgame/deals_p1.html?raw";
+import games from "../fixtures/dreamgame/games_p2.html?raw";
+
+// Live pages from the home line on 2026-12-03, cut down to their catalog model with 8 products
+// (descriptions reduced to their Steam image URLs).
+const us = DREAMGAME_REGIONS[0];
+
+describe("dreamgame plan", () => {
+  it("starts each sweep at page 1 of its listing, sorted by name", () => {
+    expect(dreamgameAdapter.listingPlan(us)).toEqual([{ key: "dreamgame:us:full:p1", url: "https://www.dreamgame.com/en/games?orderby=5&pagenumber=1" }]);
+    expect(dreamgameAdapter.hotListingPlan!(us)).toEqual([{ key: "dreamgame:us:hot:p1", url: "https://www.dreamgame.com/en/dream-deals?orderby=5&pagenumber=1" }]);
+    expect(entryKind("dreamgame:us:hot:p16")).toEqual({ region: "us", sweep: "hot", page: 16 });
+    expect(() => entryKind("dreamgame:us:hot:p0")).toThrow();
+  });
+});
+
+describe("dreamgame parse", () => {
+  it("reads exact dollar prices, discounts and catalog hints from the page model", () => {
+    const parsed = parseListingPage(deals, us, "hot", 1);
+    expect(parsed.rejected).toEqual([]);
+    expect(parsed.total).toBe(370);
+    const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
+    expect(byId.get("69f9e12eb34db7b3e9b5cf9c")).toMatchObject({
+      status: "priced",
+      currency: "USD",
+      initialMinor: 5999,
+      finalMinor: 4799,
+      discountPercent: 20,
+      meta: { kind: "game", title: "STAR WARS: Galactic Racer™", slug: "star-wars-galactic-racer", steamAppId: "4078430" },
+    });
+    expect(byId.get("69f9e12eb34db7b3e9b5cf9c")).not.toHaveProperty("saleEndsAt");
+    // The buy button is off: listed, not for sale.
+    expect(byId.get("6a444d12795823e48d1f75ed")).toMatchObject({ status: "unavailable" });
+    expect(byId.get("6aa41578c95cf8a12dcc86f6")!.meta!.kind).toBe("bundle");
+    expect(byId.get("68f0659de321ea41a54a32ad")!.meta).not.toHaveProperty("steamAppId");
+  });
+
+  it("asks for every further page from page 1 only", () => {
+    const first = parseListingPage(deals, us, "hot", 1);
+    expect(first.next.map((entry) => entry.key)).toEqual(Array.from({ length: 15 }, (_, index) => `dreamgame:us:hot:p${index + 2}`));
+    const second = parseListingPage(games, us, "full", 2);
+    expect(second.next).toEqual([]);
+    expect(second.total).toBe(2218);
+    expect(second.offers.find((offer) => offer.productId === "68f3254a33189b16b1a53fe7")).toMatchObject({
+      status: "priced",
+      initialMinor: 2999,
+      finalMinor: 2999,
+      discountPercent: 0,
+      saleEndsAt: null,
+    });
+  });
+
+  it("rejects prices shown in another currency, and fails on a page without its model", () => {
+    const euro = deals.replace('"Price": "$47.99"', '"Price": "47,99 €"');
+    expect(parseListingPage(euro, us, "hot", 1).rejected).toEqual([{ productId: "69f9e12eb34db7b3e9b5cf9c", reason: "currency_mismatch" }]);
+    expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(/without its catalog model/);
+    expect(() => parseListingPage(deals, us, "hot", 2)).toThrow(/answered as page 1/);
+    expect(pageModel(deals)!.Name).toBe("Dream Deals™");
+  });
+});
+
+describe("dreamgame registration and canary", () => {
+  it("is registered as a home-line scrape that links games by Steam id or title", () => {
+    expect(adapterFor("dreamgame")).toBe(dreamgameAdapter);
+    expect(dreamgameAdapter).toMatchObject({ route: "scrape", fetchStep: "home_proxy", apiSellable: true });
+    expect(dreamgameAdapter.productUrl("x", "us", "rounds-4")).toBe("https://www.dreamgame.com/en/rounds-4");
+    expect(dreamgameAdapter.catalogHint!("a", { kind: "game", title: "ROUNDS", steamAppId: "1557740" }, null)).toEqual({ productId: "a", title: "ROUNDS", steamAppId: "1557740" });
+    expect(dreamgameAdapter.catalogHint!("a", { kind: "dlc", title: "X Soundtrack" }, null)).toEqual({ productId: "a" });
+  });
+
+  it("classifies Cloudflare pages as blocks", () => {
+    expect(classifyDreamgame({ status: 200, location: null, body: deals })).toBe("ok");
+    expect(classifyDreamgame({ status: 403, location: null, body: "<title>Attention Required! | Cloudflare</title>" })).toBe("blocked");
+    expect(classifyDreamgame({ status: 200, location: null, body: "<html><title>Just a moment...</title>" })).toBe("blocked");
+    expect(classifyDreamgame({ status: 500, location: null, body: "<html>" })).toBe("broken");
+  });
+
+  const reader = (dealsPage: string, gamesPage: string) => async (entry: PlanEntry) => (entry.key.includes(":hot:") ? dealsPage : gamesPage);
+  const gamesPage1 = games.replace('"PageNumber": 2', '"PageNumber": 1');
+
+  it("passes on both listings' first pages", async () => {
+    expect(await dreamgameCanary(reader(deals, gamesPage1))).toEqual({ failures: [], storeCalls: 2, productsChecked: 16 });
+  });
+
+  it("fails on a thin listing or a currency change", async () => {
+    const thin = gamesPage1.replace('"TotalItems": 2218', '"TotalItems": 12');
+    const euro = deals.replace(/"Price": "\$/g, '"Price": "€');
+    const result = await dreamgameCanary(reader(euro, thin));
+    expect(result.failures).toEqual(["only 12 games", "only 0 discounted prices on deals page 1", "7 rejected: currency_mismatch"]);
+  });
+});

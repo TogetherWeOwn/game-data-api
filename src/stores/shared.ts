@@ -81,3 +81,24 @@ export function parseJson(body: string): unknown {
     return undefined;
   }
 }
+
+/** The balanced `{…}` starting at `start` (string contents skipped), or null. */
+export function balancedObject(html: string, start: number): string | null {
+  let depth = 0;
+  let inString = false;
+  for (let index = start; index < html.length; index += 1) {
+    const char = html[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return html.slice(start, index + 1);
+    }
+  }
+  return null;
+}

@@ -1,0 +1,115 @@
+import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
+import { isRecord, parseJson, pricedOffer } from "../shared";
+import {
+  ALLYOUPLAY_PRODUCT_ID,
+  HITS_PER_PAGE,
+  PAGINATION_LIMIT,
+  queryEntries,
+  sliceOf,
+  sweepSlices,
+  type SliceQuery,
+  type SweepKind,
+} from "./plan";
+
+export interface AllyouplayKey {
+  key: string;
+  validUntil: number;
+}
+
+/** The site's Algolia config: `SecuredApiKey` and its expiry (unix seconds). */
+export function parseKeyResponse(body: string): AllyouplayKey {
+  const value = parseJson(body);
+  if (!isRecord(value)) throw new Error("allyouplay key response is not JSON");
+  const key = value.SecuredApiKey;
+  if (typeof key !== "string" || !/^[A-Za-z0-9+/=]{40,4000}$/.test(key) || typeof value.SecuredApiKeyValidUntil !== "number") {
+    throw new Error("allyouplay key response without a key");
+  }
+  return { key, validUntil: value.SecuredApiKeyValidUntil };
+}
+
+function parseHit(hit: Record<string, unknown>, region: Region): Offer | { productId: string; reason: string } {
+  const productId = String(hit.id ?? "");
+  if (!ALLYOUPLAY_PRODUCT_ID.test(productId)) return { productId: productId.slice(0, 100) || "?", reason: "bad_id" };
+  const categories = Array.isArray(hit.categories) ? hit.categories : [];
+  const meta: OfferMeta = {
+    kind: hit.isBundle === true || categories.includes("Bundle") ? "bundle" : hit.isDlc === true ? "dlc" : "game",
+  };
+  if (typeof hit.name === "string" && hit.name.trim()) meta.title = hit.name.trim().slice(0, 512);
+  if (typeof hit.seName === "string" && /^[\w-]{1,200}$/.test(hit.seName)) meta.slug = hit.seName;
+  if (typeof hit.edition === "string" && hit.edition.trim()) meta.edition = hit.edition.trim().slice(0, 100);
+
+  if (hit.isOutOfStock === true) return { productId, status: "unavailable", meta };
+  const prices = isRecord(hit.prices) ? hit.prices : {};
+  const price = prices[region.currency];
+  // Sellable here, but without its own price in this currency: the site would show a conversion.
+  if (price === undefined || price === null) return { productId, status: "no_price", meta };
+  if (!isRecord(price) || typeof price.price !== "number" || typeof price.oldPrice !== "number") {
+    return { productId, reason: "non_numeric_price" };
+  }
+  if (price.currencyCode !== region.currency) return { productId, reason: "currency_mismatch" };
+  if (price.price <= 0) return { productId, status: "no_price", meta };
+  // `hasDiscount` is not per currency (it is set on undiscounted currencies too); the amounts are.
+  const discounted = price.oldPrice > price.price;
+  const offer = pricedOffer(productId, region.currency, discounted ? price.oldPrice : price.price, discounted ? { major: price.price } : null, meta);
+  return typeof offer === "string" ? { productId, reason: offer } : offer;
+}
+
+/** Reads one page of hits, keeping the first record of a product a page repeats. */
+export function parseHits(hits: unknown, region: Region): ParseResult {
+  if (!Array.isArray(hits)) throw new Error("allyouplay result without hits");
+  const offers = new Map<string, Offer>();
+  const rejected: ParseResult["rejected"] = [];
+  for (const raw of hits) {
+    const parsed = parseHit(isRecord(raw) ? raw : {}, region);
+    if ("reason" in parsed) rejected.push(parsed);
+    else if (!offers.has(parsed.productId)) offers.set(parsed.productId, parsed);
+  }
+  return { offers: [...offers.values()], rejected };
+}
+
+/**
+ * Reads one multi-query response. On the page-0 pass each slice reports its size: its further
+ * pages become `next` requests, and a slice over Algolia's 1,000-hit reach is an anomaly.
+ */
+export function parseQueries(body: string, region: Region, entry: PlanEntry, sweep: SweepKind): ParseResult & { total?: number; next: PlanEntry[] } {
+  const sent = JSON.parse(entry.init?.body ?? "{}") as { requests?: { params?: string }[] };
+  const apiKey = entry.init?.headers?.["x-algolia-api-key"] ?? "";
+  const response = parseJson(body);
+  const results = isRecord(response) ? response.results : undefined;
+  if (!Array.isArray(sent.requests) || !Array.isArray(results) || results.length !== sent.requests.length) {
+    throw new Error("allyouplay multi-query response does not match its request");
+  }
+  const offers = new Map<string, Offer>();
+  const rejected: ParseResult["rejected"] = [];
+  const further: SliceQuery[] = [];
+  let total = 0;
+  let firstPass = false;
+  results.forEach((result: unknown, index) => {
+    const slice = sliceOf(sent.requests![index].params ?? "");
+    const nbHits = isRecord(result) ? result.nbHits : undefined;
+    if (!isRecord(result) || typeof nbHits !== "number" || !Number.isSafeInteger(nbHits) || result.page !== slice.page) {
+      throw new Error(`allyouplay result ${index} without hit counts`);
+    }
+    if (slice.page === 0) {
+      firstPass = true;
+      total += nbHits;
+      if (nbHits > PAGINATION_LIMIT) {
+        rejected.push({ productId: `slice:${slice.lo}-${slice.hi}`, reason: `over_cap_${nbHits - PAGINATION_LIMIT}_unreachable` });
+      }
+      const pages = Math.ceil(Math.min(nbHits, PAGINATION_LIMIT) / HITS_PER_PAGE);
+      for (let page = 1; page < pages; page += 1) further.push({ ...slice, page });
+    }
+    const parsed = parseHits(result.hits, region);
+    for (const offer of parsed.offers) if (!offers.has(offer.productId)) offers.set(offer.productId, offer);
+    rejected.push(...parsed.rejected);
+  });
+  const parent = entry.key.split(":")[3];
+  const next = further.length > 0 ? queryEntries(region, sweep, apiKey, further, (index) => `${parent}.${index}`) : [];
+  return { offers: [...offers.values()], rejected, next, ...(firstPass ? { total } : {}) };
+}
+
+/** The key entry starts a sweep: page 0 of every slice, with the fresh key. */
+export function parseKeyEntry(body: string, region: Region, sweep: SweepKind): ParseResult & { next: PlanEntry[] } {
+  const { key } = parseKeyResponse(body);
+  return { offers: [], rejected: [], next: queryEntries(region, sweep, key, sweepSlices(), (index) => `q${index}`) };
+}

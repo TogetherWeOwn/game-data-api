@@ -1,6 +1,7 @@
 import { majorToMinor } from "../../prices/money";
 import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
 import { GMG_PRODUCT_ID, gmgRegion, gmgSliceEntry, gmgSliceOfKey } from "./plan";
+import { balancedObject } from "../shared";
 
 /*
  * Field meanings, checked against rendered product pages 2026-12-03:
@@ -139,27 +140,6 @@ export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): P
     }
   }
   return result;
-}
-
-/** The balanced `{…}` starting at `start` (string contents skipped), or null. */
-function balancedObject(html: string, start: number): string | null {
-  let depth = 0;
-  let inString = false;
-  for (let index = start; index < html.length; index += 1) {
-    const char = html[index];
-    if (inString) {
-      if (char === "\\") index += 1;
-      else if (char === '"') inString = false;
-    } else if (char === '"') {
-      inString = true;
-    } else if (char === "{") {
-      depth += 1;
-    } else if (char === "}") {
-      depth -= 1;
-      if (depth === 0) return html.slice(start, index + 1);
-    }
-  }
-  return null;
 }
 
 /**

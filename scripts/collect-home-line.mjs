@@ -24,15 +24,19 @@ const READ_HOSTS = {
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
   humble: ["www.humblebundle.com"],
+  allyouplay: ["allyouplay.com"],
+  dreamgame: ["www.dreamgame.com"],
 };
 const HOME_LINE_HOSTS = {
   epic: ["store.epicgames.com"],
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
   humble: ["www.humblebundle.com"],
+  allyouplay: ["allyouplay.com"],
+  dreamgame: ["www.dreamgame.com"],
 };
 /** page-read caller per store (the job names on the owner's queue). */
-const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE" };
+const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY", dreamgame: "PRICE-DREAMGAME" };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
 
