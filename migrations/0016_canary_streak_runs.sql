@@ -6,6 +6,8 @@
 ALTER TABLE store_canary ADD COLUMN streak_runs INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE store_canary ADD COLUMN streak_slot INTEGER;
 ALTER TABLE store_canary ADD COLUMN streak_hour INTEGER;
+-- Latest scheduled UTC hour of a failed run: a delayed pass scheduled at or before it never counts.
+ALTER TABLE store_canary ADD COLUMN failed_slot INTEGER;
 
 -- Streaks so far ran in 6 h slots with up to an hour of slack between passes: count whole 6 h
 -- spans (rounding down), so the backfill never credits a pass that did not happen.

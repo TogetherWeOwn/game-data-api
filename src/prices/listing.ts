@@ -676,6 +676,8 @@ export interface CanaryState {
   streak_slot: number | null;
   /** Finishing UTC hour (ms / 1 h) of the streak's last counted pass. */
   streak_hour: number | null;
+  /** Latest scheduled UTC hour (ms / 1 h) of a failed run: no pass scheduled at or before it counts. */
+  failed_slot: number | null;
   enabled_at: number | null;
 }
 
@@ -729,8 +731,10 @@ export function nextCanaryState(
     streak_runs: 0,
     streak_slot: null,
     streak_hour: null,
+    failed_slot: null,
     enabled_at: null,
   };
+  const slot = Math.floor(scheduledAt / HOUR_MS);
   if (!passed) {
     return {
       ...base,
@@ -741,11 +745,15 @@ export function nextCanaryState(
       last_run_at: Math.max(base.last_run_at, at),
       last_failure: failure,
       runs: base.runs + 1,
+      failed_slot: Math.max(base.failed_slot ?? slot, slot),
       enabled_at: base.enabled_at !== null && base.enabled_at >= scheduledAt ? null : base.enabled_at,
     };
   }
+  // A delayed pass from a slot no later than a failed one proves nothing after that failure.
+  if (base.failed_slot !== null && slot <= base.failed_slot) {
+    return { ...base, last_run_at: Math.max(base.last_run_at, at), last_pass_at: Math.max(base.last_pass_at ?? at, at), runs: base.runs + 1, passes: base.passes + 1 };
+  }
   const unbroken = base.streak_started_at !== null && base.last_pass_at !== null && at - base.last_pass_at <= CANARY_EVERY_MS + HOUR_MS;
-  const slot = Math.floor(scheduledAt / HOUR_MS);
   const hour = Math.floor(at / HOUR_MS);
   const counts = !unbroken || (slot > (base.streak_slot ?? -1) && hour > (base.streak_hour ?? -1));
   const streakRuns = !unbroken ? 1 : counts ? base.streak_runs + 1 : base.streak_runs;
@@ -845,17 +853,23 @@ async function probeAndRecord(
   const passed = failures.length === 0;
   const failure = passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000);
   const next = nextCanaryState(previous, adapter.store, passed, failure, at, message.scheduledAt);
+  let enabledAt = next.enabled_at;
   if (!passed) {
     // A failure is never lost to a concurrent run: applied to whatever the row holds now.
-    await env.DB.prepare(
-      `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at, streak_runs)
-       VALUES (?1, NULL, ?2, NULL, ?3, 1, 0, NULL, 0)
-       ON CONFLICT (store) DO UPDATE SET streak_started_at = NULL, streak_runs = 0, streak_slot = NULL, streak_hour = NULL,
-         last_failure = ?3, runs = runs + 1, last_run_at = MAX(last_run_at, ?2),
-         enabled_at = CASE WHEN enabled_at >= ?4 THEN NULL ELSE enabled_at END`,
-    )
-      .bind(adapter.store, at, failure, message.scheduledAt)
-      .run();
+    const [closed, row] = await env.DB.batch([
+      // The gate closes if the streak that opened it covered this failed slot.
+      env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = ?1 AND enabled_at >= ?2").bind(adapter.store, message.scheduledAt),
+      env.DB.prepare(
+        `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at, streak_runs, failed_slot)
+         VALUES (?1, NULL, ?2, NULL, ?3, 1, 0, NULL, 0, ?4)
+         ON CONFLICT (store) DO UPDATE SET streak_started_at = NULL, streak_runs = 0, streak_slot = NULL, streak_hour = NULL,
+           last_failure = ?3, runs = runs + 1, last_run_at = MAX(last_run_at, ?2), failed_slot = MAX(COALESCE(failed_slot, ?4), ?4)
+         RETURNING enabled_at`,
+      ).bind(adapter.store, at, failure, Math.floor(message.scheduledAt / HOUR_MS)),
+    ]);
+    // What D1 holds now, not the pre-probe snapshot (a concurrent pass may have opened the gate).
+    enabledAt = (row.results[0] as { enabled_at: number | null } | undefined)?.enabled_at ?? null;
+    if (closed.meta.changes > 0) console.error({ event: "price_canary_gate_closed", store: adapter.store, scheduledAt: message.scheduledAt });
   } else {
     // A pass only ever extends what it read (optimistic): one racing a concurrent run is dropped.
     const bindings = [next.store, next.streak_started_at, next.last_run_at, next.last_pass_at, next.runs, next.passes, next.enabled_at, next.streak_runs, next.streak_slot, next.streak_hour];
@@ -879,13 +893,10 @@ async function probeAndRecord(
   if (blockSignal !== null) await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at);
   if (!passed) {
     console.error({ event: "price_canary_failed", store: adapter.store, failures: failures.slice(0, 20), scheduledAt: message.scheduledAt });
-    if (previous?.enabled_at != null && next.enabled_at === null) {
-      console.error({ event: "price_canary_gate_closed", store: adapter.store, scheduledAt: message.scheduledAt });
-    }
   } else if (previous?.enabled_at == null && next.enabled_at !== null) {
     console.log({ event: "price_canary_gate_opened", store: adapter.store, streakStartedAt: next.streak_started_at, streakRuns: next.streak_runs });
   }
-  return { passed, failures, storeCalls, productsChecked, enabledAt: next.enabled_at };
+  return { passed, failures, storeCalls, productsChecked, enabledAt };
 }
 
 export interface DueSweepPage {

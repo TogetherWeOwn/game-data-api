@@ -191,6 +191,15 @@ describe("canary gate", () => {
     expect(nextCanaryState(state, "gog", false, "later", openedAt + 6 * HOUR_MS, openedAt + 6 * HOUR_MS).enabled_at).toBe(openedAt);
   });
 
+  it("never counts a delayed pass scheduled at or before a failed slot", () => {
+    // 12:00 fails first; the delayed 11:00 pass lands after it.
+    let state = nextCanaryState(null, "gog", false, "x", t0 + 60_000, t0);
+    state = nextCanaryState(state, "gog", true, null, t0 + 2 * 60_000, t0 - HOUR_MS);
+    expect(state).toMatchObject({ streak_started_at: null, streak_runs: 0, passes: 1 });
+    for (let run = 1; run <= 5; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 5, enabled_at: null });
+  });
+
   it("restarts the streak after a failure or a long silence", () => {
     let state = nextCanaryState(null, "gog", true, null, t0);
     state = nextCanaryState(state, "gog", true, null, t0 + HOUR_MS);
