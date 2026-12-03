@@ -97,9 +97,10 @@ function only(games: Set<string>): string | undefined {
  * titles. The rest stay unmapped.
  */
 export async function resolveCatalogGames(db: D1Database, hints: readonly CatalogHint[]): Promise<Map<string, string>> {
-  const products = new Map<string, { steam: Set<string>; titles: Set<string> }>();
+  const products = new Map<string, { steam: Set<string>; titles: Set<string>; exact: boolean }>();
   for (const hint of hints) {
-    const product = products.get(hint.productId) ?? { steam: new Set(), titles: new Set() };
+    const product = products.get(hint.productId) ?? { steam: new Set(), titles: new Set(), exact: false };
+    if (hint.exactTitle) product.exact = true;
     if (hint.steamAppId) product.steam.add(hint.steamAppId);
     if (hint.title && searchName(hint.title)) product.titles.add(hint.title);
     products.set(hint.productId, product);
@@ -120,7 +121,8 @@ export async function resolveCatalogGames(db: D1Database, hints: readonly Catalo
     titles.flatMap((title) => catalogSlug(title) || []),
     (row) => row.key.length < TITLE_SLUG_MAX - 1 || catalogSlug(row.name ?? "") === row.key,
   );
-  const titleGames = (title: string) => {
+  const titleGames = (title: string, exact: boolean) => {
+    if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
     const slug = catalogSlug(title);
     return [...(byName.games.get(searchName(title)) ?? []), ...(slug ? (bySlug.games.get(slug) ?? []) : [])];
   };
@@ -131,7 +133,7 @@ export async function resolveCatalogGames(db: D1Database, hints: readonly Catalo
     if (knownSteam.some((id) => !steam.games.has(id))) continue;
     const candidates = knownSteam.length > 0
       ? new Set([...product.steam].flatMap((id) => [...(steam.games.get(id) ?? [])]))
-      : new Set([...product.titles].flatMap(titleGames));
+      : new Set([...product.titles].flatMap((title) => titleGames(title, product.exact)));
     const game = only(candidates);
     if (game !== undefined) mapped.set(productId, game);
   }

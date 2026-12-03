@@ -84,3 +84,17 @@ describe("store links", () => {
       .toBe(await resolveExternalGameId(env.DB, "gog", "1207658924"));
   });
 });
+
+describe("provider ids (migration 0014)", () => {
+  it("accepts any listed store id and rejects ids outside the format", async () => {
+    await importStoreGames(env.DB, "steam", [{ external_id: "990777", name: "Provider Format Game" }]);
+    const game = await resolveExternalGameId(env.DB, "steam", "990777");
+    expect(await linkStoreProducts(env.DB, "allyouplay", [{ productId: "36033", title: "Provider Format Game" }])).toMatchObject({ linked: 1, written: 1 });
+    expect(await resolveExternalGameId(env.DB, "allyouplay", "36033")).toBe(game);
+    const insert = (provider: string) =>
+      env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?1, 'x', ?2)").bind(provider, game).run();
+    await expect(insert("Bad-Id")).rejects.toThrow(/CHECK/);
+    await expect(insert("")).rejects.toThrow(/CHECK/);
+    await expect(insert("allyouplay\u0000x")).rejects.toThrow(/CHECK/);
+  });
+});

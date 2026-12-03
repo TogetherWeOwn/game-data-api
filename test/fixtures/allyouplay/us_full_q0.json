@@ -1,0 +1,153 @@
+{
+ "results": [
+  {
+   "hits": [
+    {
+     "id": 36033,
+     "name": "The Ascent",
+     "seName": "the-ascent",
+     "edition": "",
+     "isDlc": false,
+     "isBundle": false,
+     "categories": [
+      "PC"
+     ],
+     "isOutOfStock": false,
+     "prices": {
+      "USD": {
+       "currencyCode": "USD",
+       "currencyId": 1,
+       "price": 2.23,
+       "oldPrice": 29.99,
+       "discountPercentage": 93,
+       "hasDiscount": true,
+       "vipPrice": 0.0
+      }
+     },
+     "objectID": "36033"
+    },
+    {
+     "id": 36035,
+     "name": "Human Fall Flat",
+     "seName": "human-fall-flat",
+     "edition": "",
+     "isDlc": false,
+     "isBundle": false,
+     "categories": [
+      "PC"
+     ],
+     "isOutOfStock": false,
+     "prices": {
+      "USD": {
+       "currencyCode": "USD",
+       "currencyId": 1,
+       "price": 1.85,
+       "oldPrice": 19.99,
+       "discountPercentage": 91,
+       "hasDiscount": true,
+       "vipPrice": 0.0
+      }
+     },
+     "objectID": "36035"
+    },
+    {
+     "id": 36000,
+     "name": "The Elder Scrolls Online Collection: Gold Road - Xbox Series X|S/Xbox One",
+     "seName": "the-elder-scrolls-online-collection-gold-road-xbox-series-xsxbox-one",
+     "edition": "",
+     "isDlc": false,
+     "isBundle": false,
+     "categories": [
+      "XBOX"
+     ],
+     "isOutOfStock": false,
+     "prices": {
+      "USD": {
+       "currencyCode": "USD",
+       "currencyId": 1,
+       "price": 69.99,
+       "oldPrice": 69.99,
+       "discountPercentage": 0,
+       "hasDiscount": false,
+       "vipPrice": 0.0
+      }
+     },
+     "objectID": "36000"
+    },
+    {
+     "id": 36020,
+     "name": "Elden Ring - Shadow of the Erdtree - Xbox Series X|S/Xbox One",
+     "seName": "elden-ring-shadow-of-the-erdtree-xbox-series-xsxbox-one",
+     "edition": "",
+     "isDlc": true,
+     "isBundle": false,
+     "categories": [
+      "XBOX"
+     ],
+     "isOutOfStock": false,
+     "prices": {
+      "USD": {
+       "currencyCode": "USD",
+       "currencyId": 1,
+       "price": 39.99,
+       "oldPrice": 39.99,
+       "discountPercentage": 0,
+       "hasDiscount": false,
+       "vipPrice": 0.0
+      }
+     },
+     "objectID": "36020"
+    },
+    {
+     "id": 36135,
+     "name": "Kholat",
+     "seName": "kholat",
+     "edition": "",
+     "isDlc": false,
+     "isBundle": false,
+     "categories": [
+      "PC"
+     ],
+     "isOutOfStock": true,
+     "prices": {
+      "USD": {
+       "currencyCode": "USD",
+       "currencyId": 1,
+       "price": 19.99,
+       "oldPrice": 19.99,
+       "discountPercentage": 0,
+       "hasDiscount": false,
+       "vipPrice": 0.0
+      }
+     },
+     "objectID": "36135"
+    },
+    {
+     "id": 36157,
+     "name": "Exogate Initiative",
+     "seName": "exogate-initiative",
+     "edition": "",
+     "isDlc": false,
+     "isBundle": false,
+     "categories": [
+      "PC"
+     ],
+     "isOutOfStock": false,
+     "prices": {},
+     "objectID": "36157"
+    }
+   ],
+   "nbHits": 6,
+   "nbPages": 1,
+   "page": 0,
+   "hitsPerPage": 50
+  },
+  {
+   "hits": [],
+   "nbHits": 0,
+   "nbPages": 0,
+   "page": 0,
+   "hitsPerPage": 50
+  }
+ ]
+}

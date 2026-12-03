@@ -77,6 +77,8 @@ jobs:
           INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
           INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
           INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
+          INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
+          INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}
           # Production only: checked before any production change. Empty in staging.
           GH_TOKEN: ${{ github.token }}
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}

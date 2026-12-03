@@ -24,15 +24,19 @@ const READ_HOSTS = {
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
   humble: ["www.humblebundle.com"],
+  allyouplay: ["allyouplay.com"],
+  dreamgame: ["www.dreamgame.com"],
 };
 const HOME_LINE_HOSTS = {
   epic: ["store.epicgames.com"],
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
   humble: ["www.humblebundle.com"],
+  allyouplay: ["allyouplay.com"],
+  dreamgame: ["www.dreamgame.com"],
 };
 /** page-read caller per store (the job names on the owner's queue). */
-const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE" };
+const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY", dreamgame: "PRICE-DREAMGAME" };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
 
@@ -70,19 +74,50 @@ try {
 }
 process.on("exit", () => rmSync(lockDir, { recursive: true, force: true }));
 
-/** Posts once more on a network error (not on an HTTP answer): a lost reply is recovered by ticket. */
+/**
+ * Ingest's per-IP limit (src/ingest.ts) answers 429. Every post of the run waits out one shared,
+ * jittered cool-down before it posts again, and a run retries at most RATE_LIMIT_MAX_RETRIES
+ * times in all, so a limited collector slows down instead of adding load.
+ */
+const RATE_LIMIT_WAITS_MS = [2_000, 5_000, 10_000, 20_000];
+const RATE_LIMIT_MAX_RETRIES = 12;
+let rateLimitRetries = 0;
+let cooldownUntil = 0;
+let lastTimestamp = 0;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitCooldown() {
+  while (Date.now() < cooldownUntil) await sleep(cooldownUntil - Date.now());
+}
+
+/**
+ * Posts once more on a network error (a lost reply is recovered by ticket), and again after a
+ * rate limit (429), each time freshly signed. Other HTTP answers are final.
+ */
 async function post(body) {
-  try {
-    return await postOnce(body);
-  } catch (error) {
-    if (String(error?.message ?? "").startsWith("ingest_")) throw error;
-    return postOnce(body);
+  for (let attempt = 0; ; attempt += 1) {
+    await waitCooldown();
+    try {
+      try {
+        return await postOnce(body);
+      } catch (error) {
+        if (error?.status !== undefined) throw error;
+        return await postOnce(body);
+      }
+    } catch (error) {
+      if (error?.status !== 429 || attempt >= RATE_LIMIT_WAITS_MS.length || rateLimitRetries >= RATE_LIMIT_MAX_RETRIES) throw error;
+      rateLimitRetries += 1;
+      const wait = RATE_LIMIT_WAITS_MS[attempt] * (1 + Math.random() / 2);
+      cooldownUntil = Math.max(cooldownUntil, Date.now() + wait);
+    }
   }
 }
 
 async function postOnce(body) {
   const text = JSON.stringify(body);
-  const timestamp = Date.now();
+  // Strictly increasing, so no two posts of a run share a timestamp and signature.
+  const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
   const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
   const response = await fetch(ingestUrl, {
     method: "POST",
@@ -92,6 +127,7 @@ async function postOnce(body) {
     signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
   });
   const answer = await response.text();
+  if (response.status === 429) throw Object.assign(new Error("ingest_429_rate_limited"), { status: 429 });
   let reply;
   try {
     reply = JSON.parse(answer);
@@ -99,7 +135,9 @@ async function postOnce(body) {
     // A cut-off reply is a lost reply: re-posted, and the Worker answers again from the ticket.
     throw new Error("reply_truncated");
   }
-  if (!response.ok) throw new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`);
+  if (!response.ok) {
+    throw Object.assign(new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`), { status: response.status });
+  }
   return reply;
 }
 

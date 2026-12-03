@@ -30,6 +30,11 @@ export interface CatalogHint {
   steamAppId?: string;
   /** A title, or a title slug. */
   title?: string;
+  /**
+   * The title must equal a catalog game's name (normalised); no slug match. For stores whose
+   * titles are their only evidence (DreamGame), where "Game+" must not reach "Game" by its slug.
+   */
+  exactTitle?: boolean;
 }
 
 export interface PricedOffer {
@@ -89,6 +94,12 @@ interface AdapterBase {
   store: string;
   route: SourceRoute;
   fetchStep: FetchStep;
+  /**
+   * The network path that reads the prices themselves, where it differs from the route's
+   * `fetchStep` (AllYouPlay: only the search key needs the home line; the Worker reads every
+   * price from the store's index). Recorded as each price's provenance.
+   */
+  priceFetchStep?: FetchStep;
   /** Whether prices from this adapter may be resold through the API (legal doc, per route). */
   apiSellable: boolean;
   regions: readonly Region[];
