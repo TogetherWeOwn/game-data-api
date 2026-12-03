@@ -44,8 +44,10 @@ describe("GET /v1/health", () => {
     await env.DB.batch([
       env.DB.prepare("INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('steam', 'us', 'bucket:1', ?1, ?1), ('steam', 'gb', 'bucket:1', ?2, ?3)")
         .bind(t, t + 60_000, t - 60_000),
-      env.DB.prepare("INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at) VALUES ('steam', ?1, ?2, ?3, 'secret detail', 5, 4, ?2)")
-        .bind(t - 86_400_000, t, t - 3_600_000),
+      // Reachable failing state: the gate opened on an earlier pass, then the latest run failed
+      // (which clears the streak).
+      env.DB.prepare("INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at) VALUES ('steam', NULL, ?1, ?2, 'secret detail', 6, 5, ?2)")
+        .bind(t, t - 6 * 3_600_000),
       env.DB.prepare("INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, updated_at) VALUES ('steam', 'blocked', 1, ?1, ?2)")
         .bind(Date.now() + 900_000, t),
     ]);
@@ -62,9 +64,9 @@ describe("GET /v1/health", () => {
         canary: {
           status: "failing",
           last_run_at: new Date(t).toISOString(),
-          last_pass_at: new Date(t - 3_600_000).toISOString(),
-          streak_started_at: new Date(t - 86_400_000).toISOString(),
-          gate_opened_at: new Date(t).toISOString(),
+          last_pass_at: new Date(t - 6 * 3_600_000).toISOString(),
+          streak_started_at: null,
+          gate_opened_at: new Date(t - 6 * 3_600_000).toISOString(),
         },
       });
       expect(JSON.stringify(body)).not.toContain("secret detail");
