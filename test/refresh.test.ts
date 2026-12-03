@@ -998,6 +998,17 @@ describe("read path", () => {
     const freshness = (status as unknown as { freshness: { productsTracked: number }[] }).freshness;
     expect(freshness.some((row) => Number(row.productsTracked) > 0)).toBe(true);
   });
+
+  it("shows operators each store's canary with its last failure text", async () => {
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, streak_runs, enabled_at) VALUES ('discover', NULL, ?1, NULL, 'only 12 products listed', 1, 0, 0, NULL)",
+    ).bind(t0).run();
+    const status = await (await admin("/v1/prices/status")).json<{ canaries: Record<string, unknown>[] }>();
+    expect(status.canaries.find((row) => row.store === "discover")).toEqual({
+      store: "discover", runs: 1, passes: 0, streakRuns: 0, lastRunAt: new Date(t0).toISOString(), lastPassAt: null,
+      lastFailure: "only 12 products listed", gateOpenedAt: null,
+    });
+  });
 });
 
 describe("worker entry points", () => {

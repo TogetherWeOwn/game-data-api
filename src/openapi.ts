@@ -436,7 +436,7 @@ export function openApiDocument() {
       },
       "/v1/prices/status": {
         get: adminOp(
-          "Refresh volume, D1 rows written (estimate), route health and freshness per store and region",
+          "Refresh volume, D1 rows written (estimate), route health and freshness per store and region, and each store's canary with its last failure",
           { type: "object" },
           { parameters: [{ name: "days", in: "query", schema: { type: "integer", minimum: 1, maximum: 90 } }] },
         ),
