@@ -9,11 +9,15 @@ export const DEALS_LIMIT_MAX = 100;
 const SORTS = ["discount", "price", "recent"] as const;
 type Sort = (typeof SORTS)[number];
 
-/** Per sort: its key column, direction and partial indexes (migration 0017), all stores or `store=`. */
-const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeIndex: string }> = {
+/**
+ * Per sort: its key column, direction and partial index (migration 0017). Every index entry is a
+ * D1 row written on each discounted price change, so only the discount sort (the deal pages' own)
+ * has a store-led index; `store=` with the other sorts is a post-filter on the bounded candidates.
+ */
+const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeIndex: string | null }> = {
   discount: { column: "discount_percent", desc: true, index: "price_current_deals_discount", storeIndex: "price_current_deals_store_discount" },
-  price: { column: "final_minor", desc: false, index: "price_current_deals_price", storeIndex: "price_current_deals_store_price" },
-  recent: { column: "changed_at", desc: true, index: "price_current_deals_recent", storeIndex: "price_current_deals_store_recent" },
+  price: { column: "final_minor", desc: false, index: "price_current_deals_price", storeIndex: null },
+  recent: { column: "changed_at", desc: true, index: "price_current_deals_recent", storeIndex: null },
 };
 
 type Cursor = [sort: Sort, value: number, store: string, productId: string, region: string];
@@ -115,7 +119,8 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
   const { results: candidates } = await env.DB.prepare(sql).bind(...binds).all<DealRow>();
   const chosen = candidates
     .filter((row) =>
-      (region === null || row.region === region) && (currency === null || row.currency === currency)
+      (store === null || row.store === store) && (region === null || row.region === region)
+      && (currency === null || row.currency === currency)
       && row.discount_percent >= minDiscount && (maxPrice === null || row.final_minor <= maxPrice)
       // A sale past its recorded end is not a current deal.
       && (row.sale_ends_at === null || row.sale_ends_at > now))
@@ -183,7 +188,9 @@ export interface DealsFilter {
  */
 export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string | number)[] } {
   const { column, desc, index: allStores, storeIndex } = ORDER[filter.sort];
-  const index = filter.store === null ? allStores : storeIndex;
+  // The store is an index seek only on a store-led index; otherwise the caller filters candidates.
+  const seekStore = filter.store !== null && storeIndex !== null ? filter.store : null;
+  const index = seekStore === null ? allStores : storeIndex!;
   const binds: (string | number)[] = [];
   const where = [
     "c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0",
@@ -195,9 +202,9 @@ export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string |
     return `?${binds.length}`;
   };
   if (filter.sort === "discount") where.push(`c.discount_percent >= ${param(filter.minDiscount)}`);
-  if (filter.store !== null) where.push(`c.store = ${param(filter.store)}`);
+  if (seekStore !== null) where.push(`c.store = ${param(seekStore)}`);
   if (filter.sort === "price" && filter.currency !== null) where.push(`c.currency = ${param(filter.currency)}`);
-  const tie = filter.store === null ? ["c.store", "c.product_id", "c.region"] : ["c.product_id", "c.region"];
+  const tie = seekStore === null ? ["c.store", "c.product_id", "c.region"] : ["c.product_id", "c.region"];
   const order = `${tie.join(", ")}`;
   const select = (extra: string[], orderBy: string) => `SELECT * FROM (SELECT c.changed_at, c.sale_ends_at, c.store, c.product_id,
        c.region, c.currency, c.final_minor, c.discount_percent, c.${column} AS sort_value
@@ -210,7 +217,7 @@ export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string |
   }
   const [, value, store, productId, region] = filter.cursor;
   const valueParam = param(value);
-  const tieValues = filter.store === null ? [store, productId, region] : [productId, region];
+  const tieValues = seekStore === null ? [store, productId, region] : [productId, region];
   const ties = select([`c.${column} = ${valueParam}`, `(${tie.join(", ")}) > (${tieValues.map(param).join(", ")})`], order);
   const after = select([`c.${column} ${desc ? "<" : ">"} ${valueParam}`], fullOrder);
   const outerTie = tie.map((name) => name.slice(2)).join(", ");
