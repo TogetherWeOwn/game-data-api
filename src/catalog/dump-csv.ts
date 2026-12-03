@@ -117,8 +117,15 @@ export function dumpGame(record: CsvRecord["record"], genres: Map<number, string
     first_release_date: releaseDate(record.first_release_date),
     genres: lookupNames(record.genres, genres),
     platforms: lookupNames(record.platforms, platforms),
+    url: record.url,
   });
   // The endpoint may gain API-only fields, such as image IDs. Only write the CSV projection.
-  const { first_release_date, genres: genreNames, platforms: platformNames } = game.metadata;
-  return { ...game, metadata: { first_release_date, genres: genreNames, platforms: platformNames } };
+  const { first_release_date, genres: genreNames, platforms: platformNames, igdb_game_url } = game.metadata;
+  return {
+    ...game,
+    metadata: {
+      first_release_date, genres: genreNames, platforms: platformNames,
+      ...(igdb_game_url ? { igdb_game_url } : {}),
+    },
+  };
 }

@@ -1,11 +1,12 @@
 import { version } from "../package.json";
-import { catalogOpenApiPaths } from "./catalog/openapi";
+import { IGDB_URL } from "./catalog/attribution";
+import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { globalOpenApiPaths } from "./global/openapi";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
 import { IMAGE_CLIENT_CACHE_CONTROL } from "./images/route";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
 
-/** OpenAPI 3.1 description of /v1. A test checks it lists exactly the routes the Worker serves. */
+/** OpenAPI 3.1 description of the routes the Worker serves. */
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const jsonContent = (schema: unknown) => ({ "application/json": { schema } });
@@ -91,8 +92,10 @@ export function openApiDocument() {
       description:
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
         "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
-        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage`.",
+        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage`. " +
+        `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.`,
     },
+    externalDocs: { description: "Game Data API documentation and attribution", url: "/docs" },
     servers: [{ url: "/" }],
     components: {
       securitySchemes: {
@@ -101,6 +104,7 @@ export function openApiDocument() {
         imageSignature: { type: "apiKey", in: "query", name: "sig", description: "HMAC signature supplied in an entitled catalog image URL." },
       },
       schemas: {
+        IgdbAttribution: igdbAttributionSchema,
         Price: {
           type: "object",
           description:
@@ -222,6 +226,12 @@ export function openApiDocument() {
       },
     },
     paths: {
+      "/docs": {
+        get: {
+          summary: "API documentation and data attribution",
+          responses: { "200": { description: "Documentation page", content: { "text/html": { schema: { type: "string" } } } } },
+        },
+      },
       ...catalogOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
@@ -400,4 +410,28 @@ export function openApiDocument() {
       },
     },
   };
+}
+
+export function docsPage(): Response {
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Game Data API documentation</title>
+</head>
+<body>
+  <main>
+    <h1>Game Data API documentation</h1>
+    <p>See the <a href="/v1/openapi.json">OpenAPI reference</a> for endpoints, authentication and response schemas.</p>
+    <h2>Game catalog</h2>
+    <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
+    <h2>Rank and popularity</h2>
+    <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
+    <h2>Attribution</h2>
+    <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>
+    <p>Credit cross-store references as “IDs: IGDB.com”. For internal display, use the returned IGDB <code>attribution</code>. Link the credit to <code>url</code> and include the game's page when <code>game_url</code> is present.</p>
+  </main>
+</body>
+</html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
 }

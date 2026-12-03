@@ -16,7 +16,7 @@ npm run dev
 
 ## Accounts, keys and limits
 
-The full contract is `GET /v1/openapi.json` (OpenAPI 3.1).
+The documentation is at `GET /docs` and the full contract is `GET /v1/openapi.json` (OpenAPI 3.1).
 
 - **Keys** look like `gda_test_<id>_<secret><crc>` (`gda_live_` on production). The 16-character id is public and is the key's prefix in listings. The CRC lets the Worker reject typos and random strings without touching D1. Only SHA-256 of the full key is stored, and it is compared in constant time. The secret is returned once on create or rotate. Send it as `Authorization: Bearer <key>` or `X-API-Key`. Query strings are never read.
 - **Lifecycle:** `POST /v1/keys`, `GET /v1/keys`, `POST /v1/keys/{id}/rotate` (the old key works for `graceSeconds`, 24 h by default) and `DELETE /v1/keys/{id}`. An account can have at most 10 active keys, and a rotated key still in its grace period does not count. A key can be rotated only after its own predecessor's grace has ended. Revoking a replacement also ends its predecessor's grace. Every credential change re-checks the calling key and account in the same D1 statement. A revoked or expired key stops working everywhere within 10 seconds, or 30 seconds if the limiter could not be told.
@@ -65,12 +65,14 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | --- | --- |
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
-| `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `igdb`, `epic`, `xbox`, `psn` or `eshop` |
-| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search. Requires the display entitlement. |
+| `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `epic`, `xbox`, `psn` or `eshop`. Direct `igdb` lookup requires the `display` entitlement. |
+| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
-Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game. The mapping response includes IGDB credit when it has an IGDB ID. Display that credit as “IDs: IGDB.com”.
+Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
 
-The internal display plan can add `?view=display` to a lookup. The additional `display` object includes its source, attribution and an `attribution-display-only` usage marker. Show the supplied credit with metadata. ID and mapping responses are the resale surface.
+The internal `display` entitlement allows title search and `?view=display` on lookups. Free and paid plans receive ID mappings only. Each mapping can include the `igdb` identifier as a cross-reference. IDs: [IGDB.com](https://www.igdb.com).
+
+Internal display responses with IGDB data carry `attribution` with `source: "IGDB"`, `url: "https://www.igdb.com"` and `game_url` when the game's IGDB page is known. Display “Data from IGDB” with a link to IGDB and include the game's IGDB link when supplied. [IGDB](https://www.igdb.com)
 
 The shared refresh queue seeds the keyless Steam storefront game index and GOG's public game catalog daily. Steam's legacy keyless `GetAppList` endpoint has been retired. IGDB uses bulk game and external-game queries and refreshes weekly. Staging and production each make at most one IGDB request per second with one in flight, leaving capacity for TWO web on the shared Twitch app. Steam and GOG mappings are seeded from their own listings and only join across stores when IGDB supplies the IDs. The refresh cursor and normalized page hashes live in D1. Health reports the state and mapping count from the most recent completed sweep per source.
 
@@ -110,4 +112,6 @@ Global ranks come from our own samples of Steam current players (`ISteamUserStat
 
 The trend compares the 24 h peak with the average daily peak of the prior 7 days. It needs 3 days of history. `change_7d_pct` is that change in percent, `score` runs from -100 to 100, and `label` is `rising` or `falling` at ±10 %.
 
-Ranks, rank changes, trend scores and chart positions can be resold. Raw player counts (now, 24 h, 7 d and 30 d peaks) and IGDB popularity are attribution-display only. They appear only with `?view=display`, which needs the display entitlement. Credit them “Data: Steam” with a followed link to the store page and “IGDB.com”. Never imply that Valve endorses the API. An optional `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header, never in a URL, so calls count against our key.
+Ranks, rank changes, trend scores and chart positions can be resold. IGDB popularity is available only with the internal `display` entitlement and `?view=display`. Use the linked “Data from IGDB” credit supplied in `attribution.igdb`.
+
+Raw Steam player counts (now, 24 h, 7 d and 30 d peaks) are display-only and require the display entitlement and `?view=display`. Credit them “Data: Steam” with a followed link to the store page. Never imply that Valve endorses the API. When configured, the `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header so calls count against our key.

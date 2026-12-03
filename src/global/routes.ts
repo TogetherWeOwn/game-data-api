@@ -1,4 +1,5 @@
-import { getGame } from "../catalog/repository";
+import { igdbAttribution } from "../catalog/attribution";
+import { getGame, readGameMetadata } from "../catalog/repository";
 import { HttpError, json } from "../http";
 import { requireEntitlement, type BaseContext, type Route, type RouteContext } from "../routes";
 import {
@@ -14,7 +15,6 @@ const attribution = {
     notice: "Not affiliated with or endorsed by Valve.",
   },
   steam: { label: "Data: Steam", url: "https://store.steampowered.com/" },
-  igdb: { label: "IGDB.com", url: "https://www.igdb.com/" },
 };
 
 const CHART_SOURCES: Readonly<Record<Chart, { label: string; url: string }>> = {
@@ -84,21 +84,19 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const ranked = appids.length > 0 ? await rankOfApps(c.env.DB, appids, now) : null;
   const [detail] = ranked ? await details(c.env.DB, [ranked], now, display) : [];
   const charts = appids.length > 0 ? await chartPositions(c.env.DB, appids, now) : [];
-  const popularity = display ? await igdbPopularity(c.env.DB, idsOf("igdb")) : [];
+  const igdbIds = display ? idsOf("igdb") : [];
+  const popularity = igdbIds.length > 0 ? await igdbPopularity(c.env.DB, igdbIds) : [];
+  const igdb = igdbIds.length > 0 ? igdbAttribution(readGameMetadata(game)?.igdb_game_url) : undefined;
   return json({
     data: {
       game_id: game.id,
       ranking: detail ? appView({ ...detail, game_id: game.id }, display) : null,
       charts: charts.map((position) => ({ ...position, source: CHART_SOURCES[position.chart] })),
-      ...(display ? {
-        display_popularity: {
-          usage: "attribution-display-only",
-          attribution: attribution.igdb,
-          igdb: popularity,
-        },
+      ...(igdb ? {
+        display_popularity: { usage: "attribution-display-only", attribution: igdb, igdb: popularity },
       } : {}),
     },
-    attribution: { ranks: attribution.ranks, ...(display ? { display: attribution.steam, igdb: attribution.igdb } : {}) },
+    attribution: { ranks: attribution.ranks, igdb, ...(display ? { display: attribution.steam } : {}) },
   });
 }
 

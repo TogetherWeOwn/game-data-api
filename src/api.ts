@@ -38,7 +38,7 @@ import { errorResponse, HttpError, json, optionalString, readBoundedText, readJs
 import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
-import { openApiDocument } from "./openapi";
+import { docsPage, openApiDocument } from "./openapi";
 import { isPlanId, PLANS } from "./plans";
 import { priceHandlers } from "./prices/read";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
@@ -300,6 +300,7 @@ export const routes: Route[] = [
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async () => json(openApiDocument(), 200, { "Cache-Control": "public, max-age=300" }) },
+  { method: "GET", pattern: "/docs", auth: "public", handler: async () => docsPage() },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
   // Home-line collectors: HMAC-signed per store, Worker-issued single-use tickets (src/ingest.ts).

@@ -1,3 +1,4 @@
+import { igdbAttributionRef } from "../catalog/openapi";
 import { IGDB_POPULARITY_TYPES } from "./hourly";
 import { CHARTS } from "./steam";
 
@@ -7,7 +8,7 @@ const nullableInt = { type: ["integer", "null"] };
 const credit = { type: "object", properties: { label: text, url: { type: "string", format: "uri" } } };
 const view = {
   name: "view", in: "query",
-  description: "`display` adds raw Steam player counts and IGDB popularity for attribution display only (display entitlement).",
+  description: "`display` requires the display entitlement. It adds raw Steam player counts and, on game rank lookups, available IGDB popularity.",
   schema: { type: "string", enum: ["rank", "display"], default: "rank" },
 };
 const trend = {
@@ -88,10 +89,11 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
               },
               display_popularity: {
                 type: "object",
-                description: "IGDB popularity for attribution display only (display entitlement).",
+                description: "IGDB popularity for internal display only. Requires view=display and the display entitlement.",
+                required: ["usage", "attribution", "igdb"],
                 properties: {
                   usage: { const: "attribution-display-only" },
-                  attribution: credit,
+                  attribution: igdbAttributionRef,
                   igdb: {
                     type: "array",
                     items: {
@@ -103,7 +105,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
               },
             },
           },
-          attribution: { type: "object" },
+          attribution: { type: "object", properties: { igdb: { ...igdbAttributionRef, description: "Present for attributed IGDB popularity in the entitled display view." } } },
         },
       }, { parameters: [pathParam("id"), view] }),
     },

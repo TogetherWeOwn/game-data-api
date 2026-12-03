@@ -2,27 +2,23 @@ import { HttpError, json } from "../http";
 import { isIgdbImageId } from "../images/model";
 import { createImageUrlSigner, type ImageUrlSigner } from "../images/signing";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
+import { igdbAttribution } from "./attribution";
 import { isProvider, normalizeExternalId } from "./model";
-import { getGame, searchGames, type CatalogGame, type Selector } from "./repository";
+import { getGame, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
-const attribution = {
-  igdb: { label: "IGDB.com", url: "https://www.igdb.com/" },
+const storeAttribution = {
   steam: { label: "Steam", url: "https://store.steampowered.com/" },
   gog: { label: "GOG", url: "https://www.gog.com/" },
 } as const;
 
-async function displayMetadata(game: CatalogGame, signImage: ImageUrlSigner | null) {
-  if (game.display_metadata === null) return null;
-  const metadata = JSON.parse(game.display_metadata);
-  if (game.display_source !== "igdb") return metadata;
-  const { cover_image_id: cover, screenshot_image_ids: screenshots, ...fields } = metadata;
-  if (!signImage) return { ...fields, cover_url: null, screenshot_urls: [] };
+async function imageUrls(cover: unknown, screenshots: unknown, signImage: ImageUrlSigner | null) {
+  if (!signImage) return { cover_url: null, screenshot_urls: [] };
   const [cover_url, screenshot_urls] = await Promise.all([
     isIgdbImageId(cover) ? signImage("t_cover_big", cover) : null,
     Array.isArray(screenshots)
       ? Promise.all(screenshots.filter(isIgdbImageId).map((id) => signImage("t_screenshot_med", id))) : [],
   ]);
-  return { ...fields, cover_url, screenshot_urls };
+  return { cover_url, screenshot_urls };
 }
 
 async function gameView(game: CatalogGame, display: boolean, signImage: ImageUrlSigner | null) {
@@ -30,20 +26,25 @@ async function gameView(game: CatalogGame, display: boolean, signImage: ImageUrl
   for (const { provider, external_id } of game.mappings) {
     (externalIds[provider] ??= []).push(external_id);
   }
+  const mapping = { id: game.id, slug: game.slug, external_ids: externalIds };
+  if (!display) return mapping;
+
+  const storedMetadata = readGameMetadata(game);
+  const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
+  const igdb = igdbAttribution(igdb_game_url);
   return {
-    id: game.id,
-    slug: game.slug,
-    external_ids: externalIds,
-    ...(externalIds.igdb ? { attribution: { ids: attribution.igdb } } : {}),
-    ...(display ? {
-      display: {
-        name: game.display_name,
-        usage: "attribution-display-only",
-        source: game.display_source,
-        attribution: attribution[game.display_source],
-        metadata: await displayMetadata(game, signImage),
+    ...mapping,
+    ...(externalIds.igdb || game.display_source === "igdb" ? { attribution: igdb } : {}),
+    display: {
+      name: game.display_name,
+      source: game.display_source,
+      usage: "attribution-display-only",
+      attribution: game.display_source === "igdb" ? igdb : storeAttribution[game.display_source],
+      metadata: storedMetadata === null ? null : {
+        ...metadata,
+        ...(game.display_source === "igdb" ? await imageUrls(cover_image_id, screenshot_image_ids, signImage) : {}),
       },
-    } : {}),
+    },
   };
 }
 
@@ -115,6 +116,7 @@ export const catalogRoutes: Route[] = [
       if (!isProvider(provider)) throw new HttpError(400, "invalid_provider", "Unknown external ID provider");
       const external_id = normalizeExternalId(provider, externalId);
       if (!external_id) throw new HttpError(400, "invalid_external_id", "Invalid external ID for this provider");
+      if (provider === "igdb") requireEntitlement(c, "display");
       return lookup(c, { provider, external_id });
     },
   },

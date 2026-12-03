@@ -24,7 +24,7 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
   starter: { id: "starter", name: "Starter", requestsPerMinute: 300, monthlyQuota: 250_000, purchasable: true, entitlements: [] },
   pro: { id: "pro", name: "Pro", requestsPerMinute: 1_200, monthlyQuota: 2_000_000, purchasable: true, entitlements: [] },
   business: { id: "business", name: "Business", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: true, entitlements: [] },
-  // TWO web's own account. Metered like any client; display rights for IGDB-derived fields.
+  // TWO web's own account. Metered like any client.
   internal: { id: "internal", name: "Internal", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: false, entitlements: ["display"] },
 };
 

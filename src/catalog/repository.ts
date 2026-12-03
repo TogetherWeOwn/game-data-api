@@ -250,6 +250,10 @@ export async function importIgdbGames(
 export type Selector = { id: string } | { slug: string } | ExternalId;
 export type CatalogGame = Game & { mappings: ExternalId[] };
 
+export function readGameMetadata(game: CatalogGame): IgdbGame["metadata"] | null {
+  return game.display_metadata === null ? null : JSON.parse(game.display_metadata) as IgdbGame["metadata"];
+}
+
 type GameResult = Game & { external_ids_json: string };
 const withMappings = `canonical.*,
   (SELECT json_group_array(json_object('provider', provider, 'external_id', external_id))
