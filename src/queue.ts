@@ -39,6 +39,18 @@ function counts({ next, details, ...rest }: ListingOutcome) {
   return { ...rest, next: next.length, details: details.length };
 }
 
+/**
+ * One sweep page or detail read. A page queued while the gate was open (or redelivered) is
+ * dropped if the gate has closed since: a late canary failure must stop the sweep it started.
+ */
+async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: WorkerEnv, deps: QueueDeps) {
+  const adapter = directAdapter(body.store);
+  if (!(await canaryGateOpen(env.DB, adapter))) {
+    return { result: "skipped_canary_gate" };
+  }
+  return counts(await refreshListingEntry(env, adapter, body, deps.fetchEntry ?? defaultEntryFetcher, deps.now));
+}
+
 /** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
 function directAdapter(store: string): StoreAdapter {
   const adapter = adapterFor(store);
@@ -83,10 +95,8 @@ const HANDLERS: Record<string, Handler> = {
     }
     throw new Error(`No seed for store ${body.store}`);
   },
-  "price.listing": async (body: PriceListingMessage, env, deps) =>
-    counts(await refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now)),
-  "price.detail": async (body: PriceDetailMessage, env, deps) =>
-    counts(await refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now)),
+  "price.listing": async (body: PriceListingMessage, env, deps) => sweepEntry(body, env, deps),
+  "price.detail": async (body: PriceDetailMessage, env, deps) => sweepEntry(body, env, deps),
   "price.canary": async (body: PriceCanaryMessage, env, deps) =>
     runCanary(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),

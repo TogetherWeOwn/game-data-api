@@ -755,11 +755,16 @@ export function nextCanaryState(
   }
   const unbroken = base.streak_started_at !== null && base.last_pass_at !== null && at - base.last_pass_at <= CANARY_EVERY_MS + HOUR_MS;
   const hour = Math.floor(at / HOUR_MS);
-  const counts = !unbroken || (slot > (base.streak_slot ?? -1) && hour > (base.streak_hour ?? -1));
-  const streakRuns = !unbroken ? 1 : counts ? base.streak_runs + 1 : base.streak_runs;
+  // While the gate is closed, runs are hourly and must count in slot order with none missing: a
+  // pass that skips past an unresolved (late or lost) slot restarts the streak instead of
+  // opening the gate over it. A pass from an earlier slot than the last counted one never counts.
+  const skipsSlot = base.enabled_at === null && base.streak_slot !== null && slot > base.streak_slot + 1;
+  const continues = unbroken && !skipsSlot;
+  const counts = !continues || (slot > (base.streak_slot ?? -1) && hour > (base.streak_hour ?? -1));
+  const streakRuns = !continues ? 1 : counts ? base.streak_runs + 1 : base.streak_runs;
   return {
     ...base,
-    streak_started_at: unbroken ? base.streak_started_at : at,
+    streak_started_at: continues ? base.streak_started_at : at,
     streak_runs: streakRuns,
     streak_slot: counts ? slot : base.streak_slot,
     streak_hour: counts ? hour : base.streak_hour,
