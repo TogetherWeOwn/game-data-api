@@ -1,0 +1,256 @@
+{
+ "hits": [
+  {
+   "name": "Tom Clancy's Rainbow Six Siege - Elite Edition",
+   "price": {
+    "EUR": 9.99
+   },
+   "Game": "Rainbow Six",
+   "Free_offer": "",
+   "Edition": "Elite Edition",
+   "Platform": "PC (Digital)",
+   "id": "678a6d7b5d3e5372206a0640",
+   "MasterID": "67c1bc71f98b730ad03b5d48",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": 50,
+   "link": "https://store.ubisoft.com/fr/tom-clancys-rainbow-six-siege---elite-edition/678a6d7b5d3e5372206a0640.html",
+   "availability": 1,
+   "sale_price_effective_date": "2026-11-12T13:00:00.000Z",
+   "default_price": {
+    "EUR": 19.99
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2025-06-10T14:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics"
+   ],
+   "objectID": "678a6d7b5d3e5372206a0640"
+  },
+  {
+   "name": "Tom Clancy’s The Division 2 - Echoes of Central Park DLC",
+   "price": {
+    "EUR": 19.99
+   },
+   "Game": "The Division",
+   "Free_offer": "",
+   "Edition": "Echoes of Central Park DLC",
+   "Platform": "PC (Digital)",
+   "id": "6a732c5979d838687e489de1",
+   "MasterID": "6a67fb99262bc75df33a9621",
+   "dlcType": "extensions",
+   "preorder": "false",
+   "product_type": "DLCs",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/fr/tom-clancys-the-division-2---echoes-of-central-park-dlc/6a732c5979d838687e489de1.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "EUR": 19.99
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": false,
+   "release_date": "2026-11-03T08:00:00.000Z",
+   "partofSubscriptionOffer": [],
+   "objectID": "6a732c5979d838687e489de1"
+  },
+  {
+   "name": "Ubisoft+ Classics",
+   "price": {
+    "EUR": 7.99
+   },
+   "Game": null,
+   "Free_offer": "",
+   "Edition": "Ubisoft+ Classics Monthly",
+   "Platform": "PC (Digital)",
+   "id": "5ebe5e920d253c3638a9521b",
+   "MasterID": "5ebe5edd0d253c3638a9521c",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": null,
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/fr/ubisoftplus-classics/5ebe5e920d253c3638a9521b.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "EUR": 7.99
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": false,
+   "release_date": "",
+   "partofSubscriptionOffer": [],
+   "objectID": "5ebe5e920d253c3638a9521b"
+  },
+  {
+   "name": "Tom Clancy's The Division 2",
+   "price": {
+    "EUR": 7.5
+   },
+   "Game": "The Division",
+   "Free_offer": "demo",
+   "Edition": "Standard Edition",
+   "Platform": "PC (Digital)",
+   "id": "5b06a3994e0165fa45ffdcdf",
+   "MasterID": "5b06a3984e0165fa45ffdcc5",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": 75,
+   "link": "https://store.ubisoft.com/fr/tom-clancys-the-division-2/5b06a3994e0165fa45ffdcdf.html",
+   "availability": 1,
+   "sale_price_effective_date": "2026-11-12T13:00:00.000Z",
+   "default_price": {
+    "EUR": 29.99
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2019-03-14T23:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics"
+   ],
+   "objectID": "5b06a3994e0165fa45ffdcdf"
+  },
+  {
+   "name": "Heroes of Might and Magic III Remake",
+   "price": {
+    "EUR": 0
+   },
+   "Game": "Might and Magic",
+   "Free_offer": "",
+   "Edition": null,
+   "Platform": "PC (Digital)",
+   "id": "6a5940e9f78c815fb4757211",
+   "MasterID": "6a594115f78c815fb4757212",
+   "dlcType": null,
+   "preorder": "true",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/fr/heroes-of-might-and-magic-iii-remake/6a5940e9f78c815fb4757211.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": null,
+   "comingSoon": "Yes",
+   "partOfUbisoftPlus": false,
+   "release_date": "2200-01-01T00:00:00.000Z",
+   "partofSubscriptionOffer": [],
+   "objectID": "6a5940e9f78c815fb4757211"
+  },
+  {
+   "name": "The Division Resurgence",
+   "price": {
+    "EUR": 0
+   },
+   "Game": "The Division",
+   "Free_offer": "freeplay",
+   "Edition": "Free to Play",
+   "Platform": "PC (Digital)",
+   "id": "69850f86f2b83a7aabb12779",
+   "MasterID": "62e7cc7251f14849aaca73c8",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/fr/the-division-resurgence/69850f86f2b83a7aabb12779.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "EUR": 0
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2026-04-28T08:00:00.000Z",
+   "partofSubscriptionOffer": [],
+   "objectID": "69850f86f2b83a7aabb12779"
+  },
+  {
+   "name": "Morbid Metal",
+   "price": {
+    "EUR": 0
+   },
+   "Game": "Morbid Metal",
+   "Free_offer": "",
+   "Edition": null,
+   "Platform": "PC (Digital)",
+   "id": "693af554f7adb16cf95c7960",
+   "MasterID": "693af50af7adb16cf95c795f",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/fr/morbid-metal/693af554f7adb16cf95c7960.html",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": null,
+   "comingSoon": "Yes",
+   "partOfUbisoftPlus": false,
+   "release_date": "",
+   "partofSubscriptionOffer": [],
+   "objectID": "693af554f7adb16cf95c7960"
+  },
+  {
+   "name": "Anno 117: Pax Romana – Year 1 Pass",
+   "price": {
+    "EUR": 24.49
+   },
+   "Game": "Anno",
+   "Free_offer": "",
+   "Edition": "Year 1 Pass",
+   "Platform": "PC (Digital)",
+   "id": "670fe5d873531623d4a15a4e",
+   "MasterID": "689d92177ac9807f0a1e6c71",
+   "dlcType": "extensions",
+   "preorder": "false",
+   "product_type": "DLCs",
+   "promotion_percentage": 30,
+   "link": "https://store.ubisoft.com/fr/anno-117--pax-romana-%E2%80%93-year-1-pass/670fe5d873531623d4a15a4e.html",
+   "availability": 1,
+   "sale_price_effective_date": "2026-11-12T13:00:00.000Z",
+   "default_price": {
+    "EUR": 34.99
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": false,
+   "release_date": "2025-11-12T23:00:00.000Z",
+   "partofSubscriptionOffer": [],
+   "objectID": "670fe5d873531623d4a15a4e"
+  },
+  {
+   "name": "Anno 117: Pax Romana Gold Edition",
+   "price": {
+    "EUR": 53.99
+   },
+   "Game": "Anno",
+   "Free_offer": "",
+   "Edition": "Gold Edition",
+   "Platform": "PC (Digital)",
+   "id": "67d3f9683e47486df66eb87e",
+   "MasterID": "67d3f94f3e47486df66eb87d",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": 40,
+   "link": "https://store.ubisoft.com/fr/anno-117--pax-romana-gold-edition/67d3f9683e47486df66eb87e.html",
+   "availability": 1,
+   "sale_price_effective_date": "2026-11-12T13:00:00.000Z",
+   "default_price": {
+    "EUR": 89.99
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2025-11-12T23:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Premium"
+   ],
+   "objectID": "67d3f9683e47486df66eb87e"
+  }
+ ],
+ "nbHits": 9,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 1000,
+ "exhaustiveNbHits": true,
+ "query": "",
+ "params": "<trimmed>"
+}

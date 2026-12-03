@@ -1,0 +1,104 @@
+{
+ "hits": [
+  {
+   "name": "Tom Clancy's Rainbow Six Siege - Elite Edition",
+   "price": {
+    "AUD": 29.95,
+    "NZD": 34.95
+   },
+   "Game": "Rainbow Six",
+   "Free_offer": "",
+   "Edition": "Elite Edition",
+   "Platform": "PC (Digital)",
+   "id": "678a6d7b5d3e5372206a0640",
+   "MasterID": "67c1bc71f98b730ad03b5d48",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/anz/tom-clancys-rainbow-six-siege---elite-edition/678a6d7b5d3e5372206a0640.html?lang=default",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "AUD": 29.95,
+    "NZD": 34.95
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2025-06-10T14:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics"
+   ],
+   "objectID": "678a6d7b5d3e5372206a0640"
+  },
+  {
+   "name": "Tom Clancy's Rainbow Six Siege - Ultimate Edition",
+   "price": {
+    "AUD": 59.95,
+    "NZD": 64.95
+   },
+   "Game": "Rainbow Six",
+   "Free_offer": "",
+   "Edition": "Ultimate Edition",
+   "Platform": "PC (Digital)",
+   "id": "695cd59129730d39d87baf09",
+   "MasterID": "6972776bb6cbcf4e45064a7b",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/anz/tom-clancys-rainbow-six-siege---ultimate-edition/695cd59129730d39d87baf09.html?lang=default",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "AUD": 59.95,
+    "NZD": 64.95
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2026-03-03T15:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Premium"
+   ],
+   "objectID": "695cd59129730d39d87baf09"
+  },
+  {
+   "name": "Tom Clancy's The Division 2",
+   "price": {
+    "AUD": 44.95,
+    "NZD": 49.99
+   },
+   "Game": "The Division",
+   "Free_offer": "demo",
+   "Edition": "Standard Edition",
+   "Platform": "PC (Digital)",
+   "id": "5b06a3994e0165fa45ffdcdf",
+   "MasterID": "5b06a3984e0165fa45ffdcc5",
+   "dlcType": null,
+   "preorder": "false",
+   "product_type": "Games",
+   "promotion_percentage": "",
+   "link": "https://store.ubisoft.com/anz/tom-clancys-the-division-2/5b06a3994e0165fa45ffdcdf.html?lang=default",
+   "availability": 1,
+   "sale_price_effective_date": null,
+   "default_price": {
+    "AUD": 44.95,
+    "NZD": 49.99
+   },
+   "comingSoon": "No",
+   "partOfUbisoftPlus": true,
+   "release_date": "2019-03-14T13:00:00.000Z",
+   "partofSubscriptionOffer": [
+    "Ubisoft+ Classics"
+   ],
+   "objectID": "5b06a3994e0165fa45ffdcdf"
+  }
+ ],
+ "nbHits": 3,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 1000,
+ "exhaustiveNbHits": true,
+ "query": "",
+ "params": "<trimmed>"
+}
