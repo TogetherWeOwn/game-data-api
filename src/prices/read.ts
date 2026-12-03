@@ -73,7 +73,9 @@ function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
   };
 }
 
-const lowJson = (low: Low | null) => (low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at) });
+// `sinceExact: false` means the low has held since `since` or earlier (beyond the read's lookback).
+const lowJson = (low: Low | null) =>
+  low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at), sinceExact: low.exact };
 
 function parseRegion(adapter: StoreAdapter, url: URL): string | null | Response {
   const region = url.searchParams.get("region");
@@ -140,8 +142,12 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
     // Checked by the last read that validated this product, or at least by its own change.
     const confirmedAt = Math.max(confirmedByRegion.get(row.region) ?? 0, row.changed_at);
     const stale = now - confirmedAt > STALE_AFTER_MS;
+    const history = historyByRegion.get(row.region) ?? [];
+    // The slice is the whole history when it starts at the product's first observation.
     const lows =
-      row.currency === null ? null : computeLows(historyByRegion.get(row.region) ?? [], row.currency, now);
+      row.currency === null
+        ? null
+        : computeLows(history, row.currency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
     return {
       region: row.region,
       status: stale ? "stale" : row.status,
@@ -156,7 +162,7 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
               trackedSince: iso(row.first_seen_at),
               allTime:
                 row.low_currency === row.currency && row.low_minor !== null && row.low_since !== null
-                  ? lowJson({ finalMinor: row.low_minor, at: row.low_since })
+                  ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
                   : null,
               months12: lowJson(lows.months12),
               months3: lowJson(lows.months3),
@@ -230,18 +236,31 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
   if (after !== "" && !adapter.productIdPattern.test(after)) {
     return errorResponse(400, "invalid_after", `after must be a ${adapter.store} product id`);
   }
-  const [rows, checks] = await env.DB.batch([
-    env.DB
-      .prepare(
-        `SELECT * FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
-         ORDER BY product_id LIMIT ?4`,
-      )
-      .bind(adapter.store, region, after, limit),
-    env.DB.prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2").bind(
-      adapter.store,
-      region,
-    ),
-  ]);
+  const rows = await env.DB
+    .prepare(
+      `SELECT * FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
+       ORDER BY product_id LIMIT ?4`,
+    )
+    .bind(adapter.store, region, after, limit)
+    .all();
+  // A batch store needs only the check rows of the buckets on this page; a listing store's
+  // products can sit in any page row, so it reads them all.
+  const pageBuckets = [
+    ...new Set((rows.results as unknown as CurrentRow[]).map((row) => bucketCheckKey(bucketOf(row.product_id)))),
+  ];
+  const checks =
+    adapter.mode === "batch"
+      ? await env.DB
+          .prepare(
+            `SELECT check_key, confirmed FROM price_check
+             WHERE store = ?1 AND region = ?2 AND check_key IN (SELECT value FROM json_each(?3))`,
+          )
+          .bind(adapter.store, region, JSON.stringify(pageBuckets))
+          .all()
+      : await env.DB
+          .prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2")
+          .bind(adapter.store, region)
+          .all();
   // Latest confirmation per product across the region's check rows (bucket or listing page).
   const confirmedById = new Map<string, number>();
   for (const row of checks.results as unknown as { confirmed: string }[]) {

@@ -781,16 +781,19 @@ describe("scheduler", () => {
     expect(blocked.staleRegions).toEqual(steamAdapter.regions.map((region) => region.code));
     await env.DB.prepare("DELETE FROM store_health").run();
 
-    // With a list from two days ago, only buckets it already had are expected.
+    // With a daily list stored over a day ago, only buckets it already had are expected. R2 dates
+    // objects by real upload time, so this step runs the scheduler a day after the upload.
     const oneProduct = { ...manifest, productIds: [manifest.productIds[0]] };
-    await env.DATA.put(`manifests/steam/${new Date(t0 + 7 * HOUR_MS - 2 * DAY_MS).toISOString().slice(0, 10)}.json`, JSON.stringify(oneProduct));
+    await env.DATA.put("manifests/steam/2026-12-01.json", JSON.stringify(oneProduct));
+    const dayLater = Date.now() + DAY_MS + HOUR_MS;
     const bucket = bucketOf(manifest.productIds[0]);
     for (const region of steamAdapter.regions) {
       await env.DB.prepare(
         "INSERT OR REPLACE INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('steam', ?, ?, ?, ?)",
-      ).bind(region.code, bucketCheckKey(bucket), t0 + 7 * HOUR_MS, t0 + 7 * HOUR_MS).run();
+      ).bind(region.code, bucketCheckKey(bucket), dayLater, dayLater).run();
     }
-    const [graced] = await runScheduler(scheduledEnv, t0 + 7 * HOUR_MS);
+    await env.DATA.put("manifests/steam/top.json", JSON.stringify({ ...manifest, generatedAt: dayLater, firstGeneratedAt: t0 - 2 * DAY_MS }));
+    const [graced] = await runScheduler(scheduledEnv, dayLater);
     expect(graced.staleRegions).toEqual([]);
   });
 });
