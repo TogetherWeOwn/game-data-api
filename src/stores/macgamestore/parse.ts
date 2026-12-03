@@ -1,4 +1,5 @@
 import { decimalTextToMinor } from "../../prices/money";
+import { FetchFailure } from "../../prices/types";
 import type { ListingParse, Offer, OfferMeta, ParseResult, PlanEntry, Region, ResponseClass } from "../../prices/types";
 import { discountPercent, editionFromTitle, isRecord, parseJson } from "../shared";
 import {
@@ -78,7 +79,7 @@ export function parseMacGameStoreListing(body: string, region: Region, entry: Pl
   // Every category page, the last included, states the category's total; a page without it is not
   // a category page (a past-the-end page has neither the total nor products, and is never planned).
   const totalMatch = TOTAL.exec(body);
-  if (totalMatch === null) throw new Error(`macgamestore category page without its total: ${entry.key}`);
+  if (totalMatch === null) throw new FetchFailure("broken_macgamestore_no_total", false);
   const total = Number(totalMatch[1].replace(/,/g, ""));
   if (at.page !== 1) return { offers, rejected, total };
   const pages = Math.ceil(total / MACGAMESTORE_PAGE_SIZE);
@@ -132,11 +133,12 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
   if (wasSpan !== undefined && wasSpan[2] === undefined) return fail("unreadable was-price");
   const wasMajor = wasSpan?.[2];
   // A bar marked as a sale, or showing a saving, must show the regular price it is measured from.
-  const saleShown = hasClass(bar[1], "onsale") || spans.some((span) => ["save", "percentoff"].some((name) => hasClass(span[1], name)));
+  const ets = /<div id="time-bar"[^>]*>[\s\S]*?data-ets="([0-9]{9,11})"/.exec(html);
+  const saleShown = hasClass(bar[1], "onsale") || ets !== null
+    || spans.some((span) => ["save", "percentoff"].some((name) => hasClass(span[1], name)));
   if (wasMajor === undefined && saleShown) return fail("sale without a readable was-price");
   const initialMinor = wasMajor === undefined ? finalMinor : decimalTextToMinor(wasMajor, region.currency);
   if (initialMinor === null || initialMinor < finalMinor) return fail(`unreadable was-price ${wasMajor}`);
-  const ets = /<div id="time-bar"[^>]*>[\s\S]*?data-ets="([0-9]{9,11})"/.exec(html);
   const onSale = initialMinor > finalMinor;
   return {
     offers: [{

@@ -44,7 +44,7 @@ describe("MacGameStore category page", () => {
 
   it("fails a page without the category's total", () => {
     const untotalled = actionPage.replace(/<div class="new_ResultsTotalString">[^<]*<\/div>/, "");
-    expect(() => parseMacGameStoreListing(untotalled, us, macGameStorePageEntry(us, 1, 3))).toThrow(/without its total/);
+    expect(() => parseMacGameStoreListing(untotalled, us, macGameStorePageEntry(us, 1, 3))).toThrow("broken_macgamestore_no_total");
   });
 });
 
@@ -88,6 +88,9 @@ describe("MacGameStore product page", () => {
     expect(parseMacGameStoreProduct(noWas, us, entry).rejected[0].reason).toBe("sale without a readable was-price");
     const lookalike = onSale.replace('<span class="was">', '<span class="was-label">');
     expect(parseMacGameStoreProduct(lookalike, us, entry).rejected[0].reason).toBe("sale without a readable was-price");
+    const countdownOnly = onSale.replace('class="wabit onsale"', 'class="wabit"').replace(/<span class="save">[\s\S]*?<\/span>/, "")
+      .replace('<span class="was">', '<span class="was-label">');
+    expect(parseMacGameStoreProduct(countdownOnly, us, entry).rejected[0].reason).toBe("sale without a readable was-price");
     const savingOnly = regular.replace('<span class="price">', '<span class="save">-50<i>%</i></span><span class="price">');
     expect(parseMacGameStoreProduct(savingOnly, us, macGameStoreDetailEntry("3221", us)).rejected[0].reason).toBe("sale without a readable was-price");
   });

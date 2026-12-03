@@ -80,24 +80,27 @@ describe("Newegg search page", () => {
   });
 
   it("fails a page without search state", () => {
-    expect(() => parseNeweggPage("<html></html>", us, "game", GAME)).toThrow(/without search state/);
+    expect(() => parseNeweggPage("<html></html>", us, "game", GAME)).toThrow(/broken_newegg_no_search_state/);
   });
 
   it("fails a page that is not the one requested", () => {
-    expect(() => parseNeweggPage(pageOf([item({})], { toolBar: [600555229] }), us, "game", GAME)).toThrow(/facets \[600555229\]/);
-    expect(() => parseNeweggPage(pageOf([item({})], { toolBar: [8000, 600555228] }), us, "game", GAME)).toThrow(/expected \[8000,600555229\]/);
+    expect(() => parseNeweggPage(pageOf([item({})], { toolBar: [600555229] }), us, "game", GAME)).toThrow("broken_newegg_facets_600555229_expected_8000,600555229");
+    expect(() => parseNeweggPage(pageOf([item({})], { toolBar: [8000, 600555228] }), us, "game", GAME)).toThrow(/_expected_8000,600555229$/);
     expect(() => parseNeweggPage(pageOf([item({})]).replace(/"Breadcrumbs":\[[^\]]*\]/, '"Breadcrumbs":[]'), us, "game", GAME))
-      .toThrow(/outside Downloadable Games/);
-    // Newegg serves a page past the end as the last page.
-    expect(() => parseNeweggListing(pageOf([item({})], { page: 35 }), us, neweggPageEntry(us, "game", 60))).toThrow(/page 35, expected 60/);
-    expect(() => parseNeweggListing(gamePage, us, neweggPageEntry(us, "dlc", 1))).toThrow(/expected \[8000,600555228\]/);
+      .toThrow("broken_newegg_department");
+    // Newegg serves a page past the end as the last page: the end of a shrunken partition, or a wrong page.
+    const last = pageOf([item({})], { total: 3200, page: 34 });
+    expect(parseNeweggListing(last, us, neweggPageEntry(us, "game", 35))).toEqual({ offers: [], rejected: [] });
+    expect(() => parseNeweggListing(pageOf([item({})], { total: 3298, page: 34 }), us, neweggPageEntry(us, "game", 35)))
+      .toThrow("broken_newegg_page_34_expected_35");
+    expect(() => parseNeweggListing(gamePage, us, neweggPageEntry(us, "dlc", 1))).toThrow(/_expected_8000,600555228$/);
   });
 
   it("tells an empty result list from a page whose rows were all skipped", () => {
     const combo = { IsCombo: true, ComboCell: { ComboId: "Combo.4567" }, ItemCell: null };
     const skipped = parseNeweggListing(pageOf([combo], { total: 200, page: 2 }), us, neweggPageEntry(us, "game", 2));
     expect(skipped).toEqual({ offers: [], rejected: [] });
-    expect(() => parseNeweggListing(pageOf([], { total: 200, page: 2 }), us, neweggPageEntry(us, "game", 2))).toThrow(/empty with 200/);
+    expect(() => parseNeweggListing(pageOf([], { total: 200, page: 2 }), us, neweggPageEntry(us, "game", 2))).toThrow("broken_newegg_empty_page_of_200");
     expect(parseNeweggListing(pageOf([], { total: 0 }), us, neweggPageEntry(us, "game", 1))).toEqual({ offers: [], rejected: [] });
   });
 });
@@ -108,6 +111,7 @@ describe("Newegg responses", () => {
     expect(classifyNewegg({ status: 200, location: null, body: "<html><title>Are you a human?</title></html>" })).toBe("blocked");
     expect(classifyNewegg({ status: 302, location: "/areyouahuman", body: "" })).toBe("blocked");
     expect(classifyNewegg({ status: 200, location: null, body: "<html>maintenance</html>" })).toBe("broken");
+    expect(classifyNewegg({ status: 404, location: null, body: "<html>not found</html>" })).toBe("broken");
   });
 });
 
@@ -119,7 +123,7 @@ describe("Newegg canary", () => {
   });
 
   it("throws when the department read comes back as the Game page", async () => {
-    await expect(neweggCanary(reader(gamePage))).rejects.toThrow(/facets \[8000,600555229\], expected \[8000\]/);
+    await expect(neweggCanary(reader(gamePage))).rejects.toThrow("broken_newegg_facets_8000,600555229_expected_8000");
   });
 
   it("fails when a shared product's price differs", async () => {

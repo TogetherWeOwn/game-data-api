@@ -1,3 +1,4 @@
+import { FetchFailure } from "../../prices/types";
 import type { ListingParse, Offer, OfferMeta, Region, ResponseClass } from "../../prices/types";
 import type { PlanEntry } from "../../prices/types";
 import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
@@ -79,19 +80,22 @@ function canonicalPage(html: string): number | null {
 export function parseNeweggPage(html: string, region: Region, kind: OfferMeta["kind"], expected: NeweggExpectation): ListingParse & { total: number } {
   const state = neweggState(html);
   if (state === null || !Array.isArray(state.Products) || typeof state.TotalItemCount !== "number") {
-    throw new Error("newegg page without search state");
+    throw new FetchFailure("broken_newegg_no_search_state", false);
   }
   const want = [NEWEGG_SOLD_BY_NEWEGG_NVALUE, ...expected.facets].sort((a, b) => a - b).join(",");
   const got = nValues(state.ToolBar).sort((a, b) => a - b).join(",");
-  if (got !== want) throw new Error(`newegg page with facets [${got}], expected [${want}]`);
-  if (nValues(state.Breadcrumbs).at(-1) !== NEWEGG_DEPARTMENT_NVALUE) throw new Error("newegg page outside Downloadable Games");
-  const page = canonicalPage(html);
-  if (page !== expected.page) throw new Error(`newegg page ${page ?? "unknown"}, expected ${expected.page}`);
+  if (got !== want) throw new FetchFailure(`broken_newegg_facets_${got}_expected_${want}`, false);
+  if (nValues(state.Breadcrumbs).at(-1) !== NEWEGG_DEPARTMENT_NVALUE) throw new FetchFailure("broken_newegg_department", false);
   const total = state.TotalItemCount;
-  // An empty result list where the total says products remain is a broken page, not the end.
-  if (state.Products.length === 0 && total > (expected.page - 1) * NEWEGG_PAGE_SIZE) {
-    throw new Error(`newegg page ${expected.page} empty with ${total} products`);
+  const pastEnd = total <= (expected.page - 1) * NEWEGG_PAGE_SIZE;
+  const page = canonicalPage(html);
+  if (page !== expected.page) {
+    // The partition shrank after page 1 planned this page: Newegg serves its last page instead.
+    if (page !== null && page < expected.page && pastEnd) return { offers: [], rejected: [], total };
+    throw new FetchFailure(`broken_newegg_page_${page ?? "unknown"}_expected_${expected.page}`, false);
   }
+  // An empty result list where the total says products remain is a broken page, not the end.
+  if (state.Products.length === 0 && !pastEnd) throw new FetchFailure(`broken_newegg_empty_page_of_${total}`, false);
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
@@ -123,11 +127,10 @@ export function parseNeweggListing(html: string, region: Region, entry: PlanEntr
   return { offers, rejected, ...(next.length > 0 && { next }) };
 }
 
-/** A challenge or a page without search state is a block; a missing page is empty. */
+/** A challenge is a block; any other answer without search state (404s included) is broken. */
 export function classifyNewegg(response: { status: number; location: string | null; body: string }): ResponseClass {
   if ([403, 429, 503].includes(response.status) || (response.status >= 300 && response.status < 400)) return "blocked";
   if (/<title>\s*(?:Are you a human|Just a moment|Access Denied)/i.test(response.body) || /\bcf-chl-|captcha/i.test(response.body.slice(0, 20_000))) return "blocked";
-  if (response.status === 404 || response.status === 410) return "empty";
   if (response.status !== 200) return "broken";
   return /window\.__initialState__\s*=\s*\{/.test(response.body) ? "ok" : "broken";
 }
