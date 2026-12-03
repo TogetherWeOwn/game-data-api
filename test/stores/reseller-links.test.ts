@@ -14,6 +14,12 @@ import { parseGmgSlice } from "../../src/stores/gmg/parse";
 import { twoGameAdapter } from "../../src/stores/twogame/adapter";
 import { parseTwoGameShard } from "../../src/stores/twogame/parse";
 import { twoGameShardEntry } from "../../src/stores/twogame/plan";
+import { gamesplanetAdapter } from "../../src/stores/gamesplanet/adapter";
+import { parseGamesplanetFeed } from "../../src/stores/gamesplanet/parse";
+import { GAMESPLANET_REGIONS } from "../../src/stores/gamesplanet/plan";
+import { indieGalaAdapter } from "../../src/stores/indiegala/adapter";
+import { parseIndieGalaPage } from "../../src/stores/indiegala/parse";
+import { INDIEGALA_REGIONS, indieGalaFeedEntry } from "../../src/stores/indiegala/plan";
 import gmgSlice from "../fixtures/gmg/algolia-us-58000-60000.json";
 import current from "../fixtures/twogame/current.json";
 import fullShard from "../fixtures/twogame/en-us-shard34-full.json";
@@ -47,7 +53,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch(
-    ["DELETE FROM game_external_ids WHERE provider IN ('gmg', '2game')", "DELETE FROM reseller_link_judged", "DELETE FROM store_product_slug", "DELETE FROM store_product_slug_gone", "DELETE FROM job_lease", "DELETE FROM price_check"].map(
+    ["DELETE FROM game_external_ids WHERE provider IN ('gmg', '2game', 'gamesplanet', 'indiegala')", "DELETE FROM reseller_link_judged", "DELETE FROM store_product_slug", "DELETE FROM store_product_slug_gone", "DELETE FROM job_lease", "DELETE FROM price_check"].map(
       (sql) => env.DB.prepare(sql),
     ),
   );
@@ -307,5 +313,22 @@ describe("2Game slugs", () => {
     const outcome = await readSlugRedirects(queued, twoGameAdapter, message, slow, () => clock);
     expect(outcome).toEqual({ read: 2, slugs: 2, stopped: "budget" });
     expect(sent).toEqual([{ kind: "price.slugs", store: "2game", productIds: ["ztorm-1", "ztorm-3"] }]);
+  });
+});
+
+describe("feed store catalog links (Gamesplanet, IndieGala)", () => {
+  it("persists links from a full-sweep page of each store", async () => {
+    const gpFeed = `<?xml version="1.0"?><products><product><uid>4100-1</uid><name>Castlevania: Belmont’s Curse</name><price>9.99</price><price_base>19.99</price_base><link>https://us.gamesplanet.com/game/castlevania-steam-key--4100-1</link><country_whitelist/><country_blacklist/><steam_id>app/4231820</steam_id></product><product><uid>4100-2</uid><name>A Bundle</name><price>9.99</price><price_base>9.99</price_base><link>https://us.gamesplanet.com/game/bundle--4100-2</link><country_whitelist/><country_blacklist/><steam_id>sub/1</steam_id></product></products>`;
+    const gp = parseGamesplanetFeed(gpFeed, GAMESPLANET_REGIONS[0]);
+    await linkResellerPage(env, gamesplanetAdapter, gp.offers, t0);
+    expect(await links("gamesplanet")).toEqual({ "4100-1": await steam("4231820") });
+
+    const igItem = (id: string, title: string, dlc: string) =>
+      `<item><title>${title}</title><link>https://www.indiegala.com/store/game/x/${id}</link><priceUSD>9.99</priceUSD><discountPriceUSD>9.99</discountPriceUSD><state>available</state><notAvailableRegions>None</notAvailableRegions><regionAvailable>US</regionAvailable><regionStockAvailable>US</regionStockAvailable><isDLC>${dlc}</isDLC></item>`;
+    const igPage = `<?xml version="1.0"?><rss><channel><currentPage>1</currentPage><totalPages>1</totalPages><totalGames>2</totalGames><browse>${igItem("1207666", "Absolum", "None")}${igItem("1207667", "Absolum", "1207666")}</browse></channel></rss>`;
+    const ig = parseIndieGalaPage(igPage, INDIEGALA_REGIONS[0], indieGalaFeedEntry(INDIEGALA_REGIONS[0], 1), t0);
+    await linkResellerPage(env, indieGalaAdapter, ig.offers, t0);
+    // The add-on shares the title but is judged with no evidence, so only the game links.
+    expect(await links("indiegala")).toEqual({ "1207666": await gog("1207666") });
   });
 });
