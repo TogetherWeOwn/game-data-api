@@ -77,7 +77,7 @@ export const gamesporiumAdapter: ListingAdapter = {
   canary: gamesporiumCanary,
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game" || meta.title === undefined) return { productId };
-    return { productId, title: meta.title };
+    if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined) return { productId };
+    return { productId, title: meta.title, edition: meta.edition };
   },
 };
