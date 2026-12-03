@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
 import type { PlanEntry } from "../../src/prices/types";
 import { discoverAdapter, discoverCanary } from "../../src/stores/discover/adapter";
-import { parseDiscoverListing, parseDiscoverProduct } from "../../src/stores/discover/parse";
+import { parseDiscoverDetail, parseDiscoverListing, parseDiscoverProduct } from "../../src/stores/discover/parse";
 import { DISCOVER_REGIONS, discoverListingEntry, discoverProductEntry } from "../../src/stores/discover/plan";
 import page0 from "../fixtures/discover/page0-de.json";
 import product from "../fixtures/discover/product-de.json";
@@ -12,20 +12,20 @@ const SALE_ID = "brazilian-drug-dealer-3-i-opened-a-portal-to-hell-in-the-favela
 const SALE_ENDS = Date.parse("2026-12-03T20:59:00Z");
 
 describe("discover listing", () => {
-  it("prices items in EUR hundredths with the sale end, carries the IGDB id, and plans the other pages", () => {
+  it("reads cards as change signals (discount and its end, no amounts), carries the IGDB id, and plans the other pages", () => {
     const parsed = parseDiscoverListing(JSON.stringify(page0), de, discoverListingEntry(de), SALE_ENDS - 1);
     expect(parsed.rejected).toEqual([]);
     expect(parsed.total).toBe(823);
     expect(parsed.offers.find((offer) => offer.productId === SALE_ID)).toMatchObject({
       status: "priced",
       currency: "EUR",
-      initialMinor: 499,
-      finalMinor: 349,
+      initialMinor: 0,
+      finalMinor: 0,
       discountPercent: 30,
       saleEndsAt: SALE_ENDS,
       meta: { igdbId: "317175", slug: SALE_ID },
     });
-    expect(parsed.offers.find((offer) => offer.productId === "mad-metal")).toMatchObject({ initialMinor: 1399, finalMinor: 1399, saleEndsAt: null });
+    expect(parsed.offers.find((offer) => offer.productId === "mad-metal")).toMatchObject({ discountPercent: 0, saleEndsAt: null });
     expect(parsed.offers.find((offer) => offer.productId === "solarpunk")).toMatchObject({ status: "unavailable" });
     expect(parsed.next?.map((entry) => entry.key)).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map((page) => `discover:de:page:${page}`));
     expect(discoverListingEntry(de, 3).init?.headers).toEqual({ "X-User-Region": "DE", "X-User-Currency": "EUR" });
@@ -55,28 +55,47 @@ describe("discover product", () => {
     expect(parseDiscoverProduct(JSON.stringify(product), SALE_ID, de, SALE_ENDS - 1)).toMatchObject({ initialMinor: 499, finalMinor: 349, saleEndsAt: SALE_ENDS });
     expect(parseDiscoverProduct(JSON.stringify({ sellableProductDetail: { skus: [] } }), SALE_ID, de, 0)).toBe("no SKU for DE");
   });
+
+  it("is the written price of a product read, or unavailable when out of stock", () => {
+    const entry = discoverProductEntry(de, SALE_ID);
+    expect(parseDiscoverDetail(JSON.stringify(product), de, entry, SALE_ENDS - 1)).toMatchObject({
+      offers: [{ productId: SALE_ID, initialMinor: 499, finalMinor: 349, saleEndsAt: SALE_ENDS, meta: { slug: SALE_ID } }],
+      rejected: [],
+    });
+    const gone = { sellableProductDetail: { ...product.sellableProductDetail, isOutOfStock: true } };
+    expect(parseDiscoverDetail(JSON.stringify(gone), de, entry, 0).offers).toEqual([{ productId: SALE_ID, status: "unavailable", meta: { slug: SALE_ID } }]);
+    expect(parseDiscoverDetail("{}", de, entry, 0)).toEqual({ offers: [], rejected: [{ productId: SALE_ID, reason: "unreadable product" }] });
+  });
 });
 
 describe("discover canary", () => {
   const reads = (productBody: unknown = product) => async (entry: PlanEntry) =>
     JSON.stringify(entry.key.includes(":product:") ? productBody : page0);
 
-  it("checks the listing against the product reads of its discounted products", async () => {
+  it("checks each sampled card's discount and its end against the product's German SKU", async () => {
     const result = await discoverCanary(reads(), SALE_ENDS - 1);
     expect(result.storeCalls).toBe(4);
-    // Only the first sample shares the fixture's product body; the trimmed page is thin.
+    // Only the first sample shares the fixture's product body (-30% until SALE_ENDS); the trimmed page is thin.
     expect(result.failures).toEqual([
       "only 5 priced products on page 0",
       // The trimmed page holds 6 items, so 9 pages of it cannot cover 823 products.
       "823 products listed but only 54 planned",
-      "okko-the-exiled: listing 1349/1499, product 349/499",
-      "mad-metal: listing 1399/1399, product 349/499",
+      `okko-the-exiled: listing -10% until ${SALE_ENDS}, product -30% until ${SALE_ENDS}`,
+      `mad-metal: listing -0% until null, product -30% until ${SALE_ENDS}`,
     ]);
   });
 
-  it("prices a promotion the listing still shows after its end at the regular price, as the SKU does", () => {
+  it("passes whatever amounts the card shows: they come from the reader's IP country", async () => {
+    // A Worker read the rest-of-world SKU converted to EUR (13.86 where Germany pays 14.99, 2026-12-03).
+    const converted = { ...page0, content: page0.content.map((item) => ({ ...item, pricing: { ...item.pricing, price: item.pricing.price - 113, finalPrice: item.pricing.finalPrice - 100 } })) };
+    const sale = page0.content.find((item) => item.alias === SALE_ID)!;
+    const result = await discoverCanary(async (entry) => JSON.stringify(entry.key.includes(":product:") ? product : { ...converted, content: [sale, sale, sale, sale, sale].map((item, index) => ({ ...item, alias: index === 0 ? SALE_ID : `${SALE_ID}-${index}` })) }), SALE_ENDS - 1);
+    expect(result.failures.filter((failure) => failure.includes("listing -"))).toEqual([]);
+  });
+
+  it("reads a promotion the listing still shows after its end as no sale, as the SKU does", () => {
     const parsed = parseDiscoverListing(JSON.stringify(page0), de, discoverListingEntry(de), SALE_ENDS);
-    expect(parsed.offers.find((candidate) => candidate.productId === SALE_ID)).toMatchObject({ finalMinor: 499, initialMinor: 499, saleEndsAt: null });
+    expect(parsed.offers.find((candidate) => candidate.productId === SALE_ID)).toMatchObject({ discountPercent: 0, saleEndsAt: null });
   });
 });
 
@@ -86,5 +105,7 @@ describe("discover adapter", () => {
     expect(discoverAdapter.productUrl("mad-metal", "de")).toBe("https://www.discover.games/games/mad-metal/");
     expect(discoverAdapter.catalogHint!("mad-metal", { title: "Mad Metal", igdbId: "322460" }, null)).toEqual({ productId: "mad-metal", igdbId: "322460", title: "Mad Metal" });
     expect(discoverProductEntry(de, "mad-metal").url).toBe("https://player-api.whalepass.gg/game-prospects/mad-metal");
+    expect(discoverAdapter.listingIsSignalOnly).toBe(true);
+    expect(discoverAdapter.detailRequest!("mad-metal", de).key.startsWith(discoverAdapter.detailKeyPrefix!)).toBe(true);
   });
 });

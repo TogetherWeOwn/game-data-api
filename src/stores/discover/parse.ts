@@ -34,6 +34,35 @@ export function discoverOffer(productId: string, pricing: unknown, region: Regio
 }
 
 /**
+ * A listing card as a change signal (`listingIsSignalOnly`), never written: the listing prices every
+ * card from the SKU of the reader's IP country, converted to the asked currency by the day's
+ * exchange rate, and ignores the region it is asked for (a Worker read the rest-of-world SKU,
+ * €13.85 where Germany pays €14.99, 2026-12-03). Its amounts therefore move with exchange rates and
+ * say nothing about the German price; the discount and its end are the same on every SKU. The
+ * signal is those two, so a sale starting, changing or ending triggers the product read that
+ * prices the German SKU. (A regular-price change outside a sale shows at the 28-day revalidation.)
+ */
+export function discoverSignal(productId: string, pricing: unknown, region: Region, meta: OfferMeta, readAt: number): PricedOffer | string {
+  if (!isRecord(pricing)) return "no pricing";
+  if (pricing.currency !== region.currency) return `currency ${String(pricing.currency)} for ${region.currency}`;
+  const discount = pricing.discount ?? 0;
+  if (typeof discount !== "number" || !Number.isFinite(discount) || discount < 0 || discount >= 100) return "unreadable discount";
+  const endsAt = epoch(pricing.promotionEndDate);
+  // An ended promotion the listing still shows is no sale (see discoverOffer).
+  const onSale = discount > 0 && (endsAt === null || endsAt > readAt);
+  return {
+    productId,
+    status: "priced",
+    currency: region.currency,
+    initialMinor: 0,
+    finalMinor: 0,
+    discountPercent: onSale ? Math.round(discount) : 0,
+    saleEndsAt: onSale ? endsAt : null,
+    meta,
+  };
+}
+
+/**
  * Pages in the listing: as reported, else from the product count at the page size the server
  * actually used (`size`, else this page's item count); never fewer than the count needs.
  */
@@ -43,7 +72,7 @@ export function discoverPageCount(json: Record<string, unknown>): number {
   return Math.min(DISCOVER_MAX_PAGES, Math.max(byCount, typeof json.totalPages === "number" ? json.totalPages : 0));
 }
 
-/** One listing page. Page 0 plans the rest of the sweep from the page count. */
+/** One listing page of change signals. Page 0 plans the rest of the sweep from the page count. */
 export function parseDiscoverListing(body: string, region: Region, entry: PlanEntry, readAt: number): ListingParse {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.content)) {
@@ -66,7 +95,7 @@ export function parseDiscoverListing(body: string, region: Region, entry: PlanEn
       offers.push({ productId, status: "unavailable", meta });
       continue;
     }
-    const offer = discoverOffer(productId, item.pricing, region, meta, readAt);
+    const offer = discoverSignal(productId, item.pricing, region, meta, readAt);
     if (typeof offer === "string") rejected.push({ productId, reason: offer });
     else offers.push(offer);
   }
@@ -86,5 +115,15 @@ export function parseDiscoverProduct(body: string, productId: string, region: Re
   const country = region.code.toUpperCase();
   const sku = detail.skus.find((candidate) => isRecord(candidate) && Array.isArray(candidate.availableCountries) && candidate.availableCountries.includes(country));
   if (!isRecord(sku)) return `no SKU for ${country}`;
-  return discoverOffer(productId, sku.pricing, region, {}, readAt);
+  return discoverOffer(productId, sku.pricing, region, { slug: productId }, readAt);
+}
+
+/** A product read as the written price (`parseDetail`): the region's SKU, or unavailable when out of stock. */
+export function parseDiscoverDetail(body: string, region: Region, entry: PlanEntry, readAt: number): ListingParse {
+  const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? "";
+  const json = parseJson(body);
+  const detail = isRecord(json) && isRecord(json.sellableProductDetail) ? json.sellableProductDetail : null;
+  if (detail?.isOutOfStock === true) return { offers: [{ productId, status: "unavailable", meta: { slug: productId } }], rejected: [] };
+  const offer = parseDiscoverProduct(body, productId, region, readAt);
+  return typeof offer === "string" ? { offers: [], rejected: [{ productId, reason: offer }] } : { offers: [offer], rejected: [] };
 }

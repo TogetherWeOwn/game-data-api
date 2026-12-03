@@ -6,10 +6,14 @@ const HOUR_MS = 3_600_000;
 
 /** Full sweep: two sorts × 20 search pages, plus each found product's page (~2,000 reads). */
 export const HUMBLE_SWEEP_EVERY_MS = 24 * HOUR_MS;
-/** HOT sweep: the store front, one read with exact prices for ~309 products. */
+/** HOT sweep: the store front, one read with exact prices for 63 to ~309 products (its feeds vary). */
 export const HUMBLE_HOT_SWEEP_EVERY_MS = 2 * HOUR_MS;
 
-const CANARY_MIN_PRICED = 100;
+/**
+ * The store front's server-rendered feeds vary: ~309 priced products in the morning of 2026-12-03,
+ * 63 (88 price objects, none rejected, on two reads) that evening. Below 40 is a broken read.
+ */
+const CANARY_MIN_PRICED = 40;
 const CANARY_MIN_SEARCH_CARDS = 25;
 /**
  * Product pages the canary tries for one without an age check. Mature titles cluster near the top

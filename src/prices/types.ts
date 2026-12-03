@@ -258,7 +258,7 @@ export interface ListingAdapter extends AdapterBase {
    * pages cost a home-line read each). The rest stay pending for the next sweep.
    */
   detailsPerPage?: number;
-  parseDetail?(body: string, region: Region, entry: PlanEntry): ParseResult;
+  parseDetail?(body: string, region: Region, entry: PlanEntry, fetchedAt?: number): ParseResult;
 }
 
 export type StoreAdapter = BatchAdapter | ListingAdapter;
