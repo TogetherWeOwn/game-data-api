@@ -50,7 +50,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Startselect |  |  | yes | `startselect` | **unassigned** |
 | Steam | yes | yes | yes | `steam` | have |
 | Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
-| WinGameStore | yes | yes | yes | `wingamestore` | have (USD only⁹) |
+| WinGameStore | yes | yes | yes | `wingamestore` | have (USD only¹¹) |
 | Zapagames |  | yes | yes | `zapagames` | queue STORES-D |
 | ZOOM Platform |  | yes |  | `zoom` | queue STORES-D |
 
@@ -69,11 +69,12 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 ⁷ Playsum (checked 2026-12-03): store.playsum.live is server-rendered (Astro). Its product API (`api.playsum.live/v1/shop/product/*`) answers 403 to outside callers, and a search page is ~2.5 MB per 48 products (~90 pages per sweep), priced in the country of the reader's IP with no country or currency switch. That is too heavy for the home line, and a Worker cannot choose its country. It will be revisited if Playsum publishes a feed or API.
 
 ⁸ Nuuvem sells in many Latin American currencies; the adapter reads Brazil (BRL) and the US (USD). Its robots.txt allows pages 1–30 of a listing, so the full sweep partitions the catalog by publisher. Its partner Store API needs a token tied to a store account, which our rules (never sign in to a store) leave out.
-⁹ WinGameStore (checked 2026-12-03) sells in USD only. It has no feed or JSON API, so its public pages are scraped through Camoufox on the home line (`page-read`, caller `game-data-api:PRICE-WINGAMESTORE`). Its listings (`/listing/all/` and `/listing/Specials/`, 100 a page) show only the price now and the discount percent, so they are change signals; each new or changed product's own page gives the written price: the regular price, and a timed sale's end from its countdown (JSON-LD `priceValidUntil` is a rolling six-month date on other products, so it is not read).
 
 ⁹ MacGameStore charges USD only. Its 18 genre categories list 4,813 of the 5,451 products in its sitemap; products in no genre are not swept. Category pages show the price now and the discount but not the regular price, so they only signal changes, and the product page (regular price, sale-end countdown, JSON-LD) is what gets written. It has no price feed or API, so the home-line collector reads the pages, with at most 2 product pages per category page per sweep; product pages behind its age gate stay pending.
 
 ¹⁰ Newegg: www.newegg.com answers our server with a challenge, so the home-line collector reads its "Downloadable Games" search pages, "Sold by Newegg" only (no marketplace sellers). It sweeps the Game, DLC, mDLC and Bundle Type partitions (about 4,780 items). About 1,800 listings carry no Type facet and are not reachable, and points/credits and subscriptions are left out.
+
+¹¹ WinGameStore (checked 2026-12-03) sells in USD only. It has no feed or JSON API, so its public pages are scraped through Camoufox on the home line (`page-read`, caller `game-data-api:PRICE-WINGAMESTORE`). Its listings (`/listing/all/` and `/listing/Specials/`, 100 a page) show only the price now and the discount percent, so they are change signals; each new or changed product's own page gives the written price: the regular price, and a timed sale's end from its countdown (JSON-LD `priceValidUntil` is a rolling six-month date on other products, so it is not read).
 
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
 
