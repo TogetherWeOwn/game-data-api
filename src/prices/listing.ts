@@ -37,10 +37,12 @@ const QUEUE_SEND_BATCH = 100;
 const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
-/** Canary cadence (pipeline §3a). */
+/** Canary cadence once a store's gate is open (pipeline §3a). */
 export const CANARY_EVERY_MS = 6 * HOUR_MS;
-/** A store's sweeps and refreshes start once its canary has passed without a break for this long. */
-export const CANARY_GATE_MS = DAY_MS;
+/** Canary cadence while a store's gate is closed: every hourly run. */
+export const CANARY_GATED_EVERY_MS = HOUR_MS;
+/** A store's sweeps and refreshes start once its canary has passed this many runs in a row. */
+export const CANARY_GATE_RUNS = 6;
 /** Signal prefix of `broken` responses (a retired query hash, a changed page): alert, no back-off, no retry. */
 const BROKEN = "broken";
 
@@ -668,7 +670,14 @@ export interface CanaryState {
   last_failure: string | null;
   runs: number;
   passes: number;
+  /** Passes counted in the current streak: at most one per UTC hour. */
+  streak_runs: number;
   enabled_at: number | null;
+}
+
+/** How often a store's canary runs: every hourly run until its gate opens, then every 6 h. */
+export function canaryEveryMs(state: CanaryState | null): number {
+  return state?.enabled_at == null ? CANARY_GATED_EVERY_MS : CANARY_EVERY_MS;
 }
 
 export function getCanaryState(db: D1Database, store: string): Promise<CanaryState | null> {
@@ -677,7 +686,7 @@ export function getCanaryState(db: D1Database, store: string): Promise<CanarySta
 
 /**
  * Whether a store may run its sweeps and refreshes: always for a store without a canary, and
- * for a store with one only after its canary passed for 24 h without a break.
+ * for a store with one only after its canary passed CANARY_GATE_RUNS runs in a row.
  */
 export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Promise<boolean> {
   if (adapter.canary === undefined) return true;
@@ -685,10 +694,11 @@ export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Pro
 }
 
 /**
- * The next canary state after a run that finished at `at`: pure, so the 24 h gate can be tested
+ * The next canary state after a run that finished at `at`: pure, so the gate can be tested
  * without a clock. A pass extends the streak only if the previous run passed and was at most one
- * slot (plus an hour of cron and queue slack) earlier, so a failed or missed slot restarts it.
- * Times are real run times: a backlog of old slots cannot add up to 24 h in minutes.
+ * 6 h slot (plus an hour of cron and queue slack) earlier, so a failure or a long silence restarts
+ * it. A pass counts toward the gate only in a later UTC hour than the streak's last counted pass:
+ * times are real run times, so a queue backlog draining in minutes cannot add up to the gate.
  */
 export function nextCanaryState(
   previous: CanaryState | null,
@@ -705,25 +715,27 @@ export function nextCanaryState(
     last_failure: null,
     runs: 0,
     passes: 0,
+    streak_runs: 0,
     enabled_at: null,
   };
   if (!passed) {
-    return { ...base, streak_started_at: null, last_run_at: at, last_failure: failure, runs: base.runs + 1 };
+    return { ...base, streak_started_at: null, streak_runs: 0, last_run_at: at, last_failure: failure, runs: base.runs + 1 };
   }
   const unbroken =
     base.streak_started_at !== null &&
     base.last_pass_at !== null &&
     base.last_pass_at === base.last_run_at &&
     at - base.last_pass_at <= CANARY_EVERY_MS + HOUR_MS;
-  const streakStartedAt = unbroken ? (base.streak_started_at as number) : at;
+  const streakRuns = !unbroken ? 1 : Math.floor(at / HOUR_MS) > Math.floor(base.last_pass_at! / HOUR_MS) ? base.streak_runs + 1 : base.streak_runs;
   return {
     ...base,
-    streak_started_at: streakStartedAt,
+    streak_started_at: unbroken ? base.streak_started_at : at,
+    streak_runs: streakRuns,
     last_run_at: at,
     last_pass_at: at,
     runs: base.runs + 1,
     passes: base.passes + 1,
-    enabled_at: base.enabled_at ?? (at - streakStartedAt >= CANARY_GATE_MS ? at : null),
+    enabled_at: base.enabled_at ?? (streakRuns >= CANARY_GATE_RUNS ? at : null),
   };
 }
 
@@ -736,7 +748,7 @@ export interface CanaryOutcome {
 }
 
 /**
- * Runs a store's live canary and advances its 24 h ship gate. The state update is conditional on
+ * Runs a store's live canary and advances its ship gate (CANARY_GATE_RUNS passes in a row). The state update is conditional on
  * the row the run read (optimistic: a concurrent run makes this one a no-op instead of
  * overwriting a failure). A failed canary alerts in Workers Logs.
  */
@@ -749,7 +761,8 @@ export async function runCanary(
 ): Promise<CanaryOutcome> {
   const canary = adapter.canary;
   if (canary === undefined) throw new Error(`${adapter.store} has no canary`);
-  const slot = Math.floor(message.scheduledAt / CANARY_EVERY_MS);
+  // Hourly slots: a gated store's canary runs every hour (an open one every 6 h, one slot in six).
+  const slot = Math.floor(message.scheduledAt / CANARY_GATED_EVERY_MS);
   const skip = async (reason: string): Promise<CanaryOutcome> => ({
     passed: false,
     failures: [reason],
@@ -807,19 +820,19 @@ async function probeAndRecord(
   const at = now();
   const passed = failures.length === 0;
   const next = nextCanaryState(previous, adapter.store, passed, passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000), at);
-  const bindings = [next.store, next.streak_started_at, next.last_run_at, next.last_pass_at, next.last_failure, next.runs, next.passes, next.enabled_at];
+  const bindings = [next.store, next.streak_started_at, next.last_run_at, next.last_pass_at, next.last_failure, next.runs, next.passes, next.enabled_at, next.streak_runs];
   const written =
     previous === null
       ? await env.DB.prepare(
-          `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (store) DO NOTHING`,
+          `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at, streak_runs)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (store) DO NOTHING`,
         )
           .bind(...bindings)
           .run()
       : await env.DB.prepare(
           `UPDATE store_canary SET streak_started_at = ?2, last_run_at = ?3, last_pass_at = ?4, last_failure = ?5,
-             runs = ?6, passes = ?7, enabled_at = ?8
-           WHERE store = ?1 AND runs = ?9 AND last_run_at = ?10 AND last_run_at < ?3`,
+             runs = ?6, passes = ?7, enabled_at = ?8, streak_runs = ?9
+           WHERE store = ?1 AND runs = ?10 AND last_run_at = ?11 AND last_run_at < ?3`,
         )
           .bind(...bindings, previous.runs, previous.last_run_at)
           .run();
@@ -830,7 +843,7 @@ async function probeAndRecord(
   if (!passed) {
     console.error({ event: "price_canary_failed", store: adapter.store, failures: failures.slice(0, 20), scheduledAt: message.scheduledAt });
   } else if (previous?.enabled_at == null && next.enabled_at !== null) {
-    console.log({ event: "price_canary_gate_opened", store: adapter.store, streakStartedAt: next.streak_started_at });
+    console.log({ event: "price_canary_gate_opened", store: adapter.store, streakStartedAt: next.streak_started_at, streakRuns: next.streak_runs });
   }
   return { passed, failures, storeCalls, productsChecked, enabledAt: next.enabled_at };
 }
@@ -850,7 +863,8 @@ export interface DueListingWork {
 }
 
 /**
- * What is due for one store, whatever its mode: the canary every 6 h (if it has one) and, once
+ * What is due for one store, whatever its mode: the canary (if it has one) every hour while its
+ * gate is closed and every 6 h after, and, once
  * the canary gate is open, a full sweep every `sweepEveryMs` (listing stores) and a HOT sweep
  * every `hotSweepEveryMs` (any store with HOT hooks). Each is handed out once per period
  * (job_lease), whoever asks.
@@ -858,11 +872,12 @@ export interface DueListingWork {
 export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now: number): Promise<DueListingWork> {
   const work: DueListingWork = { canary: false, leases: [], pages: [] };
   if (adapter.canary !== undefined) {
-    const lease = `canary:${adapter.store}:${Math.floor(now / CANARY_EVERY_MS)}`;
-    work.canary = await acquireLease(env.DB, lease, now, CANARY_EVERY_MS);
+    const everyMs = canaryEveryMs(await getCanaryState(env.DB, adapter.store));
+    const lease = `canary:${adapter.store}:${everyMs}:${Math.floor(now / everyMs)}`;
+    work.canary = await acquireLease(env.DB, lease, now, everyMs);
     if (work.canary) work.leases.push(lease);
+    if (everyMs === CANARY_GATED_EVERY_MS) return work;
   }
-  if (!(await canaryGateOpen(env.DB, adapter))) return work;
   const sweeps: { sweep: SweepKind; everyMs: number; plan: (region: Region) => PlanEntry[] }[] = [];
   if (adapter.mode === "listing") {
     sweeps.push({ sweep: "full", everyMs: adapter.sweepEveryMs, plan: (region) => adapter.listingPlan(region) });

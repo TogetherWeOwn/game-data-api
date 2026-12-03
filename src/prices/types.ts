@@ -126,11 +126,11 @@ interface AdapterBase {
   /** Reads a HOT page; listing adapters without it use `parseListing`. Batch adapters need it. */
   parseHotListing?(body: string, region: Region, entry: PlanEntry): ListingParse;
   /**
-   * The live canary (pipeline §3a), every 6 h: read whatever proves the route works (a listing
-   * page, a HOT product, a second official source) through `read` and report every
-   * disagreement. `read` applies `classify` or the default block rules, so a block throws
-   * FetchFailure. A store with a canary is gated: none of its sweeps or refreshes run until the
-   * canary has passed for 24 h without a break.
+   * The live canary (pipeline §3a), every hour while the store's gate is closed and every 6 h
+   * after: read whatever proves the route works (a listing page, a HOT product, a second official
+   * source) through `read` and report every disagreement. `read` applies `classify` or the default
+   * block rules, so a block throws FetchFailure. A store with a canary is gated: none of its sweeps
+   * or refreshes run until the canary has passed 6 runs in a row.
    */
   canary?(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
   /**

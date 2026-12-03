@@ -392,7 +392,7 @@ async function handlePage(
   direct: EntryFetcher,
 ): Promise<Response> {
   if (!(await canaryGateOpen(env.DB, adapter))) {
-    return errorResponse(409, "canary_gate_closed", "This store's canary has not passed for 24 h yet");
+    return errorResponse(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
   }
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
   if (!(await consumeTicket(env.DB, ticket, now))) {

@@ -11,7 +11,12 @@ export const HUMBLE_HOT_SWEEP_EVERY_MS = 2 * HOUR_MS;
 
 const CANARY_MIN_PRICED = 100;
 const CANARY_MIN_SEARCH_CARDS = 25;
-const CANARY_PRODUCT_TRIES = 3;
+/**
+ * Product pages the canary tries for one without an age check. Mature titles cluster near the top
+ * of the store front (3 of the first 3 on 2026-12-03), so it tries several, starting at a point
+ * that moves every hour. Two more reads than the front and search stay under the ingest's 16.
+ */
+const CANARY_PRODUCT_TRIES = 8;
 
 /**
  * Errors the canary must not turn into a failure line: a block (the runner backs the store off
@@ -50,7 +55,9 @@ export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, 
   }
   // Mature titles' pages sit behind an age check without a price; try the next product then.
   let compared = false;
-  for (const sample of priced.slice(0, CANARY_PRODUCT_TRIES)) {
+  const start = priced.length === 0 ? 0 : Math.floor(now / HOUR_MS) % priced.length;
+  const samples = [...priced.slice(start), ...priced.slice(0, start)].slice(0, CANARY_PRODUCT_TRIES);
+  for (const sample of samples) {
     let page: string;
     try {
       page = await read(productEntry(us, sample.productId));
@@ -72,7 +79,7 @@ export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, 
     }
     break;
   }
-  if (!compared && priced.length > 0) failures.push(`no product page without an age check among the first ${CANARY_PRODUCT_TRIES}`);
+  if (!compared && priced.length > 0) failures.push(`no product page without an age check among ${samples.length} tried`);
   return { failures, storeCalls, productsChecked };
 }
 
@@ -117,7 +124,7 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
  * needs per-product listing state in the runner: a phase 2 follow-up.
  *
  * Read by the home-line collector (scripts/collect-home-line.mjs humble) through the signed
- * ingest; the runner's 24 h canary gate holds publishing until the route has passed.
+ * ingest; the runner's canary gate (6 passing runs in a row) holds publishing until the route has passed.
  */
 export const humbleAdapter: ListingAdapter = {
   store: "humble",

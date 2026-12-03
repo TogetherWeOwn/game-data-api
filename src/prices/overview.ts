@@ -40,7 +40,7 @@ interface HealthRow {
 
 /**
  * Public price-route health for GET /v1/health, per store: when a refresh unit last succeeded,
- * the live canary and its 24 h ship gate, and block back-off. Times and states only, no prices
+ * the live canary and its ship gate (6 passing runs in a row), and block back-off. Times and states only, no prices
  * or failure text. Reads price_check (one row per store, region and refresh unit) and the
  * one-row-per-store canary and health tables; GET /v1/health goes through cachedPriceHealth.
  */
@@ -79,6 +79,7 @@ export async function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
                   last_run_at: iso(canary?.last_run_at),
                   last_pass_at: iso(canary?.last_pass_at),
                   streak_started_at: iso(canary?.streak_started_at),
+                  streak_runs: canary?.streak_runs ?? 0,
                   gate_opened_at: iso(canary?.enabled_at),
                 },
         },

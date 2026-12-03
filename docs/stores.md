@@ -8,6 +8,8 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 - IsThereAnyDeal `GET /service/shops/v1`: 35 shops.
 - gg.deals `/stores/`, read once through `page-read` on the home line: 36 stores tagged Official Store. Its 27 keyshops are excluded (below).
 
+**Ship gate:** a store with a live canary publishes no prices until its canary has passed 6 consecutive runs (pipeline §3a, 2026-12-03; was 24 h). While the gate is closed the canary runs on every hourly run, Worker cron and home-line collectors alike, and at most one pass per UTC hour counts; a failure restarts the count. Once the gate opens the canary drops back to every 6 h and a failure still alerts (`price_canary_failed` in Workers Logs). `GET /v1/health` shows each store's `streak_runs` and `gate_opened_at`.
+
 | Store | CheapShark | ITAD | gg.deals | Store id | Status |
 |---|---|---|---|---|---|
 | AllYouPlay | yes | yes | yes | `allyouplay` | have |

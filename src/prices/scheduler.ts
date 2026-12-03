@@ -178,7 +178,7 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
         outgoing.push({ kind: "price.seed", store: adapter.store, scheduledAt: now });
         summary.seedQueued = true;
       }
-      // A store with a canary refreshes only once the canary has passed for 24 h.
+      // A store with a canary refreshes only once its canary has passed 6 runs in a row.
       if (manifest !== null && (await canaryGateOpen(env.DB, adapter))) {
         const refresh = dueBucketMessages(
           manifest,
