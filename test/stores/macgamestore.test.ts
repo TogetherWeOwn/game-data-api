@@ -86,8 +86,23 @@ describe("MacGameStore product page", () => {
     expect(parseMacGameStoreProduct(restyled, us, entry).offers[0]).toMatchObject({ initialMinor: 999, finalMinor: 99 });
     const noWas = onSale.replace('<span class="was"><i>$</i>9.99</span>', "");
     expect(parseMacGameStoreProduct(noWas, us, entry).rejected[0].reason).toBe("sale without a readable was-price");
+    const lookalike = onSale.replace('<span class="was">', '<span class="was-label">');
+    expect(parseMacGameStoreProduct(lookalike, us, entry).rejected[0].reason).toBe("sale without a readable was-price");
     const savingOnly = regular.replace('<span class="price">', '<span class="save">-50<i>%</i></span><span class="price">');
     expect(parseMacGameStoreProduct(savingOnly, us, macGameStoreDetailEntry("3221", us)).rejected[0].reason).toBe("sale without a readable was-price");
+  });
+
+  it("rejects a page with no stated availability", () => {
+    const unstated = regular.replace(/"availability":"[^"]*",?/, "");
+    expect(parseMacGameStoreProduct(unstated, us, macGameStoreDetailEntry("3221", us)).rejected[0].reason).toBe("availability undefined");
+  });
+
+  it("marks a product that lands on the home page or the not-found page as unavailable", () => {
+    const entry = macGameStoreDetailEntry("3221", us);
+    const home = '<html><body id="home-page" class="store1"><a href="https://www.macgamestore.com/">MacGameStore</a></body></html>';
+    expect(parseMacGameStoreProduct(home, us, entry)).toEqual({ offers: [{ productId: "3221", status: "unavailable" }], rejected: [] });
+    const notFound = regular.replace('"sku":"3221"', '"sku":"0"').replace(/"name":"[^"]*"/, '"name":"Game Not Found"');
+    expect(parseMacGameStoreProduct(notFound, us, entry).offers).toEqual([{ productId: "3221", status: "unavailable" }]);
   });
 
   it("marks an out-of-stock product as unavailable", () => {
