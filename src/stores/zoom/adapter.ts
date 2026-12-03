@@ -1,5 +1,5 @@
 import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer } from "../../prices/types";
-import { HOUR_MS } from "../shared";
+import { classifyJson, HOUR_MS } from "../shared";
 import { parseZoomList, parseZoomProduct } from "./parse";
 import { ZOOM_LISTS, ZOOM_PRODUCT_ID, ZOOM_REGIONS, zoomListEntry, zoomProductEntry, zoomProductUrl } from "./plan";
 
@@ -42,6 +42,7 @@ export const zoomAdapter: ListingAdapter = {
   mode: "listing",
   route: "store_api",
   fetchStep: "direct",
+  classify: classifyJson,
   apiSellable: true,
   regions: ZOOM_REGIONS,
   productIdPattern: ZOOM_PRODUCT_ID,
