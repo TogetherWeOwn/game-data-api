@@ -62,21 +62,22 @@ export function retierStatement(db: D1Database, now: number): D1PreparedStatemen
 
 async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, counters: Counters): Promise<void> {
   const lease = `global.chart:${chart}`;
-  if (!(await acquireLease(env.DB, lease, deps.now(), SOURCE_LEASE_MS))) return;
+  const now = deps.now();
+  // One UTC day for the attempt, the reservation and the call, checked again just before the call.
+  const day = utcDay(now);
+  if (!(await acquireLease(env.DB, lease, now, SOURCE_LEASE_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   // At most CHART_ATTEMPTS_PER_DAY reads of a chart per UTC day, failed ones included.
   const attempts = await env.DB.prepare(`
     INSERT INTO job_lease (name, leased_until) SELECT ?1 || n, ?2 FROM (SELECT 1 AS n UNION ALL SELECT 2)
     WHERE n <= ?3 AND NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?1 || n)
     ORDER BY n LIMIT 1
-  `).bind(`global.chart-attempt:${chart}:${utcDay(deps.now())}:`, deps.now(), CHART_ATTEMPTS_PER_DAY).run();
+  `).bind(`global.chart-attempt:${chart}:${day}:`, now, CHART_ATTEMPTS_PER_DAY).run();
   if (attempts.meta.changes === 0) return;
   counters.rows_written += 1;
-  const now = deps.now();
   try {
-    const day = utcDay(now);
     if (!(await reserveCalls(env.DB, day, 1, CHART_CALL_CAP))) throw new Error("steam_call_cap");
-    // The call must land on the day it was reserved on.
+    // The call must land on the day its attempt and reservation were counted on.
     if (utcDay(deps.now()) !== day) throw new Error("day_rollover");
     counters.chart_calls = (counters.chart_calls ?? 0) + 1;
     const page = await readChart(deps.steamFetch, chart, env.STEAM_WEB_API_KEY?.trim() || undefined);

@@ -321,7 +321,7 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
   `).bind(JSON.stringify(body.appids)).all<AppRow>();
   const tracked = new Map(rows.map((row) => [row.appid, row]));
 
-  type Update = { appid: number; players: number; recent: string; peak_24h: number; day: string; day_peak: number; at: number };
+  type Update = { appid: number; players: number; recent: string; peak_24h: number; day: string; day_peak: number; at: number; prev?: number };
   const added: Update[] = [];
   const failed: { appid: number; at: number }[] = [];
   const flushed: { appid: number; day: string; peak: number }[] = [];
@@ -357,13 +357,14 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
     if (read.at <= row.sampled_at) continue;
     const { flush, ...state } = foldSample(row, players, read.at);
     if (flush) flushed.push({ appid, ...flush });
-    (state.peak_24h === row.peak_24h ? updated : peaked).push({ appid, players, ...state, at: read.at });
+    (state.peak_24h === row.peak_24h ? updated : peaked).push({ appid, players, ...state, at: read.at, prev: row.sampled_at });
     if (read.kind === "players") outcome.sampled++;
   }
 
-  // One bulk statement per kind keeps a chunk to a handful of D1 queries. Each write carries its
-  // observation time and applies only over an older sample, so another chunk's newer sample (written
-  // since this chunk read the rows) wins. The next due time counts from the observation's slot and
+  // One bulk statement per kind keeps a chunk to a handful of D1 queries. A fold writes only if the
+  // row still holds the sample it was folded from (compare-and-swap on sampled_at), so a chunk never
+  // overwrites another chunk's sample, ring or peaks with state computed from an older row; reads
+  // older than the stored sample were dropped above. The next due time counts from the observation's slot and
   // the tier the app has when the write lands, so neither a delayed chunk nor a promotion is undone.
   const statements: D1PreparedStatement[] = [];
   const update = (list: Update[], peak: boolean) => db.prepare(`
@@ -371,7 +372,7 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
       due_at = (v.value->>'at') / ${SLOT_MS} * ${SLOT_MS} + ${DUE_BY_TIER},
       recent = v.value->>'recent', day = v.value->>'day', day_peak = v.value->>'day_peak', failures = 0
       ${peak ? ", peak_24h = v.value->>'peak_24h'" : ""}
-    FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND global_app.sampled_at < v.value->>'at'
+    FROM json_each(?1) AS v WHERE global_app.appid = v.value->>'appid' AND global_app.sampled_at = v.value->>'prev'
   `).bind(JSON.stringify(list));
   if (flushed.length > 0) {
     statements.push(db.prepare(`

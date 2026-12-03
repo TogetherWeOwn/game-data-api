@@ -255,6 +255,26 @@ describe("sampling", () => {
     expect(await day("2026-12-03")).toBeNull();
   });
 
+  it("never folds over a sample another chunk committed after this chunk read the row", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at) VALUES (1, 1, 5, 0)").run();
+    // An earlier observation (1,000 players) commits between this chunk's read and its write.
+    let batches = 0;
+    const racingDb = {
+      prepare: (query: string) => env.DB.prepare(query),
+      batch: async (statements: D1PreparedStatement[]) => {
+        // The first batch is the claim; the race lands before the second, the sample write.
+        if (batches++ === 1) {
+          await env.DB.prepare("UPDATE global_app SET sampled_at = ?, players = 1000, peak_24h = 1000, day_peak = 1000 WHERE appid = 1")
+            .bind(t0 - 60_000).run();
+        }
+        return env.DB.batch(statements);
+      },
+    } as unknown as D1Database;
+    await sampleChunk({ ...env, DB: racingDb }, { kind: GLOBAL_SAMPLE, slot: t0, chunk: 3, appids: [1], discover: false },
+      deps(steam({ 1: 20 })));
+    expect(await app(1)).toMatchObject({ players: 1000, peak_24h: 1000, day_peak: 1000 });
+  });
+
   it("stops calling Steam at the end of the day its calls were reserved on", async () => {
     let clock = Date.parse("2026-12-03T23:59:59.990Z");
     const calls: string[] = [];
@@ -382,6 +402,20 @@ describe("hourly upkeep", () => {
     expect(calls).toHaveLength(4);
     // Chart calls count against the same daily Steam budget.
     expect((await day("2026-12-03"))!.steam_calls).toBe(4);
+  });
+
+  it("never calls a chart on a different day than its attempt and reservation", async () => {
+    let clock = Date.parse("2026-12-03T23:59:59.998Z");
+    const calls: string[] = [];
+    const ticking = { ...deps(steam({}, calls)), now: () => (clock += 1) - 1 };
+    await expect(runHourly(env, ticking)).rejects.toThrow("steam-most-played: day_rollover");
+    // The chart that straddled midnight made no call; the next one ran wholly on the new day.
+    expect(calls.some((url) => url.includes("GetMostPlayedGames"))).toBe(false);
+    expect(await env.DB.prepare("SELECT name FROM job_lease WHERE name LIKE 'global.chart-attempt:%' ORDER BY name").all()
+      .then((result) => result.results.map((row) => row.name))).toEqual([
+      "global.chart-attempt:steam-most-played:2026-12-03:1",
+      "global.chart-attempt:steam-top-sellers:2026-12-04:1",
+    ]);
   });
 
   it("skips charts once the day's Steam calls reach their cap", async () => {
