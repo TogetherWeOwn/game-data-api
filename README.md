@@ -80,9 +80,11 @@ Set the company's shared Twitch app credentials as Wrangler secrets named `IGDB_
 
 ## IGDB images
 
-IGDB display metadata includes `cover_url` and `screenshot_urls` on the API's own origin. Show the catalog's IGDB attribution with these images. Existing catalog rows gain image URLs on their next IGDB refresh. A game without a cover returns `null` for `cover_url`.
+Only catalog responses with the internal `display` entitlement include signed `cover_url` and `screenshot_urls` on the API's own origin. URLs expire after 15 minutes. Show the catalog's IGDB attribution with these images. A game without a cover returns `null` for `cover_url`.
 
-`GET /v1/img/{size}/{image_id}` is public. Supported sizes are `t_thumb`, `t_cover_small`, `t_cover_big`, `t_screenshot_med`, `t_720p` and `t_1080p`. The mirror fills only for image IDs imported into the catalog. A successful response is a JPEG with `Cache-Control: public, max-age=31536000, immutable`. `X-Image-Cache` reports `HIT` for an edge cache hit, `R2` for a mirror read, or `MISS` for a new mirror write. Cloudflare applies a per-IP limit of 200 edge misses per 10 seconds in each location. For a staging smoke check, GET a `cover_url` from the staging catalog twice from the same Cloudflare location and confirm HTTP 200 on both and `X-Image-Cache: HIT` on the second.
+`GET /v1/img/{size}/{image_id}` verifies the URL's `expires` and `sig` parameters on every request. Missing, invalid and expired signatures return HTTP 403. The browser uses the signed URL directly. Supported sizes are `t_thumb`, `t_cover_small`, `t_cover_big`, `t_screenshot_med`, `t_720p` and `t_1080p`. The mirror fills for image IDs imported into the catalog. The edge stores a path-only JPEG entry for up to one year. Responses to clients use `Cache-Control: private, no-store`. `X-Image-Cache` reports `HIT` for an edge cache hit, `R2` for a mirror read, or `MISS` for a new mirror write. Cloudflare applies a per-IP limit of 200 edge misses per 10 seconds in each location.
+
+Generate a distinct `IGDB_IMAGE_SIGNING_KEY` for each environment with `openssl rand -hex 32`. Use `.dev.vars` for local development and the GitHub `staging` environment secret for staging. The Worker leaves image URLs unavailable when the secret is unset. For a staging smoke check, GET the `cover_url` from an internal catalog response twice from the same Cloudflare location. Confirm HTTP 200 on both and `X-Image-Cache: HIT` on the second, then remove the signature and confirm HTTP 403.
 
 ### R2 cost per 10,000 games
 
