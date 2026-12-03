@@ -35,4 +35,4 @@ ALTER TABLE checkout_sessions ADD COLUMN cancel_url TEXT;
 
 CREATE INDEX checkout_sessions_open ON checkout_sessions (account_id, completed_at, expires_at);
 
-INSERT INTO schema_version (version) VALUES (17);
+INSERT INTO schema_version (version) VALUES (18);
