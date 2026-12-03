@@ -19,6 +19,8 @@ import fullShard from "../fixtures/twogame/en-us-shard34-full.json";
 
 const t0 = Date.parse("2026-12-03T12:00:00Z");
 const longTitle = "The Chronicles of an Uncommonly Long Adventure Across the Seven Frozen Kingdoms";
+// A title whose slug is exactly 72 characters: its soundtrack's cut slug is the same.
+const edgeTitle = `Seventy Two ${"x".repeat(60)}`;
 const steam = async (id: string) => (await resolveExternalGameId(env.DB, "steam", id))!;
 const gog = async (id: string) => (await resolveExternalGameId(env.DB, "gog", id))!;
 
@@ -36,6 +38,8 @@ beforeAll(async () => {
     { external_id: "3751260", name: "The Blood of Dawnwalker" },
     { external_id: "9000001", name: longTitle },
     { external_id: "9000002", name: `${longTitle} Original Soundtrack` },
+    // Only the soundtrack: the catalog has no record of the game itself.
+    { external_id: "9000003", name: `${edgeTitle} Original Soundtrack` },
   ]);
   await importStoreGames(env.DB, "gog", [{ external_id: "1207666", name: "Absolum" }]);
 });
@@ -81,6 +85,12 @@ describe("reseller catalog links", () => {
   it("never matches a title by a cut slug, which also names the game's longer-titled add-ons", async () => {
     expect(titleSlug(longTitle, Infinity).length).toBeGreaterThan(72);
     const outcome = await linkResellerProducts(env.DB, "2game", [{ productId: "ztorm-500", title: titleSlug(`${longTitle} Original Soundtrack`, Infinity) }], t0);
+    expect(outcome).toEqual({ linked: 0, written: 0, unmatched: 1, unlinked: 0 });
+  });
+
+  it("never matches a whole title to a catalog game whose own slug was cut from a longer title", async () => {
+    expect(titleSlug(edgeTitle, Infinity)).toHaveLength(72);
+    const outcome = await linkResellerProducts(env.DB, "2game", [{ productId: "ztorm-501", title: titleSlug(edgeTitle) }], t0);
     expect(outcome).toEqual({ linked: 0, written: 0, unmatched: 1, unlinked: 0 });
   });
 
@@ -204,6 +214,46 @@ describe("2Game slugs", () => {
     await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0 + 2000);
     expect(asked).toHaveLength(2);
     expect(await links("2game")).toEqual({ "ztorm-87225": await gog("1207666") });
+  });
+
+  it("drops the slug and link of a product whose redirect is gone when its slug is read again", async () => {
+    const { answers, fetchSlug } = redirects();
+    const message: PriceSlugsMessage = { kind: "price.slugs", store: "2game", productIds: ["ztorm-87225"] };
+    await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0);
+    expect(await links("2game")).toEqual({ "ztorm-87225": await gog("1207666") });
+    answers["ztorm-87225"] = () => new Response(null, { status: 404 });
+    await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0 + 31 * 86_400_000);
+    expect(await links("2game")).toEqual({});
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM store_product_slug WHERE store = '2game'").first<number>("n"))).toBe(0);
+  });
+
+  it("judges a stored slug's link as of when the slug was seen, so an older snapshot cannot undo a rename", async () => {
+    const { fetchSlug } = redirects();
+    const message: PriceSlugsMessage = { kind: "price.slugs", store: "2game", productIds: ["ztorm-87225"] };
+    await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0);
+    // Another consumer stores the renamed slug; this product's next delivery links by it, later.
+    const renamedAt = t0 + 1000;
+    await env.DB.prepare("UPDATE store_product_slug SET slug = 'the-blood-of-dawnwalker-steam-key', observed_at = ?1 WHERE product_id = 'ztorm-87225'").bind(renamedAt).run();
+    await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0 + 60_000);
+    expect(await links("2game")).toEqual({ "ztorm-87225": await steam("3751260") });
+    const judged = await env.DB.prepare("SELECT judged_at FROM reseller_link_judged WHERE provider = '2game' AND external_id = 'ztorm-87225'").first<number>("judged_at");
+    expect(judged).toBe(renamedAt);
+    // A delivery that read the old slug before the rename links it as of the old slug's time.
+    const stale = await linkResellerProducts(env.DB, "2game", [{ productId: "ztorm-87225", title: "absolum" }], t0);
+    expect(stale.written).toBe(0);
+    expect(await links("2game")).toEqual({ "ztorm-87225": await steam("3751260") });
+  });
+
+  it("stops before its next request once another consumer cooled the store down", async () => {
+    const { asked, fetchSlug } = redirects();
+    const cooling: SlugFetcher = async (url) => {
+      await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES ('slug-cooldown:2game', ?1)").bind(t0 + 3_600_000).run();
+      return fetchSlug(url);
+    };
+    const message: PriceSlugsMessage = { kind: "price.slugs", store: "2game", productIds: ["ztorm-87225", "ztorm-3"] };
+    const outcome = await readSlugRedirects(env, twoGameAdapter, message, cooling, () => t0);
+    expect(outcome).toEqual({ read: 1, slugs: 1, stopped: "cooldown" });
+    expect(asked).toEqual(["ztorm-87225"]);
   });
 
   it("queues what is left when a message runs out of its time budget", async () => {
