@@ -1,0 +1,178 @@
+import { igdbAttribution } from "../catalog/attribution";
+import type { WorkerEnv } from "../env";
+import { adapterFor } from "../prices/engine";
+import { currencyExponent } from "../prices/money";
+import { readCurrentPrices, type ProductPrice } from "../prices/read";
+import { storeName } from "./stores";
+
+export interface Listing {
+  store: string;
+  productId: string;
+}
+
+const listingKey = (store: string, productId: string) => `${store}\u0000${productId}`;
+
+/**
+ * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: one
+ * readCurrentPrices batch per store, run in parallel. Products of stores without a price adapter,
+ * ids the adapter would reject and stores that do not price `region` are skipped.
+ */
+export async function readOffers(
+  env: WorkerEnv,
+  listings: readonly Listing[],
+  region: string | null,
+  now: number,
+): Promise<Map<string, ProductPrice[]>> {
+  const idsByStore = new Map<string, Set<string>>();
+  for (const { store, productId } of listings) {
+    const adapter = adapterFor(store);
+    if (adapter === null || !adapter.productIdPattern.test(productId)) continue;
+    if (region !== null && !adapter.regions.some((candidate) => candidate.code === region)) continue;
+    const ids = idsByStore.get(store) ?? new Set<string>();
+    idsByStore.set(store, ids);
+    ids.add(productId);
+  }
+  const perStore = await Promise.all(
+    [...idsByStore].map(async ([store, ids]) => {
+      const adapter = adapterFor(store)!;
+      const regions = region === null ? adapter.regions.map((candidate) => candidate.code) : [region];
+      return [store, await readCurrentPrices(env, adapter, [...ids], regions, now, true)] as const;
+    }),
+  );
+  const offers = new Map<string, ProductPrice[]>();
+  for (const [store, prices] of perStore) {
+    for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
+  }
+  return offers;
+}
+
+export function offersFor(offers: Map<string, ProductPrice[]>, store: string, productId: string): ProductPrice[] {
+  return offers.get(listingKey(store, productId)) ?? [];
+}
+
+/** One store product's price in one region, with the store's name and its own product page. */
+export function offerView(store: string, productId: string, price: ProductPrice) {
+  return { store, storeName: storeName(store), productId, storeUrl: price.provenance.storeUrl, ...price };
+}
+type Offer = ReturnType<typeof offerView>;
+
+/** Per region and currency: the cheapest current offer and the lowest price any offer has had. */
+function summarize(offers: readonly Offer[]) {
+  const groups = new Map<string, {
+    region: string;
+    currency: string;
+    exponent: number | null;
+    lowest: { store: string; productId: string; finalMinor: number; initialMinor: number | null; discountPercent: number | null } | null;
+    historicalLow: { store: string; productId: string; finalMinor: number; since: string | null } | null;
+  }>();
+  const unknownLow = new Set<string>();
+  for (const offer of offers) {
+    const currency = offer.price?.currency ?? offer.lows?.currency ?? null;
+    if (currency === null) continue;
+    const key = `${offer.region}\u0000${currency}`;
+    const group = groups.get(key) ?? { region: offer.region, currency, exponent: currencyExponent(currency), lowest: null, historicalLow: null };
+    groups.set(key, group);
+    const final = offer.status === "priced" ? offer.price?.finalMinor ?? null : null;
+    if (final !== null && offer.price?.currency === currency && (group.lowest === null || final < group.lowest.finalMinor)) {
+      group.lowest = {
+        store: offer.store, productId: offer.productId, finalMinor: final,
+        initialMinor: offer.price.initialMinor, discountPercent: offer.price.discountPercent,
+      };
+    }
+    if (offer.lows?.currency !== currency) continue;
+    const low = offer.lows.allTime;
+    // An offer with lows but no all-time low (withheld or unknown) makes the group's unknown too:
+    // the lowest of the rest could sit above a price this offer had.
+    if (low === null) unknownLow.add(key);
+    else if (group.historicalLow === null || low.finalMinor < group.historicalLow.finalMinor) {
+      group.historicalLow = { store: offer.store, productId: offer.productId, finalMinor: low.finalMinor, since: low.since };
+    }
+  }
+  for (const key of unknownLow) groups.get(key)!.historicalLow = null;
+  return [...groups.values()].sort((a, b) => (a.region === b.region ? (a.currency < b.currency ? -1 : 1) : a.region < b.region ? -1 : 1));
+}
+
+export interface ResolvedGame {
+  id: string;
+  /** Whether IGDB maps this game: its responses then carry the IGDB credit. */
+  igdb: boolean;
+  igdbGameUrl: string | null;
+  listings: Listing[];
+}
+
+interface MappingRow {
+  requested: string;
+  id: string;
+  igdb_game_url: string | null;
+  provider: string | null;
+  external_id: string | null;
+}
+
+/** Longer merge chains are treated as broken, as in src/stores/catalog-map.ts. */
+const MAX_MERGE_HOPS = 32;
+
+/**
+ * Requested catalog ids to their game and store mappings, in one statement. A merged id follows
+ * merged_into to the game that was not merged, and the mappings of every record merged into that
+ * game (at any depth) count as its own. Each step is an index lookup: games PK going up the
+ * chain, games_merged_into coming down, game_external_ids_game for the mappings.
+ */
+export async function resolveGames(db: D1Database, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
+  const { results } = await db.prepare(
+    `WITH RECURSIVE chain(requested, id, hops) AS (
+       SELECT value, value, 0 FROM json_each(?1)
+       UNION ALL
+       SELECT chain.requested, g.merged_into, chain.hops + 1 FROM chain JOIN games AS g ON g.id = chain.id
+       WHERE g.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}),
+     req AS MATERIALIZED (
+       SELECT chain.requested, chain.id FROM chain JOIN games AS g ON g.id = chain.id WHERE g.merged_into IS NULL),
+     members(requested, member, hops) AS (
+       SELECT requested, id, 0 FROM req
+       UNION ALL
+       SELECT members.requested, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
+       WHERE members.hops < ${MAX_MERGE_HOPS})
+     SELECT req.requested, req.id, canonical.display_metadata ->> '$.igdb_game_url' AS igdb_game_url,
+       x.provider, x.external_id
+     FROM req JOIN games AS canonical ON canonical.id = req.id
+     LEFT JOIN members ON members.requested = req.requested
+     LEFT JOIN game_external_ids AS x ON x.game_id = members.member
+     ORDER BY req.requested, x.provider, x.external_id`,
+  ).bind(JSON.stringify(ids)).all<MappingRow>();
+  const games = new Map<string, ResolvedGame>();
+  for (const row of results) {
+    const game = games.get(row.requested) ?? { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] };
+    games.set(row.requested, game);
+    if (row.provider === "igdb") game.igdb = true;
+    else if (row.provider !== null && row.external_id !== null) game.listings.push({ store: row.provider, productId: row.external_id });
+  }
+  return games;
+}
+
+const statusRank = (status: string) => (status === "priced" ? 0 : 1);
+
+/**
+ * A game's offers, per region: priced first, then by currency and final price. Only the catalog id and its store products and prices. No IGDB field beyond
+ * the credit (IGDB no-resale rule, legal doc).
+ */
+export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[]>) {
+  const list = game.listings
+    .flatMap(({ store, productId }) => offersFor(offers, store, productId).map((price) => offerView(store, productId, price)))
+    .sort((a, b) =>
+      a.region !== b.region ? (a.region < b.region ? -1 : 1)
+        : statusRank(a.status) - statusRank(b.status)
+          || (a.price?.currency ?? "").localeCompare(b.price?.currency ?? "")
+          || (a.price?.finalMinor ?? Number.MAX_SAFE_INTEGER) - (b.price?.finalMinor ?? Number.MAX_SAFE_INTEGER)
+          || (a.store < b.store ? -1 : a.store > b.store ? 1 : 0));
+  return {
+    id: game.id,
+    ...(game.igdb ? { attribution: igdbAttribution(game.igdbGameUrl) } : {}),
+    offers: list,
+    summary: summarize(list),
+  };
+}
+
+/** Prices for every resolved game in one pass: all their store products read together. */
+export async function pricesForGames(env: WorkerEnv, games: readonly ResolvedGame[], region: string | null, now: number) {
+  const offers = await readOffers(env, games.flatMap((game) => game.listings), region, now);
+  return games.map((game) => gamePrices(game, offers));
+}

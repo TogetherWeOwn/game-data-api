@@ -15,6 +15,7 @@ import {
 } from "../src/prices/listing";
 import type { BatchAdapter, ListingAdapter, PriceListingMessage } from "../src/prices/types";
 import { runScheduler } from "../src/prices/scheduler";
+import { handleQueue } from "../src/queue";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
@@ -175,9 +176,9 @@ describe("canary gate", () => {
     let state = nextCanaryState(null, "gog", true, null, t0 + 60_000, t0);
     state = nextCanaryState(state, "gog", true, null, t0 + HOUR_MS + 60_000, t0);
     expect(state).toMatchObject({ streak_runs: 1, passes: 2 });
-    // 14:59 and 15:00 tickets finishing 15:10 and 15:20: both recorded, one counted for hour 15.
-    state = nextCanaryState(state, "gog", true, null, t0 + 3 * HOUR_MS + 10 * 60_000, t0 + 3 * HOUR_MS - 60_000);
-    state = nextCanaryState(state, "gog", true, null, t0 + 3 * HOUR_MS + 20 * 60_000, t0 + 3 * HOUR_MS);
+    // The next hour's 13:59 and 14:00 tickets finishing 14:10 and 14:20: both recorded, one counted for hour 14.
+    state = nextCanaryState(state, "gog", true, null, t0 + 2 * HOUR_MS + 10 * 60_000, t0 + HOUR_MS);
+    state = nextCanaryState(state, "gog", true, null, t0 + 2 * HOUR_MS + 20 * 60_000, t0 + 2 * HOUR_MS);
     expect(state).toMatchObject({ streak_runs: 2, passes: 4, streak_started_at: t0 + 60_000 });
   });
 
@@ -206,12 +207,30 @@ describe("canary gate", () => {
     state = nextCanaryState(state, "gog", false, "x", t0 + 2 * HOUR_MS);
     state = nextCanaryState(state, "gog", true, null, t0 + 3 * HOUR_MS);
     expect(state).toMatchObject({ streak_started_at: t0 + 3 * HOUR_MS, streak_runs: 1 });
-    // A missed hour or two does not break it (an open gate runs every 6 h).
-    state = nextCanaryState(state, "gog", true, null, t0 + 6 * HOUR_MS);
+    state = nextCanaryState(state, "gog", true, null, t0 + 4 * HOUR_MS);
     expect(state.streak_runs).toBe(2);
+    // While the gate is closed a missed (late or lost) hourly slot restarts the streak.
+    state = nextCanaryState(state, "gog", true, null, t0 + 6 * HOUR_MS);
+    expect(state).toMatchObject({ streak_started_at: t0 + 6 * HOUR_MS, streak_runs: 1, enabled_at: null });
     // Twelve hours without a run: the streak starts again.
     state = nextCanaryState(state, "gog", true, null, t0 + 18 * HOUR_MS);
     expect(state).toMatchObject({ streak_started_at: t0 + 18 * HOUR_MS, streak_runs: 1, enabled_at: null });
+  });
+
+  it("does not open the gate over an unresolved slot, and an open gate tolerates its 6 h cadence", () => {
+    // Slots 0-4 pass; slot 6 passes before slot 5 resolves: no gate, the streak restarts at slot 6.
+    let state = nextCanaryState(null, "gog", true, null, t0);
+    for (let run = 1; run < 5; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    state = nextCanaryState(state, "gog", true, null, t0 + 6 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 1, enabled_at: null });
+    // The late slot-5 pass counts for nothing.
+    state = nextCanaryState(state, "gog", true, null, t0 + 6 * HOUR_MS + 60_000, t0 + 5 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 1, enabled_at: null });
+    for (let run = 7; run <= 11; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 6, enabled_at: t0 + 11 * HOUR_MS });
+    // Open: the 6 h canary keeps counting.
+    state = nextCanaryState(state, "gog", true, null, t0 + 17 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 7, enabled_at: t0 + 11 * HOUR_MS });
   });
 });
 
@@ -252,7 +271,7 @@ describe("runCanary (GOG)", () => {
     expect(outcome.failures).toEqual(["1007: listing 999/249, price API 999/199"]);
   });
 
-  it("records a late failure even after a later pass, and closes a gate that streak opened", async () => {
+  it("records a late failure even after a later pass, and never opens the gate over it", async () => {
     const { page, prices } = canaryFixtures(60);
     const good = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
     const bad = respond({ "*": new Response("oops", { status: 500 }) });
@@ -261,9 +280,9 @@ describe("runCanary (GOG)", () => {
       const scheduledAt = t0 + run * HOUR_MS;
       await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt }, good, () => scheduledAt + 60_000);
     }
-    // Slot 7 passes first and opens the gate; slot 6's failure finishes afterwards.
+    // Slot 7 passes before slot 6 resolves: it may not open the gate over the unresolved slot.
     const seventh = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 6 * HOUR_MS }, good, () => t0 + 6 * HOUR_MS + 60_000);
-    expect(seventh.enabledAt).toBe(t0 + 6 * HOUR_MS + 60_000);
+    expect(seventh.enabledAt).toBeNull();
     const sixth = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 5 * HOUR_MS }, bad, () => t0 + 6 * HOUR_MS + 120_000);
     expect(sixth.passed).toBe(false);
     expect(await env.DB.prepare("SELECT streak_runs, streak_started_at, enabled_at FROM store_canary WHERE store = 'gog'").first()).toEqual({
@@ -701,5 +720,79 @@ describe("PSN T0 round-2 follow-ups", () => {
     expect(psn.staleRegions).toEqual([]);
     await check("psn:grid:us:ps5:0", t0 - 2 * DAY_MS);
     expect((await runScheduler(queued, t0 + 1)).find((s) => s.store === "psn")!.staleRegions).toEqual(["us"]);
+  });
+});
+
+describe("queued sweep pages", () => {
+  it("are dropped without a store read once the gate has closed", async () => {
+    await env.DB.prepare("DELETE FROM store_canary WHERE store = 'gog'").run();
+    const reads: string[] = [];
+    const acked: string[] = [];
+    const page: PriceListingMessage = {
+      kind: "price.listing", store: "gog", region: "us", entry: { key: "gog:us:game:1", url: "https://catalog.gog.com/v1/catalog?page=1" }, sweep: "full", sweepAt: t0, first: true,
+    };
+    await handleQueue(
+      {
+        queue: "test",
+        messages: [{ id: "p", body: page, attempts: 1, timestamp: new Date(), ack: () => acked.push("p"), retry: () => undefined }],
+        ackAll: () => undefined,
+        retryAll: () => undefined,
+      } as unknown as MessageBatch<unknown>,
+      env,
+      { fetcher: async () => new Response(), now: () => t0, fetchEntry: async (entry) => (reads.push(entry.url), new Response("{}")) },
+    );
+    expect(acked).toEqual(["p"]);
+    expect(reads).toEqual([]);
+  });
+});
+
+describe("ship gate, round 2 of #77", () => {
+  it("restarts a back-filled 6 h streak instead of opening it with two hourly passes", () => {
+    // Migration 0016 credits passes at hours 0, 6, 12 and 18 as 4 runs.
+    const backfilled = {
+      store: "gog", streak_started_at: t0, last_run_at: t0 + 18 * HOUR_MS, last_pass_at: t0 + 18 * HOUR_MS, last_failure: null,
+      runs: 4, passes: 4, streak_runs: 4, streak_slot: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS), streak_hour: Math.floor((t0 + 18 * HOUR_MS) / HOUR_MS),
+      failed_slot: null, enabled_at: null,
+    };
+    let state = nextCanaryState(backfilled, "gog", true, null, t0 + 19 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 1, streak_started_at: t0 + 19 * HOUR_MS, enabled_at: null });
+    state = nextCanaryState(state, "gog", true, null, t0 + 20 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 2, enabled_at: null });
+  });
+
+  it("commits no price from a read in flight when the gate closed, on the production paths", async () => {
+    const { env: queued } = capturingEnv();
+    // The gate is closed (no canary row): the guarded write aborts the whole transaction.
+    await expect(
+      refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0, { requireOpenGate: true }),
+    ).rejects.toThrow(/canary_gate_closed/);
+    expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
+    expect(await count("SELECT COUNT(*) AS n FROM price_check WHERE store = 'gog'")).toBe(0);
+    // Open: the same read commits.
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('gog', ?1, ?1, ?1, 6, 6, 6, ?1)",
+    ).bind(t0).run();
+    const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0, { requireOpenGate: true });
+    expect(outcome).toMatchObject({ result: "written", changes: 100 });
+  });
+
+  it("drops a queued detail read too once the gate has closed", async () => {
+    const reads: string[] = [];
+    const acked: string[] = [];
+    const detail = {
+      kind: "price.detail", store: "gog", region: "us", entry: { key: "gog:us:detail:1", url: "https://api.gog.com/products/1" }, sweepAt: t0,
+    };
+    await handleQueue(
+      {
+        queue: "test",
+        messages: [{ id: "d", body: detail, attempts: 1, timestamp: new Date(), ack: () => acked.push("d"), retry: () => undefined }],
+        ackAll: () => undefined,
+        retryAll: () => undefined,
+      } as unknown as MessageBatch<unknown>,
+      env,
+      { fetcher: async () => new Response(), now: () => t0, fetchEntry: async (entry) => (reads.push(entry.url), new Response("{}")) },
+    );
+    expect(acked).toEqual(["d"]);
+    expect(reads).toEqual([]);
   });
 });

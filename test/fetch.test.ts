@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fetchStoreBody, MAX_BODY_BYTES } from "../src/prices/refresh";
+import { fetchStoreBody, MAX_BODY_BYTES, MAX_JSON_DEPTH, nestsDeeperThan, readBounded } from "../src/prices/refresh";
 import { FetchFailure } from "../src/prices/types";
 
 const failure = async (response: Response) => {
@@ -26,9 +26,48 @@ describe("fetchStoreBody", () => {
       signal: "non_json_body",
       blocked: true,
     });
+    // Valid JSON never holds raw C0 controls; a NUL-padded body would re-serialize at 6x its size.
+    expect(await failure(new Response('{"ok":1}' + "\u0000".repeat(10)))).toMatchObject({ signal: "non_json_body", blocked: true });
+    expect(await failure(new Response('{"ok":\u001f1}'))).toMatchObject({ signal: "non_json_body" });
   });
 
-  it("returns a JSON body", async () => {
+  it("returns a JSON body, whitespace included", async () => {
     await expect(fetchStoreBody(async () => new Response('{"ok":1}'), "https://store.steampowered.com/")).resolves.toBe('{"ok":1}');
+    await expect(fetchStoreBody(async () => new Response('{\r\n\t"ok": 1}'), "https://store.steampowered.com/")).resolves.toBe('{\r\n\t"ok": 1}');
+  });
+
+  it("refuses JSON nested deeper than the limit, ignoring brackets in strings", async () => {
+    const deep = '{"x":' + "[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH) + "}";
+    expect(await failure(new Response(deep))).toMatchObject({ signal: "non_json_body", blocked: true });
+    const shallow = '{"x":' + "[".repeat(MAX_JSON_DEPTH - 1) + "]".repeat(MAX_JSON_DEPTH - 1) + "}";
+    await expect(fetchStoreBody(async () => new Response(shallow), "https://store.steampowered.com/")).resolves.toBe(shallow);
+    expect(nestsDeeperThan('{"s":"' + "[".repeat(100) + '\\"' + "{".repeat(100) + '"}', 2)).toBe(false);
+    // A form feed is tolerated (it re-serializes at 2x, not 6x).
+    await expect(fetchStoreBody(async () => new Response('\f{"ok":1}'), "https://store.steampowered.com/")).resolves.toBe('\f{"ok":1}');
+  });
+});
+
+describe("readBounded", () => {
+  const fragmented = (text: string) => {
+    const bytes = new TextEncoder().encode(text);
+    let index = 0;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (index < bytes.length) controller.enqueue(bytes.slice(index, (index += 1)));
+          else controller.close();
+        },
+      }),
+    );
+  };
+
+  it("reassembles a body sent in one-byte chunks", async () => {
+    const text = '{"name":"Café ✓"}' + " ".repeat(70_000);
+    await expect(readBounded(fragmented(text), 1024 * 1024)).resolves.toBe(text);
+  });
+
+  it("refuses a fragmented body over the limit", async () => {
+    await expect(readBounded(fragmented("x".repeat(2049)), 2048)).rejects.toMatchObject({ signal: "body_too_large" });
+    await expect(readBounded(fragmented("x".repeat(2048)), 2048)).resolves.toHaveLength(2048);
   });
 });

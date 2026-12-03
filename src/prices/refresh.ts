@@ -13,6 +13,40 @@ const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 /** Largest store body read. Steam's 100-app batch is about 15 KB and a search page about 200 KB. */
 /** Humble's rendered store front is ~3.4 MB (2026-12-03); room for it to grow. */
 export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+/**
+ * Batch reads keep every body of a bucket until it is parsed and archived, and each read is
+ * parsed whole, so they get much tighter caps than single reads: one read and the sum of a
+ * bucket's reads (in UTF-16 units, what the isolate holds) stay far under the 128 MB isolate.
+ * A Steam 100-id read is ~15 KB and an Xbox one ~0.5 MB; an Xbox bucket averages ~1.6 MB.
+ */
+export const MAX_BATCH_READ_BYTES = 2 * 1024 * 1024;
+export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
+
+/** Raw C0 controls never occur in valid JSON and would expand 6x when re-serialized (form feed, 2x, is tolerated). */
+const JSON_FORBIDDEN_CONTROL = /[\u0000-\u0008\u000B\u000E-\u001F]/;
+/** Store JSON nests a handful of levels; deeper nesting is refused before JSON.parse builds it. */
+export const MAX_JSON_DEPTH = 64;
+
+/** Whether `text`'s arrays and objects nest deeper than `max`, ignoring brackets inside strings. */
+export function nestsDeeperThan(text: string, max: number): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (inString) {
+      if (code === 0x5c) index += 1; // backslash: skip the escaped character
+      else if (code === 0x22) inString = false;
+    } else if (code === 0x22) {
+      inString = true;
+    } else if (code === 0x7b || code === 0x5b) {
+      depth += 1;
+      if (depth > max) return true;
+    } else if (code === 0x7d || code === 0x5d) {
+      depth -= 1;
+    }
+  }
+  return false;
+}
 
 export const defaultFetcher: Fetcher = (url) =>
   fetch(url, {
@@ -33,27 +67,28 @@ export async function readBounded(response: Response, limit: number): Promise<st
     return "";
   }
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  // Chunks are copied into one growing buffer as they arrive: keeping each chunk object would let a
+  // body sent in tiny chunks cost far more memory than its byte count.
+  let bytes = new Uint8Array(Math.min(limit, 64 * 1024));
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
       break;
     }
-    total += value.byteLength;
-    if (total > limit) {
+    if (total + value.byteLength > limit) {
       await reader.cancel();
       throw new FetchFailure("body_too_large", false);
     }
-    chunks.push(value);
+    if (total + value.byteLength > bytes.byteLength) {
+      const grown = new Uint8Array(Math.min(limit, Math.max(bytes.byteLength * 2, total + value.byteLength)));
+      grown.set(bytes.subarray(0, total));
+      bytes = grown;
+    }
+    bytes.set(value, total);
+    total += value.byteLength;
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
 /**
@@ -61,7 +96,7 @@ export async function readBounded(response: Response, limit: number): Promise<st
  * dropped connection or body) back the whole store off; other 4xx statuses and oversized bodies
  * fail only this read.
  */
-export async function fetchStoreBody(fetcher: Fetcher, url: string): Promise<string> {
+export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
   let response: Response;
   try {
     response = await fetcher(url);
@@ -81,11 +116,11 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string): Promise<str
   }
   let body: string;
   try {
-    body = await readBounded(response, MAX_BODY_BYTES);
+    body = await readBounded(response, limit);
   } catch (error) {
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
-  if (!body.trimStart().startsWith("{")) {
+  if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body) || nestsDeeperThan(body, MAX_JSON_DEPTH)) {
     // A challenge or login page instead of the store's JSON.
     throw new FetchFailure("non_json_body", true);
   }
@@ -153,6 +188,21 @@ const RESOLVED_SALE_END = `WITH resolved (sale_end, member_program, member_minor
 const RESOLVED_KEY = `(?11 || COALESCE(CAST(resolved.sale_end AS INTEGER), '')
   || CASE WHEN resolved.member_program IS NULL THEN '' ELSE '|member:' || resolved.member_program || ':'
     || CAST(resolved.member_minor AS INTEGER) || ':' || COALESCE(CAST(resolved.member_ends AS INTEGER), '') END)`;
+
+/**
+ * Aborts the transaction it runs in unless the store's ship gate is open: json() of a non-JSON
+ * value raises an error, and it is evaluated only for the row the WHERE clause keeps.
+ */
+/** A gated write found the store's ship gate closed inside its transaction: nothing was committed. */
+export class CanaryGateClosed extends Error {
+  constructor(store: string) {
+    super(`canary_gate_closed: ${store} committed nothing`);
+    this.name = "CanaryGateClosed";
+  }
+}
+
+const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
+  WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
 const SNAPSHOT_SQL = `${RESOLVED_SALE_END}
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
@@ -380,6 +430,11 @@ export interface ApplyInput {
    */
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
+  /**
+   * Commit only while the store's ship gate is open (stores with a canary), checked inside the
+   * transaction. Set by every production entry point (queue consumers, collector ingest).
+   */
+  requireOpenGate?: boolean;
   rawResponses: readonly { url: string; body: string }[];
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
@@ -464,14 +519,27 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const checkIndex = recordCheck ? statements.length - 1 : -1;
   statements.push(...after);
   if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
-  const results = await db.batch(statements);
+  // A store with a canary writes only while its ship gate is open, checked inside the transaction:
+  // a read already in flight when a late canary failure closes the gate commits nothing.
+  const gated = input.requireOpenGate === true && adapter.canary !== undefined;
+  if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
+  let results: D1Result[];
+  try {
+    results = await db.batch(statements);
+  } catch (error) {
+    // The gate check aborts with a generic SQLite error: name it when the gate is in fact closed.
+    if (gated && !(await db.prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL").bind(adapter.store).first())) {
+      throw new CanaryGateClosed(adapter.store);
+    }
+    throw error;
+  }
   const result: ApplyResult = {
     changes: 0,
     priceRowsWritten: 0,
-    checkRowsWritten: checkIndex === -1 ? 0 : (results[checkIndex].meta.rows_written ?? 0),
+    checkRowsWritten: checkIndex === -1 ? 0 : (results[checkIndex + (gated ? 1 : 0)].meta.rows_written ?? 0),
     changedProductIds: [],
   };
-  const priceStart = before.length;
+  const priceStart = before.length + (gated ? 1 : 0);
   for (let index = 0; index < offers.length * 2; index += 1) {
     const priced = results[priceStart + index];
     result.priceRowsWritten += priced.meta.rows_written ?? 0;
@@ -494,6 +562,7 @@ export async function refreshBucket(
   message: PriceRefreshMessage,
   fetcher: Fetcher,
   now: () => number,
+  options: { requireOpenGate?: boolean } = {},
 ): Promise<RefreshOutcome> {
   const db = env.DB;
   const region = adapter.regions.find((candidate) => candidate.code === message.region);
@@ -516,11 +585,16 @@ export async function refreshBucket(
 
   const chunks = chunk(message.productIds, adapter.maxBatch);
   const fetched: { url: string; body: string }[] = [];
+  let budget = MAX_BUCKET_BYTES;
   try {
     for (const productIds of chunks) {
       const url = adapter.batchUrl(productIds, region);
       outcome.storeCalls += 1;
-      fetched.push({ url, body: await fetchStoreBody(fetcher, url) });
+      // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
+      const body = await fetchStoreBody(fetcher, url, Math.min(MAX_BATCH_READ_BYTES, budget));
+      // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
+      budget -= body.length;
+      fetched.push({ url, body });
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {
@@ -535,6 +609,8 @@ export async function refreshBucket(
   }
   const fetchedAt = now();
   // The request scope is part of the hash: the same bytes for a different id list are not "unchanged".
+  // One serialized copy at a time: with the batch caps and no raw controls (which would escape 6x),
+  // bodies + JSON + UTF-8 bytes peak well under the isolate limit.
   const bodyHash = await sha256Hex(JSON.stringify(fetched));
   outcome.productsChecked = message.productIds.length;
 
@@ -583,6 +659,7 @@ export async function refreshBucket(
     unconfirmedIds: rejected.map((entry) => entry.productId).filter((id) => id !== "*"),
     rawResponses: fetched,
     bodyHash,
+    requireOpenGate: options.requireOpenGate,
     fetchedAt,
   });
   outcome.changes = applied.changes;
