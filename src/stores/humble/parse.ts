@@ -1,5 +1,5 @@
 import { currencyExponent } from "../../prices/money";
-import type { Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
+import type { ListingParse, Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
 import { flightRows, flightText, objects, resolve } from "./flight";
 import { HUMBLE_PRODUCT_ID, SEARCH_RESULT_CAP, productEntry, searchEntry, type HumbleSort } from "./plan";
 
@@ -38,10 +38,15 @@ function kindOf(productType: unknown, dlc: unknown): OfferMeta["kind"] | undefin
 function priceOffer(productId: string, displayPrice: Record<string, unknown>, rows: ReadonlyMap<string, unknown>, region: Region, meta: OfferMeta): Offer | Rejected {
   const current = cents(resolve(rows, displayPrice.currentPrice), region);
   if (typeof current === "string") return { productId, reason: current };
-  const baseValue = resolve(rows, displayPrice.basePrice);
-  const base = baseValue === undefined || baseValue === null ? current : cents(baseValue, region);
+  // An omitted list price means "no sale"; a reference that does not resolve is a parse failure,
+  // never a reason to publish the sale price as the list price.
+  const omitted = displayPrice.basePrice === undefined || displayPrice.basePrice === null || displayPrice.basePrice === "$undefined";
+  const baseValue = omitted ? undefined : resolve(rows, displayPrice.basePrice);
+  if (!omitted && (baseValue === undefined || typeof baseValue === "string")) return { productId, reason: "unresolved_base" };
+  const base = omitted ? current : cents(baseValue, region);
   if (typeof base === "string") return { productId, reason: `base_${base}` };
   if (current > base) return { productId, reason: "final_above_full" };
+  if (displayPrice.isSale === true && current === base) return { productId, reason: "sale_without_list_price" };
   if (base === 0) return { productId, status: "no_price", meta };
   const discounted = current < base;
   const until = typeof displayPrice.validUntil === "string" ? Date.parse(displayPrice.validUntil) : NaN;
@@ -95,48 +100,55 @@ export function parseEmbeddedPrices(html: string, region: Region): ParseResult {
   return { offers: [...offers.values()], rejected };
 }
 
-/** The smallest page the search renders (25 or 50 cards a page). */
-const MIN_FULL_PAGE = 25;
+/** The search renders 25 or 50 cards a page (by viewport). */
+const PAGE_SIZES = [25, 50] as const;
 
-/** The product slugs a rendered search page links to, in page order, and its result count. */
-export function parseSearchCards(html: string): { slugs: string[]; rejected: Rejected[]; results: number | null } {
+/**
+ * The product slugs a rendered search page links to, in page order, how many cards it rendered,
+ * and its result counter. A card whose link is not a plain slug is skipped (not rejected: a
+ * search page carries no offers, so one rejection would read as a failed parse).
+ */
+export function parseSearchCards(html: string): { slugs: string[]; cards: number; results: number | null } {
   const slugs: string[] = [];
-  const rejected: Rejected[] = [];
-  for (const block of html.split('data-testid="product-card"').slice(1)) {
+  const blocks = html.split('data-testid="product-card"').slice(1);
+  for (const block of blocks) {
     const slug = /href="\/store\/([^"?#]+)"/.exec(block)?.[1];
-    if (slug === undefined || slugs.includes(slug)) continue;
-    if (HUMBLE_PRODUCT_ID.test(slug)) slugs.push(slug);
-    else rejected.push({ productId: slug.slice(0, 100), reason: "bad_slug" });
+    if (slug !== undefined && HUMBLE_PRODUCT_ID.test(slug) && !slugs.includes(slug)) slugs.push(slug);
   }
   // "50 of 14636 products viewed" (the page's own counter; "1000 results" elsewhere is UI copy).
   const results = /\b\d[\d,]* of (\d[\d,]*) products viewed\b/.exec(html)?.[1];
-  return { slugs, rejected, results: results === undefined ? null : Number(results.replace(/,/g, "")) };
+  return { slugs, cards: blocks.length, results: results === undefined ? null : Number(results.replace(/,/g, "")) };
 }
 
 /**
  * A search page only discovers products: its cards' list prices and discount badges are not
  * reliable (on 2026-12-03 page 1 rendered two discounted games, $38.99 of $59.99 and $30.00 of
  * $59.99, without their badges), so every card's price is read from its product page, in the
- * same sweep. Page 1 plans the sort's other pages, up to the 1,000-result cap.
+ * same sweep. Page 1 plans the sort's other pages up to the 1,000-result reach (or its counter,
+ * when it rendered), at the page size it rendered.
  */
-export function parseSearchPage(
-  html: string,
-  region: Region,
-  sort: HumbleSort,
-  page: number,
-): ParseResult & { total?: number; next: PlanEntry[] } {
-  const { slugs, rejected, results } = parseSearchCards(html);
+export function parseSearchPage(html: string, region: Region, sort: HumbleSort, page: number): ListingParse {
+  const { slugs, cards, results } = parseSearchCards(html);
+  if (cards === 0 && results === null) throw new Error("humble search page without cards or counter");
   const next = slugs.map((slug) => productEntry(region, slug));
-  // The page renders 25 or 50 cards (by viewport); fewer on page 1 means every result is on it.
-  if (page === 1 && results !== null && slugs.length >= MIN_FULL_PAGE) {
-    const pages = Math.ceil(Math.min(results, SEARCH_RESULT_CAP) / slugs.length);
+  if (page === 1 && cards > 0) {
+    // The counter renders late (missing on 2026-12-03 in one of three reads); the catalogue
+    // (14,636) is far past the 1,000-result reach, so without it the whole reach is planned.
+    const size = PAGE_SIZES.find((candidate) => cards <= candidate) ?? cards;
+    const pages = Math.ceil(Math.min(results ?? SEARCH_RESULT_CAP, SEARCH_RESULT_CAP) / size);
     for (let other = 2; other <= pages; other += 1) next.push(searchEntry(region, sort, other));
   }
-  // `total` lets the runner call an empty page a block, so it is reported only when no card came.
-  return { offers: [], rejected, total: slugs.length === 0 && results !== null ? results : undefined, next };
+  // Page 1 reports the total, so an empty first page reads as a block. A later page may run dry
+  // when the catalogue shrinks mid-sweep, which is not one.
+  return { offers: [], rejected: [], total: page === 1 && slugs.length === 0 && results !== null ? results : undefined, next };
 }
 
 /** A product page behind an age check carries no price; it is skipped, not rejected. */
 export function isAgeGate(html: string): boolean {
   return /<title>Age Verification\b/.test(html);
+}
+
+/** Whether a page carries a Next.js flight stream at all (a store page, not a login or error page). */
+export function hasFlight(html: string): boolean {
+  return html.includes("self.__next_f.push(");
 }

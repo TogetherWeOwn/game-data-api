@@ -1,6 +1,6 @@
-import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, Region, ResponseClass } from "../../prices/types";
-import { isAgeGate, parseEmbeddedPrices, parseSearchPage } from "./parse";
-import { HUMBLE_PRODUCT_ID, HUMBLE_REGIONS, HUMBLE_SORTS, entryKind, humbleProductUrl, searchEntry, storeFrontEntry } from "./plan";
+import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
+import { hasFlight, isAgeGate, parseEmbeddedPrices, parseSearchCards, parseSearchPage } from "./parse";
+import { HUMBLE_PRODUCT_ID, HUMBLE_REGIONS, HUMBLE_SORTS, entryKind, humbleProductUrl, productEntry, searchEntry, storeFrontEntry } from "./plan";
 
 const HOUR_MS = 3_600_000;
 
@@ -10,30 +10,72 @@ export const HUMBLE_SWEEP_EVERY_MS = 24 * HOUR_MS;
 export const HUMBLE_HOT_SWEEP_EVERY_MS = 2 * HOUR_MS;
 
 const CANARY_MIN_PRICED = 100;
+const CANARY_MIN_SEARCH_CARDS = 25;
+const CANARY_PRODUCT_TRIES = 3;
 
 /**
- * Live canary (pipeline §3a): the store front, a page of HOT products with exact prices. Fails on
- * a thin page, any rejected entry, or a sale that already ended.
+ * Live canary (pipeline §3a) over every step the sweeps use: the store front (HOT, exact prices),
+ * search page 1 (discovery) and one product page, whose price must equal the store front's for
+ * the same product (two official renderings of one price). Fails on a thin page, any rejected
+ * entry, a sale that already ended, or any disagreement.
  */
 export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const us = HUMBLE_REGIONS[0];
-  const parsed = parseEmbeddedPrices(await read(storeFrontEntry(us)), us);
-  const priced = parsed.offers.filter((offer) => offer.status === "priced");
   const failures: string[] = [];
+  const front = parseEmbeddedPrices(await read(storeFrontEntry(us)), us);
+  const priced = front.offers.filter((offer): offer is PricedOffer => offer.status === "priced");
   if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced products on the store front`);
-  if (parsed.rejected.length > 0) failures.push(`${parsed.rejected.length} rejected: ${parsed.rejected[0].reason}`);
+  if (front.rejected.length > 0) failures.push(`${front.rejected.length} rejected: ${front.rejected[0].reason}`);
   const ended = priced.find((offer) => typeof offer.saleEndsAt === "number" && offer.saleEndsAt <= now);
   if (ended) failures.push(`${ended.productId}: sale ended ${new Date(ended.saleEndsAt!).toISOString()}`);
-  return { failures, storeCalls: 1, productsChecked: parsed.offers.length + parsed.rejected.length };
+
+  let storeCalls = 1;
+  let productsChecked = front.offers.length + front.rejected.length;
+  try {
+    const search = parseSearchCards(await read(searchEntry(us, "bestselling", 1)));
+    storeCalls += 1;
+    if (search.slugs.length < CANARY_MIN_SEARCH_CARDS) failures.push(`search page 1: only ${search.slugs.length} products`);
+  } catch (error) {
+    storeCalls += 1;
+    failures.push(`search page 1: ${String(error)}`);
+  }
+  // Mature titles' pages sit behind an age check without a price; try the next product then.
+  let compared = false;
+  for (const sample of priced.slice(0, CANARY_PRODUCT_TRIES)) {
+    let page: string;
+    try {
+      page = await read(productEntry(us, sample.productId));
+    } catch (error) {
+      storeCalls += 1;
+      failures.push(`${sample.productId} product page: ${String(error)}`);
+      compared = true;
+      break;
+    }
+    storeCalls += 1;
+    if (isAgeGate(page)) continue;
+    compared = true;
+    productsChecked += 1;
+    const own = parseEmbeddedPrices(page, us).offers.find((offer) => offer.productId === sample.productId);
+    if (own === undefined || own.status !== "priced") failures.push(`${sample.productId}: no price on its product page`);
+    else if (own.initialMinor !== sample.initialMinor || own.finalMinor !== sample.finalMinor) {
+      failures.push(`${sample.productId}: store front ${sample.initialMinor}/${sample.finalMinor}, product page ${own.initialMinor}/${own.finalMinor}`);
+    }
+    break;
+  }
+  if (!compared && priced.length > 0) failures.push(`no product page without an age check among the first ${CANARY_PRODUCT_TRIES}`);
+  return { failures, storeCalls, productsChecked };
 }
 
 /**
- * The collector relays page-read's answer. A Cloudflare challenge is a block; a removed product
- * (404) is an empty answer; anything else that is not a page is broken.
+ * The collector relays page-read's answer. Cloudflare's challenge page, a rate limit, any
+ * redirect (Humble sends signed-out readers to log in) or a sign-in page is a block; a removed
+ * product (404) is an empty answer; anything else that is not a store page is broken.
  */
 export function classifyHumble(response: { status: number; location: string | null; body: string }): ResponseClass {
-  const challenge = /<title>(?:Just a moment|Attention Required)|cf-chl-|challenge-platform/i.test(response.body);
-  if (challenge || response.status === 403 || response.status === 429 || response.status === 503) return "blocked";
+  const challenge = /<title>\s*(?:Just a moment|Attention Required)|\bcf-chl-/i.test(response.body);
+  const signIn = /<title>[^<]*\b(?:log ?in|sign ?in)\b/i.test(response.body);
+  if (challenge || signIn || [403, 429, 503].includes(response.status)) return "blocked";
+  if (response.status >= 300 && response.status < 400) return "blocked";
   if (response.status === 404 || response.status === 410) return "empty";
   if (response.status !== 200) return "broken";
   return /<html/i.test(response.body) ? "ok" : "broken";
@@ -44,9 +86,15 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
   if (kind.region !== region.code) throw new Error(`humble entry ${entry.key} read for region ${region.code}`);
   if (kind.kind === "search") return parseSearchPage(body, region, kind.sort, kind.page);
   if (kind.kind === "product" && isAgeGate(body)) return { offers: [], rejected: [] };
+  // A page without a flight stream is not a store page (an error or interstitial page).
+  if (!hasFlight(body)) throw new Error(`humble ${kind.kind} page without store data`);
   // A product page also carries the prices of the feeds it shows; a withdrawn product's page
   // redirects to the store front, whose prices are just as exact.
-  return parseEmbeddedPrices(body, region);
+  const parsed = parseEmbeddedPrices(body, region);
+  if (kind.kind === "store" && parsed.offers.length + parsed.rejected.length === 0) {
+    throw new Error("humble store front without prices");
+  }
+  return parsed;
 }
 
 /**

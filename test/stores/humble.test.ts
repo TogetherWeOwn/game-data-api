@@ -95,6 +95,50 @@ describe("humble parse", () => {
   });
 });
 
+describe("humble review regressions", () => {
+  const cardsOf = (html: string) => html.match(/<div data-testid="product-card">.*?<\/div>/gs)!;
+
+  it("skips a card whose link is not a slug instead of rejecting the page", () => {
+    const bad = search.replace(/href="\/store\/[^"]+"/, 'href="/store/Bad Slug"');
+    const parsed = read(bad, "humble:us:full:bestselling:1");
+    expect(parsed.rejected).toEqual([]);
+    expect(parsed.next!.filter((entry) => entry.key.includes(":product:"))).toHaveLength(49);
+    expect(parsed.next!.filter((entry) => entry.key.includes(":full:"))).toHaveLength(19);
+  });
+
+  it("pages at the rendered size, with or without the counter", () => {
+    const missingCard = search.replace(cardsOf(search)[0], "");
+    expect(read(missingCard, "humble:us:full:newest:1").next!.filter((entry) => entry.key.includes(":full:"))).toHaveLength(19);
+    const noCounter = search.replace(/<p[^>]*>[^<]*products viewed<\/p>/, "");
+    expect(read(noCounter, "humble:us:full:newest:1").next!.filter((entry) => entry.key.includes(":full:"))).toHaveLength(19);
+    const quarter = search.replace(cardsOf(search).slice(25).join(""), "");
+    expect(read(quarter, "humble:us:full:newest:1").next!.filter((entry) => entry.key.includes(":full:"))).toHaveLength(39);
+    const empty = search.replace(cardsOf(search).join(""), "");
+    expect(read(empty, "humble:us:full:newest:7").total).toBeUndefined();
+    expect(() => read(empty.replace(/<p[^>]*>[^<]*products viewed<\/p>/, ""), "humble:us:full:newest:1")).toThrow(/without cards/);
+  });
+
+  it("rejects a sale whose list price does not resolve instead of publishing it at full price", () => {
+    const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
+    const rows = flightRows(flightText(sale));
+    const ref = JSON.stringify(rows.get("a")).match(/"basePrice":(\{[^}]*\}|"[^"]*")/)![1];
+    const broken = sale.replace(escaped(`"basePrice":${ref}`), escaped('"basePrice":"$a:9:missing"'));
+    expect(read(broken, "humble:us:product:dragon-quest-vii-reimagined").rejected).toEqual([
+      { productId: "dragon-quest-vii-reimagined", reason: "unresolved_base" },
+    ]);
+    const flat = sale.replace(escaped(`"basePrice":${ref}`), escaped('"basePrice":"$a:1:props:data:displayPrice:currentPrice"'));
+    expect(read(flat, "humble:us:product:dragon-quest-vii-reimagined").rejected[0].reason).toBe("sale_without_list_price");
+  });
+
+  it("classifies challenge, sign-in and redirect answers as blocks, and never a normal page", () => {
+    const at = (status: number, body: string) => classifyHumble({ status, location: null, body });
+    expect(at(200, search.replace("<body>", '<body><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>'))).toBe("ok");
+    expect(at(302, "")).toBe("blocked");
+    expect(at(200, "<html><head><title>Log In | Humble Bundle</title></head></html>")).toBe("blocked");
+    expect(() => read("<html><head><title>Humble Store</title></head><body>maintenance</body></html>", "humble:us:hot:store")).toThrow(/without store data/);
+  });
+});
+
 describe("humble plan, classify and canary", () => {
   it("plans both sorts for the full sweep and the store front for HOT", () => {
     expect(humbleAdapter.listingPlan(us).map((entry) => entry.url)).toEqual([
@@ -117,12 +161,35 @@ describe("humble plan, classify and canary", () => {
     expect(at(200, '{"json":true}')).toBe("broken");
   });
 
-  const reader = (body: string) => async (entry: PlanEntry) => (entry.url.endsWith("/store") ? body : "");
+  const pages = (front: string, product: (url: string) => string) => async (entry: PlanEntry) =>
+    entry.url.endsWith("/store") ? front : entry.url.includes("/search?") ? search : product(entry.url);
+  const at = Date.parse("2026-12-03T00:30:00Z");
 
-  it("fails the canary on a thin store front and on an ended sale", async () => {
-    const thin = await humbleCanary(reader(storeFront), Date.parse("2026-12-03T00:30:00Z"));
-    expect(thin.failures).toEqual(["only 28 priced products on the store front"]);
-    const late = await humbleCanary(reader(storeFront), Date.parse("2026-12-04T00:00:00Z"));
-    expect(late.failures[1]).toMatch(/sale ended 2026-12-03T18:00:00.000Z/);
+  it("checks the store front, search page 1 and a product page against the store front", async () => {
+    // The sale product page doubles as a one-product store front: its own price must match.
+    expect((await humbleCanary(pages(sale, () => sale), at))).toEqual({
+      failures: ["only 1 priced products on the store front"], storeCalls: 3, productsChecked: 2,
+    });
+    const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
+    const moved = sale.replace(escaped('"centAmount":3899'), escaped('"centAmount":3999'));
+    expect((await humbleCanary(pages(moved, () => sale), at)).failures).toContain(
+      "dragon-quest-vii-reimagined: store front 5999/3999, product page 5999/3899",
+    );
+  });
+
+  it("skips age-gated product pages, and fails when every tried page is gated or priceless", async () => {
+    const gated = await humbleCanary(pages(storeFront, () => ageGate), at);
+    expect(gated.failures).toEqual(["only 28 priced products on the store front", "no product page without an age check among the first 3"]);
+    expect(gated.storeCalls).toBe(5);
+    const priceless = await humbleCanary(pages(storeFront, (url) => (url.endsWith("/gundam-breaker-4") ? fullPrice : ageGate)), at);
+    expect(priceless.failures).toContain("gundam-breaker-4: no price on its product page");
+  });
+
+  it("fails on a thin search page and on an ended sale", async () => {
+    const thinSearch = search.replace(/(<div data-testid="product-card">.*?<\/div>){30}/s, "");
+    expect((await humbleCanary(async (entry) => (entry.url.includes("/search?") ? thinSearch : entry.url.endsWith("/store") ? sale : sale), at)).failures)
+      .toContain("search page 1: only 20 products");
+    const late = await humbleCanary(pages(sale, () => sale), Date.parse("2026-12-04T00:00:00Z"));
+    expect(late.failures).toContain("dragon-quest-vii-reimagined: sale ended 2026-12-03T18:00:00.000Z");
   });
 });
