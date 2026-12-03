@@ -758,13 +758,15 @@ describe("scheduler", () => {
     await env.DB.prepare("DELETE FROM store_health").run();
     const [first] = await runScheduler(scheduledEnv, t0);
     // Seven unarchived days are queued once; the leases hold them while in flight.
-    expect(first).toMatchObject({ seedQueued: true, archiveQueued: 7, refreshQueued: 0 });
+    // The only refresh-path message is the 6-hourly route canary: no bucket runs before its gate.
+    expect(first).toMatchObject({ seedQueued: true, archiveQueued: 7, refreshQueued: 1 });
+    expect(sent).toContainEqual({ kind: "price.canary", store: "steam", scheduledAt: t0 });
     const [second] = await runScheduler(scheduledEnv, t0 + HOUR_MS);
     expect(second).toMatchObject({ seedQueued: false, archiveQueued: 0 });
     expect(sent).toContainEqual({ kind: "price.archive", store: "steam", day: "2026-12-01" });
     expect(sent).toContainEqual({ kind: "price.seed", store: "steam", scheduledAt: t0 });
     // Other registered stores schedule their own jobs; this test counts Steam's.
-    expect(sent.filter((body) => (body as { store?: string }).store === "steam")).toHaveLength(8);
+    expect(sent.filter((body) => (body as { store?: string }).store === "steam")).toHaveLength(9);
 
     // An archived day is never queued again; a missing one is re-queued after its lease.
     await archiveDay(env, "steam", "2026-12-01");
@@ -774,6 +776,13 @@ describe("scheduler", () => {
     expect(sent).not.toContainEqual({ kind: "price.archive", store: "steam", day: "2026-12-01" });
 
     await env.DATA.put("manifests/steam/top.json", JSON.stringify(manifest));
+    // With a list but no 24 h canary pass, Steam queues no bucket refresh.
+    sent.length = 0;
+    await runScheduler(scheduledEnv, t0 + 4 * HOUR_MS);
+    expect(sent.filter((body) => (body as { kind: string }).kind === "price.refresh")).toEqual([]);
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?1, ?2, ?2, 5, 5, ?2)",
+    ).bind(t0 - DAY_MS, t0).run();
     const [third] = await runScheduler(scheduledEnv, t0 + 4 * HOUR_MS);
     expect(third.refreshQueued).toBeGreaterThan(0);
     expect(third.seedQueued).toBe(false);

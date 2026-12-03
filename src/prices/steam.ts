@@ -1,5 +1,5 @@
 import { displayToMinor, hundredthsToMinor } from "./money";
-import type { BatchAdapter, Offer, ParseResult, Region } from "./types";
+import type { BatchAdapter, CanaryResult, Offer, ParseResult, PlanEntry, Region } from "./types";
 
 /**
  * Steam storefront `appdetails` with `filters=price_overview` is the store's own public JSON and
@@ -113,23 +113,59 @@ export const steamAdapter: BatchAdapter = {
     return url.toString();
   },
 
-  parseBatch(body, productIds, region): ParseResult {
-    const parsed: unknown = JSON.parse(body);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error("Steam appdetails returned a non-object body");
-    }
-    const result: ParseResult = { offers: [], rejected: [] };
-    for (const productId of productIds) {
-      const outcome = parseEntry(productId, (parsed as Record<string, unknown>)[productId], region);
-      if (typeof outcome === "string") {
-        result.rejected.push({ productId, reason: outcome });
-      } else {
-        result.offers.push(outcome);
-      }
-    }
-    return result;
-  },
+  parseBatch: parseSteamBatch,
+  canary: steamCanary,
 };
+
+function parseSteamBatch(body: string, productIds: readonly string[], region: Region): ParseResult {
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Steam appdetails returned a non-object body");
+  }
+  const result: ParseResult = { offers: [], rejected: [] };
+  for (const productId of productIds) {
+    const outcome = parseEntry(productId, (parsed as Record<string, unknown>)[productId], region);
+    if (typeof outcome === "string") {
+      result.rejected.push({ productId, reason: outcome });
+    } else {
+      result.offers.push(outcome);
+    }
+  }
+  return result;
+}
+
+/** HOT products the canary prices: the head of Steam's own top sellers list. */
+export const STEAM_CANARY_HOT = 20;
+/** A top sellers page (100 rows, bundles skipped) returning fewer appids than this is broken. */
+const STEAM_CANARY_MIN_LISTED = 50;
+/** Below this share of priced or validly unpriced HOT products the price endpoint counts as broken. */
+const STEAM_CANARY_MIN_PARSE_RATE = 0.8;
+
+/**
+ * Live route canary (pipeline §3a) on the same direct storefront route the refreshes use: the top
+ * sellers listing page, then its first HOT appids priced through batched appdetails in the US.
+ */
+async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
+  const failures: string[] = [];
+  const listing = parseSteamSearchPage(await read({ key: "steam:canary:topsellers", url: steamSearchUrl("topsellers", 0) }));
+  if (listing.appids.length < STEAM_CANARY_MIN_LISTED) {
+    failures.push(`top sellers listing returned ${listing.appids.length} appids`);
+  }
+  const hot = [...new Set(listing.appids)].slice(0, STEAM_CANARY_HOT);
+  if (hot.length === 0) {
+    return { failures, storeCalls: 1, productsChecked: 0 };
+  }
+  const us = STEAM_REGIONS[0];
+  const prices = parseSteamBatch(await read({ key: "steam:canary:hot", url: steamAdapter.batchUrl(hot, us) }), hot, us);
+  if (prices.offers.length / hot.length < STEAM_CANARY_MIN_PARSE_RATE) {
+    const reasons = prices.rejected.slice(0, 5).map((entry) => `${entry.productId}:${entry.reason}`);
+    failures.push(`HOT appdetails parse rate ${prices.offers.length}/${hot.length} (${reasons.join(", ")})`);
+  }
+  if (!prices.offers.some((offer) => offer.status === "priced")) {
+    failures.push("HOT appdetails returned no priced product");
+  }
+  return { failures, storeCalls: 2, productsChecked: hot.length };
+}
 
 export const STEAM_APPID = /^[1-9][0-9]{0,9}$/;
 

@@ -262,8 +262,31 @@ export function addRefreshDay(
     .run();
 }
 
+/**
+ * Prices read through the keyed Steam Web API (api.steampowered.com, or any request carrying a
+ * `key` parameter to a Steam host) are never resold (legal doc, Steam limit 6): only the public
+ * storefront endpoint is api_sellable.
+ */
+export function isKeyedSteamWebApi(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const steamHost = host === "steampowered.com" || host.endsWith(".steampowered.com") || host.endsWith(".steamcommunity.com");
+  return host === "api.steampowered.com" || (steamHost && parsed.searchParams.has("key"));
+}
+
+/** Whether one read's prices may be resold: the adapter allows it and no request was keyed. */
+export function readIsApiSellable(adapter: StoreAdapter, rawResponses: readonly { url: string }[]): boolean {
+  return adapter.apiSellable && !rawResponses.some((response) => isKeyedSteamWebApi(response.url));
+}
+
 function offerBindings(
   adapter: StoreAdapter,
+  apiSellable: boolean,
   region: string,
   checkKey: string,
   offer: Offer,
@@ -286,7 +309,7 @@ function offerBindings(
     priced ? stateKey({ ...offer, saleEndsAt: null }) : stateKey(offer),
     adapter.route,
     adapter.fetchStep,
-    adapter.apiSellable ? 1 : 0,
+    apiSellable ? 1 : 0,
     sourceRef,
     checkKey,
     priced && offer.saleEndsAt === undefined ? 1 : 0,
@@ -361,8 +384,9 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     }
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
+    const apiSellable = readIsApiSellable(adapter, input.rawResponses);
     for (const offer of offers) {
-      const bindings = offerBindings(adapter, input.region, input.checkKey, offer, input.fetchedAt, sourceRef);
+      const bindings = offerBindings(adapter, apiSellable, input.region, input.checkKey, offer, input.fetchedAt, sourceRef);
       statements.push(snapshot.bind(...bindings), upsert.bind(...bindings));
     }
   }
