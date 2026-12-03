@@ -34,7 +34,7 @@ it("mirrors a cold image once across simultaneous requests and serves the canoni
   }
   expect(fetcher).toHaveBeenCalledExactlyOnceWith(
     "https://images.igdb.com/igdb/image/upload/t_cover_big/cotestfill.jpg",
-    { redirect: "error", signal: expect.any(AbortSignal) },
+    { redirect: "manual", signal: expect.any(AbortSignal) },
   );
   const object = await env.DATA.get(imageObjectKey("t_cover_big", "cotestfill"));
   expect(new Uint8Array(await object!.arrayBuffer())).toEqual(jpeg);
@@ -80,14 +80,18 @@ it("rejects malformed selectors and uncataloged images without contacting IGDB",
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it("leaves missing and invalid upstream responses out of R2 and allows a later successful retry", async () => {
-  vi.spyOn(globalThis, "fetch")
+it("keeps missing, redirected and invalid upstream responses out of R2 and permits a later retry", async () => {
+  const fetcher = vi.spyOn(globalThis, "fetch")
     .mockImplementationOnce(async () => new Response(null, { status: 404 }))
+    .mockImplementationOnce(async (input, init) => {
+      expect(new Request(input, init).redirect).toBe("manual");
+      return Response.redirect("https://example.com/image.jpg", 302);
+    })
     .mockImplementationOnce(async () => new Response("html", { headers: jpegHeaders }))
     .mockImplementationOnce(async () => new Response(jpeg, { headers: jpegHeaders }));
   const path = "/v1/img/t_cover_small/coretry";
   const key = imageObjectKey("t_cover_small", "coretry");
-  for (const status of [404, 502]) {
+  for (const status of [404, 502, 502]) {
     const response = await call(path);
     expect(response.status).toBe(status);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
@@ -96,4 +100,5 @@ it("leaves missing and invalid upstream responses out of R2 and allows a later s
   const response = await call(path);
   expect(response.headers.get("X-Image-Cache")).toBe("MISS");
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(jpeg);
+  expect(fetcher).toHaveBeenCalledTimes(4);
 });

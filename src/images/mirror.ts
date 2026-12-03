@@ -50,7 +50,7 @@ export class IgdbImageMirror extends DurableObject<{ DATA: R2Bucket }> {
         if (existing) return imageResponse(existing.body, "R2");
 
         const upstream = await fetch(`https://images.igdb.com/igdb/image/upload/${size}/${imageId}.jpg`, {
-          redirect: "error",
+          redirect: "manual",
           signal: AbortSignal.timeout(8_000),
         });
         if (upstream.status !== 200) {
