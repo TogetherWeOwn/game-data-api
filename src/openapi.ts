@@ -354,11 +354,14 @@ export function openApiDocument() {
               {
                 title: "Listing",
                 type: "object",
+                required: ["store", "region", "items", "next"],
                 properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } },
               },
               {
                 title: "Batch lookup (`ids`)",
                 type: "object",
+                required: ["store", "region", "items"],
+                not: { required: ["next"] },
                 properties: {
                   store: { type: "string" },
                   region: { type: ["string", "null"] },

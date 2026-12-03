@@ -141,13 +141,19 @@ function productPrice(
 
 const pairKey = (productId: string, region: string) => `${region}\u0000${productId}`;
 
+/** Product ids per history statement, so one statement's result stays far below D1's size limit. */
+const HISTORY_IDS_PER_STATEMENT = 10;
+/** Per (product, region), the earliest changes from the lookback start that a read keeps. */
+const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
+
 /**
  * Current prices with freshness, lows and provenance for up to BATCH_IDS_MAX products, keyed by
- * product id (absent when nothing is tracked in the requested regions). One D1 batch of three
- * statements whatever the id count, read as one snapshot: the current rows, the check rows that
- * confirm them, and every tracked (product, region)'s history from 12 months back plus up to
- * PERIOD_LOOKBACK changes before that (the point in effect and how long its price had run).
- * All-time low and first-seen live on the current row.
+ * product id (absent when nothing is tracked in the requested regions). One D1 batch (one round
+ * trip, one snapshot) whatever the id count: the current rows, the check rows that confirm them,
+ * and one history statement per HISTORY_IDS_PER_STATEMENT ids. History per tracked (product,
+ * region) runs from PERIOD_LOOKBACK changes before the 12-month window (the point in effect and
+ * how long its price had run), capped at PAIR_HISTORY_LIMIT rows in SQL. All-time low and
+ * first-seen live on the current row.
  */
 async function readCurrentPrices(
   env: WorkerEnv,
@@ -156,10 +162,37 @@ async function readCurrentPrices(
   regions: string[],
   now: number,
 ): Promise<Map<string, ProductPrice[]>> {
-  const ids = JSON.stringify(productIds);
   const regionList = JSON.stringify(regions);
   const windowStart = now - WINDOWS.months12;
-  const [current, checks, history] = await env.DB.batch([
+  // `pairs` is materialized first and drives the join (CROSS JOIN fixes SQLite's loop order), so
+  // every snapshot read is a primary-key range on (store, product_id, region, observed_at)
+  // between the pair's lookback start and its PAIR_HISTORY_LIMIT-th row.
+  const history = env.DB.prepare(
+    `WITH bounds AS MATERIALIZED (
+       SELECT c.product_id, c.region, COALESCE((
+         SELECT h.observed_at FROM game_price_snapshot h
+         WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
+         ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
+       FROM price_current c
+       WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
+         AND c.region IN (SELECT value FROM json_each(?3))),
+     pairs AS MATERIALIZED (
+       SELECT b.product_id, b.region, b.since, COALESCE((
+         SELECT h.observed_at FROM game_price_snapshot h
+         WHERE h.store = ?1 AND h.product_id = b.product_id AND h.region = b.region AND h.observed_at >= b.since
+         ORDER BY h.observed_at LIMIT 1 OFFSET ${PAIR_HISTORY_LIMIT - 1}), ${Number.MAX_SAFE_INTEGER}) AS until
+       FROM bounds b)
+     SELECT g.product_id, g.region, g.observed_at, g.status, g.currency, g.final_minor
+     FROM pairs p CROSS JOIN game_price_snapshot g
+     WHERE g.store = ?1 AND g.product_id = p.product_id AND g.region = p.region
+       AND g.observed_at >= p.since AND g.observed_at <= p.until
+     ORDER BY g.product_id, g.region, g.observed_at`,
+  );
+  const historyChunks: string[][] = [];
+  for (let index = 0; index < productIds.length; index += HISTORY_IDS_PER_STATEMENT) {
+    historyChunks.push(productIds.slice(index, index + HISTORY_IDS_PER_STATEMENT));
+  }
+  const [current, checks, ...histories] = await env.DB.batch([
     env.DB
       .prepare(
         `SELECT c.*, s.slug AS product_slug FROM price_current c
@@ -167,14 +200,14 @@ async function readCurrentPrices(
            WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
            AND c.region IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id, c.region`,
       )
-      .bind(adapter.store, ids, regionList),
-    // A batch store confirms a product only in its hash bucket's row; a listing store in whichever
-    // page row last listed it, so every row of the store is consulted and the latest time wins.
-    // A batch store with HOT sweeps also confirms products on its HOT listing pages.
+      .bind(adapter.store, JSON.stringify(productIds), regionList),
+    // A batch store confirms a product only in its own hash bucket's row (checked per product
+    // below) or, with HOT sweeps, on its HOT listing pages; a listing store in whichever page row
+    // last listed it, so every row of the store is consulted. The latest time wins.
     adapter.mode === "batch"
       ? env.DB
           .prepare(
-            `SELECT region, confirmed FROM price_check
+            `SELECT region, check_key, confirmed FROM price_check
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))
              AND (check_key IN (SELECT value FROM json_each(?3)) OR (?4 = 1 AND check_key NOT LIKE 'bucket:%'))`,
           )
@@ -185,41 +218,32 @@ async function readCurrentPrices(
             adapter.hotListingPlan === undefined ? 0 : 1,
           )
       : env.DB
-          .prepare("SELECT region, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))")
+          .prepare(
+            "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
+          )
           .bind(adapter.store, regionList),
-    // The lookback start is computed once per tracked (product, region): a primary-key range each.
-    env.DB
-      .prepare(
-        `WITH pairs AS MATERIALIZED (
-           SELECT c.product_id, c.region, COALESCE((
-             SELECT h.observed_at FROM game_price_snapshot h
-             WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
-             ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
-           FROM price_current c
-           WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
-             AND c.region IN (SELECT value FROM json_each(?3)))
-         SELECT g.product_id, g.region, g.observed_at, g.status, g.currency, g.final_minor
-         FROM pairs p JOIN game_price_snapshot g
-           ON g.store = ?1 AND g.product_id = p.product_id AND g.region = p.region AND g.observed_at >= p.since
-         ORDER BY g.product_id, g.region, g.observed_at`,
-      )
-      .bind(adapter.store, ids, regionList, windowStart),
+    ...historyChunks.map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart)),
   ]);
   const historyByPair = new Map<string, HistoryPoint[]>();
-  for (const point of history.results as unknown as (HistoryPoint & { product_id: string; region: string })[]) {
-    const key = pairKey(point.product_id, point.region);
-    const points = historyByPair.get(key) ?? [];
-    historyByPair.set(key, points);
-    // Same bound as one product's read: the earliest changes in range win.
-    if (points.length < WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK) points.push(point);
+  for (const result of histories) {
+    for (const point of result.results as unknown as (HistoryPoint & { product_id: string; region: string })[]) {
+      const key = pairKey(point.product_id, point.region);
+      const points = historyByPair.get(key) ?? [];
+      historyByPair.set(key, points);
+      points.push(point);
+    }
   }
-  // Latest confirmation per requested (product, region) across the check rows.
+  // Latest confirmation per requested (product, region) across the check rows that may confirm it.
   const confirmedByPair = new Map<string, number>();
-  for (const row of checks.results as unknown as { region: string; confirmed: string }[]) {
+  for (const row of checks.results as unknown as { region: string; check_key: string; confirmed: string }[]) {
     const confirmed = parseConfirmed(row.confirmed);
+    const isBucket = row.check_key.startsWith("bucket:");
     for (const id of productIds) {
       const at = confirmed[id];
-      if (at === undefined) continue;
+      // A stale entry in another bucket's map (an older assignment) never confirms a product.
+      if (at === undefined || (adapter.mode === "batch" && isBucket && row.check_key !== bucketCheckKey(bucketOf(id)))) {
+        continue;
+      }
       const key = pairKey(id, row.region);
       confirmedByPair.set(key, Math.max(confirmedByPair.get(key) ?? 0, at));
     }

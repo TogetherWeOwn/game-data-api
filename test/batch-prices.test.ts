@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { call, createAccount, migrate } from "./helpers";
-import { DAY_MS } from "../src/prices/engine";
+import { bucketCheckKey, bucketOf, DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { WINDOWS } from "../src/prices/lows";
 import { BATCH_IDS_MAX, priceHandlers } from "../src/prices/read";
 
@@ -15,14 +15,14 @@ interface Change {
   final: number;
 }
 
-/** Records a Steam product's price changes in one region, ending in its current row. */
-async function track(productId: string, region: string, currency: string, changes: Change[]) {
+/** Records a product's price changes in one region, ending in its current row. */
+async function track(productId: string, region: string, currency: string, changes: Change[], store = "steam") {
   const statements = changes.map((change) =>
     env.DB.prepare(
       `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
          final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
-       VALUES ('steam', ?1, ?2, ?3, 'priced', ?4, ?5, ?6, ?7, ?8, 'store_api', 'direct', 1, 'test')`,
-    ).bind(productId, region, change.at, currency, change.initial, change.final, Math.round(100 - (change.final * 100) / change.initial), `${change.initial}:${change.final}`),
+       VALUES (?9, ?1, ?2, ?3, 'priced', ?4, ?5, ?6, ?7, ?8, 'store_api', 'direct', 1, 'test')`,
+    ).bind(productId, region, change.at, currency, change.initial, change.final, Math.round(100 - (change.final * 100) / change.initial), `${change.initial}:${change.final}`, store),
   );
   const last = changes[changes.length - 1];
   const low = changes.reduce((min, change) => (change.final < min.final ? change : min), changes[0]);
@@ -31,7 +31,7 @@ async function track(productId: string, region: string, currency: string, change
       `INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
          discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at,
          low_currency, low_minor, low_since)
-       VALUES ('steam', ?1, ?2, 'priced', ?3, ?4, ?5, ?6, ?7, ?8, 'store_api', 'direct', 1, 'test', ?9, ?3, ?10, ?11)`,
+       VALUES (?12, ?1, ?2, 'priced', ?3, ?4, ?5, ?6, ?7, ?8, 'store_api', 'direct', 1, 'test', ?9, ?3, ?10, ?11)`,
     ).bind(
       productId,
       region,
@@ -44,9 +44,50 @@ async function track(productId: string, region: string, currency: string, change
       changes[0].at,
       low.final,
       low.at,
+      store,
     ),
   );
   await env.DB.batch(statements);
+}
+
+/** A check row (bucket or listing page) that confirmed `confirmed` products at the given times. */
+async function check(store: string, region: string, checkKey: string, confirmed: Record<string, number>) {
+  await env.DB.prepare(
+    `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
+     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)`,
+  )
+    .bind(store, region, checkKey, now, JSON.stringify(confirmed), Object.keys(confirmed).length)
+    .run();
+}
+
+/** Calls the list handler with a DB that records each batch's statement count and rows read. */
+async function handled(path: string) {
+  const batches: { statements: number; rowsRead: number[] }[] = [];
+  const other: string[] = [];
+  const recording = new Proxy(env.DB, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      if (property === "batch") {
+        return async (statements: D1PreparedStatement[]) => {
+          const results = await target.batch(statements);
+          batches.push({ statements: statements.length, rowsRead: results.map((result) => result.meta.rows_read) });
+          return results;
+        };
+      }
+      if (property === "exec" || property === "dump") other.push(String(property));
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const url = new URL(`https://game-data-api.test${path}`);
+  const response = await priceHandlers.list({
+    request: new Request(url),
+    env: { ...env, DB: recording },
+    ctx: {} as ExecutionContext,
+    url,
+    params: { store: url.pathname.split("/")[3] },
+    requestId: "test",
+  });
+  return { body: await response.json<BatchBody>(), batches, other };
 }
 
 interface BatchBody {
@@ -72,6 +113,19 @@ beforeAll(async () => {
     final: 500,
   }));
   await track("9100003", "us", "USD", [...run, { at: now - 10 * DAY_MS, initial: 1000, final: 900 }]);
+  await track("9100004", "us", "USD", [{ at: now - 10 * DAY_MS, initial: 1500, final: 1500 }]);
+  expect(bucketOf("9100004")).not.toBe(bucketOf("9100002"));
+  await check("steam", "us", bucketCheckKey(bucketOf("9100002")), { "9100002": now - HOUR_MS, "9100004": now - HOUR_MS });
+  await track(
+    "9100005",
+    "us",
+    "USD",
+    Array.from({ length: 300 }, (_, index) => ({ at: now - (300 - index) * HOUR_MS, initial: 1000, final: 900 + (index % 2) * 50 })),
+  );
+  await track("9NBLGGH4R315", "us", "USD", [{ at: now - 10 * DAY_MS, initial: 5999, final: 2999 }], "xbox");
+  await check("xbox", "us", "hot:sale:1", { "9NBLGGH4R315": now - 2 * HOUR_MS });
+  await track("1207658787", "us", "USD", [{ at: now - 10 * DAY_MS, initial: 999, final: 499 }], "gog");
+  await check("gog", "us", "page:p0:1", { "1207658787": now - 3 * HOUR_MS });
 });
 
 describe("batch current prices", () => {
@@ -114,35 +168,55 @@ describe("batch current prices", () => {
     expect(body.items[0]).toEqual(await (await get("/v1/prices/steam/9100003?region=us")).json());
   });
 
-  it("reads 50 ids in one D1 batch of three statements", async () => {
+  it("reads 50 ids in one D1 round trip: current rows, check rows and five history chunks", async () => {
     const ids = Array.from({ length: 50 }, (_, index) => String(9100001 + index));
-    const calls: string[] = [];
-    const counting = new Proxy(env.DB, {
-      get(target, property) {
-        const value = Reflect.get(target, property, target);
-        if (property === "batch") {
-          return (statements: D1PreparedStatement[]) => {
-            calls.push(`batch:${statements.length}`);
-            return target.batch(statements);
-          };
-        }
-        if (property === "exec" || property === "dump") calls.push(String(property));
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-    const url = new URL(`https://game-data-api.test/v1/prices/steam?ids=${ids.join(",")}`);
-    const response = await priceHandlers.list({
-      request: new Request(url),
-      env: { ...env, DB: counting },
-      ctx: {} as ExecutionContext,
-      url,
-      params: { store: "steam" },
-      requestId: "test",
-    });
-    const body = await response.json<BatchBody>();
+    const { body, batches, other } = await handled(`/v1/prices/steam?ids=${ids.join(",")}`);
     expect(body.items).toHaveLength(50);
-    expect(body.items.filter((item) => item.prices !== null).map((item) => item.productId)).toEqual(["9100001", "9100002", "9100003"]);
-    expect(calls).toEqual(["batch:3"]);
+    expect(body.items.filter((item) => item.prices !== null).map((item) => item.productId)).toEqual([
+      "9100001",
+      "9100002",
+      "9100003",
+      "9100004",
+      "9100005",
+    ]);
+    expect(batches.map((batch) => batch.statements)).toEqual([7]);
+    expect(other).toEqual([]);
+  });
+
+  it("reads one product's history by primary-key range, not the store's", async () => {
+    // 9100005 holds 300 changes; 9100002's read must not walk them.
+    const { body, batches } = await handled("/v1/prices/steam?ids=9100002&region=us");
+    expect(body.items[0].prices).toHaveLength(1);
+    const [, , history] = batches[0].rowsRead;
+    expect(history).toBeLessThan(20);
+  });
+
+  it("serves explicit checked times, staleness and an exact low", async () => {
+    const body = (await (await get("/v1/prices/steam?ids=9100001,9100002,9100004&region=us")).json()) as BatchBody;
+    const [first, second, unconfirmed] = body.items.map((item) => item.prices?.[0] as Record<string, unknown>);
+    // No check row: checked by its own change two days ago, still fresh; history starts at first sight.
+    expect(first).toMatchObject({
+      status: "priced",
+      checkedAt: new Date(now - 2 * DAY_MS).toISOString(),
+      lows: { months12: { finalMinor: 999, since: new Date(now - 2 * DAY_MS).toISOString(), sinceExact: true } },
+    });
+    expect(second).toMatchObject({ status: "priced", checkedAt: new Date(now - HOUR_MS).toISOString() });
+    // 9100004 sits in 9100002's bucket map from an older assignment: that row must not confirm it.
+    expect(unconfirmed).toMatchObject({ status: "stale", price: null, checkedAt: new Date(now - 10 * DAY_MS).toISOString() });
+    const alone = (await (await get("/v1/prices/steam/9100004?region=us")).json()) as { prices: Record<string, unknown>[] };
+    expect(alone.prices[0]).toEqual(unconfirmed);
+  });
+
+  it("accepts HOT page confirmations on a batch store and any page row on a listing store", async () => {
+    const xbox = (await (await get("/v1/prices/xbox?ids=9NBLGGH4R315&region=us")).json()) as BatchBody;
+    expect(xbox.items[0].prices?.[0]).toMatchObject({ status: "priced", checkedAt: new Date(now - 2 * HOUR_MS).toISOString() });
+    const gog = (await (await get("/v1/prices/gog?ids=1207658787&region=us")).json()) as BatchBody;
+    expect(gog.items[0].prices?.[0]).toMatchObject({ status: "priced", checkedAt: new Date(now - 3 * HOUR_MS).toISOString() });
+  });
+
+  it("merges repeated ids parameters in request order", async () => {
+    const body = (await (await get("/v1/prices/steam?ids=9100002&ids=9100001,9100002&region=us")).json()) as BatchBody;
+    expect(body.items.map((item) => item.productId)).toEqual(["9100002", "9100001"]);
   });
 
   it("enforces the id limit after dropping duplicates", async () => {
