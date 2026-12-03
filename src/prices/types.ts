@@ -33,7 +33,20 @@ export interface PricedOffer {
   discountPercent: number;
   /** When the current discount ends (epoch ms), where the store says. Part of the change key. */
   saleEndsAt?: number | null;
+  /**
+   * Members-only price (PS Plus). `undefined`: the source does not report it (a listing), so the
+   * stored member price is kept; `null`: no member price. Part of the change key.
+   */
+  member?: MemberPrice | null;
   meta?: OfferMeta;
+}
+
+export interface MemberPrice {
+  /** Subscription the price needs, e.g. PS_PLUS. */
+  program: string;
+  priceMinor: number;
+  /** When the member price ends (epoch ms), where the store says. */
+  endsAt: number | null;
 }
 
 export interface UnpricedOffer {
@@ -103,7 +116,16 @@ interface AdapterBase {
   readsDirectly?(entry: PlanEntry): boolean;
 }
 
-export type ListingParse = ParseResult & { total?: number; next?: PlanEntry[] };
+export type ListingParse = ParseResult & {
+  total?: number;
+  next?: PlanEntry[];
+  /**
+   * Products on this page whose detail the adapter wants read even when the listing shows no
+   * change (data only the product page has, such as a members-only price). Ids that are not
+   * among this page's offers are ignored.
+   */
+  detailIds?: string[];
+};
 
 export interface CanaryResult {
   /** Empty when the canary passed. */
@@ -158,6 +180,11 @@ export interface ListingAdapter extends AdapterBase {
    * `changedProductIds`), for data the listing lacks: every edition, add-ons, sale end.
    */
   detailRequest?(productId: string, region: Region): PlanEntry;
+  /**
+   * Every `detailRequest` check key starts with this. Detail reads run on change, not on a
+   * schedule, so the stale-region alert leaves their checks out.
+   */
+  detailKeyPrefix?: string;
   /**
    * The listing lags the store (GMG's index is rebuilt about daily), so its rows are change
    * signals only: a runner writes nothing from them and reads `detailRequest` for every product

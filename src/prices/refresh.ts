@@ -130,24 +130,44 @@ const NO_NEWER_CHECK = `NOT EXISTS (
 // amounts and discount) while it is still ahead; otherwise there is no end. It is resolved here,
 // against the row this transaction commits over, so a concurrent extension is never lost.
 // ?17 = 1 asks for that inheritance; ?11 is the state key without the sale end.
-const RESOLVED_SALE_END = `WITH resolved (sale_end) AS (
+//
+// The members-only price (PS Plus) follows the same rule: `member: undefined` (?21 = 1, a listing
+// that does not show it) keeps the stored member price in the same currency while it has not
+// ended and is still below the incoming public price; otherwise ?18-?20 are written as given (all
+// NULL for "no member price"). Adapters validate the amounts; they are bound as is, never cast.
+const STORED_MEMBER = `FROM price_current c
+    WHERE c.store = ?1 AND c.product_id = ?2 AND c.region = ?3 AND c.status = 'priced' AND c.currency = ?6
+      AND c.member_program IS NOT NULL AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
+      AND c.member_price_minor < ?8`;
+const RESOLVED_SALE_END = `WITH resolved (sale_end, member_program, member_minor, member_ends) AS (
   SELECT CASE WHEN ?17 = 1 THEN (
     SELECT c.sale_ends_at FROM price_current c
     WHERE c.store = ?1 AND c.product_id = ?2 AND c.region = ?3 AND c.status = 'priced' AND c.currency = ?6
       AND c.initial_minor = ?7 AND c.final_minor = ?8 AND c.discount_percent = ?9 AND c.final_minor < c.initial_minor
       AND c.sale_ends_at > ?4
-  ) ELSE CAST(?10 AS INTEGER) END
+  ) ELSE CAST(?10 AS INTEGER) END,
+  CASE WHEN ?21 = 1 THEN (SELECT c.member_program ${STORED_MEMBER}) ELSE ?18 END,
+  CASE WHEN ?21 = 1 THEN (SELECT c.member_price_minor ${STORED_MEMBER}) ELSE ?19 END,
+  CASE WHEN ?21 = 1 THEN (SELECT c.member_price_ends_at ${STORED_MEMBER}) ELSE ?20 END
 )`;
+
+// The full state key, built exactly like stateKey(): ?11 (the key without sale end or member
+// price), the resolved sale end, then the member suffix when there is a member price.
+const RESOLVED_KEY = `(?11 || COALESCE(CAST(resolved.sale_end AS INTEGER), '')
+  || CASE WHEN resolved.member_program IS NULL THEN '' ELSE '|member:' || resolved.member_program || ':'
+    || CAST(resolved.member_minor AS INTEGER) || ':' || COALESCE(CAST(resolved.member_ends AS INTEGER), '') END)`;
 
 const SNAPSHOT_SQL = `${RESOLVED_SALE_END}
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
-  final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, sale_end, ?11 || COALESCE(CAST(sale_end AS INTEGER), ''), ?12, ?13, ?14, ?15
+  final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
+  member_program, member_price_minor, member_price_ends_at)
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, resolved.sale_end, ${RESOLVED_KEY}, ?12, ?13, ?14, ?15,
+  resolved.member_program, resolved.member_minor, resolved.member_ends
 FROM resolved
 WHERE NOT EXISTS (
   SELECT 1 FROM price_current
   WHERE store = ?1 AND product_id = ?2 AND region = ?3
-    AND (state_key = ?11 || COALESCE(CAST(resolved.sale_end AS INTEGER), '') OR changed_at >= ?4)
+    AND (state_key = ${RESOLVED_KEY} OR changed_at >= ?4)
 ) AND ${NO_NEWER_CHECK}`;
 
 // The all-time low restarts when the currency changes; its `since` is the start of the latest
@@ -162,9 +182,10 @@ const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.cu
 const CURRENT_SQL = `${RESOLVED_SALE_END}
 INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
-  first_seen_at, low_currency, low_minor, low_since)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, sale_end, ?11 || COALESCE(CAST(sale_end AS INTEGER), ''), ?12, ?13, ?14, ?15, ?4,
-  CASE WHEN ?5 = 'priced' THEN ?6 END, CASE WHEN ?5 = 'priced' THEN ?8 END, CASE WHEN ?5 = 'priced' THEN ?4 END
+  first_seen_at, low_currency, low_minor, low_since, member_program, member_price_minor, member_price_ends_at)
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, resolved.sale_end, ${RESOLVED_KEY}, ?12, ?13, ?14, ?15, ?4,
+  CASE WHEN ?5 = 'priced' THEN ?6 END, CASE WHEN ?5 = 'priced' THEN ?8 END, CASE WHEN ?5 = 'priced' THEN ?4 END,
+  resolved.member_program, resolved.member_minor, resolved.member_ends
 FROM resolved
 WHERE ${NO_NEWER_CHECK}
 ON CONFLICT (store, product_id, region) DO UPDATE SET
@@ -173,6 +194,8 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
   discount_percent = excluded.discount_percent, sale_ends_at = excluded.sale_ends_at,
   state_key = excluded.state_key, source_route = excluded.source_route, fetch_step = excluded.fetch_step,
   api_sellable = excluded.api_sellable, source_ref = excluded.source_ref,
+  member_program = excluded.member_program, member_price_minor = excluded.member_price_minor,
+  member_price_ends_at = excluded.member_price_ends_at,
   low_currency = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)
     THEN excluded.currency ELSE price_current.low_currency END,
   low_minor = CASE WHEN ${NEW_PRICED} AND (${LOW_RESET} OR excluded.final_minor < price_current.low_minor)
@@ -271,6 +294,7 @@ function offerBindings(
   sourceRef: string,
 ): unknown[] {
   const priced = offer.status === "priced";
+  const member = priced ? offer.member : null;
   return [
     adapter.store,
     offer.productId,
@@ -282,14 +306,18 @@ function offerBindings(
     priced ? offer.finalMinor : null,
     priced ? offer.discountPercent : null,
     priced ? (offer.saleEndsAt ?? null) : null,
-    // The key without the sale end; SQL appends the resolved end (stateKey(offer) when given).
-    priced ? stateKey({ ...offer, saleEndsAt: null }) : stateKey(offer),
+    // The key without sale end or member price; SQL appends both once resolved (RESOLVED_KEY).
+    priced ? stateKey({ ...offer, saleEndsAt: null, member: null }) : stateKey(offer),
     adapter.route,
     adapter.fetchStep,
     adapter.apiSellable ? 1 : 0,
     sourceRef,
     checkKey,
     priced && offer.saleEndsAt === undefined ? 1 : 0,
+    member?.program ?? null,
+    member?.priceMinor ?? null,
+    member?.endsAt ?? null,
+    priced && offer.member === undefined ? 1 : 0,
   ];
 }
 

@@ -209,8 +209,11 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
       // Once a listing store is enabled, every page it reads must have succeeded within a day.
       if (await canaryGateOpen(env.DB, adapter)) {
         const stale = await env.DB
-          .prepare("SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) < ?2")
-          .bind(adapter.store, now - STALE_ALERT_MS)
+          .prepare(
+            `SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) < ?2
+               AND (?3 IS NULL OR substr(check_key, 1, length(?3)) <> ?3)`,
+          )
+          .bind(adapter.store, now - STALE_ALERT_MS, adapter.detailKeyPrefix ?? null)
           .all<{ region: string }>();
         summary.staleRegions = stale.results.map((row) => row.region);
       }

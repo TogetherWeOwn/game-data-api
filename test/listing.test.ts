@@ -323,6 +323,25 @@ describe("refreshListingEntry with classify and detail reads", () => {
     );
   });
 
+  it("reads the adapter's detailIds even when unchanged, only for products on the page", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = JSON.stringify({ rejected: [], offers: [priced("c", 999), priced("d", 1999)] });
+    await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
+    sent.length = 0;
+    const again = JSON.stringify({ rejected: [], offers: [priced("c", 999), priced("d", 1999)], detailIds: ["c", "zz"] });
+    const later = { ...fakeMessage(), sweepAt: t0 + DAY_MS };
+    const outcome = await refreshListingEntry(queued, fakeAdapter, later, status(200, again), () => t0 + DAY_MS);
+    expect(outcome).toMatchObject({ result: "unchanged", changes: 0 });
+    expect(sent).toEqual([{ kind: "price.detail", store: "fake", region: "us", entry: fakeAdapter.detailRequest!("c", us), sweepAt: t0 + DAY_MS }]);
+  });
+
+  it("treats a block page too large to read as a block", async () => {
+    const { env: queued } = capturingEnv();
+    const huge = "x".repeat(5 * 1024 * 1024);
+    const outcome = await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(403, huge), () => t0 + 2 * DAY_MS);
+    expect(outcome.result).toBe("blocked");
+  });
+
   it("backs off on blocked, alerts without back-off on broken, and accepts empty", async () => {
     const { env: queued } = capturingEnv();
     expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(418, "{}"), () => t0)).result).toBe("broken");
@@ -548,5 +567,62 @@ describe("round-3 follow-ups", () => {
     const second = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 500)] });
     await refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, second), () => t0 + 60_000);
     expect(sent.map((m) => m.entry.key).sort()).toEqual(["fake:detail:a", "fake:detail:b"]);
+  });
+});
+
+describe("PSN T0 round-2 follow-ups", () => {
+  it("sends each changed product's detail read once, however often the page lists it", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("a", 999), priced("b", 1999)] });
+    await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0);
+    expect((sent as { kind: string; entry: { key: string } }[]).filter((m) => m.kind === "price.detail").map((m) => m.entry.key)).toEqual([
+      "fake:detail:a",
+      "fake:detail:b",
+    ]);
+  });
+
+  it("keeps a page's detail reads within one page's budget across a failed send and its retry", async () => {
+    let fail = true;
+    const sent: { kind: string }[] = [];
+    const queue = {
+      sendBatch: async (batch: { body: { kind: string } }[]) => {
+        if (fail) throw new Error("queue unavailable");
+        sent.push(...batch.map((m) => m.body));
+      },
+    };
+    const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    const offers = (from: number) => Array.from({ length: 600 }, (_, i) => priced(`p${from + i}`, 999));
+    await expect(
+      refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, JSON.stringify({ rejected: [], offers: offers(0) })), () => t0),
+    ).rejects.toThrow("queue unavailable");
+    fail = false;
+    const retry = await refreshListingEntry(
+      flaky,
+      fakeAdapter,
+      fakeMessage(),
+      status(200, JSON.stringify({ rejected: [], offers: offers(600) })),
+      () => t0 + 60_000,
+    );
+    expect(retry.details).toHaveLength(1000);
+    expect(sent.filter((m) => m.kind === "price.detail")).toHaveLength(1000);
+  });
+
+  it("leaves on-change detail checks out of the stale-region alert", async () => {
+    const { env: queued } = capturingEnv();
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('psn', ?1, ?2, ?2, 9, 9, ?2)",
+    )
+      .bind(t0 - 3 * DAY_MS, t0 - HOUR_MS)
+      .run();
+    const check = (key: string, at: number) =>
+      env.DB.prepare("INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('psn', 'us', ?1, ?2, ?2)")
+        .bind(key, at)
+        .run();
+    await check("psn:product:us:UP0000-CUSA00000_00-TESTGAME00000001", t0 - 2 * DAY_MS);
+    await check("psn:grid:us:deals:0", t0 - HOUR_MS);
+    const psn = (await runScheduler(queued, t0)).find((s) => s.store === "psn")!;
+    expect(psn.staleRegions).toEqual([]);
+    await check("psn:grid:us:ps5:0", t0 - 2 * DAY_MS);
+    expect((await runScheduler(queued, t0 + 1)).find((s) => s.store === "psn")!.staleRegions).toEqual(["us"]);
   });
 });

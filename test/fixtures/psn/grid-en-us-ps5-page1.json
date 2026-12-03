@@ -1,0 +1,259 @@
+{
+ "data": {
+  "categoryGridRetrieve": {
+   "__typename": "CategoryGrid",
+   "concepts": null,
+   "facetOptions": [],
+   "id": "4cbf39e2-5749-4970-ba81-93a489e4570c",
+   "localizedName": "cat.gma.x_All_PS5_games",
+   "pageInfo": {
+    "__typename": "PageInfo",
+    "isLast": false,
+    "offset": 0,
+    "size": 1000,
+    "totalCount": 9883
+   },
+   "products": [
+    {
+     "__typename": "Product",
+     "id": "UP9000-PPSA19249_00-LAUFEY0000000000",
+     "localizedStoreDisplayClassification": "Full Game",
+     "name": "God of War Laufey™",
+     "npTitleId": "PPSA19249_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$69.99",
+      "discountText": null,
+      "discountedPrice": "$69.99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "PREORDER"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP9000-PPSA19249_00-LAUFEYDDE0000000",
+     "localizedStoreDisplayClassification": "Premium Edition",
+     "name": "God of War Laufey™ Digital Deluxe Edition",
+     "npTitleId": "PPSA19249_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$79.99",
+      "discountText": null,
+      "discountedPrice": "$79.99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "PREORDER"
+      }
+     ],
+     "storeDisplayClassification": "PREMIUM_EDITION"
+    },
+    {
+     "__typename": "Product",
+     "id": "UB0527-PPSA35194_00-0500105281456184",
+     "localizedStoreDisplayClassification": "Premium Edition",
+     "name": "The Great Villainess: Strategy of Lily - Digital Deluxe Edition",
+     "npTitleId": "PPSA35194_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "Unavailable",
+      "discountText": null,
+      "discountedPrice": "Unavailable",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": null,
+      "serviceBranding": null,
+      "upsellServiceBranding": [],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "PREMIUM_EDITION"
+    },
+    {
+     "__typename": "Product",
+     "id": "JB2237-PPSA36732_00-0226709531389211",
+     "localizedStoreDisplayClassification": "Full Game",
+     "name": "Mystery Avatar Tiles",
+     "npTitleId": "PPSA36732_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "Free",
+      "discountText": null,
+      "discountedPrice": "Free",
+      "isExclusive": false,
+      "isFree": true,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP6974-PPSA28157_00-0034163356920070",
+     "localizedStoreDisplayClassification": "Premium Edition",
+     "name": "Backrooms Level X - Deluxe Edition",
+     "npTitleId": "PPSA28157_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$14.99",
+      "discountText": "-15%",
+      "discountedPrice": "$12.74",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "PS_PLUS"
+      ],
+      "upsellText": "Save 5% more"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "PREMIUM_EDITION"
+    },
+    {
+     "__typename": "Product",
+     "id": "UB0683-PPSA40965_00-0926715240718183",
+     "localizedStoreDisplayClassification": "Full Game",
+     "name": "Santa's Shop Tidy Up",
+     "npTitleId": "PPSA40965_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$5.99",
+      "discountText": null,
+      "discountedPrice": "$5.99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "PS_PLUS"
+      ],
+      "upsellText": "Premium"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      },
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP3643-PPSA36332_00-0420289286760563",
+     "localizedStoreDisplayClassification": "Full Game",
+     "name": "Mycopunk",
+     "npTitleId": "PPSA36332_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$14.99",
+      "discountText": null,
+      "discountedPrice": "$14.99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "PS_PLUS"
+      ],
+      "upsellText": "Extra"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    }
+   ],
+   "reportingName": "WM_EU_PS5_ALL_GAMES",
+   "sortedBy": {
+    "__typename": "CategorySortingOption",
+    "displayName": "productReleaseDate",
+    "isAscending": false,
+    "name": "productReleaseDate"
+   },
+   "sortingOptions": []
+  }
+ }
+}
