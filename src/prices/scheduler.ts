@@ -103,6 +103,8 @@ export interface ScheduleSummary {
 /** Hourly cron: queue the due refresh buckets, the daily seed and archive, and check staleness. */
 export async function runScheduler(env: WorkerEnv, now: number): Promise<ScheduleSummary[]> {
   const summaries: ScheduleSummary[] = [];
+  // Expired ingest replay records and used tickets (src/ingest.ts) are only kept while they matter.
+  await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1").bind(now).run();
   for (const adapter of Object.values(ADAPTERS)) {
     const summary: ScheduleSummary = {
       store: adapter.store,

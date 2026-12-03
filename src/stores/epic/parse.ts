@@ -85,8 +85,13 @@ function parseJson(body: string): EpicSearchResponse {
 /** Converts Epic's integer amount at `decimals` into ISO minor units; null if that would need rounding. */
 export function epicAmountToMinor(amount: number, decimals: number, currency: string): number | null {
   const exponent = Object.hasOwn(EXPONENT, currency) ? EXPONENT[currency] : null;
-  if (exponent === null || !Number.isSafeInteger(amount) || amount < 0 || !Number.isInteger(decimals)) return null;
-  if (decimals <= exponent) return amount * 10 ** (exponent - decimals);
+  if (exponent === null || !Number.isSafeInteger(amount) || amount < 0 || !Number.isInteger(decimals) || decimals < 0 || decimals > 6) {
+    return null;
+  }
+  if (decimals <= exponent) {
+    const scaled = amount * 10 ** (exponent - decimals);
+    return Number.isSafeInteger(scaled) ? scaled : null;
+  }
   const divisor = 10 ** (decimals - exponent);
   return amount % divisor === 0 ? amount / divisor : null;
 }
@@ -111,6 +116,9 @@ function metaOf(e: EpicElement): OfferMeta {
 
 /** Epic product page slugs ("tropico-7-eed6e3"): no dots, slashes or encoding. */
 export const EPIC_SLUG = /^[a-z0-9][a-z0-9-]{0,119}$/;
+
+/** Epic sandbox namespaces: short slugs or 32-hex ids. Bounded, since they go into canary URLs. */
+const EPIC_NAMESPACE = /^[A-Za-z0-9-]{1,64}$/;
 
 /** Epic offer ids: 32 lower-case hex characters. */
 export const EPIC_ID = /^[0-9a-f]{32}$/;
@@ -232,7 +240,11 @@ export function parseEpicOffer(body: string, region: Region, now: number): Parse
 }
 
 /** Offer id → namespace for every element of a search page (needed to ask for one offer). */
-export function epicNamespaces(body: string): Map<string, string> {
-  const store = searchStoreOf(parseJson(body), "epic search");
-  return new Map(store.elements.filter((e) => e.namespace).map((e) => [e.id, e.namespace as string]));
+export function epicNamespaces(body: string, maxElements?: number): Map<string, string> {
+  const store = searchStoreOf(parseJson(body), "epic search", maxElements);
+  return new Map(
+    store.elements
+      .filter((e) => typeof e.id === "string" && EPIC_ID.test(e.id) && typeof e.namespace === "string" && EPIC_NAMESPACE.test(e.namespace))
+      .map((e) => [e.id, e.namespace as string]),
+  );
 }

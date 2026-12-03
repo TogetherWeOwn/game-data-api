@@ -5,13 +5,11 @@ import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
-import { epicFreeGamesUrl, epicOfferUrl } from "../src/stores/epic/plan";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
 import usOnSale from "./fixtures/epic/search_us_onsale.json";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
-const us = { code: "us", currency: "USD" };
 const collectorKey = "test-collector-key";
 const ingestEnv = { ...env, INGEST_KEY_EPIC: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
 /** The free-games feed is read by the Worker itself, never taken from the collector. */
@@ -119,10 +117,21 @@ describe("ingest canary (Epic)", () => {
     return ((await ingest({ type: "due" })).body as Work).canary!.ticket;
   }
 
-  it("asks for each home-line read in turn, reads the feed itself, then passes once", async () => {
+  /** catalogOffer answers for the feed's paid offers, as Epic would give them (or changed by `tweak`). */
+  function offerResponses(tweak: (id: string, element: Record<string, unknown>) => void = () => {}) {
+    const responses: Record<string, { status: number; body: string }> = {};
+    for (const element of freeGamesUs.data.Catalog.searchStore.elements) {
+      if (element.price.totalPrice.originalPrice === 0) continue;
+      const offer = structuredClone(element) as Record<string, unknown>;
+      tweak(element.id, offer);
+      responses[`epic:canary:offer:${element.id}`] = { status: 200, body: JSON.stringify({ data: { Catalog: { catalogOffer: offer } } }) };
+    }
+    return responses;
+  }
+
+  it("cross-checks offers the Worker picked from its own feed read, asking for each in turn", async () => {
     const ticket = await canaryTicket();
-    const page = onSalePage(25);
-    const template = page.data.Catalog.searchStore.elements[0];
+    const available = { ...offerResponses(), [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) } };
     const responses: Record<string, { status: number; body: string }> = {};
     const asked: string[] = [];
     let reply: Record<string, unknown> = {};
@@ -130,44 +139,42 @@ describe("ingest canary (Epic)", () => {
       reply = (await ingest({ type: "canary", ticket, responses })).body;
       const need = reply.need as { key: string; url: string } | undefined;
       if (need === undefined) break;
-      asked.push(need.url);
-      if (need.key === EPIC_CANARY_LISTING.key) {
-        responses[need.key] = { status: 200, body: JSON.stringify(page) };
-      } else {
-        const id = new URL(need.url).searchParams.get("variables")!.match(/"offerId":"([^"]+)"/)![1];
-        responses[need.key] = { status: 200, body: JSON.stringify({ data: { Catalog: { catalogOffer: { ...structuredClone(template), id } } } }) };
-      }
+      asked.push(need.key);
+      responses[need.key] = available[need.key];
     }
-    expect(reply).toMatchObject({ passed: true, failures: [], storeCalls: 7, productsChecked: 25 });
-    expect(asked).toHaveLength(6);
-    expect(asked).not.toContain(epicFreeGamesUrl(us));
-    expect(asked[1]).toBe(epicOfferUrl(us, template.namespace, "0".repeat(32)));
+    expect(reply).toMatchObject({ passed: true, failures: [], storeCalls: 5, productsChecked: 28 });
+    expect(asked).toEqual([
+      "epic:canary:offer:f0a333114190492c84a9decd2bb43875",
+      "epic:canary:offer:be5600439b434624802764f704755cde",
+      "epic:canary:offer:af6b823b8698465f9aedc3bddf2e8686",
+      EPIC_CANARY_LISTING.key,
+    ]);
+    expect(asked).not.toContain("epic:canary:free_games");
     expect(await env.DB.prepare("SELECT passes FROM store_canary WHERE store = 'epic'").first("passes")).toBe(1);
     expect((await ingest({ type: "canary", ticket, responses })).status).toBe(409);
   });
 
-  it("fails when a second read disagrees, and records a relayed challenge as a block", async () => {
+  it("fails when the home line disagrees with the Worker's feed, and records a relayed challenge as a block", async () => {
     const ticket = await canaryTicket();
-    const page = onSalePage(25);
-    const template = page.data.Catalog.searchStore.elements[0];
-    const changed = structuredClone(template);
-    changed.price.totalPrice.discountPrice = 3999;
-    changed.price.totalPrice.fmtPrice.discountPrice = "$39.99";
-    const responses: Record<string, { status: number; body: string }> = { [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(page) } };
-    for (let index = 0; index < 5; index += 1) {
-      const id = index.toString(16).padStart(32, "0");
-      responses[`epic:canary:offer:${id}`] = {
-        status: 200,
-        body: JSON.stringify({ data: { Catalog: { catalogOffer: { ...(index === 2 ? changed : template), id } } } }),
-      };
-    }
+    const responses = {
+      ...offerResponses((id, offer) => {
+        if (id === "af6b823b8698465f9aedc3bddf2e8686") {
+          const total = (offer.price as { totalPrice: { discountPrice: number; fmtPrice: { discountPrice: string } } }).totalPrice;
+          total.discountPrice = 999;
+          total.fmtPrice.discountPrice = "$9.99";
+        }
+      }),
+      [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
+    };
     const reply = (await ingest({ type: "canary", ticket, responses })).body;
-    expect(reply).toMatchObject({ passed: false });
-    expect((reply.failures as string[])[0]).toMatch(/^0{31}2: listing 5499\/4949\/\d+, offer 5499\/3999\/\d+$/);
+    expect(reply).toMatchObject({ passed: false, failures: ["af6b823b8698465f9aedc3bddf2e8686: feed 1699/1189, home line 1699/999"] });
 
     const next = ((await ingest({ type: "due" }, { at: t0 + 6 * HOUR_MS })).body as Work).canary!.ticket;
     const blocked = (
-      await ingest({ type: "canary", ticket: next, responses: { [EPIC_CANARY_LISTING.key]: { status: 403, body: challenge } } }, { at: t0 + 6 * HOUR_MS })
+      await ingest(
+        { type: "canary", ticket: next, responses: { "epic:canary:offer:f0a333114190492c84a9decd2bb43875": { status: 403, body: challenge } } },
+        { at: t0 + 6 * HOUR_MS },
+      )
     ).body;
     expect(blocked).toMatchObject({ passed: false, failures: ["http_403"] });
     expect(await env.DB.prepare("SELECT state FROM store_health WHERE store = 'epic'").first("state")).toBe("blocked");
@@ -222,5 +229,25 @@ describe("ingest pages (Epic)", () => {
     const reply = await ingest({ type: "page", ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS });
     expect(reply.body).toMatchObject({ result: "blocked" });
     expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'epic'").first("last_signal")).toBe("http_403");
+  });
+});
+
+describe("ingest observation order (Epic)", () => {
+  it("dates a relay by its ticket, so a late older page cannot roll back a newer price", async () => {
+    await openGate();
+    const key = "epic:us:on_sale:editions:0";
+    const older = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).pages.find((page) => page.entry.key === key)!;
+    const newer = ((await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work).pages.find((page) => page.entry.key === key)!;
+    const cheaper = onSalePage(40);
+    for (const element of cheaper.data.Catalog.searchStore.elements) {
+      element.price.totalPrice.discountPrice = 2999;
+      element.price.totalPrice.fmtPrice.discountPrice = "$29.99";
+    }
+    expect((await ingest({ type: "page", ticket: newer.ticket, status: 200, body: JSON.stringify(cheaper) }, { at: t0 + 3 * HOUR_MS })).body).toMatchObject({
+      result: "written",
+    });
+    await ingest({ type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 3 * HOUR_MS + 1_000 });
+    const final = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'epic' AND product_id = ?").bind("0".repeat(32)).first("final_minor");
+    expect(final).toBe(2999);
   });
 });

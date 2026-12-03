@@ -7,10 +7,12 @@ import {
   canaryGateOpen,
   defaultEntryFetcher,
   dueListingWork,
+  readEntry,
   refreshListingEntry,
   runCanary,
   type EntryFetcher,
 } from "./prices/listing";
+import { sha256Hex } from "./prices/engine";
 import { MissingRelayBody, readBounded } from "./prices/refresh";
 import {
   FetchFailure,
@@ -41,7 +43,8 @@ import {
  */
 const MAX_SKEW_MS = 5 * 60_000;
 const MAX_REQUEST_BYTES = 6 * 1024 * 1024;
-const PAGE_TICKET_MS = 26 * 3_600_000;
+/** A collector run reads its pages within the hour; three hours bounds how late any relay can be. */
+const PAGE_TICKET_MS = 3 * 3_600_000;
 const CANARY_TICKET_MS = 2 * 3_600_000;
 /** More relayed responses than any canary reads is not a canary run. */
 const MAX_CANARY_RESPONSES = 16;
@@ -55,6 +58,8 @@ interface PageTicket {
   a: number;
   f: boolean;
   e: PlanEntry;
+  /** Issued at: the read's observation time, so a late relay of an older ticket cannot win. */
+  i: number;
   x: number;
   n: string;
 }
@@ -148,7 +153,8 @@ function isStoreResponse(value: unknown): value is StoreResponse {
     typeof candidate?.body === "string" &&
     Number.isInteger(candidate.status) &&
     candidate.status >= 200 &&
-    candidate.status <= 599
+    candidate.status <= 599 &&
+    ![204, 205, 304].includes(candidate.status)
   );
 }
 
@@ -170,6 +176,7 @@ async function pageTickets(
         a: page.sweepAt,
         f: page.first,
         e: page.entry,
+        i: now,
         x: now + PAGE_TICKET_MS,
         n: crypto.randomUUID(),
       }),
@@ -204,12 +211,18 @@ async function handleCanary(
 ): Promise<Response> {
   if (adapter.canary === undefined) return errorResponse(404, "not_found", "This store has no canary");
   if (await ticketUsed(env.DB, ticket, now)) return errorResponse(409, "ticket_used", "This canary run is already complete");
-  // Dry run first: a missing read is asked for without touching any state.
+  // The Worker's own reads are taken once per canary run and kept, so every negotiation round and
+  // the final run see the same bytes, and concurrent submissions cannot multiply store fetches.
+  const snapshot = snapshotDirect(env, ticket, direct);
+  // Dry run first, through the same validation as the real run: a missing read is asked for
+  // without touching any state.
   const asked: { entry?: PlanEntry } = {};
   try {
+    const dry = relayFetcher(adapter, responses, asked, snapshot);
     await adapter.canary(async (entry) => {
-      const response = await relayFetcher(adapter, responses, asked, direct)(entry);
-      return response.text();
+      const body = await readEntry(adapter, dry, entry);
+      if (body === null) throw new FetchFailure("canary_empty", false);
+      return body;
     }, now);
   } catch (error) {
     if (error instanceof MissingRelayBody && asked.entry) return json({ need: asked.entry });
@@ -217,7 +230,25 @@ async function handleCanary(
   }
   if (!(await consumeTicket(env.DB, ticket, now))) return errorResponse(409, "ticket_used", "This canary run is already complete");
   const message = { kind: "price.canary" as const, store: adapter.store, scheduledAt: ticket.a };
-  return json(await runCanary(env, adapter, message, relayFetcher(adapter, responses, {}, direct), () => now));
+  return json(await runCanary(env, adapter, message, relayFetcher(adapter, responses, {}, snapshot), () => now));
+}
+
+/** Direct reads for one canary run, fetched once and kept in R2 under the run's ticket. */
+function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetcher): EntryFetcher {
+  return async (entry) => {
+    const key = `ingest/canary/${ticket.s}/${ticket.n}/${await sha256Hex(entry.key)}.json`;
+    const stored = await env.DATA.get(key);
+    if (stored !== null) {
+      const { status, body } = await stored.json<StoreResponse>();
+      return new Response(body, { status });
+    }
+    const response = await direct(entry);
+    const body = await readBounded(response, MAX_REQUEST_BYTES);
+    await env.DATA.put(key, JSON.stringify({ status: response.status, body }), {
+      customMetadata: { expires: String(ticket.x) },
+    });
+    return new Response(body, { status: response.status });
+  };
 }
 
 async function handlePage(
@@ -238,7 +269,8 @@ async function handlePage(
       : { kind: "price.listing", store: adapter.store, region: ticket.r, entry: ticket.e, sweep: ticket.w, sweepAt: ticket.a, first: ticket.f };
   let outcome;
   try {
-    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, { [ticket.e.key]: response }, {}, defaultEntryFetcher), () => now);
+    // Dated by the ticket's issue time: the core write guards then keep any newer observation.
+    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, { [ticket.e.key]: response }, {}, defaultEntryFetcher), () => ticket.i);
   } catch (error) {
     if (!(error instanceof FetchFailure)) throw error;
     // Transient: recorded on the page's check row; the ticket is freed so the collector may read again.
@@ -276,6 +308,13 @@ export async function handleIngest(
   const signature = request.headers.get("X-GDA-Signature") ?? "";
   if (!Number.isSafeInteger(timestamp) || Math.abs(now - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
     return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
+  }
+  // Per-IP limit before any body is read or hashed.
+  if (env.AUTH_LIMITER) {
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    if (!(await env.AUTH_LIMITER.limit({ key: `ingest:${ip}` })).success) {
+      return errorResponse(429, "rate_limited", "Too many ingest requests");
+    }
   }
   let text: string;
   try {

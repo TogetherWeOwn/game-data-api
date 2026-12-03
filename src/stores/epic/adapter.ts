@@ -19,8 +19,13 @@ const US: Region = { code: "us", currency: "USD" };
 /** Listing offers the canary reads a second time, one by one. */
 const CANARY_CROSS_CHECKS = 5;
 const CANARY_MIN_PRICED = 20;
+/** The feed normally holds about ten paid offers; fewer than three is not a usable cross-check. */
+const CANARY_MIN_FEED_CHECKS = 3;
 
 /** The US on-sale base games and editions: the HOT listing page the canary reads. */
+/** The free-games feed entry: read by the Worker itself, never relayed. */
+export const EPIC_FREE_GAMES: PlanEntry = { key: "epic:canary:free_games", url: epicFreeGamesUrl(US) };
+
 export const EPIC_CANARY_LISTING: PlanEntry = { key: "epic:canary:on_sale", url: epicSearchUrl(US, "editions", 0, "on_sale") };
 
 function parseKey(key: string): { partition: EpicPartition; sweep: EpicSweep; start: number } {
@@ -36,46 +41,44 @@ function parseKey(key: string): { partition: EpicPartition; sweep: EpicSweep; st
   return { partition: partition as EpicPartition, sweep, start: Number(start) };
 }
 
-const samePrice = (a: PricedOffer, b: PricedOffer) =>
-  a.currency === b.currency &&
-  a.initialMinor === b.initialMinor &&
-  a.finalMinor === b.finalMinor &&
-  (a.saleEndsAt ?? null) === (b.saleEndsAt ?? null);
-
 /**
- * Reads the HOT listing page, then reads its first five priced offers again one by one through
- * `catalogOffer`, and checks the free-games feed (Epic's second public backend) still parses.
- * Seven store calls; all but the feed go over the home line.
+ * The canary's independent cross-check: the free-games feed answers Cloudflare, so the Worker reads
+ * it itself (`readsDirectly`), picks up to five priced offers from it, and asks the home line for
+ * each one through `catalogOffer`. The collector cannot choose those offers or their expected
+ * prices, so a passing canary means the home-line route returns Epic's real prices. It also reads
+ * the HOT on-sale listing page, which must parse cleanly with at least 20 priced offers.
  */
 export async function epicCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const failures: string[] = [];
-  const listingBody = await read(EPIC_CANARY_LISTING);
-  const listing = parseEpicSearchPage(listingBody, US, now);
-  const priced = listing.offers.filter((offer): offer is PricedOffer => offer.status === "priced");
-  if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced offers on the on-sale page`);
-  if (listing.rejected.length > 0) failures.push(`${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
+  const feedBody = await read(EPIC_FREE_GAMES);
+  const feed = parseEpicFreeGames(feedBody, US, now);
+  if (feed.rejected.length > 0) failures.push(`free-games feed rejected ${feed.rejected.length} (${feed.rejected[0].reason})`);
+  const feedPriced = feed.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.initialMinor > 0);
+  if (feedPriced.length < CANARY_MIN_FEED_CHECKS) failures.push(`only ${feedPriced.length} priced offers in the free-games feed`);
   let storeCalls = 1;
 
-  const namespaces = epicNamespaces(listingBody);
-  for (const offer of priced.slice(0, CANARY_CROSS_CHECKS)) {
+  const namespaces = epicNamespaces(feedBody, 200);
+  for (const offer of feedPriced.slice(0, CANARY_CROSS_CHECKS)) {
     const namespace = namespaces.get(offer.productId);
     if (namespace === undefined) {
       failures.push(`${offer.productId}: no namespace`);
       continue;
     }
     storeCalls += 1;
-    const [again] = parseEpicOffer(await read({ key: `epic:canary:offer:${offer.productId}`, url: epicOfferUrl(US, namespace, offer.productId) }), US, now).offers;
-    if (again?.status !== "priced" || !samePrice(offer, again)) {
-      const seen = again?.status === "priced" ? `${again.initialMinor}/${again.finalMinor}/${again.saleEndsAt ?? "-"}` : again?.status;
-      failures.push(`${offer.productId}: listing ${offer.initialMinor}/${offer.finalMinor}/${offer.saleEndsAt ?? "-"}, offer ${seen}`);
+    const entry = { key: `epic:canary:offer:${offer.productId}`, url: epicOfferUrl(US, namespace, offer.productId) };
+    const [again] = parseEpicOffer(await read(entry), US, now).offers;
+    if (again?.status !== "priced" || again.initialMinor !== offer.initialMinor || again.finalMinor !== offer.finalMinor) {
+      const seen = again?.status === "priced" ? `${again.initialMinor}/${again.finalMinor}` : again?.status;
+      failures.push(`${offer.productId}: feed ${offer.initialMinor}/${offer.finalMinor}, home line ${seen}`);
     }
   }
 
   storeCalls += 1;
-  const feed = parseEpicFreeGames(await read({ key: "epic:canary:free_games", url: epicFreeGamesUrl(US) }), US, now);
-  if (feed.offers.length === 0) failures.push("free-games feed has no offers");
-  if (feed.rejected.length > 0) failures.push(`free-games feed rejected ${feed.rejected.length} (${feed.rejected[0].reason})`);
-  return { failures, storeCalls, productsChecked: priced.length };
+  const listing = parseEpicSearchPage(await read(EPIC_CANARY_LISTING), US, now);
+  const priced = listing.offers.filter((offer) => offer.status === "priced");
+  if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced offers on the on-sale page`);
+  if (listing.rejected.length > 0) failures.push(`${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
+  return { failures, storeCalls, productsChecked: Math.min(feedPriced.length, CANARY_CROSS_CHECKS) + priced.length };
 }
 
 /**
