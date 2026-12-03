@@ -202,8 +202,8 @@ function view(row: ChangeRow): BlendView {
 const bindings = (s: Snapshots) => [s.at, s.at_24h ?? -1, s.at_7d ?? -1] as const;
 
 export async function blendOfGame(db: D1Database, s: Snapshots, gameId: string): Promise<BlendView | null> {
-  const row = await db.prepare(withChanges("AND c.subject = ?4")).bind(...bindings(s), `game:${gameId}`).first<ChangeRow>();
-  return row ? view(row) : null;
+  const { results } = await db.prepare(withChanges("AND c.subject = ?4")).bind(...bindings(s), `game:${gameId}`).all<ChangeRow>();
+  return results[0] ? view(results[0]) : null;
 }
 
 export async function blendTop(db: D1Database, s: Snapshots, limit: number, offset: number): Promise<BlendView[]> {

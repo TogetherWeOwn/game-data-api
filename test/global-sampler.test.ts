@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
-import { blend, BLEND_WEIGHTS, sourceScore } from "../src/global/blend";
+import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, snapshots, sourceScore } from "../src/global/blend";
 import { runHourly, type HourlyDeps } from "../src/global/hourly";
 import { trendOf } from "../src/global/read";
 import {
@@ -451,6 +451,11 @@ describe("hourly upkeep", () => {
     expect(await env.DB.prepare("SELECT owner FROM catalog_refresh_lock").first("owner")).toBeNull();
     expect(await env.DB.prepare("SELECT igdb_id, popularity_type, value, rank FROM global_igdb_popularity ORDER BY popularity_type").all()
       .then((result) => result.results)).toEqual([1, 2, 3, 4].map((type) => ({ igdb_id: 77, popularity_type: type, value: 0.5 / type, rank: 1 })));
+    // An unchanged re-read still stamps its rows, so the blend keeps counting them.
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.igdb'").run();
+    await runHourly(igdbEnv, { ...deps(steam({}), t0 + 2 * HOUR_MS), igdbFetch });
+    expect(await env.DB.prepare("SELECT DISTINCT updated_at FROM global_igdb_popularity").all()
+      .then((result) => result.results)).toEqual([{ updated_at: t0 + 2 * HOUR_MS }]);
 
     const bad = (async (input: RequestInfo | URL) => String(input).startsWith("https://id.twitch.tv")
       ? json({ access_token: "token", expires_in: 3600, token_type: "bearer" })
@@ -458,7 +463,7 @@ describe("hourly upkeep", () => {
       : json([{ game_id: 77, value: "high", popularity_type: 1 }])) as typeof fetch;
     await env.DB.prepare("DELETE FROM job_lease").run();
     await expect(runHourly(igdbEnv, { ...deps(steam({})), igdbFetch: bad })).rejects.toThrow("invalid_igdb_popularity");
-  }, 20_000); // IGDB requests are paced one a second.
+  }, 30_000); // IGDB requests are paced one a second.
 });
 
 describe("queue dispatch", () => {
@@ -528,9 +533,13 @@ describe("Global blend and Twitch", () => {
       if (url.pathname === "/helix/games/top") {
         return json({ data: [{ id: "1", name: "A", igdb_id: "77" }, { id: "2", name: "Just Chatting", igdb_id: "" }] });
       }
+      // A stream that moves between pages is counted once.
       return url.searchParams.has("after")
-        ? json({ data: [{ game_id: "2", viewer_count: 50 }], pagination: {} })
-        : json({ data: [{ game_id: "1", viewer_count: 300 }, { game_id: "1", viewer_count: 20 }, { game_id: "9", viewer_count: 5 }], pagination: { cursor: "next" } });
+        ? json({ data: [{ id: "103", game_id: "2", viewer_count: 50 }, { id: "101", game_id: "1", viewer_count: 300 }], pagination: {} })
+        : json({ data: [
+          { id: "101", game_id: "1", viewer_count: 300 }, { id: "102", game_id: "1", viewer_count: 20 },
+          { id: "104", game_id: "9", viewer_count: 5 },
+        ], pagination: { cursor: "next" } });
     }) as typeof fetch;
     await env.DB.prepare("INSERT INTO global_twitch VALUES ('old', NULL, 3, 1, 1, 0)").run();
     const counters = await runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: twitch });
@@ -550,9 +559,69 @@ describe("Global blend and Twitch", () => {
 
     const broken = (async (input: RequestInfo | URL) => String(input).startsWith("https://id.twitch.tv")
       ? token.clone() : json({ data: [{ id: "x" }] })) as typeof fetch;
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.twitch'").run();
     await expect(runHourly(igdbEnv(), { ...deps(steam({}), t0 + HOUR_MS), igdbFetch: broken })).rejects.toThrow("twitch: invalid_twitch_page");
     expect((await day("2026-12-03"))!.twitch_calls).toBe(4);
   }, 20_000); // Helix requests are paced one a second.
+
+  it("rejects oversized or looping Helix pages", async () => {
+    const pages = (streams: unknown) => (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("https://id.twitch.tv")) return token.clone();
+      if (url.includes("/helix/games/top")) return json({ data: [{ id: "1", igdb_id: "" }] });
+      return json(streams);
+    }) as typeof fetch;
+    const tooMany = { data: Array.from({ length: 101 }, (_, i) => ({ id: String(i + 1), game_id: "1", viewer_count: 1 })) };
+    await expect(runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: pages(tooMany) })).rejects.toThrow("twitch: invalid_twitch_page");
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.twitch'").run();
+    const looping = { data: [{ id: "5", game_id: "1", viewer_count: 1 }], pagination: { cursor: "same" } };
+    await expect(runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: pages(looping) })).rejects.toThrow("twitch: invalid_twitch_page");
+  }, 20_000);
+
+  it("keeps chart queries to point lookups on earlier snapshots", async () => {
+    const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
+    for (const at of [hour, hour - DAY_MS, hour - 7 * DAY_MS]) {
+      await env.DB.prepare(`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+        INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score)
+        SELECT ?1, i, 'steam:' || ((i * ?2) % 1000 + 1), NULL, (i * ?2) % 1000 + 1, 100.0 - i / 10.0 FROM n
+      `).bind(at, at === hour ? 7 : 13).run();
+    }
+    let read = 0;
+    const counted = new Proxy(env.DB, {
+      get(target, key) {
+        if (key !== "prepare") return Reflect.get(target, key, target);
+        return (sql: string) => {
+          const wrap = (statement: D1PreparedStatement): D1PreparedStatement => new Proxy(statement, {
+            get(inner, name) {
+              if (name === "bind") return (...values: unknown[]) => wrap(inner.bind(...values));
+              if (name === "all") {
+                return async () => {
+                  const result = await inner.all();
+                  read += result.meta.rows_read ?? 0;
+                  return result;
+                };
+              }
+              const value = Reflect.get(inner, name, inner);
+              return typeof value === "function" ? value.bind(inner) : value;
+            },
+          });
+          return wrap(target.prepare(sql));
+        };
+      },
+    }) as D1Database;
+    const snaps = (await snapshots(env.DB, t0))!;
+    expect(snaps).toEqual({ at: hour, at_24h: hour - DAY_MS, at_7d: hour - 7 * DAY_MS });
+    const budget = async (work: () => Promise<unknown>) => {
+      read = 0;
+      await work();
+      return read;
+    };
+    expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(500);
+    expect(await budget(() => blendTop(counted, snaps, 1, 999))).toBeLessThan(5_000);
+    expect(await budget(() => blendRising(counted, snaps, "24h", 50))).toBeLessThan(5_000);
+    expect(await budget(() => blendOfGame(counted, snaps, "00000000-0000-4000-8000-000000000000"))).toBeLessThan(50);
+  });
 
   it("writes one blended snapshot an hour from Steam and IGDB ranks and prunes after 8 days", async () => {
     await importStoreGames(env.DB, "steam", [{ external_id: "31", name: "Blend Steam" }]);

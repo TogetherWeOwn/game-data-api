@@ -24,19 +24,22 @@ function twitchId(value: unknown): string {
   return value;
 }
 
+const PAGE_SIZE = 100;
+const MAX_VIEWERS = 100_000_000;
+
 function page(raw: unknown): { data: Record<string, unknown>[]; cursor: string | null } {
   const body = object(raw);
-  if (!Array.isArray(body.data)) throw new CatalogSourceError("invalid_twitch_page");
+  if (!Array.isArray(body.data) || body.data.length > PAGE_SIZE) throw new CatalogSourceError("invalid_twitch_page");
   const cursor = object(body.pagination).cursor;
-  return {
-    data: body.data.map(object),
-    cursor: typeof cursor === "string" && cursor.length > 0 && cursor.length <= 512 ? cursor : null,
-  };
+  // A missing or empty cursor ends the list; anything else that is not a plain token is malformed.
+  if (cursor !== undefined && cursor !== "" && (typeof cursor !== "string" || !/^[\w=+/-]{1,512}$/.test(cursor))) {
+    throw new CatalogSourceError("invalid_twitch_page");
+  }
+  return { data: body.data.map(object), cursor: typeof cursor === "string" && cursor !== "" ? cursor : null };
 }
 
-/** Twitch's top games with viewers and channels summed over the top live streams. `onCall` counts Helix calls. */
-export async function readTwitch(client: IgdbClient, onCall: () => void): Promise<TwitchGame[]> {
-  onCall();
+/** Twitch's top games with viewers and channels summed over the top live streams, each stream once. */
+export async function readTwitch(client: IgdbClient): Promise<TwitchGame[]> {
   const top = page(await client.helix("games/top", { first: String(TWITCH_TOP_GAMES) }));
   const games = new Map<string, TwitchGame>();
   for (const row of top.data) {
@@ -46,17 +49,21 @@ export async function readTwitch(client: IgdbClient, onCall: () => void): Promis
     const igdb = typeof row.igdb_id === "string" && /^[1-9]\d{0,9}$/.test(row.igdb_id) ? Number(row.igdb_id) : null;
     games.set(id, { twitch_game_id: id, igdb_id: igdb, rank: games.size + 1, viewers: 0, channels: 0 });
   }
+  const seenStreams = new Set<string>();
+  const seenCursors = new Set<string>();
   let cursor: string | null = null;
   for (let index = 0; index < TWITCH_STREAM_PAGES; index++) {
-    const params: Record<string, string> = { first: "100", type: "live" };
+    const params: Record<string, string> = { first: String(PAGE_SIZE), type: "live" };
     if (cursor) params.after = cursor;
-    onCall();
     const streams = page(await client.helix("streams", params));
     for (const stream of streams.data) {
       const viewers = stream.viewer_count;
-      if (typeof viewers !== "number" || !Number.isSafeInteger(viewers) || viewers < 0) {
+      if (typeof viewers !== "number" || !Number.isSafeInteger(viewers) || viewers < 0 || viewers > MAX_VIEWERS) {
         throw new CatalogSourceError("invalid_twitch_page");
       }
+      const id = twitchId(stream.id);
+      if (seenStreams.has(id)) continue;
+      seenStreams.add(id);
       const game = typeof stream.game_id === "string" ? games.get(stream.game_id) : undefined;
       if (!game) continue;
       game.viewers += viewers;
@@ -64,6 +71,8 @@ export async function readTwitch(client: IgdbClient, onCall: () => void): Promis
     }
     cursor = streams.cursor;
     if (!cursor || streams.data.length === 0) break;
+    if (seenCursors.has(cursor)) throw new CatalogSourceError("invalid_twitch_page");
+    seenCursors.add(cursor);
   }
   return [...games.values()];
 }

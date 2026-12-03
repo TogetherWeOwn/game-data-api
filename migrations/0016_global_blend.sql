@@ -13,7 +13,8 @@ CREATE TABLE global_blend (
   PRIMARY KEY (at, rank)
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX global_blend_subject ON global_blend(subject, at);
+-- Unique, so the 24 h and 7 d joins are point lookups (one row each) rather than snapshot scans.
+CREATE UNIQUE INDEX global_blend_subject ON global_blend(subject, at);
 
 -- Twitch's top categories with live viewers summed over the top live streams. Display only: Twitch
 -- data and insights derived from it are never sold and never enter the blend. Latest read only.

@@ -1,4 +1,4 @@
-import { DAY_MS, utcDay } from "../prices/engine";
+import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { IGDB_POPULARITY_TYPES, RANK_SNAPSHOT } from "./hourly";
 import { RANK_FRESH_MS } from "./sampler";
 import type { Chart } from "./steam";
@@ -206,11 +206,14 @@ export interface TwitchViewers {
 }
 
 /** Twitch's top-categories position and live viewers for the game: display only, never sold. */
-export async function twitchViewers(db: D1Database, igdbIds: number[]): Promise<TwitchViewers | null> {
+/** Live viewers older than this are not shown: the hourly read has failed for a while. */
+export const TWITCH_FRESH_MS = 3 * HOUR_MS;
+
+export async function twitchViewers(db: D1Database, igdbIds: number[], now: number): Promise<TwitchViewers | null> {
   const row = await db.prepare(`
-    SELECT rank, viewers, channels, updated_at FROM global_twitch WHERE igdb_id IN (SELECT value FROM json_each(?))
-    ORDER BY rank LIMIT 1
-  `).bind(JSON.stringify(igdbIds)).first<{ rank: number; viewers: number; channels: number; updated_at: number }>();
+    SELECT rank, viewers, channels, updated_at FROM global_twitch
+    WHERE igdb_id IN (SELECT value FROM json_each(?1)) AND updated_at >= ?2 ORDER BY rank LIMIT 1
+  `).bind(JSON.stringify(igdbIds), now - TWITCH_FRESH_MS).first<{ rank: number; viewers: number; channels: number; updated_at: number }>();
   return row ? {
     rank: row.rank, live_viewers: row.viewers, live_channels: row.channels, updated_at: new Date(row.updated_at).toISOString(),
   } : null;

@@ -96,7 +96,7 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const blended = snaps ? await blendOfGame(c.env.DB, snaps, game.id) : null;
   const igdbIds = display ? idsOf("igdb") : [];
   const popularity = igdbIds.length > 0 ? await igdbPopularity(c.env.DB, igdbIds) : [];
-  const twitch = igdbIds.length > 0 ? await twitchViewers(c.env.DB, igdbIds) : null;
+  const twitch = igdbIds.length > 0 ? await twitchViewers(c.env.DB, igdbIds, now) : null;
   const igdb = igdbIds.length > 0 ? igdbAttribution(readGameMetadata(game)?.igdb_game_url) : undefined;
   return json({
     data: {

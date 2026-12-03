@@ -10,7 +10,8 @@ export class CatalogSourceError extends Error {
   }
 }
 
-export async function sourceJson(fetcher: typeof fetch, url: string | URL, init?: RequestInit): Promise<unknown> {
+/** `maxBytes` caps the body read before parsing; a larger body is cancelled and rejected. */
+export async function sourceJson(fetcher: typeof fetch, url: string | URL, init?: RequestInit, maxBytes?: number): Promise<unknown> {
   let response: Response;
   try {
     response = await fetcher(url, { ...init, signal: AbortSignal.timeout(10_000), redirect: "manual" });
@@ -22,11 +23,40 @@ export async function sourceJson(fetcher: typeof fetch, url: string | URL, init?
     throw new CatalogSourceError(`upstream_http_${response.status}`);
   }
   if (response.status === 204) return null;
+  const text = maxBytes === undefined ? undefined : await cappedText(response, maxBytes);
   try {
-    return await response.json();
+    return text === undefined ? await response.json() : JSON.parse(text);
   } catch {
     throw new CatalogSourceError("invalid_upstream_json");
   }
+}
+
+async function cappedText(response: Response, maxBytes: number): Promise<string> {
+  if (Number(response.headers.get("Content-Length") ?? "0") > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new CatalogSourceError("upstream_too_large");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return "null";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new CatalogSourceError("upstream_too_large");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 export function object(value: unknown): Record<string, unknown> {

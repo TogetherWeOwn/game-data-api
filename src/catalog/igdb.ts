@@ -10,6 +10,8 @@ const GAME_PAGE_SIZE = 100;
 const EXTERNAL_PAGE_SIZE = 500;
 // One request per second per deployed environment leaves room on the shared Twitch app for TWO web.
 const REQUEST_INTERVAL_MS = 1_010;
+/** Popularity and Helix pages are small; anything larger is rejected before parsing. */
+const SMALL_RESPONSE_BYTES = 1024 * 1024;
 
 export interface IgdbCredentials {
   IGDB_CLIENT_ID?: string;
@@ -137,7 +139,7 @@ export class IgdbClient {
     if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
   }
 
-  private async request(url: string, body?: string, retryAuth = true): Promise<unknown> {
+  private async request(url: string, body?: string, maxBytes?: number, retryAuth = true): Promise<unknown> {
     const token = await this.token().catch((error: unknown) => {
       if (error instanceof CatalogSourceError && /^upstream_http_40[13]$/.test(error.code)) {
         throw new CatalogSourceError("igdb_token_rejected");
@@ -156,29 +158,33 @@ export class IgdbClient {
           ...(body === undefined ? {} : { "Content-Type": "text/plain" }),
         },
         body,
-      });
+      }, maxBytes);
     } catch (error) {
       if (!retryAuth || !(error instanceof CatalogSourceError) || error.code !== "upstream_http_401") throw error;
       if (tokenCache === token) tokenCache = undefined;
-      return this.request(url, body, false);
+      return this.request(url, body, maxBytes, false);
     }
   }
 
-  private async query(endpoint: "games" | "external_games" | "popularity_primitives", query: string): Promise<unknown[]> {
-    const result = await this.request(`${IGDB_API}/${endpoint}`, query);
+  private async query(
+    endpoint: "games" | "external_games" | "popularity_primitives", query: string, maxBytes?: number,
+  ): Promise<unknown[]> {
+    const result = await this.request(`${IGDB_API}/${endpoint}`, query, maxBytes);
     if (!Array.isArray(result)) throw new CatalogSourceError("invalid_igdb_page");
     return result;
   }
 
   /** A Twitch Helix GET with the same app token. Helix has its own rate limit, separate from IGDB's. */
   async helix(path: "games/top" | "streams", params: Record<string, string>): Promise<unknown> {
-    return this.request(`${HELIX_API}/${path}?${new URLSearchParams(params)}`);
+    return this.request(`${HELIX_API}/${path}?${new URLSearchParams(params)}`, undefined, SMALL_RESPONSE_BYTES);
   }
 
   /** The top `limit` IGDB popularity primitives of one type, highest value first. */
   async popularity(type: number, limit: number): Promise<{ igdb_id: number; value: number }[]> {
     const rows = await this.query("popularity_primitives",
-      `fields game_id,value,popularity_type; where popularity_type = ${type}; sort value desc; limit ${limit};`);
+      `fields game_id,value,popularity_type; where popularity_type = ${type}; sort value desc; limit ${limit};`,
+      SMALL_RESPONSE_BYTES);
+    if (rows.length > limit) throw new CatalogSourceError("invalid_igdb_popularity");
     const entries = new Map<number, number>();
     for (const raw of rows) {
       const row = object(raw);

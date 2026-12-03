@@ -149,11 +149,11 @@ async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, co
             AND igdb_id NOT IN (SELECT value->>'igdb_id' FROM json_each(?2))
         `).bind(type, rows),
         env.DB.prepare(`
+          -- Every row of a successful read is stamped, so the blend's freshness check sees the read.
           INSERT INTO global_igdb_popularity (igdb_id, popularity_type, value, rank, updated_at)
           SELECT value->>'igdb_id', ?1, value->>'value', value->>'rank', ?2 FROM json_each(?3) WHERE true
           ON CONFLICT (igdb_id, popularity_type) DO UPDATE SET value = excluded.value, rank = excluded.rank,
             updated_at = excluded.updated_at
-          WHERE value <> excluded.value OR rank <> excluded.rank
         `).bind(type, now, rows),
       ]);
       counters.rows_written += written(results);
@@ -169,14 +169,19 @@ async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, co
  * read does not take the IGDB lock; its own client paces it at one request a second.
  */
 async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, counters: Counters): Promise<void> {
-  const client = IgdbClient.fromEnv(env, deps.igdbFetch);
+  let calls = 0;
+  // Counts the requests that actually reach Helix, retries included.
+  const counted = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).startsWith("https://api.twitch.tv/")) calls++;
+    return deps.igdbFetch(input, init);
+  }) as typeof fetch;
+  const client = IgdbClient.fromEnv(env, counted);
   if (!client) return;
   const now = deps.now();
   if (!(await acquireLease(env.DB, "global.twitch", now, TWITCH_LEASE_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
-  let calls = 0;
   try {
-    const result = await readTwitch(client, () => { calls++; });
+    const result = await readTwitch(client);
     const rows = JSON.stringify(result);
     const results = await env.DB.batch([
       env.DB.prepare("DELETE FROM global_twitch WHERE twitch_game_id NOT IN (SELECT value->>'twitch_game_id' FROM json_each(?1))")
