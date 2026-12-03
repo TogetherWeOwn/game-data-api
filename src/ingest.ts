@@ -14,9 +14,10 @@ import {
   type EntryFetcher,
 } from "./prices/listing";
 import { sha256Hex } from "./prices/engine";
-import { MissingRelayBody, readBounded } from "./prices/refresh";
+import { readBounded } from "./prices/refresh";
 import {
   FetchFailure,
+  MissingRelayBody,
   type PlanEntry,
   type PriceDetailMessage,
   type PriceListingMessage,
@@ -44,7 +45,8 @@ import {
  * and are single use: every job field (region, sweep, entry, sweep start) comes from the ticket.
  */
 const MAX_SKEW_MS = 5 * 60_000;
-const MAX_REQUEST_BYTES = 6 * 1024 * 1024;
+/** One canary request relays every read it made: Humble's is ~5 MB of pages (2026-12-03). */
+const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
 /**
  * How late a relay may arrive. Chained paging issues each next ticket only when its parent page is
  * relayed, so an honest collector relays within minutes; a relay later than this is refused rather

@@ -1,5 +1,4 @@
-import { MissingRelayBody } from "../../prices/refresh";
-import { FetchFailure, type CanaryResult, type ListingAdapter, type ListingParse, type PlanEntry, type PricedOffer, type Region, type ResponseClass } from "../../prices/types";
+import { FetchFailure, MissingRelayBody, type CanaryResult, type ListingAdapter, type ListingParse, type PlanEntry, type PricedOffer, type Region, type ResponseClass } from "../../prices/types";
 import { hasFlight, isAgeGate, parseEmbeddedPrices, parseSearchCards, parseSearchPage } from "./parse";
 import { HUMBLE_PRODUCT_ID, HUMBLE_REGIONS, HUMBLE_SORTS, entryKind, humbleProductUrl, productEntry, searchEntry, storeFrontEntry } from "./plan";
 
@@ -117,9 +116,8 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
  * of the 13-store estimate (pipeline §3). Reading a product page only when its card's price moved
  * needs per-product listing state in the runner: a phase 2 follow-up.
  *
- * Not registered yet: a `home_proxy` store is read by the home-line collector through the signed
- * ingest (#13, src/ingest.ts), which is not on main. Register it in ADAPTERS once #13 lands; the
- * runner's 24 h canary gate then holds it until the route has passed.
+ * Read by the home-line collector (scripts/collect-home-line.mjs humble) through the signed
+ * ingest; the runner's 24 h canary gate holds publishing until the route has passed.
  */
 export const humbleAdapter: ListingAdapter = {
   store: "humble",

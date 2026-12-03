@@ -23,10 +23,16 @@ const READ_HOSTS = {
   epic: ["store.epicgames.com", "store-site-backend-static-ipv4.ak.epicgames.com"],
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
+  humble: ["www.humblebundle.com"],
 };
-const HOME_LINE_HOSTS = { epic: ["store.epicgames.com"], battlenet: BNET_SHOP_HOSTS, gmg: ["www.greenmangaming.com"] };
+const HOME_LINE_HOSTS = {
+  epic: ["store.epicgames.com"],
+  battlenet: BNET_SHOP_HOSTS,
+  gmg: ["www.greenmangaming.com"],
+  humble: ["www.humblebundle.com"],
+};
 /** page-read caller per store (the job names on the owner's queue). */
-const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG" };
+const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE" };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
 

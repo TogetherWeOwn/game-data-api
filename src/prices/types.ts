@@ -273,3 +273,13 @@ export class FetchFailure extends Error {
     super(signal);
   }
 }
+
+/**
+ * Thrown by a fetcher that relays a collector's reads (src/ingest.ts) when it has not read that
+ * request yet. It asks for more input; it is not a store failure, so it passes through untouched.
+ */
+export class MissingRelayBody extends Error {
+  constructor(readonly key: string) {
+    super(`not relayed yet: ${key}`);
+  }
+}

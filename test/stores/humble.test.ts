@@ -3,8 +3,8 @@ import { classifyHumble, humbleAdapter, humbleCanary } from "../../src/stores/hu
 import { flightRows, flightText, resolve } from "../../src/stores/humble/flight";
 import { parseSearchCards } from "../../src/stores/humble/parse";
 import { HUMBLE_REGIONS, entryKind, productEntry, searchEntry } from "../../src/stores/humble/plan";
-import { MissingRelayBody } from "../../src/prices/refresh";
-import { FetchFailure, type PlanEntry } from "../../src/prices/types";
+import { adapterFor } from "../../src/prices/engine";
+import { FetchFailure, MissingRelayBody, type PlanEntry } from "../../src/prices/types";
 import ageGate from "../fixtures/humble/product_age_gate.html?raw";
 import fullPrice from "../fixtures/humble/product_full_price.html?raw";
 import sale from "../fixtures/humble/product_sale.html?raw";
@@ -17,6 +17,13 @@ import storeFront from "../fixtures/humble/store_front.html?raw";
 
 const us = HUMBLE_REGIONS[0];
 const read = (body: string, key: string) => humbleAdapter.parseListing(body, us, { key, url: "" });
+
+describe("humble registration", () => {
+  it("is registered as a home-line listing store", () => {
+    expect(adapterFor("humble")).toBe(humbleAdapter);
+    expect(humbleAdapter.fetchStep).toBe("home_proxy");
+  });
+});
 
 describe("humble flight stream", () => {
   it("reads rows after a length-prefixed text row and follows references", () => {

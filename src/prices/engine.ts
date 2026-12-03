@@ -5,6 +5,7 @@ import { epicAdapter } from "../stores/epic/adapter";
 import { eaAdapter } from "../stores/ea";
 import { gmgAdapter } from "../stores/gmg/adapter";
 import { gogAdapter } from "../stores/gog/adapter";
+import { humbleAdapter } from "../stores/humble/adapter";
 import { psnAdapter } from "../stores/psn/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
@@ -25,6 +26,7 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   eshop: eshopAdapter,
   battlenet: bnetAdapter,
   psn: psnAdapter,
+  humble: humbleAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {

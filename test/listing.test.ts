@@ -2,6 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { MAX_BODY_BYTES } from "../src/prices/refresh";
 import {
   CANARY_GATE_MS,
   canaryGateOpen,
@@ -337,7 +338,7 @@ describe("refreshListingEntry with classify and detail reads", () => {
 
   it("treats a block page too large to read as a block", async () => {
     const { env: queued } = capturingEnv();
-    const huge = "x".repeat(5 * 1024 * 1024);
+    const huge = "x".repeat(MAX_BODY_BYTES + 1);
     const outcome = await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(403, huge), () => t0 + 2 * DAY_MS);
     expect(outcome.result).toBe("blocked");
   });
