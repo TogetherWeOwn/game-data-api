@@ -623,19 +623,19 @@ describe("Global blend and Twitch", () => {
     await runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: shifting });
     expect(await env.DB.prepare("SELECT viewers, channels FROM global_twitch WHERE twitch_game_id = '1'").first())
       .toEqual({ viewers: 10, channels: 2 });
-    for (const fetcher of [emptyLoop, pages({ data: [], pagination: "end" })]) {
+    for (const fetcher of [emptyLoop, pages({ data: [], pagination: "end" }), pages({ data: [{ id: "9", game_id: 5, viewer_count: 1 }] })]) {
       await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.twitch'").run();
       await expect(runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: fetcher })).rejects.toThrow("twitch: invalid_twitch_page");
     }
   }, 40_000); // Helix requests are paced one a second.
 
-  it("keeps chart queries to point lookups on earlier snapshots", async () => {
+  it("keeps chart queries to point lookups on earlier snapshots (mapped games)", async () => {
     const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
     for (const at of [hour, hour - DAY_MS, hour - 7 * DAY_MS]) {
       await env.DB.prepare(`
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
         INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score)
-        SELECT ?1, i, 'steam:' || ((i * ?2) % 1000 + 1), NULL, (i * ?2) % 1000 + 1, 100.0 - i / 10.0 FROM n
+        SELECT ?1, i, 'game:g' || ((i * ?2) % 1000 + 1), 'g' || ((i * ?2) % 1000 + 1), (i * ?2) % 1000 + 1, 100.0 - i / 10.0 FROM n
       `).bind(at, at === hour ? 7 : 13).run();
     }
     let read = 0;
@@ -668,9 +668,11 @@ describe("Global blend and Twitch", () => {
       await work();
       return read;
     };
-    expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(500);
-    expect(await budget(() => blendTop(counted, snaps, 1, 999))).toBeLessThan(5_000);
-    expect(await budget(() => blendRising(counted, snaps, "24h", 50))).toBeLessThan(5_000);
+    // Measured: 150, 3 and ~3,650 (rising has to look at every current row once).
+    expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(300);
+    expect(await budget(() => blendTop(counted, snaps, 1, 999))).toBeLessThan(20);
+    expect(await budget(() => blendRising(counted, snaps, "24h", 50))).toBeLessThan(4_000);
+    expect(await budget(() => blendRising(counted, snaps, "7d", 50))).toBeLessThan(4_000);
     expect(await budget(() => blendOfGame(counted, snaps, "00000000-0000-4000-8000-000000000000"))).toBeLessThan(50);
   });
 

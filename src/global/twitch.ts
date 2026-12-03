@@ -68,7 +68,9 @@ export async function readTwitch(client: IgdbClient): Promise<TwitchGame[]> {
       const id = twitchId(stream.id);
       if (seenStreams.has(id)) continue;
       seenStreams.add(id);
-      const game = typeof stream.game_id === "string" ? games.get(stream.game_id) : undefined;
+      // "" is an uncategorized stream; any other category ID must be well formed.
+      if (stream.game_id !== "") twitchId(stream.game_id);
+      const game = games.get(stream.game_id as string);
       if (!game) continue;
       game.viewers += viewers;
       game.channels += 1;

@@ -191,24 +191,34 @@ const aliasRank = (at: string) => `(
   WHERE ids.game_id = c.game_id AND ids.provider = 'steam'
 )`;
 
-function withChanges(where: string): string {
-  return `
-    SELECT c.rank, c.game_id, c.steam_appid, c.score,
-      coalesce(p1.rank, h1.rank) AS rank_24h,
-      coalesce(p1.score, h1.score, (SELECT score FROM global_blend WHERE at = ?2 ORDER BY rank DESC LIMIT 1)) AS score_24h,
-      coalesce(p7.rank, h7.rank) AS rank_7d,
-      coalesce(p7.score, h7.score, (SELECT score FROM global_blend WHERE at = ?3 ORDER BY rank DESC LIMIT 1)) AS score_7d
-    FROM global_blend AS c
-    LEFT JOIN global_blend AS p1 ON p1.subject = c.subject AND p1.at = ?2
-    LEFT JOIN global_blend AS p7 ON p7.subject = c.subject AND p7.at = ?3
+type Window = "24h" | "7d";
+
+/** Columns and joins for one window's change, or nulls when that window is not asked for. */
+function windowChange(window: Window, wanted: boolean): { columns: string; joins: string } {
+  const [p, h, at, suffix] = window === "24h" ? ["p1", "h1", "?2", "24h"] : ["p7", "h7", "?3", "7d"];
+  if (!wanted) return { columns: `NULL AS rank_${suffix}, NULL AS score_${suffix}`, joins: "" };
+  return {
+    columns: `coalesce(${p}.rank, ${h}.rank) AS rank_${suffix},
+      coalesce(${p}.score, ${h}.score, (SELECT score FROM global_blend WHERE at = ${at} ORDER BY rank DESC LIMIT 1)) AS score_${suffix}`,
+    joins: `
+    LEFT JOIN global_blend AS ${p} ON ${p}.subject = c.subject AND ${p}.at = ${at}
     -- Only when the game has no earlier row under its own ID.
-    LEFT JOIN global_blend AS h1 ON p1.subject IS NULL AND c.game_id IS NOT NULL AND h1.at = ?2 AND h1.rank = ${aliasRank("?2")}
-    LEFT JOIN global_blend AS h7 ON p7.subject IS NULL AND c.game_id IS NOT NULL AND h7.at = ?3 AND h7.rank = ${aliasRank("?3")}
+    LEFT JOIN global_blend AS ${h} ON ${h}.at = ${at}
+      AND ${h}.rank = CASE WHEN ${p}.subject IS NULL AND c.game_id IS NOT NULL THEN ${aliasRank(at)} END`,
+  };
+}
+
+function withChanges(where: string, windows: readonly Window[] = ["24h", "7d"]): string {
+  const day = windowChange("24h", windows.includes("24h"));
+  const week = windowChange("7d", windows.includes("7d"));
+  return `
+    SELECT c.rank, c.subject, c.game_id, c.steam_appid, c.score, ${day.columns}, ${week.columns}
+    FROM global_blend AS c ${day.joins} ${week.joins}
     WHERE c.at = ?1 ${where}`;
 }
 
 interface ChangeRow {
-  rank: number; game_id: string | null; steam_appid: number | null; score: number;
+  rank: number; subject: string; game_id: string | null; steam_appid: number | null; score: number;
   rank_24h: number | null; score_24h: number | null; rank_7d: number | null; score_7d: number | null;
 }
 
@@ -235,17 +245,26 @@ export async function blendOfGame(db: D1Database, s: Snapshots, gameId: string):
 }
 
 export async function blendTop(db: D1Database, s: Snapshots, limit: number, offset: number): Promise<BlendView[]> {
-  const { results } = await db.prepare(`${withChanges("")} ORDER BY c.rank LIMIT ?4 OFFSET ?5`)
+  // Ranks in a snapshot run 1..n without gaps, so the page starts by rank: no skipped rows are joined.
+  const { results } = await db.prepare(`${withChanges("AND c.rank > ?5")} ORDER BY c.rank LIMIT ?4`)
     .bind(...bindings(s), limit, offset).all<ChangeRow>();
   return results.map(view);
 }
 
 /** Rising: the largest score gains over the window, then the better current rank. */
-export async function blendRising(db: D1Database, s: Snapshots, window: "24h" | "7d", limit: number): Promise<BlendView[]> {
+/**
+ * Rising: the largest score gains over the window, then the better current rank. Candidates are
+ * ranked on that window alone; both windows' changes are then read for the chosen rows only.
+ */
+export async function blendRising(db: D1Database, s: Snapshots, window: Window, limit: number): Promise<BlendView[]> {
   const past = window === "24h" ? "score_24h" : "score_7d";
   if ((window === "24h" ? s.at_24h : s.at_7d) === null) return [];
-  const { results } = await db.prepare(`
-    SELECT * FROM (${withChanges("")}) WHERE score > ${past} ORDER BY score - ${past} DESC, rank LIMIT ?4
-  `).bind(...bindings(s), limit).all<ChangeRow>();
-  return results.map(view);
+  const { results: chosen } = await db.prepare(`
+    SELECT subject FROM (${withChanges("", [window])}) WHERE score > ${past} ORDER BY score - ${past} DESC, rank LIMIT ?4
+  `).bind(...bindings(s), limit).all<{ subject: string }>();
+  if (chosen.length === 0) return [];
+  const { results } = await db.prepare(withChanges("AND c.subject IN (SELECT value FROM json_each(?4))"))
+    .bind(...bindings(s), JSON.stringify(chosen.map((row) => row.subject))).all<ChangeRow>();
+  const order = new Map(chosen.map((row, index) => [row.subject, index]));
+  return results.sort((a, b) => order.get(a.subject)! - order.get(b.subject)!).map(view);
 }
