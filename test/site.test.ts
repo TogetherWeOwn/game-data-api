@@ -1,0 +1,132 @@
+import { exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { customerOperations, docsPage } from "../src/site/docs";
+import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
+import { landingPage, pricingPage, publicPlans } from "../src/site/pages";
+
+const origin = "https://game-data-api.test";
+const get = (path: string) => exports.default.fetch(`${origin}${path}`);
+
+describe("public site pages", () => {
+  it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy"])("serves %s as locked-down HTML", async (path) => {
+    const response = await get(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    const csp = response.headers.get("Content-Security-Policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+    const body = await response.text();
+    // IGDB attribution and the company links are in every footer.
+    expect(body).toContain('Game IDs: <a href="https://www.igdb.com">IGDB.com</a>');
+    for (const link of ["/about", "/contact", "/terms", "/privacy"]) expect(body).toContain(`href="${link}"`);
+    expect(body).toContain("TWO Gaming LLC");
+    expect(body).not.toMatch(/<script>|style="/);
+  });
+
+  it("serves the stylesheet with a CSS type", async () => {
+    const response = await get("/assets/site.css");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/css; charset=utf-8");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(await response.text()).toContain("color-scheme: light dark");
+  });
+
+  it("links the example game to IGDB and sells only our own data", async () => {
+    const body = await (await get("/")).text();
+    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/counter-strike-2">View on IGDB.com</a>');
+    expect(body).toContain(`${origin}/v1/games/external/steam/730`);
+    expect(body).not.toMatch(/summary|genres|cover_url/);
+  });
+
+  it("prices every public plan from the plan catalog and hides the internal plan", async () => {
+    const body = await (await get("/pricing")).text();
+    expect(publicPlans().map((plan) => plan.id)).toEqual(["free", "starter", "pro", "business"]);
+    for (const name of ["Free", "Starter", "Pro", "Business"]) expect(body).toContain(`>${name}</h3>`);
+    expect(body).not.toContain("Internal");
+    expect(body).toContain("250,000 requests a month");
+    expect(body).toContain("Price shown at checkout");
+    expect(body).toContain('href="/contact">Contact us');
+  });
+
+  it("offers signup and shows Stripe amounts when self-serve is on", async () => {
+    const options = { amounts: { starter: "$49 / month" }, selfServe: true };
+    const pricing = await pricingPage(options).text();
+    expect(pricing).toContain("$49 / month");
+    expect(pricing).toContain('href="/signup">Get a free key');
+    expect(pricing).toContain('href="/signup?plan=pro">Choose Pro');
+    expect(await landingPage(origin, options).text()).toContain('href="/signup">Get a free API key');
+  });
+
+  it("marks the terms and privacy pages as drafts naming TWO Gaming LLC in Texas", async () => {
+    for (const path of ["/terms", "/privacy"]) {
+      const body = await (await get(path)).text();
+      expect(body).toContain("<strong>Draft.</strong>");
+      expect(body).toMatch(/TWO Gaming LLC/);
+      expect(body).toMatch(/Texas/);
+    }
+  });
+});
+
+describe("docs page", () => {
+  it("renders customer endpoints from the OpenAPI document with quick-start curl", async () => {
+    const response = await get("/docs");
+    const body = await response.text();
+    expect(body).toContain("<h2 id=\"quick-start\">Quick start</h2>");
+    expect(body).toContain(`curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage`);
+    expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
+    expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');
+    expect(body).toContain("<code>region</code>");
+    expect(body).not.toContain("/v1/admin");
+    expect(body).not.toContain("/v1/ingest");
+    expect(body).not.toContain("/v1/billing/webhook");
+    expect(body).not.toContain("/v1/ranks/status");
+  });
+
+  it("keeps only API-key operations and the documented public ones", () => {
+    const ops = customerOperations();
+    expect(ops.find((op) => op.path === "/v1/plans")?.auth).toBe("none");
+    expect(ops.find((op) => op.path === "/v1/usage")?.auth).toBe("key");
+    expect(ops.some((op) => op.path === "/v1/img/{size}/{image_id}")).toBe(false);
+    expect(ops.some((op) => op.path === "/docs")).toBe(false);
+  });
+
+  it("documents enum, range and pattern parameters", async () => {
+    const document = {
+      info: { version: "1" },
+      paths: {
+        "/v1/x": {
+          get: {
+            summary: "Uses `code`",
+            security: [{ apiKey: [] }],
+            parameters: [
+              { name: "a", in: "query", schema: { type: "integer", minimum: 1, maximum: 5 } },
+              { name: "b", in: "path", required: true, schema: { type: "string", pattern: "^[a-z]$" } },
+              { name: "c", in: "query" },
+            ],
+          },
+        },
+      },
+    };
+    expect(customerOperations(document as never)).toHaveLength(1);
+    const body = await docsPage(origin, document as never).text();
+    expect(body).toContain("Uses <code>code</code>");
+    expect(body).toContain("<td>integer 1–5</td>");
+    expect(body).toContain("<code>b</code> (required)");
+    expect(body).toContain("string matching ^[a-z]$");
+  });
+});
+
+describe("html escaping", () => {
+  it("escapes interpolated values but not SafeHtml", () => {
+    expect(escapeHtml(`<a href="x">'&'</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;");
+    expect(html`<p>${"<b>"}${raw("<i>")}${null}${false}${undefined}${[1, "<"]}</p>`.toString()).toBe("<p>&lt;b&gt;<i>1&lt;</p>");
+  });
+
+  it("links only well-formed IGDB game pages", () => {
+    expect(igdbGameLink("https://www.igdb.com/games/portal-2").toString()).toContain("View on IGDB.com");
+    expect(igdbGameLink("https://evil.example/games/x").toString()).toBe("");
+    expect(igdbGameLink(42).toString()).toBe("");
+  });
+});
