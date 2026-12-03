@@ -24,7 +24,7 @@ describe("GET /v1/health", () => {
       state: "ok",
       last_checked_at: null,
       last_success_at: null,
-      canary: { status: "pending", last_run_at: null, last_pass_at: null, streak_started_at: null, gate_opened_at: null },
+      canary: { status: "pending", last_run_at: null, last_pass_at: null, streak_started_at: null, streak_runs: 0, gate_opened_at: null },
     });
     expect(rest).toEqual({
       version,
@@ -65,6 +65,7 @@ describe("GET /v1/health", () => {
           last_run_at: new Date(t).toISOString(),
           last_pass_at: new Date(t - 6 * 3_600_000).toISOString(),
           streak_started_at: null,
+          streak_runs: 0,
           gate_opened_at: new Date(t - 6 * 3_600_000).toISOString(),
         },
       });

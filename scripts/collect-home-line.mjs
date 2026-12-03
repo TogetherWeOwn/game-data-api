@@ -303,5 +303,5 @@ async function worker() {
   }
 }
 await Promise.all(Array.from({ length: concurrency }, worker));
-console.log(JSON.stringify({ event: "collector_run", ...summary }));
+console.log(JSON.stringify({ event: "collector_run", at: new Date().toISOString(), ...summary }));
 process.exitCode = summary.failures > 0 || summary.blocked !== null ? 1 : 0;

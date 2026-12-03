@@ -51,7 +51,7 @@ export async function twoGameCanary(read: (entry: PlanEntry) => Promise<string>,
  * new product's slug for catalog matching (../catalog-map.ts).
  *
  * Sweeps every 3 h (the HOT tier's 2–4 h covers the whole store at ~390 requests a sweep);
- * gated by `twoGameCanary` for 24 h before its first sweep.
+ * gated by `twoGameCanary` (6 passing runs in a row) before its first sweep.
  */
 export const twoGameAdapter: ListingAdapter = {
   store: "2game",

@@ -226,10 +226,22 @@ describe("humble plan, classify and canary", () => {
 
   it("skips age-gated product pages, and fails when every tried page is gated or priceless", async () => {
     const gated = await humbleCanary(pages(storeFront, () => ageGate), at);
-    expect(gated.failures).toEqual(["only 28 priced products on the store front", "no product page without an age check among the first 3"]);
-    expect(gated.storeCalls).toBe(5);
+    expect(gated.failures).toEqual(["only 28 priced products on the store front", "no product page without an age check among 8 tried"]);
+    expect(gated.storeCalls).toBe(10);
     const priceless = await humbleCanary(pages(storeFront, (url) => (url.endsWith("/gundam-breaker-4") ? fullPrice : ageGate)), at);
     expect(priceless.failures).toContain("gundam-breaker-4: no price on its product page");
+  });
+
+  it("starts its product pick at a point that moves every hour", async () => {
+    const tried = async (now: number) => {
+      const urls: string[] = [];
+      await humbleCanary(pages(storeFront, (url) => (urls.push(url), ageGate)), now);
+      return urls;
+    };
+    const first = await tried(at);
+    const next = await tried(at + 3_600_000);
+    expect(first).toHaveLength(8);
+    expect(next.slice(0, 7)).toEqual(first.slice(1));
   });
 
   it("fails on a thin search page and on an ended sale", async () => {
