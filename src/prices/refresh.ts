@@ -111,10 +111,15 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
 }
 
 // A newer successful read of the same check unit (?16) wins, even if it changed nothing.
+// ?22 is a signal-only product page's read time (NULL for every other read): the page writes
+// nothing once a newer read of its product is recorded (a later page, or a listing's exact offer),
+// checked in the same statement, so an older page relayed late cannot restore an ended sale.
 const NO_NEWER_CHECK = `NOT EXISTS (
   SELECT 1 FROM price_check
   WHERE store = ?1 AND region = ?3 AND check_key = ?16 AND last_success_at >= ?4
-)`;
+) AND (?22 IS NULL OR NOT EXISTS (
+  SELECT 1 FROM listing_signal WHERE store = ?1 AND region = ?3 AND product_id = ?2 AND read_at > ?22
+))`;
 
 // `saleEndsAt: undefined` means the source does not report a sale end (a listing that only the
 // product page dates). Then the stored end is kept only for the identical sale (same currency,
@@ -309,6 +314,7 @@ function offerBindings(
   offer: Offer,
   observedAt: number,
   sourceRef: string,
+  pageReadAt: number | undefined,
 ): unknown[] {
   const priced = offer.status === "priced";
   const member = priced ? offer.member : null;
@@ -335,6 +341,7 @@ function offerBindings(
     member?.priceMinor ?? null,
     member?.endsAt ?? null,
     priced && offer.member === undefined ? 1 : 0,
+    pageReadAt ?? null,
   ];
 }
 
@@ -360,6 +367,11 @@ export interface ApplyInput {
    * inert, so only price_current's own `changed_at` orders their writes.
    */
   recordCheck?: boolean;
+  /**
+   * A signal-only store's product page: when it was asked for. Its prices are written only while
+   * no newer read of the product is recorded in `listing_signal`, checked at commit time.
+   */
+  pageReadAt?: number;
   rawResponses: readonly { url: string; body: string }[];
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
@@ -421,7 +433,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     for (const offer of offers) {
-      const bindings = offerBindings(adapter, input.region, input.checkKey, offer, input.fetchedAt, sourceRef);
+      const bindings = offerBindings(adapter, input.region, input.checkKey, offer, input.fetchedAt, sourceRef, input.pageReadAt);
       statements.push(snapshot.bind(...bindings), upsert.bind(...bindings));
     }
   }

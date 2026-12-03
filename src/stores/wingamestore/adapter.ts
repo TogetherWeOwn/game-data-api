@@ -22,8 +22,10 @@ const CANARY_SLOT_MS = 6 * HOUR_MS;
  * Product page reads one listing page may ask for per sweep. Listing pages are chained (parse.ts),
  * so a relayed page adds one listing page and at most this many product reads to the collector's
  * queue; with 4 workers, 3 product reads per listing page keeps the queue from growing at any read
- * latency, so no ticket waits long. The first sweeps read every product once (~8.6k pages, about
- * a week); after that only new or changed products and the 28-day revalidation are read.
+ * latency, so no ticket waits long. Only discounted products need a page (~3.4k of 8.6k): the
+ * first full and Specials sweeps read ~360 a day, then only sales that start or change and the
+ * 28-day revalidation are read. A sale that ends needs no read: the listing then shows the product
+ * at its regular price, an exact offer.
  */
 export const WINGAMESTORE_DETAILS_PER_PAGE = 3;
 
@@ -109,9 +111,10 @@ const HOME_PAGE = /<body id="home-page"/;
  * WinGameStore: the store's public listing and product pages. It has no feed or JSON API, so the
  * pages are scraped, and scraping goes only through Camoufox on the owner's home line (page-read,
  * caller `game-data-api:PRICE-WINGAMESTORE`; AGENTS.md, Data sources). USD only. The listing shows
- * only the price now and the discount percent, so its entries are change signals
- * (`listingIsSignalOnly`): every new or changed product is read from its own page, which has the
- * regular price and a timed sale's end, and only that page's price is written. Full sweep (87 pages of 100, chained) every 12 h and the Specials (34 pages) every
+ * only the price now and the discount percent. A product off sale is listed at its regular price,
+ * so it is written from the listing (`exactIds`); a discounted one is a change signal
+ * (`listingIsSignalOnly`) and is read from its own page, which has the regular price and a timed
+ * sale's end. Full sweep (87 pages of 100, chained) every 12 h and the Specials (34 pages) every
  * 3 h: ~450 listing reads a day.
  */
 export const wingamestoreAdapter: ListingAdapter = {

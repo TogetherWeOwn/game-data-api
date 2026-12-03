@@ -60,8 +60,8 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   const finalMinor = majorToMinor(Number(price[4]), region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
-  // A change signal, never written (listingIsSignalOnly): the listing has no regular price, so the
-  // signal is the price now and the discount percent, and the product page supplies the rest.
+  // Not on sale, the listed price is the regular price: an exact offer (`exactIds`). On sale, a
+  // change signal only (the listing has no regular price): the product page supplies the rest.
   return {
     productId,
     status: "priced",
@@ -101,6 +101,8 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
  *
  * Only page 1 reports the total to the engine (an empty page 1 of a non-empty listing is a block);
  * a later page may come back empty when the listing shrinks during a sweep, which ends the chain.
+ * Products not on sale are exact (their listed price is the regular price, `exactIds`): only
+ * discounted ones need their product page.
  */
 export function parseWingamestoreListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const { region: code, sweep, page } = wingamestorePageOf(entry.key);
@@ -110,8 +112,9 @@ export function parseWingamestoreListing(html: string, region: Region, entry: Pl
   if (entries > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("wingamestore: oversized page", false);
   const pages = Math.ceil(total / WINGAMESTORE_PAGE_SIZE);
   if (pages > WINGAMESTORE_MAX_PAGES) throw new FetchFailure("wingamestore: page count too large", false);
+  const exactIds = parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId);
   const next = page < pages && entries > 0 ? [wingamestorePageEntry(region, sweep, page + 1)] : [];
-  return { ...parsed, ...(page === 1 && { total }), next };
+  return { ...parsed, ...(page === 1 && { total }), exactIds, next };
 }
 
 const LD_JSON = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;
