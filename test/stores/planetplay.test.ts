@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isStoreLinkedProvider } from "../../src/catalog/model";
 import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, type PlanEntry, type PricedOffer } from "../../src/prices/types";
 import { planetPlayCanary } from "../../src/stores/planetplay/adapter";
@@ -24,6 +25,7 @@ describe("PlanetPlay plan", () => {
       page: "3", size: "200", country: "jp", hideNonSellable: "true", sortBy: "title", sortOrder: "asc",
     });
     expect(adapterFor("planetplay")?.mode === "listing" && adapterFor("planetplay")?.regions).toBe(PLANETPLAY_REGIONS);
+    expect(isStoreLinkedProvider("planetplay")).toBe(true);
   });
 
   it("links the store's own product page for the region", () => {

@@ -35,17 +35,17 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Green Man Gaming | yes | yes | yes | `gmg` | have |
 | Humble Store | inactive | yes | yes | `humble` | have |
 | IndieGala Store | yes | yes |  | `indiegala` | have |
-| JoyBuggy |  | yes | yes | `joybuggy` | queue STORES-C |
+| JoyBuggy |  | yes | yes | `joybuggy` | have (US, worldwide and North American keys⁵) |
 | MacGameStore |  | yes |  | `macgamestore` | queue STORES-C |
 | Microsoft Store / Xbox |  | yes | yes | `xbox` | have |
 | Muve |  | yes |  | `muve` | queue STORES-D |
 | Newegg |  | yes | yes | `newegg` | queue STORES-C |
 | Nintendo eShop |  |  | yes | `eshop` | have |
 | Nuuvem |  | yes | yes | `nuuvem` | queue STORES-B |
-| PlanetPlay |  | yes | yes | `planetplay` | queue STORES-C |
-| PlayerLand |  | yes | yes | `playerland` | queue STORES-C |
+| PlanetPlay |  | yes | yes | `planetplay` | have |
+| PlayerLand |  | yes | yes | `playerland` | no route⁶ |
 | PlayStation Store |  |  | yes | `psn` | have |
-| Playsum |  | yes | yes | `playsum` | queue STORES-C |
+| Playsum |  | yes | yes | `playsum` | no route⁷ |
 | Rockstar Store |  |  | yes | `rockstar` | queue STORES-D |
 | Startselect |  |  | yes | `startselect` | **unassigned** |
 | Steam | yes | yes | yes | `steam` | have |
@@ -61,6 +61,12 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 ³ DLGamer (checked 2026-12-03): no feed, API or public search JSON (its search API needs a server token). Its pages, read on the home line, show every product out of stock, publish no regular price (only the sale price and a percentage), keep discounts flagged after their end dates, and fix the currency by the reader's IP. Revisit if a European home-line read shows stock, or DLGamer offers a priced feed.
 
 ⁴ Gamesload (checked 2026-12-03): every path, sitemap and API URL answers 503 "This site is currently under maintenance", and has since 2026-10-21.
+
+⁵ JoyBuggy (JoyBuggy ApS, Denmark) charges one USD price everywhere and labels each key's activation territory (`GLBL`, `EU`, `ROW (...)`, `EFIGS`, ...). Only worldwide and North American keys count as US offers; `ROW`, `EU` and similar territories may exclude the US and are recorded as unavailable (2,895 of 4,408 products were US-eligible and in stock on 2026-12-03).
+
+⁶ PlayerLand (checked 2026-12-03): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
+
+⁷ Playsum (checked 2026-12-03): store.playsum.live is server-rendered (Astro). Its product API (`api.playsum.live/v1/shop/product/*`) answers 403 to outside callers, and a search page is ~2.5 MB per 48 products (~90 pages per sweep), priced in the country of the reader's IP with no country or currency switch. That is too heavy for the home line, and a Worker cannot choose its country. It will be revisited if Playsum publishes a feed or API.
 
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
 

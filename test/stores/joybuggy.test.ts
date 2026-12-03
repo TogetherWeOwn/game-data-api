@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isStoreLinkedProvider } from "../../src/catalog/model";
 import { adapterFor } from "../../src/prices/engine";
 import { readEntry } from "../../src/prices/listing";
 import { FetchFailure, type PlanEntry, type PricedOffer } from "../../src/prices/types";
@@ -23,6 +24,8 @@ describe("JoyBuggy plan", () => {
       url: "https://joybuggy.com/api/v1/product/products?skip=400&limit=200",
     });
     expect(adapterFor("joybuggy")?.regions).toEqual([{ code: "us", currency: "USD" }]);
+    // Linked to catalog games from the listing's titles and slugs (src/catalog/storelinks.ts).
+    expect(isStoreLinkedProvider("joybuggy")).toBe(true);
   });
 
   it("links the product page by slug, else the store", () => {
