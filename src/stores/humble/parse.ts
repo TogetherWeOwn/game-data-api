@@ -1,5 +1,5 @@
 import { currencyExponent } from "../../prices/money";
-import type { ListingParse, Offer, OfferMeta, ParseResult, PlanEntry, Region } from "../../prices/types";
+import type { ListingParse, Offer, OfferMeta, ParseResult, Region } from "../../prices/types";
 import { flightRows, flightText, objects, resolve } from "./flight";
 import { HUMBLE_PRODUCT_ID, SEARCH_RESULT_CAP, productEntry, searchEntry, type HumbleSort } from "./plan";
 
