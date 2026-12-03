@@ -1,0 +1,103 @@
+{
+ "meta": {
+  "status": "OK",
+  "message": "Your are not verified customer and price query may be limited",
+  "messages": [
+   "Your are not verified customer and price query may be limited"
+  ],
+  "errors": [],
+  "regional": {
+   "language": "en",
+   "currency": "EUR",
+   "country": "DE"
+  }
+ },
+ "pagination": {
+  "page": 1,
+  "limit": 100,
+  "pages": 24,
+  "count": 2309,
+  "results": 100,
+  "has_next_page": true
+ },
+ "data": [
+  {
+   "sku": "78501",
+   "product_type": "SIMPLE",
+   "kind_of_product": "VIRTUAL",
+   "name": "Twierdza HD | Stronghold HD (PC) klucz Steam",
+   "url_key": "twierdza-hd-stronghold-hd-pc-klucz-steam-2c7b8a",
+   "on_stock": true,
+   "final_price": "1.20",
+   "price_range": {
+    "from": "None",
+    "to": "None"
+   }
+  },
+  {
+   "sku": "78502",
+   "product_type": "SIMPLE",
+   "kind_of_product": "VIRTUAL",
+   "name": "Stronghold Crusader HD",
+   "url_key": "stronghold-crusader-hd-e17837",
+   "on_stock": true,
+   "final_price": "1.60",
+   "price_range": {
+    "from": "None",
+    "to": "None"
+   }
+  },
+  {
+   "sku": "2274328",
+   "product_type": "SIMPLE",
+   "kind_of_product": "VIRTUAL",
+   "name": "Deep Rock Galactic",
+   "url_key": "deep-rock-galactic-c65ab5",
+   "on_stock": true,
+   "final_price": "12.90",
+   "price_range": {
+    "from": "None",
+    "to": "None"
+   }
+  },
+  {
+   "sku": "2202076",
+   "product_type": "SIMPLE",
+   "kind_of_product": "VIRTUAL",
+   "name": "Forza Horizon 5 VIP Membership Xbox / PC",
+   "url_key": "forza-horizon-5-vip-membership-xbox-pc-93dbb9",
+   "on_stock": true,
+   "final_price": "19.90",
+   "price_range": {
+    "from": "None",
+    "to": "None"
+   }
+  },
+  {
+   "sku": "2267440",
+   "product_type": "SIMPLE",
+   "kind_of_product": "VIRTUAL",
+   "name": "Halo Wars 2 Complete Edition",
+   "url_key": "halo-wars-2-complete-edition-629847",
+   "on_stock": true,
+   "final_price": "20.90",
+   "price_range": {
+    "from": "None",
+    "to": "None"
+   }
+  },
+  {
+   "sku": "6080",
+   "product_type": "SIMPLE",
+   "kind_of_product": "VIRTUAL",
+   "name": "Hunter\u2019s Trophy 2 Australia",
+   "url_key": "hunters-trophy-2-australia-940392",
+   "on_stock": true,
+   "final_price": "None",
+   "price_range": {
+    "from": "None",
+    "to": "None"
+   }
+  }
+ ]
+}

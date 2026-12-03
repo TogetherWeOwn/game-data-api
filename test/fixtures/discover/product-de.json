@@ -1,0 +1,225 @@
+{
+ "sellableProductDetail": {
+  "productId": "5f9b8ea9-5fdb-4908-b911-bc878f373383",
+  "platform": "STEAM",
+  "isOutOfStock": false,
+  "skus": [
+   {
+    "skuId": "d5d0fa7b-8f07-4e22-a64d-8ec29f26b8e9",
+    "pricing": {
+     "price": 248,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 173,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "IN"
+    ]
+   },
+   {
+    "skuId": "dcb19c06-f5b2-4a13-a375-43f7f9ea18c2",
+    "pricing": {
+     "price": 252,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 176,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "UA"
+    ]
+   },
+   {
+    "skuId": "ca67a8f4-c3e0-43cf-94b8-722fe62b4a78",
+    "pricing": {
+     "price": 255,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 178,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "TR"
+    ]
+   },
+   {
+    "skuId": "4d4837d1-cdf4-489e-b3e9-5436878ab43f",
+    "pricing": {
+     "price": 258,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 181,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "RU"
+    ]
+   },
+   {
+    "skuId": "0e11573e-740b-45cb-9611-ce0edd85d492",
+    "pricing": {
+     "price": 276,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 193,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "MX",
+     "CO"
+    ]
+   },
+   {
+    "skuId": "778b3dea-9bf4-4032-93ad-42daef0ad06c",
+    "pricing": {
+     "price": 276,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 193,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "AM",
+     "AZ"
+    ]
+   },
+   {
+    "skuId": "7af8afdb-e174-4e56-a889-785883d0c750",
+    "pricing": {
+     "price": 305,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 213,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "CN"
+    ]
+   },
+   {
+    "skuId": "19191227-99ea-4a8c-ac4b-9ab8bdfee0bc",
+    "pricing": {
+     "price": 305,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 213,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "KZ"
+    ]
+   },
+   {
+    "skuId": "58584bce-0bda-4eec-bc59-356f7e1d38a1",
+    "pricing": {
+     "price": 331,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 231,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "BR"
+    ]
+   },
+   {
+    "skuId": "d84f8479-bee8-4a8d-a8f5-a67e1fba2041",
+    "pricing": {
+     "price": 331,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 232,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "JP"
+    ]
+   },
+   {
+    "skuId": "9240a3c0-96d7-44cd-b696-8ecf6100492e",
+    "pricing": {
+     "price": 335,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 234,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "KR",
+     "TW"
+    ]
+   },
+   {
+    "skuId": "15901058-f58d-487f-9054-e9e99d6b2111",
+    "pricing": {
+     "price": 461,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 322,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "TR",
+     "US"
+    ]
+   },
+   {
+    "skuId": "ed33ccdc-b3c6-4c9c-ae0b-d30e8d01ff48",
+    "pricing": {
+     "price": 499,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 349,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "FR",
+     "DE",
+     "PL"
+    ]
+   },
+   {
+    "skuId": "add24ab5-e41c-4a9d-8e42-2088875eac82",
+    "pricing": {
+     "price": 515,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 360,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "GB"
+    ]
+   },
+   {
+    "skuId": "46996756-2d58-4b8b-a84c-731e88dede5f",
+    "pricing": {
+     "price": 597,
+     "currency": "EUR",
+     "discount": 30.0,
+     "finalPrice": 417,
+     "promotionStartDate": "2026-11-17T21:00:00Z",
+     "promotionEndDate": "2026-12-03T20:59:00Z"
+    },
+    "availableCountries": [
+     "CH"
+    ]
+   }
+  ]
+ }
+}

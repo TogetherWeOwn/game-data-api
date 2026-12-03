@@ -53,6 +53,22 @@ describe("reseller products to catalog games", () => {
     expect(Object.fromEntries(mapped)).toEqual({ p: await steam("4231820") });
   });
 
+  it("maps by IGDB id like a Steam id: decisive over titles, never confused with a Steam id", async () => {
+    const dawnwalker = await steam("3751260");
+    await env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('igdb', '4231820', ?)").bind(dawnwalker).run();
+    const mapped = await resolveCatalogGames(env.DB, [
+      { productId: "igdb-only", igdbId: "4231820", title: "Absolum" },
+      { productId: "igdb-and-steam-agree", igdbId: "4231820", steamAppId: "3751260" },
+      { productId: "igdb-and-steam-conflict", igdbId: "4231820", steamAppId: "4231820" },
+      { productId: "igdb-unknown", igdbId: "999999999", title: "Absolum" },
+    ]);
+    expect(Object.fromEntries(mapped)).toEqual({
+      "igdb-only": dawnwalker,
+      "igdb-and-steam-agree": dawnwalker,
+      "igdb-unknown": await gog("1207666"),
+    });
+  });
+
   it("does not match a title another game used before it was renamed", async () => {
     const renamed = await steam("20001");
     await importStoreGames(env.DB, "steam", [{ external_id: "20001", name: "New Title" }]);

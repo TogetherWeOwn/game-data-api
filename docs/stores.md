@@ -13,14 +13,14 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | AllYouPlay | yes | yes | yes | `allyouplay` | have |
 | Amazon (PC digital) | inactive |  | yes | `amazon` | queue STORES-D |
 | Battle.net (Blizzard Shop) | inactive | yes | yes | `battlenet` | have |
-| Discover Games Store |  |  | yes | `discover` | queue STORES-D |
+| Discover Games Store |  |  | yes | `discover` | have |
 | DLGamer | inactive | yes |  | `dlgamer` | no route³ |
 | DreamGame | yes | yes | yes | `dreamgame` | have (USD only²) |
 | EA app / EA Store (was Origin) | inactive | yes | yes | `ea` | have |
 | Epic Games Store | yes | yes | yes | `epic` | have |
 | Fanatical | yes | yes | yes | `fanatical` | have |
 | FireFlower Games |  | yes |  | `fireflower` | queue STORES-D |
-| Fortuna Digital |  | yes | yes | `fortuna` | queue STORES-D |
+| Fortuna Digital |  | yes | yes | `fortuna` | have |
 | 2Game | inactive |  |  | `2game` | have |
 | GameBillet | yes | yes | yes | `gamebillet` | have (USD only; timed sales and full prices¹³) |
 | GamersGate | yes | yes | yes | `gamersgate` | have (USD only¹²) |
@@ -38,7 +38,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | JoyBuggy |  | yes | yes | `joybuggy` | have (US, worldwide and North American keys⁵) |
 | MacGameStore |  | yes |  | `macgamestore` | have (home line, USD, genre listings⁹) |
 | Microsoft Store / Xbox |  | yes | yes | `xbox` | have |
-| Muve |  | yes |  | `muve` | queue STORES-D |
+| Muve |  | yes |  | `muve` | have |
 | Newegg |  | yes | yes | `newegg` | have (home line, sold by Newegg¹⁰) |
 | Nintendo eShop |  |  | yes | `eshop` | have |
 | Nuuvem |  | yes | yes | `nuuvem` | have (BR, US⁸) |

@@ -3,8 +3,8 @@ import { searchName, TITLE_SLUG_MAX, titleSlug } from "../catalog/model";
 
 /**
  * What a reseller tells us about one of its products that can tie it to a catalog game. IGDB has
- * no ids for resellers (GMG, 2Game), so the bridge is the Steam app id the reseller lists, then
- * the game's current title. Several hints for one product are pooled.
+ * no ids for resellers (GMG, 2Game), so the bridge is the Steam app id or IGDB id the reseller
+ * lists, then the game's current title. Several hints for one product are pooled.
  */
 export type { CatalogHint };
 
@@ -27,9 +27,11 @@ async function rows(db: D1Database, sql: string, keys: string[]): Promise<Row[]>
   return found;
 }
 
-const STEAM_SQL = `SELECT ids.external_id AS key, ids.game_id AS game_id
+const idSql = (provider: "steam" | "igdb") => `SELECT ids.external_id AS key, ids.game_id AS game_id
   FROM json_each(?) AS keys
-  JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = keys.value`;
+  JOIN game_external_ids AS ids ON ids.provider = '${provider}' AND ids.external_id = keys.value`;
+const STEAM_SQL = idSql("steam");
+const IGDB_SQL = idSql("igdb");
 // Current title or current slug only: a renamed game keeps its old slug in game_slugs, and that
 // old name may now belong to a different game. Merged records stay eligible (a store record
 // merged into a differently named game still identifies it); every hit is resolved through
@@ -90,25 +92,37 @@ function only(games: Set<string>): string | undefined {
   return games.size === 1 ? [...games][0] : undefined;
 }
 
+/** Store ids for one provider's matches, so a Steam app id and an IGDB id never collide. */
+function prefixed(prefix: string, found: Matches): Matches {
+  return {
+    games: new Map([...found.games].map(([key, games]) => [`${prefix}${key}`, games])),
+    found: new Set([...found.found].map((key) => `${prefix}${key}`)),
+  };
+}
+
 /**
- * Product id → catalog game id, for products whose evidence points at exactly one game. Steam
- * evidence decides when the catalog knows any of the product's Steam ids; conflicting Steam ids,
- * or one whose merge chain never ends, leave the product unmapped rather than falling back to
- * titles. The rest stay unmapped.
+ * Product id → catalog game id, for products whose evidence points at exactly one game. Id
+ * evidence (Steam app ids, IGDB ids) decides when the catalog knows any of the product's ids;
+ * conflicting ids, or one whose merge chain never ends, leave the product unmapped rather than
+ * falling back to titles. The rest stay unmapped.
  */
 export async function resolveCatalogGames(db: D1Database, hints: readonly CatalogHint[]): Promise<Map<string, string>> {
-  const products = new Map<string, { steam: Set<string>; titles: Set<string>; exact: boolean }>();
+  const products = new Map<string, { ids: Set<string>; titles: Set<string>; exact: boolean }>();
   for (const hint of hints) {
-    const product = products.get(hint.productId) ?? { steam: new Set(), titles: new Set(), exact: false };
+    const product = products.get(hint.productId) ?? { ids: new Set(), titles: new Set(), exact: false };
     if (hint.exactTitle) product.exact = true;
-    if (hint.steamAppId) product.steam.add(hint.steamAppId);
+    if (hint.steamAppId) product.ids.add(`steam:${hint.steamAppId}`);
+    if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
     if (hint.title && searchName(hint.title)) product.titles.add(hint.title);
     products.set(hint.productId, product);
   }
   const all = [...products.values()];
-  const steam = await matches(db, STEAM_SQL, all.flatMap((product) => [...product.steam]));
-  // Any Steam id the catalog knows is decisive, even when its merge chain is broken.
-  const needTitles = all.filter((product) => ![...product.steam].some((id) => steam.found.has(id)));
+  const wanted = (prefix: string) => all.flatMap((product) => [...product.ids].filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)));
+  const steam = prefixed("steam:", await matches(db, STEAM_SQL, wanted("steam:")));
+  const igdb = prefixed("igdb:", await matches(db, IGDB_SQL, wanted("igdb:")));
+  const ids: Matches = { games: new Map([...steam.games, ...igdb.games]), found: new Set([...steam.found, ...igdb.found]) };
+  // Any id the catalog knows is decisive, even when its merge chain is broken.
+  const needTitles = all.filter((product) => ![...product.ids].some((id) => ids.found.has(id)));
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
   const byName = await matches(db, NAME_SQL, titles.map((title) => searchName(title)));
   // Titles like "大神" have no slug; they still match by name.
@@ -129,10 +143,10 @@ export async function resolveCatalogGames(db: D1Database, hints: readonly Catalo
 
   const mapped = new Map<string, string>();
   for (const [productId, product] of products) {
-    const knownSteam = [...product.steam].filter((id) => steam.found.has(id));
-    if (knownSteam.some((id) => !steam.games.has(id))) continue;
-    const candidates = knownSteam.length > 0
-      ? new Set([...product.steam].flatMap((id) => [...(steam.games.get(id) ?? [])]))
+    const knownIds = [...product.ids].filter((id) => ids.found.has(id));
+    if (knownIds.some((id) => !ids.games.has(id))) continue;
+    const candidates = knownIds.length > 0
+      ? new Set(knownIds.flatMap((id) => [...(ids.games.get(id) ?? [])]))
       : new Set([...product.titles].flatMap((title) => titleGames(title, product.exact)));
     const game = only(candidates);
     if (game !== undefined) mapped.set(productId, game);

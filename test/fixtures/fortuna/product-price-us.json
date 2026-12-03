@@ -1,0 +1,9 @@
+{
+ "sku_id": "fc96ae79-030a-4dc6-99e1-285bdab3558a",
+ "base_srp": 34.99,
+ "discounted_srp": 31.491,
+ "discount_rate": 10,
+ "currency_code": "USD",
+ "stripe_price_id": null,
+ "isFallback": false
+}

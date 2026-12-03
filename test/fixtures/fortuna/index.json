@@ -1,0 +1,72 @@
+{
+ "nbHits": 660,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 1000,
+ "hits": [
+  {
+   "title": "Edge of Memories",
+   "product_category": "base_game",
+   "slug": "edge-of-memories",
+   "is_active": true,
+   "in_stock": true,
+   "objectID": "064f938a-c175-498b-8697-f255732dbc21"
+  },
+  {
+   "title": "Xion Leak",
+   "product_category": "base_game",
+   "slug": "xion-leak",
+   "is_active": true,
+   "in_stock": true,
+   "objectID": "050f68d5-fcf2-46b4-bb05-49765402923d"
+  },
+  {
+   "title": "Drillbound",
+   "product_category": "base_game",
+   "slug": "drillbound",
+   "is_active": true,
+   "in_stock": true,
+   "objectID": "7b43a44d-dfad-4b26-b86b-a3322f506776"
+  },
+  {
+   "title": "Imperial Grace - Guidebook",
+   "product_category": "base_game",
+   "slug": "imperial-grace-guidebook",
+   "is_active": true,
+   "in_stock": true,
+   "objectID": "12c407a3-2599-430e-a750-272f693f7eff"
+  },
+  {
+   "title": "Geo-Political Simulator 2027 Edition",
+   "product_category": "base_game",
+   "slug": "geo-political-simulator-2027-edition",
+   "is_active": true,
+   "in_stock": true,
+   "objectID": "6ba331c6-29cb-4bd2-878f-369662d1e758"
+  },
+  {
+   "title": "REKA",
+   "product_category": "base_game",
+   "slug": "buy-reka-pc-steam",
+   "is_active": true,
+   "in_stock": true,
+   "objectID": "cbed4564-9a98-4301-9298-99d07874ee1d"
+  },
+  {
+   "title": "SCUM Base Building Decor Pack",
+   "product_category": "dlc",
+   "slug": "scum-base-building-decor-pack",
+   "is_active": true,
+   "in_stock": false,
+   "objectID": "ff58eafa-736e-4904-9eee-d4e2d64cd268"
+  },
+  {
+   "title": "The Awakener: Forgotten Oath",
+   "product_category": "base_game",
+   "slug": "the-awakener-forgotten-oath",
+   "is_active": true,
+   "in_stock": false,
+   "objectID": "70e988d4-32f8-4da1-a943-aac4844da0b4"
+  }
+ ]
+}
