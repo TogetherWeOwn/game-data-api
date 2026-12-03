@@ -492,3 +492,44 @@ describe("GOG page integrity", () => {
     expect(outcome.failures).toEqual(["1003: missing from the price API"]);
   });
 });
+
+describe("round-3 follow-ups", () => {
+  it("keeps a newer slug when an older read arrives late", async () => {
+    const { env: queued } = capturingEnv();
+    const renamed = structuredClone(gamePage1);
+    renamed.products[0].slug = "heroes_3_complete";
+    await refreshListingEntry(queued, gogAdapter, firstPage(t0 + HOUR_MS), respond({ "*": renamed }), () => t0 + HOUR_MS);
+    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0);
+    const slug = await env.DB.prepare("SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'").first("slug");
+    expect(slug).toBe("heroes_3_complete");
+  });
+
+  it("reads product details again when a listing clears a stored sale end", async () => {
+    const { env: queued, sent } = capturingEnv();
+    const onSale = { ...priced("a", 999), saleEndsAt: t0 + DAY_MS };
+    await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, JSON.stringify({ rejected: [], offers: [onSale] })), () => t0);
+    sent.length = 0;
+    const cleared = { ...priced("a", 999), saleEndsAt: null };
+    const later = { ...fakeMessage(), sweepAt: t0 + HOUR_MS };
+    await refreshListingEntry(queued, fakeAdapter, later, status(200, JSON.stringify({ rejected: [], offers: [cleared] })), () => t0 + HOUR_MS);
+    expect(sent).toEqual([expect.objectContaining({ kind: "price.detail", entry: expect.objectContaining({ key: "fake:detail:a" }) })]);
+  });
+
+  it("merges a failed read's follow-ups with its retry's instead of keeping only the first", async () => {
+    let fail = true;
+    const sent: { entry: { key: string } }[] = [];
+    const queue = {
+      sendBatch: async (batch: { body: { entry: { key: string } } }[]) => {
+        if (fail) throw new Error("queue unavailable");
+        sent.push(...batch.map((m) => m.body));
+      },
+    };
+    const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
+    const first = JSON.stringify({ rejected: [], offers: [priced("a", 999)] });
+    await expect(refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, first), () => t0)).rejects.toThrow("queue unavailable");
+    fail = false;
+    const second = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 500)] });
+    await refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, second), () => t0 + 60_000);
+    expect(sent.map((m) => m.entry.key).sort()).toEqual(["fake:detail:a", "fake:detail:b"]);
+  });
+});

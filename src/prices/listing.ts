@@ -201,7 +201,7 @@ export async function refreshListingEntry(
   }
   if (region.code === adapter.regions[0]?.code) {
     // Slugs are store-wide: kept from one region, before prices, so a retry rewrites them too.
-    await recordSlugs(db, adapter.store, parsed.offers);
+    await recordSlugs(db, adapter.store, parsed.offers, fetchedAt);
   }
 
   // Follow-up work is written down before the prices commit, so a failed send cannot lose it:
@@ -213,10 +213,19 @@ export async function refreshListingEntry(
     const details = detailRequest ? (await changedCandidates(db, adapter.store, region.code, parsed.offers)).map((id) => detailRequest(id, region)) : [];
     const next = parsed.next ?? [];
     if (next.length > 0 || details.length > 0) {
-      // The first read of this page in this sweep decides its follow-ups; redeliveries reuse them.
+      // Merged into any unsent payload of this page and sweep: an earlier read that failed before
+      // committing keeps its intents, and this read adds its own.
+      const pending = await db
+        .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
+        .bind(dispatchName)
+        .first<string>("payload");
+      const merged = mergePlanned(pending === null ? null : (JSON.parse(pending) as Planned), { next, details });
       await db
-        .prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO NOTHING")
-        .bind(dispatchName, JSON.stringify({ next, details }), fetchedAt)
+        .prepare(
+          `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
+           ON CONFLICT (name) DO UPDATE SET payload = excluded.payload WHERE listing_dispatch.sent_at IS NULL`,
+        )
+        .bind(dispatchName, JSON.stringify(merged), fetchedAt)
         .run();
     }
   }
@@ -244,7 +253,7 @@ export async function refreshListingEntry(
       .bind(dispatchName, fetchedAt)
       .first<string>("payload");
     if (claim !== null && message.kind === "price.listing") {
-      const planned = JSON.parse(claim) as { next: PlanEntry[]; details: PlanEntry[] };
+      const planned = JSON.parse(claim) as Planned;
       outcome.next = planned.next;
       outcome.details = planned.details;
       if (adapter.fetchStep === "direct") {
@@ -284,6 +293,18 @@ export async function refreshListingEntry(
   return outcome;
 }
 
+interface Planned {
+  next: PlanEntry[];
+  details: PlanEntry[];
+}
+
+/** Union by entry key; the newer read's entry wins for a key both have. */
+function mergePlanned(older: Planned | null, newer: Planned): Planned {
+  if (older === null) return newer;
+  const union = (a: PlanEntry[], b: PlanEntry[]) => [...new Map([...a, ...b].map((entry) => [entry.key, entry])).values()];
+  return { next: union(older.next, newer.next), details: union(older.details, newer.details) };
+}
+
 /**
  * Products on this page whose state differs from what is stored: the detail reads to make. A
  * superset is fine (an extra product page read), so the sale end, which core resolves at commit,
@@ -305,7 +326,8 @@ async function changedCandidates(db: D1Database, store: string, region: string, 
       if (key === undefined) return true;
       if (offer.status !== "priced") return key !== offer.status;
       if (!key.startsWith(stateKey({ ...offer, saleEndsAt: null }))) return true;
-      return offer.saleEndsAt != null && key !== stateKey(offer);
+      // A reported end, including an explicit "no end" (null), must match; an unreported one may not.
+      return offer.saleEndsAt !== undefined && key !== stateKey(offer);
     })
     .map((offer) => offer.productId);
 }
@@ -314,14 +336,16 @@ async function changedCandidates(db: D1Database, store: string, region: string, 
  * Keeps the store's URL slug for every product on the page (adapters validate the format). The
  * upsert writes only when a slug is new or changed, so a re-read costs reads, not writes.
  */
-async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[]): Promise<void> {
+async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], observedAt: number): Promise<void> {
   const slugs = offers.filter((offer) => offer.meta?.slug);
   if (slugs.length === 0) return;
+  // Only a newer observation may change a slug, so a delayed older read cannot undo a rename.
   const upsert = db.prepare(
-    `INSERT INTO store_product_slug (store, product_id, slug) VALUES (?1, ?2, ?3)
-     ON CONFLICT (store, product_id) DO UPDATE SET slug = excluded.slug WHERE slug <> excluded.slug`,
+    `INSERT INTO store_product_slug (store, product_id, slug, observed_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (store, product_id) DO UPDATE SET slug = excluded.slug, observed_at = excluded.observed_at
+     WHERE store_product_slug.observed_at < excluded.observed_at AND store_product_slug.slug <> excluded.slug`,
   );
-  await db.batch(slugs.map((offer) => upsert.bind(store, offer.productId, offer.meta!.slug!)));
+  await db.batch(slugs.map((offer) => upsert.bind(store, offer.productId, offer.meta!.slug!, observedAt)));
 }
 
 export interface CanaryState {

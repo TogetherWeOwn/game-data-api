@@ -20,6 +20,8 @@ CREATE TABLE store_product_slug (
   store TEXT NOT NULL,
   product_id TEXT NOT NULL,
   slug TEXT NOT NULL,
+  -- Fetch time of the read that set the slug: only newer reads may change it.
+  observed_at INTEGER NOT NULL,
   PRIMARY KEY (store, product_id)
 ) STRICT, WITHOUT ROWID;
 
