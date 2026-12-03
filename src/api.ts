@@ -25,12 +25,14 @@ import {
 import {
   accessFor,
   billingChangeFor,
+  billingConfig,
   checkoutEnabled,
   fetchSubscription,
   createCheckoutSession,
+  expireCheckoutSession,
   parseSignatureHeader,
+  stripeMode,
   verifyStripeSignature,
-  type BillingConfig,
   type StripeEvent,
 } from "./billing";
 import type { WorkerEnv } from "./env";
@@ -42,22 +44,16 @@ import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
+import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
 
-function billingConfig(env: WorkerEnv): BillingConfig {
-  return {
-    secretKey: env.STRIPE_SECRET_KEY,
-    webhookSecret: env.STRIPE_WEBHOOK_SECRET,
-    prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
-  };
-}
 
 /**
  * Pushes an account's limits and status to its limiter. Best effort: if this fails, the
  * next refill carries the same revision from D1 and the limiter adopts it then.
  */
-async function syncLimiter(env: WorkerEnv, account: AccountRow): Promise<void> {
+export async function syncLimiter(env: WorkerEnv, account: AccountRow): Promise<void> {
   try {
     await limiterStub(env, account.id).configure({ limits: limitsOf(account), status: account.status, revision: account.revision });
   } catch {
@@ -131,7 +127,12 @@ async function health(c: BaseContext): Promise<Response> {
   }
 }
 
-async function getUsage(c: RouteContext): Promise<Response> {
+/**
+ * Throttle for routes that skip the quota lease (usage, checkout): the limiter's
+ * per-account read budget, then a direct D1 check of the key. A customer who used up the
+ * month's quota can still see usage and upgrade.
+ */
+async function managementGate(c: RouteContext) {
   const { principal, env } = c;
   const snapshot = await limiterStub(env, principal.accountId).usage(
     principal.keyId,
@@ -145,13 +146,19 @@ async function getUsage(c: RouteContext): Promise<Response> {
   }
   if (snapshot.limited) {
     const retryAfter = String(Math.max(1, Math.ceil(snapshot.limited.retryAfterMs / 1000)));
-    throw new HttpError(429, "rate_limited", "Too many usage reads; try again shortly", { "Retry-After": retryAfter });
+    throw new HttpError(429, "rate_limited", "Too many usage or checkout requests; try again shortly", { "Retry-After": retryAfter });
   }
   // After the read throttle, check D1 directly: a cached principal may predate a revoke or
   // suspension whose limiter update failed.
   if (!(await keyIsActive(env.DB, principal.keyId))) {
     throw new HttpError(401, "api_key_revoked", "This API key is no longer active", { "WWW-Authenticate": 'Bearer realm="game-data-api"' });
   }
+  return snapshot;
+}
+
+async function getUsage(c: RouteContext): Promise<Response> {
+  const { principal, env } = c;
+  const snapshot = await managementGate(c);
   const analyticsConfig = { accountId: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET };
   let breakdown: unknown = { available: analyticsConfigured(analyticsConfig) };
   if (c.url.searchParams.get("breakdown") === "true") {
@@ -175,6 +182,8 @@ async function getUsage(c: RouteContext): Promise<Response> {
 }
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
+/** Stripe's minimum Checkout lifetime; an open session blocks a second one until then. */
+const CHECKOUT_TTL_SECONDS = 30 * 60;
 
 async function handleWebhook(c: BaseContext): Promise<Response> {
   const config = billingConfig(c.env);
@@ -201,9 +210,10 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   ) {
     throw new HttpError(400, "invalid_event", "Webhook payload is not a Stripe event");
   }
-  if (event.livemode !== false) {
-    // Live money is off: a live event is acknowledged and ignored, never applied.
-    return json({ received: true, applied: false, reason: "live_mode_disabled" });
+  const mode = stripeMode(config);
+  if (!mode || event.livemode !== (mode === "live")) {
+    // Events of the other mode (or with billing off) are acknowledged, never applied.
+    return json({ received: true, applied: false, reason: event.livemode === true ? "live_mode_disabled" : "mode_mismatch" });
   }
   const change = billingChangeFor(config, event);
   if (change.kind === "ignore") return json({ received: true, applied: false });
@@ -302,6 +312,7 @@ function parseGrace(body: Record<string, unknown>): number {
 
 export const routes: Route[] = [
   ...siteRoutes,
+  ...portalRoutes({ syncLimiter }),
   ...catalogRoutes,
   ...globalRoutes,
   imageRoute,
@@ -368,7 +379,9 @@ export const routes: Route[] = [
     method: "POST",
     pattern: "/v1/billing/checkout",
     auth: "key",
+    quota: false,
     handler: async (c) => {
+      await managementGate(c);
       const body = await readJsonObject(c.request);
       const config = billingConfig(c.env);
       if (!checkoutEnabled(config)) throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
@@ -377,6 +390,20 @@ export const routes: Route[] = [
       // One subscription per account: plan changes go through that subscription, so a
       // delayed Checkout can never replace a newer one.
       if (account.stripe_subscription_id) throw new HttpError(409, "subscription_exists", "This account already has a subscription");
+      // One open Checkout per account: a second request gets the open one back, so two
+      // sessions can never both take payment for one account.
+      const db = c.env.DB;
+      const openSession = () =>
+        db
+          .prepare(
+            `SELECT id, url FROM checkout_sessions WHERE account_id = ? AND completed_at IS NULL
+               AND url IS NOT NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
+          )
+          .bind(account.id, Math.floor(Date.now() / 1000) + 60)
+          .first<{ id: string; url: string }>();
+      const open = await openSession();
+      if (open) return json({ checkoutUrl: open.url, sessionId: open.id, reused: true });
+      const expiresAt = Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SECONDS;
       const session = await createCheckoutSession(config, {
         accountId: account.id,
         stripeCustomerId: account.stripe_customer_id,
@@ -384,16 +411,28 @@ export const routes: Route[] = [
         plan: body.plan,
         successUrl: body.successUrl,
         cancelUrl: body.cancelUrl,
+        expiresAt,
       });
       const now = new Date().toISOString();
-      await c.env.DB.batch([
-        c.env.DB
-          .prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES (?, ?, ?, ?, ?)")
-          .bind(session.sessionId, account.id, session.plan, session.priceId, now),
-        c.env.DB
+      const [insert] = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at)
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE account_id = ?
+               AND completed_at IS NULL AND url IS NOT NULL AND expires_at > ?)`,
+          )
+          .bind(session.sessionId, account.id, session.plan, session.priceId, now, session.url, expiresAt, account.id, Math.floor(Date.now() / 1000)),
+        db
           .prepare("UPDATE accounts SET stripe_customer_id = ?, updated_at = ? WHERE id = ? AND stripe_customer_id IS NULL")
           .bind(session.customerId, now, account.id),
       ]);
+      if (insert.meta.changes !== 1) {
+        // A parallel request opened one first: withdraw ours and hand back that one.
+        await expireCheckoutSession(config, session.sessionId);
+        const winner = await openSession();
+        if (!winner) throw new HttpError(409, "checkout_pending", "A checkout is already being opened. Try again.");
+        return json({ checkoutUrl: winner.url, sessionId: winner.id, reused: true });
+      }
       return json({ checkoutUrl: session.url, sessionId: session.sessionId }, 201);
     },
   },

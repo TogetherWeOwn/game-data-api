@@ -28,13 +28,28 @@ export interface WorkerEnv {
   CF_ANALYTICS_TOKEN?: string;
   /** Secret: SHA-256 hex of the operator token for /v1/admin. Unset disables admin routes. */
   ADMIN_TOKEN_SHA256?: string;
-  /** Secret: Stripe TEST secret key (sk_test_/rk_test_). Live keys are refused in code. */
+  /**
+   * Secret: Stripe secret key. `sk_test_`/`rk_test_` everywhere; `sk_live_`/`rk_live_` is
+   * accepted only on production (KEY_ENV=live), which turns on live billing.
+   */
   STRIPE_SECRET_KEY?: string;
-  /** Secret: Stripe webhook signing secret (whsec_). */
+  /** Secret: Stripe webhook signing secret (whsec_) of the endpoint in the key's mode. */
   STRIPE_WEBHOOK_SECRET?: string;
+  /** Secrets: Stripe price ids per plan, in the key's mode. */
   STRIPE_PRICE_STARTER?: string;
   STRIPE_PRICE_PRO?: string;
   STRIPE_PRICE_BUSINESS?: string;
+  /** Workers rate limit on signup and sign-in link requests, per client IP. */
+  SIGNUP_LIMITER?: RateLimit;
+  /** Cloudflare Email Service binding for signup links (production). */
+  SIGNUP_EMAIL?: SendEmail;
+  /** Sender address for signup links, on a domain onboarded to Email Service. */
+  EMAIL_FROM?: string;
+  /**
+   * How signup links reach the visitor: `email`, or `response` (shown on the page, for
+   * test-key environments only; refused in code when KEY_ENV=live). Unset closes signup.
+   */
+  SIGNUP_DELIVERY?: "email" | "response";
   /** Secret: signs ingest work tickets. Worker only; collectors never hold it. */
   INGEST_TICKET_SECRET?: string;
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */

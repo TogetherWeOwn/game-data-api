@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  assertTestModeKey,
   accessFor,
   billingChangeFor,
   checkoutEnabled,
+  stripeMode,
   fetchSubscription,
   parseSignatureHeader,
   stripeHttp,
@@ -36,12 +36,20 @@ async function sendEvent(event: Record<string, unknown>, signature?: string) {
 
 const config: BillingConfig = { secretKey: "sk_test_abc123", webhookSecret: SECRET, prices: { starter: "price_s", pro: "price_p" } };
 
-describe("Stripe test mode guard", () => {
-  it("accepts only test secret keys", () => {
-    expect(() => assertTestModeKey("sk_test_abc")).not.toThrow();
-    expect(() => assertTestModeKey("rk_test_abc")).not.toThrow();
-    for (const live of ["sk_live_abc", "rk_live_abc", "pk_test_abc", ""]) expect(() => assertTestModeKey(live)).toThrow();
+describe("Stripe mode guard", () => {
+  it("accepts only keys of the environment's one mode", () => {
+    expect(stripeMode({ secretKey: "sk_test_abc" })).toBe("test");
+    expect(stripeMode({ secretKey: "rk_test_abc", mode: "test" })).toBe("test");
+    for (const key of ["sk_live_abc", "rk_live_abc", "pk_test_abc", "", undefined]) expect(stripeMode({ secretKey: key })).toBeNull();
+    expect(stripeMode({ secretKey: "sk_live_abc", mode: "live" })).toBe("live");
+    expect(stripeMode({ secretKey: "rk_live_abc", mode: "live" })).toBe("live");
+    // Production is live-only: a test key there is refused too.
+    expect(stripeMode({ secretKey: "sk_test_abc", mode: "live" })).toBeNull();
+    expect(stripeMode({ secretKey: "pk_live_abc", mode: "live" })).toBeNull();
     expect(checkoutEnabled({ ...config, secretKey: "sk_live_abc" })).toBe(false);
+    expect(checkoutEnabled({ ...config, secretKey: "sk_live_abc", mode: "live" })).toBe(true);
+    // Checkout stays closed without a webhook secret: payments could not be fulfilled.
+    expect(checkoutEnabled({ ...config, webhookSecret: undefined })).toBe(false);
     expect(checkoutEnabled({ ...config, secretKey: undefined })).toBe(false);
     expect(checkoutEnabled(config)).toBe(true);
   });

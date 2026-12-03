@@ -145,7 +145,7 @@ const CALLER_ACTIVE = `EXISTS (SELECT 1 FROM api_keys c JOIN accounts a ON a.id 
  * Keys counted against the cap: usable keys that are not a rotated key in its grace period
  * (that one is replaced by its successor, which is counted). Binds: account id, now.
  */
-const CAPPED_KEYS = `(SELECT count(*) FROM api_keys WHERE account_id = ? AND status = 'active'
+export const CAPPED_KEYS = `(SELECT count(*) FROM api_keys WHERE account_id = ? AND status = 'active'
   AND rotated_to IS NULL AND (expires_at IS NULL OR expires_at > ?))`;
 
 /** Who is changing credentials: a customer key (checked in the write) or an operator. */

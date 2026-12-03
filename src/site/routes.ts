@@ -1,10 +1,16 @@
+import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
 import type { BaseContext, Route } from "../routes";
+import { signupDelivery } from "../signup";
 import { assetResponse, SITE_CSS } from "./assets";
 import { docsPage } from "./docs";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
 
-/** Self-serve signup and Stripe prices are not wired on this deployment yet. */
-const PRICING: PricingOptions = { amounts: {}, selfServe: false };
+/** Signup and Checkout availability, and display prices read from Stripe (cached). */
+async function pricing(c: BaseContext): Promise<PricingOptions> {
+  const config = billingConfig(c.env);
+  const checkout = checkoutEnabled(config);
+  return { amounts: checkout ? await planAmounts(config) : {}, selfServe: signupDelivery(c.env) !== null, checkout };
+}
 
 const get = (pattern: string, handler: (c: BaseContext) => Response | Promise<Response>): Route => ({
   method: "GET",
@@ -15,8 +21,8 @@ const get = (pattern: string, handler: (c: BaseContext) => Response | Promise<Re
 
 /** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
-  get("/", (c) => landingPage(c.url.origin, PRICING)),
-  get("/pricing", () => pricingPage(PRICING)),
+  get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
+  get("/pricing", async (c) => pricingPage(await pricing(c))),
   get("/docs", (c) => docsPage(c.url.origin)),
   get("/about", () => aboutPage()),
   get("/contact", () => contactPage()),

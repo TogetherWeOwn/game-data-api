@@ -52,7 +52,7 @@ const SITE_HEADERS: Record<string, string> = {
     "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
+  "Referrer-Policy": "same-origin",
 };
 
 export interface PageOptions {
@@ -70,6 +70,7 @@ export interface PageOptions {
 const NAV: readonly [string, string][] = [
   ["/pricing", "Pricing"],
   ["/docs", "Docs"],
+  ["/dashboard", "Dashboard"],
 ];
 
 export function page(options: PageOptions, body: SafeHtml): Response {
@@ -93,7 +94,7 @@ export function page(options: PageOptions, body: SafeHtml): Response {
     <a class="brand" href="/">Game Data API</a>
     <nav aria-label="Main">${nav}</nav>
   </header>
-  <main id="main">
+  <main id="main" tabindex="-1">
 ${body}
   </main>
   <footer class="site-footer">
