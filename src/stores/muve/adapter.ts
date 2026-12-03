@@ -1,7 +1,7 @@
 import { decimalTextToMinor } from "../../prices/money";
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region } from "../../prices/types";
 import { HOUR_MS, isRecord, parseJson } from "../shared";
-import { parseMuve } from "./parse";
+import { parseMuve, parseMuveListing } from "./parse";
 import { MUVE_PRODUCT_ID, MUVE_REGIONS, muveEntryKind, muveListingEntry, muveProductUrl } from "./plan";
 
 /** 2,309 PC games were in stock in Germany on 2026-12-03. */
@@ -32,8 +32,8 @@ export async function muveCanary(read: (entry: PlanEntry) => Promise<string>, no
   const de = MUVE_REGIONS[0];
   const failures: string[] = [];
   const body = await read(muveListingEntry(de));
-  const page = parseMuve(body, de, muveListingEntry(de), "page", 1);
-  if (page.total === undefined || page.total < CANARY_MIN_LISTED) failures.push(`only ${String(page.total)} PC games in stock`);
+  const page = parseMuveListing(body, de, muveListingEntry(de), 1);
+  if (page.listed === undefined || page.listed < CANARY_MIN_LISTED) failures.push(`only ${String(page.listed)} PC games in stock`);
   if (page.rejected.length > 0) failures.push(`listing: ${page.rejected.length} rejected: ${page.rejected[0].reason}`);
   const pricesEntry = page.next?.find((entry) => muveEntryKind(entry.key).kind === "prices");
   if (pricesEntry === undefined) return { failures: [...failures, "no products to price"], storeCalls: 1, productsChecked: 0 };

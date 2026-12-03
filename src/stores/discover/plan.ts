@@ -4,6 +4,8 @@ export const DISCOVER_ORIGIN = "https://www.discover.games";
 /** The storefront's own catalog API (Whalepass, the store's operator). */
 const API = "https://player-api.whalepass.gg";
 export const DISCOVER_PAGE_SIZE = 100;
+/** ~9 pages on 2026-12-03; this stops a runaway count. */
+export const DISCOVER_MAX_PAGES = 50;
 
 /**
  * EUR only. The listing prices every card from the store's default region and converts other

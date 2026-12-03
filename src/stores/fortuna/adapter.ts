@@ -7,6 +7,8 @@ import { FORTUNA_PRODUCT_ID, FORTUNA_REGIONS, fortunaEntryKind, fortunaIndexEntr
 const CANARY_MIN_INDEXED = 300;
 /** A first US batch priced 99 of 100 titles on 2026-12-03. */
 const CANARY_MIN_PRICED = 50;
+/** Share of the first US batch's titles the store must answer (99% on 2026-12-03). */
+const CANARY_MIN_ANSWERED_SHARE = 0.8;
 
 /**
  * Live canary (pipeline §3a), three store calls: the catalog index, the US price batch of its
@@ -19,13 +21,19 @@ export async function fortunaCanary(read: (entry: PlanEntry) => Promise<string>)
   const failures: string[] = [];
   const index = parseFortunaIndex(await read(fortunaIndexEntry(us)), us, fortunaIndexEntry(us));
   const batch = index.next?.find((entry) => fortunaEntryKind(entry.key).kind === "prices");
-  if (index.total === undefined || index.total < CANARY_MIN_INDEXED) failures.push(`only ${String(index.total)} products indexed`);
+  if (index.listed === undefined || index.listed < CANARY_MIN_INDEXED) failures.push(`only ${String(index.listed)} products indexed`);
   if (index.rejected.length > 0) failures.push(`index: ${index.rejected.length} rejected: ${index.rejected[0].reason}`);
   if (batch === undefined) return { failures: [...failures, "no titles to price"], storeCalls: 1, productsChecked: 0 };
 
   const prices = parseFortunaPrices(await read(batch), us, batch);
   const priced = prices.offers.filter((offer): offer is PricedOffer => offer.status === "priced");
   if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced products in the first batch`);
+  // A sweep cannot tell a title the store does not sell here from one a cut answer dropped, so the
+  // canary holds the US batch, which leaves out almost nothing, to a floor.
+  const asked = Object.keys(batch.known ?? {}).length;
+  const missing = prices.offers.filter((offer) => offer.status === "unavailable").length + prices.rejected.filter((entry) => entry.reason === "batch answered empty").length;
+  const answered = asked - missing;
+  if (answered < CANARY_MIN_ANSWERED_SHARE * asked) failures.push(`the first batch answered ${answered} of ${asked} titles`);
   if (prices.rejected.length > 0) failures.push(`batch: ${prices.rejected.length} rejected: ${prices.rejected[0].reason}`);
   const sample = priced.find((offer) => offer.finalMinor < offer.initialMinor) ?? priced[0];
   if (sample === undefined) return { failures, storeCalls: 2, productsChecked: prices.offers.length };

@@ -1,7 +1,7 @@
 import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer } from "../../prices/types";
 import { HOUR_MS } from "../shared";
 import { parseDiscoverListing, parseDiscoverProduct } from "./parse";
-import { DISCOVER_PRODUCT_ID, DISCOVER_REGIONS, discoverListingEntry, discoverProductEntry, discoverProductUrl } from "./plan";
+import { DISCOVER_PAGE_SIZE, DISCOVER_PRODUCT_ID, DISCOVER_REGIONS, discoverListingEntry, discoverProductEntry, discoverProductUrl } from "./plan";
 
 /** The store sold ~820 products in Germany on 2026-12-03. */
 const CANARY_MIN_LISTED = 300;
@@ -24,6 +24,9 @@ export async function discoverCanary(read: (entry: PlanEntry) => Promise<string>
   if (page.total === undefined || page.total < CANARY_MIN_LISTED) failures.push(`only ${String(page.total)} products listed`);
   if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced products on page 0`);
   if (page.rejected.length > 0) failures.push(`${page.rejected.length} rejected: ${page.rejected[0].reason}`);
+  // The sweep reads only the pages page 0 plans: they must cover every product listed.
+  const planned = ((page.next?.length ?? 0) + 1) * DISCOVER_PAGE_SIZE;
+  if (page.total !== undefined && planned < page.total) failures.push(`${page.total} products listed but only ${planned} planned`);
 
   const samples = [...new Set([...priced.filter((offer) => offer.finalMinor < offer.initialMinor), ...priced])].slice(0, CANARY_PRODUCTS);
   for (const sample of samples) {

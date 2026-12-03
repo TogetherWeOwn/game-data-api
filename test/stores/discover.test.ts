@@ -38,6 +38,12 @@ describe("discover listing", () => {
     expect(parsed.rejected).toEqual([{ productId: "mad-metal", reason: "currency USD for EUR" }]);
   });
 
+  it("plans pages from the product count when the page count is missing", () => {
+    const withoutPages = { ...page0, totalPages: undefined };
+    const parsed = parseDiscoverListing(JSON.stringify(withoutPages), de, discoverListingEntry(de), SALE_ENDS - 1);
+    expect(parsed.next).toHaveLength(8);
+  });
+
   it("rejects an unreadable page", () => {
     expect(parseDiscoverListing("{}", de, discoverListingEntry(de), 0).rejected).toEqual([{ productId: "discover:de:page:0", reason: "unreadable listing page" }]);
   });

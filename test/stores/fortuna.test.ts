@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
 import type { PlanEntry, PricedOffer } from "../../src/prices/types";
 import { fortunaAdapter, fortunaCanary } from "../../src/stores/fortuna/adapter";
-import { fortunaShownMajor, parseFortunaIndex, parseFortunaPrices } from "../../src/stores/fortuna/parse";
+import { fortunaShownMinor, parseFortunaIndex, parseFortunaPrices } from "../../src/stores/fortuna/parse";
 import { FORTUNA_REGIONS, fortunaEntryKind, fortunaIndexEntry, fortunaPriceEntry, fortunaProductPriceEntry } from "../../src/stores/fortuna/plan";
 import index from "../fixtures/fortuna/index.json";
 import productPrice from "../fixtures/fortuna/product-price-us.json";
@@ -17,13 +17,17 @@ function batchOf(body: unknown = index) {
 }
 
 describe("fortuna shown amounts", () => {
-  it("rounds a stored sale price the way the storefront formats it", () => {
-    expect(fortunaShownMajor(31.491, "USD")).toBe(31.49);
-    expect(fortunaShownMajor(13.4955, "EUR")).toBe(13.5);
-    expect(fortunaShownMajor(14.99, "USD")).toBe(14.99);
-    expect(fortunaShownMajor(3960.9, "JPY")).toBe(3960);
-    expect(fortunaShownMajor(-1, "USD")).toBeNull();
-    expect(fortunaShownMajor(1, "XXX")).toBeNull();
+  it("rounds a stored sale price the way the storefront's Intl formatting shows it", () => {
+    expect(fortunaShownMinor(31.491, "USD")).toBe(3149);
+    // Half away from zero on the shortest decimal form, which binary 1.035 * 100 would miss.
+    expect(fortunaShownMinor(1.035, "USD")).toBe(104);
+    expect(fortunaShownMinor(13.4955, "EUR")).toBe(1350);
+    expect(fortunaShownMinor(9.9, "USD")).toBe(990);
+    expect(fortunaShownMinor(14.99, "USD")).toBe(1499);
+    expect(fortunaShownMinor(3960.9, "JPY")).toBe(3960);
+    expect(fortunaShownMinor(-1, "USD")).toBeNull();
+    expect(fortunaShownMinor(1e-7, "USD")).toBeNull();
+    expect(fortunaShownMinor(1, "XXX")).toBeNull();
   });
 });
 
@@ -31,7 +35,8 @@ describe("fortuna catalog index", () => {
   it("marks products out of stock unavailable and batches the rest by title", () => {
     const { parsed, batch } = batchOf();
     expect(parsed.rejected).toEqual([]);
-    expect(parsed.total).toBe(660);
+    expect(parsed.listed).toBe(660);
+    expect(parsed).not.toHaveProperty("total");
     expect(parsed.offers).toEqual([
       { productId: "scum-base-building-decor-pack", status: "unavailable", meta: { title: "SCUM Base Building Decor Pack", slug: "scum-base-building-decor-pack", kind: "dlc" } },
       { productId: "the-awakener-forgotten-oath", status: "unavailable", meta: { title: "The Awakener: Forgotten Oath", slug: "the-awakener-forgotten-oath", kind: "game" } },
@@ -45,17 +50,17 @@ describe("fortuna catalog index", () => {
     expect(batch.known?.REKA).toEqual({ id: "buy-reka-pc-steam", title: "REKA", slug: "buy-reka-pc-steam", kind: "game" });
   });
 
-  it("rejects products sharing a title, plans further index pages, and splits batches at 100", () => {
+  it("keeps exact titles, prices no title two products share, plans further pages, and splits batches at 100", () => {
     const hits = Array.from({ length: 150 }, (_, n) => ({ title: `Game ${n}`, slug: `game-${n}`, product_category: "base_game", in_stock: true }));
     hits.push({ title: "Game 0", slug: "game-0-deluxe", product_category: "edition", in_stock: true });
+    hits.push({ title: "Biped 2 ", slug: "biped-2", product_category: "base_game", in_stock: true });
     const { parsed } = batchOf({ hits, page: 0, nbPages: 2, nbHits: 1200 });
-    expect(parsed.rejected).toEqual([
-      { productId: "game-0", reason: "title shared by 2 products" },
-      { productId: "game-0-deluxe", reason: "title shared by 2 products" },
-    ]);
+    expect(parsed.rejected).toEqual([]);
     expect(parsed.next?.map((entry) => entry.key)).toEqual(["fortuna:us:index:1", "fortuna:us:prices:0:0", "fortuna:us:prices:0:1"]);
-    expect(Object.keys(parsed.next![1].known!)).toHaveLength(100);
-    expect(Object.keys(parsed.next![2].known!)).toHaveLength(49);
+    const known = Object.assign({}, ...parsed.next!.slice(1).map((entry) => entry.known));
+    expect(Object.keys(known)).toHaveLength(150);
+    expect(known["Game 0"]).toBeUndefined();
+    expect(known["Biped 2 "]).toEqual({ id: "biped-2", title: "Biped 2", slug: "biped-2", kind: "game" });
   });
 
   it("rejects an unreadable index", () => {
@@ -112,6 +117,11 @@ describe("fortuna canary", () => {
     expect(result.storeCalls).toBe(3);
     // The trimmed fixture holds 5 priced titles, under the live floor.
     expect(result.failures).toEqual(["only 5 priced products in the first batch"]);
+  });
+
+  it("fails when the first batch answers too few of its titles", async () => {
+    const result = await fortunaCanary(reads({ prices: pricesUs.slice(0, 3) }));
+    expect(result.failures).toContain("the first batch answered 3 of 6 titles");
   });
 
   it("fails when the product's own price disagrees with the batch", async () => {

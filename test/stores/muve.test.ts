@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
 import type { PlanEntry } from "../../src/prices/types";
 import { muveAdapter, muveCanary } from "../../src/stores/muve/adapter";
-import { parseMuve } from "../../src/stores/muve/parse";
+import { parseMuve, parseMuveListing } from "../../src/stores/muve/parse";
 import { MUVE_REGIONS, muveEntryKind, muveListingEntry } from "../../src/stores/muve/plan";
 import page1 from "../fixtures/muve/page1-de.json";
 import prices from "../fixtures/muve/prices-de.json";
@@ -17,16 +17,18 @@ function pricesEntry(): PlanEntry {
 
 describe("muve listing", () => {
   it("plans the other pages and one price read for the page's skus", () => {
-    const parsed = parseMuve(JSON.stringify(page1), de, muveListingEntry(de), "page", 1);
-    expect(parsed.offers).toEqual([]);
+    const parsed = parseMuveListing(JSON.stringify(page1), de, muveListingEntry(de), 1);
+    // Shown without a final price: not sold in Germany.
+    expect(parsed.offers).toEqual([{ productId: "6080", status: "unavailable", meta: { title: "Hunter’s Trophy 2 Australia", slug: page1.data[5].url_key } }]);
     expect(parsed.rejected).toEqual([]);
-    expect(parsed.total).toBe(2309);
+    expect(parsed.listed).toBe(2309);
+    expect(parsed).not.toHaveProperty("total");
     const keys = parsed.next!.map((entry) => entry.key);
     expect(keys).toHaveLength(24);
     expect(keys.slice(0, 2)).toEqual(["muve:de:page:2", "muve:de:page:3"]);
     expect(keys.at(-1)).toBe("muve:de:prices:1");
     const entry = pricesEntry();
-    expect(new URL(entry.url).searchParams.getAll("sku[]").sort()).toEqual(["2202076", "2267440", "2274328", "6080", "78501", "78502"]);
+    expect(new URL(entry.url).searchParams.getAll("sku[]").sort()).toEqual(["2202076", "2267440", "2274328", "78501", "78502"]);
     expect(entry.known?.["2274328"]).toEqual({ id: "2274328", title: "Deep Rock Galactic", slug: page1.data[2].url_key });
     expect(muveListingEntry(de).url).toContain("on_stock=1&category_url_key=pc-games-3");
   });
@@ -38,7 +40,7 @@ describe("muve listing", () => {
 });
 
 describe("muve prices", () => {
-  it("prices regular and special prices with the sale end, and marks skus without a price unavailable", () => {
+  it("prices regular and special prices with the sale end", () => {
     const parsed = parseMuve(JSON.stringify(prices), de, pricesEntry(), "prices", 1);
     expect(parsed.rejected).toEqual([]);
     expect(parsed.offers.find((offer) => offer.productId === "78501")).toMatchObject({
@@ -59,15 +61,15 @@ describe("muve prices", () => {
       saleEndsAt: null,
       meta: { title: "Deep Rock Galactic", slug: page1.data[2].url_key },
     });
-    expect(parsed.offers.find((offer) => offer.productId === "6080")).toMatchObject({ status: "unavailable" });
+    expect(parsed.offers).toHaveLength(5);
   });
 
-  it("rejects price ranges, and every missing sku of an answer cut short", () => {
+  it("rejects price ranges, and every listed sku the answer leaves out", () => {
     const cut = { ...prices, data: [{ ...prices.data[0], is_range: true }] };
     const parsed = parseMuve(JSON.stringify(cut), de, pricesEntry(), "prices", 1);
     expect(parsed.offers).toEqual([]);
     expect(parsed.rejected[0]).toEqual({ productId: "78501", reason: "price range" });
-    expect(parsed.rejected.filter((entry) => entry.reason === "prices answered short")).toHaveLength(5);
+    expect(parsed.rejected.filter((entry) => entry.reason === "left out of the price answer")).toHaveLength(4);
   });
 });
 

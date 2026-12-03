@@ -1,7 +1,7 @@
 import { currencyExponent, hundredthsToMinor } from "../../prices/money";
 import type { ListingParse, Offer, OfferMeta, PlanEntry, PricedOffer, Region } from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
-import { DISCOVER_PRODUCT_ID, discoverListingEntry, discoverPageOf } from "./plan";
+import { DISCOVER_MAX_PAGES, DISCOVER_PAGE_SIZE, DISCOVER_PRODUCT_ID, discoverListingEntry, discoverPageOf } from "./plan";
 
 /** The store's amounts are hundredths of the major unit (`1399` is €13.99). */
 function major(hundredths: unknown, currency: string): number | null {
@@ -33,7 +33,13 @@ export function discoverOffer(productId: string, pricing: unknown, region: Regio
   return pricedOffer(productId, region.currency, regular, sale, meta);
 }
 
-/** One listing page. Page 0 plans the rest of the sweep from the page count it reports. */
+/** Pages in the listing: as reported, else from the product count; never fewer than the count needs. */
+export function discoverPageCount(json: Record<string, unknown>): number {
+  const byCount = typeof json.totalElements === "number" ? Math.ceil(json.totalElements / DISCOVER_PAGE_SIZE) : 0;
+  return Math.min(DISCOVER_MAX_PAGES, Math.max(byCount, typeof json.totalPages === "number" ? json.totalPages : 0));
+}
+
+/** One listing page. Page 0 plans the rest of the sweep from the page count. */
 export function parseDiscoverListing(body: string, region: Region, entry: PlanEntry, readAt: number): ListingParse {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.content)) {
@@ -62,8 +68,8 @@ export function parseDiscoverListing(body: string, region: Region, entry: PlanEn
   }
   const { page } = discoverPageOf(entry.key);
   const next: PlanEntry[] = [];
-  if (page === 0 && typeof json.totalPages === "number") {
-    for (let later = 1; later < json.totalPages; later += 1) next.push(discoverListingEntry(region, later));
+  if (page === 0) {
+    for (let later = 1; later < discoverPageCount(json); later += 1) next.push(discoverListingEntry(region, later));
   }
   return { offers, rejected, next, total: typeof json.totalElements === "number" ? json.totalElements : undefined };
 }

@@ -3,8 +3,6 @@ import type { KnownProduct, ListingParse, Offer, OfferMeta, PlanEntry, PricedOff
 import { isRecord, parseJson, pricedOffer } from "../shared";
 import { MUVE_PRODUCT_ID, muveListingEntry, muvePriceEntry } from "./plan";
 
-const MIN_ANSWERED_SHARE = 0.5;
-
 /** The store's decimal text ("27.99") in major units, exactly or not at all. */
 function major(text: unknown, currency: string): number | null {
   const minor = typeof text === "string" ? decimalTextToMinor(text, currency) : null;
@@ -22,10 +20,12 @@ function regionalMatches(json: Record<string, unknown>, region: Region): boolean
 }
 
 /**
- * One listing page (PC games in stock). Its products are priced by a follow-up read of their
- * prices; page 1 also plans the remaining pages from the page count it reports.
+ * One listing page (PC games in stock). A product it shows without a final price ("None") is not
+ * sold in this country; the rest are priced by a follow-up read of their prices. Page 1 also plans
+ * the remaining pages from the page count it reports. `listed` is the store's count for the canary:
+ * not a `total`, because this page may hold no offer of its own.
  */
-export function parseMuveListing(body: string, region: Region, entry: PlanEntry, page: number): ListingParse {
+export function parseMuveListing(body: string, region: Region, entry: PlanEntry, page: number): ListingParse & { listed?: number } {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.data)) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable listing page" }] };
@@ -33,6 +33,7 @@ export function parseMuveListing(body: string, region: Region, entry: PlanEntry,
   // The API falls back to its default channel (PLN, Poland) for a country or currency it refuses.
   if (!regionalMatches(json, region)) return { offers: [], rejected: [{ productId: entry.key, reason: "answered for another region" }] };
   const known: Record<string, KnownProduct> = {};
+  const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   for (const item of json.data) {
     if (!isRecord(item) || item.on_stock !== true) continue;
@@ -43,7 +44,9 @@ export function parseMuveListing(body: string, region: Region, entry: PlanEntry,
       rejected.push({ productId: sku || entry.key, reason: "product without sku or name" });
       continue;
     }
-    known[sku] = { id: sku, title, slug };
+    const product: KnownProduct = { id: sku, title, slug };
+    if (major(item.final_price, region.currency) === null) offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
+    else known[sku] = product;
   }
   const pagination = isRecord(json.pagination) ? json.pagination : {};
   const next: PlanEntry[] = [];
@@ -51,7 +54,7 @@ export function parseMuveListing(body: string, region: Region, entry: PlanEntry,
     for (let later = 2; later <= pagination.pages; later += 1) next.push(muveListingEntry(region, later));
   }
   if (Object.keys(known).length > 0) next.push(muvePriceEntry(region, page, known));
-  return { offers: [], rejected, next, total: typeof pagination.count === "number" ? pagination.count : undefined };
+  return { offers, rejected, next, listed: typeof pagination.count === "number" ? pagination.count : undefined };
 }
 
 /** One sku's price record as an offer, or why not. */
@@ -66,7 +69,10 @@ export function muveOffer(record: Record<string, unknown>, product: KnownProduct
   return pricedOffer(product.id, region.currency, regular, { major: special, endsAt: Number.isNaN(ends) ? null : ends }, meta(product));
 }
 
-/** A price read for one listing page's skus. A sku the read leaves out is no longer sold here. */
+/**
+ * A price read for one listing page's priced skus. The listing showed each with a price, so one
+ * the read leaves out is a cut answer, not a product gone: it is rejected, not marked unavailable.
+ */
 export function parseMuvePrices(body: string, region: Region, entry: PlanEntry): ListingParse {
   const json = parseJson(body);
   const known = entry.known ?? {};
@@ -82,15 +88,7 @@ export function parseMuvePrices(body: string, region: Region, entry: PlanEntry):
     if (typeof offer === "string") rejected.push({ productId: record.sku, reason: offer });
     else offers.push(offer);
   }
-  // A sku left out has no price in this country (the listing shows it without one): 76 of 100
-  // answered on the German first page on 2026-12-03, every one in Poland. Fewer than half is a
-  // cut answer, not a catalog change, so its missing skus are rejected instead.
-  const short = answered.size < Object.keys(known).length * MIN_ANSWERED_SHARE;
-  for (const [sku, product] of Object.entries(known)) {
-    if (answered.has(sku)) continue;
-    if (short) rejected.push({ productId: sku, reason: "prices answered short" });
-    else offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
-  }
+  for (const sku of Object.keys(known)) if (!answered.has(sku)) rejected.push({ productId: sku, reason: "left out of the price answer" });
   return { offers, rejected };
 }
 

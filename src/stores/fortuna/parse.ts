@@ -7,23 +7,35 @@ const KINDS: Readonly<Record<string, OfferMeta["kind"]>> = { base_game: "game", 
 
 /**
  * The amount the storefront shows: a sale price is stored unrounded (34.99 at 10% off is
- * 31.491), and the page formats it with Intl to the currency's decimals (31.49), flooring
- * zero-decimal currencies. Returned in major units of exactly that precision.
+ * 31.491), and the page formats it with Intl to the currency's decimals, rounding half away from
+ * zero on the number's shortest decimal form (1.035 shows as 1.04), and floors zero-decimal
+ * currencies first. Returned in minor units.
  */
-export function fortunaShownMajor(amount: number, currency: string): number | null {
+export function fortunaShownMinor(amount: number, currency: string): number | null {
   const exponent = currencyExponent(currency);
   if (exponent === null || !Number.isFinite(amount) || amount < 0) return null;
-  const scale = 10 ** exponent;
-  const minor = exponent === 0 ? Math.floor(amount + 1e-6) : Math.round(amount * scale);
-  return minor / scale;
+  if (exponent === 0) return Math.floor(amount + 1e-6);
+  const decimal = /^(\d+)(?:\.(\d+))?$/.exec(String(amount));
+  if (decimal === null) return null;
+  const fraction = (decimal[2] ?? "").padEnd(exponent + 1, "0");
+  const minor = Number(decimal[1]) * 10 ** exponent + Number(fraction.slice(0, exponent));
+  return Number(fraction[exponent]) >= 5 ? minor + 1 : minor;
+}
+
+function shownMajor(amount: number, currency: string): number | null {
+  const minor = fortunaShownMinor(amount, currency);
+  const exponent = currencyExponent(currency);
+  return minor === null || exponent === null ? null : minor / 10 ** exponent;
 }
 
 /**
  * One Algolia page of the catalog. Products out of stock are unavailable everywhere; the rest go to
- * price batches, keyed by title because that is how the store's batch answers. Two products
- * sharing a title cannot be told apart there, so both are rejected.
+ * price batches, keyed by their exact title (the batch matches it byte for byte: "Biped 2 " with its
+ * space). Two products sharing a title cannot be told apart there, so neither is priced (none did
+ * on 2026-12-03). `listed` is the catalog size for the canary: not a `total`, because this page
+ * prices nothing itself and may hold no offer at all.
  */
-export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry): ListingParse {
+export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry): ListingParse & { listed?: number } {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.hits)) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable catalog index" }] };
@@ -35,12 +47,12 @@ export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry
   for (const hit of json.hits) {
     if (!isRecord(hit) || hit.is_active === false) continue;
     const slug = typeof hit.slug === "string" ? hit.slug : "";
-    const title = typeof hit.title === "string" ? hit.title.trim() : "";
-    if (!FORTUNA_PRODUCT_ID.test(slug) || title === "") {
+    const title = typeof hit.title === "string" ? hit.title : "";
+    if (!FORTUNA_PRODUCT_ID.test(slug) || title.trim() === "") {
       rejected.push({ productId: slug || entry.key, reason: "hit without slug or title" });
       continue;
     }
-    const product: KnownProduct = { id: slug, title, slug, kind: KINDS[String(hit.product_category)] };
+    const product: KnownProduct = { id: slug, title: title.trim(), slug, kind: KINDS[String(hit.product_category)] };
     if (hit.in_stock !== true) {
       offers.push({ productId: slug, status: "unavailable", meta: meta(product) });
       continue;
@@ -48,16 +60,13 @@ export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry
     byTitle.set(title, [...(byTitle.get(title) ?? []), product]);
   }
   const known: [string, KnownProduct][] = [];
-  for (const [title, products] of byTitle) {
-    if (products.length === 1) known.push([title, products[0]]);
-    else for (const product of products) rejected.push({ productId: product.id, reason: `title shared by ${products.length} products` });
-  }
+  for (const [title, products] of byTitle) if (products.length === 1) known.push([title, products[0]]);
   const next: PlanEntry[] = [];
   if (typeof json.nbPages === "number" && page + 1 < json.nbPages) next.push(fortunaIndexEntry(region, page + 1));
   for (let start = 0; start < known.length; start += FORTUNA_BATCH) {
     next.push(fortunaPriceEntry(region, page, start / FORTUNA_BATCH, Object.fromEntries(known.slice(start, start + FORTUNA_BATCH))));
   }
-  return { offers, rejected, next, total: typeof json.nbHits === "number" ? json.nbHits : undefined };
+  return { offers, rejected, next, listed: typeof json.nbHits === "number" ? json.nbHits : undefined };
 }
 
 function meta(product: KnownProduct): OfferMeta {
@@ -67,11 +76,11 @@ function meta(product: KnownProduct): OfferMeta {
 /** One store price record (`/api/pricing/batch`, `/api/pricing/product-price`) as an offer. */
 export function fortunaOffer(record: Record<string, unknown>, product: KnownProduct, region: Region): PricedOffer | string {
   if (record.currency_code !== region.currency) return `currency ${String(record.currency_code)} for ${region.currency}`;
-  const base = typeof record.base_srp === "number" ? fortunaShownMajor(record.base_srp, region.currency) : null;
+  const base = typeof record.base_srp === "number" ? shownMajor(record.base_srp, region.currency) : null;
   if (base === null || base <= 0) return "missing base price";
   const discounted = record.discounted_srp;
   const onSale = typeof record.discount_rate === "number" && record.discount_rate > 0 && typeof discounted === "number";
-  const sale = onSale ? fortunaShownMajor(discounted, region.currency) : null;
+  const sale = onSale ? shownMajor(discounted, region.currency) : null;
   if (onSale && sale === null) return "unreadable sale price";
   // The batch names no sale end; the engine keeps one another read recorded.
   return pricedOffer(product.id, region.currency, base, sale === null ? null : { major: sale }, meta(product));
