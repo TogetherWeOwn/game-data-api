@@ -1,6 +1,8 @@
 import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer } from "../../prices/types";
 import { classifyJson, HOUR_MS } from "../shared";
-import { parseDiscoverDetail, parseDiscoverListing, parseDiscoverProduct } from "./parse";
+
+const DAY_MS = 24 * HOUR_MS;
+import { parseDiscoverDetail, parseDiscoverListing } from "./parse";
 import { DISCOVER_DETAIL_PREFIX, DISCOVER_PRODUCT_ID, DISCOVER_REGIONS, discoverListingEntry, discoverProductEntry, discoverProductUrl } from "./plan";
 
 /** The store sold ~820 products in Germany on 2026-12-03. */
@@ -31,12 +33,16 @@ export async function discoverCanary(read: (entry: PlanEntry) => Promise<string>
 
   const samples = [...new Set([...priced.filter((signal) => signal.discountPercent > 0), ...priced])].slice(0, CANARY_PRODUCTS);
   for (const signal of samples) {
-    const own = parseDiscoverProduct(await read(discoverProductEntry(de, signal.productId)), signal.productId, de, now);
-    if (typeof own === "string") failures.push(`${signal.productId} product: ${own}`);
+    // Read as the product read the sweep writes from (parseDetail), out-of-stock answer included.
+    const entry = discoverProductEntry(de, signal.productId);
+    const own = parseDiscoverDetail(await read(entry), de, entry, now);
+    const offer = own.offers[0];
+    if (offer === undefined) failures.push(`${signal.productId} product: ${own.rejected[0]?.reason ?? "nothing"}`);
+    else if (offer.status !== "priced") failures.push(`${signal.productId}: product ${offer.status}, card priced`);
     // Discounts are whole percents on the card; the SKU's cents round to within a point of them.
-    else if (Math.abs(own.discountPercent - signal.discountPercent) > 1 || own.saleEndsAt !== signal.saleEndsAt) {
+    else if (Math.abs(offer.discountPercent - signal.discountPercent) > 1 || offer.saleEndsAt !== signal.saleEndsAt) {
       failures.push(
-        `${signal.productId}: listing -${signal.discountPercent}% until ${String(signal.saleEndsAt)}, product -${own.discountPercent}% until ${String(own.saleEndsAt)}`,
+        `${signal.productId}: listing -${signal.discountPercent}% until ${String(signal.saleEndsAt)}, product -${offer.discountPercent}% until ${String(offer.saleEndsAt)}`,
       );
     }
   }
@@ -49,8 +55,9 @@ export async function discoverCanary(read: (entry: PlanEntry) => Promise<string>
  * our server worked 2026-12-03). A sweep is ~9 pages of 100 (EUR, see DISCOVER_REGIONS); every
  * 6 h ≈ 36 requests a day. The listing prices by the reader's IP country, so its cards are change
  * signals only (`listingIsSignalOnly`, parse.ts) and the written price is the German SKU from the
- * product read: ~820 reads on the first sweep, then sales that start, change or end and the
- * 28-day revalidation. Items carry the IGDB id, which links them to the catalog.
+ * product read: ~820 reads on the first sweep, then sales that start, change or end, and every
+ * product again after 2 days (~410 reads a day), since the signal cannot see a
+ * regular-price change. Items carry the IGDB id, which links them to the catalog.
  */
 export const discoverAdapter: ListingAdapter = {
   store: "discover",
@@ -67,6 +74,7 @@ export const discoverAdapter: ListingAdapter = {
   sweepEveryMs: 6 * HOUR_MS,
   canary: discoverCanary,
   listingIsSignalOnly: true,
+  signalRevalidateAfterMs: 2 * DAY_MS,
   detailRequest: (productId, region) => discoverProductEntry(region, productId),
   detailKeyPrefix: DISCOVER_DETAIL_PREFIX,
   parseDetail: (body, region, entry, fetchedAt) => parseDiscoverDetail(body, region, entry, fetchedAt ?? Date.now()),

@@ -87,10 +87,25 @@ describe("discover canary", () => {
 
   it("passes whatever amounts the card shows: they come from the reader's IP country", async () => {
     // A Worker read the rest-of-world SKU converted to EUR (13.86 where Germany pays 14.99, 2026-12-03).
-    const converted = { ...page0, content: page0.content.map((item) => ({ ...item, pricing: { ...item.pricing, price: item.pricing.price - 113, finalPrice: item.pricing.finalPrice - 100 } })) };
     const sale = page0.content.find((item) => item.alias === SALE_ID)!;
-    const result = await discoverCanary(async (entry) => JSON.stringify(entry.key.includes(":product:") ? product : { ...converted, content: [sale, sale, sale, sale, sale].map((item, index) => ({ ...item, alias: index === 0 ? SALE_ID : `${SALE_ID}-${index}` })) }), SALE_ENDS - 1);
-    expect(result.failures.filter((failure) => failure.includes("listing -"))).toEqual([]);
+    const converted = { ...sale, pricing: { ...sale.pricing, price: 461, finalPrice: 322 } };
+    const page = { ...page0, content: [converted], totalElements: 1, totalPages: 1 };
+    const result = await discoverCanary(async (entry) => JSON.stringify(entry.key.includes(":product:") ? product : page), SALE_ENDS - 1);
+    // Only the one-card page's size checks fail: the card's sale agrees with the German SKU.
+    expect(result.failures).toEqual(["only 1 products listed", "only 1 priced products on page 0"]);
+    expect(result.storeCalls).toBe(2);
+  });
+
+  it("fails a product the sweep would write as unavailable, and reads a 100% promotion", async () => {
+    const sale = page0.content.find((item) => item.alias === SALE_ID)!;
+    const page = { ...page0, content: [sale], totalElements: 1, totalPages: 1 };
+    const gone = { sellableProductDetail: { ...product.sellableProductDetail, isOutOfStock: true } };
+    const result = await discoverCanary(async (entry) => JSON.stringify(entry.key.includes(":product:") ? gone : page), SALE_ENDS - 1);
+    expect(result.failures).toContain(`${SALE_ID}: product unavailable, card priced`);
+    const free = { ...page0, content: [{ ...sale, pricing: { ...sale.pricing, discount: 100.0, finalPrice: 0 } }] };
+    const parsed = parseDiscoverListing(JSON.stringify(free), de, discoverListingEntry(de, 1), SALE_ENDS - 1);
+    expect(parsed.rejected).toEqual([]);
+    expect(parsed.offers[0]).toMatchObject({ discountPercent: 100, saleEndsAt: SALE_ENDS });
   });
 
   it("reads a promotion the listing still shows after its end as no sale, as the SKU does", () => {
@@ -106,6 +121,7 @@ describe("discover adapter", () => {
     expect(discoverAdapter.catalogHint!("mad-metal", { title: "Mad Metal", igdbId: "322460" }, null)).toEqual({ productId: "mad-metal", igdbId: "322460", title: "Mad Metal" });
     expect(discoverProductEntry(de, "mad-metal").url).toBe("https://player-api.whalepass.gg/game-prospects/mad-metal");
     expect(discoverAdapter.listingIsSignalOnly).toBe(true);
+    expect(discoverAdapter.signalRevalidateAfterMs).toBe(2 * 24 * 3_600_000);
     expect(discoverAdapter.detailRequest!("mad-metal", de).key.startsWith(discoverAdapter.detailKeyPrefix!)).toBe(true);
   });
 });

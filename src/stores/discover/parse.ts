@@ -40,13 +40,13 @@ export function discoverOffer(productId: string, pricing: unknown, region: Regio
  * €13.85 where Germany pays €14.99, 2026-12-03). Its amounts therefore move with exchange rates and
  * say nothing about the German price; the discount and its end are the same on every SKU. The
  * signal is those two, so a sale starting, changing or ending triggers the product read that
- * prices the German SKU. (A regular-price change outside a sale shows at the 28-day revalidation.)
+ * prices the German SKU. A regular-price change outside a sale shows at the adapter's revalidation.
  */
 export function discoverSignal(productId: string, pricing: unknown, region: Region, meta: OfferMeta, readAt: number): PricedOffer | string {
   if (!isRecord(pricing)) return "no pricing";
   if (pricing.currency !== region.currency) return `currency ${String(pricing.currency)} for ${region.currency}`;
   const discount = pricing.discount ?? 0;
-  if (typeof discount !== "number" || !Number.isFinite(discount) || discount < 0 || discount >= 100) return "unreadable discount";
+  if (typeof discount !== "number" || !Number.isFinite(discount) || discount < 0 || discount > 100) return "unreadable discount";
   const endsAt = epoch(pricing.promotionEndDate);
   // An ended promotion the listing still shows is no sale (see discoverOffer).
   const onSale = discount > 0 && (endsAt === null || endsAt > readAt);
