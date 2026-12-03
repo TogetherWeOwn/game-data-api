@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { decimalTextToMinor } from "../../src/prices/money";
 import type { PricedOffer } from "../../src/prices/types";
-import { twoGameAdapter } from "../../src/stores/twogame/adapter";
+import { adapterFor } from "../../src/prices/engine";
+import { twoGameAdapter, twoGameCanary } from "../../src/stores/twogame/adapter";
 import {
   parseTwoGameManifest, parseTwoGameSaleList, parseTwoGameShard, twoGameShardPlan, twoGameSlugFromLocation, twoGameTitleSlug,
 } from "../../src/stores/twogame/parse";
 import { TWOGAME_REGIONS, twoGameManifestEntry, twoGameProductUrl, twoGameShardEntry, twoGameShardOf } from "../../src/stores/twogame/plan";
 import current from "../fixtures/twogame/current.json";
 import gbShard from "../fixtures/twogame/en-gb-shard34.json";
+import fullShard from "../fixtures/twogame/en-us-shard34-full.json";
 import sale from "../fixtures/twogame/en-us-sale.json";
 import usShard from "../fixtures/twogame/en-us-shard34.json";
 import jpShard from "../fixtures/twogame/ja-jp-shard34.json";
@@ -212,5 +214,31 @@ describe("2game catalog hints", () => {
     expect(twoGameTitleSlug("some-game-steam-key-88768")).toBeNull();
     expect(twoGameSlugFromLocation("https://evil.example/en-us/product/x")).toBeNull();
     expect(twoGameSlugFromLocation(null)).toBeNull();
+  });
+});
+
+describe("2game registration and canary", () => {
+  it("is registered with a 3 h sweep behind its canary", () => {
+    expect(adapterFor("2game")).toBe(twoGameAdapter);
+    expect(twoGameAdapter.sweepEveryMs).toBe(3 * 3_600_000);
+    expect(twoGameAdapter.canary).toBe(twoGameCanary);
+  });
+
+  const saleOf = (id: string) => JSON.stringify({ status: "ok", release: RELEASE, items: [{ id, href: "/en-us/product/x-steam-key", title: "X" }] });
+  const reader = (sale: string, shard: unknown) => async (entry: { url: string }) =>
+    entry.url.endsWith("/current") ? JSON.stringify(current) : entry.url.endsWith("/sale") ? sale : JSON.stringify(shard);
+
+  it("passes when the shard is clean and agrees with the store's sale list", async () => {
+    const result = await twoGameCanary(reader(saleOf("01aed71a-9b81-4337-88fe-49ff20b0a269"), fullShard), DURING_SALE);
+    expect(result).toEqual({ failures: [], storeCalls: 3, productsChecked: Object.keys(fullShard.prices.parents).length });
+  });
+
+  it("fails when the book disagrees with the sale list or the shard is thin", async () => {
+    const notOnSale = await twoGameCanary(reader(saleOf("06ad56bf-5267-4451-8262-d6a0f2b9a36e"), fullShard), DURING_SALE);
+    expect(notOnSale.failures).toEqual(["06ad56bf-5267-4451-8262-d6a0f2b9a36e: on the sale list but not discounted in the book"]);
+    const thin = await twoGameCanary(reader(saleOf("01aed71a-9b81-4337-88fe-49ff20b0a269"), usShard), DURING_SALE);
+    expect(thin.failures).toEqual(["only 7 priced products in the shard"]);
+    const late = await twoGameCanary(reader(saleOf("01aed71a-9b81-4337-88fe-49ff20b0a269"), fullShard), 1_900_000_000_000);
+    expect(late.failures[0]).toMatch(/rejected: shard read outside its validity window/);
   });
 });

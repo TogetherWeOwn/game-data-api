@@ -1,10 +1,12 @@
 import { gogAdapter } from "../stores/gog/adapter";
+import { twoGameAdapter } from "../stores/twogame/adapter";
 import { steamAdapter } from "./steam";
 import type { Offer, StoreAdapter } from "./types";
 
 export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   steam: steamAdapter,
   gog: gogAdapter,
+  "2game": twoGameAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {

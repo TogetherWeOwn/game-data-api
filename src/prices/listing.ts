@@ -80,7 +80,7 @@ export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher,
 }
 
 /** How a page of this sweep is read: HOT pages through `parseHotListing` where the adapter has one. */
-function pageParser(adapter: StoreAdapter, sweep: SweepKind): (body: string, region: Region, entry: PlanEntry) => ListingParse {
+function pageParser(adapter: StoreAdapter, sweep: SweepKind): (body: string, region: Region, entry: PlanEntry, fetchedAt: number) => ListingParse {
   if (sweep === "hot" && adapter.parseHotListing !== undefined) return adapter.parseHotListing.bind(adapter);
   if (adapter.mode === "listing") return adapter.parseListing.bind(adapter);
   throw new Error(`${adapter.store} has no parser for ${sweep} listing pages`);
@@ -118,7 +118,7 @@ export async function refreshListingEntry(
   if (region === undefined) {
     throw new Error(`Unknown region ${message.region} for ${adapter.store}`);
   }
-  let parse: (body: string, region: Region, entry: PlanEntry) => ListingParse;
+  let parse: (body: string, region: Region, entry: PlanEntry, fetchedAt: number) => ListingParse;
   if (message.kind === "price.detail") {
     if (adapter.mode !== "listing" || adapter.parseDetail === undefined) {
       throw new Error(`${adapter.store} has no product detail reads`);
@@ -169,7 +169,7 @@ export async function refreshListingEntry(
   let parsed: ListingParse = { offers: [], rejected: [] };
   if (body !== null) {
     try {
-      parsed = parse(body, region, entry);
+      parsed = parse(body, region, entry, fetchedAt);
     } catch (error) {
       return fail(error, fetchedAt);
     }
