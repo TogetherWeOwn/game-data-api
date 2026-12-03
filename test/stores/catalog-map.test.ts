@@ -2,7 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { importStoreGames, resolveExternalGameId } from "../../src/catalog/repository";
-import { resolveCatalogGames } from "../../src/stores/catalog-map";
+import { NAME_SQL, resolveCatalogGames, SLUG_SQL } from "../../src/stores/catalog-map";
 import { twoGameTitleSlug } from "../../src/stores/twogame/parse";
 
 const steam = async (id: string) => (await resolveExternalGameId(env.DB, "steam", id))!;
@@ -20,6 +20,7 @@ beforeAll(async () => {
     { external_id: "20004", name: "Chain C" },
     { external_id: "20005", name: "Loop A" },
     { external_id: "20006", name: "Loop B" },
+    { external_id: "20007", name: "大神" },
   ]);
   await importStoreGames(env.DB, "gog", [{ external_id: "1207666", name: "Absolum" }]);
 });
@@ -72,7 +73,25 @@ describe("reseller products to catalog games", () => {
     const mapped = await resolveCatalogGames(env.DB, [
       { productId: "chain", steamAppId: "20002" },
       { productId: "loop", steamAppId: "20005" },
+      // A Steam id stuck in a cycle is still decisive: no fallback to the title, nor to another id.
+      { productId: "loop-titled", steamAppId: "20005", title: "Absolum" },
+      { productId: "loop-and-good", steamAppId: "20005" },
+      { productId: "loop-and-good", steamAppId: "4231820" },
     ]);
     expect(Object.fromEntries(mapped)).toEqual({ chain: c });
+  });
+
+  it("matches titles that have no slug by name", async () => {
+    const mapped = await resolveCatalogGames(env.DB, [{ productId: "okami", title: "大神" }]);
+    expect(mapped.get("okami")).toBe(await steam("20007"));
+  });
+
+  it("looks titles up through indexes, not by scanning the catalog", async () => {
+    for (const sql of [NAME_SQL, SLUG_SQL]) {
+      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind("[]").all<{ detail: string }>();
+      const games = results.map((row) => row.detail).filter((detail) => /\bgames\b/.test(detail));
+      expect(games.length).toBeGreaterThan(0);
+      for (const detail of games) expect(detail).toMatch(/USING (COVERING )?INDEX/);
+    }
   });
 });

@@ -16,7 +16,7 @@ const BATCH = 500;
 /** Longer merge chains are treated as broken and left unmapped. */
 const MAX_MERGE_HOPS = 32;
 
-async function rows(db: D1Database, sql: string, keys: unknown[]): Promise<{ key: string; game_id: string }[]> {
+async function rows(db: D1Database, sql: string, keys: string[]): Promise<{ key: string; game_id: string }[]> {
   const found: { key: string; game_id: string }[] = [];
   for (let offset = 0; offset < keys.length; offset += BATCH) {
     const { results } = await db.prepare(sql).bind(JSON.stringify(keys.slice(offset, offset + BATCH))).all<{ key: string; game_id: string }>();
@@ -28,11 +28,16 @@ async function rows(db: D1Database, sql: string, keys: unknown[]): Promise<{ key
 const STEAM_SQL = `SELECT ids.external_id AS key, ids.game_id AS game_id
   FROM json_each(?) AS keys
   JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = keys.value`;
-// Current title or current slug only: a renamed game keeps its old slug in game_slugs, and that
-// old name may now belong to a different game.
-const TITLE_SQL = `SELECT json_extract(keys.value, '$.key') AS key, games.id AS game_id
+// Current title or current slug of games that were not merged away: a renamed game keeps its old
+// slug in game_slugs, and that old name may now belong to a different game. Two equality
+// lookups, so each uses an index (games_name_search, which covers exactly the unmerged games, and
+// the unique slug index).
+export const NAME_SQL = `SELECT keys.value AS key, games.id AS game_id
   FROM json_each(?) AS keys
-  JOIN games ON games.search_name = json_extract(keys.value, '$.name') OR games.slug = json_extract(keys.value, '$.slug')`;
+  JOIN games ON games.search_name = keys.value AND games.merged_into IS NULL`;
+export const SLUG_SQL = `SELECT keys.value AS key, games.id AS game_id
+  FROM json_each(?) AS keys
+  JOIN games ON games.slug = keys.value AND games.merged_into IS NULL`;
 // Follows merged_into to the game that was not merged; a cycle never reaches one.
 const TERMINAL_SQL = `WITH RECURSIVE chain(start, id, hops) AS (
     SELECT value, value, 0 FROM json_each(?)
@@ -48,17 +53,23 @@ async function terminals(db: D1Database, gameIds: Iterable<string>): Promise<Map
   return new Map(found.map((row) => [row.key, row.game_id]));
 }
 
-/** key → the set of canonical games it matched. */
-async function matches(db: D1Database, sql: string, keys: unknown[]): Promise<Map<string, Set<string>>> {
-  const found = await rows(db, sql, keys);
+interface Matches {
+  /** key → the canonical games it reaches. */
+  games: Map<string, Set<string>>;
+  /** Keys the catalog knows, including those whose merge chain never ends. */
+  found: Set<string>;
+}
+
+async function matches(db: D1Database, sql: string, keys: string[]): Promise<Matches> {
+  const found = await rows(db, sql, [...new Set(keys)]);
   const canonical = await terminals(db, found.map((row) => row.game_id));
-  const byKey = new Map<string, Set<string>>();
+  const games = new Map<string, Set<string>>();
   for (const row of found) {
     const game = canonical.get(row.game_id);
     if (game === undefined) continue;
-    byKey.set(row.key, (byKey.get(row.key) ?? new Set()).add(game));
+    games.set(row.key, (games.get(row.key) ?? new Set()).add(game));
   }
-  return byKey;
+  return { games, found: new Set(found.map((row) => row.key)) };
 }
 
 function only(games: Set<string>): string | undefined {
@@ -67,35 +78,39 @@ function only(games: Set<string>): string | undefined {
 
 /**
  * Product id → catalog game id, for products whose evidence points at exactly one game. Steam
- * evidence decides when there is any; conflicting Steam ids leave the product unmapped rather
- * than falling back to titles. The rest stay unmapped.
+ * evidence decides when the catalog knows any of the product's Steam ids; conflicting Steam ids,
+ * or one whose merge chain never ends, leave the product unmapped rather than falling back to
+ * titles. The rest stay unmapped.
  */
 export async function resolveCatalogGames(db: D1Database, hints: readonly CatalogHint[]): Promise<Map<string, string>> {
   const products = new Map<string, { steam: Set<string>; titles: Set<string> }>();
   for (const hint of hints) {
     const product = products.get(hint.productId) ?? { steam: new Set(), titles: new Set() };
     if (hint.steamAppId) product.steam.add(hint.steamAppId);
-    if (hint.title && titleSlug(hint.title)) product.titles.add(hint.title);
+    if (hint.title && searchName(hint.title)) product.titles.add(hint.title);
     products.set(hint.productId, product);
   }
   const all = [...products.values()];
-  const bySteam = await matches(db, STEAM_SQL, [...new Set(all.flatMap((product) => [...product.steam]))]);
-  const steamGames = (product: { steam: Set<string> }) =>
-    new Set([...product.steam].flatMap((id) => [...(bySteam.get(id) ?? [])]));
-  const needTitles = all.filter((product) => steamGames(product).size === 0);
+  const steam = await matches(db, STEAM_SQL, all.flatMap((product) => [...product.steam]));
+  // Any Steam id the catalog knows is decisive, even when its merge chain is broken.
+  const needTitles = all.filter((product) => ![...product.steam].some((id) => steam.found.has(id)));
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
-  const byTitle = await matches(
-    db,
-    TITLE_SQL,
-    titles.map((title) => ({ key: title, name: searchName(title), slug: titleSlug(title) })),
-  );
+  const byName = await matches(db, NAME_SQL, titles.map((title) => searchName(title)));
+  // Titles like "大神" have no slug; they still match by name.
+  const bySlug = await matches(db, SLUG_SQL, titles.map((title) => titleSlug(title)).filter(Boolean));
+  const titleGames = (title: string) => [
+    ...(byName.games.get(searchName(title)) ?? []),
+    ...(bySlug.games.get(titleSlug(title)) ?? []),
+  ];
 
   const mapped = new Map<string, string>();
   for (const [productId, product] of products) {
-    const fromSteam = steamGames(product);
-    const game = fromSteam.size > 0
-      ? only(fromSteam)
-      : only(new Set([...product.titles].flatMap((title) => [...(byTitle.get(title) ?? [])])));
+    const knownSteam = [...product.steam].filter((id) => steam.found.has(id));
+    if (knownSteam.some((id) => !steam.games.has(id))) continue;
+    const candidates = knownSteam.length > 0
+      ? new Set([...product.steam].flatMap((id) => [...(steam.games.get(id) ?? [])]))
+      : new Set([...product.titles].flatMap(titleGames));
+    const game = only(candidates);
     if (game !== undefined) mapped.set(productId, game);
   }
   return mapped;
