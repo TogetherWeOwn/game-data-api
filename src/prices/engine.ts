@@ -13,6 +13,8 @@ import { indieGalaAdapter } from "../stores/indiegala/adapter";
 import { joyBuggyAdapter } from "../stores/joybuggy/adapter";
 import { planetPlayAdapter } from "../stores/planetplay/adapter";
 import { nuuvemAdapter } from "../stores/nuuvem/adapter";
+import { macGameStoreAdapter } from "../stores/macgamestore/adapter";
+import { neweggAdapter } from "../stores/newegg/adapter";
 import { psnAdapter } from "../stores/psn/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
@@ -41,6 +43,8 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   joybuggy: joyBuggyAdapter,
   planetplay: planetPlayAdapter,
   nuuvem: nuuvemAdapter,
+  macgamestore: macGameStoreAdapter,
+  newegg: neweggAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {
