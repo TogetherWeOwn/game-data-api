@@ -44,11 +44,6 @@ const WINDOW_HISTORY_LIMIT = 2_000;
 /** Changes before the window start read to trace a low's period back to where it began. */
 const PERIOD_LOOKBACK = 50;
 
-/** "Checked" time for a product from its check row's confirmation map. */
-function confirmedAtFor(confirmed: string | null | undefined, productId: string): number {
-  return parseConfirmed(confirmed)[productId] ?? 0;
-}
-
 const iso = (epochMs: number | null): string | null => (epochMs === null ? null : new Date(epochMs).toISOString());
 
 /**
@@ -101,95 +96,224 @@ function parseRegion(adapter: StoreAdapter, url: URL): string | null | Response 
   return region;
 }
 
+/** Most distinct product ids one batch lookup (`GET /v1/prices/{store}?ids=`) accepts. */
+export const BATCH_IDS_MAX = 100;
+
+type ProductPrice = ReturnType<typeof productPrice>;
+
+function productPrice(
+  adapter: StoreAdapter,
+  row: StoredCurrentRow,
+  history: HistoryPoint[],
+  confirmed: number,
+  now: number,
+) {
+  // Checked by the last read that validated this product, or at least by its own change.
+  const confirmedAt = Math.max(confirmed, row.changed_at);
+  const stale = isStale(adapter, row, confirmedAt, now);
+  // The slice is the whole history when it starts at the product's first observation.
+  const lows =
+    row.currency === null
+      ? null
+      : computeLows(history, row.currency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
+  return {
+    region: row.region,
+    status: stale ? "stale" : row.status,
+    price: stale ? null : money(row),
+    changedAt: iso(row.changed_at),
+    checkedAt: iso(confirmedAt),
+    lows:
+      lows === null
+        ? null
+        : {
+            currency: row.currency,
+            trackedSince: iso(row.first_seen_at),
+            allTime:
+              row.low_currency === row.currency && row.low_minor !== null && row.low_since !== null
+                ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
+                : null,
+            months12: lowJson(lows.months12),
+            months3: lowJson(lows.months3),
+          },
+    provenance: provenance(adapter, row, row.changed_at),
+  };
+}
+
+const pairKey = (productId: string, region: string) => `${region}\u0000${productId}`;
+
+/** Product ids per history statement, so one statement's result stays far below D1's size limit. */
+const HISTORY_IDS_PER_STATEMENT = 10;
+/** Per (product, region), the earliest changes from the lookback start that a read keeps. */
+const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
+
+/**
+ * Current prices with freshness, lows and provenance for up to BATCH_IDS_MAX products, keyed by
+ * product id (absent when nothing is tracked in the requested regions). One D1 batch (one round
+ * trip, one snapshot) whatever the id count: the current rows, the check rows that confirm them,
+ * and one history statement per HISTORY_IDS_PER_STATEMENT ids. History per tracked (product,
+ * region) runs from PERIOD_LOOKBACK changes before the 12-month window (the point in effect and
+ * how long its price had run), capped at PAIR_HISTORY_LIMIT rows in SQL. All-time low and
+ * first-seen live on the current row.
+ */
+async function readCurrentPrices(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  productIds: string[],
+  regions: string[],
+  now: number,
+): Promise<Map<string, ProductPrice[]>> {
+  const regionList = JSON.stringify(regions);
+  const windowStart = now - WINDOWS.months12;
+  // `pairs` is materialized first and drives the join (CROSS JOIN fixes SQLite's loop order), so
+  // every snapshot read is a primary-key range on (store, product_id, region, observed_at)
+  // between the pair's lookback start and its PAIR_HISTORY_LIMIT-th row.
+  const history = env.DB.prepare(
+    `WITH bounds AS MATERIALIZED (
+       SELECT c.product_id, c.region, COALESCE((
+         SELECT h.observed_at FROM game_price_snapshot h
+         WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
+         ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
+       FROM price_current c
+       WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
+         AND c.region IN (SELECT value FROM json_each(?3))),
+     pairs AS MATERIALIZED (
+       SELECT b.product_id, b.region, b.since, COALESCE((
+         SELECT h.observed_at FROM game_price_snapshot h
+         WHERE h.store = ?1 AND h.product_id = b.product_id AND h.region = b.region AND h.observed_at >= b.since
+         ORDER BY h.observed_at LIMIT 1 OFFSET ${PAIR_HISTORY_LIMIT - 1}), ${Number.MAX_SAFE_INTEGER}) AS until
+       FROM bounds b)
+     SELECT g.product_id, g.region, g.observed_at, g.status, g.currency, g.final_minor
+     FROM pairs p CROSS JOIN game_price_snapshot g
+     WHERE g.store = ?1 AND g.product_id = p.product_id AND g.region = p.region
+       AND g.observed_at >= p.since AND g.observed_at <= p.until
+     ORDER BY g.product_id, g.region, g.observed_at`,
+  );
+  const historyChunks: string[][] = [];
+  for (let index = 0; index < productIds.length; index += HISTORY_IDS_PER_STATEMENT) {
+    historyChunks.push(productIds.slice(index, index + HISTORY_IDS_PER_STATEMENT));
+  }
+  const [current, checks, ...histories] = await env.DB.batch([
+    env.DB
+      .prepare(
+        `SELECT c.*, s.slug AS product_slug FROM price_current c
+           LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
+           WHERE c.store = ?1 AND c.product_id IN (SELECT value FROM json_each(?2))
+           AND c.region IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id, c.region`,
+      )
+      .bind(adapter.store, JSON.stringify(productIds), regionList),
+    // A batch store confirms a product only in its own hash bucket's row (checked per product
+    // below) or, with HOT sweeps, on its HOT listing pages; a listing store in whichever page row
+    // last listed it, so every row of the store is consulted. The latest time wins.
+    adapter.mode === "batch"
+      ? env.DB
+          .prepare(
+            `SELECT region, check_key, confirmed FROM price_check
+             WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))
+             AND (check_key IN (SELECT value FROM json_each(?3)) OR (?4 = 1 AND check_key NOT LIKE 'bucket:%'))`,
+          )
+          .bind(
+            adapter.store,
+            regionList,
+            JSON.stringify([...new Set(productIds.map((id) => bucketCheckKey(bucketOf(id))))]),
+            adapter.hotListingPlan === undefined ? 0 : 1,
+          )
+      : env.DB
+          .prepare(
+            "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
+          )
+          .bind(adapter.store, regionList),
+    ...historyChunks.map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart)),
+  ]);
+  const historyByPair = new Map<string, HistoryPoint[]>();
+  for (const result of histories) {
+    for (const point of result.results as unknown as (HistoryPoint & { product_id: string; region: string })[]) {
+      const key = pairKey(point.product_id, point.region);
+      const points = historyByPair.get(key) ?? [];
+      historyByPair.set(key, points);
+      points.push(point);
+    }
+  }
+  // Latest confirmation per requested (product, region) across the check rows that may confirm it.
+  const confirmedByPair = new Map<string, number>();
+  for (const row of checks.results as unknown as { region: string; check_key: string; confirmed: string }[]) {
+    const confirmed = parseConfirmed(row.confirmed);
+    const isBucket = row.check_key.startsWith("bucket:");
+    for (const id of productIds) {
+      const at = confirmed[id];
+      // A stale entry in another bucket's map (an older assignment) never confirms a product.
+      if (at === undefined || (adapter.mode === "batch" && isBucket && row.check_key !== bucketCheckKey(bucketOf(id)))) {
+        continue;
+      }
+      const key = pairKey(id, row.region);
+      confirmedByPair.set(key, Math.max(confirmedByPair.get(key) ?? 0, at));
+    }
+  }
+  const pricesById = new Map<string, ProductPrice[]>();
+  for (const row of current.results as unknown as StoredCurrentRow[]) {
+    const key = pairKey(row.product_id, row.region);
+    const prices = pricesById.get(row.product_id) ?? [];
+    pricesById.set(row.product_id, prices);
+    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now));
+  }
+  return pricesById;
+}
+
+function regionsFor(adapter: StoreAdapter, region: string | null): string[] {
+  return region === null ? adapter.regions.map((candidate) => candidate.code) : [region];
+}
+
 /** GET /v1/prices/{store}/{productId}[?region=] — current price, freshness, lows, provenance. */
 async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId: string, url: URL, now: number) {
   const region = parseRegion(adapter, url);
   if (region instanceof Response) {
     return region;
   }
-  const regions = region === null ? adapter.regions.map((candidate) => candidate.code) : [region];
-  // Windowed lows need the changes since the 12-month start plus up to PERIOD_LOOKBACK before it
-  // (the point in effect and how long its price had run): one primary-key range per region.
-  // All-time low and first-seen live on the current row.
-  const windowStart = now - WINDOWS.months12;
-  const history = env.DB.prepare(
-    `SELECT observed_at, status, currency, final_minor FROM game_price_snapshot
-     WHERE store = ?1 AND product_id = ?2 AND region = ?3
-       AND observed_at >= COALESCE((
-         SELECT observed_at FROM game_price_snapshot
-         WHERE store = ?1 AND product_id = ?2 AND region = ?3 AND observed_at <= ?4
-         ORDER BY observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0)
-     ORDER BY observed_at LIMIT ${WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK}`,
-  );
-  const results = await env.DB.batch([
-    env.DB
-      .prepare(
-        `SELECT c.*, s.slug AS product_slug FROM price_current c
-           LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
-           WHERE c.store = ?1 AND c.product_id = ?2
-           AND c.region IN (SELECT value FROM json_each(?3)) ORDER BY c.region`,
-      )
-      .bind(adapter.store, productId, JSON.stringify(regions)),
-    // A batch store confirms a product only in its hash bucket's row; a listing store in whichever
-    // page row last listed it, so every row of the store is consulted and the latest time wins.
-    // A batch store with HOT sweeps also confirms products on its HOT listing pages.
-    adapter.mode === "batch"
-      ? env.DB
-          .prepare(
-            `SELECT region, confirmed FROM price_check WHERE store = ?1
-             AND (check_key = ?2 OR (?3 = 1 AND check_key NOT LIKE 'bucket:%'))`,
-          )
-          .bind(adapter.store, bucketCheckKey(bucketOf(productId)), adapter.hotListingPlan === undefined ? 0 : 1)
-      : env.DB.prepare("SELECT region, confirmed FROM price_check WHERE store = ?1").bind(adapter.store),
-    ...regions.map((code) => history.bind(adapter.store, productId, code, windowStart)),
-  ]);
-  const [current, checks, ...histories] = results;
-  const rows = current.results as unknown as StoredCurrentRow[];
-  if (rows.length === 0) {
+  const prices = (await readCurrentPrices(env, adapter, [productId], regionsFor(adapter, region), now)).get(productId);
+  if (prices === undefined) {
     return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId}`);
   }
-  const historyByRegion = new Map(
-    regions.map((code, index) => [code, histories[index].results as unknown as HistoryPoint[]]),
-  );
-  const confirmedByRegion = new Map<string, number>();
-  for (const row of checks.results as unknown as { region: string; confirmed: string }[]) {
-    const at = confirmedAtFor(row.confirmed, productId);
-    confirmedByRegion.set(row.region, Math.max(confirmedByRegion.get(row.region) ?? 0, at));
-  }
-
-  const prices = rows.map((row) => {
-    // Checked by the last read that validated this product, or at least by its own change.
-    const confirmedAt = Math.max(confirmedByRegion.get(row.region) ?? 0, row.changed_at);
-    const stale = isStale(adapter, row, confirmedAt, now);
-    const history = historyByRegion.get(row.region) ?? [];
-    // The slice is the whole history when it starts at the product's first observation.
-    const lows =
-      row.currency === null
-        ? null
-        : computeLows(history, row.currency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
-    return {
-      region: row.region,
-      status: stale ? "stale" : row.status,
-      price: stale ? null : money(row),
-      changedAt: iso(row.changed_at),
-      checkedAt: iso(confirmedAt),
-      lows:
-        lows === null
-          ? null
-          : {
-              currency: row.currency,
-              trackedSince: iso(row.first_seen_at),
-              allTime:
-                row.low_currency === row.currency && row.low_minor !== null && row.low_since !== null
-                  ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
-                  : null,
-              months12: lowJson(lows.months12),
-              months3: lowJson(lows.months3),
-            },
-      provenance: provenance(adapter, row, row.changed_at),
-    };
-  });
   return json({ store: adapter.store, productId, prices });
+}
+
+/**
+ * GET /v1/prices/{store}?ids=<id>,<id>…[&region=] — the product route's body for each of up to
+ * BATCH_IDS_MAX distinct ids, in request order (duplicates dropped). An untracked id is an item
+ * with `prices: null` and `error: "not_tracked"`; a malformed one `error: "invalid_product_id"`.
+ * Neither fails the call. One request, one metered unit, whatever the id count.
+ */
+async function getBatchPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: number) {
+  for (const name of ["after", "limit"]) {
+    if (url.searchParams.has(name)) {
+      return errorResponse(400, "invalid_query", `ids cannot be combined with ${name}`);
+    }
+  }
+  const region = parseRegion(adapter, url);
+  if (region instanceof Response) {
+    return region;
+  }
+  const requested = [
+    ...new Set(url.searchParams.getAll("ids").flatMap((value) => value.split(",")).map((id) => id.trim()).filter((id) => id !== "")),
+  ];
+  if (requested.length === 0) {
+    return errorResponse(400, "ids_required", "ids must list at least one product id");
+  }
+  if (requested.length > BATCH_IDS_MAX) {
+    return errorResponse(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct product ids`);
+  }
+  const valid = requested.filter((id) => adapter.productIdPattern.test(id));
+  const pricesById = valid.length === 0 ? new Map<string, ProductPrice[]>() : await readCurrentPrices(env, adapter, valid, regionsFor(adapter, region), now);
+  return json({
+    store: adapter.store,
+    region,
+    items: requested.map((productId) => {
+      const prices = pricesById.get(productId);
+      if (prices !== undefined) {
+        return { store: adapter.store, productId, prices };
+      }
+      const error = adapter.productIdPattern.test(productId) ? "not_tracked" : "invalid_product_id";
+      return { store: adapter.store, productId, prices: null, error };
+    }),
+  });
 }
 
 /**
@@ -379,8 +503,13 @@ function productIdFor(adapter: StoreAdapter, productId: string | undefined): str
 
 /** Handlers for the price routes registered in src/api.ts (auth, limits and metering live there). */
 export const priceHandlers = {
-  /** GET /v1/prices/:store */
-  list: (c: BaseContext) => listPrices(c.env, storeAdapter(c.params.store), c.url, Date.now()),
+  /** GET /v1/prices/:store (keyset listing, or a batch lookup with `ids`) */
+  list: (c: BaseContext) => {
+    const adapter = storeAdapter(c.params.store);
+    return c.url.searchParams.has("ids")
+      ? getBatchPrices(c.env, adapter, c.url, Date.now())
+      : listPrices(c.env, adapter, c.url, Date.now());
+  },
   /** GET /v1/prices/:store/:productId */
   product: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);

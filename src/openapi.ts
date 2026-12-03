@@ -348,11 +348,62 @@ export function openApiDocument() {
       },
       "/v1/prices/{store}": {
         get: keyOp(
-          "Current prices in one region, in product-id order (keyset paged with `after`)",
-          { type: "object", properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } } },
-          { parameters: [storeParam, regionParam(true), { name: "after", in: "query", schema: { type: "string" } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000 } }] },
+          "Current prices in one region, in product-id order (keyset paged with `after`); or, with `ids`, a batch lookup of up to 100 products",
+          {
+            oneOf: [
+              {
+                title: "Listing",
+                type: "object",
+                required: ["store", "region", "items", "next"],
+                properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } },
+              },
+              {
+                title: "Batch lookup (`ids`)",
+                type: "object",
+                required: ["store", "region", "items"],
+                not: { required: ["next"] },
+                properties: {
+                  store: { type: "string" },
+                  region: { type: ["string", "null"] },
+                  items: {
+                    type: "array",
+                    description: "One per distinct id, in request order. A found item has the `GET /v1/prices/{store}/{productId}` body.",
+                    items: {
+                      type: "object",
+                      required: ["store", "productId", "prices"],
+                      properties: {
+                        store: { type: "string" },
+                        productId: { type: "string" },
+                        prices: { type: ["array", "null"], items: ref("Price") },
+                        error: { type: "string", enum: ["not_tracked", "invalid_product_id"], description: "Set when `prices` is null." },
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+          {
+            description:
+              "Batch lookup: pass `ids` (comma-separated, or repeated) with up to 100 distinct product ids; duplicates are dropped and `region` is optional (all regions when absent). " +
+              "Untracked or malformed ids come back as items with `prices: null` and an `error` code instead of failing the call. `ids` cannot be combined with `after` or `limit`. " +
+              "A batch call is one request: it is rate limited and counted against the monthly quota as one unit, whatever the id count.",
+            parameters: [
+              storeParam,
+              { ...regionParam(false), description: "Required for the listing; optional with `ids`." },
+              { name: "ids", in: "query", description: "Up to 100 distinct product ids, comma-separated.", schema: { type: "string" }, style: "form", explode: false },
+              { name: "after", in: "query", schema: { type: "string" } },
+              { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000 } },
+            ],
+          },
           "200",
-          priceErrors,
+          {
+            ...priceErrors,
+            "400": {
+              description: "Bad region, cursor or limit; or with `ids`: no ids (`ids_required`), over 100 distinct ids (`too_many_ids`), or `ids` with `after`/`limit` (`invalid_query`).",
+              content: jsonContent(ref("Error")),
+            },
+          },
         ),
       },
       "/v1/prices/{store}/{productId}": {
