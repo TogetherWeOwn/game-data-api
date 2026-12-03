@@ -11,8 +11,11 @@ const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;
  */
 export function pageReadAnswer(failed, stdout, stderr) {
   if (!failed) {
-    const pre = /<pre[^>]*>([\s\S]*)<\/pre>/.exec(stdout);
-    const body = pre ? pre[1].replace(/&(lt|gt|quot|#39|amp);/g, (m) => ENTITIES[m]) : stdout;
+    // Only a document that is nothing but a <pre> of JSON (tags before it, closing tags after
+    // it) is the viewer; a store's HTML page with a <pre> anywhere in it is relayed whole.
+    const pre = /^\s*(?:<[^>]+>\s*)*<pre[^>]*>([^<]*)<\/pre>\s*(?:<\/[^>]+>\s*)*$/.exec(stdout);
+    const unwrapped = pre ? pre[1].replace(/&(lt|gt|quot|#39|amp);/g, (m) => ENTITIES[m]) : null;
+    const body = unwrapped !== null && isJson(unwrapped) ? unwrapped : stdout;
     return { status: Number(/status=(\d{3})/.exec(stderr)?.[1] ?? 200), body };
   }
   const note = /::\s*\w+:\s*(.*)$/m.exec(String(stderr))?.[1] ?? "";
@@ -20,6 +23,15 @@ export function pageReadAnswer(failed, stdout, stderr) {
   if (/challenge|blocked/.test(note)) return { status: [403, 429, 503].includes(http) ? http : 403, body: "" };
   if (http >= 400) return { status: http, body: "" };
   return null;
+}
+
+function isJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Only https reads to the store's own hosts; returns the host or null. */

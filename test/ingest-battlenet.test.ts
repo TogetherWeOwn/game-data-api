@@ -1,0 +1,79 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { handleIngest, signIngest } from "../src/ingest";
+import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { dueListingMessages } from "../src/prices/listing";
+import { BNET_CANARY_FAMILY, BNET_CANARY_HOME, bnetAdapter } from "../src/stores/battlenet/adapter";
+import familyUs from "./fixtures/battlenet/family-diablo-iv.us.rsc?raw";
+import homeUs from "./fixtures/battlenet/home.us.rsc?raw";
+
+const t0 = Date.parse("2026-12-03T12:00:00Z");
+const collectorKey = "test-collector-key";
+const ingestEnv = { ...env, INGEST_KEY_BATTLENET: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  await env.DATA.delete(["ingest/outstanding/battlenet.json", "ingest/outstanding-canary/battlenet.json"]);
+  await env.DB.batch(
+    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map(
+      (table) => env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+  );
+});
+
+let clock = 0;
+async function ingest(body: unknown, at = t0) {
+  const text = JSON.stringify(body);
+  const signedAt = at + (clock += 1);
+  const headers = { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": await signIngest(collectorKey, signedAt, "battlenet", text) };
+  const request = new Request("https://game-data-api.test/v1/ingest/battlenet", { method: "POST", headers, body: text });
+  const response = await handleIngest(request, ingestEnv as typeof ingestEnv, "battlenet", at);
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+type Ticketed = { ticket: string; entry: { key: string; url: string } };
+type Work = { canary: { ticket: string } | null; pages: Ticketed[] };
+
+describe("Battle.net through the signed home-line ingest", () => {
+  it("is a home-line store the Worker never fetches itself", async () => {
+    expect((await dueListingMessages(env, bnetAdapter, t0)).messages).toEqual([]);
+  });
+
+  it("passes its canary on the relayed home and Diablo IV pages", async () => {
+    const due = (await ingest({ type: "due" })).body as Work;
+    expect(due.pages).toEqual([]);
+    const responses = {
+      [BNET_CANARY_HOME.key]: { status: 200, body: homeUs },
+      [BNET_CANARY_FAMILY.key]: { status: 200, body: familyUs },
+    };
+    const reply = await ingest({ type: "canary", ticket: due.canary!.ticket, responses });
+    expect(reply.status).toBe(200);
+    expect(reply.body).toMatchObject({ passed: true });
+  });
+
+  it("sweeps from the shop home through relayed family pages into stored prices", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('battlenet', ?1, ?2, ?2, 6, 6, ?2)",
+    )
+      .bind(t0 - DAY_MS, t0 - HOUR_MS)
+      .run();
+    const due = (await ingest({ type: "due" })).body as Work;
+    const home = due.pages.find((page) => page.entry.url === "https://us.shop.battle.net/en-us")!;
+    expect(home).toBeDefined();
+    const homeReply = await ingest({ type: "page", ticket: home.ticket, status: 200, body: homeUs });
+    const next = homeReply.body.next as Ticketed[];
+    const d4 = next.find((page) => page.entry.url === "https://us.shop.battle.net/en-us/family/diablo-iv")!;
+    expect(d4).toBeDefined();
+    const familyReply = await ingest({ type: "page", ticket: d4.ticket, status: 200, body: familyUs });
+    expect(familyReply.body).toMatchObject({ result: "written" });
+    const row = await env.DB.prepare("SELECT currency, final_minor, fetch_step FROM price_current WHERE store = 'battlenet' AND product_id = '1971190'").first();
+    expect(row).toMatchObject({ currency: "USD", final_minor: 8999, fetch_step: "home_proxy" });
+    // A delisted product page is empty, not a block.
+    const product = (familyReply.body.next as Ticketed[])[0]!;
+    expect((await ingest({ type: "page", ticket: product.ticket, status: 404, body: "" })).body).not.toMatchObject({ result: "blocked" });
+  });
+});

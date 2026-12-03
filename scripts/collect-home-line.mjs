@@ -5,6 +5,7 @@
 // ticket and does all parsing and writes; this script never builds a price.
 //
 //   GDA_INGEST_URL=https://<worker host> GDA_INGEST_KEY=<INGEST_KEY_EPIC> node scripts/collect-home-line.mjs epic
+//   GDA_INGEST_URL=https://<worker host> GDA_INGEST_KEY=<INGEST_KEY_BATTLENET> node scripts/collect-home-line.mjs battlenet
 //
 // Optional: PAGE_READ (path), COLLECTOR_CONCURRENCY (1-8, default 4; page-read caps 8 per store).
 // Run hourly from cron; each run takes only the work the Worker hands out for that hour.
@@ -14,11 +15,17 @@ import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { allowedHost as hostIn, pageReadAnswer } from "./collector-lib.mjs";
 
+/** Battle.net's regional shops: plain browser GETs of public pages, never signed in. */
+const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.battle.net", "tw.shop.battle.net"];
+
 /** Hosts each store's reads may go to. Anything else from the Worker is refused. */
 const READ_HOSTS = {
   epic: ["store.epicgames.com", "store-site-backend-static-ipv4.ak.epicgames.com"],
+  battlenet: BNET_SHOP_HOSTS,
 };
-const HOME_LINE_HOSTS = { epic: ["store.epicgames.com"] };
+const HOME_LINE_HOSTS = { epic: ["store.epicgames.com"], battlenet: BNET_SHOP_HOSTS };
+/** page-read caller per store (the job names on the owner's queue). */
+const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET" };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
 
@@ -43,7 +50,7 @@ try {
 }
 const local = ["127.0.0.1", "localhost"].includes(ingestUrl.hostname);
 if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:")) fail("GDA_INGEST_URL must be https");
-const caller = `game-data-api:PRICE-${store.toUpperCase()}`;
+const caller = `game-data-api:${CALLER_JOB[store]}`;
 
 // One run per store at a time: overlapping cron runs would read the same pages twice.
 const lockDir = `${tmpdir()}/gda-collector-${store}.lock`;

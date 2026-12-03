@@ -8,6 +8,15 @@ describe("collector: page-read answers", () => {
     expect(pageReadAnswer(false, stdout, "[page-read] ok tier=home status=200")).toEqual({ status: 200, body: '{"a":"x & y"}' });
   });
 
+  it("relays a store's HTML page whole, even with a <pre> in it (Battle.net shop pages)", () => {
+    const html = '<!DOCTYPE html><html><body><pre>not json</pre><script>self.__next_f.push([1,"x"])</script></body></html>';
+    expect(pageReadAnswer(false, html, "[page-read] ok tier=home status=200")).toEqual({ status: 200, body: html });
+    const embedded = '<html><body><main><p>a</p><pre>{"a":1}</pre><script>self.__next_f.push([1,"x"])</script></main></body></html>';
+    expect(pageReadAnswer(false, embedded, "[page-read] ok tier=home status=200").body).toBe(embedded);
+    const preFirst = '<html><body><pre>{"a":1}</pre><script>self.__next_f.push([1,"x"])</script></body></html>';
+    expect(pageReadAnswer(false, preFirst, "[page-read] ok tier=home status=200").body).toBe(preFirst);
+  });
+
   it("relays page-read's block verdict as a block, whatever the HTTP status", () => {
     expect(pageReadAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)")).toEqual({ status: 429, body: "" });
     expect(pageReadAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 407)")).toEqual({ status: 403, body: "" });
