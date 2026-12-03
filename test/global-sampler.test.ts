@@ -599,6 +599,20 @@ describe("Global blend and Twitch", () => {
     await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.twitch'").run();
     const looping = { data: [{ id: "5", game_id: "1", viewer_count: 1 }], pagination: { cursor: "same" } };
     await expect(runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: pages(looping) })).rejects.toThrow("twitch: invalid_twitch_page");
+    // An empty page that repeats the cursor, or a malformed pagination block, is not an end of list.
+    let first = true;
+    const emptyLoop = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("https://id.twitch.tv")) return token.clone();
+      if (url.includes("/helix/games/top")) return json({ data: [{ id: "1", igdb_id: "" }] });
+      const body = first ? { data: [{ id: "5", game_id: "1", viewer_count: 1 }], pagination: { cursor: "c1" } } : { data: [], pagination: { cursor: "c1" } };
+      first = false;
+      return json(body);
+    }) as typeof fetch;
+    for (const fetcher of [emptyLoop, pages({ data: [], pagination: "end" })]) {
+      await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.twitch'").run();
+      await expect(runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: fetcher })).rejects.toThrow("twitch: invalid_twitch_page");
+    }
   }, 20_000);
 
   it("keeps chart queries to point lookups on earlier snapshots", async () => {

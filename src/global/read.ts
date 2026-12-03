@@ -230,7 +230,8 @@ export async function globalStatus(db: D1Database) {
     db.prepare(`
       SELECT at, count(*) AS entries FROM global_blend WHERE at = (SELECT max(at) FROM global_blend) GROUP BY at
     `),
-    db.prepare("SELECT count(*) AS games, max(updated_at) AS updated_at FROM global_twitch"),
+    // Operational only: when Twitch was last read, never what it returned.
+    db.prepare("SELECT max(updated_at) AS updated_at FROM global_twitch"),
   ]);
   return {
     days: days.results,

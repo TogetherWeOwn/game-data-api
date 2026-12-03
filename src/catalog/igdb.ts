@@ -12,6 +12,8 @@ const EXTERNAL_PAGE_SIZE = 500;
 const REQUEST_INTERVAL_MS = 1_010;
 /** Popularity and Helix pages are small; anything larger is rejected before parsing. */
 const SMALL_RESPONSE_BYTES = 1024 * 1024;
+/** A token response is a few hundred bytes. */
+const TOKEN_RESPONSE_BYTES = 16 * 1024;
 
 export interface IgdbCredentials {
   IGDB_CLIENT_ID?: string;
@@ -123,7 +125,7 @@ export class IgdbClient {
       body: new URLSearchParams({
         client_id: this.clientId, client_secret: this.clientSecret, grant_type: "client_credentials",
       }),
-    }));
+    }, TOKEN_RESPONSE_BYTES));
     if (typeof body.access_token !== "string" || !/^[\w.+/=-]{1,2048}$/.test(body.access_token) ||
         typeof body.expires_in !== "number" || !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0 ||
         typeof body.token_type !== "string" || body.token_type.toLowerCase() !== "bearer") {

@@ -30,6 +30,10 @@ const MAX_VIEWERS = 100_000_000;
 function page(raw: unknown): { data: Record<string, unknown>[]; cursor: string | null } {
   const body = object(raw);
   if (!Array.isArray(body.data) || body.data.length > PAGE_SIZE) throw new CatalogSourceError("invalid_twitch_page");
+  // Helix sends `pagination: {}` on the last page; any other shape is malformed.
+  if (body.pagination !== undefined && (body.pagination === null || typeof body.pagination !== "object" || Array.isArray(body.pagination))) {
+    throw new CatalogSourceError("invalid_twitch_page");
+  }
   const cursor = object(body.pagination).cursor;
   // A missing or empty cursor ends the list; anything else that is not a plain token is malformed.
   if (cursor !== undefined && cursor !== "" && (typeof cursor !== "string" || !/^[\w=+/-]{1,512}$/.test(cursor))) {
@@ -70,8 +74,9 @@ export async function readTwitch(client: IgdbClient): Promise<TwitchGame[]> {
       game.channels += 1;
     }
     cursor = streams.cursor;
+    // A repeated cursor means Helix is looping: the read so far is not a complete sample.
+    if (cursor && seenCursors.has(cursor)) throw new CatalogSourceError("invalid_twitch_page");
     if (!cursor || streams.data.length === 0) break;
-    if (seenCursors.has(cursor)) throw new CatalogSourceError("invalid_twitch_page");
     seenCursors.add(cursor);
   }
   return [...games.values()];
