@@ -1,7 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
-import { FetchFailure, type BatchAdapter, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
+import { FetchFailure, MissingRelayBody, type BatchAdapter, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
 
 export type Fetcher = (url: string) => Promise<Response>;
 
@@ -11,7 +11,8 @@ const MIN_PARSE_RATE = 0.8;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 
 /** Largest store body read. Steam's 100-app batch is about 15 KB and a search page about 200 KB. */
-export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** Humble's rendered store front is ~3.4 MB (2026-12-03); room for it to grow. */
+export const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 export const defaultFetcher: Fetcher = (url) =>
   fetch(url, {
@@ -53,16 +54,6 @@ export async function readBounded(response: Response, limit: number): Promise<st
     offset += chunk.byteLength;
   }
   return new TextDecoder().decode(bytes);
-}
-
-/**
- * Thrown by a fetcher that relays a collector's reads (src/ingest.ts) when it has not read that
- * request yet. It asks for more input; it is not a store failure, so it passes through untouched.
- */
-export class MissingRelayBody extends Error {
-  constructor(readonly key: string) {
-    super(`not relayed yet: ${key}`);
-  }
 }
 
 /**
