@@ -33,7 +33,11 @@ export const UBISOFT_ATTRIBUTES = [
  * is read live every sweep (never committed, and a rotated key is picked up on the next sweep).
  * One entry for every region, so the runner's region grouping reads it once.
  */
-export const UBISOFT_CONFIG_ENTRY: PlanEntry = { key: "ubisoft:config", url: "https://store.ubisoft.com/us/home" };
+export const UBISOFT_CONFIG_ENTRY: PlanEntry = {
+  key: "ubisoft:config",
+  url: "https://store.ubisoft.com/us/home",
+  init: { headers: { Accept: "text/html" } },
+};
 
 function siteOf(region: Region): string {
   const entry = UBISOFT_REGION_SITE[region.code];
@@ -53,13 +57,17 @@ export function ubisoftListingPlan(region: Region): PlanEntry[] {
 }
 
 /**
- * A single GET of the region's site search index (the store's own public search, credentials as
- * query parameters so the URL alone is the request). Regions on one site get an identical entry
- * (key and URL), so the runner's region grouping fetches it once per sweep.
+ * A single GET of the region's site search index (the store's own public search). The search key
+ * travels in Algolia's auth headers, so it stays out of the URL the runner archives and traces.
+ * Regions on one site get an identical entry, so a runner that groups regions can share the read.
  */
 export function ubisoftIndexEntry(region: Region, searchKey: string): PlanEntry {
   const site = siteOf(region);
-  return { key: `ubisoft:${site}`, url: indexUrl(site, searchKey) };
+  return {
+    key: `ubisoft:${site}`,
+    url: indexUrl(site),
+    init: { headers: { "X-Algolia-Application-Id": UBISOFT_ALGOLIA_APP_ID, "X-Algolia-API-Key": searchKey } },
+  };
 }
 
 /** Product types the store files every product under; a site over the hit cap is swept per type. */
@@ -77,19 +85,17 @@ export function ubisoftSlices(entry: PlanEntry): PlanEntry[] {
   return UBISOFT_PRODUCT_TYPES.map((type) => {
     const slice = new URL(url);
     slice.searchParams.set("facetFilters", JSON.stringify([`product_type:${type}`]));
-    return { key: `${entry.key}:${type}`, url: slice.toString() };
+    return { key: `${entry.key}:${type}`, url: slice.toString(), init: entry.init };
   });
 }
 
-function indexUrl(site: string, searchKey: string): string {
+function indexUrl(site: string): string {
   const params = new URLSearchParams({
     query: "",
     hitsPerPage: String(UBISOFT_HITS_PER_PAGE),
     page: "0",
     attributesToRetrieve: UBISOFT_ATTRIBUTES.join(","),
     attributesToHighlight: "[]",
-    "x-algolia-application-id": UBISOFT_ALGOLIA_APP_ID,
-    "x-algolia-api-key": searchKey,
   });
   const host = `https://${UBISOFT_ALGOLIA_APP_ID.toLowerCase()}-dsn.algolia.net`;
   return `${host}/1/indexes/${ubisoftIndexName(site)}?${params}`;

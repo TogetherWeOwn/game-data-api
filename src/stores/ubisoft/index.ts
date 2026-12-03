@@ -1,17 +1,14 @@
 import { FetchFailure, type CanaryResult, type ListingAdapter, type ListingParse, type PlanEntry, type Region } from "../../prices/types";
 import { classifyUbisoftResponse, parseUbisoftListing } from "./parse";
 import { UBISOFT_CONFIG_ENTRY, extractUbisoftSearchConfig, ubisoftIndexEntry, ubisoftListingPlan } from "./plan";
-import { UBISOFT_ALGOLIA_APP_ID, UBISOFT_REGIONS, UBISOFT_REGION_SITE } from "./sites";
+import { UBISOFT_ALGOLIA_APP_ID, UBISOFT_PRODUCT_ID, UBISOFT_REGIONS, UBISOFT_REGION_SITE } from "./sites";
 
 export { classifyUbisoftResponse, parseUbisoftListing } from "./parse";
 export { UBISOFT_CONFIG_ENTRY, extractUbisoftSearchConfig, ubisoftIndexEntry, ubisoftListingPlan, ubisoftSlices } from "./plan";
-export { UBISOFT_REGIONS, UBISOFT_REGION_SITE } from "./sites";
+export { UBISOFT_PRODUCT_ID, UBISOFT_REGIONS, UBISOFT_REGION_SITE } from "./sites";
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
-
-/** Ubisoft Store product ids are 24-hex-digit catalogue ids. */
-export const UBISOFT_PRODUCT_ID = /^[0-9a-f]{24}$/;
 
 /** The region's storefront page; the store redirects `/<site>/<id>.html` to the slugged URL. */
 export function ubisoftProductUrl(productId: string, region: string): string {
@@ -19,11 +16,11 @@ export function ubisoftProductUrl(productId: string, region: string): string {
   return `https://store.ubisoft.com/${site}/${encodeURIComponent(productId)}.html`;
 }
 
-/** The live search key from a store page, or a non-block failure that alerts. */
+/** The live search key from a store page; a page without a usable config is a store change. */
 function searchKeyFrom(html: string): string {
   const config = extractUbisoftSearchConfig(html);
   if (config === null || config.appId !== UBISOFT_ALGOLIA_APP_ID) {
-    throw new FetchFailure(`ubisoft:search_config_${config === null ? "missing" : `app_${config.appId}`}`, false);
+    throw new FetchFailure(`broken_ubisoft:search_config_${config === null ? "missing" : `app_${config.appId}`}`, false);
   }
   return config.searchKey;
 }
@@ -36,32 +33,60 @@ export function parseUbisoftPage(body: string, region: Region, entry: PlanEntry)
   return parseUbisoftListing(body, region, entry);
 }
 
-/** A US site lists ~800 products; far fewer priced ones means the index or the parse is broken. */
+/** A site lists ~700–810 products; far fewer distinct priced ones means the index or parse broke. */
 const CANARY_MIN_PRICED = 500;
 /** Rainbow Six Siege, Elite Edition: a HOT game on every site since 2025. */
 export const UBISOFT_CANARY_PRODUCT = "678a6d7b5d3e5372206a0640";
+/** US (single currency) and the LATAM index (nine currencies on one site), as two regions each. */
+const CANARY_REGIONS: readonly Region[] = [US, { code: "br", currency: "BRL" }, { code: "mx", currency: "MXN" }];
+
+/** Reads one region's index the way a sweep does, following over-cap slices. */
+async function readIndex(read: (entry: PlanEntry) => Promise<string>, region: Region, searchKey: string) {
+  const offers: ListingParse["offers"] = [];
+  const rejected: ListingParse["rejected"] = [];
+  let calls = 0;
+  const pending = [ubisoftIndexEntry(region, searchKey)];
+  for (let entry = pending.shift(); entry !== undefined; entry = pending.shift()) {
+    const page = parseUbisoftListing(await read(entry), region, entry);
+    calls += 1;
+    offers.push(...page.offers);
+    rejected.push(...page.rejected);
+    pending.push(...(page.next ?? []));
+  }
+  return { offers, rejected, calls };
+}
 
 /**
- * The live canary (pipeline §3a): the config page and the US site index (2 store calls). Fails on
- * a missing search config, a truncated or mostly unparseable index, rejected products, or the HOT
- * canary product missing or unpriced.
+ * The live canary (pipeline §3a): the config page, the US index and the LATAM index read as BRL
+ * and MXN (3 store calls, more if a site is over the page cap). Fails on a missing search config,
+ * fewer than 500 distinct priced products for a region, rejected products, or the HOT canary
+ * product missing or unpriced. Sites are cached per read, so BR and MX share one fetch.
  */
 export async function ubisoftCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
-  const index = ubisoftIndexEntry(US, searchKeyFrom(await read(UBISOFT_CONFIG_ENTRY)));
-  const listing = parseUbisoftListing(await read(index), US, index);
+  const searchKey = searchKeyFrom(await read(UBISOFT_CONFIG_ENTRY));
+  const bodies = new Map<string, Promise<string>>();
+  const cachedRead = (entry: PlanEntry) => {
+    if (!bodies.has(entry.url)) bodies.set(entry.url, read(entry));
+    return bodies.get(entry.url)!;
+  };
   const failures: string[] = [];
-  const priced = listing.offers.filter((offer) => offer.status === "priced");
-  if (listing.next !== undefined) failures.push(`US index over the page cap (${listing.next.length} slices)`);
-  if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced products on the US site`);
-  if (listing.rejected.length > 0) failures.push(`${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
-  if (!priced.some((offer) => offer.productId === UBISOFT_CANARY_PRODUCT)) failures.push(`${UBISOFT_CANARY_PRODUCT}: missing or unpriced`);
-  return { failures, storeCalls: 2, productsChecked: priced.length };
+  let productsChecked = 0;
+  for (const region of CANARY_REGIONS) {
+    const index = await readIndex(cachedRead, region, searchKey);
+    const priced = new Set(index.offers.filter((offer) => offer.status === "priced").map((offer) => offer.productId));
+    productsChecked += priced.size;
+    if (priced.size < CANARY_MIN_PRICED) failures.push(`${region.code}: only ${priced.size} distinct priced products`);
+    if (index.rejected.length > 0) failures.push(`${region.code}: ${index.rejected.length} rejected (${index.rejected[0].reason})`);
+    if (!priced.has(UBISOFT_CANARY_PRODUCT)) failures.push(`${region.code}: ${UBISOFT_CANARY_PRODUCT} missing or unpriced`);
+  }
+  return { failures, storeCalls: 1 + bodies.size, productsChecked };
 }
 
 /**
  * PRICE-UBI: Ubisoft Store prices from the store's own public search index (store_api, read by
- * the Worker itself). A sweep reads the config page for the live search key, then one index page
- * per storefront site, which covers every product on it: 38 regions on 18 sites, every 6 h.
+ * the Worker itself). Each region's sweep reads the config page for the live search key, then its
+ * site's index page, which covers every product on the site: 38 regions on 18 sites every 6 h,
+ * 76 requests per sweep (19 once the runner shares identical entries across regions).
  */
 export function createUbisoftAdapter(options: { regions?: readonly Region[] } = {}): ListingAdapter {
   return {

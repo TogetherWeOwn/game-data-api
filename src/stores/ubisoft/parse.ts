@@ -9,6 +9,7 @@ import {
   type ResponseClass,
 } from "../../prices/types";
 import { ubisoftSlices } from "./plan";
+import { UBISOFT_PRODUCT_ID } from "./sites";
 
 /** One Algolia hit, as far as the parser trusts it. Every field is checked before use. */
 interface UbisoftHit {
@@ -44,19 +45,23 @@ const SUBSCRIPTION_ID: Readonly<Record<string, string>> = {
 const INVALID_KEY = "Invalid Application-ID or API key";
 
 /**
- * Store-specific response classes: a rejected search key is `broken` (alert, no back-off; the
- * next sweep re-reads the key); throttling, server errors, redirects and any body that is neither
- * Algolia JSON nor a store page with the search config are blocks.
+ * Store-specific response classes. Throttling, 401/403 and server errors are blocks. A rejected
+ * search key, a redirect (the config page moved) and a 200 page that is neither Algolia JSON nor
+ * a store page with the search config (the store changed) are `broken`: alert, no back-off.
+ * Challenge and captcha pages come with 403/429/503 on both Ubisoft hosts.
  */
 export function classifyUbisoftResponse(response: { status: number; body: string }): ResponseClass {
   if (response.body.includes(INVALID_KEY)) {
     return "broken";
   }
+  if (response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500) {
+    return "blocked";
+  }
   if (response.status !== 200) {
-    return response.status === 404 ? "broken" : "blocked";
+    return "broken";
   }
   const body = response.body.trimStart();
-  return body.startsWith("{") || body.includes('"ALGOLIA_API_KEY"') ? "ok" : "blocked";
+  return body.startsWith("{") || body.includes('"ALGOLIA_API_KEY"') ? "ok" : "broken";
 }
 
 /** A stated percent may differ from the recomputed one by rounding, never by more. */
@@ -72,7 +77,9 @@ const DISCOUNT_TOLERANCE = 1;
  * - Ubisoft+ membership goes to `meta.subscriptions`.
  * - Ubisoft publishes no sale end date, so `saleEndsAt` is null.
  * - An index holding more than one page returns per-product-type slices as `next`; a slice
- *   that is itself over the cap is reported as a truncated sweep.
+ *   that is itself over the cap fails as `broken` before anything commits, so no product loses
+ *   its last confirmation to a partial read.
+ * - A hit whose price map is missing or malformed is rejected, never written as unavailable.
  */
 export function parseUbisoftListing(body: string, region: Region, entry?: PlanEntry): UbisoftListingResult {
   let data: { hits?: unknown; nbHits?: unknown; message?: unknown };
@@ -83,29 +90,31 @@ export function parseUbisoftListing(body: string, region: Region, entry?: PlanEn
   }
   if (!Array.isArray(data.hits) || typeof data.nbHits !== "number") {
     const message = typeof data.message === "string" ? data.message : "no hits";
-    throw new FetchFailure(`ubisoft:${message}`, false);
+    throw new FetchFailure(`${message.includes(INVALID_KEY) ? "broken_" : ""}ubisoft:${message}`, false);
   }
 
   const hits = data.hits as UbisoftHit[];
   const currency = region.currency;
-  if (hits.length > 0 && !hits.some((hit) => isRecord(hit.price) && currency in hit.price)) {
-    // The site answered in other currencies only: the region/site map is wrong.
-    throw new FetchFailure(`ubisoft:currency_mismatch:${region.code}/${currency}`, false);
+  const maps = hits.filter((hit) => isRecord(hit.price));
+  if (maps.length > 0 && maps.filter((hit) => currency in (hit.price as object)).length * 2 < maps.length) {
+    // Most products lack the region's currency: the region/site map is wrong, not the store.
+    throw new FetchFailure(`broken_ubisoft:currency_mismatch:${region.code}/${currency}`, false);
   }
 
-  const result: UbisoftListingResult = { offers: [], rejected: [], total: data.nbHits };
   if (hits.length < data.nbHits) {
     const slices = entry === undefined ? [] : ubisoftSlices(entry);
     if (slices.length > 0) {
       // The slices re-read every product; this page's partial hits are dropped.
       return { offers: [], rejected: [], next: slices };
     }
-    result.rejected.push({ productId: "*", reason: `listing_truncated:${hits.length}/${data.nbHits}` });
+    // A slice over the cap cannot be completed: commit nothing rather than a partial read.
+    throw new FetchFailure(`broken_ubisoft:slice_over_cap:${hits.length}/${data.nbHits}`, false);
   }
 
+  const result: UbisoftListingResult = { offers: [], rejected: [], total: data.nbHits };
   for (const hit of hits) {
-    if (typeof hit.id !== "string" || hit.id === "") {
-      result.rejected.push({ productId: "?", reason: "missing_id" });
+    if (typeof hit.id !== "string" || !UBISOFT_PRODUCT_ID.test(hit.id)) {
+      result.rejected.push({ productId: typeof hit.id === "string" ? hit.id : "?", reason: "bad_id" });
       continue;
     }
     const kind = kindOf(hit);
@@ -128,8 +137,12 @@ function toOffer(
   currency: string,
   meta: OfferMeta,
 ): Offer | { productId: string; reason: string } {
-  const finalRaw = isRecord(hit.price) ? hit.price[currency] : undefined;
+  if (!isRecord(hit.price) || !(hit.default_price === undefined || hit.default_price === null || isRecord(hit.default_price))) {
+    return { productId, reason: "bad_price_map" };
+  }
+  const finalRaw = hit.price[currency];
   if (finalRaw === undefined || hit.availability === 0) {
+    // A valid map without the region's currency: not sold there.
     return { productId, status: "unavailable", meta };
   }
   const finalMinor = typeof finalRaw === "number" ? majorToMinor(finalRaw, currency) : null;
@@ -194,7 +207,11 @@ function metaOf(hit: UbisoftHit, kind: OfferMeta["kind"]): OfferMeta {
     // https://store.ubisoft.com/us/<slug>/<id>.html?lang=en_US
     const slug = /store\.ubisoft\.com\/[a-z]+\/([^/]+)\/[0-9a-f]+\.html/.exec(hit.link)?.[1];
     if (slug !== undefined) {
-      meta.slug = decodeURIComponent(slug);
+      try {
+        meta.slug = decodeURIComponent(slug);
+      } catch {
+        // A malformed escape: the slug is only a link hint, so leave it out.
+      }
     }
   }
   return meta;

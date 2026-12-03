@@ -51,7 +51,8 @@ describe("ubisoftListingPlan", () => {
     expect(url.host).toBe("xely3u4lod-dsn.algolia.net");
     expect(url.pathname).toBe("/1/indexes/production__anz_ubisoft__products__default__best_sellers");
     expect(url.searchParams.get("hitsPerPage")).toBe("1000");
-    expect(url.searchParams.get("x-algolia-api-key")).toBe(FAKE_KEY);
+    expect(page.url).not.toContain(FAKE_KEY);
+    expect(page.init?.headers).toEqual({ "X-Algolia-Application-Id": "XELY3U4LOD", "X-Algolia-API-Key": FAKE_KEY });
     expect(url.searchParams.get("attributesToRetrieve")).toContain("default_price");
   });
 
@@ -61,7 +62,7 @@ describe("ubisoftListingPlan", () => {
     expect(keys.size).toBe(18);
   });
 
-  it("gives regions on one site an identical entry so the runner fetches it once", () => {
+  it("gives regions on one site an identical entry, so a runner that groups regions can share the read", () => {
     expect(ubisoftIndexEntry({ code: "au", currency: "AUD" }, FAKE_KEY)).toEqual(ubisoftIndexEntry({ code: "nz", currency: "NZD" }, FAKE_KEY));
   });
 
@@ -126,8 +127,15 @@ describe("parseUbisoftListing", () => {
     ]);
   });
 
+  it("leaves out a malformed slug instead of failing the page", () => {
+    const hits = [{ ...fr.hits[0], link: "https://store.ubisoft.com/fr/bad%zz/678a6d7b5d3e5372206a0640.html" }];
+    const [offer] = parseUbisoftListing(body({ hits, nbHits: 1 }), { code: "fr", currency: "EUR" }).offers;
+    expect(offer.status).toBe("priced");
+    expect(offer.meta?.slug).toBeUndefined();
+  });
+
   it("files in-game currency packs as currency", () => {
-    const hits = [{ ...fr.hits[1], id: "credits", dlcType: "currency" }];
+    const hits = [{ ...fr.hits[1], id: "cccccccccccccccccccccccc", dlcType: "currency" }];
     const [offer] = parseUbisoftListing(body({ hits, nbHits: 1 }), { code: "fr", currency: "EUR" }).offers;
     expect(offer.meta?.kind).toBe("currency");
   });
@@ -153,31 +161,37 @@ describe("parseUbisoftListing", () => {
   it("marks a product without the region's currency unavailable", () => {
     const hits = [
       { ...fr.hits[0], price: { GBP: 7.99 }, default_price: { GBP: 7.99 } },
-      { ...fr.hits[1], id: "nogbp" },
+      { ...fr.hits[1], id: "dddddddddddddddddddddddd" },
     ];
     const result = parseUbisoftListing(body({ hits, nbHits: 2 }), { code: "gb", currency: "GBP" });
 
-    expect(result.offers.find((offer) => offer.productId === "nogbp")?.status).toBe("unavailable");
+    expect(result.offers.find((offer) => offer.productId === "dddddddddddddddddddddddd")?.status).toBe("unavailable");
   });
 
   it("rejects prices it cannot trust instead of guessing", () => {
     const base = fr.hits[0];
     const hits = [
-      { ...base, id: "a", price: { EUR: 9.999 } },
-      { ...base, id: "b", price: { EUR: 29.99 }, default_price: { EUR: 19.99 } },
-      { ...base, id: "c", price: { EUR: 9.99 }, default_price: { EUR: 19.99 }, promotion_percentage: 20 },
+      { ...base, id: "aaaaaaaaaaaaaaaaaaaaaaaa", price: { EUR: 9.999 } },
+      { ...base, id: "bbbbbbbbbbbbbbbbbbbbbbbb", price: { EUR: 29.99 }, default_price: { EUR: 19.99 } },
+      { ...base, id: "cccccccccccccccccccccccc", price: { EUR: 9.99 }, default_price: { EUR: 19.99 }, promotion_percentage: 20 },
+      { ...base, id: "eeeeeeeeeeeeeeeeeeeeeeee", price: null },
+      { ...base, id: "ffffffffffffffffffffffff", default_price: "19.99" },
+      { ...base, id: "not-a-catalogue-id" },
     ];
     const result = parseUbisoftListing(body({ hits, nbHits: 3 }), { code: "fr", currency: "EUR" });
 
     expect(result.offers).toEqual([]);
     expect(result.rejected.map((r) => [r.productId, r.reason.split(":")[0]])).toEqual([
-      ["a", "bad_price"],
-      ["b", "base_below_final"],
-      ["c", "discount_mismatch"],
+      ["aaaaaaaaaaaaaaaaaaaaaaaa", "bad_price"],
+      ["bbbbbbbbbbbbbbbbbbbbbbbb", "base_below_final"],
+      ["cccccccccccccccccccccccc", "discount_mismatch"],
+      ["eeeeeeeeeeeeeeeeeeeeeeee", "bad_price_map"],
+      ["ffffffffffffffffffffffff", "bad_price_map"],
+      ["not-a-catalogue-id", "bad_id"],
     ]);
   });
 
-  it("splits an index over the hit cap into per-type slices, and flags a slice over it", () => {
+  it("splits an index over the hit cap into per-type slices, and fails a slice over it before committing", () => {
     const region = { code: "jp", currency: "JPY" };
     const entry = ubisoftIndexEntry(region, FAKE_KEY);
     const over = body({ ...jp, nbHits: 1200 });
@@ -188,9 +202,9 @@ describe("parseUbisoftListing", () => {
     expect(first.next?.map((next) => next.key)).toEqual(["ubisoft:jp:Games", "ubisoft:jp:DLCs"]);
     expect(new URL(first.next![0].url).searchParams.get("facetFilters")).toBe('["product_type:Games"]');
 
-    const slice = parseUbisoftListing(over, region, first.next![0]);
-    expect(slice.next).toBeUndefined();
-    expect(slice.rejected).toContainEqual({ productId: "*", reason: "listing_truncated:3/1200" });
+    const slice = first.next![0];
+    expect(slice.init).toEqual(entry.init);
+    expect(() => parseUbisoftListing(over, region, slice)).toThrow("broken_ubisoft:slice_over_cap:3/1200");
   });
 
   it("raises a fetch failure for a non-JSON body, an Algolia error or a currency mismatch", () => {
@@ -204,13 +218,14 @@ describe("parseUbisoftListing", () => {
 });
 
 describe("classifyUbisoftResponse", () => {
-  it("treats a rejected search key as broken and non-JSON or throttling as blocked", () => {
+  it("blocks on throttling and errors, and calls a rejected key, a redirect or an unknown page broken", () => {
     expect(classifyUbisoftResponse({ status: 200, body: body(jp) })).toBe("ok");
     expect(classifyUbisoftResponse({ status: 403, body: '{"message":"Invalid Application-ID or API key","status":403}' })).toBe("broken");
     expect(classifyUbisoftResponse({ status: 429, body: '{"message":"Too many requests"}' })).toBe("blocked");
-    expect(classifyUbisoftResponse({ status: 200, body: "<html>challenge</html>" })).toBe("blocked");
+    expect(classifyUbisoftResponse({ status: 200, body: "<html>new layout</html>" })).toBe("broken");
+    expect(classifyUbisoftResponse({ status: 503, body: "<html>challenge</html>" })).toBe("blocked");
     expect(classifyUbisoftResponse({ status: 200, body: CONFIG_PAGE })).toBe("ok");
-    expect(classifyUbisoftResponse({ status: 302, body: "" })).toBe("blocked");
+    expect(classifyUbisoftResponse({ status: 302, body: "" })).toBe("broken");
   });
 });
 
@@ -233,34 +248,40 @@ describe("createUbisoftAdapter", () => {
 });
 
 describe("ubisoftCanary", () => {
-  const us = { code: "us", currency: "USD" };
-  const hit = (id: string, price: number) => ({ ...jp.hits[0], id, price: { USD: price }, default_price: { USD: price } });
-  const usIndex = (count: number, withCanary = true) => {
-    const hits = Array.from({ length: count }, (_, i) => hit(i.toString(16).padStart(24, "0"), 9.99));
-    if (withCanary) hits.push(hit(UBISOFT_CANARY_PRODUCT, 19.99));
+  const hit = (id: string, price: Record<string, number>) => ({ ...jp.hits[0], id, price, default_price: price });
+  const index = (count: number, price: Record<string, number>, withCanary = true) => {
+    const hits = Array.from({ length: count }, (_, i) => hit(i.toString(16).padStart(24, "0"), price));
+    if (withCanary) hits.push(hit(UBISOFT_CANARY_PRODUCT, price));
     return body({ hits, nbHits: hits.length });
   };
-  const reader = (index: string) => {
+  const reader = (us: string, latam: string) => {
     const urls: string[] = [];
     const read = async (entry: { url: string }) => {
       urls.push(entry.url);
-      return entry.url === UBISOFT_CONFIG_ENTRY.url ? CONFIG_PAGE : index;
+      if (entry.url === UBISOFT_CONFIG_ENTRY.url) return CONFIG_PAGE;
+      return entry.url.includes("production__us_") ? us : latam;
     };
     return { urls, read };
   };
 
-  it("reads the config page and the US index and passes on a healthy site", async () => {
-    const { urls, read } = reader(usIndex(600));
-    expect(await ubisoftCanary(read)).toEqual({ failures: [], storeCalls: 2, productsChecked: 601 });
-    expect(urls[1]).toBe(ubisoftIndexEntry(us, FAKE_KEY).url);
+  it("reads the config page, the US index and the LATAM index once, and passes on healthy sites", async () => {
+    const { urls, read } = reader(index(600, { USD: 9.99 }), index(600, { BRL: 49.99, MXN: 199 }));
+    expect(await ubisoftCanary(read)).toEqual({ failures: [], storeCalls: 3, productsChecked: 3 * 601 });
+    expect(urls).toHaveLength(3);
   });
 
-  it("reports a thin index and a missing HOT product", async () => {
-    const { read } = reader(usIndex(20, false));
-    expect((await ubisoftCanary(read)).failures).toEqual([
-      "only 20 priced products on the US site",
-      `${UBISOFT_CANARY_PRODUCT}: missing or unpriced`,
-    ]);
+  it("counts distinct products, so repeated SKUs cannot pass a thin index", async () => {
+    const repeated = body({ hits: Array.from({ length: 600 }, () => hit(UBISOFT_CANARY_PRODUCT, { USD: 9.99 })), nbHits: 600 });
+    const { read } = reader(repeated, index(600, { BRL: 49.99, MXN: 199 }));
+    expect((await ubisoftCanary(read)).failures).toEqual(["us: only 1 distinct priced products"]);
+  });
+
+  it("reports a missing HOT product, and fails on a LATAM index that lost a region's currency", async () => {
+    const { read } = reader(index(600, { USD: 9.99 }, false), index(600, { BRL: 49.99, MXN: 199 }));
+    expect((await ubisoftCanary(read)).failures).toEqual([`us: ${UBISOFT_CANARY_PRODUCT} missing or unpriced`]);
+
+    const noMxn = reader(index(600, { USD: 9.99 }), index(600, { BRL: 49.99 }));
+    await expect(ubisoftCanary(noMxn.read)).rejects.toThrow("broken_ubisoft:currency_mismatch:mx/MXN");
   });
 
   it("is registered behind the canary gate with a 6 h sweep", () => {

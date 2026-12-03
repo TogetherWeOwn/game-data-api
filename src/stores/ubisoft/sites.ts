@@ -52,6 +52,9 @@ export const UBISOFT_REGIONS: readonly Region[] = Object.entries(UBISOFT_REGION_
   ([code, { currency }]) => ({ code, currency }),
 );
 
+/** Ubisoft Store product ids are 24-hex-digit catalogue ids. */
+export const UBISOFT_PRODUCT_ID = /^[0-9a-f]{24}$/;
+
 /** Ubisoft's Algolia application id (public; ships in every store page). */
 export const UBISOFT_ALGOLIA_APP_ID = "XELY3U4LOD";
 
