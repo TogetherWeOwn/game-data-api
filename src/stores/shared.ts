@@ -163,8 +163,9 @@ export function xmlChild(element: string, tag: string): string | undefined {
 
 /**
  * `classify` for stores whose official answer is JSON, an object or an array (the runner's default
- * accepts only an object). A challenge page, a redirect or a 403/429/5xx is a block; a 404 is an
- * empty read; any other non-JSON answer is a block too, as the default treats it.
+ * accepts only an object). A challenge page, a redirect or a 403/429/5xx is a block; any other
+ * non-JSON answer is a block too, as the default treats it; any other status, 404 included, is
+ * broken.
  */
 export function classifyJson(response: { status: number; location: string | null; body: string }): "ok" | "blocked" | "empty" | "broken" {
   // These are listing and price APIs: a missing one is a broken route, never an empty listing
