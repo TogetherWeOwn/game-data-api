@@ -2,6 +2,7 @@ import { fanaticalAdapter } from "../stores/fanatical/adapter";
 import { epicAdapter } from "../stores/epic/adapter";
 import { gogAdapter } from "../stores/gog/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
+import { ubisoftAdapter } from "../stores/ubisoft";
 import { steamAdapter } from "./steam";
 import type { Offer, StoreAdapter } from "./types";
 
@@ -11,6 +12,7 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   "2game": twoGameAdapter,
   fanatical: fanaticalAdapter,
   epic: epicAdapter,
+  ubisoft: ubisoftAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {

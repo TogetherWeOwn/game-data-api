@@ -44,17 +44,19 @@ const SUBSCRIPTION_ID: Readonly<Record<string, string>> = {
 const INVALID_KEY = "Invalid Application-ID or API key";
 
 /**
- * Store-specific response classes: a rejected search key is `broken` (re-read the key from a
- * store page and alert) rather than a block; anything that is not Algolia JSON is a block.
+ * Store-specific response classes: a rejected search key is `broken` (alert, no back-off; the
+ * next sweep re-reads the key); throttling, server errors, redirects and any body that is neither
+ * Algolia JSON nor a store page with the search config are blocks.
  */
 export function classifyUbisoftResponse(response: { status: number; body: string }): ResponseClass {
   if (response.body.includes(INVALID_KEY)) {
     return "broken";
   }
-  if (response.status === 403 || response.status === 429 || response.status >= 500 || !response.body.trimStart().startsWith("{")) {
-    return "blocked";
+  if (response.status !== 200) {
+    return response.status === 404 ? "broken" : "blocked";
   }
-  return response.status === 200 ? "ok" : "broken";
+  const body = response.body.trimStart();
+  return body.startsWith("{") || body.includes('"ALGOLIA_API_KEY"') ? "ok" : "blocked";
 }
 
 /** A stated percent may differ from the recomputed one by rounding, never by more. */

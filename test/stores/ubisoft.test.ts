@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { FetchFailure, type PricedOffer } from "../../src/prices/types";
 import {
+  UBISOFT_CANARY_PRODUCT,
+  UBISOFT_CONFIG_ENTRY,
   UBISOFT_REGIONS,
   classifyUbisoftResponse,
   createUbisoftAdapter,
   extractUbisoftSearchConfig,
   parseUbisoftListing,
+  parseUbisoftPage,
+  ubisoftAdapter,
+  ubisoftCanary,
+  ubisoftIndexEntry,
   ubisoftListingPlan,
 } from "../../src/stores/ubisoft";
+import { adapterFor } from "../../src/prices/engine";
 import anz from "../fixtures/ubisoft/listing-anz.json";
 import br from "../fixtures/ubisoft/listing-br.json";
 import fr from "../fixtures/ubisoft/listing-fr.json";
@@ -15,12 +22,29 @@ import jp from "../fixtures/ubisoft/listing-jp.json";
 
 const FAKE_KEY = "0123456789abcdef0123456789abcdef";
 const body = (fixture: unknown) => JSON.stringify(fixture);
+const CONFIG_PAGE = `<mooncake-data>{"SEARCH_ENGINE_ID":"algolia","ALGOLIA_API_ID":"XELY3U4LOD","ALGOLIA_API_KEY":"${FAKE_KEY}","ALGOLIA_HITS_PER_PAGE":18}</mooncake-data>`;
 const priced = (offers: { productId: string }[], id: string) =>
   offers.find((offer) => offer.productId === id) as PricedOffer;
 
 describe("ubisoftListingPlan", () => {
+  it("starts every region's sweep at the store page that carries the live search key", () => {
+    const nz = { code: "nz", currency: "NZD" };
+    expect(ubisoftListingPlan(nz)).toEqual([UBISOFT_CONFIG_ENTRY]);
+
+    const parsed = parseUbisoftPage(CONFIG_PAGE, nz, UBISOFT_CONFIG_ENTRY);
+    expect(parsed).toEqual({ offers: [], rejected: [], next: [ubisoftIndexEntry(nz, FAKE_KEY)] });
+  });
+
+  it("fails without a search config instead of sweeping with no key", () => {
+    const us = { code: "us", currency: "USD" };
+    expect(() => parseUbisoftPage("<html>maintenance</html>", us, UBISOFT_CONFIG_ENTRY)).toThrow("ubisoft:search_config_missing");
+    expect(() => parseUbisoftPage(CONFIG_PAGE.replace("XELY3U4LOD", "OTHERAPP1"), us, UBISOFT_CONFIG_ENTRY)).toThrow(
+      "ubisoft:search_config_app_OTHERAPP1",
+    );
+  });
+
   it("is one GET of the region's site index with credentials in the query", () => {
-    const [page] = ubisoftListingPlan({ code: "nz", currency: "NZD" }, FAKE_KEY);
+    const page = ubisoftIndexEntry({ code: "nz", currency: "NZD" }, FAKE_KEY);
     const url = new URL(page.url);
 
     expect(page.key).toBe("ubisoft:anz");
@@ -32,20 +56,18 @@ describe("ubisoftListingPlan", () => {
   });
 
   it("costs one request per storefront site for a full refresh of every region", () => {
-    const keys = new Set(UBISOFT_REGIONS.flatMap((region) => ubisoftListingPlan(region, FAKE_KEY)).map((p) => p.key));
+    const keys = new Set(UBISOFT_REGIONS.map((region) => ubisoftIndexEntry(region, FAKE_KEY).key));
     expect(UBISOFT_REGIONS).toHaveLength(38);
     expect(keys.size).toBe(18);
   });
 
   it("gives regions on one site an identical entry so the runner fetches it once", () => {
-    expect(ubisoftListingPlan({ code: "au", currency: "AUD" }, FAKE_KEY)).toEqual(
-      ubisoftListingPlan({ code: "nz", currency: "NZD" }, FAKE_KEY),
-    );
+    expect(ubisoftIndexEntry({ code: "au", currency: "AUD" }, FAKE_KEY)).toEqual(ubisoftIndexEntry({ code: "nz", currency: "NZD" }, FAKE_KEY));
   });
 
   it("refuses a region whose currency does not match its site", () => {
-    expect(() => ubisoftListingPlan({ code: "nz", currency: "AUD" }, FAKE_KEY)).toThrow();
-    expect(() => ubisoftListingPlan({ code: "zz", currency: "USD" }, FAKE_KEY)).toThrow();
+    expect(() => ubisoftListingPlan({ code: "nz", currency: "AUD" })).toThrow();
+    expect(() => ubisoftIndexEntry({ code: "zz", currency: "USD" }, FAKE_KEY)).toThrow();
   });
 });
 
@@ -157,7 +179,7 @@ describe("parseUbisoftListing", () => {
 
   it("splits an index over the hit cap into per-type slices, and flags a slice over it", () => {
     const region = { code: "jp", currency: "JPY" };
-    const [entry] = ubisoftListingPlan(region, FAKE_KEY);
+    const entry = ubisoftIndexEntry(region, FAKE_KEY);
     const over = body({ ...jp, nbHits: 1200 });
     const first = parseUbisoftListing(over, region, entry);
 
@@ -187,24 +209,62 @@ describe("classifyUbisoftResponse", () => {
     expect(classifyUbisoftResponse({ status: 403, body: '{"message":"Invalid Application-ID or API key","status":403}' })).toBe("broken");
     expect(classifyUbisoftResponse({ status: 429, body: '{"message":"Too many requests"}' })).toBe("blocked");
     expect(classifyUbisoftResponse({ status: 200, body: "<html>challenge</html>" })).toBe("blocked");
+    expect(classifyUbisoftResponse({ status: 200, body: CONFIG_PAGE })).toBe("ok");
+    expect(classifyUbisoftResponse({ status: 302, body: "" })).toBe("blocked");
   });
 });
 
 describe("extractUbisoftSearchConfig", () => {
   it("reads the public search key from a store page", () => {
-    const html = `<mooncake-data>{"SEARCH_ENGINE_ID":"algolia","ALGOLIA_API_ID":"XELY3U4LOD","ALGOLIA_API_KEY":"${FAKE_KEY}","ALGOLIA_HITS_PER_PAGE":18}</mooncake-data>`;
-    expect(extractUbisoftSearchConfig(html)).toEqual({ appId: "XELY3U4LOD", searchKey: FAKE_KEY });
+    expect(extractUbisoftSearchConfig(CONFIG_PAGE)).toEqual({ appId: "XELY3U4LOD", searchKey: FAKE_KEY });
     expect(extractUbisoftSearchConfig("<html></html>")).toBeNull();
   });
 });
 
 describe("createUbisoftAdapter", () => {
   it("is a direct store_api listing adapter", () => {
-    const adapter = createUbisoftAdapter({ searchKey: FAKE_KEY });
+    const adapter = createUbisoftAdapter();
     expect(adapter).toMatchObject({ store: "ubisoft", route: "store_api", fetchStep: "direct", apiSellable: true, mode: "listing" });
     expect(adapter.listingPlan({ code: "us", currency: "USD" })).toHaveLength(1);
     expect(adapter.productIdPattern.test("678a6d7b5d3e5372206a0640")).toBe(true);
     expect(adapter.productIdPattern.test("../678a6d7b5d3e5372206a0640")).toBe(false);
     expect(adapter.productUrl("678a6d7b5d3e5372206a0640", "nz")).toBe("https://store.ubisoft.com/anz/678a6d7b5d3e5372206a0640.html");
+  });
+});
+
+describe("ubisoftCanary", () => {
+  const us = { code: "us", currency: "USD" };
+  const hit = (id: string, price: number) => ({ ...jp.hits[0], id, price: { USD: price }, default_price: { USD: price } });
+  const usIndex = (count: number, withCanary = true) => {
+    const hits = Array.from({ length: count }, (_, i) => hit(i.toString(16).padStart(24, "0"), 9.99));
+    if (withCanary) hits.push(hit(UBISOFT_CANARY_PRODUCT, 19.99));
+    return body({ hits, nbHits: hits.length });
+  };
+  const reader = (index: string) => {
+    const urls: string[] = [];
+    const read = async (entry: { url: string }) => {
+      urls.push(entry.url);
+      return entry.url === UBISOFT_CONFIG_ENTRY.url ? CONFIG_PAGE : index;
+    };
+    return { urls, read };
+  };
+
+  it("reads the config page and the US index and passes on a healthy site", async () => {
+    const { urls, read } = reader(usIndex(600));
+    expect(await ubisoftCanary(read)).toEqual({ failures: [], storeCalls: 2, productsChecked: 601 });
+    expect(urls[1]).toBe(ubisoftIndexEntry(us, FAKE_KEY).url);
+  });
+
+  it("reports a thin index and a missing HOT product", async () => {
+    const { read } = reader(usIndex(20, false));
+    expect((await ubisoftCanary(read)).failures).toEqual([
+      "only 20 priced products on the US site",
+      `${UBISOFT_CANARY_PRODUCT}: missing or unpriced`,
+    ]);
+  });
+
+  it("is registered behind the canary gate with a 6 h sweep", () => {
+    expect(adapterFor("ubisoft")).toBe(ubisoftAdapter);
+    expect(ubisoftAdapter).toMatchObject({ mode: "listing", sweepEveryMs: 6 * 3_600_000 });
   });
 });

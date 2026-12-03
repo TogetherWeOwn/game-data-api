@@ -29,17 +29,37 @@ export const UBISOFT_ATTRIBUTES = [
 ] as const;
 
 /**
- * The full sweep for one region: a single GET of the site's search index (the store's own
- * public search, credentials as query parameters so the URL alone is the request).
- * Regions on one site get an identical entry (key and URL), so the listing runner groups them
- * and fetches the page once per sweep, then parses it once per region.
+ * The store page the sweep starts from: it carries the public search config, so the search key
+ * is read live every sweep (never committed, and a rotated key is picked up on the next sweep).
+ * One entry for every region, so the runner's region grouping reads it once.
  */
-export function ubisoftListingPlan(region: Region, searchKey: string): PlanEntry[] {
+export const UBISOFT_CONFIG_ENTRY: PlanEntry = { key: "ubisoft:config", url: "https://store.ubisoft.com/us/home" };
+
+function siteOf(region: Region): string {
   const entry = UBISOFT_REGION_SITE[region.code];
   if (entry === undefined || entry.currency !== region.currency) {
     throw new Error(`ubisoft: no site for region ${region.code}/${region.currency}`);
   }
-  return [{ key: `ubisoft:${entry.site}`, url: indexUrl(entry.site, searchKey) }];
+  return entry.site;
+}
+
+/**
+ * The sweep for one region: the config page, whose parse returns the region's site index as
+ * `next` (`ubisoftIndexEntry`).
+ */
+export function ubisoftListingPlan(region: Region): PlanEntry[] {
+  siteOf(region);
+  return [UBISOFT_CONFIG_ENTRY];
+}
+
+/**
+ * A single GET of the region's site search index (the store's own public search, credentials as
+ * query parameters so the URL alone is the request). Regions on one site get an identical entry
+ * (key and URL), so the runner's region grouping fetches it once per sweep.
+ */
+export function ubisoftIndexEntry(region: Region, searchKey: string): PlanEntry {
+  const site = siteOf(region);
+  return { key: `ubisoft:${site}`, url: indexUrl(site, searchKey) };
 }
 
 /** Product types the store files every product under; a site over the hit cap is swept per type. */
