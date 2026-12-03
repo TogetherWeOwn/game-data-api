@@ -10,6 +10,7 @@ import { gamesplanetAdapter } from "../stores/gamesplanet/adapter";
 import { epicAdapter } from "../stores/epic/adapter";
 import { fortunaAdapter } from "../stores/fortuna/adapter";
 import { eaAdapter } from "../stores/ea";
+import { gamesporiumAdapter } from "../stores/gamesporium/adapter";
 import { gmgAdapter } from "../stores/gmg/adapter";
 import { gogAdapter } from "../stores/gog/adapter";
 import { humbleAdapter } from "../stores/humble/adapter";
@@ -25,6 +26,7 @@ import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
 import { wingamestoreAdapter } from "../stores/wingamestore/adapter";
 import { xboxAdapter } from "../stores/xbox/adapter";
+import { zoomAdapter } from "../stores/zoom/adapter";
 import { steamAdapter } from "./steam";
 import type { MemberPrice, Offer, StoreAdapter } from "./types";
 
@@ -57,6 +59,8 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   fortuna: fortunaAdapter,
   discover: discoverAdapter,
   muve: muveAdapter,
+  gamesporium: gamesporiumAdapter,
+  zoom: zoomAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {

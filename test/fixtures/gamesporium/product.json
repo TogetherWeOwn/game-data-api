@@ -1,0 +1,30 @@
+{
+ "handle": "edge-of-memories-deluxe-edition",
+ "title": "Edge of Memories - Deluxe Edition",
+ "variants": [
+  {
+   "id": 68373833220487,
+   "title": "eu",
+   "option1": "eu",
+   "price": 4049,
+   "compare_at_price": 4499,
+   "available": false
+  },
+  {
+   "id": 68373833679239,
+   "title": "DE",
+   "option1": "DE",
+   "price": 4049,
+   "compare_at_price": 4499,
+   "available": true
+  },
+  {
+   "id": 68373835055495,
+   "title": "US",
+   "option1": "US",
+   "price": 3744,
+   "compare_at_price": 4160,
+   "available": true
+  }
+ ]
+}

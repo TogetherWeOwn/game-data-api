@@ -32,6 +32,7 @@ const READ_HOSTS = {
   wingamestore: ["www.wingamestore.com"],
   gamersgate: ["www.gamersgate.com"],
   gamebillet: ["www.gamebillet.com"],
+  gamesporium: ["gamesporium.com"],
 };
 /**
  * Stores whose product page identifies the product only by the URL read: a product page that
@@ -52,12 +53,14 @@ const HOME_LINE_HOSTS = {
   wingamestore: ["www.wingamestore.com"],
   gamersgate: ["www.gamersgate.com"],
   gamebillet: ["www.gamebillet.com"],
+  gamesporium: ["gamesporium.com"],
 };
 /** page-read caller per store (the job names on the owner's queue). */
 const CALLER_JOB = {
   epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
   dreamgame: "PRICE-DREAMGAME", nuuvem: "PRICE-NUUVEM", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
   wingamestore: "PRICE-WINGAMESTORE", gamersgate: "PRICE-GAMERSGATE", gamebillet: "PRICE-GAMEBILLET",
+  gamesporium: "PRICE-GAMESPORIUM",
 };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
