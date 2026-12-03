@@ -794,6 +794,11 @@ async function probeAndRecord(
 ): Promise<CanaryOutcome> {
   const canary = adapter.canary!;
   const previous = await getCanaryState(env.DB, adapter.store);
+  // A message scheduled before the last recorded run (a redelivery, an old ticket) is superseded:
+  // counting it could credit one scheduled run twice.
+  if (previous !== null && message.scheduledAt <= previous.last_run_at) {
+    return { passed: false, failures: ["superseded_slot"], storeCalls: 0, productsChecked: 0, enabledAt: previous.enabled_at };
+  }
   let failures: string[];
   let storeCalls = 0;
   let productsChecked = 0;
@@ -838,6 +843,15 @@ async function probeAndRecord(
           .run();
   if (written.meta.changes === 0) {
     console.warn({ event: "price_canary_raced", store: adapter.store });
+    // A failure that lost the race to a concurrent run must still break the streak.
+    if (!passed) {
+      await env.DB.prepare(
+        `UPDATE store_canary SET streak_started_at = NULL, streak_runs = 0, last_failure = ?2, runs = runs + 1,
+           last_run_at = MAX(last_run_at, ?3) WHERE store = ?1`,
+      )
+        .bind(adapter.store, next.last_failure, at)
+        .run();
+    }
   }
   if (blockSignal !== null) await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at);
   if (!passed) {

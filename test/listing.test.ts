@@ -223,6 +223,18 @@ describe("runCanary (GOG)", () => {
     expect(outcome.failures).toEqual(["1007: listing 999/249, price API 999/199"]);
   });
 
+  it("ignores a canary scheduled before the last recorded run, so a redelivery cannot count twice", async () => {
+    const { page, prices } = canaryFixtures(60);
+    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    await env.DB.prepare("DELETE FROM store_canary WHERE store = 'gog'").run();
+    // Scheduled at 14:00, recorded at 15:30; a message scheduled at 15:00 is older than that run.
+    const ran = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 2 * HOUR_MS }, fetcher, () => t0 + 3.5 * HOUR_MS);
+    expect(ran.passed).toBe(true);
+    const old = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 3 * HOUR_MS }, fetcher, () => t0 + 4 * HOUR_MS);
+    expect(old).toMatchObject({ passed: false, failures: ["superseded_slot"], storeCalls: 0 });
+    expect(await env.DB.prepare("SELECT runs, streak_runs FROM store_canary WHERE store = 'gog'").first()).toEqual({ runs: 1, streak_runs: 1 });
+  });
+
   it("records a blocked canary as a store block", async () => {
     const fetcher = respond({ "*": new Response("busy", { status: 429 }) });
     const outcome = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 }, fetcher, () => t0);
