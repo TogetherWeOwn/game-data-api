@@ -36,7 +36,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Humble Store | inactive | yes | yes | `humble` | have |
 | IndieGala Store | yes | yes |  | `indiegala` | have |
 | JoyBuggy |  | yes | yes | `joybuggy` | have (US, worldwide and North American keys⁵) |
-| MacGameStore |  | yes |  | `macgamestore` | have (USD, genre listings⁹) |
+| MacGameStore |  | yes |  | `macgamestore` | have (home line, USD, genre listings⁹) |
 | Microsoft Store / Xbox |  | yes | yes | `xbox` | have |
 | Muve |  | yes |  | `muve` | queue STORES-D |
 | Newegg |  | yes | yes | `newegg` | have (home line, sold by Newegg¹⁰) |
@@ -70,7 +70,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 ⁸ Nuuvem sells in many Latin American currencies; the adapter reads Brazil (BRL) and the US (USD). Its robots.txt allows pages 1–30 of a listing, so the full sweep partitions the catalog by publisher. Its partner Store API needs a token tied to a store account, which our rules (never sign in to a store) leave out.
 
-⁹ MacGameStore charges USD only. Its 18 genre categories list 4,813 of the 5,451 products in its sitemap; products in no genre are not swept. Category pages show the price now and the discount but not the regular price, so they only signal changes, and the product page (regular price, sale-end countdown, JSON-LD) is what gets written.
+⁹ MacGameStore charges USD only. Its 18 genre categories list 4,813 of the 5,451 products in its sitemap; products in no genre are not swept. Category pages show the price now and the discount but not the regular price, so they only signal changes, and the product page (regular price, sale-end countdown, JSON-LD) is what gets written. It has no price feed or API, so the home-line collector reads the pages, with at most 2 product pages per category page per sweep; product pages behind its age gate stay pending.
 
 ¹⁰ Newegg: www.newegg.com answers our server with a challenge, so the home-line collector reads its "Downloadable Games" search pages, "Sold by Newegg" only (no marketplace sellers). It sweeps the Game, DLC, mDLC and Bundle Type partitions (about 4,780 items). About 1,800 listings carry no Type facet and are not reachable, and points/credits and subscriptions are left out.
 

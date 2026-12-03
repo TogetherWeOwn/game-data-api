@@ -8,8 +8,10 @@ export const NEWEGG_REGIONS: readonly Region[] = [{ code: "us", currency: "USD" 
 /** Newegg's own item numbers for digital games ("32-886-136"); marketplace items differ. */
 export const NEWEGG_PRODUCT_ID = /^\d{2}-\d{3}-\d{3}$/;
 
+export const NEWEGG_DEPARTMENT_NVALUE = 100161678;
+export const NEWEGG_SOLD_BY_NEWEGG_NVALUE = 8000;
 /** "Downloadable Games" department, "Sold by Newegg" (no marketplace sellers). */
-const DEPARTMENT = "100161678 8000";
+const DEPARTMENT = `${NEWEGG_DEPARTMENT_NVALUE} ${NEWEGG_SOLD_BY_NEWEGG_NVALUE}`;
 
 /**
  * The department's Type facet. Points/credits and subscriptions are left out; ~1,800 listings

@@ -1,12 +1,17 @@
 import type { ListingParse, Offer, OfferMeta, Region, ResponseClass } from "../../prices/types";
 import type { PlanEntry } from "../../prices/types";
 import { editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
-import { NEWEGG_MAX_PAGES, NEWEGG_PAGE_SIZE, NEWEGG_PARTITIONS, NEWEGG_PRODUCT_ID, neweggPageEntry, neweggPageOf } from "./plan";
+import {
+  NEWEGG_DEPARTMENT_NVALUE, NEWEGG_MAX_PAGES, NEWEGG_PAGE_SIZE, NEWEGG_PARTITIONS, NEWEGG_PRODUCT_ID, NEWEGG_SOLD_BY_NEWEGG_NVALUE,
+  neweggPageEntry, neweggPageOf,
+} from "./plan";
 
 /*
  * A search page embeds its results as `window.__initialState__ = { TotalItemCount, Products: [
  *   { ItemCell: { Item: "32-886-136", Description: { Title }, UnitCost, FinalPrice, Instock,
- *     Seller: { SellerName } } } ] }</script>`. `UnitCost` is the regular price and `FinalPrice` the
+ *     Seller: { SellerId, SellerName } } } ], ToolBar: [{ NValue }], Breadcrumbs: [{ NValue }] }</script>`.
+ * ToolBar lists the selected facets and Breadcrumbs the department; the page number is only in the
+ * canonical link (`page=N`, absent on page 1), and a page past the end is served as the last page. `UnitCost` is the regular price and `FinalPrice` the
  * price now (UnitCost less any instant saving), in USD. Promo-code savings are not applied. No sale
  * end is published.
  */
@@ -32,10 +37,10 @@ export function neweggTitle(title: string): string {
 }
 
 function parseItem(cell: Record<string, unknown>, region: Region, kind: OfferMeta["kind"]): Offer | { productId: string; reason: string } | null {
+  // Sold by Newegg only: a marketplace seller's listing is not the store's own offer.
+  if (isRecord(cell.Seller) && [cell.Seller.SellerId, cell.Seller.SellerName].some((value) => typeof value === "string" && value !== "")) return null;
   const productId = typeof cell.Item === "string" ? cell.Item : "";
   if (!NEWEGG_PRODUCT_ID.test(productId)) return { productId: productId || "(missing id)", reason: "bad_id" };
-  // Sold by Newegg only: a marketplace seller's listing is not the store's own offer.
-  if (isRecord(cell.Seller) && typeof cell.Seller.SellerName === "string" && cell.Seller.SellerName !== "") return null;
   const description = isRecord(cell.Description) ? cell.Description : {};
   if (typeof description.Title !== "string" || description.Title.trim() === "") return { productId, reason: "missing_title" };
   const title = neweggTitle(description.Title);
@@ -48,11 +53,44 @@ function parseItem(cell: Record<string, unknown>, region: Region, kind: OfferMet
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }
 
-/** One search page; `kind` is the partition's product kind. */
-export function parseNeweggPage(html: string, region: Region, kind: OfferMeta["kind"]): ListingParse & { total: number } {
+/** What a search page must show: the selected facets besides the department, and the page. */
+export interface NeweggExpectation {
+  facets: readonly number[];
+  page: number;
+}
+
+function nValues(list: unknown): number[] {
+  return Array.isArray(list) ? list.flatMap((entry) => (isRecord(entry) && typeof entry.NValue === "number" ? [entry.NValue] : [])) : [];
+}
+
+/** The page the canonical link names (page 1 has no `page` parameter), or null without one. */
+function canonicalPage(html: string): number | null {
+  const link = /<link rel="canonical" href="([^"]*)"/.exec(html);
+  if (link === null) return null;
+  const page = /[?&;]page=([0-9]+)/.exec(link[1]);
+  return page === null ? 1 : Number(page[1]);
+}
+
+/**
+ * One search page; `kind` is the partition's product kind. Throws unless the page is the requested
+ * one: the "Downloadable Games" department, "Sold by Newegg" plus exactly the expected facets, and
+ * the expected page number. `total` is for planning only and stays out of the runner's parse.
+ */
+export function parseNeweggPage(html: string, region: Region, kind: OfferMeta["kind"], expected: NeweggExpectation): ListingParse & { total: number } {
   const state = neweggState(html);
   if (state === null || !Array.isArray(state.Products) || typeof state.TotalItemCount !== "number") {
     throw new Error("newegg page without search state");
+  }
+  const want = [NEWEGG_SOLD_BY_NEWEGG_NVALUE, ...expected.facets].sort((a, b) => a - b).join(",");
+  const got = nValues(state.ToolBar).sort((a, b) => a - b).join(",");
+  if (got !== want) throw new Error(`newegg page with facets [${got}], expected [${want}]`);
+  if (nValues(state.Breadcrumbs).at(-1) !== NEWEGG_DEPARTMENT_NVALUE) throw new Error("newegg page outside Downloadable Games");
+  const page = canonicalPage(html);
+  if (page !== expected.page) throw new Error(`newegg page ${page ?? "unknown"}, expected ${expected.page}`);
+  const total = state.TotalItemCount;
+  // An empty result list where the total says products remain is a broken page, not the end.
+  if (state.Products.length === 0 && total > (expected.page - 1) * NEWEGG_PAGE_SIZE) {
+    throw new Error(`newegg page ${expected.page} empty with ${total} products`);
   }
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
@@ -67,17 +105,22 @@ export function parseNeweggPage(html: string, region: Region, kind: OfferMeta["k
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   }
-  return { offers, rejected, total: state.TotalItemCount };
+  return { offers, rejected, total };
 }
 
-/** A partition page; page 1 plans the partition's other pages from its total. */
+/**
+ * A partition page; page 1 plans the partition's other pages from its total. The total is not
+ * returned: a page whose rows were all skipped (combos, marketplace) is not an empty page.
+ */
 export function parseNeweggListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const at = neweggPageOf(entry.key);
   if (at === null) throw new Error(`not a newegg listing key: ${entry.key}`);
-  const parsed = parseNeweggPage(html, region, NEWEGG_PARTITIONS[at.partition].kind);
-  if (at.page !== 1) return parsed;
-  const pages = Math.min(NEWEGG_MAX_PAGES, Math.ceil(parsed.total / NEWEGG_PAGE_SIZE));
-  return { ...parsed, next: Array.from({ length: Math.max(0, pages - 1) }, (_, index) => neweggPageEntry(region, at.partition, index + 2)) };
+  const partition = NEWEGG_PARTITIONS[at.partition];
+  const { offers, rejected, total } = parseNeweggPage(html, region, partition.kind, { facets: [Number(partition.facet)], page: at.page });
+  if (at.page !== 1) return { offers, rejected };
+  const pages = Math.min(NEWEGG_MAX_PAGES, Math.ceil(total / NEWEGG_PAGE_SIZE));
+  const next = Array.from({ length: Math.max(0, pages - 1) }, (_, index) => neweggPageEntry(region, at.partition, index + 2));
+  return { offers, rejected, ...(next.length > 0 && { next }) };
 }
 
 /** A challenge or a page without search state is a block; a missing page is empty. */

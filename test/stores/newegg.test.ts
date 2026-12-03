@@ -9,8 +9,13 @@ import allPage from "../fixtures/newegg/all_p1.html?raw";
 import gamePage from "../fixtures/newegg/game_p1.html?raw";
 
 const [us] = NEWEGG_REGIONS;
-const pageOf = (products: unknown[], total = products.length) =>
-  `<html><script>window.__initialState__ = ${JSON.stringify({ TotalItemCount: total, Products: products })}</script></html>`;
+const DEPARTMENT = [{ NValue: 100006587 }, { NValue: 100161677 }, { NValue: 100161678 }];
+const GAME = { facets: [600555229], page: 1 };
+const pageOf = (products: unknown[], { total = products.length, toolBar = [8000, 600555229], page = 1 } = {}) =>
+  `<html><head><link rel="canonical" href="https://www.newegg.com/p/pl?${page > 1 ? `page=${page}&amp;` : ""}N=100161678%20600555229"></head>`
+  + `<script>window.__initialState__ = ${JSON.stringify({
+    TotalItemCount: total, Products: products, ToolBar: toolBar.map((NValue) => ({ NValue })), Breadcrumbs: DEPARTMENT,
+  })}</script></html>`;
 const item = (fields: Record<string, unknown>) => ({
   ItemCell: {
     Item: "32-777-322", Description: { Title: "Hogwarts Legacy - PC [Steam Game Code]" }, UnitCost: 59.99, FinalPrice: 5.49,
@@ -38,26 +43,29 @@ describe("Newegg search page", () => {
     expect(priced.some((offer) => offer.finalMinor < offer.initialMinor)).toBe(true);
     expect(parsed.next).toHaveLength(Math.ceil(3298 / 96) - 1);
     expect(parsed.next?.at(-1)?.key).toBe("newegg:us:game:35");
-    expect(parseNeweggListing(gamePage, us, neweggPageEntry(us, "game", 2)).next).toBeUndefined();
+    expect(parsed).not.toHaveProperty("total");
+    const page2 = gamePage.replace("?N=100161678%20600555229", "?page=2&amp;N=100161678%20600555229");
+    expect(parseNeweggListing(page2, us, neweggPageEntry(us, "game", 2)).next).toBeUndefined();
   });
 
   it("reads regular and instant-saving prices, kind and a clean title", () => {
-    const [offer] = parseNeweggPage(pageOf([item({})]), us, "game").offers;
+    const [offer] = parseNeweggPage(pageOf([item({})]), us, "game", GAME).offers;
     expect(offer).toEqual({
       productId: "32-777-322", status: "priced", currency: "USD", initialMinor: 5999, finalMinor: 549, discountPercent: 91,
       meta: { title: "Hogwarts Legacy", kind: "game" },
     });
-    expect(parseNeweggPage(pageOf([item({})]), us, "dlc").offers[0].meta?.kind).toBe("dlc");
+    expect(parseNeweggPage(pageOf([item({})]), us, "dlc", GAME).offers[0].meta?.kind).toBe("dlc");
   });
 
   it("skips marketplace sellers, marks out-of-stock items and rejects bad rows", () => {
     const parsed = parseNeweggPage(pageOf([
       item({ Seller: { SellerName: "Some Seller" } }),
+      item({ Item: "9SIA0001", Seller: { SellerId: "A1B2", SellerName: null } }),
       item({ Item: "32-777-323", Instock: false }),
       item({ Item: "32-777-324", FinalPrice: 61 }),
       item({ Item: "9SIA123" }),
       { IsCombo: true, ComboCell: { ComboId: "Combo.4567" }, ItemCell: null },
-    ]), us, "game");
+    ]), us, "game", GAME);
     expect(parsed.offers.map((offer) => [offer.productId, offer.status])).toEqual([["32-777-323", "unavailable"]]);
     expect(parsed.rejected).toEqual([
       { productId: "32-777-324", reason: "inconsistent_discount" },
@@ -72,7 +80,25 @@ describe("Newegg search page", () => {
   });
 
   it("fails a page without search state", () => {
-    expect(() => parseNeweggPage("<html></html>", us, "game")).toThrow(/without search state/);
+    expect(() => parseNeweggPage("<html></html>", us, "game", GAME)).toThrow(/without search state/);
+  });
+
+  it("fails a page that is not the one requested", () => {
+    expect(() => parseNeweggPage(pageOf([item({})], { toolBar: [600555229] }), us, "game", GAME)).toThrow(/facets \[600555229\]/);
+    expect(() => parseNeweggPage(pageOf([item({})], { toolBar: [8000, 600555228] }), us, "game", GAME)).toThrow(/expected \[8000,600555229\]/);
+    expect(() => parseNeweggPage(pageOf([item({})]).replace(/"Breadcrumbs":\[[^\]]*\]/, '"Breadcrumbs":[]'), us, "game", GAME))
+      .toThrow(/outside Downloadable Games/);
+    // Newegg serves a page past the end as the last page.
+    expect(() => parseNeweggListing(pageOf([item({})], { page: 35 }), us, neweggPageEntry(us, "game", 60))).toThrow(/page 35, expected 60/);
+    expect(() => parseNeweggListing(gamePage, us, neweggPageEntry(us, "dlc", 1))).toThrow(/expected \[8000,600555228\]/);
+  });
+
+  it("tells an empty result list from a page whose rows were all skipped", () => {
+    const combo = { IsCombo: true, ComboCell: { ComboId: "Combo.4567" }, ItemCell: null };
+    const skipped = parseNeweggListing(pageOf([combo], { total: 200, page: 2 }), us, neweggPageEntry(us, "game", 2));
+    expect(skipped).toEqual({ offers: [], rejected: [] });
+    expect(() => parseNeweggListing(pageOf([], { total: 200, page: 2 }), us, neweggPageEntry(us, "game", 2))).toThrow(/empty with 200/);
+    expect(parseNeweggListing(pageOf([], { total: 0 }), us, neweggPageEntry(us, "game", 1))).toEqual({ offers: [], rejected: [] });
   });
 });
 
@@ -90,6 +116,10 @@ describe("Newegg canary", () => {
 
   it("passes when the Game and department pages agree", async () => {
     expect(await neweggCanary(reader(allPage))).toMatchObject({ failures: [], storeCalls: 2 });
+  });
+
+  it("throws when the department read comes back as the Game page", async () => {
+    await expect(neweggCanary(reader(gamePage))).rejects.toThrow(/facets \[8000,600555229\], expected \[8000\]/);
   });
 
   it("fails when a shared product's price differs", async () => {

@@ -8,8 +8,12 @@ export const MACGAMESTORE_REGIONS: readonly Region[] = [{ code: "us", currency: 
 export const MACGAMESTORE_PRODUCT_ID = /^[1-9][0-9]{0,6}$/;
 /** Products per category page. */
 export const MACGAMESTORE_PAGE_SIZE = 50;
-/** Product page reads one category page may ask for per sweep: all of them (direct reads). */
-export const MACGAMESTORE_DETAILS_PER_PAGE = MACGAMESTORE_PAGE_SIZE;
+/**
+ * Product page reads one category page may ask for per sweep. A home-line read took ~20 s
+ * (2026-12-03): ~190 category pages and 2 product pages each (~570 reads) at the runner's 6 at once
+ * fit inside a ticket's 30 minutes. Products left pending are read in later sweeps.
+ */
+export const MACGAMESTORE_DETAILS_PER_PAGE = 2;
 
 /**
  * The genre categories (/genres/, 2026-12-03). Together they list 4,813 of the 5,451 products in

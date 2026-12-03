@@ -23,6 +23,13 @@ const DOLLARS = /<em><i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/em>/;
 const PERCENT_OFF = /<span class="percentoff">-([0-9]{1,3})<i>%<\/i><\/span>/;
 const TOTAL = /<div class="new_ResultsTotalString">([0-9,]+) MATCHING/;
 
+/** The rejection a product page behind the store's age gate gets. */
+export const AGE_GATE = "age gate";
+
+function hasClass(classes: string, name: string): boolean {
+  return classes.split(/\s+/).includes(name);
+}
+
 function decode(text: string): string {
   return text
     .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
@@ -66,9 +73,12 @@ export function parseMacGameStoreListing(body: string, region: Region, entry: Pl
       discountPercent: percent, meta: metaFor(decode(link[2])),
     });
   }
+  // Every category page, the last included, states the category's total; a page without it is not
+  // a category page (a past-the-end page has neither the total nor products, and is never planned).
   const totalMatch = TOTAL.exec(body);
-  const total = totalMatch === null ? undefined : Number(totalMatch[1].replace(/,/g, ""));
-  if (at.page !== 1 || total === undefined) return { offers, rejected, total };
+  if (totalMatch === null) throw new Error(`macgamestore category page without its total: ${entry.key}`);
+  const total = Number(totalMatch[1].replace(/,/g, ""));
+  if (at.page !== 1) return { offers, rejected, total };
   const pages = Math.ceil(total / MACGAMESTORE_PAGE_SIZE);
   const next = Array.from({ length: Math.max(0, pages - 1) }, (_, index) => macGameStorePageEntry(region, at.categoryId, index + 2));
   return { offers, rejected, total, next };
@@ -88,6 +98,9 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
   const productId = /:product:(\d+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });
   if (!MACGAMESTORE_PRODUCT_ID.test(productId)) return fail("bad_id");
+  // Mature products ask for a birth date before showing the price (product 10148, 2026-12-03). We
+  // never submit it: the product stays pending and the store is not backed off.
+  if (/name="gate_submit"|class="ageform\b/.test(html)) return fail(AGE_GATE);
   const data = productData(html);
   if (data === null) return fail("no product data on the page");
   if (data.sku !== productId) return fail("product not on its own page");
@@ -98,15 +111,17 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   }
   if (offer.priceCurrency !== region.currency) return fail(`page priced in ${JSON.stringify(offer.priceCurrency)}`);
-  const bar = /<div id="price-bar" class="wabit( onsale)?">([\s\S]*?)<\/div>/.exec(html);
-  // A product the store no longer sells keeps its page and product data but has no price bar or
-  // buy button (product 10148, 2026-12-03). The canary's product must show one.
-  if (bar === null) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+  const bar = /<div id="price-bar" class="([^"]*)">([\s\S]*?)<\/div>/.exec(html);
+  // An in-stock product with no price bar is a page we do not understand, not a delisting.
+  if (bar === null || !hasClass(bar[1], "wabit")) return fail("no price bar");
   const shown = DOLLARS.exec(bar[2]);
   const finalMinor = shown === null ? null : decimalTextToMinor(shown[1], region.currency);
   const ldMinor = typeof offer.price === "string" ? decimalTextToMinor(offer.price, region.currency) : null;
   if (finalMinor === null || finalMinor !== ldMinor) return fail(`price bar ${shown?.[1]} and product data ${String(offer.price)} disagree`);
-  const was = /<span class="was"><i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/span>/.exec(bar[2]);
+  const was = /<span class="[^"]*\bwas\b[^"]*"><i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/span>/.exec(bar[2]);
+  // A bar marked as a sale, or showing a saving, must show the regular price it is measured from.
+  const saleShown = hasClass(bar[1], "onsale") || /class="[^"]*\b(?:was|save|percentoff)\b/.test(bar[2]);
+  if (was === null && saleShown) return fail("sale without a readable was-price");
   const initialMinor = was === null ? finalMinor : decimalTextToMinor(was[1], region.currency);
   if (initialMinor === null || initialMinor < finalMinor) return fail(`unreadable was-price ${was?.[1]}`);
   const ets = /<div id="time-bar"[^>]*>[\s\S]*?data-ets="([0-9]{9,11})"/.exec(html);

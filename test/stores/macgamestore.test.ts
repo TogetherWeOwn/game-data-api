@@ -3,7 +3,7 @@ import { isStoreLinkedProvider } from "../../src/catalog/model";
 import { adapterFor } from "../../src/prices/engine";
 import type { PlanEntry, PricedOffer } from "../../src/prices/types";
 import { macGameStoreCanary } from "../../src/stores/macgamestore/adapter";
-import { classifyMacGameStore, parseMacGameStoreListing, parseMacGameStoreProduct } from "../../src/stores/macgamestore/parse";
+import { AGE_GATE, classifyMacGameStore, parseMacGameStoreListing, parseMacGameStoreProduct } from "../../src/stores/macgamestore/parse";
 import {
   MACGAMESTORE_CATEGORIES, MACGAMESTORE_REGIONS, macGameStoreDetailEntry, macGameStoreListingPlan, macGameStorePageEntry,
 } from "../../src/stores/macgamestore/plan";
@@ -23,6 +23,7 @@ describe("MacGameStore plan", () => {
     const adapter = adapterFor("macgamestore");
     expect(adapter?.mode === "listing" && adapter.listingIsSignalOnly).toBe(true);
     expect(isStoreLinkedProvider("macgamestore")).toBe(true);
+    expect(adapterFor("macgamestore")?.fetchStep).toBe("home_proxy");
   });
 });
 
@@ -39,6 +40,11 @@ describe("MacGameStore category page", () => {
     expect(sale).toMatchObject({ currency: "USD", meta: { kind: expect.any(String), title: expect.any(String) } });
     expect(sale!.initialMinor).toBe(sale!.finalMinor);
     expect(parseMacGameStoreListing(actionPage, us, macGameStorePageEntry(us, 1, 2)).next).toBeUndefined();
+  });
+
+  it("fails a page without the category's total", () => {
+    const untotalled = actionPage.replace(/<div class="new_ResultsTotalString">[^<]*<\/div>/, "");
+    expect(() => parseMacGameStoreListing(untotalled, us, macGameStorePageEntry(us, 1, 3))).toThrow(/without its total/);
   });
 });
 
@@ -65,9 +71,26 @@ describe("MacGameStore product page", () => {
     expect(parseMacGameStoreProduct(tampered, us, macGameStoreDetailEntry("3221", us)).rejected[0].reason).toMatch(/disagree/);
   });
 
-  it("marks a product with no price bar or out of stock as unavailable", () => {
-    const delisted = regular.replace(/<div id="price-bar"[\s\S]*?<\/div>/, "");
-    expect(parseMacGameStoreProduct(delisted, us, macGameStoreDetailEntry("3221", us)).offers[0].status).toBe("unavailable");
+  it("leaves an age-gated or unreadable product page pending", () => {
+    const gate = '<div class="notice"><div class="fatitle">Please enter your birth date to continue:</div>'
+      + '<div class="ageform ffocus"><form method="post"><input type="hidden" name="gate_submit" value="x" />';
+    const gated = regular.replace(/<div id="price-bar"[\s\S]*?<\/div>/, gate);
+    expect(parseMacGameStoreProduct(gated, us, macGameStoreDetailEntry("3221", us))).toEqual({ offers: [], rejected: [{ productId: "3221", reason: AGE_GATE }] });
+    const bare = regular.replace(/<div id="price-bar"[\s\S]*?<\/div>/, "");
+    expect(parseMacGameStoreProduct(bare, us, macGameStoreDetailEntry("3221", us)).rejected[0].reason).toBe("no price bar");
+  });
+
+  it("reads the was-price among other classes and rejects a sale without one", () => {
+    const entry = macGameStoreDetailEntry("4137", us);
+    const restyled = onSale.replace('<span class="was">', '<span class="was strike">');
+    expect(parseMacGameStoreProduct(restyled, us, entry).offers[0]).toMatchObject({ initialMinor: 999, finalMinor: 99 });
+    const noWas = onSale.replace('<span class="was"><i>$</i>9.99</span>', "");
+    expect(parseMacGameStoreProduct(noWas, us, entry).rejected[0].reason).toBe("sale without a readable was-price");
+    const savingOnly = regular.replace('<span class="price">', '<span class="save">-50<i>%</i></span><span class="price">');
+    expect(parseMacGameStoreProduct(savingOnly, us, macGameStoreDetailEntry("3221", us)).rejected[0].reason).toBe("sale without a readable was-price");
+  });
+
+  it("marks an out-of-stock product as unavailable", () => {
     const gone = regular.replace("https:\\/\\/schema.org\\/InStock", "https:\\/\\/schema.org\\/OutOfStock");
     expect(parseMacGameStoreProduct(gone, us, macGameStoreDetailEntry("3221", us)).offers[0].status).toBe("unavailable");
   });
@@ -91,12 +114,27 @@ describe("MacGameStore canary", () => {
     .replace('"price":"0.99"', `"price":"${finalMajor}"`)
     .replace("<i>$</i>0.99</em>", `<i>$</i>${finalMajor}</em>`)
     .replace("<i>$</i>9.99</span>", `<i>$</i>${wasMajor}</span>`);
-  const reader = (html: string) => async (entry: PlanEntry) => (entry.key === "macgamestore:canary:list" ? actionPage : html);
+  const reader = (html: string, gated: string[] = []) => async (entry: PlanEntry) =>
+    entry.key === "macgamestore:canary:list" ? actionPage
+      : gated.some((id) => entry.key.endsWith(`:${id}`)) ? '<html><input type="hidden" name="gate_submit" value="x" /></html>' : html;
+  const discounted = pageOffers.filter((offer) => offer.discountPercent > 0);
 
   it("passes when the product page shows the listing's price and discount", async () => {
     const final = (probe.finalMinor / 100).toFixed(2);
     const was = (probe.finalMinor / (1 - probe.discountPercent / 100) / 100).toFixed(2);
     expect(await macGameStoreCanary(reader(productHtml(final, was)))).toMatchObject({ failures: [], storeCalls: 2 });
+  });
+
+  it("tries the next discounted product while pages are behind the age gate", async () => {
+    const next = discounted[1];
+    const final = (next.finalMinor / 100).toFixed(2);
+    const was = (next.finalMinor / (1 - next.discountPercent / 100) / 100).toFixed(2);
+    const html = onSale
+      .replace(/"sku":"4137"/, `"sku":"${next.productId}"`).replace('"price":"0.99"', `"price":"${final}"`)
+      .replace("<i>$</i>0.99</em>", `<i>$</i>${final}</em>`).replace("<i>$</i>9.99</span>", `<i>$</i>${was}</span>`);
+    expect(await macGameStoreCanary(reader(html, [probe.productId]))).toMatchObject({ failures: [], storeCalls: 3 });
+    const allGated = await macGameStoreCanary(reader(html, discounted.slice(0, 3).map((offer) => offer.productId)));
+    expect(allGated).toMatchObject({ failures: ["3 probed product pages all behind the age gate"], storeCalls: 4 });
   });
 
   it("fails when the product page shows another price", async () => {
