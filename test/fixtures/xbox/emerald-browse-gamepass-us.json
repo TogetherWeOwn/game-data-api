@@ -1,0 +1,92 @@
+{
+ "channels": {
+  "BROWSE": {
+   "products": [
+    {
+     "productId": "BT5P2X999VH2"
+    },
+    {
+     "productId": "9NNFG8BQRCXL"
+    }
+   ],
+   "totalItems": 1005,
+   "encodedCT": "eyJIYXNNb3JlIjp0cnVlLCJTa2lwQ291bnQiOjI1LCJUb3RhbENvdW50IjoxMDA1LCJQcmV2aW91c1BhZ2VQcm9kdWN0SWRzIjpbIkJUNVAyWDk5OVZIMiIsIjlOTkZHOEJRUkNYTCIsIjlNVlhNVlQ4WktXQyIsIjlONDMxUFgxNDNQOCIsIjlONFBUOEhHQ0RIUSIsIjlQMjJUSFI1N0ZWNyIsIjlQTUZES0c1RjlSNyIsIjlNVzE1TDhGUlQ5UCIsIjlOOEtNTlc2OTQyWCIsIkJYQkpRMTkzMjEzOCIsIjlOTUJEUFJLSzFYRiIsIjlOODcyTkJXNVhHNSIsIjlQMkZGMTRKWkxMMyIsIjlONzI3MVFONFNHQiIsIkMwOEpYTkswVkc1TCIsIjlQMzNWSkdWUEhWUCIsIjlOVkQxNk5QNEo4VCIsIjlOMjAxS1FYUzVCTSIsIkMxMjVXOUJHMkswViIsIkMwTjIyUDczUVo2MCIsIjlOMFFXWEMwOU1QVCIsIjlQQjNSSFdYQjlNUiIsIjlNVDhQVEdWSFgyUCIsIjlNWFpCVExHMjZWWCIsIjlONzZRR0RTNUdKUiJdfQ=="
+  }
+ },
+ "productSummaries": [
+  {
+   "productId": "BT5P2X999VH2",
+   "title": "Fortnite",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0001",
+      "availabilityId": "9QNFBK99B6QW",
+      "discountPercentage": 0.0,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/30/9998 00:00:00",
+      "hasXPriceOffer": false,
+      "listPrice": 0.0,
+      "msrp": 0.0,
+      "currency": "USD"
+     }
+    ],
+    "giftable": [],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": [
+    "CFQ7TTC0KHS0"
+   ]
+  },
+  {
+   "productId": "9NNFG8BQRCXL",
+   "title": "Call of Duty®: Warzone™",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9Q27XJ16RKP3",
+      "discountPercentage": 0.0,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/30/9998 00:00:00",
+      "hasXPriceOffer": false,
+      "listPrice": 0.0,
+      "msrp": 0.0,
+      "currency": "USD"
+     }
+    ],
+    "giftable": [],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": [
+    "CFQ7TTC0K5DJ",
+    "CFQ7TTC0KGQ8",
+    "CFQ7TTC0KHS0",
+    "CFQ7TTC0P85B"
+   ]
+  }
+ ]
+}

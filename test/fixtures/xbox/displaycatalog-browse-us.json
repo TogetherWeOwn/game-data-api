@@ -1,0 +1,906 @@
+{
+ "Products": [
+  {
+   "ProductId": "9PN8DW2WTFF8",
+   "ProductKind": "Game",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "Grand Theft Auto VI: Ultimate Edition"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 99.99,
+         "MSRP": 99.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 99.99,
+         "MSRP": 99.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "ProductId": "9NJ6F163VF8C",
+   "ProductKind": "Game",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "EA SPORTS™ Madden NFL 27"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 34.99,
+         "MSRP": 69.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Purchase",
+        "Browse",
+        "Curate"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 62.99,
+         "MSRP": 69.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Curate"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 34.99,
+         "MSRP": 69.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 62.99,
+         "MSRP": 69.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    },
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Fulfill",
+        "Purchase"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    },
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "ProductId": "9PNJXVCVWD4K",
+   "ProductKind": "Game",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "Forza Horizon 4 Standard Edition"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "ProductId": "BQW8C3BW2FR8",
+   "ProductKind": "Durable",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "SOULCALIBUR VI Season Pass"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 29.99,
+         "MSRP": 29.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 29.99,
+         "MSRP": 29.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    },
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "ProductId": "9NSRPC2SQW5Q",
+   "ProductKind": "Game",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "EA SPORTS™ Kickoff Bundle (Madden NFL 27 & College Football 27)"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 59.99,
+         "MSRP": 99.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 89.99,
+         "MSRP": 99.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 59.99,
+         "MSRP": 99.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Browse",
+        "Curate",
+        "Gift"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 89.99,
+         "MSRP": 99.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Browse",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "ProductId": "9N20M6109NXV",
+   "ProductKind": "Game",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "EA SPORTS™ Madden NFL 27 Deluxe Edition"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    },
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      },
+      {
+       "Actions": [
+        "License",
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "ProductId": "9NNPQ6D98DW8",
+   "ProductKind": "Consumable",
+   "ProductFamily": "Games",
+   "LocalizedProperties": [
+    {
+     "ProductTitle": "Season Pass I"
+    }
+   ],
+   "DisplaySkuAvailabilities": [
+    {
+     "Availabilities": [
+      {
+       "Actions": [
+        "Details",
+        "Purchase",
+        "Browse",
+        "Curate",
+        "Redeem"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 14.99,
+         "MSRP": 14.99
+        }
+       }
+      },
+      {
+       "Actions": [
+        "Details"
+       ],
+       "OrderManagementData": {
+        "Price": {
+         "CurrencyCode": "USD",
+         "ListPrice": 0.0,
+         "MSRP": 0.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

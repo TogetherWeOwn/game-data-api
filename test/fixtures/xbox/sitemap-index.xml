@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap>
+    <loc>https://www.xbox.com/sitemap/cms-sitemap-0.xml.gz</loc>
+    <lastmod>2026-12-02T16:12:08Z</lastmod>
+  </sitemap>
+<sitemap>
+    <loc>https://www.xbox.com/sitemap/pdp-ar-AE-sitemap-0.xml.gz</loc>
+    <lastmod>2026-12-02T16:12:08Z</lastmod>
+  </sitemap>
+<sitemap>
+    <loc>https://www.xbox.com/sitemap/pdp-en-US-sitemap-0.xml.gz</loc>
+    <lastmod>2026-12-02T16:12:08Z</lastmod>
+  </sitemap>
+<sitemap>
+    <loc>https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz</loc>
+    <lastmod>2026-12-02T16:12:08Z</lastmod>
+  </sitemap>
+</sitemapindex>

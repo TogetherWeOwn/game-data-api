@@ -1,0 +1,185 @@
+{
+ "channels": {
+  "BROWSE": {
+   "products": [
+    {
+     "productId": "9NSN1T4VG0RN"
+    },
+    {
+     "productId": "9PP23MP1MVDJ"
+    },
+    {
+     "productId": "9N1ZG74KPQPT"
+    }
+   ],
+   "totalItems": 17746,
+   "encodedCT": "eyJIYXNNb3JlIjp0cnVlLCJTa2lwQ291bnQiOjI5LCJUb3RhbENvdW50IjoxNzc0NiwiUHJldmlvdXNQYWdlUHJvZHVjdElkcyI6WyI5TlNOMVQ0VkcwUk4iLCI5UFAyM01QMU1WREoiLCI5TjFaRzc0S1BRUFQiLCJCWjBIQjFYODlTNjciLCI5UEJURkZMRjZEMlQiLCI5TktaWjNNS0JSSzAiLCI5TkZLUzcwVzgzWjAiLCI5UEJXMFJTUEoxS04iLCJCWkpIMThRSlZEVlciLCJCUTRKTFFCR0pEVDEiLCI5Tk04V1AwUEwyUVEiLCI5TVNXMDBGU1dOR1QiLCI5UEZKWkJGSjVTRjAiLCI5UDROUFg1OTdNOFMiLCI5TlpOSDc1Q01YWlgiLCI5TldGTUdWMFc2TlgiLCI5UDBMNks3WERNQ00iLCJDMDJDTkxSUDRRODUiLCI5UEJHWjVQQ1pENUIiLCI5UE4xOThCNDU5VkIiLCI5TjdNVkhITFpKV0ciLCI5UEwzS1c2ODFNU0QiLCI5TlBGOUYwRENWS1MiLCI5TVo0QzAxMjBXMTUiLCI5UEM1NzVHUExOOUoiXX0="
+  }
+ },
+ "productSummaries": [
+  {
+   "productId": "9NSN1T4VG0RN",
+   "title": "\"Buy The Game, I Have a Gun\" -Sheesh-Man",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "B2CK94SVBRFN",
+      "discountPercentage": 45.04348,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 632.0,
+      "msrp": 1150.0,
+      "currency": "JPY"
+     }
+    ],
+    "giftable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9XF60ZTH0258",
+      "discountPercentage": 45.04348,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Fulfill",
+       "Browse",
+       "Curate",
+       "Gift"
+      ],
+      "endDateUtc": "12/03/2026 09:59:59",
+      "hasXPriceOffer": false,
+      "listPrice": 632.0,
+      "msrp": 1150.0,
+      "currency": "JPY"
+     }
+    ],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": []
+  },
+  {
+   "productId": "9PP23MP1MVDJ",
+   "title": "\"Edna & Harvey\" Bundle",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "B0BVQ460MHW9",
+      "discountPercentage": 0.0,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/30/9998 00:00:00",
+      "hasXPriceOffer": false,
+      "listPrice": 4400.0,
+      "msrp": 4400.0,
+      "currency": "JPY"
+     }
+    ],
+    "giftable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9PW31QZ42475",
+      "discountPercentage": 0.0,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Browse",
+       "Curate",
+       "Gift"
+      ],
+      "endDateUtc": "12/30/9998 00:00:00",
+      "hasXPriceOffer": false,
+      "listPrice": 4400.0,
+      "msrp": 4400.0,
+      "currency": "JPY"
+     }
+    ],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": []
+  },
+  {
+   "productId": "9N1ZG74KPQPT",
+   "title": "\"Master Detective Archives: RAIN CODE Plus\" \"Danganronpa 1, 2, V3\" Bundle(Xbox Series X|S & Xbox One)",
+   "productKind": "Game",
+   "specificPrices": {
+    "purchaseable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9T6S3WG5CSQR",
+      "discountPercentage": 0.0,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Purchase",
+       "Browse",
+       "Curate",
+       "Redeem"
+      ],
+      "endDateUtc": "12/30/9998 00:00:00",
+      "hasXPriceOffer": false,
+      "listPrice": 9680.0,
+      "msrp": 9680.0,
+      "currency": "JPY"
+     }
+    ],
+    "giftable": [
+     {
+      "skuId": "0010",
+      "availabilityId": "9S48PFKB6B05",
+      "discountPercentage": 0.0,
+      "eligibilityInfo": {
+       "eligibility": "None",
+       "type": "Unknown"
+      },
+      "availabilityActions": [
+       "Details",
+       "Browse",
+       "Curate",
+       "Gift"
+      ],
+      "endDateUtc": "12/30/9998 00:00:00",
+      "hasXPriceOffer": false,
+      "listPrice": 9680.0,
+      "msrp": 9680.0,
+      "currency": "JPY"
+     }
+    ],
+    "totalPurchaseablePricesCount": 1
+   },
+   "includedWithPassesProductIds": []
+  }
+ ]
+}

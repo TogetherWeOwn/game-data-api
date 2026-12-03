@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import { discountPercent, editionFromTitle, pricedOffer } from "../../src/stores/shared";
+
+describe("discountPercent", () => {
+  it("rounds and never reports 0 for a real discount", () => {
+    expect(discountPercent(6999, 3499)).toBe(50);
+    expect(discountPercent(10000, 9990)).toBe(1);
+    expect(discountPercent(999, 999)).toBe(0);
+  });
+});
+
+describe("pricedOffer", () => {
+  it("keeps yen whole and rejects amounts that are not exact", () => {
+    expect(pricedOffer("x", "JPY", 12280, { major: 4900, endsAt: 1 }, {})).toMatchObject({ initialMinor: 12280, finalMinor: 4900, saleEndsAt: 1 });
+    expect(pricedOffer("x", "JPY", 12280.5, null, {})).toBe("inexact_minor_units");
+  });
+
+  it("drops the end date when there is no discount and rejects a sale above the regular price", () => {
+    expect(pricedOffer("x", "USD", 9.99, { major: 9.99, endsAt: 5 }, {})).toMatchObject({ saleEndsAt: null, discountPercent: 0 });
+    expect(pricedOffer("x", "USD", 9.99, { major: 10.99, endsAt: null }, {})).toBe("inconsistent_discount");
+  });
+});
+
+describe("editionFromTitle", () => {
+  it.each([
+    ["Grand Theft Auto VI: Ultimate Edition", "Ultimate Edition"],
+    ["Forza Horizon 6 Standard Edition", "Standard Edition"],
+    ["EA SPORTS™ Madden NFL 27 Deluxe Edition + Limited Time Bonus", "Deluxe Edition"],
+    ["The Witcher 3: Wild Hunt – Game of the Year Edition", "Game of the Year Edition"],
+    ["RIVE: Ultimate Edition", "Ultimate Edition"],
+  ])("%s → %s", (title, edition) => {
+    expect(editionFromTitle(title)).toBe(edition);
+  });
+
+  it("returns undefined when the title names no edition", () => {
+    expect(editionFromTitle("Grand Theft Auto V")).toBeUndefined();
+  });
+});
