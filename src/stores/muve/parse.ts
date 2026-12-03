@@ -35,20 +35,24 @@ export function parseMuveListing(body: string, region: Region, entry: PlanEntry,
   const known: Record<string, KnownProduct> = {};
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
+  const pagination = isRecord(json.pagination) ? json.pagination : {};
+  if (json.data.length === 0 && typeof pagination.pages === "number" && page <= pagination.pages) {
+    return { offers: [], rejected: [{ productId: entry.key, reason: "empty page of a listed catalog" }] };
+  }
   for (const item of json.data) {
     if (!isRecord(item) || item.on_stock !== true) continue;
     const sku = typeof item.sku === "string" ? item.sku : "";
-    const title = typeof item.name === "string" ? item.name.trim() : "";
+    // No sku: nothing to price it by. Not a rejection: the runner would count it against a page
+    // that prices nothing itself and back the store off. A missing name only costs the title.
+    if (!MUVE_PRODUCT_ID.test(sku)) continue;
+    const title = typeof item.name === "string" && item.name.trim() !== "" ? item.name.trim() : undefined;
     const slug = typeof item.url_key === "string" && /^[a-z0-9-]+$/.test(item.url_key) ? item.url_key : undefined;
-    if (!MUVE_PRODUCT_ID.test(sku) || title === "") {
-      rejected.push({ productId: sku || entry.key, reason: "product without sku or name" });
-      continue;
-    }
     const product: KnownProduct = { id: sku, title, slug };
-    if (major(item.final_price, region.currency) === null) offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
+    // The store writes "None" (or null) where a product has no price in this country; anything
+    // else, readable or not, is left to the price read.
+    if (item.final_price === "None" || item.final_price === null) offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
     else known[sku] = product;
   }
-  const pagination = isRecord(json.pagination) ? json.pagination : {};
   const next: PlanEntry[] = [];
   if (page === 1 && typeof pagination.pages === "number") {
     for (let later = 2; later <= pagination.pages; later += 1) next.push(muveListingEntry(region, later));

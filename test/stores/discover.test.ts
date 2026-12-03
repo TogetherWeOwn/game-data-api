@@ -38,10 +38,11 @@ describe("discover listing", () => {
     expect(parsed.rejected).toEqual([{ productId: "mad-metal", reason: "currency USD for EUR" }]);
   });
 
-  it("plans pages from the product count when the page count is missing", () => {
+  it("plans pages from the product count at the page size the server served when the page count is missing", () => {
     const withoutPages = { ...page0, totalPages: undefined };
-    const parsed = parseDiscoverListing(JSON.stringify(withoutPages), de, discoverListingEntry(de), SALE_ENDS - 1);
-    expect(parsed.next).toHaveLength(8);
+    expect(parseDiscoverListing(JSON.stringify(withoutPages), de, discoverListingEntry(de), SALE_ENDS - 1).next).toHaveLength(8);
+    const smaller = { ...withoutPages, size: 60 };
+    expect(parseDiscoverListing(JSON.stringify(smaller), de, discoverListingEntry(de), SALE_ENDS - 1).next).toHaveLength(13);
   });
 
   it("rejects an unreadable page", () => {
@@ -66,16 +67,16 @@ describe("discover canary", () => {
     // Only the first sample shares the fixture's product body; the trimmed page is thin.
     expect(result.failures).toEqual([
       "only 5 priced products on page 0",
+      // The trimmed page holds 6 items, so 9 pages of it cannot cover 823 products.
+      "823 products listed but only 54 planned",
       "okko-the-exiled: listing 1349/1499, product 349/499",
       "mad-metal: listing 1399/1399, product 349/499",
     ]);
   });
 
-  it("keeps a sale the store still charges after its stated end, with the end left unknown", () => {
+  it("prices a promotion the listing still shows after its end at the regular price, as the SKU does", () => {
     const parsed = parseDiscoverListing(JSON.stringify(page0), de, discoverListingEntry(de), SALE_ENDS);
-    const offer = parsed.offers.find((candidate) => candidate.productId === SALE_ID);
-    expect(offer).toMatchObject({ finalMinor: 349, initialMinor: 499 });
-    expect(offer).not.toHaveProperty("saleEndsAt");
+    expect(parsed.offers.find((candidate) => candidate.productId === SALE_ID)).toMatchObject({ finalMinor: 499, initialMinor: 499, saleEndsAt: null });
   });
 });
 

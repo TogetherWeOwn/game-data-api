@@ -160,3 +160,15 @@ export function xmlChild(element: string, tag: string): string | undefined {
   const match = new RegExp(`<${tag}>([^<]*)</${tag}>|<${tag}\\s*/>`).exec(element);
   return match === null ? undefined : decodeXmlText((match[1] ?? "").trim());
 }
+
+/**
+ * `classify` for stores whose official answer is JSON, an object or an array (the runner's default
+ * accepts only an object). A challenge page, a redirect or a 403/429/5xx is a block; a 404 is an
+ * empty read; any other non-JSON answer is a block too, as the default treats it.
+ */
+export function classifyJson(response: { status: number; location: string | null; body: string }): "ok" | "blocked" | "empty" | "broken" {
+  if (response.status === 404) return "empty";
+  if (response.status === 403 || response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400)) return "blocked";
+  if (response.status !== 200) return "broken";
+  return /^\s*[[{]/.test(response.body) ? "ok" : "blocked";
+}

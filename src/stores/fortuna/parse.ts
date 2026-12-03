@@ -1,7 +1,7 @@
 import { currencyExponent } from "../../prices/money";
 import type { KnownProduct, ListingParse, Offer, OfferMeta, PlanEntry, PricedOffer, Region } from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
-import { FORTUNA_BATCH, FORTUNA_PRODUCT_ID, fortunaIndexEntry, fortunaPriceEntry } from "./plan";
+import { FORTUNA_BATCH, FORTUNA_INDEX_PAGE, FORTUNA_PRODUCT_ID, fortunaIndexEntry, fortunaPriceEntry } from "./plan";
 
 const KINDS: Readonly<Record<string, OfferMeta["kind"]>> = { base_game: "game", edition: "edition", dlc: "dlc" };
 
@@ -41,6 +41,9 @@ export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable catalog index" }] };
   }
   const page = typeof json.page === "number" ? json.page : 0;
+  if (json.hits.length === 0 && typeof json.nbHits === "number" && json.nbHits > page * FORTUNA_INDEX_PAGE) {
+    return { offers: [], rejected: [{ productId: entry.key, reason: "empty index page of a listed catalog" }] };
+  }
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   const byTitle = new Map<string, KnownProduct[]>();
@@ -48,10 +51,9 @@ export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry
     if (!isRecord(hit) || hit.is_active === false) continue;
     const slug = typeof hit.slug === "string" ? hit.slug : "";
     const title = typeof hit.title === "string" ? hit.title : "";
-    if (!FORTUNA_PRODUCT_ID.test(slug) || title.trim() === "") {
-      rejected.push({ productId: slug || entry.key, reason: "hit without slug or title" });
-      continue;
-    }
+    // Nothing to key a price by. Not a rejection: the runner would count it against a page that
+    // prices nothing itself and back the store off.
+    if (!FORTUNA_PRODUCT_ID.test(slug) || title.trim() === "") continue;
     const product: KnownProduct = { id: slug, title: title.trim(), slug, kind: KINDS[String(hit.product_category)] };
     if (hit.in_stock !== true) {
       offers.push({ productId: slug, status: "unavailable", meta: meta(product) });

@@ -1,5 +1,5 @@
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region } from "../../prices/types";
-import { HOUR_MS, isRecord, parseJson } from "../shared";
+import { classifyJson, HOUR_MS, isRecord, parseJson } from "../shared";
 import { fortunaOffer, parseFortunaIndex, parseFortunaPrices } from "./parse";
 import { FORTUNA_PRODUCT_ID, FORTUNA_REGIONS, fortunaEntryKind, fortunaIndexEntry, fortunaProductPriceEntry, fortunaProductUrl } from "./plan";
 
@@ -67,6 +67,7 @@ export const fortunaAdapter: ListingAdapter = {
   mode: "listing",
   route: "store_api",
   fetchStep: "direct",
+  classify: classifyJson,
   apiSellable: true,
   regions: FORTUNA_REGIONS,
   productIdPattern: FORTUNA_PRODUCT_ID,

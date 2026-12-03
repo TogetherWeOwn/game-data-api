@@ -1,6 +1,6 @@
 import { decimalTextToMinor } from "../../prices/money";
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region } from "../../prices/types";
-import { HOUR_MS, isRecord, parseJson } from "../shared";
+import { classifyJson, HOUR_MS, isRecord, parseJson } from "../shared";
 import { parseMuve, parseMuveListing } from "./parse";
 import { MUVE_PRODUCT_ID, MUVE_REGIONS, muveEntryKind, muveListingEntry, muveProductUrl } from "./plan";
 
@@ -71,6 +71,7 @@ export const muveAdapter: ListingAdapter = {
   mode: "listing",
   route: "store_api",
   fetchStep: "direct",
+  classify: classifyJson,
   apiSellable: true,
   regions: MUVE_REGIONS,
   productIdPattern: MUVE_PRODUCT_ID,

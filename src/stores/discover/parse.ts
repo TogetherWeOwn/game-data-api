@@ -18,9 +18,7 @@ function epoch(value: unknown): number | null {
 
 /**
  * A `pricing` object (`price`, `finalPrice`, `promotionEndDate`) as an offer, or why not, read at
- * `readAt`. A discount without an end date is open-ended. The store keeps charging some sale
- * prices after their stated end (80 products on 2026-12-03, listing and product page alike), so
- * an end already past when read is left unknown rather than recorded as over.
+ * `readAt`. A discount without an end date is open-ended; one whose end has passed is over.
  */
 export function discoverOffer(productId: string, pricing: unknown, region: Region, meta: OfferMeta, readAt: number): PricedOffer | string {
   if (!isRecord(pricing)) return "no pricing";
@@ -29,13 +27,19 @@ export function discoverOffer(productId: string, pricing: unknown, region: Regio
   const final = major(pricing.finalPrice, region.currency);
   if (regular === null || final === null) return "unreadable price";
   const endsAt = epoch(pricing.promotionEndDate);
-  const sale = final < regular ? { major: final, endsAt: endsAt !== null && endsAt <= readAt ? undefined : endsAt } : null;
+  // The listing keeps showing a promotion for a while after its end; the product's SKU is back at
+  // the regular price by then (15 of 15 checked on 2026-12-03), so an ended promotion is ignored.
+  const sale = final < regular && (endsAt === null || endsAt > readAt) ? { major: final, endsAt } : null;
   return pricedOffer(productId, region.currency, regular, sale, meta);
 }
 
-/** Pages in the listing: as reported, else from the product count; never fewer than the count needs. */
+/**
+ * Pages in the listing: as reported, else from the product count at the page size the server
+ * actually used (`size`, else this page's item count); never fewer than the count needs.
+ */
 export function discoverPageCount(json: Record<string, unknown>): number {
-  const byCount = typeof json.totalElements === "number" ? Math.ceil(json.totalElements / DISCOVER_PAGE_SIZE) : 0;
+  const served = typeof json.size === "number" && json.size > 0 ? json.size : Array.isArray(json.content) && json.content.length > 0 ? json.content.length : DISCOVER_PAGE_SIZE;
+  const byCount = typeof json.totalElements === "number" ? Math.ceil(json.totalElements / served) : 0;
   return Math.min(DISCOVER_MAX_PAGES, Math.max(byCount, typeof json.totalPages === "number" ? json.totalPages : 0));
 }
 

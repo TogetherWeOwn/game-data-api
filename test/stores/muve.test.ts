@@ -33,6 +33,17 @@ describe("muve listing", () => {
     expect(muveListingEntry(de).url).toContain("on_stock=1&category_url_key=pc-games-3");
   });
 
+  it("leaves an odd final price to the price read, keeps a nameless product, and rejects an empty page of a listed catalog", () => {
+    const odd = { ...page1, data: page1.data.map((item, n) => (n === 2 ? { ...item, final_price: 12.9 } : n === 3 ? { ...item, name: "" } : item)) };
+    const parsed = parseMuveListing(JSON.stringify(odd), de, muveListingEntry(de), 1);
+    expect(parsed.rejected).toEqual([]);
+    const known = parsed.next!.at(-1)!.known!;
+    expect(known["2274328"]).toBeDefined();
+    expect(known["2202076"]).toEqual({ id: "2202076", title: undefined, slug: page1.data[3].url_key });
+    const empty = { ...page1, data: [] };
+    expect(parseMuveListing(JSON.stringify(empty), de, muveListingEntry(de), 1).rejected).toEqual([{ productId: "muve:de:page:1", reason: "empty page of a listed catalog" }]);
+  });
+
   it("rejects a page the API answered for its default channel instead", () => {
     const fallback = { ...page1, meta: { ...page1.meta, regional: { language: "en", currency: "PLN", country: "PL" } } };
     expect(parseMuve(JSON.stringify(fallback), de, muveListingEntry(de), "page", 1).rejected).toEqual([{ productId: "muve:de:page:1", reason: "answered for another region" }]);

@@ -63,6 +63,14 @@ describe("fortuna catalog index", () => {
     expect(known["Biped 2 "]).toEqual({ id: "biped-2", title: "Biped 2", slug: "biped-2", kind: "game" });
   });
 
+  it("rejects an empty index page of a listed catalog, and skips hits it cannot key without rejecting them", () => {
+    expect(parseFortunaIndex(JSON.stringify({ hits: [], page: 0, nbPages: 1, nbHits: 660 }), us, fortunaIndexEntry(us)).rejected).toEqual([
+      { productId: "fortuna:us:index:0", reason: "empty index page of a listed catalog" },
+    ]);
+    const odd = parseFortunaIndex(JSON.stringify({ ...index, hits: [...index.hits, { title: "", slug: "x", in_stock: true }, { title: "Y", slug: "Bad Slug", in_stock: true }] }), us, fortunaIndexEntry(us));
+    expect(odd.rejected).toEqual([]);
+  });
+
   it("rejects an unreadable index", () => {
     expect(parseFortunaIndex("<html>", us, fortunaIndexEntry(us)).rejected).toEqual([{ productId: "fortuna:us:index:0", reason: "unreadable catalog index" }]);
   });
