@@ -115,6 +115,9 @@ export const epicAdapter: ListingAdapter = {
     // Every page but the last holds 40 offers: a truncated answer fails instead of ending the sweep.
     const expected = Math.max(0, Math.min(EPIC_PAGE_SIZE, parsed.total - start));
     if (parsed.elements !== expected) throw new FetchFailure("epic search: short_page", false);
+    // The partition shrank below this page while the sweep ran: the end of the partition, not a
+    // store that answers with nothing.
+    if (start > 0 && start >= parsed.total) return { ...parsed, total: 0, next: [] };
     // Chained: each page plans only the next one, from its own total, so a total that grows
     // mid-sweep extends the sweep instead of silently truncating it.
     const next = start + EPIC_PAGE_SIZE < parsed.total ? epicPageAt(region, partition, start + EPIC_PAGE_SIZE, sweep, parsed.total) : [];

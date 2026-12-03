@@ -1,3 +1,4 @@
+import { epicAdapter } from "../../src/stores/epic/adapter";
 import { describe, expect, it } from "vitest";
 import { FetchFailure } from "../../src/prices/types";
 import {
@@ -218,5 +219,15 @@ describe("Epic display scale", () => {
     expect(parseEpicSearchPage(body(abbreviated), us, now).rejected).toEqual([
       { productId: "57237655472c422082c06251e5e48b1e", reason: "display_mismatch" },
     ]);
+  });
+});
+
+describe("Epic chained paging", () => {
+  it("ends the partition when it shrank below the page, instead of reporting a block", () => {
+    const shrunk = structuredClone(usOnSale);
+    shrunk.data.Catalog.searchStore.paging = { count: 40, total: 35 };
+    shrunk.data.Catalog.searchStore.elements = [];
+    const entry = { key: "epic:us:on_sale:editions:40", url: "https://store.epicgames.com/graphql?x" };
+    expect(epicAdapter.parseListing(body(shrunk), us, entry)).toMatchObject({ offers: [], total: 0, next: [] });
   });
 });

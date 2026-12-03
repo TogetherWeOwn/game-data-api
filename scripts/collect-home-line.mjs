@@ -10,6 +10,8 @@
 // Run hourly from cron; each run takes only the work the Worker hands out for that hour.
 import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { mkdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { allowedHost as hostIn, pageReadAnswer } from "./collector-lib.mjs";
 
 /** Hosts each store's reads may go to. Anything else from the Worker is refused. */
@@ -43,6 +45,17 @@ const local = ["127.0.0.1", "localhost"].includes(ingestUrl.hostname);
 if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:")) fail("GDA_INGEST_URL must be https");
 const caller = `game-data-api:PRICE-${store.toUpperCase()}`;
 
+// One run per store at a time: overlapping cron runs would read the same pages twice.
+const lockDir = `${tmpdir()}/gda-collector-${store}.lock`;
+try {
+  mkdirSync(lockDir);
+} catch {
+  const age = Date.now() - statSync(lockDir).mtimeMs;
+  if (age < 3 * 3_600_000) fail(`another ${store} collector run is in progress`);
+  // A lock older than any run is left by a crash: take it over.
+}
+process.on("exit", () => rmSync(lockDir, { recursive: true, force: true }));
+
 /** Posts once more on a network error (not on an HTTP answer): a lost reply is recovered by ticket. */
 async function post(body) {
   try {
@@ -64,7 +77,14 @@ async function postOnce(body) {
     redirect: "error",
     signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
   });
-  const reply = await response.json().catch(() => ({}));
+  const answer = await response.text();
+  let reply;
+  try {
+    reply = JSON.parse(answer);
+  } catch {
+    // A cut-off reply is a lost reply: re-posted, and the Worker answers again from the ticket.
+    throw new Error("reply_truncated");
+  }
   if (!response.ok) throw new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`);
   return reply;
 }
@@ -124,6 +144,7 @@ if (due.canary?.ticket) {
       continue;
     }
     summary.canary = { passed: reply.passed, failures: reply.failures?.slice(0, 5), enabledAt: reply.enabledAt };
+    if (!reply.passed) summary.failures += 1;
     break;
   }
 }

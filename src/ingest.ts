@@ -9,6 +9,7 @@ import {
   dueListingWork,
   readEntry,
   refreshListingEntry,
+  releaseLeases,
   runCanary,
   type EntryFetcher,
 } from "./prices/listing";
@@ -227,19 +228,38 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
     return json({ canary: null, pages: [], backingOff: true });
   }
   const work = await dueListingWork(env, adapter, now);
-  const canary = work.canary
-    ? { ticket: await issueTicket(secret, { v: 1, s: adapter.store, t: "canary", a: now, x: now + CANARY_TICKET_MS, n: crypto.randomUUID() }) }
-    : null;
-  const issued = await pageTickets(
-    secret,
-    adapter.store,
-    work.pages.map((page) => ({ kind: "listing", region: page.region, sweep: page.sweep, sweepAt: now, first: true, entry: page.entry })),
-    now,
-  );
-  // Sweep starts handed out earlier but never relayed (a lost reply, a collector that died) are
-  // handed out again until they are used or expire, so a slot's work is never stranded.
-  const pages = await outstandingPages(env, secret, adapter.store, issued, now);
-  return json({ canary, pages });
+  try {
+    const canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
+    const issued = await pageTickets(
+      secret,
+      adapter.store,
+      work.pages.map((page) => ({ kind: "listing", region: page.region, sweep: page.sweep, sweepAt: now, first: true, entry: page.entry })),
+      now,
+    );
+    // Sweep starts handed out earlier but never relayed (a lost reply, a collector that died) are
+    // handed out again until they are used or expire, so a slot's work is never stranded.
+    const pages = await outstandingPages(env, secret, adapter.store, issued, now);
+    return json({ canary, pages });
+  } catch (error) {
+    // The work could not be saved for re-handing: free its leases so the next `due` issues it.
+    await releaseLeases(env.DB, work.leases);
+    throw error;
+  }
+}
+
+/** The slot's canary ticket, issued once and handed out again until it is used or expires. */
+async function outstandingCanary(env: WorkerEnv, secret: string, store: string, due: boolean, now: number): Promise<{ ticket: string } | null> {
+  const key = `ingest/outstanding-canary/${store}.json`;
+  if (due) {
+    const ticket = await issueTicket(secret, { v: 1, s: store, t: "canary", a: now, x: now + CANARY_TICKET_MS, n: crypto.randomUUID() });
+    await env.DATA.put(key, JSON.stringify({ ticket }));
+    return { ticket };
+  }
+  const stored = await env.DATA.get(key);
+  if (stored === null) return null;
+  const { ticket } = await stored.json<{ ticket: string }>();
+  const open = await openTicket(secret, store, ticket, now).catch(() => null);
+  return open !== null && !(await ticketUsed(env.DB, open, now)) ? { ticket } : null;
 }
 
 async function handleCanary(

@@ -21,7 +21,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   // Tickets handed out by earlier tests must not leak into this one.
-  await env.DATA.delete("ingest/outstanding/epic.json");
+  await env.DATA.delete(["ingest/outstanding/epic.json", "ingest/outstanding-canary/epic.json"]);
   await env.DB.batch(
     ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map(
       (table) => env.DB.prepare(`DELETE FROM ${table}`),
@@ -98,7 +98,10 @@ describe("ingest due work (Epic)", () => {
     const first = (await ingest({ type: "due" })).body as Work;
     expect(first.canary?.ticket).toEqual(expect.any(String));
     expect(first.pages).toEqual([]);
-    expect(((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary).toBeNull();
+    // The slot's unused canary ticket is handed out again (a lost reply loses nothing)...
+    expect(((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary).toEqual(first.canary);
+    // ...until it expires (2 h); no second ticket is issued for the slot.
+    expect(((await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work).canary).toBeNull();
     // The Worker's own scheduler never queues home-line work.
     expect((await dueListingMessages(env, epicAdapter, t0 + 7 * HOUR_MS)).messages).toEqual([]);
   });
