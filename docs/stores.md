@@ -50,7 +50,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Startselect |  |  | yes | `startselect` | **unassigned** |
 | Steam | yes | yes | yes | `steam` | have |
 | Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
-| WinGameStore | yes | yes | yes | `wingamestore` | queue STORES-A |
+| WinGameStore | yes | yes | yes | `wingamestore` | have (USD only⁹) |
 | Zapagames |  | yes | yes | `zapagames` | queue STORES-D |
 | ZOOM Platform |  | yes |  | `zoom` | queue STORES-D |
 
@@ -69,6 +69,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 ⁷ Playsum (checked 2026-12-03): store.playsum.live is server-rendered (Astro). Its product API (`api.playsum.live/v1/shop/product/*`) answers 403 to outside callers, and a search page is ~2.5 MB per 48 products (~90 pages per sweep), priced in the country of the reader's IP with no country or currency switch. That is too heavy for the home line, and a Worker cannot choose its country. It will be revisited if Playsum publishes a feed or API.
 
 ⁸ Nuuvem sells in many Latin American currencies; the adapter reads Brazil (BRL) and the US (USD). Its robots.txt allows pages 1–30 of a listing, so the full sweep partitions the catalog by publisher. Its partner Store API needs a token tied to a store account, which our rules (never sign in to a store) leave out.
+⁹ WinGameStore (checked 2026-12-03) sells in USD only and answers our server. Its listings (`/listing/all/` and `/listing/Specials/`, 100 a page) show only the price now and the discount percent, so they are change signals; each new or changed product's own page gives the written price: the regular price, and a timed sale's end from its countdown (JSON-LD `priceValidUntil` is a rolling six-month date on other products, so it is not read).
 
 ⁹ MacGameStore charges USD only. Its 18 genre categories list 4,813 of the 5,451 products in its sitemap; products in no genre are not swept. Category pages show the price now and the discount but not the regular price, so they only signal changes, and the product page (regular price, sale-end countdown, JSON-LD) is what gets written. It has no price feed or API, so the home-line collector reads the pages, with at most 2 product pages per category page per sweep; product pages behind its age gate stay pending.
 
@@ -78,7 +79,6 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 **Routes found for the rest of STORES-A** (2026-12-03, not built yet):
 - GamersGate: the storefront's catalog JSON (`/api/games/?page=N`, 90 per page, ~118 pages; robots.txt allows `*/api/games/`). It prices by the reader's IP country with no currency switch, so it needs the home line (which reads USD).
-- WinGameStore: USD only. Listing pages (`/listing/<name>/?page=N`, 50 per page), an 8.6k-product sitemap and product-page JSON-LD with `priceValidUntil`; the Worker can read them.
 - GameBillet: every path answers a Cloudflare challenge to our server; robots.txt reads through the home line. No public feed or search JSON found yet.
 
 ## Excluded
