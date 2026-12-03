@@ -95,14 +95,16 @@ describe("ingest authentication", () => {
 });
 
 describe("ingest due work (Epic)", () => {
-  it("hands out one canary ticket per 6 h slot and no pages until the gate opens", async () => {
+  it("hands out one canary ticket per hour and no pages until the gate opens", async () => {
     const first = (await ingest({ type: "due" })).body as Work;
     expect(first.canary?.ticket).toEqual(expect.any(String));
     expect(first.pages).toEqual([]);
     // The slot's unused canary ticket is handed out again (a lost reply loses nothing)...
-    expect(((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary).toEqual(first.canary);
-    // ...until it expires (2 h); no second ticket is issued for the slot.
-    expect(((await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work).canary).toBeNull();
+    expect(((await ingest({ type: "due" }, { at: t0 + 30 * 60_000 })).body as Work).canary).toEqual(first.canary);
+    // ...and while the gate is closed every hourly run gets a canary of its own.
+    const next = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary;
+    expect(next?.ticket).toEqual(expect.any(String));
+    expect(next).not.toEqual(first.canary);
     // The Worker's own scheduler never queues home-line work.
     expect((await dueListingMessages(env, epicAdapter, t0 + 7 * HOUR_MS)).messages).toEqual([]);
   });

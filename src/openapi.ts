@@ -79,6 +79,12 @@ const priceErrors = {
   "404": { description: "Unknown store (`unknown_store`) or nothing tracked (`not_tracked`).", content: jsonContent(ref("Error")) },
 };
 
+/** A server-rendered HTML page of the public site. */
+const sitePage = (summary: string) => ({
+  summary,
+  tags: ["site"],
+  responses: { "200": { description: "HTML page", content: { "text/html": { schema: { type: "string" } } } } },
+});
 const body = (schema: unknown, required = true) => ({ requestBody: { required, content: jsonContent(schema) } });
 const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
@@ -226,12 +232,14 @@ export function openApiDocument() {
       },
     },
     paths: {
-      "/docs": {
-        get: {
-          summary: "API documentation and data attribution",
-          responses: { "200": { description: "Documentation page", content: { "text/html": { schema: { type: "string" } } } } },
-        },
-      },
+      "/docs": { get: sitePage("API documentation and data attribution") },
+      "/": { get: sitePage("Landing page with pricing") },
+      "/pricing": { get: sitePage("Plans and limits") },
+      "/about": { get: sitePage("About and data sources") },
+      "/contact": { get: sitePage("Contact") },
+      "/terms": { get: sitePage("API Terms (draft)") },
+      "/privacy": { get: sitePage("Privacy notice (draft)") },
+      "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
@@ -461,28 +469,4 @@ export function openApiDocument() {
       },
     },
   };
-}
-
-export function docsPage(): Response {
-  return new Response(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Game Data API documentation</title>
-</head>
-<body>
-  <main>
-    <h1>Game Data API documentation</h1>
-    <p>See the <a href="/v1/openapi.json">OpenAPI reference</a> for endpoints, authentication and response schemas.</p>
-    <h2>Game catalog</h2>
-    <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
-    <h2>Rank and popularity</h2>
-    <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
-    <h2>Attribution</h2>
-    <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>
-    <p>Credit cross-store references as “IDs: IGDB.com”. For internal display, use the returned IGDB <code>attribution</code>. Link the credit to <code>url</code> and include the game's page when <code>game_url</code> is present.</p>
-  </main>
-</body>
-</html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
 }

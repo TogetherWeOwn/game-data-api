@@ -312,7 +312,20 @@ async function outstandingCanary(env: WorkerEnv, secret: string, store: string, 
   const key = `ingest/outstanding-canary/${store}.json`;
   if (due) {
     const ticket = await issueTicket(secret, { v: 1, s: store, t: "canary", a: now, x: now + CANARY_TICKET_MS, n: crypto.randomUUID() });
-    await env.DATA.put(key, JSON.stringify({ ticket }));
+    // Compare-and-swap on the object's etag: a slower request from an earlier slot never replaces a
+    // newer slot's ticket, whichever write lands last.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const current = await env.DATA.get(key);
+      if (current !== null) {
+        const kept = await current.json<{ ticket: string }>();
+        const open = await openTicket(secret, store, kept.ticket, now).catch(() => null);
+        if (open !== null && open.a > now) break;
+      }
+      // (The store's first ticket ever is written unconditionally.)
+      const put = await env.DATA.put(key, JSON.stringify({ ticket }), current === null ? undefined : { onlyIf: { etagMatches: current.etag } });
+      if (put !== null) break;
+    }
+    // This slot's ticket is valid whether or not it is the one kept for re-handing.
     return { ticket };
   }
   const stored = await env.DATA.get(key);
@@ -392,7 +405,7 @@ async function handlePage(
   direct: EntryFetcher,
 ): Promise<Response> {
   if (!(await canaryGateOpen(env.DB, adapter))) {
-    return errorResponse(409, "canary_gate_closed", "This store's canary has not passed for 24 h yet");
+    return errorResponse(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
   }
   const replyKey = `ingest/replies/${adapter.store}/${ticket.n}.json`;
   if (!(await consumeTicket(env.DB, ticket, now))) {
