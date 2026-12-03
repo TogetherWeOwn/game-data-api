@@ -102,7 +102,7 @@ export function offerOpenApiPaths(keyOp: KeyOperation) {
             },
           },
         }),
-        { "400": error("No ids (`ids_required`), over the limit (`too_many_ids`), no region (`region_required`), bad region or JSON.") },
+        { "400": error("No ids (`ids_required`), over the limit (`too_many_ids`), no region (`region_required`), more than 3,000 store offers (`too_many_offers`), bad region or JSON.") },
       ),
     },
     "/v1/deals": {

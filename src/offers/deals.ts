@@ -68,15 +68,24 @@ interface DealRow {
   store: string;
   product_id: string;
   region: string;
+  currency: string;
+  final_minor: number;
+  discount_percent: number;
   sort_value: number;
-  game_id: string | null;
 }
 
 /**
- * GET /v1/deals — current discounts on resellable offers, keyset paged. Rows come from a sort's
- * partial index, then go through the same read as GET /v1/prices (freshness, lows, provenance):
- * an offer whose price is stale or has changed since is dropped, so a page can hold fewer than
- * `limit` items; follow `next` until it is null.
+ * Candidates one page examines: a selective filter the index cannot seek (region, max_price, …)
+ * is applied to at most this many rows, and `next` moves past them when too few matched.
+ */
+export const scanLimit = (limit: number) => Math.min(Math.max(limit * 5, 50), 500);
+
+/**
+ * GET /v1/deals — current discounts on resellable offers, keyset paged. Candidates come from a
+ * sort's partial index (at most scanLimit(limit) of them), the filters the index cannot seek are
+ * applied to those, and the matches go through the same read as GET /v1/prices (freshness, lows,
+ * provenance): an offer whose price is stale or has changed since is dropped. So a page can hold
+ * fewer than `limit` items, even none; follow `next` until it is null.
  */
 export async function listDeals(env: WorkerEnv, url: URL, now: number) {
   const store = url.searchParams.get("store");
@@ -96,83 +105,98 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
   const limit = integerParam(url, "limit", 1, DEALS_LIMIT_MAX) ?? 50;
   const cursorParam = url.searchParams.get("cursor");
   const cursor = cursorParam === null ? null : decodeCursor(cursorParam, sort);
-
   if (cursor !== null && store !== null && cursor[2] !== store) {
     throw new HttpError(400, "invalid_cursor", "cursor must be a `next` value returned for the same filters");
   }
-  const { sql, binds } = dealsQuery({ sort, store, region, currency, minDiscount, maxPrice, cursor, limit, now });
-  const { results } = await env.DB.prepare(sql).bind(...binds).all<DealRow>();
-  const linked = results.flatMap((row) => (row.game_id === null ? [] : [row.game_id]));
-  // Mapped records may sit anywhere in a merge chain: report the game it ends at, as
-  // GET /v1/games/{id}/prices does.
-  const gameIds = linked.length === 0 ? new Map<string, string>() : await terminals(env.DB, linked);
 
-  const offers = await readOffers(env, results.map((row) => ({ store: row.store, productId: row.product_id, region: row.region })), null, now);
-  const items = results.flatMap((row) => {
+  const scan = scanLimit(limit);
+  const { sql, binds } = dealsQuery({ sort, store, currency, minDiscount, cursor, scan });
+  const { results: candidates } = await env.DB.prepare(sql).bind(...binds).all<DealRow>();
+  const chosen = candidates
+    .filter((row) =>
+      (region === null || row.region === region) && (currency === null || row.currency === currency)
+      && row.discount_percent >= minDiscount && (maxPrice === null || row.final_minor <= maxPrice)
+      // A sale past its recorded end is not a current deal.
+      && (row.sale_ends_at === null || row.sale_ends_at > now))
+    .slice(0, limit);
+
+  const [offers, gameIds] = await Promise.all([
+    readOffers(env, chosen.map((row) => ({ store: row.store, productId: row.product_id, region: row.region })), null, now),
+    catalogGames(env.DB, chosen),
+  ]);
+  const items = chosen.flatMap((row) => {
     const price = offersFor(offers, row.store, row.product_id).find((candidate) => candidate.region === row.region);
     // Changed since the page was chosen (another currency, price or order): left out.
     if (price === undefined || price.changedAt !== new Date(row.changed_at).toISOString()) return [];
-    const discount = price.status === "priced" ? price.price?.discountPercent ?? 0 : 0;
-    if (discount < minDiscount || (maxPrice !== null && (price.price?.finalMinor ?? Infinity) > maxPrice)) return [];
-    return [{ gameId: row.game_id === null ? null : gameIds.get(row.game_id) ?? null, ...offerView(row.store, row.product_id, price) }];
+    return [{ gameId: gameIds.get(`${row.store}\u0000${row.product_id}`) ?? null, ...offerView(row.store, row.product_id, price) }];
   });
-  const last = results.at(-1);
-  const saleEnds = results.flatMap((row) => (row.sale_ends_at === null ? [] : [row.sale_ends_at]));
+  // Past the last match on a full page, else past every candidate examined.
+  const last = chosen.length === limit ? chosen.at(-1) : candidates.length === scan ? candidates.at(-1) : undefined;
+  const saleEnds = chosen.flatMap((row) => (row.sale_ends_at === null ? [] : [row.sale_ends_at]));
   return {
     body: {
       sort,
       items,
-      next: results.length === limit && last ? encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]) : null,
+      next: last === undefined ? null : encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]),
     },
     /** A cached page must not outlive the first sale it lists. */
     expiresAt: saleEnds.length === 0 ? null : Math.min(...saleEnds),
   };
 }
 
+/**
+ * The catalog game of each chosen store product, keyed `store\0productId`: its mapping, then the
+ * game its merge chain ends at (as GET /v1/games/{id}/prices resolves it). Unmapped: absent.
+ */
+async function catalogGames(db: D1Database, rows: readonly DealRow[]): Promise<Map<string, string>> {
+  if (rows.length === 0) return new Map();
+  const { results } = await db.prepare(
+    `SELECT x.provider, x.external_id, x.game_id FROM json_each(?1) AS k
+     JOIN game_external_ids AS x ON x.provider = k.value ->> 0 AND x.external_id = k.value ->> 1`,
+  ).bind(JSON.stringify(rows.map((row) => [row.store, row.product_id]))).all<{ provider: string; external_id: string; game_id: string }>();
+  const ends = results.length === 0 ? new Map<string, string>() : await terminals(db, results.map((row) => row.game_id));
+  return new Map(results.flatMap((row) => {
+    const game = ends.get(row.game_id);
+    return game === undefined ? [] : [[`${row.provider}\u0000${row.external_id}`, game] as const];
+  }));
+}
+
 export interface DealsFilter {
   sort: Sort;
   store: string | null;
-  region: string | null;
   currency: string | null;
   minDiscount: number;
-  maxPrice: number | null;
   cursor: Cursor | null;
-  limit: number;
-  now: number;
+  scan: number;
 }
 
 /**
- * The page query. Each branch is one seek on a partial index: without a cursor, from the start;
- * with one, the rest of the cursor's tie group (equal sort value, later store/product/region)
- * and then the values after it, each LIMITed, so a page never reads the rows before the cursor.
- * A filtered store is an equality, so it leaves the tie key and the ORDER BY (SQLite would sort
- * again otherwise). Literal partial-index terms let SQLite use the indexes.
+ * The candidate query: only what the sort's index can seek (store with a store-led index, the
+ * currency for the price sort, min_discount for the discount sort), so its LIMIT bounds the rows
+ * read. Each branch is one seek on a partial index: without a cursor, from the start; with one,
+ * the rest of the cursor's tie group (equal sort value, later store/product/region) and then the
+ * values after it. A filtered store is an equality, so it leaves the tie key and the ORDER BY
+ * (SQLite would sort again otherwise). Literal partial-index terms let SQLite use the indexes.
  */
 export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string | number)[] } {
   const { column, desc, index: allStores, storeIndex } = ORDER[filter.sort];
   const index = filter.store === null ? allStores : storeIndex;
-  const binds: (string | number)[] = [filter.minDiscount, filter.now];
-  const where = [
-    "c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0", "c.discount_percent >= ?1",
-    // A sale past its recorded end is not a current deal.
-    "(c.sale_ends_at IS NULL OR c.sale_ends_at > ?2)",
-  ];
+  const binds: (string | number)[] = [];
+  const where = ["c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0"];
   const param = (value: string | number) => {
     binds.push(value);
     return `?${binds.length}`;
   };
+  if (filter.sort === "discount") where.push(`c.discount_percent >= ${param(filter.minDiscount)}`);
   if (filter.store !== null) where.push(`c.store = ${param(filter.store)}`);
-  if (filter.region !== null) where.push(`c.region = ${param(filter.region)}`);
-  if (filter.currency !== null) where.push(`c.currency = ${param(filter.currency)}`);
-  if (filter.maxPrice !== null) where.push(`c.final_minor <= ${param(filter.maxPrice)}`);
+  if (filter.sort === "price" && filter.currency !== null) where.push(`c.currency = ${param(filter.currency)}`);
   const tie = filter.store === null ? ["c.store", "c.product_id", "c.region"] : ["c.product_id", "c.region"];
   const order = `${tie.join(", ")}`;
-  const select = (extra: string[], orderBy: string) => `SELECT * FROM (SELECT c.changed_at, c.sale_ends_at, c.store, c.product_id, c.region,
-       c.${column} AS sort_value,
-       (SELECT x.game_id FROM game_external_ids AS x WHERE x.provider = c.store AND x.external_id = c.product_id) AS game_id
+  const select = (extra: string[], orderBy: string) => `SELECT * FROM (SELECT c.changed_at, c.sale_ends_at, c.store, c.product_id,
+       c.region, c.currency, c.final_minor, c.discount_percent, c.${column} AS sort_value
      FROM price_current AS c INDEXED BY ${index}
      WHERE ${[...where, ...extra].join(" AND ")}
-     ORDER BY ${orderBy} LIMIT ${filter.limit})`;
+     ORDER BY ${orderBy} LIMIT ${filter.scan})`;
   const fullOrder = `c.${column} ${desc ? "DESC" : "ASC"}, ${order}`;
   if (filter.cursor === null) {
     return { sql: select([], fullOrder), binds };
@@ -184,7 +208,7 @@ export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string |
   const after = select([`c.${column} ${desc ? "<" : ">"} ${valueParam}`], fullOrder);
   const outerTie = tie.map((name) => name.slice(2)).join(", ");
   return {
-    sql: `SELECT * FROM (${ties} UNION ALL ${after}) ORDER BY sort_value ${desc ? "DESC" : "ASC"}, ${outerTie} LIMIT ${filter.limit}`,
+    sql: `SELECT * FROM (${ties} UNION ALL ${after}) ORDER BY sort_value ${desc ? "DESC" : "ASC"}, ${outerTie} LIMIT ${filter.scan}`,
     binds,
   };
 }

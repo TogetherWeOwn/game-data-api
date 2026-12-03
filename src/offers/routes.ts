@@ -4,7 +4,8 @@ import { BATCH_IDS_MAX } from "../prices/read";
 import type { Route, RouteContext } from "../routes";
 import { cached, cacheKey } from "./cache";
 import { listDeals } from "./deals";
-import { pricesForGames, resolveGames } from "./game";
+import { pricesForGames, resolveGames, type ResolvedGame } from "./game";
+import { adapterFor } from "../prices/engine";
 import { ALL_REGIONS } from "./stores";
 
 function parseRegion(value: unknown): string | null {
@@ -35,6 +36,9 @@ async function gamePrices(c: RouteContext): Promise<Response> {
  * BATCH_IDS_MAX distinct games in request order. An unknown or malformed id is an item with
  * `prices: null` and an `error` code. One request, one metered unit, like GET /v1/prices/{store}?ids=.
  */
+/** Store offers one batch call may read: about 30 per game for a full batch, far above real games. */
+export const BATCH_OFFERS_MAX = 3_000;
+
 async function batchGamePrices(c: RouteContext): Promise<Response> {
   const body = await readJsonObject(c.request);
   if (!Array.isArray(body.ids) || !body.ids.every((id) => typeof id === "string")) {
@@ -49,10 +53,20 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
   const region = parseRegion(body.region);
   if (region === null) throw new HttpError(400, "region_required", "region is required for a batch lookup");
   const valid = requested.filter(isGameId);
-  const games = valid.length === 0 ? new Map() : await resolveGames(c.env.DB, valid);
-  const found = valid.filter((id) => games.has(id));
-  const prices = await pricesForGames(c.env, found.map((id) => games.get(id)!), region, Date.now());
-  const byId = new Map(found.map((id, index) => [id, prices[index]]));
+  const games = valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(c.env.DB, valid);
+  // Aliases of one game (merged ids) are read once.
+  const unique = [...new Map([...games.values()].map((game) => [game.id, game])).values()];
+  const offerCount = unique.reduce((sum, game) => sum + game.listings.filter(({ store }) =>
+    adapterFor(store)?.regions.some((candidate) => candidate.code === region) === true).length, 0);
+  if (offerCount > BATCH_OFFERS_MAX) {
+    throw new HttpError(400, "too_many_offers", `These games have more than ${BATCH_OFFERS_MAX} store offers in ${region}; split the lookup`);
+  }
+  const prices = await pricesForGames(c.env, unique, region, Date.now());
+  const byGame = new Map(unique.map((game, index) => [game.id, prices[index]]));
+  const byId = new Map(valid.flatMap((id) => {
+    const game = games.get(id);
+    return game === undefined ? [] : [[id, byGame.get(game.id)!] as const];
+  }));
   return json({
     region,
     items: requested.map((id) => {
@@ -63,9 +77,13 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
   });
 }
 
+const DEAL_PARAMS = new Set(["store", "region", "currency", "min_discount", "max_price", "sort", "limit", "cursor"]);
+
 async function deals(c: RouteContext): Promise<Response> {
   const now = Date.now();
-  const page = await cached(cacheKey("/v1/deals", c.url.searchParams), now, () => listDeals(c.env, c.url, now), (result) => result.expiresAt);
+  // Parameters the handler ignores must not split the cache.
+  const known = new URLSearchParams([...c.url.searchParams].filter(([name]) => DEAL_PARAMS.has(name)));
+  const page = await cached(cacheKey("/v1/deals", known), now, () => listDeals(c.env, c.url, now), (result) => result.expiresAt);
   return json(page.body);
 }
 

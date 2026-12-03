@@ -217,6 +217,31 @@ describe("POST /v1/games/prices", () => {
     ]);
   });
 
+  it("reads aliases of one game once and answers each", async () => {
+    const body = await (await post("/v1/games/prices", { ids: [GAME, MERGED], region: "us" })).json<{ items: { id: string; prices: { id: string } }[] }>();
+    expect(body.items.map((item) => [item.id, item.prices.id])).toEqual([[GAME, GAME], [MERGED, GAME]]);
+  });
+
+  it("publishes no low metadata that only an unsellable price could supply", async () => {
+    const id = "00000000-0000-4000-8000-0000000000f1";
+    await env.DB.batch([
+      game(id), mapping("steam", "4900", id),
+      env.DB.prepare(
+        `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+           final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+         VALUES ('steam', '4900', 'us', ?1, 'priced', 'USD', 999, 999, 0, 'k', 'store_api', 'direct', 0, 'test')`,
+      ).bind(now - 5 * HOUR_MS),
+      env.DB.prepare(
+        `INSERT INTO price_current (store, product_id, region, status, state_key, changed_at, source_route, fetch_step,
+           api_sellable, source_ref, first_seen_at, low_currency, low_minor, low_since)
+         VALUES ('steam', '4900', 'us', 'unavailable', 'gone', ?1, 'store_api', 'direct', 1, 'test', ?2, 'USD', 999, ?2)`,
+      ).bind(now - HOUR_MS, now - 5 * HOUR_MS),
+    ]);
+    const { data } = await (await get(`/v1/games/${id}/prices`)).json<{ data: { offers: Offer[]; summary: unknown[] } }>();
+    expect(data.offers[0]).toMatchObject({ status: "unavailable", price: null, lows: null });
+    expect(data.summary).toEqual([]);
+  });
+
   it("validates the body", async () => {
     expect((await post("/v1/games/prices", {})).status).toBe(400);
     expect((await post("/v1/games/prices", { ids: [] })).status).toBe(400);
@@ -300,6 +325,30 @@ describe("GET /v1/deals", () => {
     expect(one.get("4100")?.map((p) => p.region)).toEqual(["de"]);
   });
 
+  it("examines a bounded number of candidates when a filter matches nothing nearby", async () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `scan-${String(i).padStart(3, "0")}`);
+    await env.DB.batch(ids.flatMap((id) => price("gamesporium", id, "de", "EUR", 1000, 100, 100)));
+    try {
+      // 120 German deals lead the discount index; a US-only page with limit 1 examines 50 of them.
+      const first = await (await get("/v1/deals?region=us&limit=1")).json<{ items: Offer[]; next: string | null }>();
+      expect(first.items).toEqual([]);
+      expect(first.next).not.toBeNull();
+      const seen: string[] = [];
+      let cursor: string | null = first.next;
+      while (cursor !== null) {
+        const page: { items: Offer[]; next: string | null } = await (await get(`/v1/deals?region=us&limit=1&cursor=${cursor}`)).json();
+        seen.push(...page.items.map((item) => `${item.store}:${item.productId}`));
+        cursor = page.next;
+      }
+      expect(seen).toEqual(["gog:4200", "steam:4100"]);
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_current WHERE store = 'gamesporium'"),
+        env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'gamesporium'"),
+      ]);
+    }
+  });
+
   it("rejects bad filters and cursors", async () => {
     for (const query of ["sort=cheap", "sort=price", "max_price=5", "min_discount=0", "limit=101", "store=nope", "cursor=xyz"]) {
       expect((await get(`/v1/deals?${query}`)).status, query).toBe(400);
@@ -311,7 +360,7 @@ describe("GET /v1/deals", () => {
       for (const store of [null, "steam"]) {
         for (const cursor of [null, [sort, 50, store ?? "gog", "4100", "us"] as const]) {
           const { sql, binds } = dealsQuery({
-            sort, store, region: null, currency: "USD", minDiscount: 1, maxPrice: null, cursor: cursor && [...cursor], limit: 50, now,
+            sort, store, currency: "USD", minDiscount: 1, cursor: cursor && [...cursor], scan: 50,
           });
           const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>();
           const detail = plan.results.map((row) => row.detail).join(" | ");
@@ -335,12 +384,12 @@ describe("GET /v1/deals", () => {
     try {
       for (const store of [null, "gamesporium"]) {
         const { sql, binds } = dealsQuery({
-          sort: "discount", store, region: null, currency: null, minDiscount: 1, maxPrice: null,
-          cursor: ["discount", 10, "gamesporium", "tie-200", "de"], limit: 1, now,
+          sort: "discount", store, currency: null, minDiscount: 1,
+          cursor: ["discount", 10, "gamesporium", "tie-200", "de"], scan: 5,
         });
         const result = await env.DB.prepare(sql).bind(...binds).all<{ product_id: string }>();
-        expect(result.results.map((row) => row.product_id)).toEqual(["tie-201"]);
-        expect(result.meta.rows_read, `store=${store}`).toBeLessThan(20);
+        expect(result.results.map((row) => row.product_id)).toEqual(["tie-201", "tie-202", "tie-203", "tie-204", "tie-205"]);
+        expect(result.meta.rows_read, `store=${store}`).toBeLessThan(30);
       }
     } finally {
       await env.DB.batch([

@@ -119,7 +119,9 @@ function productPrice(
   // The slice is the whole history when it starts at the product's first observation.
   // Sellable-only reads (src/offers) keep an unavailable product's lows in the currency they were
   // recorded in; the per-store routes report none for it, as before.
-  const lowCurrency = sellableOnly ? row.currency ?? row.low_currency : row.currency;
+  // Not when that history holds an unsellable price: its currency and start would describe it.
+  const unsellableHistory = sellableOnly && row.unsellable_history === 1;
+  const lowCurrency = sellableOnly && !unsellableHistory ? row.currency ?? row.low_currency : row.currency;
   const lows =
     lowCurrency === null
       ? null
@@ -135,7 +137,7 @@ function productPrice(
         ? null
         : {
             currency: lowCurrency,
-            trackedSince: iso(row.first_seen_at),
+            trackedSince: unsellableHistory ? null : iso(row.first_seen_at),
             allTime:
               // The stored low covers every source: withheld once an unsellable price was recorded.
               row.low_currency === lowCurrency && row.low_minor !== null && row.low_since !== null && row.unsellable_history !== 1
