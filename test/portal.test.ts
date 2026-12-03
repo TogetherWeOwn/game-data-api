@@ -2,7 +2,7 @@ import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MAX_ACTIVE_KEYS } from "../src/accounts";
-import { createCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
+import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
 import { LINKS_PER_DAY, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
@@ -503,8 +503,13 @@ describe("one open Checkout per account", () => {
         return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt });
       }
       const id = decodeURIComponent(url.split("/").at(-1)!);
+      if (url.includes("/subscriptions/")) {
+        return Response.json({ id, customer: "cus_x", status: states.get(id) ?? "active", livemode: false, items: { data: [{ price: { id: "price_test_pro" } }] } });
+      }
       log.read.push(id);
-      return Response.json({ id, status: states.get(id) ?? "expired", url: states.get(id) === "open" ? `https://checkout.stripe.com/c/pay/${id}` : null, livemode: false });
+      // "complete:sub_…" is a paid session and the subscription it made.
+      const [status, subscription] = (states.get(id) ?? "expired").split(":");
+      return Response.json({ id, status, subscription: subscription ?? null, url: status === "open" ? `https://checkout.stripe.com/c/pay/${id}` : null, livemode: false });
     }) as typeof fetch;
     return log;
   }
@@ -542,15 +547,47 @@ describe("one open Checkout per account", () => {
     expect(log.created).toHaveLength(1);
   });
 
-  it("waits for the webhook when Stripe says a session was paid, even one without a stored expiry", async () => {
+  it("waits for the webhook when Stripe says a session was paid, however old and even without a stored expiry", async () => {
     const key = (await redeem(await requestLink(uniqueEmail()))).key!;
     await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_paidlegacy', ?, 'pro', 'price_test_pro', ?)")
-      .bind(await accountOf(key), new Date().toISOString()).run();
-    const log = fakeStripe(new Map([["cs_test_paidlegacy", "complete"]]));
+      .bind(await accountOf(key), new Date(Date.now() - 3 * 86_400_000).toISOString()).run();
+    const log = fakeStripe(new Map([["cs_test_paidlegacy", "complete:sub_paidlegacy"]]));
     const response = await startCheckout(key);
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { code: "checkout_processing" } });
     expect(log.created).toHaveLength(0);
+  });
+
+  it("sets aside a paid session whose subscription has ended", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_failedpay', ?, 'pro', 'price_test_pro', ?)")
+      .bind(await accountOf(key), new Date().toISOString()).run();
+    const log = fakeStripe(new Map([["cs_test_failedpay", "complete:sub_failedpay"], ["sub_failedpay", "incomplete_expired"]]));
+    expect((await startCheckout(key)).status).toBe(201);
+    expect((await sessionRow("cs_test_failedpay"))?.expires_at).toBe(0);
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("withdraws its new session when a webhook links a subscription meanwhile", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const accountId = await accountOf(key);
+    const log = fakeStripe(new Map());
+    const fake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/checkout/sessions")) {
+        await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = 'sub_linked_meanwhile' WHERE id = ?").bind(accountId).run();
+      }
+      return fake(input, init);
+    }) as typeof fetch;
+    const response = await startCheckout(key);
+    expect(response.status).toBe(409);
+    expect(log.expired).toEqual([log.created[0]]);
+  });
+
+  it("treats an empty Stripe answer as unreachable", async () => {
+    const config = { secretKey: "sk_test_x", webhookSecret: "whsec_x", prices: {} };
+    await expect(fetchCheckoutSession(config, "cs_test_x", (async () => Response.json(null)) as unknown as typeof fetch)).rejects.toMatchObject({ status: 502 });
+    await expect(fetchSubscription(config, "sub_x", (async () => Response.json(null)) as unknown as typeof fetch)).rejects.toMatchObject({ status: 502 });
   });
 
   it("sets aside sessions Stripe has expired and opens a new one", async () => {

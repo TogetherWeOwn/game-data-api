@@ -169,28 +169,31 @@ export async function createCheckoutSession(
 export interface CheckoutState {
   status: "open" | "complete" | "expired";
   url: string | null;
+  subscriptionId: string | null;
 }
 
 /** A Checkout session's current state in Stripe. Fails closed (502) when it can't be read. */
 export async function fetchCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<CheckoutState> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
-  let body: Record<string, unknown>;
+  let body: Record<string, unknown> | null;
   try {
     const response = await fetcher(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
       headers: { Authorization: `Bearer ${config.secretKey}` },
       signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
     });
     if (!response.ok) throw upstream();
-    body = (await response.json()) as Record<string, unknown>;
+    body = (await response.json()) as Record<string, unknown> | null;
   } catch {
     throw upstream();
   }
+  if (typeof body !== "object" || body === null) throw upstream();
   const status = body.status;
   if (body.livemode !== (mode === "live") || (status !== "open" && status !== "complete" && status !== "expired")) {
     throw new HttpError(502, "billing_upstream_error", "Unexpected checkout session from the payment provider");
   }
-  return { status, url: typeof body.url === "string" ? body.url : null };
+  const subscription = typeof body.subscription === "string" ? body.subscription : (body.subscription as { id?: unknown } | null)?.id;
+  return { status, url: typeof body.url === "string" ? body.url : null, subscriptionId: typeof subscription === "string" ? subscription : null };
 }
 
 /** Expires an open Checkout session we no longer offer. Best effort: it expires anyway. */
@@ -318,7 +321,7 @@ export async function fetchSubscription(
     // Timeouts, connection errors, bad JSON and HTTP errors are all retryable for Stripe.
     throw upstream();
   }
-  if (body.livemode !== (mode === "live") || typeof body.customer !== "string" || typeof body.status !== "string") {
+  if (typeof body !== "object" || body === null || body.livemode !== (mode === "live") || typeof body.customer !== "string" || typeof body.status !== "string") {
     throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
   }
   const items = (body.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
@@ -330,10 +333,16 @@ export async function fetchSubscription(
  * subscription changed; access always follows this, so delivery order does not matter.
  * Returns null when the state grants nothing new (e.g. incomplete) and changes nothing.
  */
-export function accessFor(config: BillingConfig, subscription: SubscriptionState): { plan: PlanId; ended: boolean } | null {
+export function accessFor(
+  config: BillingConfig,
+  subscription: SubscriptionState,
+  retiredPlan: PlanId | null = null,
+): { plan: PlanId; ended: boolean } | null {
   if (ENDED_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
   if (subscription.status !== "active" && subscription.status !== "trialing" && subscription.status !== "past_due") return null;
-  const plan = planForPrice(config, subscription.priceId ?? "");
+  // A price no longer configured still maps to the plan it was sold as (`retiredPlan`,
+  // from our own Checkout records), so rotating a price never strands a subscriber.
+  const plan = planForPrice(config, subscription.priceId ?? "") ?? retiredPlan;
   return plan ? { plan, ended: false } : null;
 }
 
