@@ -5,6 +5,13 @@
       { "id": 12, "name": "Role-playing (RPG)" },
       { "id": 31, "name": "Adventure" }
     ],
-    "name": "The Witcher 3: Wild Hunt"
+    "name": "The Witcher 3: Wild Hunt",
+    "cover": { "image_id": "co1wyy" },
+    "screenshots": [
+      { "image_id": "mnljdjtrh44x4snmierh" },
+      { "image_id": "mnljdjtrh44x4snmierh" },
+      { "image_id": "../invalid" },
+      { "image_id": "em1y2ugcwy2myuhvb9db" }
+    ]
   }
 ]

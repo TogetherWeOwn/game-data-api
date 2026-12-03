@@ -32,6 +32,7 @@ import {
 } from "./billing";
 import type { WorkerEnv } from "./env";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
+import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
 import { openApiDocument } from "./openapi";
@@ -291,6 +292,7 @@ function parseGrace(body: Record<string, unknown>): number {
 
 export const routes: Route[] = [
   ...catalogRoutes,
+  imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async () => json(openApiDocument(), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
