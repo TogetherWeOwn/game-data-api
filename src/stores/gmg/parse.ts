@@ -123,6 +123,11 @@ export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): P
       result.rejected.push({ productId: entry.key, reason: "hit is not an object" });
       continue;
     }
+    const id = hit.GameVariantId;
+    if (!Number.isSafeInteger(id) || (id as number) < slice.from || (id as number) >= slice.until) {
+      result.rejected.push({ productId: entry.key, reason: `GameVariantId ${JSON.stringify(id)} outside the slice` });
+      continue;
+    }
     const offer = offerOfHit(hit, region, index);
     if ("reason" in offer) {
       result.rejected.push(offer);
@@ -157,52 +162,53 @@ function balancedObject(html: string, start: number): string | null {
   return null;
 }
 
-/** Script text with comments blanked to spaces (strings kept), so offsets stay the same. */
-function withoutComments(code: string): string {
-  let out = "";
-  let quote: string | null = null;
-  for (let index = 0; index < code.length; index += 1) {
+/**
+ * Script text with comments and the contents of strings and template literals blanked to spaces,
+ * so only code remains and every offset still matches the original.
+ */
+function codeMask(code: string): string {
+  const out = code.split("");
+  let index = 0;
+  const blank = (from: number, to: number) => {
+    for (let at = from; at < to; at += 1) if (out[at] !== "\n") out[at] = " ";
+  };
+  while (index < code.length) {
     const char = code[index];
-    if (quote !== null) {
-      out += char;
-      if (char === "\\" && index + 1 < code.length) {
-        out += code[index + 1];
-        index += 1;
-      } else if (char === quote) {
-        quote = null;
-      }
-    } else if (char === '"' || char === "'" || char === "`") {
-      quote = char;
-      out += char;
-    } else if (char === "/" && code[index + 1] === "/") {
+    if (char === "/" && code[index + 1] === "/") {
       const end = code.indexOf("\n", index);
       const stop = end === -1 ? code.length : end;
-      out += " ".repeat(stop - index);
-      index = stop - 1;
+      blank(index, stop);
+      index = stop;
     } else if (char === "/" && code[index + 1] === "*") {
       const end = code.indexOf("*/", index + 2);
       const stop = end === -1 ? code.length : end + 2;
-      out += code.slice(index, stop).replace(/[^\n]/g, " ");
-      index = stop - 1;
+      blank(index, stop);
+      index = stop;
+    } else if (char === '"' || char === "'" || char === "`") {
+      let at = index + 1;
+      while (at < code.length && code[at] !== char) at += code[at] === "\\" ? 2 : 1;
+      const stop = Math.min(at + 1, code.length);
+      blank(index, stop);
+      index = stop;
     } else {
-      out += char;
+      index += 1;
     }
   }
-  return out;
+  return out.join("");
 }
 
 /**
  * The product data a GMG page assigns in executable script (`var games = {…};`): the first
- * assignment in a JavaScript <script>, outside comments, whose object parses and has the
+ * assignment in a JavaScript <script>, as code (not in a comment, string or template literal), whose object parses and has the
  * expected shape.
  */
 export function gmgProductPageData(html: string): Json | null {
   for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
     const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(script[1])?.[1].toLowerCase();
     if (type !== undefined && type !== "text/javascript" && type !== "application/javascript" && type !== "module") continue;
-    const code = withoutComments(script[2]);
-    for (const marker of code.matchAll(/\bvar\s+games\s*=\s*(?=\{)/g)) {
-      const text = balancedObject(code, marker.index + marker[0].length);
+    // The declaration must be code; its object is then read from the original text.
+    for (const marker of codeMask(script[2]).matchAll(/\bvar\s+games\s*=\s*(?=\{)/g)) {
+      const text = balancedObject(script[2], marker.index + marker[0].length);
       const data = text === null ? null : object(parseJson(text));
       if (data !== null && typeof data.Currency === "string" && Array.isArray(data.platforms)) {
         return data;

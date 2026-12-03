@@ -160,7 +160,8 @@ describe("gmg product pages", () => {
   it("ignores commented-out and non-JavaScript copies of the product data", () => {
     const stale = dawnwalkerPage.replaceAll('"Price": 61.59', '"Price": 50.39').replace(/<\/?script>/g, "");
     const entry = gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us"));
-    for (const decoy of [`<script>/* ${stale} */</script>`, `<script>\n// ${stale.replace(/\n/g, " ")}\n</script>`, `<script type="text/template">${stale}</script>`]) {
+    for (const decoy of [`<script>/* ${stale} */</script>`, `<script>\n// ${stale.replace(/\n/g, " ")}\n</script>`, `<script type="text/template">${stale}</script>`,
+      `<script>var old = \`${stale}\`;</script>`, `<script>var old = '${stale.replace(/\n/g, " ").replace(/'/g, "\\'")}';</script>`]) {
       expect(parseGmgProductPage(decoy + dawnwalkerPage, region("us"), entry).offers[0]).toMatchObject({ finalMinor: 6159 });
     }
   });
@@ -187,6 +188,8 @@ describe("gmg canary", () => {
   });
 
   it("fails on a thin, estimated or rejected slice", async () => {
+    const elsewhere = { ...full, hits: full.hits.map((hit) => ({ ...hit, GameVariantId: 1 })) };
+    expect((await gmgCanary(async () => JSON.stringify(elsewhere))).failures[0]).toMatch(/rejected: GameVariantId 1 outside the slice/);
     expect((await gmgCanary(async () => JSON.stringify(us))).failures).toEqual(["only 12 priced products in the canary slice"]);
     expect((await gmgCanary(async () => JSON.stringify({ ...full, exhaustiveNbHits: false }))).failures)
       .toEqual(["canary slice is over the hit cap or its count is estimated"]);
