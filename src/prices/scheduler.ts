@@ -14,7 +14,7 @@ import { archiveMarkerKey } from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
 import { acquireLease } from "./lease";
 import { resumeStalledSeed } from "./seed";
-import { canaryGateOpen, dueListingMessages } from "./listing";
+import { canaryGateOpen, dueListingMessages, releaseLeases } from "./listing";
 import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
@@ -116,6 +116,12 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     };
     summaries.push(summary);
     const outgoing: ScheduledMessage[] = [];
+    const listingLeases: string[] = [];
+    if (adapter.mode === "listing" || adapter.hotListingPlan !== undefined) {
+      await env.DB.prepare("DELETE FROM listing_dispatch WHERE name LIKE ?1 AND created_at < ?2")
+        .bind(`listing:${adapter.store}:%`, now - 2 * DAY_MS)
+        .run();
+    }
 
     // Any of the last ARCHIVE_LOOKBACK_DAYS days without a completion marker is (re)queued; the
     // short lease only stops duplicate sends while one is in flight.
@@ -139,8 +145,9 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     if (!summary.backingOff) {
       // Canary, full and HOT sweeps for whichever hooks the store has (any mode).
       const listing = await dueListingMessages(env, adapter, now);
-      outgoing.push(...listing);
-      summary.refreshQueued += listing.length;
+      outgoing.push(...listing.messages);
+      listingLeases.push(...listing.leases);
+      summary.refreshQueued += listing.messages.length;
     }
     if (!summary.backingOff && adapter.mode === "batch") {
       if (adapter.store === "steam") {
@@ -167,10 +174,16 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
       }
     }
 
-    for (let start = 0; start < outgoing.length; start += QUEUE_SEND_BATCH) {
-      await env.REFRESH_QUEUE.sendBatch(
-        outgoing.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })),
-      );
+    try {
+      for (let start = 0; start < outgoing.length; start += QUEUE_SEND_BATCH) {
+        await env.REFRESH_QUEUE.sendBatch(
+          outgoing.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })),
+        );
+      }
+    } catch (error) {
+      // Unsent canary and sweep work must not stay leased for a whole period.
+      await releaseLeases(env.DB, listingLeases);
+      throw error;
     }
 
     // Every bucket the list has needed for over a day must have succeeded within a day, in every

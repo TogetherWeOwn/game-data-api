@@ -121,10 +121,14 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
       .bind(adapter.store, productId, JSON.stringify(regions)),
     // A batch store confirms a product only in its hash bucket's row; a listing store in whichever
     // page row last listed it, so every row of the store is consulted and the latest time wins.
+    // A batch store with HOT sweeps also confirms products on its HOT listing pages.
     adapter.mode === "batch"
       ? env.DB
-          .prepare("SELECT region, confirmed FROM price_check WHERE store = ?1 AND check_key = ?2")
-          .bind(adapter.store, bucketCheckKey(bucketOf(productId)))
+          .prepare(
+            `SELECT region, confirmed FROM price_check WHERE store = ?1
+             AND (check_key = ?2 OR (?3 = 1 AND check_key NOT LIKE 'bucket:%'))`,
+          )
+          .bind(adapter.store, bucketCheckKey(bucketOf(productId)), adapter.hotListingPlan === undefined ? 0 : 1)
       : env.DB.prepare("SELECT region, confirmed FROM price_check WHERE store = ?1").bind(adapter.store),
     ...regions.map((code) => history.bind(adapter.store, productId, code, windowStart)),
   ]);
@@ -200,8 +204,10 @@ async function getProductHistory(env: WorkerEnv, adapter: StoreAdapter, productI
   }
   const result = await env.DB
     .prepare(
-      `SELECT * FROM game_price_snapshot WHERE store = ?1 AND product_id = ?2 AND region = ?3 AND observed_at < ?4
-       ORDER BY observed_at DESC LIMIT ?5`,
+      `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g
+       LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
+       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at < ?4
+       ORDER BY g.observed_at DESC LIMIT ?5`,
     )
     .bind(adapter.store, productId, region, before, limit)
     .all<SnapshotRow>();

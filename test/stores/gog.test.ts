@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FetchFailure } from "../../src/prices/types";
 import {
   decimalToMinor,
+  displayToMinor,
   parseGogCatalogPage,
   parseGogPrices,
   parseGogPromoEnd,
@@ -135,14 +136,14 @@ describe("parseGogCatalogPage", () => {
   it("rejects a product whose currency is not the region's", () => {
     const result = parseGogCatalogPage(body(jpUsdGame), { code: "jp", currency: "JPY" });
     expect(result.offers).toEqual([]);
-    expect(result.rejected[0].reason).toMatch(/currency USD\/USD, expected JPY/);
+    expect(result.rejected[0].reason).toBe("currency_mismatch");
   });
 
   it("rejects a product whose display string disagrees with its numeric amount", () => {
     const broken = structuredClone(usGame);
     broken.products[0].price!.final = "$2.94";
     const result = parseGogCatalogPage(body(broken), us);
-    expect(result.rejected).toEqual([{ productId: "1207658787", reason: "display $2.94 disagrees with 2.49" }]);
+    expect(result.rejected).toEqual([{ productId: "1207658787", reason: "display_mismatch" }]);
     expect(result.offers).toHaveLength(1);
   });
 
@@ -182,5 +183,40 @@ describe("parseGogPrices (canary cross-check)", () => {
       if (offer.status !== "priced") continue;
       expect(api.get(offer.productId)).toEqual({ initialMinor: offer.initialMinor, finalMinor: offer.finalMinor });
     }
+  });
+});
+
+describe("GOG parser bounds", () => {
+  it("reads display prices in minor units, including decimal commas and whole units", () => {
+    expect(displayToMinor("$2.49", "USD")).toBe(249);
+    expect(displayToMinor("2,25 €", "EUR")).toBe(225);
+    expect(displayToMinor("$1,299.99", "USD")).toBe(129999);
+    expect(displayToMinor("1 300 ₽", "RUB")).toBe(130000);
+    expect(displayToMinor("free", "USD")).toBeNull();
+  });
+
+  it("rejects a numeric field off by a factor that the display string contradicts", () => {
+    const scaled = structuredClone(usGame);
+    scaled.products[0].price!.finalMoney.amount = "249";
+    scaled.products[0].price!.baseMoney.amount = "999";
+    expect(parseGogCatalogPage(body(scaled), us).rejected).toEqual([{ productId: "1207658787", reason: "display_mismatch" }]);
+  });
+
+  it("counts malformed ids and missing prices as rejections", () => {
+    const odd = structuredClone(usGame);
+    (odd.products[0] as { id: string }).id = "../1";
+    (odd.products[1] as { price: unknown }).price = null;
+    expect(parseGogCatalogPage(body(odd), us).rejected.map((r) => r.reason)).toEqual(["malformed_id", "price_missing"]);
+  });
+
+  it("refuses oversized pages and malformed totals", () => {
+    const huge = { ...usGame, products: Array.from({ length: 151 }, () => usGame.products[0]) };
+    expect(() => parseGogCatalogPage(body(huge), us)).toThrow(FetchFailure);
+    expect(() => parseGogCatalogPage(body({ ...usGame, productCount: -1 }), us)).toThrow(FetchFailure);
+  });
+
+  it("turns a malformed price API answer into a failed read, not a crash", () => {
+    expect(() => parseGogPrices("not json", us)).toThrow(FetchFailure);
+    expect(() => parseGogPrices("{}", us)).toThrow(FetchFailure);
   });
 });

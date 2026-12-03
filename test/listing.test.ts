@@ -13,11 +13,25 @@ import {
   runCanary,
 } from "../src/prices/listing";
 import type { BatchAdapter, ListingAdapter, PriceListingMessage } from "../src/prices/types";
+import { runScheduler } from "../src/prices/scheduler";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
+
+/**
+ * Page 1 of the US game partition, as GOG sends it: 100 products (the fixture's two, then copies
+ * with new ids) for a partition of 6,669, so the runner's cardinality checks see a full page.
+ */
+function fullPage(): typeof usGame {
+  const page = structuredClone(usGame);
+  for (let index = page.products.length; index < 100; index += 1) {
+    page.products.push({ ...structuredClone(usGame.products[1]), id: String(2_000_000_000 + index), slug: `copy_${index}` });
+  }
+  return page;
+}
+const gamePage1 = fullPage();
 const us = { code: "us", currency: "USD" };
 
 beforeAll(async () => {
@@ -26,7 +40,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch(
-    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug"].map((table) =>
+    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map((table) =>
       env.DB.prepare(`DELETE FROM ${table}`),
     ),
   );
@@ -63,16 +77,15 @@ async function count(sql: string): Promise<number> {
   return (await env.DB.prepare(sql).first<number>("n")) ?? 0;
 }
 
-describe("refreshListingPage (GOG)", () => {
+describe("refreshListingEntry (GOG)", () => {
   it("writes the page's offers and queues the rest of the partition exactly once", async () => {
     const { env: queued, sent } = capturingEnv();
-    const fetcher = respond({ "*": usGame });
+    const fetcher = respond({ "*": gamePage1 });
     const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0);
-    expect(outcome).toMatchObject({ result: "written", storeCalls: 1, productsChecked: 2, changes: 2 });
+    expect(outcome).toMatchObject({ result: "written", storeCalls: 1, productsChecked: 100, changes: 100 });
     expect(outcome.next).toHaveLength(66);
     expect(sent).toHaveLength(66);
     expect(sent[0]).toMatchObject({ kind: "price.listing", entry: { key: "gog:us:game:2" }, first: false, sweepAt: t0 });
-    expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(2);
     const row = await env.DB.prepare("SELECT * FROM price_current WHERE store = 'gog' AND product_id = '1207658787'").first();
     expect(row).toMatchObject({ final_minor: 249, initial_minor: 999, currency: "USD", region: "us" });
 
@@ -88,8 +101,8 @@ describe("refreshListingPage (GOG)", () => {
 
   it("writes one snapshot when one price on the page changes", async () => {
     const { env: queued } = capturingEnv();
-    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0);
-    const cheaper = structuredClone(usGame);
+    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0);
+    const cheaper = structuredClone(gamePage1);
     cheaper.products[1].price = {
       final: "$14.99",
       base: "$29.99",
@@ -99,39 +112,35 @@ describe("refreshListingPage (GOG)", () => {
     } as (typeof cheaper.products)[1]["price"];
     const outcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(), first: false }, respond({ "*": cheaper }), () => t0 + HOUR_MS);
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
-    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'gog'")).toBe(3);
+    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'gog'")).toBe(101);
   });
 
-  it("backs the store off on HTTP 403 and on a mostly unparseable page", async () => {
+  it("backs the store off on HTTP 403 and on a page whose prices vanished", async () => {
     const { env: queued } = capturingEnv();
-    const forbidden = await refreshListingEntry(
-      queued,
-      gogAdapter,
-      firstPage(),
-      respond({ "*": new Response("denied", { status: 403 }) }),
-      () => t0,
-    );
+    const forbidden = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": new Response("denied", { status: 403 }) }), () => t0);
     expect(forbidden.result).toBe("blocked");
     expect(await env.DB.prepare("SELECT state, last_signal FROM store_health WHERE store = 'gog'").first()).toEqual({
       state: "blocked",
       last_signal: "http_403",
     });
-    const skipped = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0 + 60_000);
+    const skipped = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0 + 60_000);
     expect(skipped.result).toBe("skipped_backoff");
 
+    // GOG answers an unsupported currency with `price: null` everywhere: a block, not "no price".
     await env.DB.prepare("DELETE FROM store_health").run();
-    const wrongCurrency = structuredClone(usGame);
-    for (const product of wrongCurrency.products) product.price!.finalMoney.currency = "EUR";
-    const garbled = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": wrongCurrency }), () => t0);
+    const priceless = structuredClone(gamePage1);
+    for (const product of priceless.products) (product as { price: unknown }).price = null;
+    const garbled = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": priceless }), () => t0);
     expect(garbled.result).toBe("blocked");
     expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gog'")).toBe(0);
   });
 
-  it("blocks on a first page that reports a total but lists nothing, not on an empty partition", async () => {
+  it("fails a truncated page instead of ending the sweep, and accepts an empty partition", async () => {
     const { env: queued } = capturingEnv();
-    const hollow = { ...usGame, products: [] };
-    expect((await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": hollow }), () => t0)).result).toBe("blocked");
-    await env.DB.prepare("DELETE FROM store_health").run();
+    const short = { ...gamePage1, products: gamePage1.products.slice(0, 40) };
+    await expect(refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": short }), () => t0)).rejects.toThrow("short_page");
+    const shrunk = { ...gamePage1, productCount: 50 };
+    await expect(refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": shrunk }), () => t0)).rejects.toThrow("short_page");
     const empty = { ...usGame, productCount: 0, pages: 0, products: [] };
     const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": empty }), () => t0);
     expect(outcome).toMatchObject({ result: "unchanged", next: [] });
@@ -212,8 +221,8 @@ describe("runCanary (GOG)", () => {
 
 describe("dueListingMessages", () => {
   it("queues only the canary until the gate opens, then one sweep per region per period", async () => {
-    expect(await dueListingMessages(env, gogAdapter, t0)).toEqual([{ kind: "price.canary", store: "gog", scheduledAt: t0 }]);
-    expect(await dueListingMessages(env, gogAdapter, t0 + HOUR_MS)).toEqual([]);
+    expect((await dueListingMessages(env, gogAdapter, t0)).messages).toEqual([{ kind: "price.canary", store: "gog", scheduledAt: t0 }]);
+    expect((await dueListingMessages(env, gogAdapter, t0 + HOUR_MS)).messages).toEqual([]);
 
     await env.DB.prepare(
       "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('gog', ?1, ?2, ?2, 5, 5, ?2)",
@@ -222,9 +231,9 @@ describe("dueListingMessages", () => {
       .run();
     const due = await dueListingMessages(env, gogAdapter, t0 + 2 * HOUR_MS);
     // 6 regions × 3 partitions, first pages only.
-    expect(due).toHaveLength(18);
-    expect(due.every((m) => m.kind === "price.listing" && m.first)).toBe(true);
-    expect(await dueListingMessages(env, gogAdapter, t0 + 3 * HOUR_MS)).toEqual([]);
+    expect(due.messages).toHaveLength(18);
+    expect(due.messages.every((m) => m.kind === "price.listing" && m.first)).toBe(true);
+    expect((await dueListingMessages(env, gogAdapter, t0 + 3 * HOUR_MS)).messages).toEqual([]);
   });
 });
 
@@ -323,32 +332,44 @@ describe("refreshListingEntry with classify and detail reads", () => {
 });
 
 describe("follow-up dispatch", () => {
-  it("frees the follow-up lease when the queue send fails, so a redelivery sends again", async () => {
+  it("keeps follow-ups and detail reads through a failed queue send, then sends them once", async () => {
     let fail = true;
-    const sent: unknown[] = [];
+    const sent: { kind: string }[] = [];
     const queue = {
-      sendBatch: async (batch: { body: unknown }[]) => {
+      sendBatch: async (batch: { body: { kind: string } }[]) => {
         if (fail) throw new Error("queue unavailable");
         sent.push(...batch.map((m) => m.body));
       },
     };
     const flaky = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
-    await expect(refreshListingEntry(flaky, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0)).rejects.toThrow("queue unavailable");
+    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("b", 1999)], next: [{ key: "fake:us:2", url: "https://store.test/list?page=2" }] });
+    await expect(refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0)).rejects.toThrow("queue unavailable");
+    // The prices committed; the redelivered read sees them unchanged but still sends the stored work.
     fail = false;
-    const retry = await refreshListingEntry(flaky, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0 + 60_000);
-    expect(retry.next).toHaveLength(66);
-    expect(sent).toHaveLength(66);
+    const retry = await refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0 + 60_000);
+    expect(retry).toMatchObject({ result: "unchanged", next: [{ key: "fake:us:2" }] });
+    expect(retry.details).toHaveLength(2);
+    expect(sent.map((m) => m.kind)).toEqual(["price.listing", "price.detail", "price.detail"]);
+    const again = await refreshListingEntry(flaky, fakeAdapter, fakeMessage(), status(200, page), () => t0 + 120_000);
+    expect(again).toMatchObject({ next: [], details: [] });
+    expect(sent).toHaveLength(3);
   });
 });
 
 describe("store slugs", () => {
-  it("records a product's slug when its price state changes and builds GOG links from it", async () => {
+  it("records slugs from listing reads, follows a rename, and builds GOG links from valid ones", async () => {
     const { env: queued } = capturingEnv();
-    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": usGame }), () => t0);
-    const slug = await env.DB.prepare("SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'").first<string>("slug");
-    expect(slug).toBe("heroes_of_might_and_magic_3_complete_edition");
-    expect(gogAdapter.productUrl("1207658787", "us", slug)).toBe("https://www.gog.com/en/game/heroes_of_might_and_magic_3_complete_edition");
+    await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": gamePage1 }), () => t0);
+    const slugOf = () =>
+      env.DB.prepare("SELECT slug FROM store_product_slug WHERE store = 'gog' AND product_id = '1207658787'").first<string>("slug");
+    expect(await slugOf()).toBe("heroes_of_might_and_magic_3_complete_edition");
+    const renamed = structuredClone(gamePage1);
+    renamed.products[0].slug = "heroes_3_complete";
+    await refreshListingEntry(queued, gogAdapter, firstPage(t0 + HOUR_MS), respond({ "*": renamed }), () => t0 + HOUR_MS);
+    expect(await slugOf()).toBe("heroes_3_complete");
+    expect(gogAdapter.productUrl("1207658787", "us", "heroes_3_complete")).toBe("https://www.gog.com/en/game/heroes_3_complete");
     expect(gogAdapter.productUrl("1207658787", "us", null)).toBe("https://www.gog.com/en/games");
+    expect(gogAdapter.productUrl("1207658787", "us", "../../account")).toBe("https://www.gog.com/en/games");
   });
 });
 
@@ -375,7 +396,7 @@ describe("HOT and canary hooks on a batch store", () => {
   it("is gated by its canary, then gets HOT sweeps parsed by parseHotListing", async () => {
     expect(await canaryGateOpen(env.DB, batchWithHot)).toBe(false);
     expect(await canaryGateOpen(env.DB, steamLike)).toBe(true);
-    expect(await dueListingWork(env, batchWithHot, t0)).toEqual({ canary: true, pages: [] });
+    expect(await dueListingWork(env, batchWithHot, t0)).toMatchObject({ canary: true, pages: [] });
 
     await env.DB.prepare(
       "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('fakebatch', ?1, ?2, ?2, 5, 5, ?2)",
@@ -403,3 +424,21 @@ describe("HOT and canary hooks on a batch store", () => {
 });
 
 const steamLike: BatchAdapter = { ...batchWithHot, store: "nocanary", canary: undefined };
+
+describe("canary slots and scheduler leases", () => {
+  it("runs one canary per scheduled slot: a redelivery or duplicate is a no-op", async () => {
+    const { page, prices } = canaryFixtures(60);
+    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    const message = { kind: "price.canary" as const, store: "gog", scheduledAt: t0 };
+    expect((await runCanary(env, gogAdapter, message, fetcher, () => t0)).passed).toBe(true);
+    const duplicate = await runCanary(env, gogAdapter, message, fetcher, () => t0 + 60_000);
+    expect(duplicate).toMatchObject({ passed: false, failures: ["duplicate_slot"], storeCalls: 0 });
+    expect(await env.DB.prepare("SELECT runs, passes FROM store_canary WHERE store = 'gog'").first()).toEqual({ runs: 1, passes: 1 });
+  });
+
+  it("frees the canary lease when the scheduler cannot send, so the next tick retries", async () => {
+    const broken = { ...env, REFRESH_QUEUE: { sendBatch: async () => { throw new Error("queue down"); } } as unknown as Queue };
+    await expect(runScheduler(broken, t0)).rejects.toThrow("queue down");
+    expect((await dueListingWork(env, gogAdapter, t0 + HOUR_MS)).canary).toBe(true);
+  });
+});

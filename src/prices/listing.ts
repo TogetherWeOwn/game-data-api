@@ -1,5 +1,5 @@
 import type { WorkerEnv } from "../env";
-import { DAY_MS, HOUR_MS, sha256Hex, utcDay } from "./engine";
+import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { acquireLease } from "./lease";
 import {
@@ -7,6 +7,7 @@ import {
   applyOffers,
   fetchStoreBody,
   MAX_BODY_BYTES,
+  MissingRelayBody,
   readBounded,
   recordFailure,
   type RefreshOutcome,
@@ -27,14 +28,14 @@ import {
 /** Below this share of parseable entries a page is treated as a block, not as price data. */
 const MIN_PARSE_RATE = 0.8;
 const QUEUE_SEND_BATCH = 100;
+/** More follow-ups than this from one page is a runaway continuation, not a listing. */
+const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 /** Canary cadence (pipeline §3a). */
 export const CANARY_EVERY_MS = 6 * HOUR_MS;
 /** A store's sweeps and refreshes start once its canary has passed without a break for this long. */
 export const CANARY_GATE_MS = DAY_MS;
-/** A gap longer than this between passes breaks the streak (a missed run is not a pass). */
-const CANARY_MAX_GAP_MS = CANARY_EVERY_MS + HOUR_MS;
 /** Signal prefix of `broken` responses (a retired query hash, a changed page): alert, no back-off, no retry. */
 const BROKEN = "broken";
 
@@ -63,6 +64,7 @@ export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher,
   try {
     response = await fetchEntry(entry);
   } catch (error) {
+    if (error instanceof MissingRelayBody) throw error;
     throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);
   }
   let body: string;
@@ -94,16 +96,6 @@ export interface ListingOutcome extends Omit<RefreshOutcome, "result"> {
 async function sendAll(queue: Queue, bodies: readonly object[]): Promise<void> {
   for (let start = 0; start < bodies.length; start += QUEUE_SEND_BATCH) {
     await queue.sendBatch(bodies.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })));
-  }
-}
-
-/** Sends follow-up work; if the send fails, frees its lease so the redelivered page sends it again. */
-async function sendAllOrRelease(db: D1Database, lease: string, queue: Queue, bodies: readonly object[]): Promise<void> {
-  try {
-    await sendAll(queue, bodies);
-  } catch (error) {
-    await db.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
-    throw error;
   }
 }
 
@@ -204,6 +196,31 @@ export async function refreshListingEntry(
     });
   }
 
+  if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
+    return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
+  }
+  if (region.code === adapter.regions[0]?.code) {
+    // Slugs are store-wide: kept from one region, before prices, so a retry rewrites them too.
+    await recordSlugs(db, adapter.store, parsed.offers);
+  }
+
+  // Follow-up work is written down before the prices commit, so a failed send cannot lose it:
+  // after a commit the same offers look unchanged and would produce no detail reads.
+  let dispatchName: string | null = null;
+  if (message.kind === "price.listing") {
+    const detailRequest = adapter.mode === "listing" ? adapter.detailRequest?.bind(adapter) : undefined;
+    const details = detailRequest ? (await changedCandidates(db, adapter.store, region.code, parsed.offers)).map((id) => detailRequest(id, region)) : [];
+    const next = parsed.next ?? [];
+    if (next.length > 0 || details.length > 0) {
+      dispatchName = `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}`;
+      // The first read of this page in this sweep decides its follow-ups; redeliveries reuse them.
+      await db
+        .prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO NOTHING")
+        .bind(dispatchName, JSON.stringify({ next, details }), fetchedAt)
+        .run();
+    }
+  }
+
   const rawResponses = [{ url: entry.url, body: body ?? "" }];
   const applied = await applyOffers(env, adapter, {
     region: region.code,
@@ -217,21 +234,21 @@ export async function refreshListingEntry(
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
-  await recordSlugs(db, adapter.store, parsed.offers, applied.changedProductIds);
 
-  if (message.kind === "price.listing") {
-    const detailRequest = adapter.mode === "listing" ? adapter.detailRequest?.bind(adapter) : undefined;
-    const detailIds = detailRequest ? applied.changedProductIds : [];
-    const next = parsed.next ?? [];
-    // One set of follow-up work per (sweep, page), even if this message is delivered twice.
-    const lease = `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}`;
-    if ((next.length > 0 || detailIds.length > 0) && (await acquireLease(db, lease, fetchedAt, DAY_MS))) {
-      outcome.next = next;
-      outcome.details = detailIds.map((id) => detailRequest!(id, region));
+  if (message.kind === "price.listing" && dispatchName !== null) {
+    const pending = await db
+      .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
+      .bind(dispatchName)
+      .first<string>("payload");
+    if (pending !== null) {
+      const planned = JSON.parse(pending) as { next: PlanEntry[]; details: PlanEntry[] };
+      outcome.next = planned.next;
+      outcome.details = planned.details;
       if (adapter.fetchStep === "direct") {
-        await sendAllOrRelease(db, lease, env.REFRESH_QUEUE, [
-          ...outcome.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
-          ...outcome.details.map(
+        // A failed send leaves the row unsent, so the redelivered read sends it again.
+        await sendAll(env.REFRESH_QUEUE, [
+          ...planned.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
+          ...planned.details.map(
             (detail): PriceDetailMessage => ({
               kind: "price.detail",
               store: adapter.store,
@@ -242,6 +259,7 @@ export async function refreshListingEntry(
           ),
         ]);
       }
+      await db.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL").bind(dispatchName, fetchedAt).run();
     }
   }
 
@@ -261,12 +279,37 @@ export async function refreshListingEntry(
 }
 
 /**
- * Keeps the store's URL slug for products whose state changed in this read (a new product always
- * has), for stores whose product pages are addressed by slug. Rows change only when the slug does.
+ * Products on this page whose state differs from what is stored: the detail reads to make. A
+ * superset is fine (an extra product page read), so the sale end, which core resolves at commit,
+ * only counts when this read reports one.
  */
-async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], changedIds: readonly string[]): Promise<void> {
-  const changed = new Set(changedIds);
-  const slugs = offers.filter((offer) => changed.has(offer.productId) && offer.meta?.slug);
+async function changedCandidates(db: D1Database, store: string, region: string, offers: readonly Offer[]): Promise<string[]> {
+  if (offers.length === 0) return [];
+  const stored = await db
+    .prepare(
+      `SELECT product_id, state_key FROM price_current
+       WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3))`,
+    )
+    .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)))
+    .all<{ product_id: string; state_key: string }>();
+  const known = new Map(stored.results.map((row) => [row.product_id, row.state_key]));
+  return offers
+    .filter((offer) => {
+      const key = known.get(offer.productId);
+      if (key === undefined) return true;
+      if (offer.status !== "priced") return key !== offer.status;
+      if (!key.startsWith(stateKey({ ...offer, saleEndsAt: null }))) return true;
+      return offer.saleEndsAt != null && key !== stateKey(offer);
+    })
+    .map((offer) => offer.productId);
+}
+
+/**
+ * Keeps the store's URL slug for every product on the page (adapters validate the format). The
+ * upsert writes only when a slug is new or changed, so a re-read costs reads, not writes.
+ */
+async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[]): Promise<void> {
+  const slugs = offers.filter((offer) => offer.meta?.slug);
   if (slugs.length === 0) return;
   const upsert = db.prepare(
     `INSERT INTO store_product_slug (store, product_id, slug) VALUES (?1, ?2, ?3)
@@ -299,18 +342,21 @@ export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Pro
   return (await getCanaryState(db, adapter.store))?.enabled_at != null;
 }
 
-/** The next canary state after a run: pure, so the 24 h gate can be tested without a clock. */
+/**
+ * The next canary state after the run of the slot starting at `slotStart`: pure, so the 24 h gate
+ * can be tested without a clock. A pass extends the streak only if the previous slot passed too.
+ */
 export function nextCanaryState(
   previous: CanaryState | null,
   store: string,
   passed: boolean,
   failure: string | null,
-  at: number,
+  slotStart: number,
 ): CanaryState {
   const base: CanaryState = previous ?? {
     store,
     streak_started_at: null,
-    last_run_at: at,
+    last_run_at: slotStart,
     last_pass_at: null,
     last_failure: null,
     runs: 0,
@@ -318,19 +364,21 @@ export function nextCanaryState(
     enabled_at: null,
   };
   if (!passed) {
-    return { ...base, streak_started_at: null, last_run_at: at, last_failure: failure, runs: base.runs + 1 };
+    return { ...base, streak_started_at: null, last_run_at: slotStart, last_failure: failure, runs: base.runs + 1 };
   }
   const unbroken =
-    base.streak_started_at !== null && base.last_pass_at !== null && base.last_run_at === base.last_pass_at && at - base.last_pass_at <= CANARY_MAX_GAP_MS;
-  const streakStartedAt = unbroken ? (base.streak_started_at as number) : at;
+    base.streak_started_at !== null &&
+    base.last_pass_at === base.last_run_at &&
+    base.last_pass_at === slotStart - CANARY_EVERY_MS;
+  const streakStartedAt = unbroken ? (base.streak_started_at as number) : slotStart;
   return {
     ...base,
     streak_started_at: streakStartedAt,
-    last_run_at: at,
-    last_pass_at: at,
+    last_run_at: slotStart,
+    last_pass_at: slotStart,
     runs: base.runs + 1,
     passes: base.passes + 1,
-    enabled_at: base.enabled_at ?? (at - streakStartedAt >= CANARY_GATE_MS ? at : null),
+    enabled_at: base.enabled_at ?? (slotStart - streakStartedAt >= CANARY_GATE_MS ? slotStart : null),
   };
 }
 
@@ -356,6 +404,13 @@ export async function runCanary(
 ): Promise<CanaryOutcome> {
   const canary = adapter.canary;
   if (canary === undefined) throw new Error(`${adapter.store} has no canary`);
+  const slot = Math.floor(message.scheduledAt / CANARY_EVERY_MS);
+  // One run per scheduled slot, claimed before any probe: a redelivery or a concurrent duplicate
+  // cannot race the result of the slot.
+  if (!(await acquireLease(env.DB, `canary-run:${adapter.store}:${slot}`, now(), 2 * CANARY_EVERY_MS))) {
+    const state = await getCanaryState(env.DB, adapter.store);
+    return { passed: false, failures: ["duplicate_slot"], storeCalls: 0, productsChecked: 0, enabledAt: state?.enabled_at ?? null };
+  }
   const previous = await getCanaryState(env.DB, adapter.store);
   let failures: string[];
   let storeCalls = 0;
@@ -375,13 +430,14 @@ export async function runCanary(
     failures = result.failures;
     productsChecked = result.productsChecked;
   } catch (error) {
-    if (!(error instanceof FetchFailure)) throw error;
-    failures = [error.signal];
-    if (error.blocked) blockSignal = error.signal;
+    if (error instanceof MissingRelayBody) throw error;
+    // Any failure is a failed run (recorded below); a parser crash is not a reason to skip the record.
+    failures = [error instanceof FetchFailure ? error.signal : "canary_error"];
+    if (error instanceof FetchFailure && error.blocked) blockSignal = error.signal;
   }
   const at = now();
   const passed = failures.length === 0;
-  const next = nextCanaryState(previous, adapter.store, passed, passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000), at);
+  const next = nextCanaryState(previous, adapter.store, passed, passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000), slot * CANARY_EVERY_MS);
   const bindings = [next.store, next.streak_started_at, next.last_run_at, next.last_pass_at, next.last_failure, next.runs, next.passes, next.enabled_at];
   const written =
     previous === null
@@ -418,6 +474,8 @@ export interface DueSweepPage {
 
 export interface DueListingWork {
   canary: boolean;
+  /** Leases taken for this work: released if it cannot be dispatched, so the next tick retries. */
+  leases: string[];
   /** Plan entries of every sweep that is due. */
   pages: DueSweepPage[];
 }
@@ -429,9 +487,11 @@ export interface DueListingWork {
  * (job_lease), whoever asks.
  */
 export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now: number): Promise<DueListingWork> {
-  const work: DueListingWork = { canary: false, pages: [] };
+  const work: DueListingWork = { canary: false, leases: [], pages: [] };
   if (adapter.canary !== undefined) {
-    work.canary = await acquireLease(env.DB, `canary:${adapter.store}:${Math.floor(now / CANARY_EVERY_MS)}`, now, CANARY_EVERY_MS);
+    const lease = `canary:${adapter.store}:${Math.floor(now / CANARY_EVERY_MS)}`;
+    work.canary = await acquireLease(env.DB, lease, now, CANARY_EVERY_MS);
+    if (work.canary) work.leases.push(lease);
   }
   if (!(await canaryGateOpen(env.DB, adapter))) return work;
   const sweeps: { sweep: SweepKind; everyMs: number; plan: (region: Region) => PlanEntry[] }[] = [];
@@ -445,7 +505,9 @@ export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now:
   for (const { sweep, everyMs, plan } of sweeps) {
     const slot = Math.floor(now / everyMs);
     for (const region of adapter.regions) {
-      if (!(await acquireLease(env.DB, `${sweep}:${adapter.store}:${region.code}:${slot}`, now, everyMs))) continue;
+      const lease = `${sweep}:${adapter.store}:${region.code}:${slot}`;
+      if (!(await acquireLease(env.DB, lease, now, everyMs))) continue;
+      work.leases.push(lease);
       work.pages.push(...plan(region).map((entry) => ({ sweep, region: region.code, entry })));
     }
   }
@@ -460,8 +522,8 @@ export async function dueListingMessages(
   env: WorkerEnv,
   adapter: StoreAdapter,
   now: number,
-): Promise<(PriceListingMessage | PriceCanaryMessage)[]> {
-  if (adapter.fetchStep !== "direct") return [];
+): Promise<{ messages: (PriceListingMessage | PriceCanaryMessage)[]; leases: string[] }> {
+  if (adapter.fetchStep !== "direct") return { messages: [], leases: [] };
   const work = await dueListingWork(env, adapter, now);
   const messages: (PriceListingMessage | PriceCanaryMessage)[] = [];
   if (work.canary) messages.push({ kind: "price.canary", store: adapter.store, scheduledAt: now });
@@ -476,5 +538,11 @@ export async function dueListingMessages(
       first: true,
     });
   }
-  return messages;
+  return { messages, leases: work.leases };
+}
+
+/** Frees leases whose work could not be dispatched, so the next tick hands it out again. */
+export async function releaseLeases(db: D1Database, leases: readonly string[]): Promise<void> {
+  if (leases.length === 0) return;
+  await db.prepare("DELETE FROM job_lease WHERE name IN (SELECT value FROM json_each(?1))").bind(JSON.stringify(leases)).run();
 }

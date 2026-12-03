@@ -2,7 +2,7 @@ import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
-import { defaultEntryFetcher, refreshListingEntry, runCanary, type EntryFetcher } from "./prices/listing";
+import { defaultEntryFetcher, refreshListingEntry, runCanary, type EntryFetcher, type ListingOutcome } from "./prices/listing";
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
 import { seedSteamTopList } from "./prices/seed";
 import type {
@@ -20,6 +20,11 @@ export interface QueueDeps {
   now: () => number;
   /** Listing, HOT and canary reads send plan entries (method, headers, body); defaults to a real fetch. */
   fetchEntry?: EntryFetcher;
+}
+
+/** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
+function counts({ next, details, ...rest }: ListingOutcome) {
+  return { ...rest, next: next.length, details: details.length };
 }
 
 /** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
@@ -53,9 +58,9 @@ const HANDLERS: Record<string, Handler> = {
     return seedSteamTopList(env, body, deps.fetcher, deps.now);
   },
   "price.listing": async (body: PriceListingMessage, env, deps) =>
-    refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
+    counts(await refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now)),
   "price.detail": async (body: PriceDetailMessage, env, deps) =>
-    refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
+    counts(await refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now)),
   "price.canary": async (body: PriceCanaryMessage, env, deps) =>
     runCanary(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),

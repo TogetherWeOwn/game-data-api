@@ -56,6 +56,16 @@ export async function readBounded(response: Response, limit: number): Promise<st
 }
 
 /**
+ * Thrown by a fetcher that relays a collector's reads (src/ingest.ts) when it has not read that
+ * request yet. It asks for more input; it is not a store failure, so it passes through untouched.
+ */
+export class MissingRelayBody extends Error {
+  constructor(readonly key: string) {
+    super(`not relayed yet: ${key}`);
+  }
+}
+
+/**
  * Reads a store response. Blocks (403, 429, any 5xx, a redirect, a non-JSON page, a timeout, a
  * dropped connection or body) back the whole store off; other 4xx statuses and oversized bodies
  * fail only this read.
@@ -65,6 +75,9 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string): Promise<str
   try {
     response = await fetcher(url);
   } catch (error) {
+    if (error instanceof MissingRelayBody) {
+      throw error;
+    }
     // A store that times out or drops connections is treated like a block: the whole store backs
     // off instead of every queued bucket retrying into it.
     throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);

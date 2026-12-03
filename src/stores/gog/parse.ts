@@ -5,6 +5,9 @@ const EXPONENT: Readonly<Record<string, number>> = {
   USD: 2, GBP: 2, EUR: 2, BRL: 2, CAD: 2, AUD: 2, PLN: 2, RUB: 2, CNY: 2, JPY: 0,
 };
 
+/** GOG product slugs: lower-case words joined by underscores (no dots, slashes or encoding). */
+export const GOG_SLUG = /^[a-z0-9][a-z0-9_-]{0,119}$/;
+
 /** GOG accepts `limit` up to ~140; anything longer is not a catalog page. */
 const GOG_MAX_PAGE_PRODUCTS = 150;
 /** No game costs a million major units; a larger amount is a parse error, not a price. */
@@ -58,9 +61,16 @@ export function decimalToMinor(amount: string, currency: string): number | null 
   return Number.isSafeInteger(minor) ? minor : null;
 }
 
-/** Digits of a display string ("$2.49", "1 300 ₽") for a sanity check against the numeric field. */
-function digitsOf(text: string): string {
-  return text.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+/**
+ * A GOG display price ("$2.49", "2,25 €", "84 ₽", "1 300 ₽") in ISO minor units: a final `.` or
+ * `,` followed by one or two digits is the decimal mark, anything else groups thousands.
+ */
+export function displayToMinor(text: string, currency: string): number | null {
+  const number = text.replace(/[^\d.,]/g, "");
+  const match = /^(\d[\d.,]*?)(?:[.,](\d{1,2}))?$/.exec(number);
+  if (!match) return null;
+  const whole = match[1].replace(/[.,]/g, "");
+  return decimalToMinor(match[2] === undefined ? whole : `${whole}.${match[2]}`, currency);
 }
 
 const KIND: Readonly<Record<string, OfferMeta["kind"]>> = { game: "game", dlc: "dlc", pack: "bundle" };
@@ -68,7 +78,7 @@ const KIND: Readonly<Record<string, OfferMeta["kind"]>> = { game: "game", dlc: "
 function metaOf(p: GogProduct): OfferMeta {
   const meta: OfferMeta = {};
   if (p.title) meta.title = p.title;
-  if (p.slug) meta.slug = p.slug;
+  if (typeof p.slug === "string" && GOG_SLUG.test(p.slug)) meta.slug = p.slug;
   const kind = p.productType ? KIND[p.productType] : undefined;
   if (kind) meta.kind = kind;
   return meta;
@@ -77,23 +87,30 @@ function metaOf(p: GogProduct): OfferMeta {
 function parseProduct(p: GogProduct, region: Region): Offer | { reject: string } {
   const meta = metaOf(p);
   if (p.price === null) {
-    // Listed but not purchasable yet (productState "coming-soon"), or no price in this currency.
-    return { productId: p.id, status: "no_price", meta };
+    // Listed but not purchasable yet. Any other product without a price (GOG answers an
+    // unsupported currency with `price: null` everywhere) is rejected, so a page of them fails
+    // the parse-rate check instead of overwriting real prices with "no price".
+    return p.productState === "coming-soon" ? { productId: p.id, status: "no_price", meta } : { reject: "price_missing" };
   }
   const final = p.price.finalMoney;
   const base = p.price.baseMoney;
-  if (!final || !base) return { reject: "missing finalMoney/baseMoney" };
+  if (!final || !base) return { reject: "missing_money" };
   if (final.currency !== region.currency || base.currency !== region.currency) {
-    return { reject: `currency ${final.currency}/${base.currency}, expected ${region.currency}` };
+    return { reject: "currency_mismatch" };
   }
   const finalMinor = decimalToMinor(final.amount, final.currency);
   const initialMinor = decimalToMinor(base.amount, base.currency);
   if (finalMinor === null || initialMinor === null || initialMinor > MAX_MINOR) {
-    return { reject: `bad amount ${final.amount}/${base.amount}` };
+    return { reject: "bad_amount" };
   }
-  if (finalMinor > initialMinor) return { reject: `final ${finalMinor} above base ${initialMinor}` };
-  if (p.price.final !== undefined && digitsOf(p.price.final) !== digitsOf(final.amount)) {
-    return { reject: `display ${p.price.final} disagrees with ${final.amount}` };
+  if (finalMinor > initialMinor) return { reject: "final_above_base" };
+  // Both display strings must say the same amount as the numeric fields, in minor units: this
+  // catches a numeric field off by a factor (2.49 vs 249) that a digits-only check would pass.
+  if (
+    (p.price.final !== undefined && displayToMinor(p.price.final, final.currency) !== finalMinor) ||
+    (p.price.base !== undefined && displayToMinor(p.price.base, base.currency) !== initialMinor)
+  ) {
+    return { reject: "display_mismatch" };
   }
   const discountPercent = initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
   return {
@@ -117,9 +134,16 @@ export function parseGogCatalogPage(body: string, region: Region): GogListingRes
   } catch {
     throw new FetchFailure("gog catalog: body is not JSON", false);
   }
-  if (!page || !Array.isArray(page.products) || typeof page.productCount !== "number") {
+  if (
+    !page ||
+    !Array.isArray(page.products) ||
+    !Number.isSafeInteger(page.productCount) ||
+    page.productCount < 0 ||
+    !Number.isSafeInteger(page.pages) ||
+    page.pages < 0
+  ) {
     // GOG answers bad parameters with a JSON array of error strings.
-    throw new FetchFailure(`gog catalog: unexpected shape ${body.slice(0, 120)}`, false);
+    throw new FetchFailure("gog catalog: unexpected shape", false);
   }
   if (page.products.length > GOG_MAX_PAGE_PRODUCTS) {
     throw new FetchFailure("gog catalog: more products than one page holds", false);
@@ -129,7 +153,7 @@ export function parseGogCatalogPage(body: string, region: Region): GogListingRes
   for (const product of page.products) {
     if (typeof product?.id !== "string" || !/^\d{1,15}$/.test(product.id)) {
       // Counted, so a page of malformed entries fails the parse-rate check instead of passing empty.
-      result.rejected.push({ productId: String(product?.id ?? "?").slice(0, 32), reason: "malformed id" });
+      result.rejected.push({ productId: "?", reason: "malformed_id" });
       continue;
     }
     if (seen.has(product.id)) continue;
@@ -176,12 +200,19 @@ interface GogPricesResponse {
 /** api.gog.com/products/prices: `{productId: {initialMinor, finalMinor}}` in the region's currency (canary cross-check). */
 export function parseGogPrices(body: string, region: Region): Map<string, { initialMinor: number; finalMinor: number }> {
   const out = new Map<string, { initialMinor: number; finalMinor: number }>();
-  const data = JSON.parse(body) as GogPricesResponse;
+  let data: GogPricesResponse;
+  try {
+    data = JSON.parse(body) as GogPricesResponse;
+  } catch {
+    throw new FetchFailure("gog prices: body is not JSON", false);
+  }
   const minor = (s: string | undefined) => {
     const m = /^(\d+) ([A-Z]{3})$/.exec(s ?? "");
     return m && m[2] === region.currency ? Number(m[1]) : null;
   };
-  for (const item of data._embedded?.items ?? []) {
+  const items = data?._embedded?.items;
+  if (!Array.isArray(items)) throw new FetchFailure("gog prices: unexpected shape", false);
+  for (const item of items) {
     const id = item._embedded?.product?.id;
     const price = item._embedded?.prices?.find((p) => p.currency?.code === region.currency);
     if (id === undefined || !price) continue;

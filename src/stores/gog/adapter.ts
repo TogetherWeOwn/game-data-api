@@ -1,6 +1,6 @@
-import type { CanaryResult, ListingAdapter, PlanEntry, Region } from "../../prices/types";
-import { parseGogCatalogPage, parseGogPrices } from "./parse";
-import { GOG_PARTITIONS, GOG_REGIONS, gogFollowUpPages, gogListingPlan, gogPricesUrl, type GogPartition } from "./plan";
+import { FetchFailure, type CanaryResult, type ListingAdapter, type PlanEntry, type Region } from "../../prices/types";
+import { GOG_SLUG, parseGogCatalogPage, parseGogPrices } from "./parse";
+import { GOG_PAGE_SIZE, GOG_PARTITIONS, GOG_REGIONS, gogFollowUpPages, gogListingPlan, gogPricesUrl, type GogPartition } from "./plan";
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
@@ -21,6 +21,20 @@ function parseKey(key: string): { partition: GogPartition; page: number } {
 }
 
 /**
+ * Every page but the last of a partition must be full, so a truncated answer fails instead of
+ * silently ending the sweep. A page past the end (the catalog shrank mid-sweep) fails too and is
+ * retried, then caught by the next sweep. (GOG's own `pages` field is not used: it counts the
+ * at-most-10,000 visible results at the request's limit.)
+ */
+function checkCardinality(parsed: { total: number }, page: number, body: string): void {
+  const products = (JSON.parse(body) as { products: unknown[] }).products.length;
+  const pages = Math.ceil(parsed.total / GOG_PAGE_SIZE);
+  if (pages === 0) return;
+  const expected = page < pages ? GOG_PAGE_SIZE : page === pages ? parsed.total - GOG_PAGE_SIZE * (pages - 1) : 0;
+  if (products !== expected) throw new FetchFailure("gog catalog: short_page", false);
+}
+
+/**
  * Cross-checks every priced game on the trending page against api.gog.com's batch price endpoint,
  * a second official GOG source. Two store calls.
  */
@@ -29,7 +43,7 @@ export async function gogCanary(read: (entry: PlanEntry) => Promise<string>): Pr
   const failures: string[] = [];
   const priced = listing.offers.filter((offer) => offer.status === "priced");
   if (priced.length < 50) failures.push(`only ${priced.length} priced games on the trending page`);
-  if (listing.rejected.length > 0) failures.push(`${listing.rejected.length} rejected: ${listing.rejected[0].reason}`);
+  if (listing.rejected.length > 0) failures.push(`${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
   if (priced.length === 0) return { failures, storeCalls: 1, productsChecked: 0 };
 
   const pricesEntry = { key: "gog:canary:prices", url: gogPricesUrl(US, priced.map((offer) => offer.productId)) };
@@ -62,12 +76,13 @@ export const gogAdapter: ListingAdapter = {
   productIdPattern: /^\d{1,15}$/,
   // GOG product pages are addressed by slug only; before a slug is known, the store's catalog.
   productUrl: (_productId, _region, slug) =>
-    slug ? `https://www.gog.com/en/game/${encodeURIComponent(slug)}` : "https://www.gog.com/en/games",
+    slug && GOG_SLUG.test(slug) ? `https://www.gog.com/en/game/${slug}` : "https://www.gog.com/en/games",
   sweepEveryMs: 6 * HOUR_MS,
   listingPlan: gogListingPlan,
   parseListing: (body, region, entry) => {
     const parsed = parseGogCatalogPage(body, region);
     const { partition, page } = parseKey(entry.key);
+    checkCardinality(parsed, page, body);
     return page === 1 ? { ...parsed, next: gogFollowUpPages(region, partition, parsed.total) } : parsed;
   },
   canary: gogCanary,
