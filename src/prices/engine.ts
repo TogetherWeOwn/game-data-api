@@ -3,6 +3,8 @@ import { eshopAdapter } from "../stores/eshop/adapter";
 import { bnetAdapter } from "../stores/battlenet/adapter";
 import { fanaticalAdapter } from "../stores/fanatical/adapter";
 import { dreamgameAdapter } from "../stores/dreamgame/adapter";
+import { gamebilletAdapter } from "../stores/gamebillet/adapter";
+import { gamersgateAdapter } from "../stores/gamersgate/adapter";
 import { gamesplanetAdapter } from "../stores/gamesplanet/adapter";
 import { epicAdapter } from "../stores/epic/adapter";
 import { eaAdapter } from "../stores/ea";
@@ -47,6 +49,8 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   macgamestore: macGameStoreAdapter,
   newegg: neweggAdapter,
   wingamestore: wingamestoreAdapter,
+  gamersgate: gamersgateAdapter,
+  gamebillet: gamebilletAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {

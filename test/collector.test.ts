@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM module of the ops-server collector, no type declarations
-import { allowedHost, pageReadAnswer, storeAnswer } from "../scripts/collector-lib.mjs";
+import { allowedHost, pageReadAnswer, pageReadMoved, storeAnswer } from "../scripts/collector-lib.mjs";
 
 describe("collector: page-read answers", () => {
   it("unwraps the JSON viewer page and keeps the store status", () => {
@@ -101,5 +101,25 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 tried=home- :: home: error: Boom: upstream said HTTP 404", hosts)).toEqual({ answer: null, problem: "no_answer" });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)", hosts)).toEqual({ answer: null, problem: "no_answer" });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: error: TimeoutError", hosts)).toEqual({ answer: null, problem: "no_answer" });
+  });
+});
+
+describe("collector: page-read's final URL", () => {
+  const asked = "https://www.gamebillet.com/hackgu";
+  it("sees a redirect to another product", () => {
+    expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/samurai-maiden", asked)).toBe(true);
+    expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/", asked)).toBe(true);
+  });
+  it("accepts the same page, a trailing slash aside", () => {
+    expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/hackgu", asked)).toBe(false);
+    expect(pageReadMoved("[page-read] ok tier=home status=200 final=https://www.gamebillet.com/hackgu/", asked)).toBe(false);
+  });
+  it("never takes an unknown final URL, or one named outside page-read's summary line, for the page", () => {
+    expect(pageReadMoved("[page-read] ok tier=home status=200", asked)).toBe(true);
+    expect(pageReadMoved("[page-read] ok tier=home status=200 final=-", asked)).toBe(true);
+    const diagnostic = "note: final=https://www.gamebillet.com/hackgu\n[page-read] ok tier=home status=200 final=https://www.gamebillet.com/samurai-maiden";
+    expect(pageReadMoved(diagnostic, asked)).toBe(true);
+    const verdict = "[page-read] ok tier=home status=200 final=https://www.gamebillet.com/samurai-maiden :: home: final=https://www.gamebillet.com/hackgu";
+    expect(pageReadMoved(verdict, asked)).toBe(true);
   });
 });

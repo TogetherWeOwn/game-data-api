@@ -295,6 +295,15 @@ export async function refreshListingEntry(
     }
   }
 
+  // The signal bookkeeping commits in the prices' own transaction, so neither survives without the
+  // other.
+  const signalsDue = signals !== null && !signals.superseded;
+  const readAt = readStart(message, fetchedAt);
+  const after = signalsDue
+    ? [signalsStatement(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt)]
+    : productPage
+      ? [pageReadStatement(db, adapter.store, region.code, entry, parsed.offers, readAt)]
+      : [];
   const rawResponses = [{ url: entry.url, body: body ?? "" }];
   const applied = await applyOffers(env, adapter, {
     region: region.code,
@@ -304,16 +313,14 @@ export async function refreshListingEntry(
     // A signal-only listing writes no price: it confirms the products its pages already validated.
     offers: signals === null ? parsed.offers : [],
     confirmedIds: signals?.confirmed,
+    // A product page writes only while no newer read of its product is recorded.
+    ...(productPage && { pageReadAt: readAt }),
+    after: after.filter((statement) => statement !== null),
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
   });
-  if (signals !== null && !signals.superseded) {
-    await recordSignals(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt);
-  } else if (productPage) {
-    await recordPageRead(db, adapter.store, region.code, entry, parsed.offers, readStart(message, fetchedAt));
-  }
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
@@ -573,16 +580,17 @@ async function listingSignals(
  * signal writes a row. The guard on the slice's committed read is in the same statement, so a
  * listing read that a newer one of the same slice overtook changes nothing, whatever the timing.
  */
-async function recordSignals(
+function signalsStatement(
   db: D1Database,
   store: string,
   region: string,
   pageKey: string,
   offers: readonly Offer[],
   observedAt: number,
-): Promise<void> {
-  if (offers.length === 0) return;
-  await db
+): D1PreparedStatement | null {
+  if (offers.length === 0) return null;
+  // Exact offers are signalled too, so a later change to one (a sale starting) is a change.
+  return db
     .prepare(
       `INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since)
        SELECT ?1, ?2, json_extract(value, '$[0]'), json_extract(value, '$[1]'), ?4 FROM json_each(?3)
@@ -593,8 +601,7 @@ async function recordSignals(
          signal_key = excluded.signal_key, signal_since = excluded.signal_since, attempts = 0, attempted_at = NULL
        WHERE listing_signal.signal_key <> excluded.signal_key AND listing_signal.signal_since < excluded.signal_since`,
     )
-    .bind(store, region, JSON.stringify(offers.map((offer) => [offer.productId, stateKey(offer)])), observedAt, pageKey)
-    .run();
+    .bind(store, region, JSON.stringify(offers.map((offer) => [offer.productId, stateKey(offer)])), observedAt, pageKey);
 }
 
 /** Counts a page read as asked for, so the product waits before it is asked for again. */
@@ -629,27 +636,28 @@ async function pageReadSuperseded(db: D1Database, store: string, region: string,
  * it: `signal_since` moves past this read, so the index stops confirming the old page price until
  * a later read validates it again.
  */
-async function recordPageRead(
+function pageReadStatement(
   db: D1Database,
   store: string,
   region: string,
   entry: PlanEntry,
   offers: readonly Offer[],
   readAt: number,
-): Promise<void> {
+): D1PreparedStatement | null {
   const productId = productOfPage(entry);
-  if (productId === undefined) return;
+  if (productId === undefined) return null;
   const validated = offers.some((offer) => offer.productId === productId);
-  await db
+  // The price statements' own guard (`?22`): a page overtaken by a newer read of its product, which
+  // wrote nothing, records nothing either.
+  return db
     .prepare(
       validated
-        ? `UPDATE listing_signal SET read_at = MAX(COALESCE(read_at, 0), ?4), attempts = 0, attempted_at = NULL
-           WHERE store = ?1 AND region = ?2 AND product_id = ?3`
+        ? `UPDATE listing_signal SET read_at = ?4, attempts = 0, attempted_at = NULL
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) <= ?4`
         : `UPDATE listing_signal SET signal_since = ?4 + 1
            WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at < ?4 AND signal_since <= ?4`,
     )
-    .bind(store, region, productId, readAt)
-    .run();
+    .bind(store, region, productId, readAt);
 }
 
 export interface CanaryState {

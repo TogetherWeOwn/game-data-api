@@ -25,7 +25,7 @@ import {
  * sale's end, but is a rolling six-month date on every other product, so it is not read.)
  */
 
-const ENTRY_START = /<li id="searchpage\d+-prod-\d+" class="prodband[^"]*">/g;
+const ENTRY_START = /<li id="searchpage(\d+)-prod-\d+" class="prodband[^"]*">/g;
 const CLICK_BOX = /<a class="click-box" href="https:\/\/www\.wingamestore\.com\/product\/([0-9]+)\/([^/"]+)\/" title="([^"]*)"/;
 const PRICE_EM = /<span class="price">\s*(?:<span class="was">\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/span>\s*)?<em>\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/em>/;
 const PERCENT_OFF = /<span class="(?:percentoff|save)">\s*-([0-9]{1,3})\s*<i>%<\/i>/;
@@ -74,10 +74,13 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
 }
 
 /** One listing page. Throws when the body is not a listing page (a changed layout, an error page). */
-export function parseWingamestorePage(html: string, region: Region): ListingParse & { total: number } {
+export function parseWingamestorePage(html: string, region: Region): ListingParse & { total: number; pageShown: number | null } {
   const total = TOTAL.exec(html);
   if (total === null) throw new FetchFailure("wingamestore: not a listing page", false);
-  const starts = [...html.matchAll(ENTRY_START)].map((match) => match.index);
+  const cards = [...html.matchAll(ENTRY_START)];
+  const starts = cards.map((match) => match.index);
+  const shown = new Set(cards.map((match) => Number(match[1])));
+  if (shown.size > 1) throw new FetchFailure("wingamestore: cards from more than one page", false);
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
@@ -90,7 +93,7 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   });
-  return { offers, rejected, total: Number(total[1].replaceAll(",", "")) };
+  return { offers, rejected, total: Number(total[1].replaceAll(",", "")), pageShown: shown.size === 0 ? null : [...shown][0] };
 }
 
 /**
@@ -105,11 +108,18 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
 export function parseWingamestoreListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const { region: code, sweep, page } = wingamestorePageOf(entry.key);
   if (code !== region.code) throw new Error(`wingamestore entry ${entry.key} read for region ${region.code}`);
-  const { total, ...parsed } = parseWingamestorePage(html, region);
+  const { total, pageShown, ...parsed } = parseWingamestorePage(html, region);
   const entries = parsed.offers.length + parsed.rejected.length;
   if (entries > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("wingamestore: oversized page", false);
   const pages = Math.ceil(total / WINGAMESTORE_PAGE_SIZE);
   if (pages > WINGAMESTORE_MAX_PAGES) throw new FetchFailure("wingamestore: page count too large", false);
+  // Card ids carry the page served (`searchpageN-prod-M`): a store that ignored the page number
+  // would serve page 1 under every later page's key. Past the last page (the listing shrank
+  // mid-sweep) a store may serve its last page: the chain ends.
+  if (pageShown !== null && pageShown !== page) {
+    if (page > pages) return { offers: [], rejected: [], next: [] };
+    throw new FetchFailure(`wingamestore: asked for page ${page}, got ${pageShown}`, false);
+  }
   const next = page < pages && entries > 0 ? [wingamestorePageEntry(region, sweep, page + 1)] : [];
   return { ...parsed, ...(page === 1 && { total }), next };
 }

@@ -22,8 +22,8 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | FireFlower Games |  | yes |  | `fireflower` | queue STORES-D |
 | Fortuna Digital |  | yes | yes | `fortuna` | queue STORES-D |
 | 2Game | inactive |  |  | `2game` | have |
-| GameBillet | yes | yes | yes | `gamebillet` | queue STORES-A |
-| GamersGate | yes | yes | yes | `gamersgate` | queue STORES-A |
+| GameBillet | yes | yes | yes | `gamebillet` | have (USD only; timed sales and full prices¹³) |
+| GamersGate | yes | yes | yes | `gamersgate` | have (USD only¹²) |
 | Gamesload | inactive | yes | yes | `gamesload` | no route⁴ |
 | Gamesplanet DE |  | yes | yes | `gamesplanet` | have |
 | Gamesplanet FR |  | yes | yes | `gamesplanet` | have |
@@ -76,11 +76,11 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 ¹¹ WinGameStore (checked 2026-12-03) sells in USD only. It has no feed or JSON API, so its public pages are scraped through Camoufox on the home line (`page-read`, caller `game-data-api:PRICE-WINGAMESTORE`). Its listings (`/listing/all/` and `/listing/Specials/`, 100 a page) show only the price now and the discount percent, so they are change signals; each new or changed product's own page gives the written price: the regular price, and a timed sale's end from its countdown (JSON-LD `priceValidUntil` is a rolling six-month date on other products, so it is not read).
 
-**Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
+¹² GamersGate (checked 2026-12-03) prices by the reader's IP country with no currency switch (our server reads EUR), so its storefront catalog JSON (`/api/games/` and `/api/offers/`, 90 a page; robots.txt allows both) is read over the home line (`page-read`, caller `game-data-api:PRICE-GAMERSGATE`), which reads USD. The JSON has exact current and regular prices; neither it nor the product pages publish sale ends.
 
-**Routes found for the rest of STORES-A** (2026-12-03, not built yet):
-- GamersGate: the storefront's catalog JSON (`/api/games/?page=N`, 90 per page, ~118 pages; robots.txt allows `*/api/games/`). It prices by the reader's IP country with no currency switch, so it needs the home line (which reads USD).
-- GameBillet: every path answers a Cloudflare challenge to our server; robots.txt reads through the home line. No public feed or search JSON found yet.
+¹³ GameBillet (checked 2026-12-03) answers our server only with a Cloudflare challenge and has no feed or search JSON, so its public pages are scraped through the home line (`page-read`, caller `game-data-api:PRICE-GAMEBILLET`), which it prices in USD ("ACTIVATES IN US"). Listing cards show neither the regular price nor where a key activates, so every card is a change signal for its product page, which shows the activation region, the regular price, and a UTC end for timed sales. A product page that redirects elsewhere is treated as missing. Untimed discounts (a standing -15% to -17%, about 4 in 10 discounted products) publish only the sale price and a percentage, so those products are not priced until the store shows a regular price (as for DLGamer³).
+
+**Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
 
 ## Excluded
 
