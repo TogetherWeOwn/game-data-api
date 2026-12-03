@@ -94,8 +94,12 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(true, "", spoof, hosts).problem).toBe("offsite_redirect");
   });
 
-  it("keeps failed reads that reached no document as before: a bodyless verdict", () => {
-    expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)", hosts)).toEqual({ answer: { status: 429, body: "" }, problem: null });
+  it("relays page-read's verdict on a failed read only for a document it reached on the store", () => {
+    const blocked = "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/x :: home: blocked (HTTP 429)";
+    expect(storeAnswer(true, "", blocked, hosts)).toEqual({ answer: { status: 429, body: "" }, problem: null });
+    // No document: an error's diagnostics never become the store's status.
+    expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 tried=home- :: home: error: Boom: upstream said HTTP 404", hosts)).toEqual({ answer: null, problem: "no_answer" });
+    expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)", hosts)).toEqual({ answer: null, problem: "no_answer" });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: error: TimeoutError", hosts)).toEqual({ answer: null, problem: "no_answer" });
   });
 });

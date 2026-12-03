@@ -64,7 +64,8 @@ export function allowedHost(url, hosts) {
  * (`final=`), also on a failed read. A read that ended off the store's hosts is the store refusing
  * the read, relayed as a block with no body, so neither another site's page nor its status (a 404
  * there is not the store's 404) passes for the store's. A read with a body whose final URL is not
- * reported is not relayed. `problem` names why an answer was replaced, for the log.
+ * reported is not relayed, and neither is a failed read that reached no document. `problem` names
+ * why an answer was replaced, for the log.
  */
 export function storeAnswer(failed, stdout, stderr, hosts) {
   const final = /(?:^|\s)final=(\S+)/.exec(pageReadSummary(stderr).fields)?.[1];
@@ -72,9 +73,9 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
   if (final !== undefined && final !== "-" && allowedHost(final, hosts) === null) {
     return { answer: { status: 403, body: "" }, problem: "offsite_redirect" };
   }
+  // No document reached (or none reported): no store answer, whatever the verdict text says (an
+  // error's diagnostics can contain "HTTP 404"); the read is retried or reported, never settled.
+  if (final === undefined || final === "-") return { answer: null, problem: failed ? "no_answer" : "final_url_missing" };
   const answer = pageReadAnswer(failed, stdout, stderr);
-  if (answer === null) return { answer, problem: "no_answer" };
-  // A failed read that reached no document relays only page-read's bodyless verdict.
-  if (!failed && (final === undefined || final === "-")) return { answer: null, problem: "final_url_missing" };
-  return { answer, problem: null };
+  return answer === null ? { answer, problem: "no_answer" } : { answer, problem: null };
 }
