@@ -119,6 +119,8 @@ export function normalizeEmail(value: unknown): string | null {
   const at = email.lastIndexOf("@");
   const local = email.slice(0, at);
   const domain = email.slice(at + 1).toLowerCase();
+  // No control characters anywhere (a NUL would end the string early in SQLite's length()).
+  if (/[\u0000-\u001f\u007f]/.test(email)) return null;
   if (at < 1 || local.length > 64 || !/^[^\s@<>()",;:\\[\]]+$/.test(local)) return null;
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) return null;
   return `${local}@${domain}`;

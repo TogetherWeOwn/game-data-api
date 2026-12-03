@@ -551,7 +551,7 @@ describe("signup and sign-in", () => {
 
   it("lower-cases only the domain and validates addresses", () => {
     expect(normalizeEmail("  Dev@Example.COM ")).toBe("Dev@example.com");
-    for (const bad of [42, "", "a@b", "@b.co", "a b@c.de", "a@b.c\r\nBcc: x@y.z", "<a@b.co>", `${"a".repeat(65)}@b.co`, `a@${"b".repeat(250)}.co`]) {
+    for (const bad of [42, "", "a@b", "@b.co", "a b@c.de", "a\u0000b@c.de", "a\u0007@c.de", "a\u007f@c.de", "a@b.c\r\nBcc: x@y.z", "<a@b.co>", `${"a".repeat(65)}@b.co`, `a@${"b".repeat(250)}.co`]) {
       expect(normalizeEmail(bad)).toBeNull();
     }
   });
