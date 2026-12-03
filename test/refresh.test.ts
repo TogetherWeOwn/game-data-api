@@ -756,7 +756,8 @@ describe("scheduler", () => {
     expect(second).toMatchObject({ seedQueued: false, archiveQueued: 0 });
     expect(sent).toContainEqual({ kind: "price.archive", store: "steam", day: "2026-12-01" });
     expect(sent).toContainEqual({ kind: "price.seed", store: "steam", scheduledAt: t0 });
-    expect(sent).toHaveLength(8);
+    // Other registered stores schedule their own jobs; this test counts Steam's.
+    expect(sent.filter((body) => (body as { store?: string }).store === "steam")).toHaveLength(8);
 
     // An archived day is never queued again; a missing one is re-queued after its lease.
     await archiveDay(env, "steam", "2026-12-01");

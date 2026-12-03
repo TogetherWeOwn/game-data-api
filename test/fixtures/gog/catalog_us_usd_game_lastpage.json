@@ -1,0 +1,90 @@
+{
+ "pages": 67,
+ "currentlyShownProductCount": 6669,
+ "productCount": 6669,
+ "products": [
+  {
+   "id": "2089396593",
+   "slug": "tornado",
+   "title": "Tornado",
+   "productType": "game",
+   "productState": "default",
+   "price": {
+    "final": "$7.99",
+    "base": "$9.99",
+    "discount": "-20%",
+    "finalMoney": {
+     "amount": "7.99",
+     "currency": "USD",
+     "discount": "2.00"
+    },
+    "baseMoney": {
+     "amount": "9.99",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/tornado",
+   "editions": [],
+   "releaseDate": null
+  },
+  {
+   "id": "1436291135",
+   "slug": "the_dragon_and_the_sword",
+   "title": "The Dragon and the Sword",
+   "productType": "game",
+   "productState": "default",
+   "price": {
+    "final": "$24.99",
+    "base": "$24.99",
+    "discount": null,
+    "finalMoney": {
+     "amount": "24.99",
+     "currency": "USD",
+     "discount": "0.00"
+    },
+    "baseMoney": {
+     "amount": "24.99",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/the_dragon_and_the_sword",
+   "editions": [],
+   "releaseDate": null
+  },
+  {
+   "id": "1768994691",
+   "slug": "the_glitch_fairy_demo",
+   "title": "The Glitch Fairy Demo",
+   "productType": "game",
+   "productState": "default",
+   "price": {
+    "final": "$0.00",
+    "base": "$0.00",
+    "discount": null,
+    "finalMoney": {
+     "amount": "0.00",
+     "currency": "USD",
+     "discount": "0.00"
+    },
+    "baseMoney": {
+     "amount": "0.00",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/the_glitch_fairy_demo",
+   "editions": [],
+   "releaseDate": null
+  },
+  {
+   "id": "1344650022",
+   "slug": "terranigma",
+   "title": "Terranigma",
+   "productType": "game",
+   "productState": "coming-soon",
+   "price": null,
+   "storeLink": "https://www.gog.com/en/game/terranigma",
+   "editions": [],
+   "releaseDate": null
+  }
+ ]
+}

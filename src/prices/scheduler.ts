@@ -12,8 +12,16 @@ import {
 } from "./engine";
 import { archiveMarkerKey } from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
+import { acquireLease } from "./lease";
 import { resumeStalledSeed } from "./seed";
-import type { PriceArchiveMessage, PriceRefreshMessage, PriceSeedMessage } from "./types";
+import { canaryGateOpen, dueListingMessages, releaseLeases } from "./listing";
+import type {
+  PriceArchiveMessage,
+  PriceCanaryMessage,
+  PriceListingMessage,
+  PriceRefreshMessage,
+  PriceSeedMessage,
+} from "./types";
 
 /** The top list is rebuilt daily; a failed seed is retried after the lease expires. */
 const MANIFEST_MAX_AGE_MS = DAY_MS - HOUR_MS;
@@ -25,17 +33,7 @@ const ARCHIVE_LOOKBACK_DAYS = 7;
 const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
 const ARCHIVE_GRACE_MS = HOUR_MS;
 
-/** Takes a named lease if it is free. Returns true for exactly one caller per lease period. */
-export async function acquireLease(db: D1Database, name: string, now: number, durationMs: number): Promise<boolean> {
-  const result = await db
-    .prepare(
-      `INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
-       ON CONFLICT (name) DO UPDATE SET leased_until = ?2 WHERE job_lease.leased_until <= ?3`,
-    )
-    .bind(name, now + durationMs, now)
-    .run();
-  return result.meta.changes > 0;
-}
+export { acquireLease };
 
 export async function readManifest(env: WorkerEnv, store: string): Promise<ProductManifest | null> {
   const object = await env.DATA.get(manifestKey(store));
@@ -86,7 +84,12 @@ export function dueBucketMessages(manifest: ProductManifest, regions: readonly s
   return messages;
 }
 
-type ScheduledMessage = PriceRefreshMessage | PriceSeedMessage | PriceArchiveMessage;
+type ScheduledMessage =
+  | PriceRefreshMessage
+  | PriceSeedMessage
+  | PriceArchiveMessage
+  | PriceListingMessage
+  | PriceCanaryMessage;
 
 export interface ScheduleSummary {
   store: string;
@@ -113,6 +116,12 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     };
     summaries.push(summary);
     const outgoing: ScheduledMessage[] = [];
+    const listingLeases: string[] = [];
+    if (adapter.mode === "listing" || adapter.hotListingPlan !== undefined) {
+      await env.DB.prepare("DELETE FROM listing_dispatch WHERE name LIKE ?1 AND created_at < ?2")
+        .bind(`listing:${adapter.store}:%`, now - 2 * DAY_MS)
+        .run();
+    }
 
     // Any of the last ARCHIVE_LOOKBACK_DAYS days without a completion marker is (re)queued; the
     // short lease only stops duplicate sends while one is in flight.
@@ -130,9 +139,17 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     }
 
     // Read regardless of back-off: freshness is judged even while refreshes are paused.
-    const manifest = await readManifest(env, adapter.store);
+    // Listing stores have no top list: their sweeps cover the whole catalog.
+    const manifest = adapter.mode === "batch" ? await readManifest(env, adapter.store) : null;
     summary.backingOff = isBackingOff(await getStoreHealth(env.DB, adapter.store), now);
     if (!summary.backingOff) {
+      // Canary, full and HOT sweeps for whichever hooks the store has (any mode).
+      const listing = await dueListingMessages(env, adapter, now);
+      outgoing.push(...listing.messages);
+      listingLeases.push(...listing.leases);
+      summary.refreshQueued += listing.messages.length;
+    }
+    if (!summary.backingOff && adapter.mode === "batch") {
       if (adapter.store === "steam") {
         summary.seedResumed = await resumeStalledSeed(env, now);
       }
@@ -145,21 +162,28 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
         outgoing.push({ kind: "price.seed", store: adapter.store, scheduledAt: now });
         summary.seedQueued = true;
       }
-      if (manifest !== null && adapter.mode === "batch") {
+      // A store with a canary refreshes only once the canary has passed for 24 h.
+      if (manifest !== null && (await canaryGateOpen(env.DB, adapter))) {
         const refresh = dueBucketMessages(
           manifest,
           adapter.regions.map((region) => region.code),
           now,
         );
         outgoing.push(...refresh);
-        summary.refreshQueued = refresh.length;
+        summary.refreshQueued += refresh.length;
       }
     }
 
-    for (let start = 0; start < outgoing.length; start += QUEUE_SEND_BATCH) {
-      await env.REFRESH_QUEUE.sendBatch(
-        outgoing.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })),
-      );
+    try {
+      for (let start = 0; start < outgoing.length; start += QUEUE_SEND_BATCH) {
+        await env.REFRESH_QUEUE.sendBatch(
+          outgoing.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })),
+        );
+      }
+    } catch (error) {
+      // Unsent canary and sweep work must not stay leased for a whole period.
+      await releaseLeases(env.DB, listingLeases);
+      throw error;
     }
 
     // Every bucket the list has needed for over a day must have succeeded within a day, in every
@@ -167,9 +191,18 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
     // newest daily list stored at least a day ago (so a newly added bucket gets its own grace
     // period, even if a day's copy is missing); before any such list exists, once the store has had
     // a list for a day. No list at all is its own alert.
-    if (manifest === null) {
+    if (adapter.mode === "listing") {
+      // Once a listing store is enabled, every page it reads must have succeeded within a day.
+      if (await canaryGateOpen(env.DB, adapter)) {
+        const stale = await env.DB
+          .prepare("SELECT DISTINCT region FROM price_check WHERE store = ?1 AND COALESCE(last_success_at, 0) < ?2")
+          .bind(adapter.store, now - STALE_ALERT_MS)
+          .all<{ region: string }>();
+        summary.staleRegions = stale.results.map((row) => row.region);
+      }
+    } else if (manifest === null) {
       console.error({ event: "price_manifest_missing", store: adapter.store });
-    } else if (adapter.mode === "batch") {
+    } else {
       // A failed R2 lookup must not abort the cron for later stores: fall back to the list-age rule.
       let olderBuckets: Set<number> | null = null;
       try {

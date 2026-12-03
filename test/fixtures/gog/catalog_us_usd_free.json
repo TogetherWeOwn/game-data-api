@@ -1,0 +1,55 @@
+{
+ "pages": 9,
+ "currentlyShownProductCount": 435,
+ "productCount": 435,
+ "products": [
+  {
+   "id": "1749944763",
+   "slug": "office_party_tech_demo",
+   "title": "Office Party Tech Demo",
+   "productType": "game",
+   "productState": "default",
+   "price": {
+    "final": "$0.00",
+    "base": "$0.00",
+    "discount": null,
+    "finalMoney": {
+     "amount": "0.00",
+     "currency": "USD",
+     "discount": "0.00"
+    },
+    "baseMoney": {
+     "amount": "0.00",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/office_party_tech_demo",
+   "editions": [],
+   "releaseDate": "2026.10.19"
+  },
+  {
+   "id": "1688102341",
+   "slug": "secret_files_tunguska_remastered_demo",
+   "title": "Secret Files: Tunguska - Remastered Demo",
+   "productType": "game",
+   "productState": "default",
+   "price": {
+    "final": "$0.00",
+    "base": "$0.00",
+    "discount": null,
+    "finalMoney": {
+     "amount": "0.00",
+     "currency": "USD",
+     "discount": "0.00"
+    },
+    "baseMoney": {
+     "amount": "0.00",
+     "currency": "USD"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/secret_files_tunguska_remastered_demo",
+   "editions": [],
+   "releaseDate": "2026.10.19"
+  }
+ ]
+}
