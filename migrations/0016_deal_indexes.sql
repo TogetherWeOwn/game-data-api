@@ -15,8 +15,8 @@ CREATE INDEX price_current_deals_store_recent ON price_current(store, changed_at
   WHERE status = 'priced' AND api_sellable = 1 AND discount_percent > 0;
 
 -- Sellable-only reads (src/prices/read.ts) check whether a product ever had an unsellable
--- price. This holds only those snapshots, so the check is one empty-range lookup.
+-- price (a priced snapshot). This holds only those snapshots, so the check is one empty-range lookup.
 CREATE INDEX game_price_snapshot_unsellable ON game_price_snapshot(store, product_id, region)
-  WHERE api_sellable = 0;
+  WHERE api_sellable = 0 AND status = 'priced';
 
 INSERT INTO schema_version (version) VALUES (16);

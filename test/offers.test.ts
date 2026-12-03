@@ -333,7 +333,7 @@ describe("GET /v1/deals", () => {
 it("checks for unsellable history through its partial index", async () => {
   const plan = await env.DB.prepare(
     `EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
-       AND h.region = c.region AND h.api_sellable = 0) FROM price_current c WHERE c.store = 'steam' AND c.product_id = '1'`,
+       AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced') FROM price_current c WHERE c.store = 'steam' AND c.product_id = '1'`,
   ).all<{ detail: string }>();
   expect(plan.results.map((row) => row.detail).join(" | ")).toContain("game_price_snapshot_unsellable");
 });
