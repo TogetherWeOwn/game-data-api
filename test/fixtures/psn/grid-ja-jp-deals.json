@@ -1,0 +1,164 @@
+{
+ "data": {
+  "categoryGridRetrieve": {
+   "__typename": "CategoryGrid",
+   "concepts": null,
+   "facetOptions": [],
+   "id": "3f772501-f6f8-49b7-abac-874a88ca4897",
+   "localizedName": "cat.gma.AllDeals",
+   "pageInfo": {
+    "__typename": "PageInfo",
+    "isLast": false,
+    "offset": 0,
+    "size": 24,
+    "totalCount": 3587
+   },
+   "products": [
+    {
+     "__typename": "Product",
+     "id": "JP0367-PPSA31245_00-00EDF62DXEDITION",
+     "localizedStoreDisplayClassification": "ゲームセット",
+     "name": "地球防衛軍６.２ DeluxeEdition",
+     "npTitleId": "PPSA31245_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "¥9,900",
+      "discountText": null,
+      "discountedPrice": "¥9,900",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "PS_PLUS"
+      ],
+      "upsellText": "10%オフ"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "PREORDER"
+      }
+     ],
+     "storeDisplayClassification": "GAME_BUNDLE"
+    },
+    {
+     "__typename": "Product",
+     "id": "JP0082-PPSA35876_00-KHCOLLECTION00JP",
+     "localizedStoreDisplayClassification": "ゲームセット",
+     "name": "KINGDOM HEARTS Collection [I～III]",
+     "npTitleId": "PPSA35876_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "¥11,000",
+      "discountText": "-40%",
+      "discountedPrice": "¥6,600",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      },
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "GAME_BUNDLE"
+    },
+    {
+     "__typename": "Product",
+     "id": "JP0714-PPSA39892_00-0468462402958905",
+     "localizedStoreDisplayClassification": "製品版",
+     "name": "マーセナリーズグレイス　黒い羽根と黄金の右腕",
+     "npTitleId": "PPSA39892_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "¥3,850",
+      "discountText": null,
+      "discountedPrice": "¥3,850",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "PS_PLUS"
+      ],
+      "upsellText": "10%オフ"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    },
+    {
+     "__typename": "Product",
+     "id": "JP3372-CUSA32284_00-GAME000000MAHOYO",
+     "localizedStoreDisplayClassification": "製品版",
+     "name": "魔法使いの夜",
+     "npTitleId": "CUSA32284_00",
+     "platforms": [
+      "PS4"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "¥6,600",
+      "discountText": "-50%",
+      "discountedPrice": "¥3,300",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    }
+   ],
+   "reportingName": "GMA_ALL_DEALS_(DYNAMIC)_2025",
+   "sortedBy": {
+    "__typename": "CategorySortingOption",
+    "displayName": "sales30",
+    "isAscending": false,
+    "name": "sales30"
+   },
+   "sortingOptions": []
+  }
+ }
+}

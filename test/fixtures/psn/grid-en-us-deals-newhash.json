@@ -1,0 +1,230 @@
+{
+ "data": {
+  "categoryGridRetrieve": {
+   "__typename": "CategoryGrid",
+   "concepts": null,
+   "facetOptions": [],
+   "id": "3f772501-f6f8-49b7-abac-874a88ca4897",
+   "localizedName": "cat.gma.AllDeals",
+   "pageInfo": {
+    "__typename": "PageInfo",
+    "isLast": false,
+    "offset": 0,
+    "size": 500,
+    "totalCount": 5254
+   },
+   "products": [
+    {
+     "__typename": "Product",
+     "id": "UP1004-CUSA03041_00-RDR2ULTMEDTNBUND",
+     "localizedStoreDisplayClassification": "Premium Edition",
+     "name": "Red Dead Redemption 2:  Ultimate Edition",
+     "npTitleId": "CUSA03041_00",
+     "platforms": [
+      "PS4"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$99.99",
+      "discountText": "-80%",
+      "discountedPrice": "$19.99",
+      "includesBundleOffer": false,
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "PREMIUM_EDITION"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP9000-PPSA01317_00-GT7IGC5MWPP10009",
+     "localizedStoreDisplayClassification": "Add-On Pack",
+     "name": "Gran Turismo® 7 – Power Pack",
+     "npTitleId": "PPSA01317_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$29.99",
+      "discountText": "-20%",
+      "discountedPrice": "$23.99",
+      "includesBundleOffer": false,
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "ADD_ON_PACK"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP1004-PPSA03420_00-GTAOSTANDALONE01",
+     "localizedStoreDisplayClassification": "Game Bundle",
+     "name": "Grand Theft Auto Online (PlayStation®5)",
+     "npTitleId": "PPSA03420_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$19.99",
+      "discountText": "-50%",
+      "discountedPrice": "$9.99",
+      "includesBundleOffer": false,
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "GTA_PLUS"
+      ],
+      "upsellText": "Included"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "GAME_BUNDLE"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP0002-CUSA08829_00-CODMWTHEGAME0001",
+     "localizedStoreDisplayClassification": "Full Game",
+     "name": "Call of Duty®: Modern Warfare®",
+     "npTitleId": "CUSA08829_00",
+     "platforms": [
+      "PS4"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$59.99",
+      "discountText": "-75%",
+      "discountedPrice": "$14.99",
+      "includesBundleOffer": false,
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP9000-PPSA30630_00-STB1500000000000",
+     "localizedStoreDisplayClassification": "Virtual Currency",
+     "name": "Stubs™ (150,000) for MLB® The Show™ 26",
+     "npTitleId": "PPSA30630_00",
+     "platforms": [],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$99.99",
+      "discountText": "-50%",
+      "discountedPrice": "$49.99",
+      "includesBundleOffer": false,
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "VIRTUAL_CURRENCY"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP0006-CUSA05770_00-BATTLEFRONTII000",
+     "localizedStoreDisplayClassification": "Full Game",
+     "name": "STAR WARS™ Battlefront™ II",
+     "npTitleId": "CUSA05770_00",
+     "platforms": [
+      "PS4"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "$19.99",
+      "discountText": "-75%",
+      "discountedPrice": "$4.99",
+      "includesBundleOffer": false,
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "EA_ACCESS"
+      ],
+      "upsellText": "Included"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    }
+   ],
+   "reportingName": "GMA_ALL_DEALS_(DYNAMIC)_2025",
+   "sortedBy": {
+    "__typename": "CategorySortingOption",
+    "displayName": "sales30",
+    "isAscending": false,
+    "name": "sales30"
+   },
+   "sortingOptions": []
+  }
+ }
+}

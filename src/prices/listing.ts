@@ -73,6 +73,10 @@ export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher,
   try {
     body = await readBounded(response, MAX_BODY_BYTES);
   } catch (error) {
+    // A block page too large to read is still a block: judge it by status.
+    if (response.status === 403 || response.status === 429 || response.status === 503) {
+      throw new FetchFailure(`classified_blocked_${response.status}`, true);
+    }
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
   const verdict = adapter.classify({ status: response.status, location: response.headers.get("Location"), body });
@@ -245,7 +249,7 @@ export async function refreshListingEntry(
     const details = detailRequest
       ? [
           ...new Map(
-            (await changedCandidates(db, adapter.store, region.code, parsed.offers))
+            (await detailCandidates(db, adapter.store, region.code, parsed))
               .map((id) => detailRequest(id, region))
               .filter((detail) => !planned.has(detail.key))
               .map((detail) => [detail.key, detail]),
@@ -348,11 +352,19 @@ interface Planned {
   details: PlanEntry[];
 }
 
-/** Union by entry key; the newer read's entry wins for a key both have. */
+/**
+ * Union by entry key; the newer read's entry wins for a key both have. Detail reads stay within
+ * one page's budget across retries: the newer read's come first, then the older read's that fit.
+ */
 function mergePlanned(older: Planned | null, newer: Planned): Planned {
-  if (older === null) return newer;
   const union = (a: PlanEntry[], b: PlanEntry[]) => [...new Map([...a, ...b].map((entry) => [entry.key, entry])).values()];
-  return { next: union(older.next, newer.next), details: union(older.details, newer.details) };
+  // Newer first, and a key both reads have keeps the newer read's request.
+  const details = new Map<string, PlanEntry>();
+  for (const entry of [...newer.details, ...(older?.details ?? [])]) if (!details.has(entry.key)) details.set(entry.key, entry);
+  return {
+    next: older === null ? newer.next : union(older.next, newer.next),
+    details: [...details.values()].slice(0, MAX_NEXT_PER_PAGE),
+  };
 }
 
 /**
@@ -360,6 +372,17 @@ function mergePlanned(older: Planned | null, newer: Planned): Planned {
  * superset is fine (an extra product page read), so the sale end, which core resolves at commit,
  * only counts when this read reports one.
  */
+/** Changed products plus the adapter's own `detailIds` from this page's offers, once each. */
+async function detailCandidates(db: D1Database, store: string, region: string, parsed: ListingParse): Promise<string[]> {
+  const ids = new Set((await changedCandidates(db, store, region, parsed.offers)).slice(0, MAX_NEXT_PER_PAGE));
+  const onPage = new Set(parsed.offers.map((offer) => offer.productId));
+  for (const id of parsed.detailIds ?? []) {
+    if (ids.size >= MAX_NEXT_PER_PAGE) break;
+    if (onPage.has(id)) ids.add(id);
+  }
+  return [...ids];
+}
+
 async function changedCandidates(db: D1Database, store: string, region: string, offers: readonly Offer[]): Promise<string[]> {
   if (offers.length === 0) return [];
   const stored = await db

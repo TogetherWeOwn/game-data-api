@@ -1,0 +1,170 @@
+{
+ "data": {
+  "categoryGridRetrieve": {
+   "__typename": "CategoryGrid",
+   "concepts": null,
+   "facetOptions": [],
+   "id": "3f772501-f6f8-49b7-abac-874a88ca4897",
+   "localizedName": "cat.gma.AllDeals",
+   "pageInfo": {
+    "__typename": "PageInfo",
+    "isLast": false,
+    "offset": 0,
+    "size": 24,
+    "totalCount": 4997
+   },
+   "products": [
+    {
+     "__typename": "Product",
+     "id": "UP2282-PPSA25907_00-0800523305631713",
+     "localizedStoreDisplayClassification": "Vollversion",
+     "name": "Hela: of Mice & Magic",
+     "npTitleId": "PPSA25907_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "€29,99",
+      "discountText": null,
+      "discountedPrice": "€29,99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "PS_PLUS"
+      ],
+      "upsellText": "Spare 15 %"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "FULL_GAME"
+    },
+    {
+     "__typename": "Product",
+     "id": "UP0006-PPSA34015_00-27ULTIMATEBUNDLE",
+     "localizedStoreDisplayClassification": "Premium-Edition",
+     "name": "EA SPORTS FC™ 27 Ultimate Edition PS4 & PS5",
+     "npTitleId": "PPSA34015_00",
+     "platforms": [
+      "PS4",
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "€109,99",
+      "discountText": "–50 %",
+      "discountedPrice": "€54,99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "EA_ACCESS"
+      ],
+      "upsellText": "Spieltestversion"
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      },
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "PREMIUM_EDITION"
+    },
+    {
+     "__typename": "Product",
+     "id": "EP9001-PPSA01316_00-GT7STD0000000PS5",
+     "localizedStoreDisplayClassification": "Spielpaket",
+     "name": "Gran Turismo™ 7",
+     "npTitleId": "PPSA01316_00",
+     "platforms": [
+      "PS4",
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "€79,99",
+      "discountText": "–50 %",
+      "discountedPrice": "€39,99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      },
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "GAME_BUNDLE"
+    },
+    {
+     "__typename": "Product",
+     "id": "EP9001-PPSA01316_00-GT7IGC5MWPP10009",
+     "localizedStoreDisplayClassification": "Add-on-Paket",
+     "name": "Gran Turismo™ 7 – Power Pack",
+     "npTitleId": "PPSA01316_00",
+     "platforms": [
+      "PS5"
+     ],
+     "price": {
+      "__typename": "SkuPrice",
+      "basePrice": "€29,99",
+      "discountText": "–20 %",
+      "discountedPrice": "€23,99",
+      "isExclusive": false,
+      "isFree": false,
+      "isTiedToSubscription": false,
+      "serviceBranding": [
+       "NONE"
+      ],
+      "upsellServiceBranding": [
+       "NONE"
+      ],
+      "upsellText": null
+     },
+     "skus": [
+      {
+       "__typename": "Sku",
+       "type": "STANDARD"
+      }
+     ],
+     "storeDisplayClassification": "ADD_ON_PACK"
+    }
+   ],
+   "reportingName": "GMA_ALL_DEALS_(DYNAMIC)_2025",
+   "sortedBy": {
+    "__typename": "CategorySortingOption",
+    "displayName": "sales30",
+    "isAscending": false,
+    "name": "sales30"
+   },
+   "sortingOptions": []
+  }
+ }
+}

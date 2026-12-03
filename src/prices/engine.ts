@@ -4,11 +4,12 @@ import { fanaticalAdapter } from "../stores/fanatical/adapter";
 import { epicAdapter } from "../stores/epic/adapter";
 import { eaAdapter } from "../stores/ea";
 import { gogAdapter } from "../stores/gog/adapter";
+import { psnAdapter } from "../stores/psn/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
 import { xboxAdapter } from "../stores/xbox/adapter";
 import { steamAdapter } from "./steam";
-import type { Offer, StoreAdapter } from "./types";
+import type { MemberPrice, Offer, StoreAdapter } from "./types";
 
 export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   steam: steamAdapter,
@@ -21,6 +22,7 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   xbox: xboxAdapter,
   eshop: eshopAdapter,
   battlenet: bnetAdapter,
+  psn: psnAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {
@@ -72,7 +74,12 @@ export function stateKey(offer: Offer): string {
     offer.finalMinor,
     offer.discountPercent,
     offer.saleEndsAt ?? "",
-  ].join("|");
+  ].join("|") + memberKey(offer.member);
+}
+
+/** Empty without a member price, so keys from stores that have none never change. */
+function memberKey(member: MemberPrice | null | undefined): string {
+  return member ? `|member:${member.program}:${member.priceMinor}:${member.endsAt ?? ""}` : "";
 }
 
 export async function sha256Hex(text: string): Promise<string> {
