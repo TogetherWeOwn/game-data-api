@@ -23,22 +23,20 @@ function gameView(game: CatalogGame, display: boolean, origin: string) {
   for (const { provider, external_id } of game.mappings) {
     (externalIds[provider] ??= []).push(external_id);
   }
-  const storedMetadata = readGameMetadata(game);
+  const storedMetadata = display ? readGameMetadata(game) : null;
   const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
   const igdb = igdbAttribution(igdb_game_url);
   return {
     id: game.id,
     slug: game.slug,
     external_ids: externalIds,
-    ...(externalIds.igdb || game.display_source === "igdb" ? { attribution: igdb } : {}),
+    ...(display && (externalIds.igdb || game.display_source === "igdb") ? { attribution: igdb } : {}),
     ...(display ? {
       display: {
         name: game.display_name,
         source: game.display_source,
-        ...(game.display_source === "igdb" ? { attribution: igdb } : {
-          attribution: storeAttribution[game.display_source],
-          usage: "attribution-display-only",
-        }),
+        usage: "attribution-display-only",
+        attribution: game.display_source === "igdb" ? igdb : storeAttribution[game.display_source],
         metadata: storedMetadata === null ? null : {
           ...metadata,
           ...(game.display_source === "igdb" ? imageUrls(origin, cover_image_id, screenshot_image_ids) : {}),
@@ -52,6 +50,7 @@ function displayRequested(c: RouteContext): boolean {
   const view = c.url.searchParams.get("view");
   if (view === null || view === "mapping") return false;
   if (view !== "display") throw new HttpError(400, "invalid_view", "view must be mapping or display");
+  requireEntitlement(c, "display");
   return true;
 }
 
@@ -59,7 +58,6 @@ async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
   const display = displayRequested(c);
   const game = await getGame(c.env.DB, selector);
   if (!game) throw new HttpError(404, "game_not_found", "Game not found");
-  if (display && game.display_source !== "igdb") requireEntitlement(c, "display");
   if ("slug" in selector && selector.slug !== game.slug) {
     const suffix = display ? "?view=display" : "";
     // Store associations can change when IGDB corrects a mapping.
@@ -78,12 +76,12 @@ async function search(c: RouteContext): Promise<Response> {
   if (!/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) {
     throw new HttpError(400, "invalid_limit", "limit must be an integer from 1 to 50");
   }
-  const games = await searchGames(c.env.DB, q, Number(limit), c.principal.entitlements.has("display"));
+  const games = await searchGames(c.env.DB, q, Number(limit));
   return json({ data: games.map((game) => gameView(game, true, c.url.origin)) });
 }
 
 export const catalogRoutes: Route[] = [
-  { method: "GET", pattern: "/v1/games", auth: "key", handler: search },
+  { method: "GET", pattern: "/v1/games", auth: "key", entitlement: "display", handler: search },
   {
     method: "GET", pattern: "/v1/games/:id", auth: "key",
     handler: async (c) => {
@@ -111,6 +109,7 @@ export const catalogRoutes: Route[] = [
       if (!isProvider(provider)) throw new HttpError(400, "invalid_provider", "Unknown external ID provider");
       const external_id = normalizeExternalId(provider, externalId);
       if (!external_id) throw new HttpError(400, "invalid_external_id", "Invalid external ID for this provider");
+      if (provider === "igdb") requireEntitlement(c, "display");
       return lookup(c, { provider, external_id });
     },
   },

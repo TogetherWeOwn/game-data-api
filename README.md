@@ -65,14 +65,14 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | --- | --- |
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
-| `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `igdb`, `epic`, `xbox`, `psn` or `eshop` |
-| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata |
+| `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `epic`, `xbox`, `psn` or `eshop`. Direct `igdb` lookup requires the `display` entitlement. |
+| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
 Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
 
-On any plan, search IGDB titles or add `?view=display` to a lookup for IGDB metadata. The `display` entitlement also includes Steam and GOG titles. Search includes the `display` object on every result.
+The internal `display` entitlement allows title search and `?view=display` on lookups. Free and paid plans receive ID mappings only. Each mapping can include the `igdb` identifier as a cross-reference. IDs: [IGDB.com](https://www.igdb.com).
 
-Games with IGDB data carry `attribution` with `source: "IGDB"`, `url: "https://www.igdb.com"` and `game_url` when the game's IGDB page is known. Pass the object through and display “Data from IGDB” with a link to IGDB. Include the game's IGDB link when supplied. [IGDB](https://www.igdb.com)
+Internal display responses with IGDB data carry `attribution` with `source: "IGDB"`, `url: "https://www.igdb.com"` and `game_url` when the game's IGDB page is known. Display “Data from IGDB” with a link to IGDB and include the game's IGDB link when supplied. [IGDB](https://www.igdb.com)
 
 The shared refresh queue seeds the keyless Steam storefront game index and GOG's public game catalog daily. Steam's legacy keyless `GetAppList` endpoint has been retired. IGDB uses bulk game and external-game queries and refreshes weekly. Staging and production each make at most one IGDB request per second with one in flight, leaving capacity for TWO web on the shared Twitch app. Steam and GOG mappings are seeded from their own listings and only join across stores when IGDB supplies the IDs. The refresh cursor and normalized page hashes live in D1. Health reports the state and mapping count from the most recent completed sweep per source.
 
@@ -110,6 +110,6 @@ Global ranks come from our own samples of Steam current players (`ISteamUserStat
 
 The trend compares the 24 h peak with the average daily peak of the prior 7 days. It needs 3 days of history. `change_7d_pct` is that change in percent, `score` runs from -100 to 100, and `label` is `rising` or `falling` at ±10 %.
 
-Ranks, rank changes, trend scores and chart positions can be resold. The game rank response includes `data.popularity.igdb` when available on any plan. Pass through `attribution.igdb` at the response root and show the linked “Data from IGDB” credit.
+Ranks, rank changes, trend scores and chart positions can be resold. IGDB popularity is available only with the internal `display` entitlement and `?view=display`. Use the linked “Data from IGDB” credit supplied in `attribution.igdb`.
 
 Raw Steam player counts (now, 24 h, 7 d and 30 d peaks) are display-only and require the display entitlement and `?view=display`. Credit them “Data: Steam” with a followed link to the store page. Never imply that Valve endorses the API. When configured, the `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header so calls count against our key.

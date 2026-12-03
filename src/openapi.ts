@@ -92,7 +92,7 @@ export function openApiDocument() {
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
         "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
         "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage`. " +
-        `Data from [IGDB](${IGDB_URL}). Pass through the returned IGDB attribution when using IGDB data.`,
+        `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.`,
     },
     externalDocs: { description: "Game Data API documentation and attribution", url: "/docs" },
     servers: [{ url: "/" }],
@@ -410,12 +410,12 @@ export function docsPage(): Response {
     <h1>Game Data API documentation</h1>
     <p>See the <a href="/v1/openapi.json">OpenAPI reference</a> for endpoints, authentication and response schemas.</p>
     <h2>Game catalog</h2>
-    <p>Search IGDB titles with <code>GET /v1/games?q=witcher</code>. Add <code>?view=display</code> to a game lookup for IGDB metadata on any plan. The display entitlement also includes Steam and GOG titles.</p>
+    <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
     <h2>Rank and popularity</h2>
-    <p><code>GET /v1/games/{id}/rank</code> includes available IGDB popularity on every plan and carries IGDB credit under <code>attribution.igdb</code>.</p>
+    <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
     <h2>Attribution</h2>
-    <p>Data from <a href="${IGDB_URL}">IGDB</a>.</p>
-    <p>Pass through the returned IGDB <code>attribution</code> when you present its data. Link the credit to <code>url</code> and include a link to the game's page when <code>game_url</code> is present.</p>
+    <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>
+    <p>Credit cross-store references as “IDs: IGDB.com”. For internal display, use the returned IGDB <code>attribution</code>. Link the credit to <code>url</code> and include the game's page when <code>game_url</code> is present.</p>
   </main>
 </body>
 </html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });

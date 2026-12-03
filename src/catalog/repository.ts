@@ -292,14 +292,11 @@ export async function getGame(db: D1Database, selector: Selector): Promise<Catal
   return game ? decodeGame(game) : null;
 }
 
-export async function searchGames(
-  db: D1Database, query: string, limit: number, includeStoreTitles = true,
-): Promise<CatalogGame[]> {
+export async function searchGames(db: D1Database, query: string, limit: number): Promise<CatalogGame[]> {
   const prefix = searchName(query).replace(/[\\_%]/g, "\\$&") + "%";
   const { results } = await db.prepare(`
     SELECT ${withMappings} FROM games AS canonical
     WHERE merged_into IS NULL AND search_name LIKE ? ESCAPE '\\'
-    ${includeStoreTitles ? "" : "AND display_source = 'igdb'"}
     ORDER BY search_name, id LIMIT ?
   `).bind(prefix, limit).all<GameResult>();
   return results.map(decodeGame);

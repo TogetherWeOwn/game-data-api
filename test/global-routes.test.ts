@@ -45,7 +45,7 @@ beforeAll(async () => {
   ]);
 });
 
-it("lists our ranks and trends without raw counts by default", async () => {
+it("lists our ranks and trends without IGDB fields or raw counts", async () => {
   expect((await call("/v1/ranks")).status).toBe(401);
   const response = await call("/v1/ranks?limit=2", { key: freeKey });
   expect(response.status).toBe(200);
@@ -56,7 +56,7 @@ it("lists our ranks and trends without raw counts by default", async () => {
     rank: 2, steam_appid: 730, game_id: topGame, rank_change_1d: 3, rank_change_7d: -1,
     trend: { score: 60, label: "rising", change_7d_pct: 99.8 },
   });
-  expect(JSON.stringify(body)).not.toContain("players");
+  expect(JSON.stringify(body)).not.toMatch(/players|igdb|popularity/i);
   expect(body.meta).toMatchObject({ limit: 2, offset: 0 });
   expect(body.attribution).toHaveProperty("ranks.notice", "Not affiliated with or endorsed by Valve.");
   expect(body.attribution).not.toHaveProperty("display");
@@ -83,11 +83,10 @@ it("validates list parameters", async () => {
   }
 });
 
-it("returns a game's rank, chart positions and attributed IGDB popularity on every plan", async () => {
+it("returns a game's rank and reserves attributed IGDB popularity for display", async () => {
   const response = await call(`/v1/games/${topGame}/rank`, { key: freeKey });
   expect(response.status).toBe(200);
   const body = await response.json() as { data: Record<string, unknown>; attribution: Record<string, unknown> };
-  const popularity = { igdb: [{ type: "want_to_play", rank: 7, value: 0.25 }] };
   expect(body.data).toEqual({
     game_id: topGame,
     ranking: {
@@ -98,15 +97,18 @@ it("returns a game's rank, chart positions and attributed IGDB popularity on eve
       chart: "steam-most-played", period: today, rank: 1, last_week_rank: 2,
       source: { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" },
     }],
-    popularity,
   });
-  expect(body.attribution.igdb).toEqual(igdbAttribution);
+  expect(JSON.stringify(body)).not.toMatch(/igdb|popularity/i);
   expect((await call(`/v1/games/${topGame}/rank?view=display`, { key: freeKey })).status).toBe(403);
 
   const display = await (await call(`/v1/games/${topGame}/rank?view=display`, { key: displayKey })).json() as {
-    data: { popularity: unknown; ranking: { display: unknown } }; attribution: Record<string, unknown>;
+    data: { display_popularity: unknown; ranking: { display: unknown } }; attribution: Record<string, unknown>;
   };
-  expect(display.data.popularity).toEqual(popularity);
+  expect(display.data.display_popularity).toEqual({
+    usage: "attribution-display-only",
+    attribution: igdbAttribution,
+    igdb: [{ type: "want_to_play", rank: 7, value: 0.25 }],
+  });
   expect(display.attribution.igdb).toEqual(igdbAttribution);
   expect(display.data.ranking.display).toHaveProperty("players.now", 900);
 

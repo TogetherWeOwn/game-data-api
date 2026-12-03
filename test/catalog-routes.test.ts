@@ -5,6 +5,7 @@ import { BASE, call, createAccount, migrate } from "./helpers";
 
 let internalKey: string;
 let freeKey: string;
+let starterKey: string;
 let gameId: string;
 const igdbCredit = { source: "IGDB", url: "https://www.igdb.com" };
 const gameAttribution = { ...igdbCredit, game_url: "https://www.igdb.com/games/fixture-igdb-display-name" };
@@ -13,6 +14,7 @@ beforeAll(async () => {
   await migrate();
   internalKey = (await createAccount({ name: "Internal catalog", plan: "internal" })).key;
   freeKey = (await createAccount({ name: "Free catalog", plan: "free" })).key;
+  starterKey = (await createAccount({ name: "Paid catalog", plan: "starter" })).key;
   await importStoreGames(env.DB, "steam", [{ external_id: "532333", name: "Fixture Old Title" }]);
   await importStoreGames(env.DB, "steam", [{ external_id: "532333", name: "Fixture New Title" }]);
   await importStoreGames(env.DB, "gog", [{ external_id: "432111", name: "Fixture Early GOG" }]);
@@ -37,7 +39,7 @@ beforeAll(async () => {
   gameId = (await resolveExternalGameId(env.DB, "igdb", 1933))!;
 });
 
-it("uses the account key and returns only IDs, mappings and attribution by default", async () => {
+it("keeps all IGDB data except mapping IDs out of free and paid catalog responses", async () => {
   const path = "/v1/games/external/epic/namespace%2Foffer";
   expect((await call(path)).status).toBe(401);
   const response = await call(path, { key: freeKey });
@@ -47,18 +49,30 @@ it("uses the account key and returns only IDs, mappings and attribution by defau
     id: gameId,
     slug: `game-${gameId}`,
     external_ids: { epic: ["namespace/offer"], gog: ["1951020810"], igdb: ["1933"] },
-    attribution: gameAttribution,
   };
   expect(await response.json()).toEqual({ data });
-  for (const selector of [gameId, `slug/${data.slug}`, "external/gog/1951020810"]) {
-    expect(await (await call(`/v1/games/${selector}`, { key: internalKey })).json()).toEqual({ data });
+  for (const key of [freeKey, starterKey]) {
+    for (const selector of [gameId, `slug/${data.slug}`, "external/gog/1951020810", "external/epic/namespace%2Foffer"]) {
+      const lookup = `/v1/games/${selector}`;
+      const mapping = await call(lookup, { key });
+      expect(mapping.status).toBe(200);
+      expect(await mapping.json()).toEqual({ data });
+      const display = await call(`${lookup}?view=display`, { key });
+      expect(display.status).toBe(403);
+      expect(await display.json()).toMatchObject({ error: { code: "entitlement_required" } });
+    }
+    for (const path of ["/v1/games?q=fixture%20igdb", "/v1/games/external/igdb/1933"]) {
+      const result = await call(path, { key });
+      expect(result.status).toBe(403);
+      expect(await result.json()).toMatchObject({ error: { code: "entitlement_required" } });
+    }
   }
 });
 
-it("serves attributed metadata and name search to free and internal accounts", async () => {
+it("serves attributed metadata and name search to the display entitlement", async () => {
   const lookup = `/v1/games/${gameId}?view=display`;
   const search = "/v1/games?q=fixture%20igdb";
-  const response = await call(lookup, { key: freeKey });
+  const response = await call(lookup, { key: internalKey });
   expect(response.status).toBe(200);
   const body = await response.json() as { data: unknown };
   expect(body).toMatchObject({ data: {
@@ -66,23 +80,20 @@ it("serves attributed metadata and name search to free and internal accounts", a
     attribution: gameAttribution,
   } });
   expect(body.data).toHaveProperty("display", {
-    name: "Fixture IGDB Display Name", source: "igdb", attribution: gameAttribution,
+    name: "Fixture IGDB Display Name", source: "igdb", usage: "attribution-display-only", attribution: gameAttribution,
     metadata: {
       genres: ["Fixture Genre"], first_release_date: 1577836800, platforms: ["Fixture Platform"],
       cover_url: `${BASE}/v1/img/t_cover_big/co1wyy`, screenshot_urls: [`${BASE}/v1/img/t_screenshot_med/sc2a`],
     },
   });
   expect(JSON.stringify(body)).not.toMatch(/image_id|images\.igdb\.com/);
-  for (const key of [freeKey, internalKey]) {
-    expect(await (await call(lookup, { key })).json()).toEqual(body);
-    expect(await (await call(search, { key })).json()).toEqual({ data: [body.data] });
-  }
-  expect((await call("/v1/games?limit=51&q=fixture", { key: freeKey })).status).toBe(400);
+  expect(await (await call(search, { key: internalKey })).json()).toEqual({ data: [body.data] });
+  expect((await call("/v1/games?limit=51&q=fixture", { key: internalKey })).status).toBe(400);
   expect((await call("/v1/games/external/steam/111111111", { key: freeKey })).status).toBe(404);
 });
 
 it("credits older IGDB records that have no stored game URL", async () => {
-  const response = await call("/v1/games/external/igdb/1934?view=display", { key: freeKey });
+  const response = await call("/v1/games/external/igdb/1934?view=display", { key: internalKey });
   expect(response.status).toBe(200);
   const { data } = await response.json<{ data: unknown }>();
   expect(data).toHaveProperty("attribution", igdbCredit);
@@ -101,13 +112,6 @@ it("keeps Steam and GOG titles behind the display entitlement", async () => {
   }
 
   const search = "/v1/games?q=fixture&limit=1";
-  const free = await call(search, { key: freeKey });
-  expect(await free.json()).toMatchObject({ data: [{ id: gameId, display: { source: "igdb" } }] });
-  const allFree = await call("/v1/games?q=fixture", { key: freeKey });
-  expect(await allFree.json()).toMatchObject({ data: [
-    { display: { name: "Fixture IGDB Display Name" } },
-    { display: { name: "Fixture Legacy Game" } },
-  ] });
   const internal = await call(search, { key: internalKey });
   expect(await internal.json()).toMatchObject({ data: [{ display: { name: "Fixture Early GOG", source: "gog" } }] });
 });
@@ -137,7 +141,7 @@ it("validates catalog selectors and documents every catalog path", async () => {
     ["/v1/games/external/steam/not-numeric", "invalid_external_id"],
     [`/v1/games/${gameId}?view=unknown`, "invalid_view"],
   ]) {
-    const response = await call(path, { key: freeKey });
+    const response = await call(path, { key: internalKey });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code } });
   }
@@ -146,8 +150,9 @@ it("validates catalog selectors and documents every catalog path", async () => {
     expect(doc.paths[path]).toHaveProperty("get.security", [{ apiKey: [] }]);
   }
   expect(doc).toHaveProperty("components.schemas.IgdbAttribution.required", ["source", "url"]);
+  expect(doc.paths["/v1/games"]).toHaveProperty("get.description", "Name search requires the internal display entitlement.");
   const docs = await call("/docs");
   expect(docs.status).toBe(200);
   expect(docs.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
-  expect(await docs.text()).toContain('Data from <a href="https://www.igdb.com">IGDB</a>');
+  expect(await docs.text()).toContain('Data from <a href="https://www.igdb.com">IGDB</a> is available for internal display only.');
 });

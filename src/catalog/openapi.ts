@@ -27,15 +27,16 @@ const game = {
     slug: text,
     external_ids: {
       type: "object", propertyNames: { enum: PROVIDERS }, additionalProperties: names,
+      description: "Cross-store identifier mapping. The optional igdb key is an identifier reference only.",
     },
-    attribution: { ...igdbAttributionRef, description: "Present when the game carries IGDB identifiers or metadata." },
+    attribution: { ...igdbAttributionRef, description: "Present in the entitled display view when the game has IGDB data." },
     display: {
       type: "object",
-      description: "Included on search and on lookups with view=display. IGDB metadata is available on every plan. Steam and GOG titles require the display entitlement.",
+      description: "Internal display only. Requires the display entitlement and is included on search or a lookup with view=display.",
       properties: {
         name: text,
         source: { enum: ["igdb", "steam", "gog"] },
-        usage: { const: "attribution-display-only", description: "Present for Steam and GOG titles." },
+        usage: { const: "attribution-display-only" },
         attribution: { oneOf: [igdbAttributionRef, credit] },
         metadata: {
           type: ["object", "null"],
@@ -54,7 +55,8 @@ const game = {
 
 const pathParam = (name: string, schema: object = text) => ({ name, in: "path", required: true, schema });
 const view = {
-  name: "view", in: "query", schema: { type: "string", enum: ["mapping", "display"], default: "mapping" },
+  name: "view", in: "query", description: "The display view requires the display entitlement.",
+  schema: { type: "string", enum: ["mapping", "display"], default: "mapping" },
 };
 const gameResult = { type: "object", properties: { data: game } };
 type KeyOperation = (
@@ -86,7 +88,7 @@ export function catalogOpenApiPaths(keyOp: KeyOperation) {
       get: keyOp("Search game names by prefix", {
         type: "object", properties: { data: { type: "array", items: game } },
       }, {
-        description: "Searches IGDB titles on every plan. The display entitlement also includes Steam and GOG titles.",
+        description: "Name search requires the internal display entitlement.",
         parameters: [
           { name: "q", in: "query", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } },
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 50, default: 20 } },
@@ -96,7 +98,7 @@ export function catalogOpenApiPaths(keyOp: KeyOperation) {
     "/v1/games/{id}": lookup("Find a game by catalog ID", [pathParam("id")]),
     "/v1/games/slug/{slug}": lookup("Find a game by slug", [pathParam("slug")], true),
     "/v1/games/external/{provider}/{externalId}": lookup("Find a game by store or IGDB ID", [
-      pathParam("provider", { type: "string", enum: PROVIDERS }),
+      { ...pathParam("provider", { type: "string", enum: PROVIDERS }), description: "Direct lookup by IGDB ID requires the display entitlement." },
       pathParam("externalId"),
     ]),
   };

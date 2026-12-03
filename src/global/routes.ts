@@ -84,7 +84,7 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const ranked = appids.length > 0 ? await rankOfApps(c.env.DB, appids, now) : null;
   const [detail] = ranked ? await details(c.env.DB, [ranked], now, display) : [];
   const charts = appids.length > 0 ? await chartPositions(c.env.DB, appids, now) : [];
-  const igdbIds = idsOf("igdb");
+  const igdbIds = display ? idsOf("igdb") : [];
   const popularity = igdbIds.length > 0 ? await igdbPopularity(c.env.DB, igdbIds) : [];
   const igdb = igdbIds.length > 0 ? igdbAttribution(readGameMetadata(game)?.igdb_game_url) : undefined;
   return json({
@@ -92,7 +92,9 @@ async function gameRank(c: RouteContext): Promise<Response> {
       game_id: game.id,
       ranking: detail ? appView({ ...detail, game_id: game.id }, display) : null,
       charts: charts.map((position) => ({ ...position, source: CHART_SOURCES[position.chart] })),
-      ...(popularity.length > 0 ? { popularity: { igdb: popularity } } : {}),
+      ...(igdb ? {
+        display_popularity: { usage: "attribution-display-only", attribution: igdb, igdb: popularity },
+      } : {}),
     },
     attribution: { ranks: attribution.ranks, igdb, ...(display ? { display: attribution.steam } : {}) },
   });
