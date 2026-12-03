@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import { decimalTextToMinor } from "../../src/prices/money";
+import type { PricedOffer } from "../../src/prices/types";
+import { twoGameAdapter } from "../../src/stores/twogame/adapter";
+import {
+  parseTwoGameManifest, parseTwoGameSaleList, parseTwoGameShard, twoGameShardPlan, twoGameSlugFromLocation, twoGameTitleSlug,
+} from "../../src/stores/twogame/parse";
+import { TWOGAME_REGIONS, twoGameManifestEntry, twoGameProductUrl, twoGameShardEntry, twoGameShardOf } from "../../src/stores/twogame/plan";
+import current from "../fixtures/twogame/current.json";
+import gbShard from "../fixtures/twogame/en-gb-shard34.json";
+import sale from "../fixtures/twogame/en-us-sale.json";
+import usShard from "../fixtures/twogame/en-us-shard34.json";
+import jpShard from "../fixtures/twogame/ja-jp-shard34.json";
+
+const region = (code: string) => TWOGAME_REGIONS.find((candidate) => candidate.code === code)!;
+const RELEASE = current.release;
+// Inside the fixtures' first price window (sale running), and after it (sale over).
+const DURING_SALE = 1_796_256_000_000;
+const AFTER_SALE = 1_796_330_000_000;
+const SALE_ENDS = 1_796_320_800_000;
+
+function parse(body: unknown, code: string, now = DURING_SALE) {
+  return parseTwoGameShard(JSON.stringify(body), region(code), twoGameShardEntry(region(code), RELEASE, 34), now);
+}
+
+function priced(result: ReturnType<typeof parse>, productId: string): PricedOffer {
+  const offer = result.offers.find((candidate) => candidate.productId === productId);
+  expect(offer?.status).toBe("priced");
+  return offer as PricedOffer;
+}
+
+describe("2game money", () => {
+  it("reads decimal text exactly or not at all", () => {
+    expect(decimalTextToMinor("19.99", "USD")).toBe(1999);
+    expect(decimalTextToMinor("2.1", "USD")).toBe(210);
+    expect(decimalTextToMinor("1950", "JPY")).toBe(1950);
+    expect(decimalTextToMinor("1950.00", "JPY")).toBe(1950);
+    expect(decimalTextToMinor("1950.50", "JPY")).toBeNull();
+    expect(decimalTextToMinor("444500.00", "IDR")).toBe(44_450_000);
+    expect(decimalTextToMinor("60.000", "USD")).toBe(6000);
+    expect(decimalTextToMinor("1.999", "USD")).toBeNull();
+    expect(decimalTextToMinor("-1.00", "USD")).toBeNull();
+    expect(decimalTextToMinor("1,99", "EUR")).toBeNull();
+    expect(decimalTextToMinor("1e3", "USD")).toBeNull();
+    expect(decimalTextToMinor("1.00", "XXX")).toBeNull();
+  });
+});
+
+describe("2game plan", () => {
+  it("uses the storefront's own shard hash", () => {
+    // Live: Absolum (ztorm-87225) is in shard 0; every fixture parent is in shard 34.
+    expect(twoGameShardOf("ztorm-87225")).toBe(0);
+    for (const id of Object.keys(usShard.prices.parents)) expect(twoGameShardOf(id)).toBe(34);
+  });
+
+  it("starts each region's sweep with the manifest, then reads all 64 shards of its release", () => {
+    expect(twoGameAdapter.mode === "listing" && twoGameAdapter.listingPlan(region("gb"))).toEqual([twoGameManifestEntry(region("gb"))]);
+    expect(parseTwoGameManifest(JSON.stringify(current))).toEqual({ release: RELEASE, revision: current.revision });
+    const plan = twoGameShardPlan(region("jp"), RELEASE);
+    expect(plan).toHaveLength(64);
+    expect(plan[7]).toEqual({ key: "2game:jp:shard:7", url: `https://www.2game.com/api/prices/ja-jp/${RELEASE}/7` });
+    expect(new Set(plan.map((entry) => entry.key)).size).toBe(64);
+  });
+
+  it("hands the shard plan on from the manifest and rejects a broken manifest", () => {
+    if (twoGameAdapter.mode !== "listing") throw new Error("listing adapter");
+    const entry = twoGameManifestEntry(region("us"));
+    const read = twoGameAdapter.parseListing(JSON.stringify(current), region("us"), entry);
+    expect(read.offers).toEqual([]);
+    expect(read.next).toHaveLength(64);
+    const broken = twoGameAdapter.parseListing(JSON.stringify({ status: "ok", release: "nope" }), region("us"), entry);
+    expect(broken.next).toBeUndefined();
+    expect(broken.rejected).toEqual([{ productId: entry.key, reason: "unreadable price-book manifest" }]);
+  });
+
+  it("links products by id; the store redirects that to the slug page", () => {
+    expect(twoGameProductUrl("ztorm-87225", "de")).toBe("https://www.2game.com/de-de/product/ztorm-87225");
+    expect(twoGameAdapter.productIdPattern.test("ztorm-87225")).toBe(true);
+    expect(twoGameAdapter.productIdPattern.test("0f576434-7492-443f-82c5-2068431abd7c")).toBe(true);
+    expect(twoGameAdapter.productIdPattern.test("absolum-steam-key")).toBe(false);
+  });
+});
+
+describe("2game shards", () => {
+  it("prices the running window, with the sale end the book already knows", () => {
+    const result = parse(usShard, "us");
+    expect(result.rejected).toEqual([]);
+    expect(result.offers).toHaveLength(9);
+    expect(priced(result, "01aed71a-9b81-4337-88fe-49ff20b0a269")).toEqual({
+      productId: "01aed71a-9b81-4337-88fe-49ff20b0a269",
+      status: "priced", currency: "USD", initialMinor: 999, finalMinor: 210, discountPercent: 79, saleEndsAt: SALE_ENDS,
+    });
+    // Full price: no sale end.
+    expect(priced(result, "06ad56bf-5267-4451-8262-d6a0f2b9a36e")).toMatchObject({ initialMinor: 3999, finalMinor: 3999, discountPercent: 0, saleEndsAt: null });
+    // Discounted up to the book's horizon: the end is not known yet.
+    expect(priced(result, "695ddb1d-aaf8-5526-b6a2-c6e50d892cc5")).toMatchObject({ initialMinor: 1999, finalMinor: 800, saleEndsAt: undefined });
+    expect(result.offers.find((offer) => offer.productId === "ztorm-35947")).toEqual({ productId: "ztorm-35947", status: "unavailable" });
+  });
+
+  it("moves to the next window once the sale is over, without a new release", () => {
+    const result = parse(usShard, "us", AFTER_SALE);
+    expect(priced(result, "01aed71a-9b81-4337-88fe-49ff20b0a269")).toMatchObject({ initialMinor: 999, finalMinor: 999, discountPercent: 0, saleEndsAt: null });
+  });
+
+  it("takes the cheapest choice of a multi-choice product, in yen without decimals", () => {
+    const result = parse(jpShard, "jp");
+    expect(result.rejected).toEqual([]);
+    expect(priced(result, "0f576434-7492-443f-82c5-2068431abd7c")).toMatchObject({ currency: "JPY", initialMinor: 1980, finalMinor: 420, discountPercent: 79 });
+    expect(result.offers.find((offer) => offer.productId === "0bee05b9-420f-491e-9560-322bda099f4f")?.status).toBe("unavailable");
+  });
+
+  it("reads GBP shards and refuses a shard whose scope is another country", () => {
+    expect(priced(parse(gbShard, "gb"), "ae730a58-97a6-46d7-8db1-f5f0a35e132e")).toMatchObject({ currency: "GBP", initialMinor: 2498, finalMinor: 824 });
+    const wrong = parse(gbShard, "us");
+    expect(wrong.offers).toEqual([]);
+    expect(wrong.rejected[0].reason).toMatch(/shard scope/);
+  });
+
+  it("refuses a shard from another release, and parents filed in the wrong shard", () => {
+    expect(parse({ ...usShard, release: "f".repeat(64) }, "us").rejected[0].reason).toBe("shard is not the requested release");
+    const misfiled = structuredClone(usShard) as { prices: { parents: Record<string, unknown> } };
+    misfiled.prices.parents["ztorm-87225"] = { status: "none", parentId: "ztorm-87225" };
+    expect(parse(misfiled, "us").rejected).toEqual([{ productId: "ztorm-87225", reason: "id does not belong in this shard" }]);
+  });
+
+  it("rejects malformed prices instead of guessing", () => {
+    const bad = structuredClone(usShard);
+    const parent = bad.prices.parents["06ad56bf-5267-4451-8262-d6a0f2b9a36e"] as { choices: { segments: { price: string }[] }[] };
+    parent.choices[0].segments[0].price = "39,99";
+    const result = parse(bad, "us");
+    expect(result.rejected).toEqual([{ productId: "06ad56bf-5267-4451-8262-d6a0f2b9a36e", reason: 'unreadable price "39,99"' }]);
+    expect(result.offers).toHaveLength(8);
+    expect(parse(usShard, "us", 1_900_000_000_000).rejected.filter((entry) => entry.reason === "no price segment covers now")).toHaveLength(7);
+  });
+});
+
+describe("2game catalog hints", () => {
+  it("reads titles and paths from the sale list", () => {
+    const products = parseTwoGameSaleList(JSON.stringify(sale));
+    expect(products).toHaveLength(5);
+    expect(products[0]).toEqual({
+      productId: "c161854f-bb6e-4135-8416-300ceafc9290",
+      title: "Dead by Daylight - Gold Edition",
+      path: "/en-us/product/dead-by-daylight-gold-edition-steam-key",
+    });
+  });
+
+  it("reads a product's slug from the id redirect and strips the key suffix", () => {
+    // Live 2026-12-03: /en-us/product/ztorm-87225 → 308 to this location.
+    const slug = twoGameSlugFromLocation("https://www.2game.com/en-us/product/absolum-steam-key");
+    expect(slug).toBe("absolum-steam-key");
+    expect(twoGameTitleSlug(slug!)).toBe("absolum");
+    expect(twoGameTitleSlug("mahjong-city-dynasty-key")).toBe("mahjong-city-dynasty");
+    expect(twoGameTitleSlug("some-game-steam-key-88768")).toBe("some-game");
+    expect(twoGameSlugFromLocation("https://evil.example/en-us/product/x")).toBeNull();
+    expect(twoGameSlugFromLocation(null)).toBeNull();
+  });
+});
