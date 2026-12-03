@@ -1,4 +1,4 @@
-export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame"] as const;
+export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala"] as const;
 /** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
 export const STORE_LINKED_PROVIDERS = ["humble", "fanatical", "allyouplay"] as const;
 export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
@@ -11,7 +11,7 @@ export function isStoreLinkedProvider(value: string): value is StoreLinkedProvid
  * Resellers linked by the Steam app id or title they list (src/catalog/resellerlinks.ts), never
  * from IGDB.
  */
-export const RESELLER_LINKED_PROVIDERS = ["gmg", "2game", "dreamgame"] as const;
+export const RESELLER_LINKED_PROVIDERS = ["gmg", "2game", "dreamgame", "gamesplanet", "indiegala"] as const;
 export type ResellerLinkedProvider = (typeof RESELLER_LINKED_PROVIDERS)[number];
 
 export function isResellerLinkedProvider(value: string): value is ResellerLinkedProvider {

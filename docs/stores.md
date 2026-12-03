@@ -25,16 +25,16 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | GameBillet | yes | yes | yes | `gamebillet` | queue STORES-A |
 | GamersGate | yes | yes | yes | `gamersgate` | queue STORES-A |
 | Gamesload | inactive | yes | yes | `gamesload` | no route⁴ |
-| Gamesplanet DE |  | yes | yes | `gamesplanet` | queue STORES-A |
-| Gamesplanet FR |  | yes | yes | `gamesplanet` | queue STORES-A |
-| Gamesplanet UK |  | yes | yes | `gamesplanet` | queue STORES-A |
-| Gamesplanet US | yes¹ | yes | yes | `gamesplanet` | queue STORES-A |
+| Gamesplanet DE |  | yes | yes | `gamesplanet` | have |
+| Gamesplanet FR |  | yes | yes | `gamesplanet` | have |
+| Gamesplanet UK |  | yes | yes | `gamesplanet` | have |
+| Gamesplanet US | yes¹ | yes | yes | `gamesplanet` | have |
 | Gamesporium |  | yes | yes | `gamesporium` | queue STORES-D |
 | GameStop (PC digital) | inactive |  | yes | `gamestop` | **unassigned** |
 | GOG | yes | yes | yes | `gog` | have |
 | Green Man Gaming | yes | yes | yes | `gmg` | have |
 | Humble Store | inactive | yes | yes | `humble` | have |
-| IndieGala Store | yes | yes |  | `indiegala` | queue STORES-A |
+| IndieGala Store | yes | yes |  | `indiegala` | have |
 | JoyBuggy |  | yes | yes | `joybuggy` | queue STORES-C |
 | MacGameStore |  | yes |  | `macgamestore` | queue STORES-C |
 | Microsoft Store / Xbox |  | yes | yes | `xbox` | have |
@@ -63,6 +63,11 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 ⁴ Gamesload (checked 2026-12-03): every path, sitemap and API URL answers 503 "This site is currently under maintenance", and has since 2026-10-21.
 
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
+
+**Routes found for the rest of STORES-A** (2026-12-03, not built yet):
+- GamersGate: the storefront's catalog JSON (`/api/games/?page=N`, 90 per page, ~118 pages; robots.txt allows `*/api/games/`). It prices by the reader's IP country with no currency switch, so it needs the home line (which reads USD).
+- WinGameStore: USD only. Listing pages (`/listing/<name>/?page=N`, 50 per page), an 8.6k-product sitemap and product-page JSON-LD with `priceValidUntil`; the Worker can read them.
+- GameBillet: every path answers a Cloudflare challenge to our server; robots.txt reads through the home line. No public feed or search JSON found yet.
 
 ## Excluded
 
