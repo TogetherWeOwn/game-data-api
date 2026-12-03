@@ -1,4 +1,5 @@
 import { igdbAttributionRef } from "../catalog/openapi";
+import { BLEND_SIZE, BLEND_WEIGHTS } from "./blend";
 import { IGDB_POPULARITY_TYPES } from "./hourly";
 import { CHARTS } from "./steam";
 
@@ -8,7 +9,7 @@ const nullableInt = { type: ["integer", "null"] };
 const credit = { type: "object", properties: { label: text, url: { type: "string", format: "uri" } } };
 const view = {
   name: "view", in: "query",
-  description: "`display` requires the display entitlement. It adds raw Steam player counts and, on game rank lookups, available IGDB popularity.",
+  description: "`display` requires the display entitlement. It adds raw Steam player counts and, on game rank lookups, available IGDB popularity and Twitch live viewers.",
   schema: { type: "string", enum: ["rank", "display"], default: "rank" },
 };
 const trend = {
@@ -44,6 +45,43 @@ const ranked = {
     },
   },
 };
+const nullableNumber = { type: ["number", "null"] };
+const weights = Object.entries(BLEND_WEIGHTS).map(([source, weight]) => `${source} ${weight}`).join(", ");
+const blendDescription = `Our Global score from 0 to 100: each source's rank r in its pool of n scores 100 * (1 - ln r / ln(n + 1)), and the score is the weighted sum (${weights}; a missing source counts 0). Steam: our rank by sampled 24 h peak players (top 2,000). IGDB: rank in each popularity type (top 500). Twitch is not an input. Snapshots are hourly; changes compare with the snapshots nearest before 24 h and 7 days earlier. A subject outside that earlier top ${BLEND_SIZE.toLocaleString("en-US")} has a null rank change, and its score change is measured from that list's lowest score, so it is a lower bound.`;
+const blendEntry = {
+  type: "object",
+  description: blendDescription,
+  required: ["rank", "game_id", "steam_appid", "score", "rank_change_24h", "rank_change_7d", "score_change_24h", "score_change_7d"],
+  properties: {
+    rank: { type: "integer", minimum: 1, maximum: BLEND_SIZE, description: "Our Global rank by score." },
+    game_id: { type: ["string", "null"], format: "uuid", description: "Null for a Steam app with no catalog game yet." },
+    steam_appid: { ...nullableInt, description: "The game's best-ranked Steam app, if any." },
+    score: { type: "number", minimum: 0, maximum: 100 },
+    rank_change_24h: { ...nullableInt, description: "Positions gained since the snapshot 24 h earlier." },
+    rank_change_7d: { ...nullableInt, description: "Positions gained since the snapshot 7 days earlier." },
+    score_change_24h: nullableNumber,
+    score_change_7d: nullableNumber,
+  },
+};
+const globalChartResponse = (trending: boolean) => ({
+  type: "object",
+  properties: {
+    data: {
+      type: "object",
+      properties: {
+        chart: { const: trending ? "global-trending" : "global-top" },
+        ...(trending ? {
+          window: { enum: ["24h", "7d"] },
+          compared_to: { type: ["string", "null"], format: "date-time", description: "The earlier snapshot; null (and no entries) until one exists." },
+        } : {}),
+        as_of: { type: "string", format: "date-time" },
+        entries: { type: "array", items: blendEntry },
+      },
+    },
+    ...(trending ? {} : { meta: { type: "object", properties: { limit: int, offset: int } } }),
+    attribution: { type: "object" },
+  },
+});
 const chartParam = { name: "chart", in: "path", required: true, schema: { type: "string", enum: CHARTS } };
 const pathParam = (name: string) => ({ name, in: "path", required: true, schema: text });
 
@@ -76,6 +114,13 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
             type: "object",
             properties: {
               game_id: { type: "string", format: "uuid" },
+              global: {
+                oneOf: [
+                  { ...blendEntry, properties: { ...blendEntry.properties, as_of: { type: "string", format: "date-time" } } },
+                  { type: "null" },
+                ],
+                description: "Our blended Global score and rank; null outside the current top 1,000 or before the first snapshot.",
+              },
               ranking: { oneOf: [ranked, { type: "null" }] },
               charts: {
                 type: "array",
@@ -99,6 +144,13 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
                     items: {
                       type: "object",
                       properties: { type: { enum: Object.values(IGDB_POPULARITY_TYPES) }, rank: int, value: { type: "number" } },
+                    },
+                  },
+                  twitch: {
+                    type: "object",
+                    description: "Twitch's top-100 category position and live viewers and channels summed over the 1,000 most-watched live streams, read hourly. Credit \"Live on Twitch\" with the supplied link.",
+                    properties: {
+                      rank: int, live_viewers: int, live_channels: int, updated_at: { type: "string", format: "date-time" }, attribution: credit,
                     },
                   },
                 },
@@ -131,6 +183,22 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
           attribution: { type: "object" },
         },
       }, { parameters: [chartParam] }),
+    },
+    "/v1/charts/global-top": {
+      get: keyOp("Our Global top list by blended score", globalChartResponse(false), {
+        parameters: [
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
+          { name: "offset", in: "query", schema: { type: "integer", minimum: 0, maximum: BLEND_SIZE - 1, default: 0 } },
+        ],
+      }),
+    },
+    "/v1/charts/global-trending": {
+      get: keyOp("Rising games: the largest Global score gains over 24 h or 7 days", globalChartResponse(true), {
+        parameters: [
+          { name: "window", in: "query", schema: { type: "string", enum: ["24h", "7d"], default: "24h" } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
+        ],
+      }),
     },
     "/v1/ranks/status": {
       get: adminOp("Global sampler status: Steam calls and D1 rows written per day", { type: "object" }),

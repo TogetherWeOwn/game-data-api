@@ -5,6 +5,7 @@ import { CatalogSourceError, displayName, object, sourceJson } from "./stores";
 
 const TWITCH_TOKEN = "https://id.twitch.tv/oauth2/token";
 const IGDB_API = "https://api.igdb.com/v4";
+const HELIX_API = "https://api.twitch.tv/helix";
 const GAME_PAGE_SIZE = 100;
 const EXTERNAL_PAGE_SIZE = 500;
 // One request per second per deployed environment leaves room on the shared Twitch app for TWO web.
@@ -136,7 +137,7 @@ export class IgdbClient {
     if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
   }
 
-  private async request(endpoint: string, body?: string, retryAuth = true): Promise<unknown> {
+  private async request(url: string, body?: string, retryAuth = true): Promise<unknown> {
     const token = await this.token().catch((error: unknown) => {
       if (error instanceof CatalogSourceError && /^upstream_http_40[13]$/.test(error.code)) {
         throw new CatalogSourceError("igdb_token_rejected");
@@ -146,7 +147,7 @@ export class IgdbClient {
     await this.waitForNextRequest();
     this.nextRequestAt = Date.now() + REQUEST_INTERVAL_MS;
     try {
-      return await sourceJson(this.fetcher, `${IGDB_API}/${endpoint}`, {
+      return await sourceJson(this.fetcher, url, {
         method: body === undefined ? "GET" : "POST",
         headers: {
           "Client-ID": this.clientId,
@@ -159,14 +160,19 @@ export class IgdbClient {
     } catch (error) {
       if (!retryAuth || !(error instanceof CatalogSourceError) || error.code !== "upstream_http_401") throw error;
       if (tokenCache === token) tokenCache = undefined;
-      return this.request(endpoint, body, false);
+      return this.request(url, body, false);
     }
   }
 
   private async query(endpoint: "games" | "external_games" | "popularity_primitives", query: string): Promise<unknown[]> {
-    const result = await this.request(endpoint, query);
+    const result = await this.request(`${IGDB_API}/${endpoint}`, query);
     if (!Array.isArray(result)) throw new CatalogSourceError("invalid_igdb_page");
     return result;
+  }
+
+  /** A Twitch Helix GET with the same app token. Helix has its own rate limit, separate from IGDB's. */
+  async helix(path: "games/top" | "streams", params: Record<string, string>): Promise<unknown> {
+    return this.request(`${HELIX_API}/${path}?${new URLSearchParams(params)}`);
   }
 
   /** The top `limit` IGDB popularity primitives of one type, highest value first. */
@@ -187,7 +193,7 @@ export class IgdbClient {
   }
 
   async dumps(endpoint?: "games" | "genres" | "platforms"): Promise<unknown> {
-    return this.request(endpoint === undefined ? "dumps" : `dumps/${endpoint}`);
+    return this.request(`${IGDB_API}/${endpoint === undefined ? "dumps" : `dumps/${endpoint}`}`);
   }
 
   async page(cursor: number): Promise<{ games: IgdbGame[]; nextCursor: number | null }> {

@@ -64,11 +64,12 @@ export interface Counters {
   discovered?: number;
   chart_calls?: number;
   igdb_calls?: number;
+  twitch_calls?: number;
   rows_written?: number;
 }
 
 const COUNTER_COLUMNS = [
-  "planned", "steam_calls", "sampled", "no_stats", "failures", "discovered", "chart_calls", "igdb_calls", "rows_written",
+  "planned", "steam_calls", "sampled", "no_stats", "failures", "discovered", "chart_calls", "igdb_calls", "twitch_calls", "rows_written",
 ] as const;
 
 export function written(results: D1Result[]): number {

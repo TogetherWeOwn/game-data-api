@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
+import { blend, BLEND_WEIGHTS, sourceScore } from "../src/global/blend";
 import { runHourly, type HourlyDeps } from "../src/global/hourly";
 import { trendOf } from "../src/global/read";
 import {
@@ -72,6 +73,7 @@ beforeAll(migrate);
 beforeEach(async () => {
   await env.DB.batch([
     "global_app", "global_app_day", "global_rank_day", "global_chart", "global_igdb_popularity", "global_day", "job_lease", "global_chunk",
+    "global_blend", "global_twitch",
   ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   await env.DB.prepare("UPDATE global_sweep SET cursor = '', cycles = 0").run();
 });
@@ -432,6 +434,7 @@ describe("hourly upkeep", () => {
     const igdbFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("https://id.twitch.tv")) return json({ access_token: "token", expires_in: 3600, token_type: "bearer" });
+      if (url.startsWith("https://api.twitch.tv/helix/")) return json({ data: [] });
       const body = String(init?.body);
       queries.push(body);
       const type = Number(/popularity_type = (\d+)/.exec(body)![1]);
@@ -451,6 +454,7 @@ describe("hourly upkeep", () => {
 
     const bad = (async (input: RequestInfo | URL) => String(input).startsWith("https://id.twitch.tv")
       ? json({ access_token: "token", expires_in: 3600, token_type: "bearer" })
+      : String(input).startsWith("https://api.twitch.tv") ? json({ data: [] })
       : json([{ game_id: 77, value: "high", popularity_type: 1 }])) as typeof fetch;
     await env.DB.prepare("DELETE FROM job_lease").run();
     await expect(runHourly(igdbEnv, { ...deps(steam({})), igdbFetch: bad })).rejects.toThrow("invalid_igdb_popularity");
@@ -478,5 +482,112 @@ describe("queue dispatch", () => {
     });
     expect(acked).toEqual(["slot", "sample", "hourly"]);
     expect(await app(1)).toMatchObject({ players: 3 });
+  });
+});
+
+describe("Global blend and Twitch", () => {
+  it("scores each source by log rank and blends with fixed weights", () => {
+    expect(sourceScore(1, 500)).toBe(100);
+    expect(sourceScore(501, 500)).toBe(0);
+    expect(sourceScore(0, 500)).toBe(0);
+    // Halving a rank always adds the same amount.
+    expect(sourceScore(5, 2000) - sourceScore(10, 2000)).toBeCloseTo(sourceScore(500, 2000) - sourceScore(1000, 2000));
+    expect(Object.values(BLEND_WEIGHTS).reduce((sum, weight) => sum + weight, 0)).toBeCloseTo(1);
+
+    const entries = blend(
+      [
+        { appid: 10, rank: 1, game_id: "g-a" },
+        { appid: 11, rank: 3, game_id: "g-a" },
+        { appid: 20, rank: 2, game_id: null },
+      ],
+      [
+        { popularity_type: 3, rank: 1, game_id: "g-b" },
+        { popularity_type: 2, rank: 1, game_id: "g-a" },
+        { popularity_type: 9, rank: 1, game_id: "g-c" },
+      ],
+    );
+    expect(entries.map(({ rank, subject, game_id, steam_appid }) => ({ rank, subject, game_id, steam_appid }))).toEqual([
+      { rank: 1, subject: "game:g-a", game_id: "g-a", steam_appid: 10 },
+      { rank: 2, subject: "steam:20", game_id: null, steam_appid: 20 },
+      { rank: 3, subject: "game:g-b", game_id: "g-b", steam_appid: null },
+    ]);
+    expect(entries[0].score).toBeCloseTo(0.55 * 100 + 0.15 * 100, 3);
+    expect(entries[2].score).toBe(15);
+  });
+
+  const token = json({ access_token: "token", expires_in: 3600, token_type: "bearer" });
+  const igdbEnv = () => ({ ...env, IGDB_CLIENT_ID: "client", IGDB_CLIENT_SECRET: "secret" });
+
+  it("reads Twitch live viewers hourly for display only", async () => {
+    const urls: string[] = [];
+    const twitch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.host === "id.twitch.tv") return token.clone();
+      if (url.host !== "api.twitch.tv") return json([]);
+      urls.push(url.pathname + url.search);
+      if (url.pathname === "/helix/games/top") {
+        return json({ data: [{ id: "1", name: "A", igdb_id: "77" }, { id: "2", name: "Just Chatting", igdb_id: "" }] });
+      }
+      return url.searchParams.has("after")
+        ? json({ data: [{ game_id: "2", viewer_count: 50 }], pagination: {} })
+        : json({ data: [{ game_id: "1", viewer_count: 300 }, { game_id: "1", viewer_count: 20 }, { game_id: "9", viewer_count: 5 }], pagination: { cursor: "next" } });
+    }) as typeof fetch;
+    await env.DB.prepare("INSERT INTO global_twitch VALUES ('old', NULL, 3, 1, 1, 0)").run();
+    const counters = await runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: twitch });
+    expect(counters.twitch_calls).toBe(3);
+    expect(urls).toEqual(["/helix/games/top?first=100", "/helix/streams?first=100&type=live", "/helix/streams?first=100&type=live&after=next"]);
+    expect(await env.DB.prepare("SELECT twitch_game_id, igdb_id, rank, viewers, channels FROM global_twitch ORDER BY rank").all()
+      .then((result) => result.results)).toEqual([
+      { twitch_game_id: "1", igdb_id: 77, rank: 1, viewers: 320, channels: 2 },
+      { twitch_game_id: "2", igdb_id: null, rank: 2, viewers: 50, channels: 1 },
+    ]);
+    // Once an hour.
+    urls.length = 0;
+    await runHourly(igdbEnv(), { ...deps(steam({}), t0 + 30 * 60_000), igdbFetch: twitch });
+    expect(urls).toHaveLength(0);
+    // Twitch never reaches the blend.
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend WHERE subject LIKE '%twitch%'").first("n")).toBe(0);
+
+    const broken = (async (input: RequestInfo | URL) => String(input).startsWith("https://id.twitch.tv")
+      ? token.clone() : json({ data: [{ id: "x" }] })) as typeof fetch;
+    await expect(runHourly(igdbEnv(), { ...deps(steam({}), t0 + HOUR_MS), igdbFetch: broken })).rejects.toThrow("twitch: invalid_twitch_page");
+    expect((await day("2026-12-03"))!.twitch_calls).toBe(4);
+  }, 20_000); // Helix requests are paced one a second.
+
+  it("writes one blended snapshot an hour from Steam and IGDB ranks and prunes after 8 days", async () => {
+    await importStoreGames(env.DB, "steam", [{ external_id: "31", name: "Blend Steam" }]);
+    await importIgdbGames(env.DB, [{
+      external_id: "3100", name: "Blend Steam", metadata: { first_release_date: null, genres: [], platforms: [] },
+      external_ids: [{ provider: "steam", external_id: "31" }],
+    }, {
+      external_id: "3200", name: "Console Only", metadata: { first_release_date: null, genres: [], platforms: [] }, external_ids: [],
+    }]);
+    const ids = await env.DB.prepare("SELECT provider, external_id, game_id FROM game_external_ids WHERE external_id IN ('31', '3100', '3200')")
+      .all<{ provider: string; external_id: string; game_id: string }>().then((result) => result.results);
+    const gameOf = (external: string) => ids.find((row) => row.external_id === external)!.game_id;
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES
+        (31, 1, ?1, 0, 500), (32, 1, ?1, 0, 900), (33, 1, ?2, 0, 99999)`).bind(t0, t0 - 2 * DAY_MS),
+      env.DB.prepare(`INSERT INTO global_igdb_popularity VALUES (3100, 3, 1, 1, ?1), (3200, 2, 1, 2, ?1), (3300, 1, 1, 1, ?1),
+        (3200, 1, 1, 1, ?2)`).bind(t0, t0 - 4 * DAY_MS),
+      env.DB.prepare("INSERT INTO global_blend VALUES (?, 1, 'steam:1', NULL, 1, 50)").bind(t0 - 9 * DAY_MS),
+    ]);
+    await runHourly(env, deps(steam({})));
+    const snapshot = () => env.DB.prepare("SELECT at, rank, subject, game_id, steam_appid, score FROM global_blend WHERE at = ? ORDER BY rank")
+      .bind(t0).all().then((result) => result.results);
+    const rows = await snapshot();
+    // Stale Steam samples, stale IGDB reads and unmapped IGDB games count for nothing.
+    expect(rows.map((row) => row.subject)).toEqual([`game:${gameOf("31")}`, "steam:32", `game:${gameOf("3200")}`]);
+    expect(rows[0]).toMatchObject({ game_id: gameOf("3100"), steam_appid: 31 });
+    expect(rows[0].score).toBeCloseTo(0.55 * sourceScore(2, 2000) + 0.15 * 100, 3);
+    expect(rows[2].score).toBeCloseTo(0.15 * sourceScore(2, 500), 3);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend WHERE at < ?").bind(t0 - 8 * DAY_MS).first("n")).toBe(0);
+
+    await env.DB.prepare("UPDATE global_app SET sampled_at = ? WHERE appid = 31").bind(t0 - 2 * DAY_MS).run();
+    await runHourly(env, deps(steam({}), t0 + 30 * 60_000));
+    expect(await snapshot()).toEqual(rows);
+    await runHourly(env, deps(steam({}), t0 + HOUR_MS));
+    expect(await env.DB.prepare("SELECT subject FROM global_blend WHERE at = ? ORDER BY rank").bind(t0 + HOUR_MS).all()
+      .then((result) => result.results.map((row) => row.subject))).toEqual(["steam:32", `game:${gameOf("31")}`, `game:${gameOf("3200")}`]);
   });
 });
