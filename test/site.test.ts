@@ -87,6 +87,8 @@ describe("public site pages", () => {
     const privacy = await (await get("/privacy")).text();
     expect(privacy).toContain("709 Stewart St, Killeen, TX 76541");
     expect(privacy).toContain("Kept up to 3 months.");
+    expect(privacy).toContain("we send Stripe your email address and account ID");
+    expect(privacy).toContain("Usage counters");
   });
 });
 

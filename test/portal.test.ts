@@ -333,7 +333,10 @@ describe("signup and sign-in", () => {
     await pruneSignupTokens(env.DB, now);
     expect(await tokenRow(token)).not.toBeNull();
     await env.DB.prepare("UPDATE signup_tokens SET created_at = ? WHERE token_hash = ?").bind(now - TOKEN_RETENTION_MS - 1, hash).run();
-    await pruneSignupTokens(env.DB, now);
+    // Through the Worker's own cron handler (queue sends stubbed), not only the helper.
+    const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
+    const controller = { cron: "7 * * * *", scheduledTime: now, noRetry() {} } as ScheduledController;
+    await worker.scheduled(controller, { ...env, REFRESH_QUEUE: queue } as WorkerEnv);
     expect(await tokenRow(token)).toBeNull();
     expect(TOKEN_RETENTION_MS).toBe(2 * 24 * 3_600_000);
   });

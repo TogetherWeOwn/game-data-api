@@ -160,10 +160,11 @@ export function privacyPage(): Response {
     <ul>
       <li><strong>Email address</strong>: to send sign-in links and service, security and billing notices. We do not send marketing email. Kept while your account exists.</li>
       <li><strong>Account and keys</strong>: plan, status, limits, key names and the last 4 characters of each key. Keys are stored only as a one-way hash; we cannot show a key again. Kept while your account exists.</li>
-      <li><strong>Sign-in links</strong>: the address, a one-way hash of the link and of a random browser ID. Links expire after 30 minutes; records are deleted after 2 days.</li>
-      <li><strong>Usage records</strong> per key: time, method, route, result, request ID and the Cloudflare location that served it, to enforce limits, prevent abuse and show your usage. Kept up to 3 months.</li>
+      <li><strong>Sign-in links</strong>: the address, a one-way hash of the link and of a random browser ID. Links expire after 30 minutes; records are deleted from our database after 2 days (database backups keep them up to 30 days longer).</li>
+      <li><strong>Usage counters</strong>: requests per key in the current minute and per account in the current month, to enforce your plan's limits. They reset each minute and each month.</li>
+      <li><strong>Usage records</strong> for each request: account and key ID, time, method, route, result and HTTP status, request ID, response time, whether it counted toward your quota, and the Cloudflare location that served it, to show your usage and detect abuse. Kept up to 3 months.</li>
       <li><strong>IP address</strong>: used briefly to rate-limit sign-up and requests. We do not store it in our database; Cloudflare's logs, including our Worker request logs, may hold it for up to 7 days.</li>
-      <li><strong>Billing</strong>: Stripe handles payment. We keep the Stripe customer and subscription IDs, never card details. Stripe uses your payment details under its own privacy policy (<a href="https://stripe.com/privacy">stripe.com/privacy</a>). Billing records are kept as long as tax law requires (normally 7 years).</li>
+      <li><strong>Billing</strong>: Stripe handles payment. When you start a checkout we send Stripe your email address and account ID to set up your Stripe customer. We keep the Stripe customer and subscription IDs and a record of each checkout and billing event, never card details. Stripe uses your payment details under its own privacy policy (<a href="https://stripe.com/privacy">stripe.com/privacy</a>). Billing records are kept while your account exists, then as long as tax law requires (normally 7 years).</li>
     </ul>
     <h2>Cookies</h2>
     <p>Two strictly necessary cookies, set only during sign-up and sign-in: one protects the form against forged requests, one ties a sign-in link to the browser that asked for it. Both expire after 1 hour. No analytics or advertising cookies.</p>
