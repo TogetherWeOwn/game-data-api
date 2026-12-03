@@ -111,7 +111,7 @@ function pagesOf(region: Region, sweep: SweepKind, listing: Listing, last: numbe
  * past that its tail is an anomaly.
  */
 export function parseListingPage(html: string, region: Region, sweep: SweepKind, listing: Listing, page: number, entry: PlanEntry): ParseResult & { next: PlanEntry[] } {
-  if (!html.includes(`/${locale(region)}/`)) throw new Error("nuuvem page without the region's store links");
+  if (!html.includes(`/${locale(region)}/`)) throw new FetchFailure("nuuvem page without the region's store links", true);
   const { cards, ...parsed } = parseCards(html, region);
   // A later page exists only because page 1 linked it, and the promo listing is never empty: no
   // cards there is a block or a broken render. A publisher's page 1 may be empty in a region.
@@ -136,7 +136,7 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
     const all = publishers(html);
     const position = listing.kind === "index" ? -1 : all.indexOf(listing.publisher);
     const chained = listing.kind === "index" ? all.slice(0, CHAINS) : position >= 0 ? all.slice(position + CHAINS, position + CHAINS + 1) : [];
-    if (listing.kind === "index" && all.length < 100) throw new Error(`nuuvem catalog with only ${all.length} publishers`);
+    if (listing.kind === "index" && all.length < 100) throw new FetchFailure(`nuuvem catalog with only ${all.length} publishers`, true);
     next.push(...chained.map((publisher) => listingEntry(region, sweep, { kind: "publisher", publisher }, 1)));
   }
   return { ...parsed, next };
