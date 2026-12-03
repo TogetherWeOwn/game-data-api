@@ -6,6 +6,7 @@ import type { BaseContext, Route } from "./routes";
 import {
   browserId,
   checkFormOrigin,
+  clientNetworkHash,
   createSignupToken,
   formNonce,
   gateSignup,
@@ -72,8 +73,8 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         return withNonce((nonce) => signupPage({ plan, open: true, nonce, status: 400, error: "Enter a valid email address.", email: typed }));
       }
       const browser = browserId(c.request);
-      const ip = c.request.headers.get("CF-Connecting-IP");
-      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), ip);
+      const network = await clientNetworkHash(c.env, c.request.headers.get("CF-Connecting-IP"));
+      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), network);
       // The token rides in the fragment: browsers never send it, so no log records it.
       const link = `${c.url.origin}/signup/verify#token=${token}`;
       if (delivery === "email") await sendSignupEmail(c.env, email, link, token);

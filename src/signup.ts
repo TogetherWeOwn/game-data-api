@@ -15,13 +15,35 @@ export const TOKEN_TTL_MS = 30 * 60_000;
 /** Links per email address per hour. */
 export const LINKS_PER_EMAIL_PER_HOUR = 3;
 /**
- * Links per deployment per day for addresses with no account yet: caps email spend and bulk
- * abuse. Sign-in links for existing accounts neither count nor are refused by it, so filling
+ * Links per deployment per day for addresses with no account when the link was issued: caps
+ * email spend and bulk abuse. Sign-in links neither count nor are refused by it, so filling
  * it cannot lock customers out.
  */
 export const LINKS_PER_DAY = 500;
-/** New-account links per client IP per day, so one source cannot spend the daily cap. */
-export const NEW_LINKS_PER_IP_PER_DAY = 20;
+/** Links per client network (IPv4 address or IPv6 /64) per day, so one source cannot spend the daily cap. */
+export const LINKS_PER_NETWORK_PER_DAY = 20;
+
+/** The client's network: an IPv4 address, or the /64 of an IPv6 one; `unknown` without the header. */
+export function clientNetworkOf(ip: string | null): string {
+  if (ip === null || ip === "") return "unknown";
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const left = head === "" ? [] : head.split(":");
+  const right = tail === "" ? [] : tail.split(":");
+  const groups = ip.includes("::") ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/**
+ * Keyed hash of the client's network for the per-network cap: an HMAC under a key derived from
+ * the Worker's admin secret, so a database copy cannot be matched against the IPv4 space.
+ */
+export async function clientNetworkHash(env: WorkerEnv, ip: string | null): Promise<string> {
+  const material = new TextEncoder().encode(`gda-signup-network:${env.ADMIN_TOKEN_SHA256 ?? "local"}`);
+  const key = await crypto.subtle.importKey("raw", material, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(clientNetworkOf(ip))));
+  return [...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 const TOKEN_RETENTION_MS = 2 * 24 * 3_600_000;
 const MAX_FORM_BYTES = 4 * 1024;
 export const CSRF_COOKIE = "__Host-gda_form";
@@ -144,32 +166,30 @@ export async function createSignupToken(
   delivery: Delivery,
   browser: string,
   now: number,
-  ip: string | null = null,
+  clientNetwork: string,
 ): Promise<string> {
   const token = randomToken();
-  const ipHash = ip === null ? null : await sha256Hex(ip);
-  // Addresses with an account (sign-in) are exempt from the shared and per-IP caps; the
-  // per-address cap still applies to every link.
-  const newAddress = `NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`;
+  // Sign-in links (an account has this address) are exempt from the shared daily cap only;
+  // the per-address and per-network caps apply to every link, so their answers don't reveal
+  // whether an address has an account.
+  const hasAccount = `EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`;
   const [, insert] = await db.batch([
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
       .prepare(
-        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash)
-         SELECT ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${newAddress} THEN ? END
+        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash, new_account)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${hasAccount} THEN 0 ELSE 1 END
          WHERE (SELECT count(*) FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?) < ?
-           AND (NOT ${newAddress} OR (
-             (SELECT count(*) FROM signup_tokens t WHERE t.created_at > ?
-                AND NOT EXISTS (SELECT 1 FROM accounts a WHERE lower(a.email) = lower(t.email))) < ?
-             AND (? IS NULL OR (SELECT count(*) FROM signup_tokens WHERE ip_hash = ? AND created_at > ?) < ?)))`,
+           AND (SELECT count(*) FROM signup_tokens WHERE ip_hash = ? AND created_at > ?) < ?
+           AND (${hasAccount} OR (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND created_at > ?) < ?)`,
       )
       .bind(
-        await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser),
-        email, ipHash,
+        await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser), clientNetwork,
+        email,
         email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR,
+        clientNetwork, now - 86_400_000, LINKS_PER_NETWORK_PER_DAY,
         email,
         now - 86_400_000, LINKS_PER_DAY,
-        ipHash, ipHash, now - 86_400_000, NEW_LINKS_PER_IP_PER_DAY,
       ),
   ]);
   if (insert.meta.changes === 1) return token;
@@ -180,14 +200,12 @@ export async function createSignupToken(
   if ((recent ?? 0) >= LINKS_PER_EMAIL_PER_HOUR) {
     throw new HttpError(429, "too_many_links", "Too many links were requested for this address. Try again in an hour.", { "Retry-After": "3600" });
   }
-  if (ipHash !== null) {
-    const fromIp = await db
-      .prepare("SELECT count(*) AS n FROM signup_tokens WHERE ip_hash = ? AND created_at > ?")
-      .bind(ipHash, now - 86_400_000)
-      .first<number>("n");
-    if ((fromIp ?? 0) >= NEW_LINKS_PER_IP_PER_DAY) {
-      throw new HttpError(429, "too_many_signups", "Too many signups from this network today. Try again tomorrow or contact us.", { "Retry-After": "3600" });
-    }
+  const fromNetwork = await db
+    .prepare("SELECT count(*) AS n FROM signup_tokens WHERE ip_hash = ? AND created_at > ?")
+    .bind(clientNetwork, now - 86_400_000)
+    .first<number>("n");
+  if ((fromNetwork ?? 0) >= LINKS_PER_NETWORK_PER_DAY) {
+    throw new HttpError(429, "too_many_signups", "Too many links were requested from this network today. Try again tomorrow or contact us.", { "Retry-After": "3600" });
   }
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
 }

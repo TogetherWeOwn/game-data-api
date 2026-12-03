@@ -5,7 +5,7 @@ import { MAX_ACTIVE_KEYS } from "../src/accounts";
 import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
-import { LINKS_PER_DAY, NEW_LINKS_PER_IP_PER_DAY, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
+import { LINKS_PER_DAY, LINKS_PER_NETWORK_PER_DAY, clientNetworkOf, normalizeEmail, signupDelivery, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 
 const origin = "https://game-data-api.test";
@@ -15,8 +15,8 @@ beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 });
 
-// Every test request comes from the same local client IP: start each test with a fresh
-// per-IP signup count (the per-IP cap has its own test).
+// Every test request comes from the same local client: start each test with a fresh
+// per-network signup count (the per-network cap has its own tests).
 beforeEach(async () => {
   await env.DB.prepare("UPDATE signup_tokens SET ip_hash = NULL").run();
 });
@@ -352,18 +352,39 @@ describe("signup and sign-in", () => {
     }
   });
 
-  it("caps new-account links per client IP per day, but not sign-in links", async () => {
+  it("caps links per client network per day, sign-in links included, and leaves other networks alone", async () => {
     const ip = { "CF-Connecting-IP": `203.0.113.${Math.floor(Math.random() * 250) + 1}` };
-    const statuses = [];
-    for (let i = 0; i <= NEW_LINKS_PER_IP_PER_DAY; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, {}, ip)).status);
-    expect(statuses.filter((status) => status === 200)).toHaveLength(NEW_LINKS_PER_IP_PER_DAY);
-    expect(statuses.at(-1)).toBe(429);
     const existing = uniqueEmail();
-    await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, created_at, updated_at) VALUES (?1, 'ip test', ?2, 'free', ?3, ?3)")
-      .bind(`acct_ip${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
+    await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, created_at, updated_at) VALUES (?1, 'net test', ?2, 'free', ?3, ?3)")
+      .bind(`acct_net${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
       .run();
+    const statuses = [];
+    for (let i = 0; i < LINKS_PER_NETWORK_PER_DAY - 1; i += 1) statuses.push((await postSignup({ email: uniqueEmail() }, {}, ip)).status);
+    expect(statuses.every((status) => status === 200)).toBe(true);
+    // A sign-in link spends the network's last slot like any other link...
     expect((await postSignup({ email: existing }, {}, ip)).status).toBe(200);
+    // ...so a new address and a sign-in now get the same answer (no account enumeration).
+    const refused = await postSignup({ email: uniqueEmail() }, {}, ip);
+    expect(refused.status).toBe(429);
+    expect((await postSignup({ email: existing }, {}, ip)).status).toBe(429);
     expect((await postSignup({ email: uniqueEmail() }, {}, { "CF-Connecting-IP": "198.51.100.7" })).status).toBe(200);
+  });
+
+  it("counts an IPv6 /64 as one network and a missing address as one shared network", () => {
+    expect(clientNetworkOf("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
+    expect(clientNetworkOf("2001:0db8:0001:0002:ffff:ffff:ffff:ffff")).toBe("2001:db8:1:2::/64");
+    expect(clientNetworkOf("2001:db8::5")).toBe("2001:db8:0:0::/64");
+    expect(clientNetworkOf("::1")).toBe("0:0:0:0::/64");
+    expect(clientNetworkOf("203.0.113.9")).toBe("203.0.113.9");
+    expect(clientNetworkOf(null)).toBe("unknown");
+  });
+
+  it("counts a link toward the shared daily cap by what it was when issued", async () => {
+    const email = uniqueEmail();
+    await postSignup({ email });
+    const row = await env.DB.prepare("SELECT new_account, ip_hash FROM signup_tokens WHERE email = ?").bind(email).first<{ new_account: number; ip_hash: string }>();
+    expect(row?.new_account).toBe(1);
+    expect(row?.ip_hash).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("rate limits signup posts per IP", async () => {
