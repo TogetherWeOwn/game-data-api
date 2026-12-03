@@ -11,7 +11,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Store | CheapShark | ITAD | gg.deals | Store id | Status |
 |---|---|---|---|---|---|
 | AllYouPlay | yes | yes | yes | `allyouplay` | have |
-| Amazon (PC digital) | inactive |  | yes | `amazon` | queue STORES-D |
+| Amazon (PC digital) | inactive |  | yes | `amazon` | not built: see "No adapter yet" |
 | Battle.net (Blizzard Shop) | inactive | yes | yes | `battlenet` | have |
 | Discover Games Store |  |  | yes | `discover` | have |
 | DLGamer | inactive | yes |  | `dlgamer` | no route³ |
@@ -19,7 +19,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | EA app / EA Store (was Origin) | inactive | yes | yes | `ea` | have |
 | Epic Games Store | yes | yes | yes | `epic` | have |
 | Fanatical | yes | yes | yes | `fanatical` | have |
-| FireFlower Games |  | yes |  | `fireflower` | queue STORES-D |
+| FireFlower Games |  | yes |  | `fireflower` | not built: see "No adapter yet" |
 | Fortuna Digital |  | yes | yes | `fortuna` | have |
 | 2Game | inactive |  |  | `2game` | have |
 | GameBillet | yes | yes | yes | `gamebillet` | have (USD only; timed sales and full prices¹³) |
@@ -29,7 +29,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Gamesplanet FR |  | yes | yes | `gamesplanet` | have |
 | Gamesplanet UK |  | yes | yes | `gamesplanet` | have |
 | Gamesplanet US | yes¹ | yes | yes | `gamesplanet` | have |
-| Gamesporium |  | yes | yes | `gamesporium` | queue STORES-D |
+| Gamesporium |  | yes | yes | `gamesporium` | have |
 | GameStop (PC digital) | inactive |  | yes | `gamestop` | **unassigned** |
 | GOG | yes | yes | yes | `gog` | have |
 | Green Man Gaming | yes | yes | yes | `gmg` | have |
@@ -46,13 +46,13 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | PlayerLand |  | yes | yes | `playerland` | no route⁶ |
 | PlayStation Store |  |  | yes | `psn` | have |
 | Playsum |  | yes | yes | `playsum` | no route⁷ |
-| Rockstar Store |  |  | yes | `rockstar` | queue STORES-D |
+| Rockstar Store |  |  | yes | `rockstar` | not built: see "No adapter yet" |
 | Startselect |  |  | yes | `startselect` | **unassigned** |
 | Steam | yes | yes | yes | `steam` | have |
 | Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
 | WinGameStore | yes | yes | yes | `wingamestore` | have (USD only¹¹) |
-| Zapagames |  | yes | yes | `zapagames` | queue STORES-D |
-| ZOOM Platform |  | yes |  | `zoom` | queue STORES-D |
+| Zapagames |  | yes | yes | `zapagames` | not built: see "No adapter yet" |
+| ZOOM Platform |  | yes |  | `zoom` | have |
 
 ¹ CheapShark lists Gamesplanet as a single store; the four regional Gamesplanet storefronts are separate rows here, as ITAD and gg.deals list them. They are one store id, `gamesplanet`, with regions `us`, `gb`, `de` and `fr`.
 
@@ -81,6 +81,20 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 ¹³ GameBillet (checked 2026-12-03) answers our server only with a Cloudflare challenge and has no feed or search JSON, so its public pages are scraped through the home line (`page-read`, caller `game-data-api:PRICE-GAMEBILLET`), which it prices in USD ("ACTIVATES IN US"). Listing cards show neither the regular price nor where a key activates, so every card is a change signal for its product page, which shows the activation region, the regular price, and a UTC end for timed sales. A product page that redirects elsewhere is treated as missing. Untimed discounts (a standing -15% to -17%, about 4 in 10 discounted products) publish only the sale price and a percentage, so those products are not priced until the store shows a regular price (as for DLGamer³).
 
 **Unassigned:** Startselect and GameStop are official on gg.deals but are in no queue row yet.
+
+## No adapter yet
+
+Official stores checked for a route and not built yet (STORES-D, 2026-12-03). Each needs the route named here; none of them is a keyshop.
+
+- **Zapagames** (`zapagames`): OpenCart shop. Cloudflare challenges our server, and it has no JSON, feed or sitemap (the OpenCart feed routes answer empty). The only route is an HTML scrape of its category pages on the home line: ~134 pages for ~2,000 products, with prices in the currency the session's country picks (USD on the home line). This is the largest of these by deals (~1,650 on sale).
+- **FireFlower Games** (`fireflower`): WordPress with Easy Digital Downloads. Cloudflare challenges our server, and the EDD and WooCommerce APIs answer 404. The only route is an HTML scrape of its ~250 product listing on the home line.
+- **Rockstar Store** (`rockstar`): Next.js store whose page data prices ~10 PC products in the visitor's country only, chosen by IP. Query, cookie and locale overrides were all ignored, so only the home line's own country can be read. Every product is also sold on Steam and Epic.
+- **Amazon (PC digital)** (`amazon`): the Product Advertising API needs an Associates account and its licence allows website use only, not the paid API (legal doc, limit 6). Scraping amazon.com search and product pages on the home line is the remaining route and needs its own design (anti-bot pages, mixed sellers, physical vs digital).
+
+Partial coverage in built adapters:
+- **Discover Games** reads EUR only: its listing converts other currencies by exchange rate, so USD/GBP/BRL/CAD prices need one product read each (per-country SKUs).
+- **ZOOM Platform** reads its public front-page and sale-event lists: 432 of ~950 products. Its full search needs a session (Laravel CSRF).
+- **Gamesporium** reads Germany's EUR variant: other countries' variants are EUR amounts converted at checkout.
 
 ## Excluded
 

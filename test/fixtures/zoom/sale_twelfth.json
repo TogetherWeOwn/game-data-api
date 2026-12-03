@@ -1,0 +1,120 @@
+[
+ {
+  "title": "Essentials",
+  "products": [
+   {
+    "price": 5.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "duke-nukem-3d-atomic-edition",
+    "name": "Duke Nukem 3D: Atomic Edition (Plus ZOOM Platform Extras)",
+    "id": "8608bd73-c533-46da-9787-2b50a289fd59"
+   },
+   {
+    "price": 5.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "duke-nukem-manhattan-project",
+    "name": "Duke Nukem: Manhattan Project - Enhanced Edition",
+    "id": "e87704e6-e558-4605-8981-89a7914742e0"
+   },
+   {
+    "price": 3.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "duke-nukem-2",
+    "name": "Duke Nukem II",
+    "id": "1e8ca76a-d17c-48b7-ab1d-4ad8230f7def"
+   },
+   {
+    "price": 3.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "duke-nukem-1",
+    "name": "Duke Nukem I",
+    "id": "56fdd1d0-9019-416f-a09b-63efd31b529e"
+   }
+  ]
+ },
+ {
+  "title": "ZOOM-Infused",
+  "products": [
+   {
+    "price": 9.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "a-vampyre-story",
+    "name": "A Vampyre Story: Super Digital Deluxe Edition",
+    "id": "8e4ff9e4-1621-47d0-972c-a5481161c7ff"
+   },
+   {
+    "price": 14.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "alekhines-gun",
+    "name": "Alekhine's Gun",
+    "id": "86b63fbd-0b0b-4246-8b21-2113af197c43"
+   },
+   {
+    "price": 9.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "aliens-vs-predator-gold-edition",
+    "name": "Aliens Versus Predator - Gold Edition",
+    "id": "d1bfca03-ff97-435a-ad88-51eabe969a70"
+   },
+   {
+    "price": 5.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "commandos-strike-force",
+    "name": "Commandos: Strike Force",
+    "id": "fa36b243-476d-4320-9de7-d544fd4575ae"
+   },
+   {
+    "price": 5.99,
+    "onsale": false,
+    "sale_price": 0,
+    "sale_percentage": 100,
+    "free": false,
+    "sales_allowed": true,
+    "coming_soon": false,
+    "slug": "duke-nukem-3d-atomic-edition",
+    "name": "Duke Nukem 3D: Atomic Edition (Plus ZOOM Platform Extras)",
+    "id": "8608bd73-c533-46da-9787-2b50a289fd59"
+   }
+  ]
+ }
+]

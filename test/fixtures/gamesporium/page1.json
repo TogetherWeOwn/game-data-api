@@ -1,0 +1,253 @@
+{
+ "products": [
+  {
+   "id": 16751283372423,
+   "title": "Edge of Memories - Deluxe Edition",
+   "handle": "edge-of-memories-deluxe-edition",
+   "product_type": "Game",
+   "tags": [
+    "Catalog"
+   ],
+   "variants": [
+    {
+     "id": 68373833220487,
+     "title": "eu",
+     "option1": "eu",
+     "price": "40.49",
+     "compare_at_price": "44.99",
+     "available": false
+    },
+    {
+     "id": 68373833679239,
+     "title": "DE",
+     "option1": "DE",
+     "price": "40.49",
+     "compare_at_price": "44.99",
+     "available": true
+    },
+    {
+     "id": 68373835055495,
+     "title": "US",
+     "option1": "US",
+     "price": "37.44",
+     "compare_at_price": "41.60",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 16751024603527,
+   "title": "Edge of Memories",
+   "handle": "edge-of-memories",
+   "product_type": "Game",
+   "tags": [
+    "Catalog",
+    "RPG",
+    "Single-player"
+   ],
+   "variants": [
+    {
+     "id": 68372833862023,
+     "title": "eu",
+     "option1": "eu",
+     "price": "31.49",
+     "compare_at_price": "34.99",
+     "available": false
+    },
+    {
+     "id": 68372834320775,
+     "title": "DE",
+     "option1": "DE",
+     "price": "31.49",
+     "compare_at_price": "34.99",
+     "available": true
+    },
+    {
+     "id": 68372835697031,
+     "title": "US",
+     "option1": "US",
+     "price": "29.12",
+     "compare_at_price": "32.36",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 16756137099655,
+   "title": "The Tenants",
+   "handle": "the-tenants",
+   "product_type": "Game",
+   "tags": [
+    "Captions available",
+    "Casual",
+    "Catalog",
+    "Family Sharing",
+    "Indie",
+    "Simulation",
+    "Single-player",
+    "Steam Achievements",
+    "Steam Cloud",
+    "Steam Trading Cards",
+    "Steam Workshop"
+   ],
+   "variants": [
+    {
+     "id": 68389481906567,
+     "title": "eu",
+     "option1": "eu",
+     "price": "18.68",
+     "compare_at_price": null,
+     "available": false
+    },
+    {
+     "id": 68390246252935,
+     "title": "DE",
+     "option1": "DE",
+     "price": "18.68",
+     "compare_at_price": null,
+     "available": true
+    },
+    {
+     "id": 68390247629191,
+     "title": "US",
+     "option1": "US",
+     "price": "18.45",
+     "compare_at_price": null,
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 16756215251335,
+   "title": "Hotel Galactic",
+   "handle": "hotel-galactic",
+   "product_type": "Game",
+   "tags": [
+    "Casual",
+    "Catalog",
+    "Custom Volume Controls",
+    "DualSense Controller Support",
+    "DualShock Controller Support",
+    "Early Access",
+    "Family Sharing",
+    "Full controller support",
+    "Indie",
+    "Playable without Timed Input",
+    "Save Anytime",
+    "Simulation",
+    "Single-player",
+    "Stats",
+    "Steam Achievements",
+    "Steam Cloud",
+    "Stereo Sound"
+   ],
+   "variants": [
+    {
+     "id": 68389901992327,
+     "title": "eu",
+     "option1": "eu",
+     "price": "33.99",
+     "compare_at_price": null,
+     "available": false
+    },
+    {
+     "id": 68390244352391,
+     "title": "DE",
+     "option1": "DE",
+     "price": "33.99",
+     "compare_at_price": null,
+     "available": true
+    },
+    {
+     "id": 68390245728647,
+     "title": "US",
+     "option1": "US",
+     "price": "32.30",
+     "compare_at_price": null,
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 16685285474695,
+   "title": "Graveyard Keeper 2",
+   "handle": "graveyard-keeper-2",
+   "product_type": "Game",
+   "tags": [
+    "Adventure",
+    "Catalog",
+    "Custom Volume Controls",
+    "DualSense Controller Support",
+    "DualShock Controller Support",
+    "Family Sharing",
+    "Full controller support",
+    "Playable without Timed Input",
+    "RPG",
+    "Simulation",
+    "Single-player",
+    "Steam Achievements",
+    "Steam Cloud",
+    "Steam Trading Cards",
+    "Stereo Sound"
+   ],
+   "variants": [
+    {
+     "id": 67871992775047,
+     "title": "eu",
+     "option1": "eu",
+     "price": "21.24",
+     "compare_at_price": "24.99",
+     "available": false
+    }
+   ]
+  },
+  {
+   "id": 16725704212871,
+   "title": "Disney Dreamlight Valley \u2014 Wishblossom Ranch Edition",
+   "handle": "disney-dreamlight-valley-wishblossom-ranch-edition",
+   "product_type": "Game",
+   "tags": [
+    "Action",
+    "Adventure",
+    "Casual",
+    "Catalog",
+    "DLC",
+    "Downloadable Content",
+    "DualSense Controller Support",
+    "DualShock Controller Support",
+    "Full controller support",
+    "In-App Purchases",
+    "Multi-player",
+    "RPG",
+    "Simulation",
+    "Single-player"
+   ],
+   "variants": [
+    {
+     "id": 68273047044487,
+     "title": "eu",
+     "option1": "eu",
+     "price": "59.99",
+     "compare_at_price": null,
+     "available": false
+    },
+    {
+     "id": 68273051402631,
+     "title": "DE",
+     "option1": "DE",
+     "price": "59.99",
+     "compare_at_price": null,
+     "available": false
+    },
+    {
+     "id": 68273052713351,
+     "title": "US",
+     "option1": "US",
+     "price": "59.99",
+     "compare_at_price": null,
+     "available": false
+    }
+   ]
+  }
+ ]
+}

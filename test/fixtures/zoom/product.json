@@ -1,0 +1,14 @@
+{
+ "product": {
+  "price": 5.99,
+  "onsale": false,
+  "sale_price": 0,
+  "sale_percentage": 100,
+  "free": false,
+  "sales_allowed": true,
+  "coming_soon": false,
+  "slug": "duke-nukem-3d-atomic-edition",
+  "name": "Duke Nukem 3D: Atomic Edition (Plus ZOOM Platform Extras)",
+  "id": "8608bd73-c533-46da-9787-2b50a289fd59"
+ }
+}

@@ -1,4 +1,4 @@
-export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve"] as const;
+export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve", "gamesporium", "zoom"] as const;
 /** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
 export const STORE_LINKED_PROVIDERS = ["humble", "fanatical", "allyouplay", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg"] as const;
 export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
@@ -11,7 +11,7 @@ export function isStoreLinkedProvider(value: string): value is StoreLinkedProvid
  * Resellers linked by the Steam app id or title they list (src/catalog/resellerlinks.ts), never
  * from IGDB.
  */
-export const RESELLER_LINKED_PROVIDERS = ["gmg", "2game", "dreamgame", "gamesplanet", "indiegala", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve"] as const;
+export const RESELLER_LINKED_PROVIDERS = ["gmg", "2game", "dreamgame", "gamesplanet", "indiegala", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve", "gamesporium", "zoom"] as const;
 export type ResellerLinkedProvider = (typeof RESELLER_LINKED_PROVIDERS)[number];
 
 export function isResellerLinkedProvider(value: string): value is ResellerLinkedProvider {
@@ -59,6 +59,9 @@ export function normalizeExternalId(provider: Provider, value: unknown): string 
   if (provider === "igdb" || provider === "steam" || provider === "gog") {
     return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
   }
+  // Shopify handles keep the title's symbols ("darkest-dungeon®-the-crimson-court") and run to
+  // 255 characters: the same rule as GAMESPORIUM_PRODUCT_ID, so every priced product can link.
+  if (provider === "gamesporium") return /^[^\s/?#%]{1,255}$/u.test(trimmed) ? trimmed : null;
   return /^[\w][\w.:/-]{0,199}$/.test(trimmed) ? trimmed : null;
 }
 
