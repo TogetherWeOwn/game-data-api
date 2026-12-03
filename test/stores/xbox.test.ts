@@ -68,6 +68,27 @@ describe("Xbox emerald plan", () => {
     expect(nextContinuation(token({ HasMore: true, SkipCount: 50.5, TotalCount: 2769 }), 1, 25)).toBe("invalid");
   });
 
+  it("fails a full page that lost its continuation, and a token with an impossible total", () => {
+    const summaries = Array.from({ length: 25 }, (_, i) => ({
+      ...saleUs.productSummaries[1],
+      productId: `9ZZZZZZZZZ${String(i).padStart(2, "0")}`,
+    }));
+    const full = (encodedCT?: string) =>
+      JSON.stringify({
+        channels: { BROWSE: { products: summaries.map((s) => ({ productId: s.productId })), totalItems: 2769, encodedCT } },
+        productSummaries: summaries,
+      });
+    expect(() => xboxAdapter.parseHotListing(full(undefined), US, emeraldBrowseEntry("sale", US))).toThrow(
+      expect.objectContaining({ signal: "broken_continuation_invalid" }),
+    );
+    expect(() =>
+      xboxAdapter.parseHotListing(full(token({ HasMore: true, SkipCount: 25, TotalCount: -1 })), US, emeraldBrowseEntry("sale", US)),
+    ).toThrow(expect.objectContaining({ signal: "broken_continuation_invalid" }));
+    // A short last page with no continuation is the normal end.
+    const last = emeraldBrowseEntry("sale", US, { page: 110, token: token({ HasMore: true, SkipCount: 2750, TotalCount: 2769 }) });
+    expect(xboxAdapter.parseHotListing(JSON.stringify({ ...saleUs, channels: { BROWSE: { ...saleUs.channels.BROWSE, encodedCT: undefined } } }), US, last).next).toBeUndefined();
+  });
+
   it("fails the page, as broken, at the page cap or on a continuation it cannot follow", () => {
     const ct = token({ HasMore: true, SkipCount: 10_100, TotalCount: 50_000 });
     expect(nextContinuation(ct, EMERALD_MAX_PAGES - 1, 10_000)).toBe("page_cap");
@@ -139,6 +160,9 @@ describe("Xbox emerald parse", () => {
     expect(parseEmeraldDate(undefined)).toBeUndefined();
     expect(parseEmeraldDate("02/30/2026 10:00:00")).toBeUndefined();
     expect(parseEmeraldDate("13/01/2026 10:00:00")).toBeUndefined();
+    // Only the real 9998 sentinel means "no end"; impossible or other far-future dates are unknown.
+    expect(parseEmeraldDate("02/30/9998 00:00:00")).toBeUndefined();
+    expect(parseEmeraldDate("12/30/9999 00:00:00")).toBeUndefined();
   });
 
   it("leaves the sale end out when emerald's date is missing, so a known end is kept", () => {
@@ -148,6 +172,20 @@ describe("Xbox emerald parse", () => {
     const offer = parseEmeraldBrowse(JSON.stringify(body), US).offers.find((o) => o.productId === first.productId);
     expect(offer).toMatchObject({ status: "priced" });
     expect(offer).not.toHaveProperty("saleEndsAt");
+  });
+
+  it("rejects summaries with a malformed id or an unreadable eligibility", () => {
+    const [first, second, ...rest] = saleUs.productSummaries;
+    const purchaseable = first.specificPrices.purchaseable.map((p) => ({ ...p, eligibilityInfo: {} }));
+    const body = {
+      ...saleUs,
+      productSummaries: [{ ...second, productId: "not-an-id" }, { ...first, specificPrices: { ...first.specificPrices, purchaseable } }, ...rest],
+    };
+    const page = parseEmeraldBrowse(JSON.stringify(body), US);
+    expect(page.rejected).toEqual([
+      { productId: "?", reason: "malformed_summary" },
+      { productId: first.productId, reason: "malformed_prices" },
+    ]);
   });
 
   it("counts malformed summaries and price entries as rejections, never as unavailable", () => {
@@ -215,6 +253,16 @@ describe("Xbox displaycatalog (canary cross-check)", () => {
     const result = parseDisplayCatalog(JSON.stringify({ Products: [madden, { ProductKind: "Game" }] }), ["9NJ6F163VF8C", "9PN8DW2WTFF8"], US);
     expect(result.offers).toEqual([]);
     expect(result.rejected.map((r) => r.reason)).toEqual(["malformed_body", "malformed_body"]);
+  });
+
+  it("rejects the whole batch when a record carries an empty or malformed id", () => {
+    const madden = catalogUs.Products.find((p) => p.ProductId === "9NJ6F163VF8C");
+    for (const ProductId of ["", "9nj6f163vf8c", "NOT-AN-ID"]) {
+      const body = JSON.stringify({ Products: [madden, { ...madden, ProductId }] });
+      const result = parseDisplayCatalog(body, ["9NJ6F163VF8C", "9PN8DW2WTFF8"], US);
+      expect(result.offers, ProductId).toEqual([]);
+      expect(result.rejected.map((r) => r.reason)).toEqual(["malformed_body", "malformed_body"]);
+    }
   });
 
   it("rejects actions that are not strings", () => {

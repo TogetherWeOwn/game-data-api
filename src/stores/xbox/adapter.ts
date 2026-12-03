@@ -55,7 +55,9 @@ export const xboxAdapter = {
     // Each page queues the next from the continuation it returned (see plan.ts).
     const sentSkip = entrySkip(entry);
     const continuation =
-      position === null || sentSkip === null ? null : nextContinuation(page.continuation, position.page, sentSkip);
+      position === null || sentSkip === null
+        ? null
+        : nextContinuation(page.continuation, position.page, sentSkip, { returned: page.productIds.length, total: page.total });
     if (continuation === "page_cap" || continuation === "invalid") {
       // The sweep cannot finish: fail this page so the runner records it and alerts (a `broken_`
       // signal is not retried), instead of reporting a truncated sweep as a good one.

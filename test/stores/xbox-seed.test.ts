@@ -92,7 +92,8 @@ describe("Xbox seed", () => {
     expect(manifest.productIds).toContain("9MV3MNP9K5VD");
     expect(manifest.sources).toEqual([
       { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-0.xml.gz", pages: 1, added: half + 3 },
-      { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz", pages: 1, added: half * 2 },
+      // Shard 1 repeats shard 0's synthetic ids, so it adds only the ones after them.
+      { listing: "https://www.xbox.com/sitemap/pdp-en-US-sitemap-1.xml.gz", pages: 1, added: half },
     ]);
     expect(await env.DATA.head("manifests/xbox/2026-12-03.json")).not.toBeNull();
   });
@@ -163,6 +164,22 @@ describe("Xbox seed", () => {
     expect(result).toMatchObject({ result: "failed", signal: "shard_missing" });
   });
 
+  it("records a connection dropped mid-body as a block, and a bad gzip as a plain failure", async () => {
+    const drops = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x1f, 0x8b]));
+          controller.error(new Error("connection reset"));
+        },
+      });
+    const scanner = new SitemapIdScanner();
+    await expect(scanSitemap(drops(), scanner)).rejects.toMatchObject({ signal: "body_read_error", blocked: true });
+    await expect(scanSitemap(new Response("not gzip at all").body!, scanner)).rejects.toMatchObject({
+      signal: "sitemap_unreadable",
+      blocked: false,
+    });
+  });
+
   it("records a blocked read as a store block, then waits out the back-off", async () => {
     const blocked = await seedXboxFromSitemaps(env, async () => new Response("slow down", { status: 429 }), () => Date.UTC(2026, 11, 9));
     expect(blocked).toMatchObject({ result: "failed", signal: "http_429" });
@@ -179,5 +196,12 @@ describe("Xbox seed", () => {
     );
     expect(skipped).toEqual({ result: "skipped", reason: "store_backing_off" });
     expect(calls).toBe(0);
+  });
+
+  it("records a redirect (a challenge page) as a store block", async () => {
+    const now = Date.UTC(2026, 11, 20);
+    const result = await seedXboxFromSitemaps(env, async () => new Response(null, { status: 302, headers: { location: "/challenge" } }), () => now);
+    expect(result).toMatchObject({ result: "failed", signal: "http_302" });
+    expect(isBackingOff(await getStoreHealth(env.DB, "xbox"), now + 1)).toBe(true);
   });
 });

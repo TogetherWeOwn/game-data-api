@@ -69,7 +69,9 @@ async function fetchOk(fetcher: Fetcher, url: string): Promise<Response> {
   }
   if (response.status !== 200) {
     await response.body?.cancel();
-    const blocked = response.status === 403 || response.status === 429 || response.status >= 500;
+    // As the engine reads stores: a redirect (a challenge or login page) is a block too.
+    const blocked =
+      response.status === 403 || response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400);
     throw new FetchFailure(`http_${response.status}`, blocked);
   }
   return response;
@@ -113,8 +115,44 @@ async function readIndex(fetcher: Fetcher): Promise<string[]> {
   }
 }
 
-/** Streams one gzipped sitemap into the scanner without holding the XML in memory. */
+/**
+ * Streams one gzipped sitemap into the scanner without holding the XML in memory. A connection
+ * that drops mid-body is a blocked `body_read_error` (as the engine reads stores); a body that
+ * arrives whole but is not gzip or XML is `sitemap_unreadable`, which is not a block.
+ */
 export async function scanSitemap(body: ReadableStream<Uint8Array>, scanner: SitemapIdScanner): Promise<void> {
+  let transportFailed = false;
+  // Set when a downstream failure (bad gzip, size cap) cancels the read; not a transport fault.
+  let cancelled = false;
+  const source = body.getReader();
+  const watched = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await source.read();
+        if (done) {
+          controller.close();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        transportFailed = !cancelled;
+        controller.error(error);
+      }
+    },
+    cancel: (reason) => {
+      cancelled = true;
+      return source.cancel(reason);
+    },
+  });
+  try {
+    await scanStream(watched, scanner);
+  } catch (error) {
+    if (error instanceof FetchFailure) throw error;
+    throw transportFailed ? new FetchFailure("body_read_error", true) : new FetchFailure("sitemap_unreadable", false);
+  }
+}
+
+async function scanStream(body: ReadableStream<Uint8Array>, scanner: SitemapIdScanner): Promise<void> {
   const reader = body
     .pipeThrough(byteCap(MAX_SITEMAP_GZ_BYTES))
     .pipeThrough(gunzip())
@@ -163,16 +201,14 @@ export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now
       if (response.body === null) {
         throw new FetchFailure("empty_body", false);
       }
-      const before = scanner.matches;
-      try {
-        await scanSitemap(response.body, scanner);
-      } catch (error) {
-        throw error instanceof FetchFailure ? error : new FetchFailure("sitemap_unreadable", false);
-      }
-      if (scanner.matches === before) {
+      const matchesBefore = scanner.matches;
+      const idsBefore = scanner.ids.size;
+      await scanSitemap(response.body, scanner);
+      if (scanner.matches === matchesBefore) {
         return fail("empty_shard");
       }
-      shards.push({ listing: url, pages: 1, added: scanner.matches - before });
+      // New products this shard added; an id another shard already listed is not counted twice.
+      shards.push({ listing: url, pages: 1, added: scanner.ids.size - idsBefore });
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {

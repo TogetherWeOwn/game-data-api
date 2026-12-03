@@ -173,9 +173,14 @@ export function nextContinuation(
   token: unknown,
   page: number,
   sentSkip: number,
+  /** What the page itself showed: products returned and the channel's total, if any. */
+  observed: { returned: number; total?: number } = { returned: 0 },
 ): EmeraldContinuation | "invalid" | "page_cap" | null {
-  if (token === undefined || token === null) {
-    return null;
+  if (token === undefined || token === null || token === "") {
+    // No continuation ends the listing, unless the page was full and the channel's total says
+    // there is more after it: then the continuation went missing.
+    const more = observed.total !== undefined && sentSkip + EMERALD_PAGE_SIZE < observed.total;
+    return observed.returned >= EMERALD_PAGE_SIZE && more ? "invalid" : null;
   }
   const decoded = decodeContinuation(token);
   if (decoded === null) {
@@ -189,6 +194,7 @@ export function nextContinuation(
     HasMore !== true ||
     !Number.isSafeInteger(SkipCount) ||
     !Number.isSafeInteger(TotalCount) ||
+    (TotalCount as number) <= 0 ||
     (SkipCount as number) <= sentSkip
   ) {
     return "invalid";
