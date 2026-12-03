@@ -190,8 +190,15 @@ export async function redeemSignupToken(env: WorkerEnv, token: string, now: numb
     const spend = db
       .prepare("UPDATE signup_tokens SET used_at = ?, redemption = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
       .bind(now, redemption, tokenHash, now);
-    const unspend = () =>
-      db.prepare("UPDATE signup_tokens SET used_at = NULL, redemption = NULL WHERE token_hash = ? AND redemption = ?").bind(tokenHash, redemption).run();
+    // Last statement of each batch: hands the link back unless this redemption's key exists,
+    // so a refused key and the spend commit (or roll back) together.
+    const unspendUnless = (keyId: string) =>
+      db
+        .prepare(
+          `UPDATE signup_tokens SET used_at = NULL, redemption = NULL
+           WHERE token_hash = ? AND redemption = ? AND NOT EXISTS (SELECT 1 FROM api_keys WHERE id = ?)`,
+        )
+        .bind(tokenHash, redemption, keyId);
     const spentByUs = "EXISTS (SELECT 1 FROM signup_tokens WHERE token_hash = ? AND redemption = ?)";
     const key = await issueKey(env.KEY_ENV);
 
@@ -222,10 +229,10 @@ export async function redeemSignupToken(env: WorkerEnv, token: string, now: numb
                AND ${CAPPED_KEYS} < ?`,
           )
           .bind(key.id, existing.id, key.hash, key.last4, at, tokenHash, redemption, existing.id, row.email, existing.id, at, MAX_ACTIVE_KEYS),
+        unspendUnless(key.id),
       ]);
       if (spent.meta.changes !== 1) throw INVALID_LINK();
       if (inserted.meta.changes !== 1) {
-        await unspend();
         throw new HttpError(409, "key_limit_reached", `This account already has ${MAX_ACTIVE_KEYS} active keys. Revoke one with an existing key, or contact us.`);
       }
       return { account: existing, key, created: false, plan };
@@ -248,13 +255,14 @@ export async function redeemSignupToken(env: WorkerEnv, token: string, now: numb
            SELECT ?, ?, 'default', ?, ?, 'active', ? WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?)`,
         )
         .bind(key.id, id, key.hash, key.last4, at, id),
+      unspendUnless(key.id),
     ]);
     if (spent.meta.changes !== 1) throw INVALID_LINK();
     if (account.meta.changes === 1) {
       return { account: (await getAccount(db, id)) as AccountRow, key, created: true, plan };
     }
-    // Another redemption created the account first: un-spend and sign in to it instead.
-    await unspend();
+    // Another redemption created the account first; the batch handed the link back, so
+    // sign in to that account instead.
   }
   throw new HttpError(409, "signup_conflict", "Try the link again.");
 }

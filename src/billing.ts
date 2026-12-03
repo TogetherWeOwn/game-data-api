@@ -119,7 +119,7 @@ export async function createCheckoutSession(
   config: BillingConfig,
   input: CheckoutInput,
   fetcher: typeof fetch = stripeHttp.fetch,
-): Promise<{ url: string; sessionId: string; customerId: string; plan: PlanId; priceId: string }> {
+): Promise<{ url: string; sessionId: string; customerId: string; plan: PlanId; priceId: string; expiresAt: number | null }> {
   if (!checkoutEnabled(config)) {
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
   }
@@ -162,7 +162,35 @@ export async function createCheckoutSession(
     crypto.randomUUID(),
     fetcher,
   );
-  return { url: String(session.url), sessionId: String(session.id), customerId, plan: input.plan, priceId: price };
+  const expiresAt = Number.isSafeInteger(session.expires_at) ? (session.expires_at as number) : input.expiresAt ?? null;
+  return { url: String(session.url), sessionId: String(session.id), customerId, plan: input.plan, priceId: price, expiresAt };
+}
+
+export interface CheckoutState {
+  status: "open" | "complete" | "expired";
+  url: string | null;
+}
+
+/** A Checkout session's current state in Stripe. Fails closed (502) when it can't be read. */
+export async function fetchCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<CheckoutState> {
+  const mode = requireMode(config);
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  let body: Record<string, unknown>;
+  try {
+    const response = await fetcher(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: { Authorization: `Bearer ${config.secretKey}` },
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+    if (!response.ok) throw upstream();
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    throw upstream();
+  }
+  const status = body.status;
+  if (body.livemode !== (mode === "live") || (status !== "open" && status !== "complete" && status !== "expired")) {
+    throw new HttpError(502, "billing_upstream_error", "Unexpected checkout session from the payment provider");
+  }
+  return { status, url: typeof body.url === "string" ? body.url : null };
 }
 
 /** Expires an open Checkout session we no longer offer. Best effort: it expires anyway. */

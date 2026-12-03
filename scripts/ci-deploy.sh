@@ -20,6 +20,19 @@ esac
 # One Stripe mode per environment, like API keys: staging is test-only, production is
 # live-only, so billing state never crosses modes. On production, setting the live key,
 # webhook secret and all three price ids together is the live switch; a partial set fails.
+stripe_vars=(STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_PRICE_STARTER STRIPE_PRICE_PRO STRIPE_PRICE_BUSINESS)
+stripe_set=0
+for stripe_var in "${stripe_vars[@]}"; do [[ -n "${!stripe_var:-}" ]] && stripe_set=$((stripe_set + 1)); done
+# Wrangler keeps secrets a deploy leaves out, so a partial set could pair new values with
+# old ones. Billing secrets are uploaded all together or not at all.
+if [[ "$env_name" == production && "$stripe_set" -ne 0 && "$stripe_set" -ne ${#stripe_vars[@]} ]]; then
+  echo "::error::Set all of ${stripe_vars[*]} together in the production environment (found $stripe_set of ${#stripe_vars[@]})"
+  exit 1
+fi
+if [[ "$stripe_set" -ne 0 && -z "${STRIPE_SECRET_KEY:-}" ]]; then
+  echo '::error::Stripe webhook or price secrets are set without STRIPE_SECRET_KEY'
+  exit 1
+fi
 if [[ -n "${STRIPE_SECRET_KEY:-}" ]]; then
   if [[ "$env_name" == production ]]; then
     stripe_key_pattern='^(sk|rk)_live_'
@@ -33,11 +46,6 @@ if [[ -n "${STRIPE_SECRET_KEY:-}" ]]; then
   if [[ ! "${STRIPE_WEBHOOK_SECRET:-}" =~ ^whsec_ ]]; then
     echo '::error::STRIPE_SECRET_KEY needs STRIPE_WEBHOOK_SECRET (whsec_...) of the same mode, or payments could not be fulfilled'
     exit 1
-  fi
-  if [[ "$env_name" == production ]]; then
-    : "${STRIPE_PRICE_STARTER:?The live switch needs STRIPE_PRICE_STARTER}"
-    : "${STRIPE_PRICE_PRO:?The live switch needs STRIPE_PRICE_PRO}"
-    : "${STRIPE_PRICE_BUSINESS:?The live switch needs STRIPE_PRICE_BUSINESS}"
   fi
 fi
 for price_var in STRIPE_PRICE_STARTER STRIPE_PRICE_PRO STRIPE_PRICE_BUSINESS; do

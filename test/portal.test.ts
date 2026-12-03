@@ -442,45 +442,118 @@ describe("Stripe live switch and display prices", () => {
 });
 
 describe("one open Checkout per account", () => {
-  const checkoutBody = JSON.stringify({ plan: "starter", successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard` });
-  const startCheckout = (key: string) => call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: checkoutBody });
+  const body = (plan: string) => JSON.stringify({ plan, successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard` });
+  const startCheckout = (key: string, plan = "starter") => call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: body(plan) });
 
-  it("hands back the open session instead of opening a second one", async () => {
-    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
-    let created = 0;
+  /** A fake Stripe: creates sessions, reports each one's status from `states`, records expiries. */
+  function fakeStripe(states: Map<string, string>) {
+    const log = { created: [] as string[], expired: [] as string[], read: [] as string[], expiresAt: [] as number[] };
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).endsWith("/customers")) return Response.json({ id: "cus_one", livemode: false });
-      created++;
-      expect(Number(new URLSearchParams(String(init?.body)).get("expires_at"))).toBeGreaterThan(Date.now() / 1000 + 1700);
-      return Response.json({ id: `cs_test_one${created}`, url: `https://checkout.stripe.com/c/pay/cs_test_one${created}`, livemode: false });
+      const url = String(input);
+      if (url.endsWith("/customers")) return Response.json({ id: `cus_${crypto.randomUUID().slice(0, 8)}`, livemode: false });
+      if (url.endsWith("/expire")) {
+        log.expired.push(url.split("/").at(-2)!);
+        return Response.json({ id: "x", livemode: false });
+      }
+      if (url.endsWith("/checkout/sessions")) {
+        const id = `cs_test_${crypto.randomUUID().slice(0, 8)}`;
+        const expiresAt = Number(new URLSearchParams(String(init?.body)).get("expires_at"));
+        log.created.push(id);
+        log.expiresAt.push(expiresAt);
+        states.set(id, "open");
+        return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt });
+      }
+      const id = decodeURIComponent(url.split("/").at(-1)!);
+      log.read.push(id);
+      return Response.json({ id, status: states.get(id) ?? "expired", url: states.get(id) === "open" ? `https://checkout.stripe.com/c/pay/${id}` : null, livemode: false });
     }) as typeof fetch;
+    return log;
+  }
+
+  const accountOf = async (key: string) => ((await (await call("/v1/account", bearer(key))).json()) as { account: { id: string } }).account.id;
+  const sessionRow = (id: string) => env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(id).first<{ expires_at: number | null }>();
+
+  it("asks Stripe for at least 30 minutes and stores the expiry it returns", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    const before = Math.floor(Date.now() / 1000);
+    expect((await startCheckout(key)).status).toBe(201);
+    expect(log.expiresAt[0]).toBeGreaterThanOrEqual(before + 30 * 60 + 60);
+    expect((await sessionRow(log.created[0]))?.expires_at).toBe(log.expiresAt[0]);
+  });
+
+  it("hands back the open session for the same plan and refuses another plan", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
     const first = await startCheckout(key);
     expect(first.status).toBe(201);
+    const id = log.created[0];
     const second = await startCheckout(key);
     expect(second.status).toBe(200);
-    expect(await second.json()).toEqual({ checkoutUrl: "https://checkout.stripe.com/c/pay/cs_test_one1", sessionId: "cs_test_one1", reused: true });
-    expect(created).toBe(1);
+    expect(await second.json()).toEqual({ checkoutUrl: `https://checkout.stripe.com/c/pay/${id}`, sessionId: id, plan: "starter", reused: true });
+    const other = await startCheckout(key, "pro");
+    expect(other.status).toBe(409);
+    expect(await other.json()).toMatchObject({ error: { code: "checkout_pending", message: expect.stringContaining("Starter") } });
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("waits for the webhook when Stripe says a session was paid, even one without a stored expiry", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_paidlegacy', ?, 'pro', 'price_test_pro', ?)")
+      .bind(await accountOf(key), new Date().toISOString()).run();
+    const log = fakeStripe(new Map([["cs_test_paidlegacy", "complete"]]));
+    const response = await startCheckout(key);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "checkout_processing" } });
+    expect(log.created).toHaveLength(0);
+  });
+
+  it("sets aside sessions Stripe has expired and opens a new one", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, expires_at) VALUES ('cs_test_gone', ?, 'pro', 'price_test_pro', ?, ?)")
+      .bind(await accountOf(key), new Date().toISOString(), Math.floor(Date.now() / 1000) + 60).run();
+    const log = fakeStripe(new Map([["cs_test_gone", "expired"]]));
+    expect((await startCheckout(key)).status).toBe(201);
+    expect(log.read).toEqual(["cs_test_gone"]);
+    expect((await sessionRow("cs_test_gone"))?.expires_at).toBe(0);
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("refuses to open a session when Stripe can't confirm the old one's state", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES ('cs_test_unknown', ?, 'starter', 'price_test_starter', ?)")
+      .bind(await accountOf(key), new Date().toISOString()).run();
+    let created = 0;
+    stripeHttp.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/checkout/sessions")) created++;
+      return Response.json({ error: {} }, { status: 500 });
+    }) as unknown as typeof fetch;
+    expect((await startCheckout(key)).status).toBe(502);
+    expect(created).toBe(0);
   });
 
   it("withdraws its own session when a parallel request opened one first", async () => {
     const key = (await redeem(await requestLink(uniqueEmail()))).key!;
-    const accountId = ((await (await call("/v1/account", bearer(key))).json()) as { account: { id: string } }).account.id;
-    const expired: string[] = [];
-    stripeHttp.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/customers")) return Response.json({ id: "cus_race", livemode: false });
-      if (url.endsWith("/expire")) {
-        expired.push(url);
-        return Response.json({ id: "cs_test_late", livemode: false });
+    const accountId = await accountOf(key);
+    const states = new Map<string, string>();
+    const log = fakeStripe(states);
+    const fake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/checkout/sessions")) {
+        // The parallel request commits its session while ours is being created.
+        await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at) VALUES ('cs_test_first', ?, 'starter', 'price_test_starter', ?, ?, ?)")
+          .bind(accountId, new Date().toISOString(), "https://checkout.stripe.com/c/pay/cs_test_first", Math.floor(Date.now() / 1000) + 2100).run();
+        states.set("cs_test_first", "open");
       }
-      // The parallel request commits its session while ours is being created.
-      await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at) VALUES (?, ?, 'starter', 'price_test_starter', ?, ?, ?)")
-        .bind("cs_test_first", accountId, new Date().toISOString(), "https://checkout.stripe.com/c/pay/cs_test_first", Math.floor(Date.now() / 1000) + 1800).run();
-      return Response.json({ id: "cs_test_late", url: "https://checkout.stripe.com/c/pay/cs_test_late", livemode: false });
+      return fake(input, init);
     }) as typeof fetch;
     const response = await startCheckout(key);
-    expect(await response.json()).toEqual({ checkoutUrl: "https://checkout.stripe.com/c/pay/cs_test_first", sessionId: "cs_test_first", reused: true });
-    expect(expired).toEqual(["https://api.stripe.com/v1/checkout/sessions/cs_test_late/expire"]);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "checkout_pending" } });
+    expect(log.expired).toEqual([log.created[0]]);
+    // The retry hands back the session that won.
+    stripeHttp.fetch = fake;
+    expect(await (await startCheckout(key)).json()).toMatchObject({ sessionId: "cs_test_first", reused: true });
   });
 
   it("shows multi-interval prices only at checkout", () => {

@@ -146,7 +146,7 @@ describe("checkout", () => {
   it("creates a customer and a subscription session tagged with the account and plan", async () => {
     const { requests, fetcher } = fakeStripe();
     const session = await createCheckoutSession(config, input, fetcher);
-    expect(session).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_1", sessionId: "cs_test_1", customerId: "cus_123", plan: "pro", priceId: "price_p" });
+    expect(session).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_1", sessionId: "cs_test_1", customerId: "cus_123", plan: "pro", priceId: "price_p", expiresAt: null });
     expect(requests).toHaveLength(2);
     expect(requests[0].headers.get("Authorization")).toBe("Bearer sk_test_abc123");
     expect(requests[0].headers.get("Idempotency-Key")).toBe("customer-acct_aaaaaaaaaaaaaaaa");
