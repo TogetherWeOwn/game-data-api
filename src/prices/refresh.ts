@@ -134,7 +134,7 @@ const RESOLVED_SALE_END = `WITH resolved (sale_end) AS (
   SELECT CASE WHEN ?17 = 1 THEN (
     SELECT c.sale_ends_at FROM price_current c
     WHERE c.store = ?1 AND c.product_id = ?2 AND c.region = ?3 AND c.status = 'priced' AND c.currency = ?6
-      AND c.initial_minor = ?7 AND c.final_minor = ?8 AND c.discount_percent = ?9 AND c.discount_percent > 0
+      AND c.initial_minor = ?7 AND c.final_minor = ?8 AND c.discount_percent = ?9 AND c.final_minor < c.initial_minor
       AND c.sale_ends_at > ?4
   ) ELSE CAST(?10 AS INTEGER) END
 )`;

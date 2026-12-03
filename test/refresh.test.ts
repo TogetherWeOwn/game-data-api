@@ -586,6 +586,13 @@ describe("sale end inheritance", () => {
     expect(await endOf("7100002")).toBeNull();
   });
 
+  it("keeps the end of a sale too small to round to 1%", async () => {
+    // 1999 → 1990 is 0% after rounding, but still a sale with a known end.
+    await apply(env, { ...sale("7100009", 1999, 1990), saleEndsAt: t0 + 10 * HOUR_MS }, t0);
+    await apply(env, { ...sale("7100009", 1999, 1990), saleEndsAt: undefined }, t0 + HOUR_MS);
+    expect(await endOf("7100009")).toBe(t0 + 10 * HOUR_MS);
+  });
+
   it("keeps an extension that commits while a listing read without an end is in flight", async () => {
     await apply(env, { ...sale("7100003"), saleEndsAt: t0 + HOUR_MS / 2 }, t0);
     let calls = 0;

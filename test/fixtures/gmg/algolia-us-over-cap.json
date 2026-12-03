@@ -1,0 +1,55 @@
+{
+ "hits": [
+  {
+   "GameVariantId": 44001,
+   "objectID": "FINAL FANTASY VII REMAKE INTERGRADE - PC",
+   "_highlightResult": {
+    "DisplayName": {
+     "value": "FINAL FANTASY VII REMAKE INTERGRADE",
+     "matchLevel": "none",
+     "matchedWords": []
+    }
+   }
+  },
+  {
+   "GameVariantId": 48487,
+   "objectID": "The Outlast Trials - PC",
+   "_highlightResult": {
+    "DisplayName": {
+     "value": "The Outlast Trials",
+     "matchLevel": "none",
+     "matchedWords": []
+    }
+   }
+  },
+  {
+   "GameVariantId": 44634,
+   "objectID": "Hogwarts Legacy - PC",
+   "_highlightResult": {
+    "DisplayName": {
+     "value": "Hogwarts Legacy",
+     "matchLevel": "none",
+     "matchedWords": []
+    }
+   }
+  }
+ ],
+ "nbHits": 3286,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 1000,
+ "exhaustiveNbHits": true,
+ "exhaustiveTypo": true,
+ "exhaustive": {
+  "nbHits": true,
+  "typo": true
+ },
+ "query": "",
+ "params": "x-algolia-application-id=SCZIZSP09Z&x-algolia-api-key=5420d3ea58371da39dacf5a666ee94da&attributesToRetrieve=GameVariantId&hitsPerPage=1000&numericFilters=GameVariantId%3E%3D40000,GameVariantId%3C50000",
+ "renderingContent": {},
+ "extensions": {
+  "queryCategorization": {}
+ },
+ "processingTimeMS": 2,
+ "serverTimeMS": 10
+}
