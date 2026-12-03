@@ -56,6 +56,8 @@ export interface SampleMessage {
 }
 
 export interface Counters {
+  /** Set when a delivery arrived after its hour and was dropped; never stored. */
+  expired?: number;
   planned?: number;
   steam_calls?: number;
   sampled?: number;

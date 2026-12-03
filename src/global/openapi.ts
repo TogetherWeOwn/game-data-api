@@ -85,6 +85,21 @@ const globalChartResponse = (trending: boolean) => ({
 const chartParam = { name: "chart", in: "path", required: true, schema: { type: "string", enum: CHARTS } };
 const pathParam = (name: string) => ({ name, in: "path", required: true, schema: text });
 
+/** Both Global charts answer 404 until the first hourly snapshot has been written. */
+function beforeFirstSnapshot(operation: unknown) {
+  const op = operation as { responses: Record<string, unknown> };
+  return {
+    ...op,
+    responses: {
+      ...op.responses,
+      "404": {
+        description: "`chart_not_found`: no fresh Global snapshot yet (before the first hourly snapshot, or none in the last 3 hours).",
+        content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+      },
+    },
+  };
+}
+
 type KeyOperation = (summary: string, schema: unknown, extra: Record<string, unknown>) => unknown;
 type AdminOperation = (summary: string, schema: unknown) => unknown;
 
@@ -185,20 +200,22 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
       }, { parameters: [chartParam] }),
     },
     "/v1/charts/global-top": {
-      get: keyOp("Our Global top list by blended score", globalChartResponse(false), {
+      get: beforeFirstSnapshot(keyOp("Our Global top list by blended score", globalChartResponse(false), {
         parameters: [
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
           { name: "offset", in: "query", schema: { type: "integer", minimum: 0, maximum: BLEND_SIZE - 1, default: 0 } },
         ],
-      }),
+      })),
     },
     "/v1/charts/global-trending": {
-      get: keyOp("Rising games: the largest Global score gains over 24 h or 7 days", globalChartResponse(true), {
+      get: beforeFirstSnapshot(keyOp(
+        "Rising games: the largest Global score gains over 24 h or 7 days. Until a snapshot from that far back exists (the first 24 h or 7 days after launch), this answers 200 with `compared_to: null` and no entries.",
+        globalChartResponse(true), {
         parameters: [
           { name: "window", in: "query", schema: { type: "string", enum: ["24h", "7d"], default: "24h" } },
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
         ],
-      }),
+      })),
     },
     "/v1/ranks/status": {
       get: adminOp("Global sampler status: Steam calls and D1 rows written per day", { type: "object" }),

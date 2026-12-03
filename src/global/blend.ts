@@ -104,8 +104,7 @@ export const hourOf = (now: number) => Math.floor(now / HOUR_MS) * HOUR_MS;
  * completion is a marker committed in the same transaction as the rows, so a run that dies before
  * committing leaves the hour open for the next delivery once the claim lapses.
  */
-export async function snapshotBlend(db: D1Database, now: number, counters: Counters): Promise<void> {
-  const at = hourOf(now);
+export async function snapshotBlend(db: D1Database, now: number, at: number, counters: Counters): Promise<void> {
   const lease = `global.blend:${at}`;
   const done = `global.blend-done:${at}`;
   if (await db.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(done).first()) return;
@@ -181,30 +180,33 @@ export async function snapshots(db: D1Database, now: number): Promise<Snapshots 
  * change, and its score change is measured from that list's lowest score: a lower bound.
  */
 /**
- * The best-ranked earlier row of a game under any identity it had then: the bare Steam ID of any
- * of its Steam apps (before they were linked) or the store-created game the catalog later merged
- * into it. Rank and score come from the same row.
+ * The best-ranked earlier row of a subject under any identity it had then. A catalog game counts
+ * its own ID, the bare Steam ID of each of its Steam apps (before they were linked) and each
+ * store-created game the catalog merged into it; an unmapped Steam app counts only itself. Rank
+ * and score are then read from that one row.
  */
-const aliasRank = (at: string) => `(
-  SELECT min(h.rank) FROM game_external_ids AS ids
-  JOIN global_blend AS h ON h.at = ${at} AND h.subject IN ('steam:' || ids.external_id, 'game:' || ids.store_game_id)
-  WHERE ids.game_id = c.game_id AND ids.provider = 'steam'
-)`;
+const priorRank = (at: string) => `CASE WHEN c.game_id IS NULL
+  THEN (SELECT rank FROM global_blend WHERE subject = c.subject AND at = ${at})
+  ELSE (
+    SELECT min(h.rank) FROM global_blend AS h WHERE h.at = ${at} AND h.subject IN (
+      SELECT c.subject
+      UNION ALL SELECT 'steam:' || ids.external_id FROM game_external_ids AS ids WHERE ids.game_id = c.game_id AND ids.provider = 'steam'
+      UNION ALL SELECT 'game:' || ids.store_game_id FROM game_external_ids AS ids
+        WHERE ids.game_id = c.game_id AND ids.provider = 'steam' AND ids.store_game_id IS NOT NULL
+    )
+  ) END`;
 
 type Window = "24h" | "7d";
 
 /** Columns and joins for one window's change, or nulls when that window is not asked for. */
 function windowChange(window: Window, wanted: boolean): { columns: string; joins: string } {
-  const [p, h, at, suffix] = window === "24h" ? ["p1", "h1", "?2", "24h"] : ["p7", "h7", "?3", "7d"];
+  const [p, at, suffix] = window === "24h" ? ["p1", "?2", "24h"] : ["p7", "?3", "7d"];
   if (!wanted) return { columns: `NULL AS rank_${suffix}, NULL AS score_${suffix}`, joins: "" };
   return {
-    columns: `coalesce(${p}.rank, ${h}.rank) AS rank_${suffix},
-      coalesce(${p}.score, ${h}.score, (SELECT score FROM global_blend WHERE at = ${at} ORDER BY rank DESC LIMIT 1)) AS score_${suffix}`,
+    columns: `${p}.rank AS rank_${suffix},
+      coalesce(${p}.score, (SELECT score FROM global_blend WHERE at = ${at} ORDER BY rank DESC LIMIT 1)) AS score_${suffix}`,
     joins: `
-    LEFT JOIN global_blend AS ${p} ON ${p}.subject = c.subject AND ${p}.at = ${at}
-    -- Only when the game has no earlier row under its own ID.
-    LEFT JOIN global_blend AS ${h} ON ${h}.at = ${at}
-      AND ${h}.rank = CASE WHEN ${p}.subject IS NULL AND c.game_id IS NOT NULL THEN ${aliasRank(at)} END`,
+    LEFT JOIN global_blend AS ${p} ON ${p}.at = ${at} AND ${p}.rank = ${priorRank(at)}`,
   };
 }
 

@@ -1,7 +1,7 @@
 import { IgdbClient, type IgdbCredentials } from "../catalog/igdb";
 import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { acquireLease } from "../prices/scheduler";
-import { BLEND_KEEP_MS, snapshotBlend } from "./blend";
+import { BLEND_KEEP_MS, hourOf, snapshotBlend } from "./blend";
 import { addCounters, RANK_FRESH_MS, reserveCalls, TIER_SIZE, written, type Counters, type GlobalDeps, type GlobalEnv } from "./sampler";
 import { CHARTS, readChart, type Chart } from "./steam";
 import { readTwitch } from "./twitch";
@@ -25,8 +25,6 @@ const CHART_CALL_CAP = 95_000;
 const CHART_ATTEMPTS_PER_DAY = 2;
 /** The catalog refresh's lease length; the popularity read holds the same lock for far less. */
 const IGDB_LOCK_MS = 180_000;
-/** Twitch live viewers are read once an hour; a failed read waits for the next hour. */
-const TWITCH_LEASE_MS = 50 * 60_000;
 /** Twitch rows not refreshed for this long are dropped, so the site never shows stale live viewers. */
 const TWITCH_KEEP_MS = DAY_MS;
 const KEEP_DAYS = { appDay: 35, rankDay: 35, chart: 400, counters: 90 };
@@ -168,7 +166,7 @@ async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, co
  * Twitch live viewers for the entitled display view only. Helix has its own rate limit, so this
  * read does not take the IGDB lock; its own client paces it at one request a second.
  */
-async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, counters: Counters): Promise<void> {
+async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, counters: Counters): Promise<void> {
   let calls = 0;
   // Counts the requests that actually reach Helix, retries included.
   const counted = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -178,7 +176,8 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, counters: Counter
   const client = IgdbClient.fromEnv(env, counted);
   if (!client) return;
   const now = deps.now();
-  if (!(await acquireLease(env.DB, "global.twitch", now, TWITCH_LEASE_MS))) return;
+  // At most one Twitch read per clock hour, failed reads included; a failure waits for the next hour.
+  if (!(await acquireLease(env.DB, `global.twitch:${hour}`, now, 2 * HOUR_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   try {
     const result = await readTwitch(client);
@@ -223,40 +222,61 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
     env.DB.prepare("DELETE FROM global_chunk WHERE slot < ?").bind(now - DAY_MS),
     // Old day leases of this job family are no longer needed.
     env.DB.prepare(
-      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%') AND leased_until < ?",
+      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%') AND leased_until < ?",
     ).bind(now - DAY_MS),
   ]);
   counters.rows_written = (counters.rows_written ?? 0) + 1 + written(results);
 }
 
+const HOURLY_STEPS = [...CHARTS, "igdb", "twitch", "retier", "ranks", "blend", "prune"] as const;
+
+export interface HourlyMessage {
+  kind: typeof GLOBAL_HOURLY;
+  /** The start of the clock hour the cron queued this message for. */
+  hour?: number;
+}
+
 /**
  * Hourly upkeep: tiers, the daily chart and IGDB reads, the hourly Twitch read, the daily rank
- * snapshot, the hourly blended snapshot and pruning.
- * Every step runs even when another fails; a failure is rethrown so the message retries, and the
- * steps that already ran are skipped by their leases.
+ * snapshot, the hourly blended snapshot and pruning, for the clock hour the message was queued for.
+ * A delivery after that hour has ended is dropped: the next hour's own message does its work.
+ * Every step runs even when another fails; a failure is rethrown so the message retries. Each
+ * step that succeeds records itself for the hour, so a retry or a replayed delivery in the same
+ * hour runs only the steps still unfinished.
  */
-export async function runHourly(env: HourlyEnv, deps: HourlyDeps): Promise<Counters> {
+export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Partial<HourlyMessage> = {}): Promise<Counters> {
   const now = deps.now();
+  // Messages queued before the hour was carried fall back to the hour they run in.
+  const hour = typeof message.hour === "number" && Number.isSafeInteger(message.hour) ? message.hour : hourOf(now);
+  if (now < hour || now >= hour + HOUR_MS) return { expired: 1 };
   const day = utcDay(now);
   const counters: Counters = {};
   const errors: string[] = [];
-  const step = async (name: string, work: () => Promise<void>) => {
+  const marker = (name: string) => `global.hourly-done:${hour}:${name}`;
+  const { results: finished } = await env.DB.prepare("SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(HOURLY_STEPS.map(marker))).all<{ name: string }>();
+  const done = new Set(finished.map((row) => row.name));
+  const step = async (name: (typeof HOURLY_STEPS)[number], work: () => Promise<void>) => {
+    const markerName = marker(name);
+    if (done.has(markerName)) return;
     try {
       await work();
+      await env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(markerName, hour + HOUR_MS).run();
+      counters.rows_written = (counters.rows_written ?? 0) + 1;
     } catch (error) {
       errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
   for (const chart of CHARTS) await step(chart, () => refreshChart(env, chart, deps, counters));
   await step("igdb", () => refreshIgdb(env, deps, counters));
-  await step("twitch", () => refreshTwitch(env, deps, counters));
+  await step("twitch", () => refreshTwitch(env, deps, hour, counters));
   await step("retier", async () => {
     const result = await retierStatement(env.DB, now).run();
     counters.rows_written = (counters.rows_written ?? 0) + (result.meta.rows_written ?? 0);
   });
   await step("ranks", () => snapshotRanks(env, day, now, counters));
-  // The clock is read again so the snapshot lands in the hour its inputs are read in.
-  await step("blend", () => snapshotBlend(env.DB, deps.now(), counters));
+  // The blend reads its inputs at its own clock, into the hour this message is for.
+  await step("blend", () => snapshotBlend(env.DB, deps.now(), hour, counters));
   await step("prune", () => prune(env, day, now, counters));
   await addCounters(env.DB, day, counters);
   if (errors.length > 0) throw new Error(errors.join("; "));

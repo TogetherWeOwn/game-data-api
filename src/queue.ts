@@ -1,7 +1,7 @@
 import { IGDB_DUMP, runIgdbDump } from "./catalog/dump";
 import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
-import { GLOBAL_HOURLY, runHourly } from "./global/hourly";
+import { GLOBAL_HOURLY, runHourly, type HourlyMessage } from "./global/hourly";
 import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, type SlotMessage } from "./global/sampler";
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
@@ -104,7 +104,7 @@ const HANDLERS: Record<string, Handler> = {
     readSlugRedirects(env, directAdapter(body.store), body, deps.fetchSlug ?? defaultSlugFetcher, deps.now),
   [GLOBAL_SLOT]: (body: SlotMessage, env, deps) => planSlot(env, body, deps.now()),
   [GLOBAL_SAMPLE]: (body: SampleMessage, env, deps) => sampleChunk(env, body, globalDeps(deps)),
-  [GLOBAL_HOURLY]: (_body, env, deps) => runHourly(env, globalDeps(deps)),
+  [GLOBAL_HOURLY]: (body: Partial<HourlyMessage>, env, deps) => runHourly(env, globalDeps(deps), body),
 };
 
 const RETRY_DELAY_SECONDS = 120;

@@ -14,19 +14,32 @@ export { AccountLimiter } from "./limiter";
 
 export const router = new Router(routes);
 
+/**
+ * Every hourly job runs to completion even when another fails, so one failing job never cuts the
+ * others' queue sends short; the failures are reported together once all have settled.
+ */
+export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
+  const jobs = [
+    ["prices", () => runScheduler(env, scheduledTime)],
+    ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
+    ["global", () => scheduleGlobal(env, scheduledTime)],
+    ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
+    ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
+  ] as const;
+  const outcomes = await Promise.allSettled(jobs.map(([, run]) => run()));
+  const failed = outcomes.flatMap((outcome, index) => outcome.status === "rejected"
+    ? [`${jobs[index][0]}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`]
+    : []);
+  if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join("; ")}`);
+}
+
 export default {
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     return router.handle(request, env, ctx);
   },
 
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
-    await Promise.all([
-      runScheduler(env, controller.scheduledTime),
-      scheduleCatalogRefresh(env, controller.scheduledTime),
-      scheduleGlobal(env, controller.scheduledTime),
-      scheduleIgdbDump(env, controller.scheduledTime),
-      pruneSignupTokens(env.DB, controller.scheduledTime),
-    ]);
+    await runScheduled(env, controller.scheduledTime);
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {

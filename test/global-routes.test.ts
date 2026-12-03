@@ -149,6 +149,10 @@ it("reports calls and writes per day to the operator and documents the routes", 
     expect(doc.paths[path]).toHaveProperty("get.security", [{ apiKey: [] }]);
   }
   expect(doc.paths["/v1/ranks/status"]).toHaveProperty("get.security", [{ adminToken: [] }]);
+  for (const path of ["/v1/charts/global-top", "/v1/charts/global-trending"]) {
+    expect(doc.paths[path]).toHaveProperty(["get", "responses", "404", "description"], expect.stringContaining("chart_not_found"));
+  }
+  expect(doc.paths["/v1/charts/global-trending"]).toHaveProperty("get.summary", expect.stringContaining("`compared_to: null` and no entries"));
 });
 
 it("serves our blended Global score, its changes and the rising chart; Twitch only in display", async () => {
