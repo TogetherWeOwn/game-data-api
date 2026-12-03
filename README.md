@@ -110,4 +110,6 @@ Global ranks come from our own samples of Steam current players (`ISteamUserStat
 
 The trend compares the 24 h peak with the average daily peak of the prior 7 days. It needs 3 days of history. `change_7d_pct` is that change in percent, `score` runs from -100 to 100, and `label` is `rising` or `falling` at ±10 %.
 
-Ranks, rank changes, trend scores and chart positions can be resold. Raw player counts (now, 24 h, 7 d and 30 d peaks) and IGDB popularity are attribution-display only. They appear only with `?view=display`, which needs the display entitlement. Credit them “Data: Steam” with a followed link to the store page and “IGDB.com”. Never imply that Valve endorses the API. An optional `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header, never in a URL, so calls count against our key.
+Ranks, rank changes, trend scores and chart positions can be resold. The game rank response includes `data.popularity.igdb` when available on any plan. Pass through `attribution.igdb` at the response root and show the linked “Data from IGDB” credit.
+
+Raw Steam player counts (now, 24 h, 7 d and 30 d peaks) are display-only and require the display entitlement and `?view=display`. Credit them “Data: Steam” with a followed link to the store page. Never imply that Valve endorses the API. When configured, the `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header so calls count against our key.

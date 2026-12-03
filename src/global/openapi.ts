@@ -1,3 +1,4 @@
+import { igdbAttributionRef } from "../catalog/openapi";
 import { IGDB_POPULARITY_TYPES } from "./hourly";
 import { CHARTS } from "./steam";
 
@@ -7,7 +8,7 @@ const nullableInt = { type: ["integer", "null"] };
 const credit = { type: "object", properties: { label: text, url: { type: "string", format: "uri" } } };
 const view = {
   name: "view", in: "query",
-  description: "`display` adds raw Steam player counts and IGDB popularity for attribution display only (display entitlement).",
+  description: "`display` adds raw Steam player counts and requires the display entitlement.",
   schema: { type: "string", enum: ["rank", "display"], default: "rank" },
 };
 const trend = {
@@ -68,7 +69,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
       }),
     },
     "/v1/games/{id}/rank": {
-      get: keyOp("A game's Global rank, trend and official chart positions", {
+      get: keyOp("A game's Global rank, trend, official chart positions and available IGDB popularity", {
         type: "object",
         properties: {
           data: {
@@ -86,12 +87,11 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
                   },
                 },
               },
-              display_popularity: {
+              popularity: {
                 type: "object",
-                description: "IGDB popularity for attribution display only (display entitlement).",
+                description: "IGDB popularity when available on any plan. See attribution.igdb for the source and game links.",
+                required: ["igdb"],
                 properties: {
-                  usage: { const: "attribution-display-only" },
-                  attribution: credit,
                   igdb: {
                     type: "array",
                     items: {
@@ -103,7 +103,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
               },
             },
           },
-          attribution: { type: "object" },
+          attribution: { type: "object", properties: { igdb: igdbAttributionRef } },
         },
       }, { parameters: [pathParam("id"), view] }),
     },

@@ -11,6 +11,9 @@ let unrankedGame: string;
 const now = Date.now();
 const today = utcDay(now);
 const dayAgo = (days: number) => utcDay(now - days * DAY_MS);
+const igdbAttribution = {
+  source: "IGDB", url: "https://www.igdb.com", game_url: "https://www.igdb.com/games/fixture-shooter",
+};
 
 beforeAll(async () => {
   await migrate();
@@ -18,7 +21,8 @@ beforeAll(async () => {
   freeKey = (await createAccount({ name: "Global free", plan: "free" })).key;
   await importStoreGames(env.DB, "steam", [{ external_id: "730", name: "Fixture Shooter" }, { external_id: "999", name: "Quiet" }]);
   await importIgdbGames(env.DB, [{
-    external_id: "1942", name: "Fixture Shooter", metadata: { first_release_date: null, genres: [], platforms: [] },
+    external_id: "1942", name: "Fixture Shooter",
+    metadata: { first_release_date: null, genres: [], platforms: [], igdb_game_url: igdbAttribution.game_url },
     external_ids: [{ provider: "steam", external_id: "730" }],
   }]);
   topGame = (await resolveExternalGameId(env.DB, "steam", "730"))!;
@@ -79,10 +83,11 @@ it("validates list parameters", async () => {
   }
 });
 
-it("returns a game's rank, chart positions and, for display, IGDB popularity", async () => {
+it("returns a game's rank, chart positions and attributed IGDB popularity on every plan", async () => {
   const response = await call(`/v1/games/${topGame}/rank`, { key: freeKey });
   expect(response.status).toBe(200);
-  const body = await response.json() as { data: Record<string, unknown> };
+  const body = await response.json() as { data: Record<string, unknown>; attribution: Record<string, unknown> };
+  const popularity = { igdb: [{ type: "want_to_play", rank: 7, value: 0.25 }] };
   expect(body.data).toEqual({
     game_id: topGame,
     ranking: {
@@ -93,20 +98,21 @@ it("returns a game's rank, chart positions and, for display, IGDB popularity", a
       chart: "steam-most-played", period: today, rank: 1, last_week_rank: 2,
       source: { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" },
     }],
+    popularity,
   });
+  expect(body.attribution.igdb).toEqual(igdbAttribution);
+  expect((await call(`/v1/games/${topGame}/rank?view=display`, { key: freeKey })).status).toBe(403);
 
   const display = await (await call(`/v1/games/${topGame}/rank?view=display`, { key: displayKey })).json() as {
-    data: { display_popularity: unknown; ranking: { display: unknown } };
+    data: { popularity: unknown; ranking: { display: unknown } }; attribution: Record<string, unknown>;
   };
-  expect(display.data.display_popularity).toEqual({
-    usage: "attribution-display-only",
-    attribution: { label: "IGDB.com", url: "https://www.igdb.com/" },
-    igdb: [{ type: "want_to_play", rank: 7, value: 0.25 }],
-  });
+  expect(display.data.popularity).toEqual(popularity);
+  expect(display.attribution.igdb).toEqual(igdbAttribution);
   expect(display.data.ranking.display).toHaveProperty("players.now", 900);
 
   const unranked = await (await call(`/v1/games/${unrankedGame}/rank`, { key: freeKey })).json();
-  expect(unranked).toMatchObject({ data: { game_id: unrankedGame, ranking: null, charts: [] } });
+  expect(unranked).toHaveProperty("data", { game_id: unrankedGame, ranking: null, charts: [] });
+  expect(unranked).not.toHaveProperty("attribution.igdb");
   expect((await call("/v1/games/not-a-uuid/rank", { key: freeKey })).status).toBe(400);
   expect((await call("/v1/games/00000000-0000-4000-8000-000000000000/rank", { key: freeKey })).status).toBe(404);
 });
