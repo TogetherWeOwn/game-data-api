@@ -125,6 +125,19 @@ export function wingamestoreProductData(html: string): Record<string, unknown> |
   return null;
 }
 
+/**
+ * The countdown inside the page's own time bar (epoch ms), or null. Only the time bar's own markup
+ * is read, so a related product's countdown elsewhere on the page is never taken for this one. The
+ * page script adds classes to the timer (`countdown-timer hasCountdown`) and fills in its text.
+ */
+function saleEnd(html: string): number | null {
+  const start = html.indexOf('<div id="time-bar"');
+  if (start === -1) return null;
+  const bar = html.slice(start, html.indexOf("</div>", start));
+  const countdown = /<span class="countdown-timer\b[^"]*"[^>]*\bdata-ets="([0-9]{9,11})"/.exec(bar);
+  return countdown === null ? null : Number(countdown[1]) * 1000;
+}
+
 const BUYABLE = new Set(["InStock", "PreOrder", "PreSale", "OnlineOnly", "LimitedAvailability"]);
 const NOT_SOLD = new Set(["OutOfStock", "SoldOut", "Discontinued"]);
 
@@ -160,9 +173,6 @@ export function parseWingamestoreProduct(html: string, region: Region, entry: Pl
     return fail(`price bar ${bar[4]} disagrees with structured data ${String(offer.price)}`);
   }
   const regular = bar[2] === undefined ? now : Number(bar[2]);
-  let endsAt: number | null = null;
-  const countdown = /<div id="time-bar"[^>]*>[\s\S]*?<span class="countdown-timer"[^>]*\bdata-ets="([0-9]{9,11})"/.exec(html);
-  if (countdown !== null) endsAt = Number(countdown[1]) * 1000;
-  const priced = pricedOffer(productId, region.currency, regular, regular === now ? null : { major: now, endsAt }, meta);
+  const priced = pricedOffer(productId, region.currency, regular, regular === now ? null : { major: now, endsAt: saleEnd(html) }, meta);
   return typeof priced === "string" ? fail(priced) : { offers: [priced], rejected: [] };
 }

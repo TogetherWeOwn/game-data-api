@@ -10,11 +10,13 @@ import product18719 from "../fixtures/wingamestore/product_18719.html?raw";
 import product19260 from "../fixtures/wingamestore/product_19260.html?raw";
 import product6398 from "../fixtures/wingamestore/product_6398.html?raw";
 import product8093 from "../fixtures/wingamestore/product_8093.html?raw";
+import homePage from "../fixtures/wingamestore/home_page.html?raw";
 import specials from "../fixtures/wingamestore/specials_p1.html?raw";
 
-// Live pages read from our server on 2026-12-03, cut down: listing page 1 of every product (10 of
-// its 100 entries) and of the Specials (6), and four product pages reduced to their structured
-// data, title, price bar and countdown, plus one related product's price (which must be ignored).
+// Live pages read through page-read on the home line (Camoufox's rendered DOM) on 2026-12-03, cut
+// down: listing page 1 of every product (10 of its 100 entries) and of the Specials (6), five
+// product pages reduced to their structured data, title, price bar and countdown plus one related
+// product's price (which must be ignored), and the home page an unknown product lands on.
 const us = WINGAMESTORE_REGIONS[0];
 const detail = (id: string) => wingamestoreDetailEntry(id, us);
 
@@ -41,7 +43,7 @@ describe("wingamestore listing", () => {
     const parsed = parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 1));
     expect(parsed.rejected).toEqual([]);
     expect(parsed.offers).toHaveLength(10);
-    expect(parsed.total).toBe(8624);
+    expect(parsed.total).toBe(8626);
     expect(parsed.next).toHaveLength(86);
     expect(parsed.next![85]).toEqual(wingamestorePageEntry(us, "full", 87));
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
@@ -129,6 +131,11 @@ describe("wingamestore product page", () => {
     expect(parseWingamestoreProduct("<html></html>", us, detail("8093")).rejected[0].reason).toBe("no product data on the page");
   });
 
+  it("reads only the page's own countdown, never a related product's", () => {
+    const noTimer = product6398.replace("</body>", '<div id="time-bar"></div><div class="related"><span class="countdown-timer hasCountdown" data-ets="1796317200"></span></div></body>');
+    expect(parseWingamestoreProduct(noTimer, us, detail("6398")).offers[0]).toMatchObject({ finalMinor: 109, saleEndsAt: null });
+  });
+
   it("records a product the store no longer sells as unavailable", () => {
     const gone = product18719.replace("schema.org\\/InStock", "schema.org\\/OutOfStock");
     expect(parseWingamestoreProduct(gone, us, detail("18719")).offers[0]).toMatchObject({ status: "unavailable" });
@@ -138,12 +145,14 @@ describe("wingamestore product page", () => {
 describe("wingamestore classify", () => {
   const response = (status: number, body = "", location: string | null = null) => ({ status, body, location });
   it("tells pages, gone products and blocks apart", () => {
+    expect(wingamestoreAdapter.fetchStep).toBe("home_proxy");
     expect(classifyWingamestore(response(200, all))).toBe("ok");
     expect(classifyWingamestore(response(200, product8093))).toBe("ok");
     expect(classifyWingamestore(response(200, "<html><title>Just a moment...</title></html>"))).toBe("blocked");
-    expect(classifyWingamestore(response(302, "", "https://www.wingamestore.com/"))).toBe("empty");
+    // The browser followed an unknown product's redirect to the home page.
+    expect(classifyWingamestore(response(200, homePage))).toBe("empty");
     expect(classifyWingamestore(response(404))).toBe("empty");
-    expect(classifyWingamestore(response(302, "", "https://www.wingamestore.com/login/"))).toBe("blocked");
+    expect(classifyWingamestore(response(302, "", "https://www.wingamestore.com/"))).toBe("blocked");
     expect(classifyWingamestore(response(429))).toBe("blocked");
     expect(classifyWingamestore(response(503))).toBe("blocked");
     expect(classifyWingamestore(response(400))).toBe("broken");
@@ -151,9 +160,11 @@ describe("wingamestore classify", () => {
 });
 
 describe("wingamestore canary", () => {
-  const reader = (pages: Record<string, string>) => async (entry: PlanEntry) => {
+  const reader = (pages: Record<string, string | null>) => async (entry: PlanEntry) => {
     const body = pages[entry.key];
     if (body === undefined) throw new Error(`unexpected read ${entry.key}`);
+    // What listing.ts's canary reader throws for a page classified empty.
+    if (body === null) throw new FetchFailure(`canary_empty_${entry.key}`, false);
     return body;
   };
 
@@ -176,5 +187,27 @@ describe("wingamestore canary", () => {
     const result = await wingamestoreCanary(reader(pages), 0);
     expect(result.failures.at(-1)).toMatch(/^no product page validated \(.*page is product "18719"/);
     expect(result.storeCalls).toBe(5);
+  });
+
+  it("tries the next product when a sampled one has left the store", async () => {
+    const ids = parseWingamestoreListing(specials, us, wingamestorePageEntry(us, "hot", 1)).offers.map((offer) => offer.productId);
+    const result = await wingamestoreCanary(
+      reader({
+        "wingamestore:us:hot:p1": specials,
+        "wingamestore:us:full:p1": all,
+        [`wingamestore:us:product:${ids[5]}`]: null,
+        "wingamestore:us:product:16105": product16105,
+      }),
+      5 * 6 * 3_600_000,
+    );
+    expect(result.failures.some((failure) => failure.startsWith("no product page validated"))).toBe(false);
+    expect(result.storeCalls).toBe(4);
+  });
+
+  it("fails on a listing page the sweep would reject", async () => {
+    const oversized = all.replace("8626 MATCHING GAMES", "99999 MATCHING GAMES");
+    await expect(
+      wingamestoreCanary(reader({ "wingamestore:us:hot:p1": specials, "wingamestore:us:full:p1": oversized }), 0),
+    ).rejects.toThrow("page count too large");
   });
 });
