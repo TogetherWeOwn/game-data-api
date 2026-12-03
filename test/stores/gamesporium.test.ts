@@ -75,7 +75,15 @@ describe("gamesporium records", () => {
     expect(parsed.rejected).toEqual([{ productId: page1.products[0].handle, reason: "missing variants" }]);
   });
 
-  it("keeps a handle with symbols as its catalog id", () => {
+  it("rejects a German variant that does not say whether it is available", () => {
+    const cut = { ...page1, products: page1.products.map((item, n) => (n === 0 ? { ...item, variants: item.variants.map((variant) => (variant.option1 === "DE" ? { ...variant, available: undefined } : variant)) } : item)) };
+    const parsed = parseGamesporiumPage(JSON.stringify(cut), de, gamesporiumPageEntry(de, 1));
+    expect(parsed.rejected).toEqual([{ productId: page1.products[0].handle, reason: "unreadable availability" }]);
+  });
+
+  it("keeps a handle with symbols, up to Shopify's 255 characters, as its catalog id", () => {
+    expect(normalizeExternalId("gamesporium", "a".repeat(255))).toBe("a".repeat(255));
+    expect(normalizeExternalId("gamesporium", "a".repeat(256))).toBeNull();
     expect(normalizeExternalId("gamesporium", "darkest-dungeon®-the-crimson-court")).toBe("darkest-dungeon®-the-crimson-court");
     expect(normalizeExternalId("gamesporium", "a b")).toBeNull();
     expect(normalizeExternalId("gog", "darkest-dungeon®")).toBeNull();

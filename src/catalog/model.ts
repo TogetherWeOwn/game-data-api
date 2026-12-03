@@ -59,8 +59,9 @@ export function normalizeExternalId(provider: Provider, value: unknown): string 
   if (provider === "igdb" || provider === "steam" || provider === "gog") {
     return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
   }
-  // Shopify handles keep the title's symbols ("darkest-dungeon®-the-crimson-court").
-  if (provider === "gamesporium") return /^[^\s/?#%]{1,200}$/u.test(trimmed) ? trimmed : null;
+  // Shopify handles keep the title's symbols ("darkest-dungeon®-the-crimson-court") and run to
+  // 255 characters: the same rule as GAMESPORIUM_PRODUCT_ID, so every priced product can link.
+  if (provider === "gamesporium") return /^[^\s/?#%]{1,255}$/u.test(trimmed) ? trimmed : null;
   return /^[\w][\w.:/-]{0,199}$/.test(trimmed) ? trimmed : null;
 }
 

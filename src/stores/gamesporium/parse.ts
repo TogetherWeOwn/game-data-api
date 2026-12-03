@@ -36,7 +36,9 @@ export function gamesporiumOffer(product: Record<string, unknown>, productId: st
   // Shopify always sends variants: a product without them is a cut record, not a product gone.
   if (!Array.isArray(product.variants)) return "missing variants";
   const variant = countryVariant(product, region);
-  if (variant === undefined || variant.available !== true) return { productId, status: "unavailable", meta };
+  if (variant === undefined || variant.available === false) return { productId, status: "unavailable", meta };
+  // Shopify always says whether a variant is available: without it the record is cut short.
+  if (variant.available !== true) return "unreadable availability";
   const price = major(variant.price, region.currency);
   if (price === null) return "unreadable price";
   const compare = variant.compare_at_price === null || variant.compare_at_price === undefined ? null : major(variant.compare_at_price, region.currency);

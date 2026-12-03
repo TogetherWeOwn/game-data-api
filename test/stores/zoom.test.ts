@@ -40,6 +40,19 @@ describe("zoom lists", () => {
   });
 });
 
+describe("zoom records", () => {
+  it("rejects an error object answered for a list instead of reading it as an empty list", () => {
+    const entry = zoomListEntry(us, "sale_twelfth");
+    expect(parseZoomList(JSON.stringify({ error: "not found" }), us, entry).rejected).toEqual([{ productId: entry.key, reason: "list without products" }]);
+    // The home list is an object of sections, not an array.
+    expect(parseZoomList(JSON.stringify({ featured: saleList }), us, zoomListEntry(us, "home")).offers.length).toBeGreaterThan(0);
+  });
+
+  it("rejects a card whose sale flag is not a boolean instead of pricing it at the regular price", () => {
+    expect(zoomOffer({ ...product.product, onsale: null, sale_price: 1.49 }, us)).toBe("unreadable sale flag");
+  });
+});
+
 describe("zoom canary", () => {
   const reads = (productBody: unknown = product) => async (entry: PlanEntry) =>
     JSON.stringify(entry.key.includes(":product:") ? productBody : saleList);
