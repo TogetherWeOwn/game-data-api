@@ -111,7 +111,8 @@ interface AdapterBase {
   canary?(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
   /**
    * Home-line stores: entries the Worker can read itself (an official feed that answers
-   * Cloudflare). The ingest reads these directly instead of trusting the collector's copy.
+   * Cloudflare). The ingest reads these directly instead of trusting the collector's copy, and
+   * marks their tickets `direct`, so the collector relays the ticket without reading.
    */
   readsDirectly?(entry: PlanEntry): boolean;
 }
@@ -187,10 +188,17 @@ export interface ListingAdapter extends AdapterBase {
   detailKeyPrefix?: string;
   /**
    * The listing lags the store (GMG's index is rebuilt about daily), so its rows are change
-   * signals only: a runner writes nothing from them and reads `detailRequest` for every product
-   * whose listing entry is new or changed, writing that verified result instead.
+   * signals only (`listing_signal`): the runner writes no price from them and reads
+   * `detailRequest` for every product whose listing entry is new or changed, or whose page has not
+   * yet validated its current entry, writing that page's result instead. A listing read still
+   * confirms products whose entry is unchanged since their page validated it.
    */
   listingIsSignalOnly?: boolean;
+  /**
+   * Most product page reads one listing page may ask for per sweep (signal-only stores, whose
+   * pages cost a home-line read each). The rest stay pending for the next sweep.
+   */
+  detailsPerPage?: number;
   parseDetail?(body: string, region: Region, entry: PlanEntry): ParseResult;
 }
 
@@ -228,6 +236,11 @@ export interface PriceDetailMessage {
   region: string;
   entry: PlanEntry;
   sweepAt: number;
+  /**
+   * When the read was asked for (a collector ticket's issue time): the store cannot have been read
+   * earlier, so it bounds the read from below where the arrival time would overstate it.
+   */
+  requestedAt?: number;
 }
 
 export interface PriceCanaryMessage {

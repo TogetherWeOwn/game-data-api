@@ -22,10 +22,11 @@ const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.ba
 const READ_HOSTS = {
   epic: ["store.epicgames.com", "store-site-backend-static-ipv4.ak.epicgames.com"],
   battlenet: BNET_SHOP_HOSTS,
+  gmg: ["www.greenmangaming.com"],
 };
-const HOME_LINE_HOSTS = { epic: ["store.epicgames.com"], battlenet: BNET_SHOP_HOSTS };
+const HOME_LINE_HOSTS = { epic: ["store.epicgames.com"], battlenet: BNET_SHOP_HOSTS, gmg: ["www.greenmangaming.com"] };
 /** page-read caller per store (the job names on the owner's queue). */
-const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET" };
+const CALLER_JOB = { epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG" };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
 
@@ -171,6 +172,22 @@ async function worker() {
     }
     inFlight += 1;
     try {
+      // The Worker reads `direct` pages itself (an official feed): relay only the ticket.
+      if (page.direct === true) {
+        const outcome = await post({ type: "page", ticket: page.ticket });
+        summary.pages += 1;
+        summary.changes += outcome.changes ?? 0;
+        if (outcome.result === "failed") summary.failures += 1;
+        if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
+        for (const next of outcome.next ?? []) {
+          if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;
+          seen.add(next.ticket);
+          // Index pages first: their product pages wait behind them (FIFO), so every slice is read early.
+          if (next.direct === true) queue.unshift(next);
+          else queue.push(next);
+        }
+        continue;
+      }
       summary.reads += 1;
       let answer = await read(page.entry);
       if (answer === null && !page.entry?.init && allowedHost(page.entry?.url)) {

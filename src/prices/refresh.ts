@@ -358,6 +358,17 @@ export interface ApplyInput {
    * committed checked time. Products in neither list drop out of the check row.
    */
   unconfirmedIds: readonly string[];
+  /**
+   * Products this read confirms, where that differs from `offers`: a signal-only listing writes no
+   * prices but confirms the products whose listing is unchanged since their page was read.
+   */
+  confirmedIds?: readonly string[];
+  /**
+   * False for reads whose products are confirmed elsewhere (a signal-only store's product pages,
+   * confirmed by its listing rows): no check row is written, and the per-check ordering guard is
+   * inert, so only price_current's own `changed_at` orders their writes.
+   */
+  recordCheck?: boolean;
   rawResponses: readonly { url: string; body: string }[];
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
@@ -423,7 +434,8 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       statements.push(snapshot.bind(...bindings), upsert.bind(...bindings));
     }
   }
-  statements.push(
+  const recordCheck = input.recordCheck !== false;
+  if (recordCheck) statements.push(
     db
       .prepare(CHECK_SUCCESS_SQL)
       .bind(
@@ -432,18 +444,20 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         input.checkKey,
         input.fetchedAt,
         input.bodyHash,
-        JSON.stringify(offers.map((offer) => offer.productId)),
+        JSON.stringify(input.confirmedIds ?? offers.map((offer) => offer.productId)),
         JSON.stringify(input.unconfirmedIds),
       ),
   );
+  if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
   const results = await db.batch(statements);
   const result: ApplyResult = {
     changes: 0,
     priceRowsWritten: 0,
-    checkRowsWritten: results[results.length - 1].meta.rows_written ?? 0,
+    checkRowsWritten: recordCheck ? (results[results.length - 1].meta.rows_written ?? 0) : 0,
     changedProductIds: [],
   };
-  for (let index = 0; index < results.length - 1; index += 1) {
+  const priceResults = recordCheck ? results.length - 1 : results.length;
+  for (let index = 0; index < priceResults; index += 1) {
     result.priceRowsWritten += results[index].meta.rows_written ?? 0;
     // Even indexes are snapshot inserts: each one that wrote a row is one real change.
     if (index % 2 === 0 && results[index].meta.changes > 0) {
@@ -578,14 +592,15 @@ export async function recordFailure(
   env: WorkerEnv,
   store: string,
   region: string,
-  checkKey: string,
+  checkKey: string | null,
   outcome: Pick<RefreshOutcome, "storeCalls" | "rejected">,
   signal: string,
   at: number,
 ): Promise<void> {
-  const check = await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
+  // A null key (a signal-only store's product page) is counted and logged without a check row.
+  const check = checkKey === null ? null : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
   await addRefreshDay(env.DB, utcDay(at), store, region, {
-    checkRowsWritten: check.meta.rows_written ?? 0,
+    checkRowsWritten: check?.meta.rows_written ?? 0,
     storeCalls: outcome.storeCalls,
     productsChecked: 0,
     unchangedBodies: 0,

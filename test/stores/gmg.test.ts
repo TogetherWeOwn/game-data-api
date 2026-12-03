@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Offer, PricedOffer } from "../../src/prices/types";
-import { gmgAdapter, gmgCanary } from "../../src/stores/gmg/adapter";
+import { FetchFailure, type Offer, type PlanEntry, type PricedOffer } from "../../src/prices/types";
+import { GMG_CANARY_ENTRY, gmgAdapter, gmgCanary } from "../../src/stores/gmg/adapter";
 import { gmgProductPageData, parseGmgProductPage, parseGmgSearchConfig, parseGmgSlice } from "../../src/stores/gmg/parse";
 import { GMG_ALGOLIA, GMG_REGIONS, gmgDetailEntry, gmgListingPlan, gmgSliceEntry, gmgSliceOfKey } from "../../src/stores/gmg/plan";
 import overCap from "../fixtures/gmg/algolia-us-over-cap.json";
@@ -180,19 +180,62 @@ describe("gmg product pages", () => {
 });
 
 describe("gmg canary", () => {
-  const full = { ...us, hits: [...Array(20)].flatMap(() => us.hits).map((hit, index) => ({ ...hit, Url: `/games/canary-${index}/` })) };
+  // Twenty copies of the slice; only the first Castlevania keeps its own page, the rest sort after it.
+  const full = {
+    ...us,
+    hits: [...Array(20)]
+      .flatMap(() => us.hits)
+      .map((hit, index) => (index === us.hits.findIndex((first) => first.Url === "/games/castlevania-belmonts-curse-pc/") ? hit : { ...hit, Url: `/games/zz-canary-${index}/` })),
+  };
   full.nbHits = full.hits.length;
 
-  it("passes on a complete, clean slice with enough priced products", async () => {
-    expect(await gmgCanary(async () => JSON.stringify(full))).toEqual({ failures: [], storeCalls: 1, productsChecked: 480 });
+  /** Answers the slice from `slice` and each product page from `pages` (an Error is thrown). */
+  function reader(slice: unknown, pages: Record<string, string | Error> = {}, calls: string[] = []) {
+    return async (entry: PlanEntry) => {
+      calls.push(entry.key);
+      if (entry.key === GMG_CANARY_ENTRY.key) return typeof slice === "string" ? slice : JSON.stringify(slice);
+      const page = pages[entry.key.replace(/^gmg:us:product:/, "")] ?? castlevaniaPage;
+      if (page instanceof Error) throw page;
+      return page;
+    };
+  }
+
+  it("passes on a complete, clean slice with enough priced products and a product page that validates", async () => {
+    const calls: string[] = [];
+    expect(await gmgCanary(reader(full, {}, calls), 0)).toEqual({ failures: [], storeCalls: 2, productsChecked: 481 });
+    expect(calls).toEqual([GMG_CANARY_ENTRY.key, "gmg:us:product:castlevania-belmonts-curse-pc"]);
   });
 
   it("fails on a thin, estimated or rejected slice", async () => {
     const elsewhere = { ...full, hits: full.hits.map((hit) => ({ ...hit, GameVariantId: 1 })) };
-    expect((await gmgCanary(async () => JSON.stringify(elsewhere))).failures[0]).toMatch(/rejected: GameVariantId 1 outside the slice/);
-    expect((await gmgCanary(async () => JSON.stringify(us))).failures).toEqual(["only 12 priced products in the canary slice"]);
-    expect((await gmgCanary(async () => JSON.stringify({ ...full, exhaustiveNbHits: false }))).failures)
-      .toEqual(["canary slice is over the hit cap or its count is estimated"]);
-    expect((await gmgCanary(async () => "not json")).failures[0]).toMatch(/rejected: not an index slice/);
+    expect((await gmgCanary(reader(elsewhere), 0)).failures[0]).toMatch(/rejected: GameVariantId 1 outside the slice/);
+    expect((await gmgCanary(reader(us), 0)).failures).toContain("only 12 priced products in the canary slice");
+    expect((await gmgCanary(reader({ ...full, exhaustiveNbHits: false }), 0)).failures)
+      .toContain("canary slice is over the hit cap or its count is estimated");
+    const notJson = await gmgCanary(reader("not json"), 0);
+    expect(notJson.failures[0]).toMatch(/rejected: not an index slice/);
+    expect(notJson.failures).toContain("no product page validated (no priced product to read)");
+  });
+
+  it("needs a priced USD page, and samples other products in the next slot", async () => {
+    const soldOut = castlevaniaPage.replace(/"IsOutOfStock": false/g, '"IsOutOfStock": true');
+    expect(soldOut).not.toBe(castlevaniaPage);
+    const unavailable = await gmgCanary(reader(full, { "castlevania-belmonts-curse-pc": soldOut }), 0);
+    expect(unavailable.failures[0]).toMatch(/castlevania-belmonts-curse-pc: page says unavailable/);
+    const calls: string[] = [];
+    await gmgCanary(reader(full, {}, calls), 6 * 3_600_000);
+    expect(calls[1]).not.toBe("gmg:us:product:castlevania-belmonts-curse-pc");
+  });
+
+  it("tries the next product when a page is gone, fails when none validates, and lets a block through", async () => {
+    const gone = new FetchFailure("canary_empty_gmg:us:product:castlevania-belmonts-curse-pc", false);
+    const calls: string[] = [];
+    const result = await gmgCanary(reader(full, { "castlevania-belmonts-curse-pc": gone }, calls), 0);
+    expect(calls).toHaveLength(4);
+    expect(result.storeCalls).toBe(4);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0]).toMatch(/^no product page validated \(castlevania-belmonts-curse-pc: page gone; zz-canary-\d+: product not on its own page; /);
+    await expect(gmgCanary(reader(full, { "castlevania-belmonts-curse-pc": new FetchFailure("classified_blocked_429", true) }), 0))
+      .rejects.toThrow("classified_blocked_429");
   });
 });
