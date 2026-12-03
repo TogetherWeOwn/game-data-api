@@ -1,5 +1,5 @@
 import { currencyExponent, hundredthsToMinor } from "../../prices/money";
-import type { ListingParse, Offer, OfferMeta, PlanEntry, PricedOffer, Region } from "../../prices/types";
+import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type PlanEntry, type PricedOffer, type Region } from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
 import { DISCOVER_MAX_PAGES, DISCOVER_PAGE_SIZE, DISCOVER_PRODUCT_ID, discoverListingEntry, discoverPageOf } from "./plan";
 
@@ -72,9 +72,17 @@ export function discoverPageCount(json: Record<string, unknown>): number {
   return Math.min(DISCOVER_MAX_PAGES, Math.max(byCount, typeof json.totalPages === "number" ? json.totalPages : 0));
 }
 
+/** The API's answer for an id it does not have: 404 `{"status":404,"message":"No value present"}`. */
+export function isNotFound(json: unknown): boolean {
+  return isRecord(json) && json.status === 404 && json.message === "No value present" && Object.keys(json).length === 2;
+}
+
 /** One listing page of change signals. Page 0 plans the rest of the sweep from the page count. */
 export function parseDiscoverListing(body: string, region: Region, entry: PlanEntry, readAt: number): ListingParse {
   const json = parseJson(body);
+  // The not-found answer classifyDiscover lets through for product reads: on a listing page it is a
+  // broken route (alert, no back-off), as any other 404 is, not a page that failed to parse.
+  if (isNotFound(json)) throw new FetchFailure("broken_404", false);
   if (!isRecord(json) || !Array.isArray(json.content)) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable listing page" }] };
   }

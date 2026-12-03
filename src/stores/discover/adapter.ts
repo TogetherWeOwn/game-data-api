@@ -1,8 +1,8 @@
 import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer, ResponseClass } from "../../prices/types";
-import { classifyJson, HOUR_MS } from "../shared";
+import { classifyJson, HOUR_MS, parseJson } from "../shared";
 
 const DAY_MS = 24 * HOUR_MS;
-import { parseDiscoverDetail, parseDiscoverListing } from "./parse";
+import { isNotFound, parseDiscoverDetail, parseDiscoverListing } from "./parse";
 import { DISCOVER_DETAIL_PREFIX, DISCOVER_PRODUCT_ID, DISCOVER_REGIONS, discoverListingEntry, discoverProductEntry, discoverProductUrl } from "./plan";
 
 /** The store sold ~820 products in Germany on 2026-12-03. */
@@ -52,11 +52,11 @@ export async function discoverCanary(read: (entry: PlanEntry) => Promise<string>
 /**
  * The shared JSON rules, except the API's own "not found" answer for a product it no longer has
  * (404 `{"status":404,"message":"No value present"}`), which is read: a product read then validates
- * nothing, so an unchanged card stops confirming the old price; a listing page gets it only if the
- * route is gone, and an unreadable page fails its parse.
+ * nothing, so an unchanged card stops confirming the old price. A listing page that gets it fails
+ * as broken (parse.ts), as before, without backing the store off.
  */
 export function classifyDiscover(response: { status: number; location: string | null; body: string }): ResponseClass {
-  if (response.status === 404 && /^\s*\{\s*"status"\s*:\s*404\s*,\s*"message"\s*:\s*"No value present"\s*\}\s*$/.test(response.body)) return "ok";
+  if (response.status === 404 && isNotFound(parseJson(response.body))) return "ok";
   return classifyJson(response);
 }
 

@@ -2,6 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DAY_MS, HOUR_MS } from "../../src/prices/engine";
+import { getStoreHealth, isBackingOff } from "../../src/prices/health";
 import { refreshListingEntry, type EntryFetcher } from "../../src/prices/listing";
 import type { PriceDetailMessage, PriceListingMessage } from "../../src/prices/types";
 import { discoverAdapter } from "../../src/stores/discover/adapter";
@@ -61,5 +62,11 @@ describe("discover signal-only sweeps", () => {
     const next = await refreshListingEntry(env, discoverAdapter, listing(goneAt + 6 * HOUR_MS), serve(page0), () => goneAt + 6 * HOUR_MS);
     expect(await confirmed()).toBeNull();
     expect(next.details.map((entry) => entry.key)).toContain(discoverProductEntry(de, SALE_ID).key);
+  });
+
+  it("fails a listing page that gets the not-found answer as broken, without backing the store off", async () => {
+    const page = await refreshListingEntry(env, discoverAdapter, listing(t0), serve('{"status":404,"message":"No value present"}', 404), () => t0);
+    expect(page.result).toBe("broken");
+    expect(isBackingOff(await getStoreHealth(env.DB, "discover"), t0 + 1000)).toBe(false);
   });
 });

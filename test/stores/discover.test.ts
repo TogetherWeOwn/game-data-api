@@ -118,11 +118,11 @@ describe("discover responses", () => {
   const gone = '{"status":404,"message":"No value present"}';
   const answer = (status: number, body: string) => classifyDiscover({ status, location: null, body });
 
-  it("reads the API's not-found answer, which validates no product and fails a listing parse", () => {
+  it("reads the API's not-found answer, which validates no product and fails a listing page as broken", () => {
     expect(answer(404, gone)).toBe("ok");
     const entry = discoverProductEntry(de, SALE_ID);
     expect(discoverAdapter.parseDetail!(gone, de, entry, 0)).toEqual({ offers: [], rejected: [{ productId: SALE_ID, reason: "unreadable product" }] });
-    expect(parseDiscoverListing(gone, de, discoverListingEntry(de), 0).offers).toEqual([]);
+    expect(() => parseDiscoverListing(gone, de, discoverListingEntry(de), 0)).toThrow(expect.objectContaining({ signal: "broken_404", blocked: false }));
   });
 
   it("keeps the shared rules for every other answer", () => {
