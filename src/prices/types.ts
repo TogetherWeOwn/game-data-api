@@ -147,6 +147,11 @@ interface AdapterBase {
    * marks their tickets `direct`, so the collector relays the ticket without reading.
    */
   readsDirectly?(entry: PlanEntry): boolean;
+  /**
+   * Home-line stores: how long after it was planned a lost follow-up page may be re-issued
+   * (default 24 h). Shorter where entries carry a short-lived store credential.
+   */
+  followupReissueMs?: number;
 }
 
 export type ListingParse = ParseResult & {

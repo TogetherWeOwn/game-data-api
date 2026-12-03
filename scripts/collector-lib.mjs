@@ -10,19 +10,32 @@ const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;
  * "home: HTTP 404"); its block verdict wins over a bare status.
  */
 export function pageReadAnswer(failed, stdout, stderr) {
+  // Only page-read's own summary line: anything else on stderr is diagnostics.
+  const { fields, verdict } = pageReadSummary(stderr);
   if (!failed) {
     // Only a document that is nothing but a <pre> of JSON (tags before it, closing tags after
     // it) is the viewer; a store's HTML page with a <pre> anywhere in it is relayed whole.
     const pre = /^\s*(?:<[^>]+>\s*)*<pre[^>]*>([^<]*)<\/pre>\s*(?:<\/[^>]+>\s*)*$/.exec(stdout);
     const unwrapped = pre ? pre[1].replace(/&(lt|gt|quot|#39|amp);/g, (m) => ENTITIES[m]) : null;
     const body = unwrapped !== null && isJson(unwrapped) ? unwrapped : stdout;
-    return { status: Number(/status=(\d{3})/.exec(stderr)?.[1] ?? 200), body };
+    return { status: Number(/(?:^|\s)status=(\d{3})(?:\s|$)/.exec(fields)?.[1] ?? 200), body };
   }
-  const note = /::\s*\w+:\s*(.*)$/m.exec(String(stderr))?.[1] ?? "";
+  // `<tier>: <verdict>` (the collector reads one tier).
+  const note = verdict.replace(/^\w+:\s*/, "");
   const http = Number(/HTTP (\d{3})/.exec(note)?.[1] ?? 0);
   if (/challenge|blocked/.test(note)) return { status: [403, 429, 503].includes(http) ? http : 403, body: "" };
   if (http >= 400) return { status: http, body: "" };
   return null;
+}
+
+/**
+ * page-read's last `[page-read]` line, split into its own fields and the attempts' verdict text
+ * (after " :: "), which can carry upstream text and is never read for fields.
+ */
+function pageReadSummary(stderr) {
+  const line = String(stderr).match(/^\[page-read\] .*$/gm)?.at(-1) ?? "";
+  const cut = line.indexOf(" :: ");
+  return cut < 0 ? { fields: line, verdict: "" } : { fields: line.slice(0, cut), verdict: line.slice(cut + 4) };
 }
 
 function isJson(text) {
@@ -34,12 +47,35 @@ function isJson(text) {
   }
 }
 
-/** Only https reads to the store's own hosts; returns the host or null. */
+/** Only https reads to the store's own hosts (default port, no credentials); returns the host or null. */
 export function allowedHost(url, hosts) {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" && hosts.includes(parsed.hostname) ? parsed.hostname : null;
+    const plain = parsed.protocol === "https:" && parsed.port === "" && parsed.username === "" && parsed.password === "";
+    return plain && hosts.includes(parsed.hostname) ? parsed.hostname : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The answer to relay from one page-read run of a store page, judged by where the read ended up.
+ * page-read follows redirects (HTTP or script) and reports the final URL of the document it reached
+ * (`final=`), also on a failed read. A read that ended off the store's hosts is the store refusing
+ * the read, relayed as a block with no body, so neither another site's page nor its status (a 404
+ * there is not the store's 404) passes for the store's. A read with a body whose final URL is not
+ * reported is not relayed, and neither is a failed read that reached no document. `problem` names
+ * why an answer was replaced, for the log.
+ */
+export function storeAnswer(failed, stdout, stderr, hosts) {
+  const final = /(?:^|\s)final=(\S+)/.exec(pageReadSummary(stderr).fields)?.[1];
+  // Where the read ended is judged first, whatever page-read made of the page there.
+  if (final !== undefined && final !== "-" && allowedHost(final, hosts) === null) {
+    return { answer: { status: 403, body: "" }, problem: "offsite_redirect" };
+  }
+  // No document reached (or none reported): no store answer, whatever the verdict text says (an
+  // error's diagnostics can contain "HTTP 404"); the read is retried or reported, never settled.
+  if (final === undefined || final === "-") return { answer: null, problem: failed ? "no_answer" : "final_url_missing" };
+  const answer = pageReadAnswer(failed, stdout, stderr);
+  return answer === null ? { answer, problem: "no_answer" } : { answer, problem: null };
 }

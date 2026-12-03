@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
+import { followupClaimStatements, sweepStartStatements } from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
@@ -23,7 +24,7 @@ beforeEach(async () => {
   // Tickets handed out by earlier tests must not leak into this one.
   await env.DATA.delete(["ingest/outstanding/epic.json", "ingest/outstanding-canary/epic.json"]);
   await env.DB.batch(
-    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch"].map(
+    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch", "ingest_followup"].map(
       (table) => env.DB.prepare(`DELETE FROM ${table}`),
     ),
   );
@@ -114,10 +115,12 @@ describe("ingest due work (Epic)", () => {
     // Tickets not yet relayed come back (a lost reply or a dead collector strands nothing).
     const again = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 10 * 60_000 })).body as Work;
     expect(again.pages.map((page) => page.ticket)).toEqual(due.pages.map((page) => page.ticket));
-    // Once expired (30 min), unrelayed tickets are dropped; the next HOT slot issues its own.
+    // Once expired (30 min), unrelayed tickets are dead. The next HOT slot starts a new on-sale
+    // sweep (the old one ends); the full sweep's starts are re-issued with fresh tickets.
     const later = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
     expect(later.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
-    expect(later.pages).toHaveLength(18);
+    expect(later.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
+    expect(later.pages.map((page) => page.entry.key).sort()).toEqual(due.pages.map((page) => page.entry.key).sort());
   });
 });
 
@@ -241,6 +244,124 @@ describe("ingest pages (Epic)", () => {
     const reply = await ingest({ type: "page", ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS });
     expect(reply.body).toMatchObject({ result: "blocked" });
     expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'epic'").first("last_signal")).toBe("http_403");
+  });
+});
+
+describe("ingest follow-up re-issue (Epic)", () => {
+  const followKey = "epic:us:on_sale:editions:40";
+  const pagesAt = async (at: number) => ((await ingest({ type: "due" }, { at })).body as Work).pages.filter((page) => page.entry.key === followKey);
+
+  async function relayFirstPage() {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const { ticket } = due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
+    const reply = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    return (reply.body.next as { ticket: string; entry: { key: string } }[])[0];
+  }
+
+  it("re-issues a follow-up whose ticket expired unused, once per expiry, and settles it when relayed", async () => {
+    const lost = await relayFirstPage();
+    expect(lost.entry.key).toBe(followKey);
+    // Its ticket can still be relayed: not handed out again yet.
+    expect(await pagesAt(t0 + HOUR_MS + 10 * 60_000)).toEqual([]);
+    const [again] = await pagesAt(t0 + 2 * HOUR_MS);
+    expect(again.ticket).not.toBe(lost.ticket);
+    // Concurrent `due` requests hand it out once.
+    expect(await pagesAt(t0 + 2 * HOUR_MS)).toEqual([]);
+    // The lost ticket is dead; the fresh one is used, and the page is settled.
+    expect((await ingest({ type: "page", ticket: lost.ticket, status: 200, body: "{}" }, { at: t0 + 2 * HOUR_MS })).status).toBe(400);
+    const reply = await ingest({ type: "page", ticket: again.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
+    // The same offers as page 0: a used read with nothing new.
+    expect(reply.body).toMatchObject({ result: "unchanged" });
+    // Settled: not issued again once that ticket has expired either.
+    expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
+    // Its own follow-up is tracked in turn.
+    const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic' AND settled_at IS NULL AND json_extract(job, '$.first') IS NULL").all<{ name: string }>();
+    expect(rows.results.map((row) => row.name)).toEqual([expect.stringMatching(new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`))]);
+  });
+
+  it("keeps a page's follow-ups when its relay dies after claiming them", async () => {
+    await openGate();
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const { ticket } = due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
+    // The reply cannot be stored: the relay fails after its dispatch claim, and is never retried.
+    const data = new Proxy(env.DATA, {
+      get: (target, property) =>
+        property === "put"
+          ? (key: string, ...rest: unknown[]) => (key.startsWith("ingest/replies/") ? Promise.reject(new Error("r2 down")) : target.put(key, ...(rest as [string])))
+          : Reflect.get(target, property).bind(target),
+    });
+    const relay = ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS, target: { ...ingestEnv, DATA: data } });
+    await expect(relay).rejects.toThrow("r2 down");
+    expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
+  });
+
+  it("never issues a settled page again in its sweep, even when another parent plans it", async () => {
+    const lost = await relayFirstPage();
+    const reply = await ingest({ type: "page", ticket: lost.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS + 60_000 });
+    expect(reply.body).toMatchObject({ result: "unchanged" });
+    // A second parent of this sweep plans page 40 again: its row stays settled and counts nothing.
+    const name = (await env.DB.prepare("SELECT name FROM ingest_followup WHERE name LIKE '%:editions:40'").first<string>("name"))!;
+    const dispatch = `listing:epic:us:${name.split(":")[2]}:second-parent:${t0 + HOUR_MS}`;
+    await env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)")
+      .bind(dispatch, JSON.stringify({ next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }], details: [] }), t0)
+      .run();
+    const [sweep] = name.split(":").slice(2, 3) as ["full"];
+    await env.DB.batch([
+      ...followupClaimStatements(env.DB, "epic", { region: "us", sweep, sweepAt: t0 + HOUR_MS }, dispatch, { key: "second-parent", url: "https://store.epicgames.com/x" }, t0 + HOUR_MS + 2 * 60_000),
+    ]);
+    expect(await env.DB.prepare("SELECT issues, settled_at IS NOT NULL AS settled FROM ingest_followup WHERE name = ?1").bind(name).first()).toEqual({ issues: 1, settled: 1 });
+    expect(await pagesAt(t0 + 3 * HOUR_MS)).toEqual([]);
+  });
+
+  it("re-issues a sweep start whose relay died after taking its ticket", async () => {
+    await openGate();
+    const startKey = "epic:us:on_sale:editions:0";
+    const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
+    const start = due.pages.find((page) => page.entry.key === startKey)!;
+    // The Worker died mid-relay: the ticket is consumed, nothing else happened.
+    const nonce = (JSON.parse(atob(start.ticket.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))) as { n: string }).n;
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)").bind(`ingest-ticket:${nonce}`, t0 + 2 * HOUR_MS).run();
+    const again = ((await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work).pages.filter((page) => page.entry.key === startKey);
+    expect(again).toHaveLength(1);
+    const reply = await ingest({ type: "page", ticket: again[0].ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
+    expect(reply.body).toMatchObject({ result: "written" });
+  });
+
+  it("keeps a page whose read was blocked, and gives up after four issues", async () => {
+    const lost = await relayFirstPage();
+    const blocked = await ingest({ type: "page", ticket: lost.ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS + 60_000 });
+    expect(blocked.body).toMatchObject({ result: "blocked" });
+    await env.DB.prepare("DELETE FROM store_health").run();
+    expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
+    // Issued a fourth time and lost again: given up.
+    await env.DB.prepare("UPDATE ingest_followup SET issues = 4 WHERE name LIKE '%:editions:40'").run();
+    expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE name LIKE '%:editions:40'").first("n")).toBe(0);
+  });
+
+  it("saves no follow-ups for a sweep a newer one of its kind replaced", async () => {
+    const at = t0 + HOUR_MS;
+    const dispatch = "listing:epic:us:hot:old-parent:" + at;
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)").bind(
+        dispatch,
+        JSON.stringify({ next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }], details: [] }),
+        at,
+      ),
+      ...sweepStartStatements(env.DB, "epic", [{ region: "us", sweep: "hot", sweepAt: at + 2 * HOUR_MS, entry: { key: "new-start", url: "https://store.epicgames.com/x" } }], at + 2 * HOUR_MS),
+    ]);
+    // A still-live ticket of the old sweep is relayed after the new sweep started.
+    await env.DB.batch(followupClaimStatements(env.DB, "epic", { region: "us", sweep: "hot", sweepAt: at }, dispatch, { key: "old-parent", url: "https://store.epicgames.com/y" }, at + 2 * HOUR_MS + 60_000));
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE sweep_at = ?1").bind(at).first("n")).toBe(0);
+  });
+
+  it("ends an older sweep's lost pages when a new sweep of its kind starts", async () => {
+    await relayFirstPage();
+    // The next on-sale slot (t0 + 3 h) starts a new sweep: the old one's page 40 is not issued again.
+    const due = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
+    expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:")).map((page) => page.entry.key)).not.toContain(followKey);
+    expect(due.pages.filter((page) => page.entry.key === "epic:us:on_sale:editions:0")).toHaveLength(1);
   });
 });
 

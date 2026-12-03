@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM module of the ops-server collector, no type declarations
-import { allowedHost, pageReadAnswer } from "../scripts/collector-lib.mjs";
+import { allowedHost, pageReadAnswer, storeAnswer } from "../scripts/collector-lib.mjs";
 
 describe("collector: page-read answers", () => {
   it("unwraps the JSON viewer page and keeps the store status", () => {
@@ -37,5 +37,69 @@ describe("collector: read hosts", () => {
     expect(allowedHost("http://store.epicgames.com/graphql", hosts)).toBeNull();
     expect(allowedHost("https://evil.example/graphql", hosts)).toBeNull();
     expect(allowedHost("-rf", hosts)).toBeNull();
+    // Another service on the store's hostname, or credentials in the URL.
+    expect(allowedHost("https://store.epicgames.com:8443/graphql", hosts)).toBeNull();
+    expect(allowedHost("https://user:pw@store.epicgames.com/graphql", hosts)).toBeNull();
+    expect(allowedHost("https://store.epicgames.com:443/graphql", hosts)).toBe("store.epicgames.com");
+  });
+});
+
+describe("collector: redirects off the store's hosts", () => {
+  const hosts = ["www.nuuvem.com"];
+  // What a page-read run prints for a read that a redirect (HTTP or script) took to `final`.
+  const stub = (final: string) => ({
+    stdout: "<html><body>somewhere else</body></html>",
+    stderr: `[page-read] ok tier=home status=200 cached=False changed=True tried=home+ final=${final}\n`,
+  });
+
+  it("relays a read that stayed on the store's hosts", () => {
+    const { stdout, stderr } = stub("https://www.nuuvem.com/us-en/catalog/page/2");
+    expect(storeAnswer(false, stdout, stderr, hosts)).toEqual({ answer: { status: 200, body: stdout }, problem: null });
+  });
+
+  it("relays a read redirected to another site as a block, without its body", () => {
+    for (const final of ["https://evil.example/x", "https://nuuvem.com.evil.example/", "http://www.nuuvem.com/downgraded"]) {
+      const { stdout, stderr } = stub(final);
+      expect(storeAnswer(false, stdout, stderr, hosts)).toEqual({ answer: { status: 403, body: "" }, problem: "offsite_redirect" });
+    }
+  });
+
+  it("judges by page-read's own summary line, never by text a store put on stderr before it", () => {
+    const stderr = "warning final=https://www.nuuvem.com/\n[page-read] ok tier=home status=200 tried=home+ final=https://evil.example/\n";
+    expect(storeAnswer(false, "<p>x</p>", stderr, hosts).problem).toBe("offsite_redirect");
+  });
+
+  it("judges an off-site read before page-read's verdict on it (an empty page there is a block)", () => {
+    const empty = "[page-read] FAILED tier=- status=0 tried=home- final=https://evil.example/ :: home: empty page";
+    expect(storeAnswer(true, "", empty, hosts)).toEqual({ answer: { status: 403, body: "" }, problem: "offsite_redirect" });
+  });
+
+  it("takes the status only from page-read's summary line", () => {
+    const stderr = "debug status=404 here\n[page-read] ok tier=home status=200 tried=home+ final=https://www.nuuvem.com/\n";
+    expect(storeAnswer(false, "<p>x</p>", stderr, hosts).answer).toEqual({ status: 200, body: "<p>x</p>" });
+  });
+
+  it("relays nothing when page-read does not report the final URL", () => {
+    expect(storeAnswer(false, "<p>x</p>", "[page-read] ok tier=home status=200 tried=home+", hosts)).toEqual({ answer: null, problem: "final_url_missing" });
+    expect(storeAnswer(false, "<p>x</p>", "[page-read] ok tier=home status=200 tried=home+ final=-", hosts).answer).toBeNull();
+  });
+
+  it("judges a failed read by where it ended, so another site's 404 is a block", () => {
+    const offsite = "[page-read] FAILED tier=- status=0 cached=False changed=None tried=home- final=https://evil.example/gone :: home: HTTP 404";
+    expect(storeAnswer(true, "", offsite, hosts)).toEqual({ answer: { status: 403, body: "" }, problem: "offsite_redirect" });
+    const own = "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/gone :: home: HTTP 404";
+    expect(storeAnswer(true, "", own, hosts)).toEqual({ answer: { status: 404, body: "" }, problem: null });
+    // Verdict text after " :: " is never read as page-read's final URL.
+    const spoof = "[page-read] FAILED tier=- status=0 tried=home- final=https://evil.example/ :: home: HTTP 404 final=https://www.nuuvem.com/";
+    expect(storeAnswer(true, "", spoof, hosts).problem).toBe("offsite_redirect");
+  });
+
+  it("relays page-read's verdict on a failed read only for a document it reached on the store", () => {
+    const blocked = "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/x :: home: blocked (HTTP 429)";
+    expect(storeAnswer(true, "", blocked, hosts)).toEqual({ answer: { status: 429, body: "" }, problem: null });
+    // No document: an error's diagnostics never become the store's status.
+    expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 tried=home- :: home: error: Boom: upstream said HTTP 404", hosts)).toEqual({ answer: null, problem: "no_answer" });
+    expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)", hosts)).toEqual({ answer: null, problem: "no_answer" });
+    expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: error: TimeoutError", hosts)).toEqual({ answer: null, problem: "no_answer" });
   });
 });

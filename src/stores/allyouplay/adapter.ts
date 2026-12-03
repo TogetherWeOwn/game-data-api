@@ -116,4 +116,7 @@ export const allyouplayAdapter: ListingAdapter = {
   hotSweepEveryMs: ALLYOUPLAY_HOT_SWEEP_EVERY_MS,
   canary: allyouplayCanary,
   readsDirectly: (entry) => entry.url !== ALLYOUPLAY_KEY_URL,
+  // Query entries carry the one-hour search key: a lost one is not re-issued once it may have
+  // expired (Algolia would refuse it); the next sweep fetches a fresh key.
+  followupReissueMs: 50 * 60_000,
 };

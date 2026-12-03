@@ -4,6 +4,7 @@ import { linkResellerPage } from "./slugs";
 import { recordSlugs } from "./slugstore";
 import type { WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
+import { followupClaimStatements } from "./followups";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { acquireLease } from "./lease";
 import {
@@ -341,10 +342,16 @@ export async function refreshListingEntry(
     // Claim the row before sending, so concurrent deliveries cannot both send it; a failed send
     // un-claims it for the redelivered read. Checked on every read of the page in this sweep,
     // also when the retry's own parse has nothing new (its prices already committed).
-    const claim = await db
-      .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload")
-      .bind(dispatchName, fetchedAt)
-      .first<string>("payload");
+    // A home-line store's follow-ups are written down for re-issue in the same transaction.
+    const followups =
+      adapter.fetchStep === "home_proxy" && message.kind === "price.listing"
+        ? followupClaimStatements(db, adapter.store, { region: region.code, sweep: message.sweep, sweepAt: message.sweepAt }, dispatchName, entry, fetchedAt)
+        : [];
+    const results = await db.batch<{ payload: string }>([
+      ...followups,
+      db.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload").bind(dispatchName, fetchedAt),
+    ]);
+    const claim = results.at(-1)?.results[0]?.payload ?? null;
     if (claim !== null && message.kind === "price.listing") {
       const planned = JSON.parse(claim) as Planned;
       outcome.next = planned.next;
