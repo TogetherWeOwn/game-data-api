@@ -1,0 +1,66 @@
+{
+ "pages": 123,
+ "currentlyShownProductCount": 6133,
+ "productCount": 6133,
+ "products": [
+  {
+   "id": "1207659026",
+   "slug": "theme_hospital",
+   "title": "Theme Hospital\u2122",
+   "productType": "game",
+   "productState": "default",
+   "price": {
+    "final": "84\u00a0\u20bd",
+    "base": "499\u00a0\u20bd",
+    "discount": "-83%",
+    "finalMoney": {
+     "amount": "84",
+     "currency": "RUB",
+     "discount": "415"
+    },
+    "baseMoney": {
+     "amount": "499",
+     "currency": "RUB"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/theme_hospital",
+   "editions": [],
+   "releaseDate": "1997.03.31"
+  },
+  {
+   "id": "1477689565",
+   "slug": "thief_the_dark_project_remastered",
+   "title": "Thief: The Dark Project Remastered",
+   "productType": "game",
+   "productState": "preorder",
+   "price": {
+    "final": "1\u00a0300\u00a0\u20bd",
+    "base": "1\u00a0300\u00a0\u20bd",
+    "discount": null,
+    "finalMoney": {
+     "amount": "1300",
+     "currency": "RUB",
+     "discount": "0"
+    },
+    "baseMoney": {
+     "amount": "1300",
+     "currency": "RUB"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/thief_the_dark_project_remastered",
+   "editions": [
+    {
+     "id": 1477689565,
+     "name": "Standard Edition",
+     "isRootEdition": true
+    },
+    {
+     "id": 1234906600,
+     "name": "Digital Deluxe Edition",
+     "isRootEdition": false
+    }
+   ],
+   "releaseDate": "2026.12.03"
+  }
+ ]
+}

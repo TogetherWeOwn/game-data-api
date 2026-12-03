@@ -1,0 +1,55 @@
+{
+ "_links": {
+  "self": {
+   "href": "https://api.gog.com/api/products/prices?countryCode=US&ids=1207658787,1477689565"
+  }
+ },
+ "_embedded": {
+  "items": [
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.gog.com/api/products/1207658787/prices?countryCode=US"
+     }
+    },
+    "_embedded": {
+     "prices": [
+      {
+       "currency": {
+        "code": "USD"
+       },
+       "basePrice": "999 USD",
+       "finalPrice": "249 USD",
+       "bonusWalletFunds": "0 USD"
+      }
+     ],
+     "product": {
+      "id": 1207658787
+     }
+    }
+   },
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.gog.com/api/products/1477689565/prices?countryCode=US"
+     }
+    },
+    "_embedded": {
+     "prices": [
+      {
+       "currency": {
+        "code": "USD"
+       },
+       "basePrice": "2999 USD",
+       "finalPrice": "2999 USD",
+       "bonusWalletFunds": "0 USD"
+      }
+     ],
+     "product": {
+      "id": 1477689565
+     }
+    }
+   }
+  ]
+ }
+}

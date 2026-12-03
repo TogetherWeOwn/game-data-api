@@ -12,6 +12,8 @@ const HISTORY_LIMIT = 1_000;
 
 interface CurrentRow {
   product_id: string;
+  /** The store's own URL slug, for stores whose product pages are not addressable by id (GOG). */
+  product_slug: string | null;
   region: string;
   status: "priced" | "no_price" | "unavailable";
   currency: string | null;
@@ -64,7 +66,7 @@ function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor
 function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
   return {
     store: adapter.store,
-    storeUrl: adapter.productUrl(row.product_id, row.region),
+    storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
     route: row.source_route,
     fetchStep: row.fetch_step,
     fetchedAt: iso(fetchedAt),
@@ -73,7 +75,9 @@ function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
   };
 }
 
-const lowJson = (low: Low | null) => (low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at) });
+// `sinceExact: false` means the low has held since `since` or earlier (beyond the read's lookback).
+const lowJson = (low: Low | null) =>
+  low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at), sinceExact: low.exact };
 
 function parseRegion(adapter: StoreAdapter, url: URL): string | null | Response {
   const region = url.searchParams.get("region");
@@ -109,16 +113,22 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
   const results = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT * FROM price_current WHERE store = ?1 AND product_id = ?2
-           AND region IN (SELECT value FROM json_each(?3)) ORDER BY region`,
+        `SELECT c.*, s.slug AS product_slug FROM price_current c
+           LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
+           WHERE c.store = ?1 AND c.product_id = ?2
+           AND c.region IN (SELECT value FROM json_each(?3)) ORDER BY c.region`,
       )
       .bind(adapter.store, productId, JSON.stringify(regions)),
     // A batch store confirms a product only in its hash bucket's row; a listing store in whichever
     // page row last listed it, so every row of the store is consulted and the latest time wins.
+    // A batch store with HOT sweeps also confirms products on its HOT listing pages.
     adapter.mode === "batch"
       ? env.DB
-          .prepare("SELECT region, confirmed FROM price_check WHERE store = ?1 AND check_key = ?2")
-          .bind(adapter.store, bucketCheckKey(bucketOf(productId)))
+          .prepare(
+            `SELECT region, confirmed FROM price_check WHERE store = ?1
+             AND (check_key = ?2 OR (?3 = 1 AND check_key NOT LIKE 'bucket:%'))`,
+          )
+          .bind(adapter.store, bucketCheckKey(bucketOf(productId)), adapter.hotListingPlan === undefined ? 0 : 1)
       : env.DB.prepare("SELECT region, confirmed FROM price_check WHERE store = ?1").bind(adapter.store),
     ...regions.map((code) => history.bind(adapter.store, productId, code, windowStart)),
   ]);
@@ -140,8 +150,12 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
     // Checked by the last read that validated this product, or at least by its own change.
     const confirmedAt = Math.max(confirmedByRegion.get(row.region) ?? 0, row.changed_at);
     const stale = now - confirmedAt > STALE_AFTER_MS;
+    const history = historyByRegion.get(row.region) ?? [];
+    // The slice is the whole history when it starts at the product's first observation.
     const lows =
-      row.currency === null ? null : computeLows(historyByRegion.get(row.region) ?? [], row.currency, now);
+      row.currency === null
+        ? null
+        : computeLows(history, row.currency, now, history.length > 0 && history[0].observed_at === row.first_seen_at);
     return {
       region: row.region,
       status: stale ? "stale" : row.status,
@@ -156,7 +170,7 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
               trackedSince: iso(row.first_seen_at),
               allTime:
                 row.low_currency === row.currency && row.low_minor !== null && row.low_since !== null
-                  ? lowJson({ finalMinor: row.low_minor, at: row.low_since })
+                  ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
                   : null,
               months12: lowJson(lows.months12),
               months3: lowJson(lows.months3),
@@ -190,8 +204,10 @@ async function getProductHistory(env: WorkerEnv, adapter: StoreAdapter, productI
   }
   const result = await env.DB
     .prepare(
-      `SELECT * FROM game_price_snapshot WHERE store = ?1 AND product_id = ?2 AND region = ?3 AND observed_at < ?4
-       ORDER BY observed_at DESC LIMIT ?5`,
+      `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g
+       LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
+       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at < ?4
+       ORDER BY g.observed_at DESC LIMIT ?5`,
     )
     .bind(adapter.store, productId, region, before, limit)
     .all<SnapshotRow>();
@@ -230,17 +246,41 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
   if (after !== "" && !adapter.productIdPattern.test(after)) {
     return errorResponse(400, "invalid_after", `after must be a ${adapter.store} product id`);
   }
+  // Page ids first; then the page's current rows and the check rows that confirm them are read
+  // in one D1 batch (one snapshot), so a refresh committing in between cannot pair an old price
+  // with a newer confirmation. A batch store needs only its page's buckets; a listing store's
+  // products can sit in any page row, so it reads them all.
+  const page = await env.DB
+    .prepare(
+      `SELECT product_id FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
+       ORDER BY product_id LIMIT ?4`,
+    )
+    .bind(adapter.store, region, after, limit)
+    .all<{ product_id: string }>();
+  const pageIds = page.results.map((row) => row.product_id);
+  const pageBuckets = [...new Set(pageIds.map((id) => bucketCheckKey(bucketOf(id))))];
   const [rows, checks] = await env.DB.batch([
     env.DB
       .prepare(
-        `SELECT * FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
-         ORDER BY product_id LIMIT ?4`,
+        `SELECT c.*, s.slug AS product_slug FROM price_current c
+           LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
+           WHERE c.store = ?1 AND c.region = ?2
+           AND c.product_id IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id`,
       )
-      .bind(adapter.store, region, after, limit),
-    env.DB.prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2").bind(
-      adapter.store,
-      region,
-    ),
+      .bind(adapter.store, region, JSON.stringify(pageIds)),
+    adapter.mode === "batch"
+      ? env.DB
+          .prepare(
+            // A batch store with HOT sweeps also confirms products on its HOT listing pages.
+            `SELECT check_key, confirmed FROM price_check
+             WHERE store = ?1 AND region = ?2
+             AND (check_key IN (SELECT value FROM json_each(?3)) OR (?4 = 1 AND check_key NOT LIKE 'bucket:%'))`,
+          )
+          .bind(adapter.store, region, JSON.stringify(pageBuckets), adapter.hotListingPlan === undefined ? 0 : 1)
+      : env.DB.prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2").bind(
+          adapter.store,
+          region,
+        ),
   ]);
   // Latest confirmation per product across the region's check rows (bucket or listing page).
   const confirmedById = new Map<string, number>();
@@ -255,7 +295,7 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
     const stale = now - confirmedAt > STALE_AFTER_MS;
     return {
       productId: row.product_id,
-      storeUrl: adapter.productUrl(row.product_id, row.region),
+      storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
       status: stale ? "stale" : row.status,
       price: stale ? null : money(row),
       changedAt: iso(row.changed_at),

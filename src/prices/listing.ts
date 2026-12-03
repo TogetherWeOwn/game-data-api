@@ -1,0 +1,605 @@
+import type { WorkerEnv } from "../env";
+import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
+import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
+import { acquireLease } from "./lease";
+import {
+  addRefreshDay,
+  applyOffers,
+  fetchStoreBody,
+  MAX_BODY_BYTES,
+  MissingRelayBody,
+  readBounded,
+  recordFailure,
+  type RefreshOutcome,
+} from "./refresh";
+import {
+  FetchFailure,
+  type ListingParse,
+  type Offer,
+  type PlanEntry,
+  type PriceCanaryMessage,
+  type PriceDetailMessage,
+  type PriceListingMessage,
+  type Region,
+  type StoreAdapter,
+  type SweepKind,
+} from "./types";
+
+/** Below this share of parseable entries a page is treated as a block, not as price data. */
+const MIN_PARSE_RATE = 0.8;
+const QUEUE_SEND_BATCH = 100;
+/** More follow-ups than this from one page is a runaway continuation, not a listing. */
+const MAX_NEXT_PER_PAGE = 1000;
+const FETCH_TIMEOUT_MS = 20_000;
+const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
+/** Canary cadence (pipeline §3a). */
+export const CANARY_EVERY_MS = 6 * HOUR_MS;
+/** A store's sweeps and refreshes start once its canary has passed without a break for this long. */
+export const CANARY_GATE_MS = DAY_MS;
+/** Signal prefix of `broken` responses (a retired query hash, a changed page): alert, no back-off, no retry. */
+const BROKEN = "broken";
+
+/** Sends one plan entry: its method, headers and body, never following a redirect. */
+export type EntryFetcher = (entry: PlanEntry) => Promise<Response>;
+
+export const defaultEntryFetcher: EntryFetcher = (entry) =>
+  fetch(entry.url, {
+    method: entry.init?.method ?? "GET",
+    headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...entry.init?.headers },
+    body: entry.init?.body,
+    redirect: "manual",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+
+/**
+ * Reads one entry. With `classify` the adapter judges the raw response (`blocked` backs the store
+ * off, `broken` fails without back-off, `empty` is a valid page without offers, returned as null);
+ * without it, core's fetchStoreBody rules apply (any non-200, redirect or non-JSON body is a block).
+ */
+export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher, entry: PlanEntry): Promise<string | null> {
+  if (adapter.classify === undefined) {
+    return fetchStoreBody(() => fetchEntry(entry), entry.url);
+  }
+  let response: Response;
+  try {
+    response = await fetchEntry(entry);
+  } catch (error) {
+    if (error instanceof MissingRelayBody) throw error;
+    throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);
+  }
+  let body: string;
+  try {
+    body = await readBounded(response, MAX_BODY_BYTES);
+  } catch (error) {
+    throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
+  }
+  const verdict = adapter.classify({ status: response.status, location: response.headers.get("Location"), body });
+  if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${response.status}`, true);
+  if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${response.status}`, false);
+  return verdict === "empty" ? null : body;
+}
+
+/** How a page of this sweep is read: HOT pages through `parseHotListing` where the adapter has one. */
+function pageParser(adapter: StoreAdapter, sweep: SweepKind): (body: string, region: Region, entry: PlanEntry) => ListingParse {
+  if (sweep === "hot" && adapter.parseHotListing !== undefined) return adapter.parseHotListing.bind(adapter);
+  if (adapter.mode === "listing") return adapter.parseListing.bind(adapter);
+  throw new Error(`${adapter.store} has no parser for ${sweep} listing pages`);
+}
+
+export interface ListingOutcome extends Omit<RefreshOutcome, "result"> {
+  result: RefreshOutcome["result"] | "broken";
+  /** Follow-up pages (`next`) and changed products' detail requests this read produced. */
+  next: PlanEntry[];
+  details: PlanEntry[];
+}
+
+async function sendAll(queue: Queue, bodies: readonly object[]): Promise<void> {
+  for (let start = 0; start < bodies.length; start += QUEUE_SEND_BATCH) {
+    await queue.sendBatch(bodies.slice(start, start + QUEUE_SEND_BATCH).map((body) => ({ body, contentType: "json" })));
+  }
+}
+
+/**
+ * Reads one listing page (full or HOT sweep) or one product detail, validates it and writes through
+ * applyOffers. A page's `next` pages and its changed products' detail requests are produced once
+ * per (sweep, page): Worker-read stores get them queued, home-line stores get them back for their
+ * collector. Safe to run twice.
+ */
+export async function refreshListingEntry(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  message: PriceListingMessage | PriceDetailMessage,
+  fetchEntry: EntryFetcher,
+  now: () => number,
+): Promise<ListingOutcome> {
+  const db = env.DB;
+  const { entry } = message;
+  const region = adapter.regions.find((candidate) => candidate.code === message.region);
+  if (region === undefined) {
+    throw new Error(`Unknown region ${message.region} for ${adapter.store}`);
+  }
+  let parse: (body: string, region: Region, entry: PlanEntry) => ListingParse;
+  if (message.kind === "price.detail") {
+    if (adapter.mode !== "listing" || adapter.parseDetail === undefined) {
+      throw new Error(`${adapter.store} has no product detail reads`);
+    }
+    parse = adapter.parseDetail.bind(adapter);
+  } else {
+    parse = pageParser(adapter, message.sweep);
+  }
+  const outcome: ListingOutcome = {
+    result: "unchanged",
+    storeCalls: 0,
+    productsChecked: 0,
+    changes: 0,
+    rejected: 0,
+    priceRowsWritten: 0,
+    next: [],
+    details: [],
+  };
+  const health = await getStoreHealth(db, adapter.store);
+  if (isBackingOff(health, now())) {
+    return { ...outcome, result: "skipped_backoff" };
+  }
+
+  const fail = async (error: unknown, at: number): Promise<ListingOutcome> => {
+    if (!(error instanceof FetchFailure)) throw error;
+    await recordFailure(env, adapter.store, region.code, entry.key, outcome, error.signal, at);
+    if (error.blocked) {
+      await recordBlock(db, adapter.store, error.signal, at);
+      return { ...outcome, result: "blocked" };
+    }
+    if (error.signal.startsWith(BROKEN)) {
+      // A retry cannot fix a changed store response; it needs an adapter fix. Ack and alert.
+      console.error({ event: "price_listing_broken", store: adapter.store, region: region.code, key: entry.key, signal: error.signal });
+      return { ...outcome, result: "broken" };
+    }
+    throw error;
+  };
+
+  let body: string | null;
+  outcome.storeCalls = 1;
+  try {
+    body = await readEntry(adapter, fetchEntry, entry);
+  } catch (error) {
+    return fail(error, now());
+  }
+  const fetchedAt = now();
+
+  let parsed: ListingParse = { offers: [], rejected: [] };
+  if (body !== null) {
+    try {
+      parsed = parse(body, region, entry);
+    } catch (error) {
+      return fail(error, fetchedAt);
+    }
+  }
+  const entries = parsed.offers.length + parsed.rejected.length;
+  outcome.productsChecked = entries;
+  outcome.rejected = parsed.rejected.length;
+  if (parsed.offers.length < MIN_PARSE_RATE * entries) {
+    return fail(new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true), fetchedAt);
+  }
+  if (body !== null && entries === 0 && (parsed.total ?? 0) > 0) {
+    // The store says the listing has entries but sent none on this page. (An empty partition
+    // reports 0; a page past the end is never planned, because pages come from the total.)
+    return fail(new FetchFailure("empty_page_with_total", true), fetchedAt);
+  }
+  if (parsed.rejected.length > 0) {
+    console.warn({
+      event: "price_rejected",
+      store: adapter.store,
+      region: region.code,
+      checkKey: entry.key,
+      rejected: parsed.rejected.slice(0, 20),
+      count: parsed.rejected.length,
+    });
+  }
+
+  if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
+    return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
+  }
+  if (region.code === adapter.regions[0]?.code) {
+    // Slugs are store-wide: kept from one region, before prices, so a retry rewrites them too.
+    await recordSlugs(db, adapter.store, parsed.offers, fetchedAt);
+  }
+
+  // Follow-up work is written down before the prices commit, so a failed send cannot lose it:
+  // after a commit the same offers look unchanged and would produce no detail reads.
+  const dispatchName =
+    message.kind === "price.listing" ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}` : null;
+  if (message.kind === "price.listing" && dispatchName !== null) {
+    const detailRequest = adapter.mode === "listing" ? adapter.detailRequest?.bind(adapter) : undefined;
+    const details = detailRequest ? (await changedCandidates(db, adapter.store, region.code, parsed.offers)).map((id) => detailRequest(id, region)) : [];
+    const next = parsed.next ?? [];
+    if (next.length > 0 || details.length > 0) {
+      // Merged into any unsent payload of this page and sweep: an earlier read that failed before
+      // committing keeps its intents, and this read adds its own.
+      const pending = await db
+        .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
+        .bind(dispatchName)
+        .first<string>("payload");
+      const merged = mergePlanned(pending === null ? null : (JSON.parse(pending) as Planned), { next, details });
+      await db
+        .prepare(
+          `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
+           ON CONFLICT (name) DO UPDATE SET payload = excluded.payload WHERE listing_dispatch.sent_at IS NULL`,
+        )
+        .bind(dispatchName, JSON.stringify(merged), fetchedAt)
+        .run();
+    }
+  }
+
+  const rawResponses = [{ url: entry.url, body: body ?? "" }];
+  const applied = await applyOffers(env, adapter, {
+    region: region.code,
+    checkKey: entry.key,
+    offers: parsed.offers,
+    unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
+    rawResponses,
+    bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
+    fetchedAt,
+  });
+  outcome.changes = applied.changes;
+  outcome.priceRowsWritten = applied.priceRowsWritten;
+  outcome.result = applied.changes > 0 ? "written" : "unchanged";
+
+  if (dispatchName !== null) {
+    // Claim the row before sending, so concurrent deliveries cannot both send it; a failed send
+    // un-claims it for the redelivered read. Checked on every read of the page in this sweep,
+    // also when the retry's own parse has nothing new (its prices already committed).
+    const claim = await db
+      .prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload")
+      .bind(dispatchName, fetchedAt)
+      .first<string>("payload");
+    if (claim !== null && message.kind === "price.listing") {
+      const planned = JSON.parse(claim) as Planned;
+      outcome.next = planned.next;
+      outcome.details = planned.details;
+      if (adapter.fetchStep === "direct") {
+        try {
+          await sendAll(env.REFRESH_QUEUE, [
+            ...planned.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
+            ...planned.details.map(
+              (detail): PriceDetailMessage => ({
+                kind: "price.detail",
+                store: adapter.store,
+                region: region.code,
+                entry: detail,
+                sweepAt: message.sweepAt,
+              }),
+            ),
+          ]);
+        } catch (error) {
+          await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatchName).run();
+          throw error;
+        }
+      }
+    }
+  }
+
+  await recordRecovery(db, health, fetchedAt);
+  await addRefreshDay(db, utcDay(fetchedAt), adapter.store, region.code, {
+    storeCalls: outcome.storeCalls,
+    productsChecked: outcome.productsChecked,
+    unchangedBodies: 0,
+    changes: outcome.changes,
+    rejected: outcome.rejected,
+    failures: 0,
+    priceRowsWritten: outcome.priceRowsWritten,
+    checkRowsWritten: applied.checkRowsWritten,
+    bookkeepingBatches: 1,
+  });
+  return outcome;
+}
+
+interface Planned {
+  next: PlanEntry[];
+  details: PlanEntry[];
+}
+
+/** Union by entry key; the newer read's entry wins for a key both have. */
+function mergePlanned(older: Planned | null, newer: Planned): Planned {
+  if (older === null) return newer;
+  const union = (a: PlanEntry[], b: PlanEntry[]) => [...new Map([...a, ...b].map((entry) => [entry.key, entry])).values()];
+  return { next: union(older.next, newer.next), details: union(older.details, newer.details) };
+}
+
+/**
+ * Products on this page whose state differs from what is stored: the detail reads to make. A
+ * superset is fine (an extra product page read), so the sale end, which core resolves at commit,
+ * only counts when this read reports one.
+ */
+async function changedCandidates(db: D1Database, store: string, region: string, offers: readonly Offer[]): Promise<string[]> {
+  if (offers.length === 0) return [];
+  const stored = await db
+    .prepare(
+      `SELECT product_id, state_key FROM price_current
+       WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3))`,
+    )
+    .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)))
+    .all<{ product_id: string; state_key: string }>();
+  const known = new Map(stored.results.map((row) => [row.product_id, row.state_key]));
+  return offers
+    .filter((offer) => {
+      const key = known.get(offer.productId);
+      if (key === undefined) return true;
+      if (offer.status !== "priced") return key !== offer.status;
+      if (!key.startsWith(stateKey({ ...offer, saleEndsAt: null }))) return true;
+      // A reported end, including an explicit "no end" (null), must match; an unreported one may not.
+      return offer.saleEndsAt !== undefined && key !== stateKey(offer);
+    })
+    .map((offer) => offer.productId);
+}
+
+/**
+ * Keeps the store's URL slug for every product on the page (adapters validate the format). The
+ * upsert writes only when a slug is new or changed, so a re-read costs reads, not writes.
+ */
+async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], observedAt: number): Promise<void> {
+  const slugs = offers.filter((offer) => offer.meta?.slug);
+  if (slugs.length === 0) return;
+  // Only a newer observation may change a slug, so a delayed older read cannot undo a rename.
+  const upsert = db.prepare(
+    `INSERT INTO store_product_slug (store, product_id, slug, observed_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (store, product_id) DO UPDATE SET slug = excluded.slug, observed_at = excluded.observed_at
+     WHERE store_product_slug.observed_at < excluded.observed_at AND store_product_slug.slug <> excluded.slug`,
+  );
+  await db.batch(slugs.map((offer) => upsert.bind(store, offer.productId, offer.meta!.slug!, observedAt)));
+}
+
+export interface CanaryState {
+  store: string;
+  streak_started_at: number | null;
+  last_run_at: number;
+  last_pass_at: number | null;
+  last_failure: string | null;
+  runs: number;
+  passes: number;
+  enabled_at: number | null;
+}
+
+export function getCanaryState(db: D1Database, store: string): Promise<CanaryState | null> {
+  return db.prepare("SELECT * FROM store_canary WHERE store = ?").bind(store).first<CanaryState>();
+}
+
+/**
+ * Whether a store may run its sweeps and refreshes: always for a store without a canary, and
+ * for a store with one only after its canary passed for 24 h without a break.
+ */
+export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Promise<boolean> {
+  if (adapter.canary === undefined) return true;
+  return (await getCanaryState(db, adapter.store))?.enabled_at != null;
+}
+
+/**
+ * The next canary state after a run that finished at `at`: pure, so the 24 h gate can be tested
+ * without a clock. A pass extends the streak only if the previous run passed and was at most one
+ * slot (plus an hour of cron and queue slack) earlier, so a failed or missed slot restarts it.
+ * Times are real run times: a backlog of old slots cannot add up to 24 h in minutes.
+ */
+export function nextCanaryState(
+  previous: CanaryState | null,
+  store: string,
+  passed: boolean,
+  failure: string | null,
+  at: number,
+): CanaryState {
+  const base: CanaryState = previous ?? {
+    store,
+    streak_started_at: null,
+    last_run_at: at,
+    last_pass_at: null,
+    last_failure: null,
+    runs: 0,
+    passes: 0,
+    enabled_at: null,
+  };
+  if (!passed) {
+    return { ...base, streak_started_at: null, last_run_at: at, last_failure: failure, runs: base.runs + 1 };
+  }
+  const unbroken =
+    base.streak_started_at !== null &&
+    base.last_pass_at !== null &&
+    base.last_pass_at === base.last_run_at &&
+    at - base.last_pass_at <= CANARY_EVERY_MS + HOUR_MS;
+  const streakStartedAt = unbroken ? (base.streak_started_at as number) : at;
+  return {
+    ...base,
+    streak_started_at: streakStartedAt,
+    last_run_at: at,
+    last_pass_at: at,
+    runs: base.runs + 1,
+    passes: base.passes + 1,
+    enabled_at: base.enabled_at ?? (at - streakStartedAt >= CANARY_GATE_MS ? at : null),
+  };
+}
+
+export interface CanaryOutcome {
+  passed: boolean;
+  failures: string[];
+  storeCalls: number;
+  productsChecked: number;
+  enabledAt: number | null;
+}
+
+/**
+ * Runs a store's live canary and advances its 24 h ship gate. The state update is conditional on
+ * the row the run read (optimistic: a concurrent run makes this one a no-op instead of
+ * overwriting a failure). A failed canary alerts in Workers Logs.
+ */
+export async function runCanary(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  message: PriceCanaryMessage,
+  fetchEntry: EntryFetcher,
+  now: () => number,
+): Promise<CanaryOutcome> {
+  const canary = adapter.canary;
+  if (canary === undefined) throw new Error(`${adapter.store} has no canary`);
+  const slot = Math.floor(message.scheduledAt / CANARY_EVERY_MS);
+  const skip = async (reason: string): Promise<CanaryOutcome> => ({
+    passed: false,
+    failures: [reason],
+    storeCalls: 0,
+    productsChecked: 0,
+    enabledAt: (await getCanaryState(env.DB, adapter.store))?.enabled_at ?? null,
+  });
+  // A canary from a past slot (a queue backlog draining) proves nothing about now: not recorded.
+  if (now() - message.scheduledAt > CANARY_EVERY_MS) return skip("stale_slot");
+  // One run per scheduled slot, claimed before any probe: a redelivery or a concurrent duplicate
+  // cannot race the result of the slot.
+  const lease = `canary-run:${adapter.store}:${slot}`;
+  if (!(await acquireLease(env.DB, lease, now(), 2 * CANARY_EVERY_MS))) return skip("duplicate_slot");
+  try {
+    return await probeAndRecord(env, adapter, message, fetchEntry, now);
+  } catch (error) {
+    // The slot's result was not recorded (a D1 failure): free the claim so the retry runs it.
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
+    throw error;
+  }
+}
+
+async function probeAndRecord(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  message: PriceCanaryMessage,
+  fetchEntry: EntryFetcher,
+  now: () => number,
+): Promise<CanaryOutcome> {
+  const canary = adapter.canary!;
+  const previous = await getCanaryState(env.DB, adapter.store);
+  let failures: string[];
+  let storeCalls = 0;
+  let productsChecked = 0;
+  let blockSignal: string | null = null;
+  try {
+    const result = await canary.call(
+      adapter,
+      async (entry) => {
+        storeCalls += 1;
+        const body = await readEntry(adapter, fetchEntry, entry);
+        if (body === null) throw new FetchFailure(`canary_empty_${entry.key}`, false);
+        return body;
+      },
+      now(),
+    );
+    failures = result.failures;
+    productsChecked = result.productsChecked;
+  } catch (error) {
+    if (error instanceof MissingRelayBody) throw error;
+    // Any failure is a failed run (recorded below); a parser crash is not a reason to skip the record.
+    failures = [error instanceof FetchFailure ? error.signal : "canary_error"];
+    if (error instanceof FetchFailure && error.blocked) blockSignal = error.signal;
+  }
+  const at = now();
+  const passed = failures.length === 0;
+  const next = nextCanaryState(previous, adapter.store, passed, passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000), at);
+  const bindings = [next.store, next.streak_started_at, next.last_run_at, next.last_pass_at, next.last_failure, next.runs, next.passes, next.enabled_at];
+  const written =
+    previous === null
+      ? await env.DB.prepare(
+          `INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (store) DO NOTHING`,
+        )
+          .bind(...bindings)
+          .run()
+      : await env.DB.prepare(
+          `UPDATE store_canary SET streak_started_at = ?2, last_run_at = ?3, last_pass_at = ?4, last_failure = ?5,
+             runs = ?6, passes = ?7, enabled_at = ?8
+           WHERE store = ?1 AND runs = ?9 AND last_run_at = ?10 AND last_run_at < ?3`,
+        )
+          .bind(...bindings, previous.runs, previous.last_run_at)
+          .run();
+  if (written.meta.changes === 0) {
+    console.warn({ event: "price_canary_raced", store: adapter.store });
+  }
+  if (blockSignal !== null) await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at);
+  if (!passed) {
+    console.error({ event: "price_canary_failed", store: adapter.store, failures: failures.slice(0, 20), scheduledAt: message.scheduledAt });
+  } else if (previous?.enabled_at == null && next.enabled_at !== null) {
+    console.log({ event: "price_canary_gate_opened", store: adapter.store, streakStartedAt: next.streak_started_at });
+  }
+  return { passed, failures, storeCalls, productsChecked, enabledAt: next.enabled_at };
+}
+
+export interface DueSweepPage {
+  sweep: SweepKind;
+  region: string;
+  entry: PlanEntry;
+}
+
+export interface DueListingWork {
+  canary: boolean;
+  /** Leases taken for this work: released if it cannot be dispatched, so the next tick retries. */
+  leases: string[];
+  /** Plan entries of every sweep that is due. */
+  pages: DueSweepPage[];
+}
+
+/**
+ * What is due for one store, whatever its mode: the canary every 6 h (if it has one) and, once
+ * the canary gate is open, a full sweep every `sweepEveryMs` (listing stores) and a HOT sweep
+ * every `hotSweepEveryMs` (any store with HOT hooks). Each is handed out once per period
+ * (job_lease), whoever asks.
+ */
+export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now: number): Promise<DueListingWork> {
+  const work: DueListingWork = { canary: false, leases: [], pages: [] };
+  if (adapter.canary !== undefined) {
+    const lease = `canary:${adapter.store}:${Math.floor(now / CANARY_EVERY_MS)}`;
+    work.canary = await acquireLease(env.DB, lease, now, CANARY_EVERY_MS);
+    if (work.canary) work.leases.push(lease);
+  }
+  if (!(await canaryGateOpen(env.DB, adapter))) return work;
+  const sweeps: { sweep: SweepKind; everyMs: number; plan: (region: Region) => PlanEntry[] }[] = [];
+  if (adapter.mode === "listing") {
+    sweeps.push({ sweep: "full", everyMs: adapter.sweepEveryMs, plan: (region) => adapter.listingPlan(region) });
+  }
+  const hotPlan = adapter.hotListingPlan;
+  if (hotPlan !== undefined && adapter.hotSweepEveryMs !== undefined) {
+    sweeps.push({ sweep: "hot", everyMs: adapter.hotSweepEveryMs, plan: (region) => hotPlan.call(adapter, region) });
+  }
+  for (const { sweep, everyMs, plan } of sweeps) {
+    const slot = Math.floor(now / everyMs);
+    for (const region of adapter.regions) {
+      const lease = `${sweep}:${adapter.store}:${region.code}:${slot}`;
+      if (!(await acquireLease(env.DB, lease, now, everyMs))) continue;
+      work.leases.push(lease);
+      work.pages.push(...plan(region).map((entry) => ({ sweep, region: region.code, entry })));
+    }
+  }
+  return work;
+}
+
+/**
+ * What the hourly scheduler queues for a store the Worker reads itself. Home-line stores
+ * (fetchStep `home_proxy`) get the same work through their collector.
+ */
+export async function dueListingMessages(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  now: number,
+): Promise<{ messages: (PriceListingMessage | PriceCanaryMessage)[]; leases: string[] }> {
+  if (adapter.fetchStep !== "direct") return { messages: [], leases: [] };
+  const work = await dueListingWork(env, adapter, now);
+  const messages: (PriceListingMessage | PriceCanaryMessage)[] = [];
+  if (work.canary) messages.push({ kind: "price.canary", store: adapter.store, scheduledAt: now });
+  for (const page of work.pages) {
+    messages.push({
+      kind: "price.listing",
+      store: adapter.store,
+      region: page.region,
+      entry: page.entry,
+      sweep: page.sweep,
+      sweepAt: now,
+      first: true,
+    });
+  }
+  return { messages, leases: work.leases };
+}
+
+/** Frees leases whose work could not be dispatched, so the next tick hands it out again. */
+export async function releaseLeases(db: D1Database, leases: readonly string[]): Promise<void> {
+  if (leases.length === 0) return;
+  await db.prepare("DELETE FROM job_lease WHERE name IN (SELECT value FROM json_each(?1))").bind(JSON.stringify(leases)).run();
+}

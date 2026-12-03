@@ -1,0 +1,66 @@
+{
+ "pages": 129,
+ "currentlyShownProductCount": 6411,
+ "productCount": 6411,
+ "products": [
+  {
+   "id": "1207658787",
+   "slug": "heroes_of_might_and_magic_3_complete_edition",
+   "title": "Heroes of Might and Magic\u00ae 3: Complete",
+   "productType": "game",
+   "productState": "default",
+   "price": {
+    "final": "2,25\u00a0\u20ac",
+    "base": "9,09\u00a0\u20ac",
+    "discount": "-75%",
+    "finalMoney": {
+     "amount": "2.25",
+     "currency": "EUR",
+     "discount": "6.84"
+    },
+    "baseMoney": {
+     "amount": "9.09",
+     "currency": "EUR"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/heroes_of_might_and_magic_3_complete_edition",
+   "editions": [],
+   "releaseDate": "1999.06.01"
+  },
+  {
+   "id": "1477689565",
+   "slug": "thief_the_dark_project_remastered",
+   "title": "Thief: The Dark Project Remastered",
+   "productType": "game",
+   "productState": "preorder",
+   "price": {
+    "final": "29,99\u00a0\u20ac",
+    "base": "29,99\u00a0\u20ac",
+    "discount": null,
+    "finalMoney": {
+     "amount": "29.99",
+     "currency": "EUR",
+     "discount": "0.00"
+    },
+    "baseMoney": {
+     "amount": "29.99",
+     "currency": "EUR"
+    }
+   },
+   "storeLink": "https://www.gog.com/en/game/thief_the_dark_project_remastered",
+   "editions": [
+    {
+     "id": 1477689565,
+     "name": "Standard Edition",
+     "isRootEdition": true
+    },
+    {
+     "id": 1234906600,
+     "name": "Digital Deluxe Edition",
+     "isRootEdition": false
+    }
+   ],
+   "releaseDate": "2026.12.03"
+  }
+ ]
+}

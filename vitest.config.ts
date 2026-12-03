@@ -37,6 +37,8 @@ export default defineConfig({
         "src/{queue.ts,prices/**}": { statements: 90, branches: 80 },
         "src/catalog/**": { statements: 95, branches: 85 },
         "src/global/**": { statements: 95, branches: 85 },
+        // Store adapters (parsers, plans, canaries), set just under what their tests measure.
+        "src/stores/**": { statements: 90, branches: 72 },
       },
     },
   },

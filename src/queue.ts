@@ -5,9 +5,18 @@ import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, 
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
+import { defaultEntryFetcher, refreshListingEntry, runCanary, type EntryFetcher, type ListingOutcome } from "./prices/listing";
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
 import { seedSteamTopList } from "./prices/seed";
-import type { PriceArchiveMessage, PriceRefreshMessage, PriceSeedMessage } from "./prices/types";
+import type {
+  PriceArchiveMessage,
+  PriceCanaryMessage,
+  PriceDetailMessage,
+  PriceListingMessage,
+  PriceRefreshMessage,
+  PriceSeedMessage,
+  StoreAdapter,
+} from "./prices/types";
 
 export interface QueueDeps {
   fetcher: Fetcher;
@@ -15,6 +24,22 @@ export interface QueueDeps {
   /** Steam Web API reads for Global popularity. */
   steamFetch?: Fetch;
   igdbFetch?: typeof fetch;
+  /** Listing, HOT and canary reads send plan entries (method, headers, body); defaults to a real fetch. */
+  fetchEntry?: EntryFetcher;
+}
+
+/** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
+function counts({ next, details, ...rest }: ListingOutcome) {
+  return { ...rest, next: next.length, details: details.length };
+}
+
+/** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
+function directAdapter(store: string): StoreAdapter {
+  const adapter = adapterFor(store);
+  if (adapter === null || adapter.fetchStep !== "direct") {
+    throw new Error(`No Worker-read adapter for store ${store}`);
+  }
+  return adapter;
 }
 
 const globalDeps = (deps: QueueDeps) => ({
@@ -44,6 +69,12 @@ const HANDLERS: Record<string, Handler> = {
     }
     return seedSteamTopList(env, body, deps.fetcher, deps.now);
   },
+  "price.listing": async (body: PriceListingMessage, env, deps) =>
+    counts(await refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now)),
+  "price.detail": async (body: PriceDetailMessage, env, deps) =>
+    counts(await refreshListingEntry(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now)),
+  "price.canary": async (body: PriceCanaryMessage, env, deps) =>
+    runCanary(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),
   [GLOBAL_SLOT]: (body: SlotMessage, env, deps) => planSlot(env, body, deps.now()),
   [GLOBAL_SAMPLE]: (body: SampleMessage, env, deps) => sampleChunk(env, body, globalDeps(deps)),
