@@ -89,6 +89,7 @@ describe("collector: redirects off the store's hosts", () => {
     // A cut-off document is judged by where it ends, not by tag-like text inside a script.
     const scripted = '<html><head><script>document.write("<body class=x>")</script></head></html>';
     expect(storeAnswer(false, scripted, stderr, hosts).problem).toBe("truncated_document");
+    expect(storeAnswer(false, "<!doctype html><!-- build --><html><head><title>Deals</title></head></html>", stderr, hosts).problem).toBe("truncated_document");
     // JSON (unwrapped from the viewer) and fragments are not documents.
     expect(storeAnswer(false, '<html><head></head><body><pre>{"a":1}</pre></body></html>', stderr, hosts).answer).toEqual({ status: 200, body: '{"a":1}' });
   });

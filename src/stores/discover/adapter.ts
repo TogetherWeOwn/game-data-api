@@ -1,4 +1,4 @@
-import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer } from "../../prices/types";
+import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer, ResponseClass } from "../../prices/types";
 import { classifyJson, HOUR_MS } from "../shared";
 
 const DAY_MS = 24 * HOUR_MS;
@@ -50,6 +50,17 @@ export async function discoverCanary(read: (entry: PlanEntry) => Promise<string>
 }
 
 /**
+ * The shared JSON rules, except the API's own "not found" answer for a product it no longer has
+ * (404 `{"status":404,"message":"No value present"}`), which is read: a product read then validates
+ * nothing, so an unchanged card stops confirming the old price; a listing page gets it only if the
+ * route is gone, and an unreadable page fails its parse.
+ */
+export function classifyDiscover(response: { status: number; location: string | null; body: string }): ResponseClass {
+  if (response.status === 404 && /^\s*\{\s*"status"\s*:\s*404\s*,\s*"message"\s*:\s*"No value present"\s*\}\s*$/.test(response.body)) return "ok";
+  return classifyJson(response);
+}
+
+/**
  * Discover Games (discover.games, run by Whalepass; publisher-direct keys, listed as authorised
  * by r/GameDeals): the storefront's own catalog API, read by the Worker itself (plain reads from
  * our server worked 2026-12-03). A sweep is ~9 pages of 100 (EUR, see DISCOVER_REGIONS); every
@@ -64,7 +75,7 @@ export const discoverAdapter: ListingAdapter = {
   mode: "listing",
   route: "store_api",
   fetchStep: "direct",
-  classify: classifyJson,
+  classify: classifyDiscover,
   apiSellable: true,
   regions: DISCOVER_REGIONS,
   productIdPattern: DISCOVER_PRODUCT_ID,

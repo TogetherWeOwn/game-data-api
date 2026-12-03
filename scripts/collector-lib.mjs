@@ -86,11 +86,11 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
 }
 
 /**
- * An HTML document (doctype or <html> first) that ends right after its </head>, nothing but a
+ * An HTML document (doctype or <html> first, comments aside) that ends right after its </head>, nothing but a
  * closing </html> after it: a read cut off before the page's content.
  */
 function truncatedDocument(body) {
-  return /^\s*(?:<!doctype html[^>]*>\s*)?<html[\s>]/i.test(body) && /<\/head>\s*(?:<\/html>\s*)?$/i.test(body);
+  return /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype html[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<html[\s>]/i.test(body) && /<\/head>\s*(?:<\/html>\s*)?$/i.test(body);
 }
 
 /**

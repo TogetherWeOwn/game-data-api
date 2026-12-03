@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
 import type { PlanEntry } from "../../src/prices/types";
-import { discoverAdapter, discoverCanary } from "../../src/stores/discover/adapter";
+import { classifyDiscover, discoverAdapter, discoverCanary } from "../../src/stores/discover/adapter";
 import { parseDiscoverDetail, parseDiscoverListing, parseDiscoverProduct } from "../../src/stores/discover/parse";
 import { DISCOVER_REGIONS, discoverListingEntry, discoverProductEntry } from "../../src/stores/discover/plan";
 import page0 from "../fixtures/discover/page0-de.json";
@@ -111,6 +111,25 @@ describe("discover canary", () => {
   it("reads a promotion the listing still shows after its end as no sale, as the SKU does", () => {
     const parsed = parseDiscoverListing(JSON.stringify(page0), de, discoverListingEntry(de), SALE_ENDS);
     expect(parsed.offers.find((candidate) => candidate.productId === SALE_ID)).toMatchObject({ discountPercent: 0, saleEndsAt: null });
+  });
+});
+
+describe("discover responses", () => {
+  const gone = '{"status":404,"message":"No value present"}';
+  const answer = (status: number, body: string) => classifyDiscover({ status, location: null, body });
+
+  it("reads the API's not-found answer, which validates no product and fails a listing parse", () => {
+    expect(answer(404, gone)).toBe("ok");
+    const entry = discoverProductEntry(de, SALE_ID);
+    expect(discoverAdapter.parseDetail!(gone, de, entry, 0)).toEqual({ offers: [], rejected: [{ productId: SALE_ID, reason: "unreadable product" }] });
+    expect(parseDiscoverListing(gone, de, discoverListingEntry(de), 0).offers).toEqual([]);
+  });
+
+  it("keeps the shared rules for every other answer", () => {
+    expect(answer(404, "<html>Not found</html>")).toBe("broken");
+    expect(answer(404, '{"status":404,"message":"Something else"}')).toBe("broken");
+    expect(answer(429, gone)).toBe("blocked");
+    expect(answer(200, "{}")).toBe("ok");
   });
 });
 
