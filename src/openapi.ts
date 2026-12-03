@@ -410,7 +410,7 @@ export function docsPage(): Response {
     <h1>Game Data API documentation</h1>
     <p>See the <a href="/v1/openapi.json">OpenAPI reference</a> for endpoints, authentication and response schemas.</p>
     <h2>Game catalog</h2>
-    <p>Search with <code>GET /v1/games?q=witcher</code>. Add <code>?view=display</code> to a game lookup for full catalog metadata. Both are available with any plan's API key.</p>
+    <p>Search IGDB titles with <code>GET /v1/games?q=witcher</code>. Add <code>?view=display</code> to a game lookup for IGDB metadata on any plan. The display entitlement also includes Steam and GOG titles.</p>
     <h2>Rank and popularity</h2>
     <p><code>GET /v1/games/{id}/rank</code> includes available IGDB popularity on every plan and carries IGDB credit under <code>attribution.igdb</code>.</p>
     <h2>Attribution</h2>

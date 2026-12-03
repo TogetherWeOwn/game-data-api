@@ -31,10 +31,11 @@ const game = {
     attribution: { ...igdbAttributionRef, description: "Present when the game carries IGDB identifiers or metadata." },
     display: {
       type: "object",
-      description: "Game metadata available on every plan. Included on search and when view=display is requested on a lookup.",
+      description: "Included on search and on lookups with view=display. IGDB metadata is available on every plan. Steam and GOG titles require the display entitlement.",
       properties: {
         name: text,
         source: { enum: ["igdb", "steam", "gog"] },
+        usage: { const: "attribution-display-only", description: "Present for Steam and GOG titles." },
         attribution: { oneOf: [igdbAttributionRef, credit] },
         metadata: {
           type: ["object", "null"],
@@ -85,6 +86,7 @@ export function catalogOpenApiPaths(keyOp: KeyOperation) {
       get: keyOp("Search game names by prefix", {
         type: "object", properties: { data: { type: "array", items: game } },
       }, {
+        description: "Searches IGDB titles on every plan. The display entitlement also includes Steam and GOG titles.",
         parameters: [
           { name: "q", in: "query", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } },
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 50, default: 20 } },

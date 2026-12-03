@@ -70,7 +70,7 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 
 Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
 
-On any plan, add `?view=display` to a lookup for game metadata. Search includes the `display` object on every result.
+On any plan, search IGDB titles or add `?view=display` to a lookup for IGDB metadata. The `display` entitlement also includes Steam and GOG titles. Search includes the `display` object on every result.
 
 Games with IGDB data carry `attribution` with `source: "IGDB"`, `url: "https://www.igdb.com"` and `game_url` when the game's IGDB page is known. Pass the object through and display “Data from IGDB” with a link to IGDB. Include the game's IGDB link when supplied. [IGDB](https://www.igdb.com)
 

@@ -15,6 +15,7 @@ beforeAll(async () => {
   freeKey = (await createAccount({ name: "Free catalog", plan: "free" })).key;
   await importStoreGames(env.DB, "steam", [{ external_id: "532333", name: "Fixture Old Title" }]);
   await importStoreGames(env.DB, "steam", [{ external_id: "532333", name: "Fixture New Title" }]);
+  await importStoreGames(env.DB, "gog", [{ external_id: "432111", name: "Fixture Early GOG" }]);
   await importIgdbGames(env.DB, [{
     external_id: "1933",
     name: "Fixture IGDB Display Name",
@@ -88,15 +89,41 @@ it("credits older IGDB records that have no stored game URL", async () => {
   expect(data).toHaveProperty("display.attribution", igdbCredit);
 });
 
-it("redirects renamed slugs and preserves the metadata view for store games", async () => {
-  const response = await call("/v1/games/slug/fixture-old-title?view=display", { key: freeKey, redirect: "manual" });
+it("keeps Steam and GOG titles behind the display entitlement", async () => {
+  for (const selector of ["steam/532333", "gog/432111"]) {
+    const path = `/v1/games/external/${selector}`;
+    const mapping = await call(path, { key: freeKey });
+    expect(mapping.status).toBe(200);
+    expect(await mapping.json()).not.toHaveProperty("data.display");
+    const display = await call(`${path}?view=display`, { key: freeKey });
+    expect(display.status).toBe(403);
+    expect(await display.json()).toMatchObject({ error: { code: "entitlement_required" } });
+  }
+
+  const search = "/v1/games?q=fixture&limit=1";
+  const free = await call(search, { key: freeKey });
+  expect(await free.json()).toMatchObject({ data: [{ id: gameId, display: { source: "igdb" } }] });
+  const allFree = await call("/v1/games?q=fixture", { key: freeKey });
+  expect(await allFree.json()).toMatchObject({ data: [
+    { display: { name: "Fixture IGDB Display Name" } },
+    { display: { name: "Fixture Legacy Game" } },
+  ] });
+  const internal = await call(search, { key: internalKey });
+  expect(await internal.json()).toMatchObject({ data: [{ display: { name: "Fixture Early GOG", source: "gog" } }] });
+});
+
+it("redirects renamed slugs and preserves the entitled view for store games", async () => {
+  const response = await call("/v1/games/slug/fixture-old-title?view=display", { key: internalKey, redirect: "manual" });
   expect(response.status).toBe(307);
   expect(response.headers.get("Location")).toBe("/v1/games/slug/fixture-new-title?view=display");
-  const current = await call(response.headers.get("Location")!, { key: freeKey });
+  const current = await call(response.headers.get("Location")!, { key: internalKey });
   const { data } = await current.json<{ data: unknown }>();
   expect(data).toMatchObject({
     slug: "fixture-new-title", external_ids: { steam: ["532333"] },
-    display: { name: "Fixture New Title", attribution: { label: "Steam", url: "https://store.steampowered.com/" } },
+    display: {
+      name: "Fixture New Title", usage: "attribution-display-only",
+      attribution: { label: "Steam", url: "https://store.steampowered.com/" },
+    },
   });
   expect(data).not.toHaveProperty("attribution");
 });

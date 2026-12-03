@@ -1,6 +1,6 @@
 import { HttpError, json } from "../http";
 import { igdbImagePath, isIgdbImageId } from "../images/model";
-import type { Route, RouteContext } from "../routes";
+import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution } from "./attribution";
 import { isProvider, normalizeExternalId } from "./model";
 import { getGame, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
@@ -35,7 +35,10 @@ function gameView(game: CatalogGame, display: boolean, origin: string) {
       display: {
         name: game.display_name,
         source: game.display_source,
-        attribution: game.display_source === "igdb" ? igdb : storeAttribution[game.display_source],
+        ...(game.display_source === "igdb" ? { attribution: igdb } : {
+          attribution: storeAttribution[game.display_source],
+          usage: "attribution-display-only",
+        }),
         metadata: storedMetadata === null ? null : {
           ...metadata,
           ...(game.display_source === "igdb" ? imageUrls(origin, cover_image_id, screenshot_image_ids) : {}),
@@ -56,6 +59,7 @@ async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
   const display = displayRequested(c);
   const game = await getGame(c.env.DB, selector);
   if (!game) throw new HttpError(404, "game_not_found", "Game not found");
+  if (display && game.display_source !== "igdb") requireEntitlement(c, "display");
   if ("slug" in selector && selector.slug !== game.slug) {
     const suffix = display ? "?view=display" : "";
     // Store associations can change when IGDB corrects a mapping.
@@ -74,7 +78,7 @@ async function search(c: RouteContext): Promise<Response> {
   if (!/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) {
     throw new HttpError(400, "invalid_limit", "limit must be an integer from 1 to 50");
   }
-  const games = await searchGames(c.env.DB, q, Number(limit));
+  const games = await searchGames(c.env.DB, q, Number(limit), c.principal.entitlements.has("display"));
   return json({ data: games.map((game) => gameView(game, true, c.url.origin)) });
 }
 
