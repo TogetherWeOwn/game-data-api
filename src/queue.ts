@@ -16,8 +16,10 @@ import type {
   PriceListingMessage,
   PriceRefreshMessage,
   PriceSeedMessage,
+  PriceSlugsMessage,
   StoreAdapter,
 } from "./prices/types";
+import { defaultSlugFetcher, readSlugRedirects, type SlugFetcher } from "./prices/slugs";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 
 export interface QueueDeps {
@@ -28,6 +30,8 @@ export interface QueueDeps {
   igdbFetch?: typeof fetch;
   /** Listing, HOT and canary reads send plan entries (method, headers, body); defaults to a real fetch. */
   fetchEntry?: EntryFetcher;
+  /** Slug redirect reads (src/prices/slugs.ts); defaults to a real fetch. */
+  fetchSlug?: SlugFetcher;
 }
 
 /** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
@@ -86,6 +90,8 @@ const HANDLERS: Record<string, Handler> = {
   "price.canary": async (body: PriceCanaryMessage, env, deps) =>
     runCanary(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),
+  "price.slugs": async (body: PriceSlugsMessage, env, deps) =>
+    readSlugRedirects(env, directAdapter(body.store), body, deps.fetchSlug ?? defaultSlugFetcher, deps.now),
   [GLOBAL_SLOT]: (body: SlotMessage, env, deps) => planSlot(env, body, deps.now()),
   [GLOBAL_SAMPLE]: (body: SampleMessage, env, deps) => sampleChunk(env, body, globalDeps(deps)),
   [GLOBAL_HOURLY]: (_body, env, deps) => runHourly(env, globalDeps(deps)),

@@ -1,5 +1,6 @@
-import { isStoreLinkedProvider } from "../catalog/model";
+import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/model";
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
+import { linkResellerPage } from "./slugs";
 import type { WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
@@ -324,6 +325,14 @@ export async function refreshListingEntry(
       console.log({ event: "store_link_failed", store: adapter.store, key: entry.key, error: String(error) });
     }
   }
+  // Resellers (GMG, 2Game) link by the Steam app id or title they list, and queue slug reads.
+  if (message.kind === "price.listing" && message.sweep === "full" && isResellerLinkedProvider(adapter.store)) {
+    try {
+      await linkResellerPage(env, adapter, parsed.offers, fetchedAt);
+    } catch (error) {
+      console.log({ event: "store_link_failed", store: adapter.store, key: entry.key, error: String(error) });
+    }
+  }
 
   if (dispatchName !== null) {
     // Claim the row before sending, so concurrent deliveries cannot both send it; a failed send
@@ -632,7 +641,7 @@ async function recordPageRead(
  * Keeps the store's URL slug for every product on the page (adapters validate the format). The
  * upsert writes only when a slug is new or changed, so a re-read costs reads, not writes.
  */
-async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], observedAt: number): Promise<void> {
+export async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], observedAt: number): Promise<void> {
   const slugs = offers.filter((offer) => offer.meta?.slug);
   if (slugs.length === 0) return;
   // Only a newer observation may change a slug, so a delayed older read cannot undo a rename.

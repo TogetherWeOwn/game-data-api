@@ -1,3 +1,4 @@
+import type { CatalogHint } from "../prices/types";
 import { searchName, titleSlug } from "../catalog/model";
 
 /**
@@ -5,12 +6,7 @@ import { searchName, titleSlug } from "../catalog/model";
  * no ids for resellers (GMG, 2Game), so the bridge is the Steam app id the reseller lists, then
  * the game's current title. Several hints for one product are pooled.
  */
-export interface CatalogHint {
-  productId: string;
-  steamAppId?: string;
-  /** A title, or a title slug; compared with each game's current title and current slug. */
-  title?: string;
-}
+export type { CatalogHint };
 
 const BATCH = 500;
 /** Longer merge chains are treated as broken and left unmapped. */

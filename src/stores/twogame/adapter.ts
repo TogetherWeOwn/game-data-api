@@ -1,5 +1,13 @@
 import type { CanaryResult, ListingAdapter, ParseResult, PlanEntry, Region } from "../../prices/types";
-import { parseTwoGameManifest, parseTwoGameSaleList, parseTwoGameShard, shardOfUrl, twoGameShardPlan } from "./parse";
+import {
+  parseTwoGameManifest,
+  parseTwoGameSaleList,
+  parseTwoGameShard,
+  shardOfUrl,
+  twoGameShardPlan,
+  twoGameSlugFromLocation,
+  twoGameTitleSlug,
+} from "./parse";
 import {
   TWOGAME_PRODUCT_ID, TWOGAME_REGIONS, twoGameManifestEntry, twoGameProductUrl, twoGameSaleEntry, twoGameShardEntry, twoGameShardOf,
 } from "./plan";
@@ -57,6 +65,12 @@ export const twoGameAdapter: ListingAdapter = {
   productIdPattern: TWOGAME_PRODUCT_ID,
   productUrl: twoGameProductUrl,
   listingPlan: (region) => [twoGameManifestEntry(region)],
+  // The price book has no titles: a product's slug (from its id URL's redirect) is the title hint.
+  slugRedirect: { url: (productId) => twoGameProductUrl(productId, "us"), slugOf: twoGameSlugFromLocation },
+  catalogHint(productId, _meta, slug) {
+    const title = slug === null ? null : twoGameTitleSlug(slug);
+    return title === null ? null : { productId, title };
+  },
   parseListing(body, region, entry, fetchedAt): ParseResult & { next?: PlanEntry[] } {
     if (shardOfUrl(entry.url) !== null) {
       return parseTwoGameShard(body, region, entry, fetchedAt ?? Date.now());
