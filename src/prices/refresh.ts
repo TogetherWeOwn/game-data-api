@@ -111,9 +111,10 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
 }
 
 // A newer successful read of the same check unit (?16) wins, even if it changed nothing.
-// ?22 is a signal-only product page's read time (NULL for every other read): the page writes
-// nothing once a newer read of its product is recorded (a later page, or a listing's exact offer),
-// checked in the same statement, so an older page relayed late cannot restore an ended sale.
+// ?22 is the read time of a signal-only store's product read (a product page, or a listing's exact
+// offer; NULL for every other read): it writes nothing once a newer read of the product is
+// recorded in listing_signal, checked in the same statement, so an older read committing late (a
+// page relayed after the listing showed the sale ended, or an overtaken listing) changes nothing.
 const NO_NEWER_CHECK = `NOT EXISTS (
   SELECT 1 FROM price_check
   WHERE store = ?1 AND region = ?3 AND check_key = ?16 AND last_success_at >= ?4
@@ -368,10 +369,17 @@ export interface ApplyInput {
    */
   recordCheck?: boolean;
   /**
-   * A signal-only store's product page: when it was asked for. Its prices are written only while
-   * no newer read of the product is recorded in `listing_signal`, checked at commit time.
+   * A signal-only store's product read (a product page: when it was asked for; a listing's exact
+   * offers: the listing read). Its prices are written only while no newer read of the product is
+   * recorded in `listing_signal`, checked at commit time.
    */
   pageReadAt?: number;
+  /**
+   * Bookkeeping that must commit with the prices or not at all, run in the same D1 transaction
+   * before (`before`) and after (`after`) the price and check statements.
+   */
+  before?: readonly D1PreparedStatement[];
+  after?: readonly D1PreparedStatement[];
   rawResponses: readonly { url: string; body: string }[];
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
@@ -419,7 +427,9 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   }
   const db = env.DB;
   const { offers } = input;
-  const statements: D1PreparedStatement[] = [];
+  const before = input.before ?? [];
+  const after = input.after ?? [];
+  const statements: D1PreparedStatement[] = [...before];
   if (offers.length > 0) {
     // Content-addressed raw archive: the key is the digest of exactly the stored bytes, so a key
     // never changes content and an identical response is stored once.
@@ -451,19 +461,22 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         JSON.stringify(input.unconfirmedIds),
       ),
   );
+  const checkIndex = recordCheck ? statements.length - 1 : -1;
+  statements.push(...after);
   if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
   const results = await db.batch(statements);
   const result: ApplyResult = {
     changes: 0,
     priceRowsWritten: 0,
-    checkRowsWritten: recordCheck ? (results[results.length - 1].meta.rows_written ?? 0) : 0,
+    checkRowsWritten: checkIndex === -1 ? 0 : (results[checkIndex].meta.rows_written ?? 0),
     changedProductIds: [],
   };
-  const priceResults = recordCheck ? results.length - 1 : results.length;
-  for (let index = 0; index < priceResults; index += 1) {
-    result.priceRowsWritten += results[index].meta.rows_written ?? 0;
+  const priceStart = before.length;
+  for (let index = 0; index < offers.length * 2; index += 1) {
+    const priced = results[priceStart + index];
+    result.priceRowsWritten += priced.meta.rows_written ?? 0;
     // Even indexes are snapshot inserts: each one that wrote a row is one real change.
-    if (index % 2 === 0 && results[index].meta.changes > 0) {
+    if (index % 2 === 0 && priced.meta.changes > 0) {
       result.changes += 1;
       result.changedProductIds.push(offers[index / 2].productId);
     }

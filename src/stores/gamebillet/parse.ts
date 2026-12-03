@@ -25,6 +25,7 @@ const CARD_BUY = /addproducttocart\/catalog\/[0-9]+\/[^>]*>\s*([^<]*?)\s*<\/a>\s
 const TOTAL_PAGES = /<div class="total-pages">\s*([0-9]+)\s*\/\s*([0-9]+)\s*<\/div>/;
 const SALE = /^Sale\s+([0-9]{1,3})\s*%$/i;
 const SOLD_OUT = /^Sold\s*Out$/i;
+const BUY_NOW = /^Buy\s*Now$/i;
 
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Add-?on|Costume Pack|Skin Pack)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection|Franchise Pack)\b/i;
@@ -60,25 +61,28 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
   if (buy === null) return { productId, status: "no_price", meta };
   const label = decodeXmlText(buy[1]).trim();
   if (SOLD_OUT.test(label)) return { productId, status: "unavailable", meta };
+  const sale = SALE.exec(label);
+  // Only the labels the store uses: a new one (a changed badge) is rejected, not read as full price.
+  if (sale === null && !BUY_NOW.test(label)) return { productId, reason: `label_${label.slice(0, 40)}` };
   if (buy[2] === undefined) return { productId, status: "no_price", meta };
   const now = gamebilletAmount(buy[2], region.currency);
   const finalMinor = now === null ? null : majorToMinor(now, region.currency);
   if (finalMinor === null) return { productId, reason: `price_${buy[2]}` };
-  // Off sale, the listed price is the regular price: an exact offer (`exactIds`). On sale, a change
-  // signal only (the card has no regular price): the product page supplies the rest.
+  // A change signal only, never written: a card shows neither the regular price nor where the key
+  // activates, so the product page supplies both.
   return {
     productId,
     status: "priced",
     currency: region.currency,
     initialMinor: finalMinor,
     finalMinor,
-    discountPercent: Number(SALE.exec(label)?.[1] ?? 0),
+    discountPercent: sale === null ? 0 : Number(sale[1]),
     meta,
   };
 }
 
 /** One listing page. Throws when the body is not a listing page (a challenge, a changed layout). */
-export function parseGamebilletPage(html: string, region: Region): ListingParse & { pages: number } {
+export function parseGamebilletPage(html: string, region: Region): ListingParse & { page: number; pages: number } {
   const total = TOTAL_PAGES.exec(html);
   const starts = [...html.matchAll(CARD_START)].map((match) => match.index);
   // An empty listing has no pager; anything else without one is not a listing page.
@@ -94,27 +98,29 @@ export function parseGamebilletPage(html: string, region: Region): ListingParse 
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   });
-  return { offers, rejected, pages: total === null ? 0 : Number(total[2]) };
+  return { offers, rejected, page: total === null ? 1 : Number(total[1]), pages: total === null ? 0 : Number(total[2]) };
 }
 
 /**
  * A listing page and, while the pager says there are more, the next one. Pages are read one after
  * another (as WinGameStore's are), so a relay adds one listing page and at most a few product
  * reads to the collector's queue and no 30-minute ticket waits behind a whole sweep. Only page 1
- * reports a total; an empty later page (the listing shrank mid-sweep) ends the chain. Cards off
- * sale are exact offers (their listed price is the regular price); only discounted ones need
- * their product page.
+ * reports a total; an empty later page (the listing shrank mid-sweep) ends the chain. Every card is
+ * a change signal: off sale or not, only the product page shows where the key activates.
  */
 export function parseGamebilletListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const { region: code, sweep, page } = gamebilletPageOf(entry.key);
   if (code !== region.code) throw new Error(`gamebillet entry ${entry.key} read for region ${region.code}`);
-  const { pages, ...parsed } = parseGamebilletPage(html, region);
+  const { page: shown, pages, ...parsed } = parseGamebilletPage(html, region);
+  // A store that ignored the page number would serve page 1 under every later page's key.
+  // Past the last page (the listing shrank mid-sweep) a store may serve its last page: the chain ends.
+  if (shown !== page && page > pages) return { offers: [], rejected: [], next: [] };
+  if (pages > 0 && shown !== page) throw new FetchFailure(`gamebillet: asked for page ${page}, got ${shown}`, false);
   const entries = parsed.offers.length + parsed.rejected.length;
   if (entries > GAMEBILLET_PAGE_SIZE) throw new FetchFailure("gamebillet: oversized page", false);
   if (pages > GAMEBILLET_MAX_PAGES) throw new FetchFailure("gamebillet: page count too large", false);
-  const exactIds = parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId);
   const next = page < pages && entries > 0 ? [gamebilletPageEntry(region, sweep, page + 1)] : [];
-  return { ...parsed, ...(page === 1 && { total: pages * GAMEBILLET_PAGE_SIZE }), exactIds, next };
+  return { ...parsed, ...(page === 1 && { total: pages * GAMEBILLET_PAGE_SIZE }), next };
 }
 
 const TITLE = /<title>([^<]*)<\/title>/;
@@ -164,7 +170,7 @@ export function parseGamebilletProduct(html: string, region: Region, entry: Plan
   // page's other products, whose prices come later.
   const blockEnd = divEnd(html, blockStart);
   if (blockEnd === null) return fail("unclosed buy block");
-  const script = /^\s*<script>([\s\S]*?)<\/script>/.exec(html.slice(blockEnd));
+  const script = /^\s*<script\b[^>]*>([\s\S]*?)<\/script>/.exec(html.slice(blockEnd));
   const block = html.slice(blockStart, blockEnd) + (script?.[1] ?? "");
   const activates = ACTIVATES.exec(html);
   if (activates !== null && !/\bUS\b/.test(activates[1])) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
@@ -181,6 +187,9 @@ export function parseGamebilletProduct(html: string, region: Region, entry: Plan
   const regular = was === null ? now : gamebilletAmount(was[1], region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was?.[1])}`);
   if (button[2] !== undefined && Number(button[2]) > 0 && was === null) return fail("discount without a regular price");
-  const priced = pricedOffer(productId, region.currency, regular, regular === now ? null : { major: now, endsAt: gamebilletSaleEnd(block) }, meta);
+  const endsAt = gamebilletSaleEnd(block);
+  // A running countdown whose end cannot be read is a changed page, not an untimed sale.
+  if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(block)) return fail("countdown without a readable end");
+  const priced = pricedOffer(productId, region.currency, regular, regular === now ? null : { major: now, endsAt }, meta);
   return typeof priced === "string" ? fail(priced) : { offers: [priced], rejected: [] };
 }

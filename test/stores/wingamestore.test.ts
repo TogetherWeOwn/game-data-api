@@ -50,6 +50,10 @@ describe("wingamestore listing", () => {
     expect(parsed.exactIds).toEqual(parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId));
     expect(parsed.exactIds).toContain("18719");
     expect(parsed.exactIds).not.toContain("6398");
+    // A sale whose percent badge changed markup is never read as an exact full price.
+    const renamed = parseWingamestoreListing(all.replaceAll('class="percentoff"', 'class="pct"'), us, wingamestorePageEntry(us, "full", 1));
+    expect(renamed.exactIds).not.toContain("8093");
+    expect(renamed.rejected.find((entry) => entry.productId === "8093")?.reason).toBe("sale_without_percent");
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
     expect(byId.get("6398")).toMatchObject({
       status: "priced",
@@ -60,10 +64,13 @@ describe("wingamestore listing", () => {
     });
     expect(byId.get("8093")).toMatchObject({ finalMinor: 499, discountPercent: 90, meta: { title: ".hack//G.U. Last Recode" } });
     // Later pages plan nothing more.
-    const page2 = parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2));
+    const asPage = (page: number) => all.replaceAll('id="searchpage1-', `id="searchpage${page}-`);
+    const page2 = parseWingamestoreListing(asPage(2), us, wingamestorePageEntry(us, "full", 2));
     expect(page2.next).toEqual([wingamestorePageEntry(us, "full", 3)]);
     expect(page2.total).toBeUndefined();
-    expect(parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 87)).next).toEqual([]);
+    expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 87)).next).toEqual([]);
+    // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
+    expect(() => parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
     // A listing that shrank mid-sweep: an empty later page ends the chain.
     const empty = all.replace(/<li id="searchpage[\s\S]*<\/ul>/, "</ul>");
     expect(parseWingamestoreListing(empty, us, wingamestorePageEntry(us, "full", 5))).toMatchObject({ offers: [], next: [] });

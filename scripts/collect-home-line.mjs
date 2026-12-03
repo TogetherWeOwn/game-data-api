@@ -13,7 +13,7 @@ import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { allowedHost as hostIn, storeAnswer } from "./collector-lib.mjs";
+import { allowedHost as hostIn, pageReadMoved, storeAnswer } from "./collector-lib.mjs";
 
 /** Battle.net's regional shops: plain browser GETs of public pages, never signed in. */
 const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.battle.net", "tw.shop.battle.net"];
@@ -33,6 +33,12 @@ const READ_HOSTS = {
   gamersgate: ["www.gamersgate.com"],
   gamebillet: ["www.gamebillet.com"],
 };
+/**
+ * Stores whose product page identifies the product only by the URL read: a product page that
+ * redirected elsewhere is relayed as missing (404), never as the asked-for product's page.
+ */
+const SAME_PAGE_PRODUCTS = new Set(["gamebillet"]);
+
 const HOME_LINE_HOSTS = {
   epic: ["store.epicgames.com"],
   battlenet: BNET_SHOP_HOSTS,
@@ -177,7 +183,11 @@ function read(entry) {
       { maxBuffer: 32 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } },
       (error, stdout, stderr) => {
         // Checked against the store's hosts after every redirect: an off-site read is a block.
-        const { answer, problem } = storeAnswer(Boolean(error), stdout, stderr, READ_HOSTS[store]);
+        let { answer, problem } = storeAnswer(Boolean(error), stdout, stderr, READ_HOSTS[store]);
+        if (answer !== null && answer.status === 200 && SAME_PAGE_PRODUCTS.has(store) && String(entry.key).includes(":product:") && pageReadMoved(stderr, entry.url)) {
+          answer = { status: 404, body: "" };
+          problem = "product_moved";
+        }
         if (problem !== null) {
           // A fixed code only, never a store body or page-read's verdict text (it can carry
           // upstream diagnostics) or the off-site URL.

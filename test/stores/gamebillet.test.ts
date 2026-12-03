@@ -52,20 +52,29 @@ describe("gamebillet listing", () => {
     });
     expect(byId.get("modding-tool-add-on-for-geo-political-simulator-2026-edition")!.meta!.kind).toBe("dlc");
     expect(parsed.offers.filter((offer) => offer.status === "unavailable")).toHaveLength(1);
-    const page2 = parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 2));
+    const asPage = (page: number) => listing.replace('<div class="total-pages">1 / 361', `<div class="total-pages">${page} / 361`);
+    const page2 = parseGamebilletListing(asPage(2), us, gamebilletPageEntry(us, "full", 2));
     expect(page2.next).toEqual([gamebilletPageEntry(us, "full", 3)]);
     expect(page2.total).toBeUndefined();
-    expect(parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 361)).next).toEqual([]);
-    // Every fixture card is on sale or sold out: none is exact.
-    expect(parsed.exactIds).toEqual([]);
+    expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 361)).next).toEqual([]);
+    // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
+    expect(() => parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
+    // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
+    expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 362))).toEqual({ offers: [], rejected: [], next: [] });
+    expect(parsed.exactIds).toBeUndefined();
   });
 
-  it("writes cards off sale as exact offers", () => {
+  it("reads cards off sale as change signals only: a card does not show where the key activates", () => {
     const parsed = parseGamebilletListing(listing250, us, gamebilletPageEntry(us, "full", 250));
     expect(parsed.rejected).toEqual([]);
-    expect(parsed.exactIds).toEqual(["samurai-maiden", "samurai-maiden-deluxe-edition"]);
+    expect(parsed.exactIds).toBeUndefined();
     expect(parsed.offers.find((offer) => offer.productId === "samurai-maiden")).toMatchObject({ status: "priced", initialMinor: 5999, finalMinor: 5999, discountPercent: 0 });
     expect(parsed.next).toEqual([gamebilletPageEntry(us, "full", 251)]);
+  });
+
+  it("rejects a card label it does not know rather than read it as full price", () => {
+    const parsed = parseGamebilletListing(listing250.replace("Sale 58%", "Save 58%"), us, gamebilletPageEntry(us, "full", 250));
+    expect(parsed.rejected.map((entry) => entry.reason)).toEqual(["label_Save 58%"]);
   });
 
   it("rejects another currency and throws on a page that is not a listing", () => {
@@ -83,6 +92,13 @@ describe("gamebillet listing", () => {
 });
 
 describe("gamebillet product page", () => {
+  it("reads the countdown script whatever its attributes, and rejects a countdown it cannot read", () => {
+    const typed = parseGamebilletProduct(product.replace("<script> ConvertUTCTimeToLocalTime(", '<script type="text/javascript"> ConvertUTCTimeToLocalTime('), us, hack);
+    expect(typed.offers[0]).toMatchObject({ saleEndsAt: Date.parse("2026-12-03T18:00:00Z") });
+    const unreadable = parseGamebilletProduct(product.replace("ConvertUTCTimeToLocalTime('12/03/2026", "ConvertUTCTimeToLocalTime('2026-12-03"), us, hack);
+    expect(unreadable.rejected[0].reason).toBe("countdown without a readable end");
+  });
+
   it("writes the regular price and the countdown's UTC end, ignoring other products' prices", () => {
     expect(parseGamebilletProduct(product, us, hack)).toEqual({
       offers: [

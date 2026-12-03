@@ -25,7 +25,10 @@ import {
  * sale's end, but is a rolling six-month date on every other product, so it is not read.)
  */
 
-const ENTRY_START = /<li id="searchpage\d+-prod-\d+" class="prodband[^"]*">/g;
+const ENTRY_START = /<li id="searchpage(\d+)-prod-\d+" class="(prodband[^"]*)">/g;
+/** A card off sale, by its markup alone: no sale class, badge, struck price or percent anywhere. */
+const PLAIN_CARD = /^prodband (?:odd|even)$/;
+const SALE_MARK = /\bonsale\b|\bsalebadge\b|class="was"|class="(?:percentoff|save)"/;
 const CLICK_BOX = /<a class="click-box" href="https:\/\/www\.wingamestore\.com\/product\/([0-9]+)\/([^/"]+)\/" title="([^"]*)"/;
 const PRICE_EM = /<span class="price">\s*(?:<span class="was">\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/span>\s*)?<em>\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/em>/;
 const PERCENT_OFF = /<span class="(?:percentoff|save)">\s*-([0-9]{1,3})\s*<i>%<\/i>/;
@@ -45,7 +48,9 @@ export function wingamestoreMeta(title: string, slug?: string): OfferMeta {
   return edition === undefined ? { ...meta, kind: "game" } : { ...meta, kind: "edition", edition };
 }
 
-function parseEntry(html: string, region: Region): Offer | { productId: string; reason: string } {
+type Entry = (Offer & { exact?: boolean }) | { productId: string; reason: string };
+
+function parseEntry(html: string, cardClass: string, region: Region): Entry {
   const link = CLICK_BOX.exec(html);
   if (link === null) return { productId: "(missing link)", reason: "no_product_link" };
   const [, productId, slug, rawTitle] = link;
@@ -60,9 +65,14 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   const finalMinor = majorToMinor(Number(price[4]), region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
-  // Not on sale, the listed price is the regular price: an exact offer (`exactIds`). On sale, a
-  // change signal only (the listing has no regular price): the product page supplies the rest.
+  // Exact (`exactIds`: the listed price is the regular price) only on positive evidence of a card
+  // off sale: the plain card class, a plain cost block, and no sale mark at all. Anything else is a
+  // change signal whose product page supplies the regular price, and a sale mark without a
+  // readable percent is a changed layout.
+  const exact = PLAIN_CARD.test(cardClass) && cost.startsWith('<div class="cost">') && !SALE_MARK.test(html);
+  if (!exact && percent === null && SALE_MARK.test(html)) return { productId, reason: "sale_without_percent" };
   return {
+    exact,
     productId,
     status: "priced",
     currency: region.currency,
@@ -74,23 +84,32 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
 }
 
 /** One listing page. Throws when the body is not a listing page (a changed layout, an error page). */
-export function parseWingamestorePage(html: string, region: Region): ListingParse & { total: number } {
+export function parseWingamestorePage(html: string, region: Region): ListingParse & { total: number; exactIds: string[]; pageShown: number | null } {
   const total = TOTAL.exec(html);
   if (total === null) throw new FetchFailure("wingamestore: not a listing page", false);
-  const starts = [...html.matchAll(ENTRY_START)].map((match) => match.index);
+  const cards = [...html.matchAll(ENTRY_START)];
+  const starts = cards.map((match) => match.index);
+  const shown = new Set(cards.map((match) => Number(match[1])));
+  if (shown.size > 1) throw new FetchFailure("wingamestore: cards from more than one page", false);
   const offers: Offer[] = [];
+  const exactIds: string[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
   starts.forEach((start, index) => {
     const end = html.indexOf("</li>", start);
     const entry = html.slice(start, end === -1 ? starts[index + 1] ?? html.length : end);
-    const parsed = parseEntry(entry, region);
+    const parsed = parseEntry(entry, cards[index][2], region);
     if (seen.has(parsed.productId)) return;
     seen.add(parsed.productId);
-    if ("reason" in parsed) rejected.push(parsed);
-    else offers.push(parsed);
+    if ("reason" in parsed) {
+      rejected.push(parsed);
+      return;
+    }
+    const { exact, ...offer } = parsed;
+    offers.push(offer);
+    if (exact && offer.status === "priced") exactIds.push(offer.productId);
   });
-  return { offers, rejected, total: Number(total[1].replaceAll(",", "")) };
+  return { offers, rejected, total: Number(total[1].replaceAll(",", "")), exactIds, pageShown: shown.size === 0 ? null : [...shown][0] };
 }
 
 /**
@@ -101,20 +120,22 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
  *
  * Only page 1 reports the total to the engine (an empty page 1 of a non-empty listing is a block);
  * a later page may come back empty when the listing shrinks during a sweep, which ends the chain.
- * Products not on sale are exact (their listed price is the regular price, `exactIds`): only
- * discounted ones need their product page.
+ * Cards plainly off sale are exact (their listed price is the regular price, `exactIds`): only
+ * the others need their product page.
  */
 export function parseWingamestoreListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const { region: code, sweep, page } = wingamestorePageOf(entry.key);
   if (code !== region.code) throw new Error(`wingamestore entry ${entry.key} read for region ${region.code}`);
-  const { total, ...parsed } = parseWingamestorePage(html, region);
+  const { total, pageShown, ...parsed } = parseWingamestorePage(html, region);
+  // Card ids carry the page served (`searchpageN-prod-M`): a store that ignored the page number
+  // would serve page 1 under every later page's key.
+  if (pageShown !== null && pageShown !== page) throw new FetchFailure(`wingamestore: asked for page ${page}, got ${pageShown}`, false);
   const entries = parsed.offers.length + parsed.rejected.length;
   if (entries > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("wingamestore: oversized page", false);
   const pages = Math.ceil(total / WINGAMESTORE_PAGE_SIZE);
   if (pages > WINGAMESTORE_MAX_PAGES) throw new FetchFailure("wingamestore: page count too large", false);
-  const exactIds = parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId);
   const next = page < pages && entries > 0 ? [wingamestorePageEntry(region, sweep, page + 1)] : [];
-  return { ...parsed, ...(page === 1 && { total }), exactIds, next };
+  return { ...parsed, ...(page === 1 && { total }), next };
 }
 
 const LD_JSON = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;

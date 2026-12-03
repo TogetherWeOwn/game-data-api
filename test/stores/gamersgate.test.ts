@@ -55,10 +55,14 @@ describe("gamersgate parse", () => {
     expect(byId.get("24852700")).toMatchObject({ initialMinor: 1999, finalMinor: 1999, discountPercent: 0, saleEndsAt: null });
     expect(byId.get("4129182")!.meta!.kind).toBe("dlc");
     // Pages are chained; later pages claim no total.
-    const page2 = parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2));
+    const asPage = (page: number) => JSON.stringify({ ...JSON.parse(games), page_number: String(page) });
+    const page2 = parseGamersgateListing(asPage(2), us, gamersgatePageEntry(us, "full", 2));
     expect(page2.next).toEqual([gamersgatePageEntry(us, "full", 3)]);
-    expect(parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 119)).next).toEqual([]);
+    expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 119)).next).toEqual([]);
     expect(page2.total).toBeUndefined();
+    // An API that ignores the page number: page 1 served for page 2 is never taken for page 2.
+    expect(() => parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
+    expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 120))).toEqual({ offers: [], rejected: [], next: [] });
   });
 
   it("records unavailable products and rejects other currencies or mismatched prices", () => {

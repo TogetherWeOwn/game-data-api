@@ -51,8 +51,15 @@ const current = (productId: string) =>
 function saleEnded(): string {
   const start = all.indexOf("product/8093/");
   const end = all.indexOf("</li>", start);
-  const entry = all.slice(start, end).replace(/<span class="percentoff">-90<i>%<\/i>\s*<\/span>/, "").replace("<em><i>$</i>4.99</em>", "<em><i>$</i>49.99</em>");
-  return all.slice(0, start) + entry + all.slice(end);
+  const entry = all
+    .slice(start, end)
+    .replace(/<span class="percentoff">-90<i>%<\/i>\s*<\/span>/, "")
+    .replace("<em><i>$</i>4.99</em>", "<em><i>$</i>49.99</em>")
+    .replace('<div class="cost onsale">', '<div class="cost">')
+    .replace(" salebadge", "");
+  const cardStart = all.lastIndexOf("<li ", start);
+  const card = all.slice(cardStart, start).replace(/class="prodband (odd|even) onsale"/, 'class="prodband $1"');
+  return all.slice(0, cardStart) + card + entry + all.slice(end);
 }
 
 describe("wingamestore over the listing engine", () => {
@@ -134,5 +141,16 @@ describe("wingamestore over the listing engine", () => {
       .run();
     await refreshListingEntry(env, wingamestoreAdapter, listing(t0), serve(all), () => t0);
     expect(await signalRow("18719")).toEqual({ read_at: null, attempts: 2, attempted_at: t0 + 10 });
+  });
+
+  it("writes nothing from an exact listing offer once a newer product read is recorded", async () => {
+    await refreshListingEntry(env, wingamestoreAdapter, listing(t0), serve(all), () => t0);
+    // A product page asked for after the listing read below reconfirms the sale.
+    await refreshListingEntry(env, wingamestoreAdapter, detail("8093", t0, t0 + 2 * HOUR_MS), serve(product8093), () => t0 + 2 * HOUR_MS);
+    // An older listing read (fetched before that page was asked for) shows the product off sale.
+    const older = await refreshListingEntry(env, wingamestoreAdapter, listing(t0 + HOUR_MS), serve(saleEnded()), () => t0 + HOUR_MS);
+    expect(older.changes).toBe(0);
+    expect(await current("8093")).toMatchObject({ initial_minor: 4999, final_minor: 499 });
+    expect((await signalRow("8093"))?.read_at).toBe(t0 + 2 * HOUR_MS);
   });
 });

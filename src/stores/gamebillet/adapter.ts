@@ -100,9 +100,9 @@ export function classifyGamebillet(response: { status: number; location: string 
  * GameBillet (official key store, US): every path answers our server a Cloudflare challenge and
  * there is no feed or search JSON, so its public pages are scraped through Camoufox on the owner's
  * home line (`page-read`, caller `game-data-api:PRICE-GAMEBILLET`). USD only. Listing cards show only
- * the price now and the discount percent: a card off sale is written from the listing (`exactIds`),
- * a discounted one is a change signal (`listingIsSignalOnly`) whose own page gives the written
- * price, its regular price and a timed sale's end. Full listing (361 chained pages) every 12 h,
+ * the price now and the discount percent, never where the key activates, so every card is a change
+ * signal (`listingIsSignalOnly`) whose own page gives the written price: US activation, the regular
+ * price and a timed sale's end. Full listing (361 chained pages) every 12 h,
  * hot deals (146 pages) every 6 h: ~1,300 listing reads a day.
  */
 export const gamebilletAdapter: ListingAdapter = {
