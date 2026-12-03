@@ -8,7 +8,6 @@ import {
   type Region,
   type ResponseClass,
 } from "../../prices/types";
-import { ubisoftSlices } from "./plan";
 import { UBISOFT_PRODUCT_ID } from "./sites";
 
 /** One Algolia hit, as far as the parser trusts it. Every field is checked before use. */
@@ -64,6 +63,9 @@ export function classifyUbisoftResponse(response: { status: number; body: string
   return body.startsWith("{") || body.includes('"ALGOLIA_API_KEY"') ? "ok" : "broken";
 }
 
+/** Priced products a slice must hold before "none in the region's currency" means a wrong map. */
+const CURRENCY_CHECK_MIN = 50;
+
 /** A stated percent may differ from the recomputed one by rounding, never by more. */
 const DISCOUNT_TOLERANCE = 1;
 
@@ -76,39 +78,35 @@ const DISCOUNT_TOLERANCE = 1;
  * - Products with no `product_type` are Ubisoft+ subscription SKUs, not games, and are skipped.
  * - Ubisoft+ membership goes to `meta.subscriptions`.
  * - Ubisoft publishes no sale end date, so `saleEndsAt` is null.
- * - An index holding more than one page returns per-product-type slices as `next`; a slice
- *   that is itself over the cap fails as `broken` before anything commits, so no product loses
- *   its last confirmation to a partial read.
- * - A hit whose price map is missing or malformed is rejected, never written as unavailable.
+ * - A slice over Algolia's page cap, a body that is not index JSON, or a slice in which no
+ *   product carries the region's currency fails as `broken` before anything commits: no
+ *   product loses its last confirmation to a partial or misread page, and the store is not
+ *   backed off (blocks come with 403/429/5xx and are caught by `classify`).
+ * - A hit whose price map is missing, empty or malformed, or that has a base price in the
+ *   region's currency but no current one, is rejected, never written as unavailable.
  */
-export function parseUbisoftListing(body: string, region: Region, entry?: PlanEntry): UbisoftListingResult {
+export function parseUbisoftListing(body: string, region: Region): UbisoftListingResult {
   let data: { hits?: unknown; nbHits?: unknown; message?: unknown };
   try {
     data = JSON.parse(body);
   } catch {
-    throw new FetchFailure("ubisoft:unparseable", true);
+    throw new FetchFailure("broken_ubisoft:not_index_json", false);
   }
-  if (!Array.isArray(data.hits) || typeof data.nbHits !== "number") {
-    const message = typeof data.message === "string" ? data.message : "no hits";
-    throw new FetchFailure(`${message.includes(INVALID_KEY) ? "broken_" : ""}ubisoft:${message}`, false);
+  if (!isRecord(data) || !Array.isArray(data.hits) || typeof data.nbHits !== "number") {
+    const message = isRecord(data) && typeof data.message === "string" ? data.message : "index_shape";
+    throw new FetchFailure(`broken_ubisoft:${message}`, false);
   }
 
   const hits = data.hits as UbisoftHit[];
-  const currency = region.currency;
-  const maps = hits.filter((hit) => isRecord(hit.price));
-  if (maps.length > 0 && maps.filter((hit) => currency in (hit.price as object)).length * 2 < maps.length) {
-    // Most products lack the region's currency: the region/site map is wrong, not the store.
-    throw new FetchFailure(`broken_ubisoft:currency_mismatch:${region.code}/${currency}`, false);
-  }
-
   if (hits.length < data.nbHits) {
-    const slices = entry === undefined ? [] : ubisoftSlices(entry);
-    if (slices.length > 0) {
-      // The slices re-read every product; this page's partial hits are dropped.
-      return { offers: [], rejected: [], next: slices };
-    }
-    // A slice over the cap cannot be completed: commit nothing rather than a partial read.
     throw new FetchFailure(`broken_ubisoft:slice_over_cap:${hits.length}/${data.nbHits}`, false);
+  }
+  const currency = region.currency;
+  const maps = hits.filter((hit) => isRecord(hit.price) && Object.keys(hit.price).length > 0);
+  if (maps.length >= CURRENCY_CHECK_MIN && !maps.some((hit) => currency in (hit.price as object))) {
+    // A full slice with no product in the region's currency: the region/site map is wrong.
+    // (Every live LATAM hit carries all nine currencies, 801/801 on 2026-12-02.)
+    throw new FetchFailure(`broken_ubisoft:currency_mismatch:${region.code}/${currency}`, false);
   }
 
   const result: UbisoftListingResult = { offers: [], rejected: [], total: data.nbHits };
@@ -140,9 +138,19 @@ function toOffer(
   if (!isRecord(hit.price) || !(hit.default_price === undefined || hit.default_price === null || isRecord(hit.default_price))) {
     return { productId, reason: "bad_price_map" };
   }
+  if (Object.keys(hit.price).length === 0) {
+    return { productId, reason: "empty_price_map" };
+  }
   const finalRaw = hit.price[currency];
-  if (finalRaw === undefined || hit.availability === 0) {
-    // A valid map without the region's currency: not sold there.
+  if (finalRaw === undefined) {
+    if (isRecord(hit.default_price) && currency in hit.default_price) {
+      // A base price for the region but no current one: a cut-off entry, not a withdrawal.
+      return { productId, reason: "missing_current_price" };
+    }
+    // A valid map without the region's currency, base included: not sold there.
+    return { productId, status: "unavailable", meta };
+  }
+  if (hit.availability === 0) {
     return { productId, status: "unavailable", meta };
   }
   const finalMinor = typeof finalRaw === "number" ? majorToMinor(finalRaw, currency) : null;

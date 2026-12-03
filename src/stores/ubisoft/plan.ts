@@ -29,9 +29,10 @@ export const UBISOFT_ATTRIBUTES = [
 ] as const;
 
 /**
- * The store page the sweep starts from: it carries the public search config, so the search key
- * is read live every sweep (never committed, and a rotated key is picked up on the next sweep).
- * One entry for every region, so the runner's region grouping reads it once.
+ * The store page every region's sweep starts from: it carries the public search config, so the
+ * search key is read live (never committed, and a rotated key is picked up on the next sweep).
+ * The runner fetches it once per region; the entry is identical across regions so a runner that
+ * groups regions could share it.
  */
 export const UBISOFT_CONFIG_ENTRY: PlanEntry = {
   key: "ubisoft:config",
@@ -48,54 +49,37 @@ function siteOf(region: Region): string {
 }
 
 /**
- * The sweep for one region: the config page, whose parse returns the region's site index as
- * `next` (`ubisoftIndexEntry`).
+ * The sweep for one region: the config page, whose parse returns the region's site index slices
+ * as `next` (`ubisoftIndexEntries`).
  */
 export function ubisoftListingPlan(region: Region): PlanEntry[] {
   siteOf(region);
   return [UBISOFT_CONFIG_ENTRY];
 }
 
-/**
- * A single GET of the region's site search index (the store's own public search). The search key
- * travels in Algolia's auth headers, so it stays out of the URL the runner archives and traces.
- * Regions on one site get an identical entry, so a runner that groups regions can share the read.
- */
-export function ubisoftIndexEntry(region: Region, searchKey: string): PlanEntry {
-  const site = siteOf(region);
-  return {
-    key: `ubisoft:${site}`,
-    url: indexUrl(site),
-    init: { headers: { "X-Algolia-Application-Id": UBISOFT_ALGOLIA_APP_ID, "X-Algolia-API-Key": searchKey } },
-  };
-}
-
-/** Product types the store files every product under; a site over the hit cap is swept per type. */
+/** Product types the store files every product under (subscription SKUs have none and are skipped). */
 export const UBISOFT_PRODUCT_TYPES = ["Games", "DLCs"] as const;
 
 /**
- * Follow-up requests for a site index that holds more than one page can return: the same index
- * sliced by product type. Returns [] for an entry that is already a slice.
+ * The region's site search index, read as one GET per product type: Games ~300 and DLCs ~500 per
+ * site, each far under Algolia's 1000-hit page, so every product is in exactly one slice and no
+ * read ever hands off to another (a hand-off would commit an empty parent page). The search key
+ * travels in Algolia's auth headers, so it stays out of the URL the runner archives and traces.
  */
-export function ubisoftSlices(entry: PlanEntry): PlanEntry[] {
-  const url = new URL(entry.url);
-  if (url.searchParams.has("facetFilters")) {
-    return [];
-  }
-  return UBISOFT_PRODUCT_TYPES.map((type) => {
-    const slice = new URL(url);
-    slice.searchParams.set("facetFilters", JSON.stringify([`product_type:${type}`]));
-    return { key: `${entry.key}:${type}`, url: slice.toString(), init: entry.init };
-  });
+export function ubisoftIndexEntries(region: Region, searchKey: string): PlanEntry[] {
+  const site = siteOf(region);
+  const init = { headers: { "X-Algolia-Application-Id": UBISOFT_ALGOLIA_APP_ID, "X-Algolia-API-Key": searchKey } };
+  return UBISOFT_PRODUCT_TYPES.map((type) => ({ key: `ubisoft:${site}:${type}`, url: indexUrl(site, type), init }));
 }
 
-function indexUrl(site: string): string {
+function indexUrl(site: string, productType: string): string {
   const params = new URLSearchParams({
     query: "",
     hitsPerPage: String(UBISOFT_HITS_PER_PAGE),
     page: "0",
     attributesToRetrieve: UBISOFT_ATTRIBUTES.join(","),
     attributesToHighlight: "[]",
+    facetFilters: JSON.stringify([`product_type:${productType}`]),
   });
   const host = `https://${UBISOFT_ALGOLIA_APP_ID.toLowerCase()}-dsn.algolia.net`;
   return `${host}/1/indexes/${ubisoftIndexName(site)}?${params}`;
