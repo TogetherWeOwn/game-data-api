@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { call, createAccount, migrate } from "./helpers";
 import { HOUR_MS } from "../src/prices/engine";
 import { clearOfferCache } from "../src/offers/cache";
+import { dealsQuery } from "../src/offers/deals";
 import { STORE_NAMES } from "../src/offers/stores";
 import { ADAPTERS } from "../src/prices/engine";
 
@@ -274,24 +275,57 @@ describe("GET /v1/deals", () => {
     }
   });
 
-  it("seeks every sort's partial index to the cursor, without a temp sort", async () => {
-    const sorts = {
-      price_current_deals_discount: ["discount_percent", "DESC", "<"],
-      price_current_deals_price: ["final_minor", "ASC", ">"],
-      price_current_deals_recent: ["changed_at", "DESC", "<"],
-    };
-    for (const [index, [column, direction, past]] of Object.entries(sorts)) {
-      const plan = await env.DB.prepare(
-        `EXPLAIN QUERY PLAN SELECT store FROM price_current AS c INDEXED BY ${index}
-         WHERE c.status = 'priced' AND c.api_sellable = 1 AND c.discount_percent > 0 AND c.discount_percent >= 1
-           AND c.currency = 'USD' AND c.region = 'us'
-           AND c.${column} ${past}= 50 AND (c.${column} ${past} 50 OR (c.store, c.product_id, c.region) > ('a', 'b', 'c'))
-         ORDER BY c.${column} ${direction}, c.store, c.product_id, c.region LIMIT 50`,
-      ).all<{ detail: string }>();
-      const detail = plan.results.map((row) => row.detail).join(" | ");
-      expect(detail).toContain(`SEARCH c USING INDEX ${index}`);
-      expect(detail).toMatch(new RegExp(`${column}${past}`));
-      expect(detail).not.toContain("TEMP B-TREE");
+  it("plans every sort, store filter and cursor as index seeks without a temp sort", async () => {
+    for (const sort of ["discount", "price", "recent"] as const) {
+      for (const store of [null, "steam"]) {
+        for (const cursor of [null, [sort, 50, store ?? "gog", "4100", "us"] as const]) {
+          const { sql, binds } = dealsQuery({
+            sort, store, region: null, currency: "USD", minDiscount: 1, maxPrice: null, cursor: cursor && [...cursor], limit: 50, now,
+          });
+          const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all<{ detail: string }>();
+          const detail = plan.results.map((row) => row.detail).join(" | ");
+          const label = `${sort} store=${store} cursor=${cursor !== null}: ${detail}`;
+          // First page: an ordered walk of the partial index from its start; later pages seek.
+          expect(detail, label).toMatch(cursor === null ? /(?:SEARCH|SCAN) c USING INDEX price_current_deals_/ : /SEARCH c USING INDEX price_current_deals_/);
+          expect(detail, label).not.toMatch(/SCAN c(?! USING INDEX price_current_deals_)/);
+          if (cursor !== null) expect(detail, label).not.toMatch(/SCAN c /);
+          // A temp sort may only order a branch's LIMITed output, never the index rows.
+          plan.results.forEach((row, i) => {
+            if (row.detail.includes("TEMP B-TREE")) expect(plan.results[i - 1]?.detail, label).toMatch(/^SCAN \(subquery/);
+          });
+        }
+      }
+    }
+  });
+
+  it("reads a page past a large tie group without rereading it", async () => {
+    const tied = Array.from({ length: 400 }, (_, i) => `tie-${String(i).padStart(3, "0")}`);
+    await env.DB.batch(tied.flatMap((id) => price("gamesporium", id, "de", "EUR", 1000, 900, 900)));
+    try {
+      for (const store of [null, "gamesporium"]) {
+        const { sql, binds } = dealsQuery({
+          sort: "discount", store, region: null, currency: null, minDiscount: 1, maxPrice: null,
+          cursor: ["discount", 10, "gamesporium", "tie-200", "de"], limit: 1, now,
+        });
+        const result = await env.DB.prepare(sql).bind(...binds).all<{ product_id: string }>();
+        expect(result.results.map((row) => row.product_id)).toEqual(["tie-201"]);
+        expect(result.meta.rows_read, `store=${store}`).toBeLessThan(20);
+      }
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_current WHERE store = 'gamesporium'"),
+        env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'gamesporium'"),
+      ]);
+    }
+  });
+
+  it("leaves out a sale past its recorded end", async () => {
+    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'gog' AND product_id = '4200'").bind(now - 60_000).run();
+    try {
+      const { items } = await (await get("/v1/deals?store=gog")).json<{ items: Offer[] }>();
+      expect(items).toEqual([]);
+    } finally {
+      await env.DB.prepare("UPDATE price_current SET sale_ends_at = NULL WHERE store = 'gog' AND product_id = '4200'").run();
     }
   });
 });

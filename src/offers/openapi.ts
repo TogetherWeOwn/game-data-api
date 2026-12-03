@@ -96,7 +96,7 @@ export function offerOpenApiPaths(keyOp: KeyOperation) {
               "application/json": {
                 schema: {
                   type: "object", required: ["ids", "region"],
-                  properties: { ids: { type: "array", items: text, minItems: 1, maxItems: BATCH_IDS_MAX }, region },
+                  properties: { ids: { type: "array", items: text, minItems: 1, description: `Catalog game IDs; at most ${BATCH_IDS_MAX} distinct after trimming and lower-casing (repeats are dropped).` }, region },
                 },
               },
             },

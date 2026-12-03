@@ -8,11 +8,11 @@ export const DEALS_LIMIT_MAX = 100;
 const SORTS = ["discount", "price", "recent"] as const;
 type Sort = (typeof SORTS)[number];
 
-/** Per sort: its key column, direction and partial index (migration 0016). */
-const ORDER: Record<Sort, { column: string; desc: boolean; index: string }> = {
-  discount: { column: "discount_percent", desc: true, index: "price_current_deals_discount" },
-  price: { column: "final_minor", desc: false, index: "price_current_deals_price" },
-  recent: { column: "changed_at", desc: true, index: "price_current_deals_recent" },
+/** Per sort: its key column, direction and partial indexes (migration 0016), all stores or `store=`. */
+const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeIndex: string }> = {
+  discount: { column: "discount_percent", desc: true, index: "price_current_deals_discount", storeIndex: "price_current_deals_store_discount" },
+  price: { column: "final_minor", desc: false, index: "price_current_deals_price", storeIndex: "price_current_deals_store_price" },
+  recent: { column: "changed_at", desc: true, index: "price_current_deals_recent", storeIndex: "price_current_deals_store_recent" },
 };
 
 type Cursor = [sort: Sort, value: number, store: string, productId: string, region: string];
@@ -58,6 +58,7 @@ function integerParam(url: URL, name: string, min: number, max: number): number 
 }
 
 interface DealRow {
+  changed_at: number;
   store: string;
   product_id: string;
   region: string;
@@ -90,40 +91,19 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
   const cursorParam = url.searchParams.get("cursor");
   const cursor = cursorParam === null ? null : decodeCursor(cursorParam, sort);
 
-  const { column, desc, index } = ORDER[sort];
-  const where = ["c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0", "c.discount_percent >= ?1"];
-  const binds: (string | number)[] = [minDiscount];
-  const bind = (sql: string, ...values: (string | number)[]) => {
-    where.push(sql.replace(/\?(\d)/g, (_, n: string) => `?${binds.length + Number(n)}`));
-    binds.push(...values);
-  };
-  if (store !== null) bind("c.store = ?1", store);
-  if (region !== null) bind("c.region = ?1", region);
-  if (currency !== null) bind("c.currency = ?1", currency);
-  if (maxPrice !== null) bind("c.final_minor <= ?1", maxPrice);
-  if (cursor !== null) {
-    // The bound on the sort column alone is what lets SQLite seek into the index; the
-    // disjunction then drops the rows of the cursor's own value that were already served.
-    bind(
-      `c.${column} ${desc ? "<=" : ">="} ?1 AND (c.${column} ${desc ? "<" : ">"} ?1 OR (c.store, c.product_id, c.region) > (?2, ?3, ?4))`,
-      ...cursor.slice(1),
-    );
+  if (cursor !== null && store !== null && cursor[2] !== store) {
+    throw new HttpError(400, "invalid_cursor", "cursor must be a `next` value returned for the same filters");
   }
-  const { results } = await env.DB.prepare(
-    `SELECT c.store, c.product_id, c.region, c.${column} AS sort_value,
-       (SELECT coalesce(g.merged_into, g.id) FROM game_external_ids AS x JOIN games AS g ON g.id = x.game_id
-        WHERE x.provider = c.store AND x.external_id = c.product_id) AS game_id
-     FROM price_current AS c INDEXED BY ${index}
-     WHERE ${where.join(" AND ")}
-     ORDER BY c.${column} ${desc ? "DESC" : "ASC"}, c.store, c.product_id, c.region
-     LIMIT ${limit}`,
-  ).bind(...binds).all<DealRow>();
+  const { sql, binds } = dealsQuery({ sort, store, region, currency, minDiscount, maxPrice, cursor, limit, now });
+  const { results } = await env.DB.prepare(sql).bind(...binds).all<DealRow>();
 
   const offers = await readOffers(env, results.map((row) => ({ store: row.store, productId: row.product_id, region: row.region })), null, now);
   const items = results.flatMap((row) => {
     const price = offersFor(offers, row.store, row.product_id).find((candidate) => candidate.region === row.region);
-    const discount = price?.status === "priced" ? price.price?.discountPercent ?? 0 : 0;
-    if (price === undefined || discount < minDiscount || (maxPrice !== null && (price.price?.finalMinor ?? Infinity) > maxPrice)) return [];
+    // Changed since the page was chosen (another currency, price or order): left out.
+    if (price === undefined || price.changedAt !== new Date(row.changed_at).toISOString()) return [];
+    const discount = price.status === "priced" ? price.price?.discountPercent ?? 0 : 0;
+    if (discount < minDiscount || (maxPrice !== null && (price.price?.finalMinor ?? Infinity) > maxPrice)) return [];
     return [{ gameId: row.game_id, ...offerView(row.store, row.product_id, price) }];
   });
   const last = results.at(-1);
@@ -131,5 +111,66 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
     sort,
     items,
     next: results.length === limit && last ? encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]) : null,
+  };
+}
+
+export interface DealsFilter {
+  sort: Sort;
+  store: string | null;
+  region: string | null;
+  currency: string | null;
+  minDiscount: number;
+  maxPrice: number | null;
+  cursor: Cursor | null;
+  limit: number;
+  now: number;
+}
+
+/**
+ * The page query. Each branch is one seek on a partial index: without a cursor, from the start;
+ * with one, the rest of the cursor's tie group (equal sort value, later store/product/region)
+ * and then the values after it, each LIMITed, so a page never reads the rows before the cursor.
+ * A filtered store is an equality, so it leaves the tie key and the ORDER BY (SQLite would sort
+ * again otherwise). Literal partial-index terms let SQLite use the indexes.
+ */
+export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string | number)[] } {
+  const { column, desc, index: allStores, storeIndex } = ORDER[filter.sort];
+  const index = filter.store === null ? allStores : storeIndex;
+  const binds: (string | number)[] = [filter.minDiscount, filter.now];
+  const where = [
+    "c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0", "c.discount_percent >= ?1",
+    // A sale past its recorded end is not a current deal.
+    "(c.sale_ends_at IS NULL OR c.sale_ends_at > ?2)",
+  ];
+  const param = (value: string | number) => {
+    binds.push(value);
+    return `?${binds.length}`;
+  };
+  if (filter.store !== null) where.push(`c.store = ${param(filter.store)}`);
+  if (filter.region !== null) where.push(`c.region = ${param(filter.region)}`);
+  if (filter.currency !== null) where.push(`c.currency = ${param(filter.currency)}`);
+  if (filter.maxPrice !== null) where.push(`c.final_minor <= ${param(filter.maxPrice)}`);
+  const tie = filter.store === null ? ["c.store", "c.product_id", "c.region"] : ["c.product_id", "c.region"];
+  const order = `${tie.join(", ")}`;
+  const select = (extra: string[], orderBy: string) => `SELECT * FROM (SELECT c.changed_at, c.store, c.product_id, c.region,
+       c.${column} AS sort_value,
+       (SELECT coalesce(g.merged_into, g.id) FROM game_external_ids AS x JOIN games AS g ON g.id = x.game_id
+        WHERE x.provider = c.store AND x.external_id = c.product_id) AS game_id
+     FROM price_current AS c INDEXED BY ${index}
+     WHERE ${[...where, ...extra].join(" AND ")}
+     ORDER BY ${orderBy} LIMIT ${filter.limit})`;
+  const fullOrder = `c.${column} ${desc ? "DESC" : "ASC"}, ${order}`;
+  if (filter.cursor === null) {
+    return { sql: select([], fullOrder), binds };
+  }
+  const [, value, store, productId, region] = filter.cursor;
+  const valueParam = param(value);
+  const tieValues = filter.store === null ? [store, productId, region] : [productId, region];
+  const ties = select([`c.${column} = ${valueParam}`, `(${tie.join(", ")}) > (${tieValues.map(param).join(", ")})`], order);
+  const after = select([`c.${column} ${desc ? "<" : ">"} ${valueParam}`], fullOrder);
+  const outerTie = tie.map((name) => name.slice(2)).join(", ");
+  return {
+    sql: `SELECT * FROM (${ties} UNION ALL ${after}) ORDER BY sort_value ${desc ? "DESC" : "ASC"}, ${outerTie} LIMIT ${filter.limit}`,
+    binds,
   };
 }
