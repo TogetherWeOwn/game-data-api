@@ -504,9 +504,31 @@ describe("signup and sign-in", () => {
         pages.push(`${response.status} ${(await response.text()).includes("Check your email")}`);
       }
       expect(pages).toEqual(Array(LINKS_PER_EMAIL_PER_HOUR + 1).fill("200 true"));
+      // The refused request still sets the browser cookie, like a sent link.
+      const refused = await postSignup({ email }, emailDelivery);
+      expect(refused.headers.get("Set-Cookie")).toMatch(/__Host-gda_browser=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
       // Only the links within the cap were emailed.
       expect(sent.length - before).toBe(LINKS_PER_EMAIL_PER_HOUR);
     }
+  });
+
+  it("answers before issuing or sending the emailed link", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const held: string[] = [];
+    const slow = { send: async (message: { to: string }) => { await gate; held.push(message.to); } } as unknown as SendEmail;
+    const overrides = { ...emailDelivery, SIGNUP_EMAIL: slow };
+    const email = uniqueEmail();
+    const session = await formSession("/signup", overrides);
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(new Request(`${origin}/signup`, post({ email }, session)), { ...env, ...overrides } as WorkerEnv, ctx);
+    // The page is complete while the send is still pending.
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Check your email");
+    expect(held).toEqual([]);
+    release();
+    await waitOnExecutionContext(ctx);
+    expect(held).toEqual([email]);
   });
 
   it("limits link requests and redemptions per IP in separate buckets", async () => {

@@ -8,7 +8,7 @@ import {
   checkFormOrigin,
   clientNetworkHashes,
   createSignupToken,
-  QUIET_REFUSALS,
+  issueEmailedLink,
   formNonce,
   gateSignup,
   isSignupToken,
@@ -17,7 +17,6 @@ import {
   readForm,
   redeemSignupToken,
   requestBrowserId,
-  sendSignupEmail,
   signupDelivery,
 } from "./signup";
 import { assetResponse } from "./site/assets";
@@ -74,23 +73,20 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         return withNonce((nonce) => signupPage({ plan, open: true, nonce, status: 400, error: "Enter a valid email address.", email: typed }));
       }
       const browser = browserId(c.request);
-      const networks = await clientNetworkHashes(c.env, c.request.headers.get("CF-Connecting-IP"));
+      const ip = c.request.headers.get("CF-Connecting-IP");
       if (delivery === "email") {
-        // Emailed links (production): every request gets the same page, whatever happened. A cap
-        // refusal sends nothing, and the email goes out after the response, so neither the
-        // status, the body, the cookie nor the response time shows whether an account exists or
-        // the send failed (a failed send withdraws its link and logs `signup_email_failed`).
-        try {
-          const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
-          const link = `${c.url.origin}/signup/verify#token=${token}`;
-          c.ctx.waitUntil(sendSignupEmail(c.env, email, link, token).catch(() => undefined));
-        } catch (error) {
-          if (!(error instanceof HttpError && QUIET_REFUSALS.has(error.code))) throw error;
-        }
+        // Emailed links (production): the response is built before any account-dependent work,
+        // and the same for every request. Issuing the link (whose caps differ for an account and
+        // a new address) and sending it both run after the response, so neither the status, the
+        // body, the cookie nor the response time shows whether an account exists, a cap refused
+        // the link, or the send failed.
+        const now = Date.now();
+        c.ctx.waitUntil(issueEmailedLink(c.env, email, plan, browser.id, now, ip, c.url.origin));
         const response = linkSentPage(email, null);
         response.headers.append("Set-Cookie", browser.cookie);
         return response;
       }
+      const networks = await clientNetworkHashes(c.env, ip);
       const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
       // The token rides in the fragment: browsers never send it, so no log records it.
       const link = `${c.url.origin}/signup/verify#token=${token}`;

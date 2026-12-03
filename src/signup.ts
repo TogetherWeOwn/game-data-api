@@ -265,12 +265,33 @@ export async function createSignupToken(
   throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
 }
 
+/** Cap refusals: where links are emailed, these send nothing (the caller has already answered). */
+const QUIET_REFUSALS = new Set(["too_many_links", "too_many_signups", "signup_busy"]);
+
 /**
- * Cap refusals. Where links are emailed they are answered like a sent link, so the response
- * never shows whether an address has an account (only new addresses meet the shared and
- * per-network caps, and those refusals leave no row for the per-address cap to count).
+ * Issues and emails a link after the response was sent (ctx.waitUntil). Never throws: a cap
+ * refusal sends nothing, and any other failure is logged by code and name only.
  */
-export const QUIET_REFUSALS = new Set(["too_many_links", "too_many_signups", "signup_busy"]);
+export async function issueEmailedLink(
+  env: WorkerEnv,
+  email: string,
+  plan: PaidPlan | null,
+  browser: string,
+  now: number,
+  ip: string | null,
+  origin: string,
+): Promise<void> {
+  try {
+    const networks = await clientNetworkHashes(env, ip);
+    const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks);
+    await sendSignupEmail(env, email, `${origin}/signup/verify#token=${token}`, token);
+  } catch (error) {
+    if (error instanceof HttpError && QUIET_REFUSALS.has(error.code)) return;
+    if (!(error instanceof HttpError && error.code === "email_unavailable")) {
+      console.error({ code: "signup_link_failed", name: (error as Error)?.name });
+    }
+  }
+}
 
 /** Sends the link by Email Service; on failure the link is withdrawn so it does not count. */
 export async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string): Promise<void> {
@@ -286,7 +307,12 @@ export async function sendSignupEmail(env: WorkerEnv, email: string, link: strin
     });
   } catch (error) {
     console.error({ code: "signup_email_failed", name: (error as Error)?.name });
-    await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+    try {
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+    } catch (cleanup) {
+      // The unsent link then holds its cap slot until it ages out; say so.
+      console.error({ code: "signup_link_withdraw_failed", name: (cleanup as Error)?.name });
+    }
     throw new HttpError(503, "email_unavailable", "We could not send the email. Try again later or contact us.");
   }
 }
