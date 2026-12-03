@@ -238,7 +238,7 @@ export function openApiDocument() {
               content: { "image/jpeg": {} },
             },
             "400": { description: "Invalid image size or image ID.", content: jsonContent(ref("Error")) },
-            "404": { description: "IGDB image not found.", content: jsonContent(ref("Error")) },
+            "404": { description: "Image unseen in the catalog or missing on IGDB.", content: jsonContent(ref("Error")) },
             "429": {
               description: "Per-IP limit on uncached requests in this Cloudflare location.",
               headers: { "Retry-After": { schema: { type: "integer" } } },

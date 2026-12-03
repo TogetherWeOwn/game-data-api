@@ -3,6 +3,8 @@ import type { BaseContext, Route } from "../routes";
 import { igdbImagePath, isIgdbImageId, isIgdbImageSize } from "./model";
 import { imageObjectKey, imageResponse } from "./mirror";
 
+const imageNotFound = () => new HttpError(404, "image_not_found", "IGDB image not found");
+
 async function getImage(c: BaseContext): Promise<Response> {
   const { size, image_id: imageId } = c.params;
   if (!isIgdbImageSize(size) || !isIgdbImageId(imageId)) {
@@ -25,10 +27,16 @@ async function getImage(c: BaseContext): Promise<Response> {
 
   const objectKey = imageObjectKey(size, imageId);
   const object = await c.env.DATA.get(objectKey);
-  const response = object
-    ? imageResponse(object.body, "R2")
-    : await c.env.IMAGE_MIRROR.getByName(objectKey).fill(size, imageId);
-  if (response.status === 404) throw new HttpError(404, "image_not_found", "IGDB image not found");
+  let response: Response;
+  if (object) {
+    response = imageResponse(object.body, "R2");
+  } else {
+    const registered = await c.env.DB.prepare("SELECT image_id FROM catalog_image_ids WHERE image_id = ?")
+      .bind(imageId).first<string>("image_id");
+    if (!registered) throw imageNotFound();
+    response = await c.env.IMAGE_MIRROR.getByName(objectKey).fill(size, imageId);
+  }
+  if (response.status === 404) throw imageNotFound();
   if (!response.ok) throw new HttpError(502, "image_unavailable", "IGDB image temporarily unavailable");
 
   // Finish the cache write so the next request in this colo can immediately hit.

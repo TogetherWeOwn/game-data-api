@@ -1,12 +1,23 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { importIgdbGames } from "../src/catalog/repository";
 import { router } from "../src/index";
 import { IMAGE_CACHE_CONTROL, imageObjectKey } from "../src/images/mirror";
-import { BASE, call } from "./helpers";
+import { BASE, call, migrate } from "./helpers";
 
 const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
 const jpegHeaders = { "Content-Type": "image/jpeg" };
+
+beforeAll(async () => {
+  await migrate();
+  await importIgdbGames(env.DB, [{
+    external_id: "1942", name: "Fixture game", external_ids: [],
+    metadata: {
+      first_release_date: null, genres: [], platforms: [], cover_image_id: "cotestfill", screenshot_image_ids: ["coretry"],
+    },
+  }]);
+});
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -57,11 +68,15 @@ it("admits warm edge requests and rate-limits misses before R2 using the connect
   expect(limit).toHaveBeenCalledTimes(1);
 });
 
-it("rejects malformed or unsupported selectors without contacting IGDB", async () => {
+it("rejects malformed selectors and uncataloged images without contacting IGDB", async () => {
   const fetcher = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected upstream fetch"));
   for (const path of ["t_original/valid", "t_720p/abc%2Fdef", "t_thumb/cover.jpg", "t_1080p/Upper", `t_thumb/${"a".repeat(65)}`]) {
     expect((await call(`/v1/img/${path}`)).status).toBe(400);
   }
+  const missing = await call("/v1/img/t_cover_big/notincatalog");
+  expect(missing.status).toBe(404);
+  expect(missing.headers.get("Cache-Control")).toBe("no-store");
+  expect(await env.DATA.head(imageObjectKey("t_cover_big", "notincatalog"))).toBeNull();
   expect(fetcher).not.toHaveBeenCalled();
 });
 

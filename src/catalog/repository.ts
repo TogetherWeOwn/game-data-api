@@ -1,3 +1,4 @@
+import { isIgdbImageId } from "../images/model";
 import {
   externalKey, normalizeExternalId, searchName, titleSlug,
   type ExternalId, type IgdbGame, type Provider, type StoreGame, type StoreSource,
@@ -72,6 +73,7 @@ interface Changes {
   games: Game[];
   links: Map<string, Link | ExternalId>;
   aliases: Map<string, string | null>;
+  imageIds?: Set<string>;
 }
 
 export interface CatalogCheckpoint {
@@ -97,6 +99,14 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
       SELECT value->>'slug', value->>'id' FROM json_each(?)
       WHERE true ON CONFLICT(slug) DO NOTHING
     `).bind(games));
+  }
+
+  if (changes.imageIds?.size) {
+    // Keep previously issued immutable image URLs valid when a game's art changes.
+    statements.push(db.prepare(`
+      INSERT INTO catalog_image_ids (image_id)
+      SELECT value FROM json_each(?) WHERE true ON CONFLICT(image_id) DO NOTHING
+    `).bind(JSON.stringify([...changes.imageIds])));
   }
 
   if (changes.aliases.size > 0) {
@@ -168,13 +178,19 @@ export async function importIgdbGames(
   `).bind(JSON.stringify(canonicalIds)).all<Link>();
   const previousByGame = Map.groupBy(previous, (link) => link.game_id);
 
-  const changes: Changes = { games: [], links: new Map(), aliases: new Map() };
+  const imageIds = new Set<string>();
+  const changes: Changes = { games: [], links: new Map(), aliases: new Map(), imageIds };
   const page = rows.map((row) => {
     const identity = { provider: "igdb" as const, external_id: row.external_id };
     const gameId = links.get(externalKey(identity))?.game_id ?? crypto.randomUUID();
     const game = existing.get(gameId);
     const metadata = JSON.stringify(row.metadata);
     if (game?.display_name !== row.name || game.display_metadata !== metadata) {
+      const { cover_image_id, screenshot_image_ids } = row.metadata;
+      if (isIgdbImageId(cover_image_id)) imageIds.add(cover_image_id);
+      for (const id of screenshot_image_ids ?? []) {
+        if (isIgdbImageId(id)) imageIds.add(id);
+      }
       changes.games.push({
         id: gameId, slug: game?.slug ?? `game-${gameId}`, display_name: row.name,
         search_name: searchName(row.name), display_source: "igdb", display_metadata: metadata, merged_into: null,
