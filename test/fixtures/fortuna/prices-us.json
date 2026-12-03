@@ -1,0 +1,47 @@
+[
+ {
+  "product_title": "Edge of Memories",
+  "sku_id": "fc96ae79-030a-4dc6-99e1-285bdab3558a",
+  "base_srp": 34.99,
+  "discounted_srp": 31.491,
+  "discount_rate": 10,
+  "currency_code": "USD",
+  "stripe_price_id": null
+ },
+ {
+  "product_title": "Xion Leak",
+  "sku_id": "12f69da6-d839-4def-bd8e-61425a4a57ca",
+  "base_srp": 8.99,
+  "discounted_srp": null,
+  "discount_rate": 0,
+  "currency_code": "USD",
+  "stripe_price_id": null
+ },
+ {
+  "product_title": "Drillbound",
+  "sku_id": "158c1c49-2c3f-4c5d-aeca-9a3dd390def5",
+  "base_srp": 3.99,
+  "discounted_srp": null,
+  "discount_rate": 0,
+  "currency_code": "USD",
+  "stripe_price_id": null
+ },
+ {
+  "product_title": "Imperial Grace - Guidebook",
+  "sku_id": "e9a36aff-be06-4f14-8fd4-b9a24a4d7371",
+  "base_srp": 9.9,
+  "discounted_srp": null,
+  "discount_rate": 0,
+  "currency_code": "USD",
+  "stripe_price_id": null
+ },
+ {
+  "product_title": "Geo-Political Simulator 2027 Edition",
+  "sku_id": "bc08f921-5bbb-47df-b149-a40d30828561",
+  "base_srp": 59.99,
+  "discounted_srp": null,
+  "discount_rate": 0,
+  "currency_code": "USD",
+  "stripe_price_id": null
+ }
+]

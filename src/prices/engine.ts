@@ -1,12 +1,14 @@
 import { allyouplayAdapter } from "../stores/allyouplay/adapter";
 import { eshopAdapter } from "../stores/eshop/adapter";
 import { bnetAdapter } from "../stores/battlenet/adapter";
+import { discoverAdapter } from "../stores/discover/adapter";
 import { fanaticalAdapter } from "../stores/fanatical/adapter";
 import { dreamgameAdapter } from "../stores/dreamgame/adapter";
 import { gamebilletAdapter } from "../stores/gamebillet/adapter";
 import { gamersgateAdapter } from "../stores/gamersgate/adapter";
 import { gamesplanetAdapter } from "../stores/gamesplanet/adapter";
 import { epicAdapter } from "../stores/epic/adapter";
+import { fortunaAdapter } from "../stores/fortuna/adapter";
 import { eaAdapter } from "../stores/ea";
 import { gmgAdapter } from "../stores/gmg/adapter";
 import { gogAdapter } from "../stores/gog/adapter";
@@ -17,6 +19,7 @@ import { planetPlayAdapter } from "../stores/planetplay/adapter";
 import { nuuvemAdapter } from "../stores/nuuvem/adapter";
 import { macGameStoreAdapter } from "../stores/macgamestore/adapter";
 import { neweggAdapter } from "../stores/newegg/adapter";
+import { muveAdapter } from "../stores/muve/adapter";
 import { psnAdapter } from "../stores/psn/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
 import { ubisoftAdapter } from "../stores/ubisoft";
@@ -51,6 +54,9 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   wingamestore: wingamestoreAdapter,
   gamersgate: gamersgateAdapter,
   gamebillet: gamebilletAdapter,
+  fortuna: fortunaAdapter,
+  discover: discoverAdapter,
+  muve: muveAdapter,
 };
 
 export function bucketCheckKey(bucket: number): string {

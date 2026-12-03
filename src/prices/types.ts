@@ -22,12 +22,15 @@ export interface OfferMeta {
   subscriptions?: string[];
   /** Steam app id a reseller lists for the product (GMG): the bridge to the catalog's steam id. */
   steamAppId?: string;
+  /** IGDB game id a reseller lists (Discover): matched against the catalog's igdb id. */
+  igdbId?: string;
 }
 
 /** A reseller's hint toward a catalog game (src/stores/catalog-map.ts). */
 export interface CatalogHint {
   productId: string;
   steamAppId?: string;
+  igdbId?: string;
   /** A title, or a title slug. */
   title?: string;
   /**
@@ -187,6 +190,19 @@ export interface PlanEntry {
   url: string;
   /** Request options (PSN GraphQL headers, Xbox POST browse, Battle.net RSC header). Default GET. */
   init?: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string };
+  /**
+   * What the page that planned this entry knew about the products it prices, keyed by the name
+   * the response uses for them (Fortuna's batch answers by title, Muve's by sku): our product id
+   * and its catalog hints. Carried with the entry to its parse; never sent to the store.
+   */
+  known?: Record<string, KnownProduct>;
+}
+
+export interface KnownProduct {
+  id: string;
+  title?: string;
+  slug?: string;
+  kind?: OfferMeta["kind"];
 }
 
 /**

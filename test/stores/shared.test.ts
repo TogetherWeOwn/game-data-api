@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { discountPercent, editionFromTitle, pricedOffer } from "../../src/stores/shared";
+import { classifyJson as classifyJsonBody } from "../../src/stores/shared";
 
 describe("discountPercent", () => {
   it("rounds and never reports 0 for a real discount", () => {
@@ -34,5 +35,19 @@ describe("editionFromTitle", () => {
 
   it("returns undefined when the title names no edition", () => {
     expect(editionFromTitle("Grand Theft Auto V")).toBeUndefined();
+  });
+});
+
+describe("classifyJson", () => {
+  it("accepts a JSON array or object and blocks challenge pages", () => {
+    const at = (status: number, body: string) => classifyJsonBody({ status, location: null, body });
+    expect(at(200, '[{"product_title":"X"}]')).toBe("ok");
+    expect(at(200, ' {"hits":[]}')).toBe("ok");
+    expect(at(200, "<html><title>Just a moment...</title>")).toBe("blocked");
+    expect(at(403, "")).toBe("blocked");
+    expect(at(302, "")).toBe("blocked");
+    // A missing listing or price API is a broken route, not an empty listing.
+    expect(at(404, "")).toBe("broken");
+    expect(at(400, "{}")).toBe("broken");
   });
 });
