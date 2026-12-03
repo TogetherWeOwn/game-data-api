@@ -89,6 +89,12 @@ interface AdapterBase {
   store: string;
   route: SourceRoute;
   fetchStep: FetchStep;
+  /**
+   * The network path that reads the prices themselves, where it differs from the route's
+   * `fetchStep` (AllYouPlay: only the search key needs the home line; the Worker reads every
+   * price from the store's index). Recorded as each price's provenance.
+   */
+  priceFetchStep?: FetchStep;
   /** Whether prices from this adapter may be resold through the API (legal doc, per route). */
   apiSellable: boolean;
   regions: readonly Region[];

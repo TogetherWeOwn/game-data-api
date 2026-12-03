@@ -326,7 +326,7 @@ function offerBindings(
     // The key without sale end or member price; SQL appends both once resolved (RESOLVED_KEY).
     priced ? stateKey({ ...offer, saleEndsAt: null, member: null }) : stateKey(offer),
     adapter.route,
-    adapter.fetchStep,
+    adapter.priceFetchStep ?? adapter.fetchStep,
     adapter.apiSellable ? 1 : 0,
     sourceRef,
     checkKey,

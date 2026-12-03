@@ -4,6 +4,8 @@ import { DREAMGAME_PRODUCT_ID, pageEntry, type SweepKind } from "./plan";
 
 /** More pages than this is not the store's catalog (2,218 games are 93 pages). */
 const MAX_PAGES = 500;
+/** A page holds 24 products; more is not a store listing page. */
+const MAX_PRODUCTS = 48;
 
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection)\b/i;
@@ -23,13 +25,6 @@ function dollars(text: unknown): number | null {
   return match === null ? null : Number(match[1].replace(/,/g, ""));
 }
 
-/** The one Steam app id a product's description shows images of; none when it shows several. */
-function steamAppId(description: unknown): string | undefined {
-  if (typeof description !== "string") return undefined;
-  const ids = new Set([...description.matchAll(/steam\/apps\/([1-9][0-9]{0,9})\//g)].map((match) => match[1]));
-  return ids.size === 1 ? [...ids][0] : undefined;
-}
-
 function parseProduct(product: Record<string, unknown>, region: Region): Offer | { productId: string; reason: string } {
   const productId = typeof product.Id === "string" ? product.Id : "";
   if (!DREAMGAME_PRODUCT_ID.test(productId)) return { productId: productId.slice(0, 100) || "?", reason: "bad_id" };
@@ -39,8 +34,6 @@ function parseProduct(product: Record<string, unknown>, region: Region): Offer |
   if (typeof product.SeName === "string" && /^[\w-]{1,200}$/.test(product.SeName)) meta.slug = product.SeName;
   const edition = title ? editionFromTitle(title) : undefined;
   if (edition) meta.edition = edition;
-  const steam = steamAppId(product.FullDescription);
-  if (steam) meta.steamAppId = steam;
 
   const price = isRecord(product.ProductPrice) ? product.ProductPrice : null;
   if (price === null) return { productId, reason: "no_price_block" };
@@ -72,6 +65,9 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
     throw new Error("dreamgame page without a page count");
   }
   if (paging.PageNumber !== page) throw new Error(`dreamgame page ${page} answered as page ${String(paging.PageNumber)}`);
+  if (model.Products.length > MAX_PRODUCTS) throw new Error(`dreamgame page with ${model.Products.length} products`);
+  // A page inside the listing's count that lists nothing is a broken render, not an empty listing.
+  if (model.Products.length === 0 && totalItems > 0 && page <= totalPages) throw new Error(`dreamgame page ${page} empty in a listing of ${totalItems}`);
 
   const offers = new Map<string, Offer>();
   const rejected: ParseResult["rejected"] = [];

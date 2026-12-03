@@ -95,5 +95,6 @@ describe("provider ids (migration 0014)", () => {
       env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?1, 'x', ?2)").bind(provider, game).run();
     await expect(insert("Bad-Id")).rejects.toThrow(/CHECK/);
     await expect(insert("")).rejects.toThrow(/CHECK/);
+    await expect(insert("allyouplay\u0000x")).rejects.toThrow(/CHECK/);
   });
 });

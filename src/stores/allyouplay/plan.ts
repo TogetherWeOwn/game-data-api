@@ -117,8 +117,8 @@ export function entryKind(key: string): { region: string; sweep: SweepKind; isKe
 }
 
 /**
- * Multi-query requests of QUERIES_PER_REQUEST each. `name` keys them: `q<n>` for the page-0 pass
- * (stable from sweep to sweep), `<parent>.<n>` for the further pages one of those reported.
+ * Multi-query requests of QUERIES_PER_REQUEST each. `name` keys them: `q<n>` for the page-0 pass,
+ * `s<lo>` for one slice's further pages; both stable from sweep to sweep.
  */
 export function queryEntries(region: Region, sweep: SweepKind, apiKey: string, slices: readonly SliceQuery[], name: (index: number) => string): PlanEntry[] {
   const entries: PlanEntry[] = [];

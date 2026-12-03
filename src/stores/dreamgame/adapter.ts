@@ -11,6 +11,7 @@ export const DREAMGAME_HOT_SWEEP_EVERY_MS = 4 * HOUR_MS;
 const CANARY_MIN_GAMES = 1000;
 const CANARY_MIN_DEALS = 50;
 const CANARY_MIN_DISCOUNTED = 5;
+const CANARY_MIN_PRICED = 12;
 
 /**
  * Live canary (pipeline §3a): page 1 of the deals and of every game. Fails on a thin listing, a
@@ -26,6 +27,8 @@ export async function dreamgameCanary(read: (entry: PlanEntry) => Promise<string
   if (deals.total < CANARY_MIN_DEALS) failures.push(`only ${deals.total} deals`);
   if (games.total < CANARY_MIN_GAMES) failures.push(`only ${games.total} games`);
   if (discounted.length < CANARY_MIN_DISCOUNTED) failures.push(`only ${discounted.length} discounted prices on deals page 1`);
+  const priced = games.offers.filter((offer) => offer.status === "priced").length;
+  if (priced < CANARY_MIN_PRICED) failures.push(`only ${priced} priced games on games page 1`);
   const rejected = [...deals.rejected, ...games.rejected];
   if (rejected.length > 0) failures.push(`${rejected.length} rejected: ${rejected[0].reason}`);
   return { failures, storeCalls: 2, productsChecked: deals.offers.length + games.offers.length + rejected.length };
@@ -52,8 +55,9 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
 /**
  * DreamGame: catalog pages read through the owner's home line (`scrape`, `home_proxy`), see
  * plan.ts. Measured 2026-12-03: 24 products a page with exact USD prices, ~12 s a read. A daily
- * full sweep and a 4 h deals sweep are ~190 home-line reads a day. DreamGame lists the Steam app
- * id only in its description images; a single one links a game to the catalog, else its title.
+ * full sweep and a 4 h deals sweep are ~190 home-line reads a day. Games link to the catalog by
+ * exact title only: the Steam images in descriptions may show another game (a base game on an
+ * add-on's page), so they are no evidence.
  */
 export const dreamgameAdapter: ListingAdapter = {
   store: "dreamgame",
@@ -73,8 +77,7 @@ export const dreamgameAdapter: ListingAdapter = {
   canary: dreamgameCanary,
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game") return { productId };
-    if (meta.steamAppId === undefined && meta.title === undefined) return null;
-    return { productId, steamAppId: meta.steamAppId, title: meta.title };
+    if (meta.kind !== "game" || meta.title === undefined) return { productId };
+    return { productId, title: meta.title };
   },
 };

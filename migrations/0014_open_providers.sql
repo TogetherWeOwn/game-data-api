@@ -3,7 +3,7 @@
 -- src/catalog/model.ts is the allowlist, and every write goes through it. SQLite cannot change a
 -- CHECK in place, so the table is rebuilt once more.
 CREATE TABLE game_external_ids_next (
-  provider TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32 AND provider NOT GLOB '*[^a-z0-9]*'),
+  provider TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32 AND provider NOT GLOB '*[^a-z0-9]*' AND instr(provider, char(0)) = 0),
   external_id TEXT NOT NULL,
   game_id TEXT NOT NULL REFERENCES games(id),
   store_game_id TEXT REFERENCES games(id),

@@ -1,5 +1,5 @@
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
-import { HOUR_MS } from "../shared";
+import { HOUR_MS, isRecord, parseJson } from "../shared";
 import { parseHits, parseKeyEntry, parseKeyResponse, parseQueries } from "./parse";
 import {
   ALLYOUPLAY_KEY_URL,
@@ -23,8 +23,8 @@ const CANARY_MIN_PRICED = 30;
 
 /**
  * Live canary (pipeline §3a): a fresh key from the home line, then one US multi-query: page 0 of
- * the discounted products across every id, and the size of the whole US listing. Fails on a thin
- * page or index, or any rejected entry.
+ * the discounted products and page 0 of every product, across all ids. Fails on a result that is
+ * not the page asked for, a thin page or listing, or any rejected entry.
  */
 export async function allyouplayCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const us = ALLYOUPLAY_REGIONS[0];
@@ -35,19 +35,29 @@ export async function allyouplayCanary(read: (entry: PlanEntry) => Promise<strin
   const hotBody = JSON.parse(hot.init!.body!) as { requests: unknown[] };
   const fullBody = JSON.parse(full.init!.body!) as { requests: unknown[] };
   const entry = { ...hot, init: { ...hot.init, body: JSON.stringify({ requests: [...hotBody.requests, ...fullBody.requests] }) } };
-  const { results } = JSON.parse(await read(entry)) as { results?: { hits?: unknown; nbHits?: unknown }[] };
+  const response = parseJson(await read(entry));
+  const results = isRecord(response) && Array.isArray(response.results) ? response.results : [];
   const failures: string[] = [];
-  if (results?.length !== 2) return { failures: ["no results"], storeCalls: 2, productsChecked: 0 };
-  const parsed = parseHits(results[0].hits, us);
-  const priced = parsed.offers.filter((offer): offer is PricedOffer => offer.status === "priced");
-  if (priced.filter((offer) => offer.finalMinor < offer.initialMinor).length < CANARY_MIN_PRICED) {
-    failures.push(`only ${priced.length} priced discounted products on page 1`);
-  }
-  if (typeof results[1].nbHits !== "number" || results[1].nbHits < CANARY_MIN_US_PRODUCTS) {
-    failures.push(`only ${String(results[1].nbHits)} products sellable in the US`);
-  }
-  if (parsed.rejected.length > 0) failures.push(`${parsed.rejected.length} rejected: ${parsed.rejected[0].reason}`);
-  return { failures, storeCalls: 2, productsChecked: parsed.offers.length + parsed.rejected.length };
+  if (results.length !== 2) return { failures: ["no results"], storeCalls: 2, productsChecked: 0 };
+  let productsChecked = 0;
+  const checks = [
+    { name: "discounted", min: CANARY_MIN_PRICED, minHits: CANARY_MIN_PRICED, onSale: true },
+    { name: "US", min: CANARY_MIN_PRICED, minHits: CANARY_MIN_US_PRODUCTS, onSale: false },
+  ];
+  checks.forEach((check, index) => {
+    const result: unknown = results[index];
+    if (!isRecord(result) || result.page !== 0 || typeof result.nbHits !== "number") {
+      failures.push(`${check.name}: not the page asked for`);
+      return;
+    }
+    const parsed = parseHits(result.hits, us);
+    productsChecked += parsed.offers.length + parsed.rejected.length;
+    const priced = parsed.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && (!check.onSale || offer.finalMinor < offer.initialMinor));
+    if (result.nbHits < check.minHits) failures.push(`${check.name}: only ${result.nbHits} products in the index`);
+    if (priced.length < check.min) failures.push(`${check.name}: only ${priced.length} priced products on page 1`);
+    if (parsed.rejected.length > 0) failures.push(`${check.name}: ${parsed.rejected.length} rejected: ${parsed.rejected[0].reason}`);
+  });
+  return { failures, storeCalls: 2, productsChecked };
 }
 
 /**
@@ -85,6 +95,7 @@ export const allyouplayAdapter: ListingAdapter = {
   mode: "listing",
   route: "store_api",
   fetchStep: "home_proxy",
+  priceFetchStep: "direct",
   apiSellable: true,
   regions: ALLYOUPLAY_REGIONS,
   productIdPattern: ALLYOUPLAY_PRODUCT_ID,

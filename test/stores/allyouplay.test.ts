@@ -84,21 +84,25 @@ describe("allyouplay parse", () => {
     expect(new Set([...byId.values()].map((offer) => offer.meta?.kind))).toEqual(new Set(["game", "dlc"]));
   });
 
-  it("asks for each slice's further pages, keyed under the request that found them", () => {
+  it("asks for each slice's further pages, keyed by the slice", () => {
     const parsed = parseQueries(JSON.stringify(usFullQ0), us, sliceEntry(36000), "full");
-    expect(parsed.next.map((entry) => entry.key)).toEqual(["allyouplay:us:full:q0.0"]);
+    expect(parsed.next.map((entry) => entry.key)).toEqual(["allyouplay:us:full:s36000"]);
     const pages = (JSON.parse(parsed.next[0].init!.body!) as { requests: { params: string }[] }).requests.map((request) => sliceOf(request.params));
     expect(pages).toEqual([1, 2, 3, 4, 5].map((page) => ({ lo: 36000, hi: 37000, page })));
     expect(parsed.next[0].init!.headers!["x-algolia-api-key"]).toBe(key.SecuredApiKey);
     // A further page reports no slice total and asks for nothing more.
-    const furtherBody = { results: pages.map((slice) => ({ hits: [], nbHits: 266, nbPages: 6, page: slice.page })) };
+    const hit = usFullQ0.results[0].hits[0];
+    const furtherBody = { results: pages.map((slice) => ({ hits: [hit], nbHits: 250, nbPages: 6, page: slice.page })) };
     const further = parseQueries(JSON.stringify(furtherBody), us, parsed.next[0], "full");
     expect(further.total).toBeUndefined();
     expect(further.next).toEqual([]);
+    // A page the slice's count says holds hits, answered empty, fails the read.
+    const empty = { results: pages.map((slice) => ({ hits: [], nbHits: 266, nbPages: 6, page: slice.page })) };
+    expect(() => parseQueries(JSON.stringify(empty), us, parsed.next[0], "full")).toThrow(/slice 36000 page 1 empty with 266 hits/);
   });
 
   it("marks a slice over the hit cap and out-of-stock or inconsistent records", () => {
-    const over = { results: [{ hits: [], nbHits: 1200, page: 0 }, { hits: [], nbHits: 0, page: 0 }] };
+    const over = { results: [{ hits: [usFullQ0.results[0].hits[0]], nbHits: 1200, page: 0 }, { hits: [], nbHits: 0, page: 0 }] };
     expect(parseQueries(JSON.stringify(over), us, sliceEntry(0), "full").rejected).toEqual([{ productId: "slice:0-1000", reason: "over_cap_200_unreachable" }]);
     const hit = usFullQ0.results[0].hits[0];
     const usd = { ...hit.prices.USD };
@@ -123,7 +127,8 @@ describe("allyouplay parse", () => {
 describe("allyouplay registration and canary", () => {
   it("is registered as a home-line store API behind its canary", () => {
     expect(adapterFor("allyouplay")).toBe(allyouplayAdapter);
-    expect(allyouplayAdapter).toMatchObject({ route: "store_api", fetchStep: "home_proxy", apiSellable: true });
+    // Scheduled through the collector; the prices themselves are read by the Worker.
+    expect(allyouplayAdapter).toMatchObject({ route: "store_api", fetchStep: "home_proxy", priceFetchStep: "direct", apiSellable: true });
     expect(allyouplayAdapter.productUrl("36033", "us", "aragami-2")).toBe("https://allyouplay.com/aragami-2");
   });
 
@@ -135,16 +140,23 @@ describe("allyouplay registration and canary", () => {
   });
 
   const discounted = usFullQ0.results[0].hits[0];
-  const reader = (hits: unknown[], total: number) => async (entry: PlanEntry) =>
-    entry.url === ALLYOUPLAY_KEY_URL ? keyBody : JSON.stringify({ results: [{ hits, nbHits: hits.length, page: 0 }, { hits: [], nbHits: total, page: 0 }] });
+  const page = Array.from({ length: 50 }, (_, index) => ({ ...discounted, id: 1000 + index }));
+  const reader = (results: unknown[]) => async (entry: PlanEntry) => (entry.url === ALLYOUPLAY_KEY_URL ? keyBody : JSON.stringify({ results }));
 
-  it("passes on a full discounted page and a full US listing", async () => {
-    const hits = Array.from({ length: 50 }, (_, index) => ({ ...discounted, id: 1000 + index }));
-    expect(await allyouplayCanary(reader(hits, 6388))).toEqual({ failures: [], storeCalls: 2, productsChecked: 50 });
+  it("passes on a full discounted page and a full US page", async () => {
+    const result = await allyouplayCanary(reader([{ hits: page, nbHits: 1417, page: 0 }, { hits: page, nbHits: 6388, page: 0 }]));
+    expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 100 });
   });
 
-  it("fails on a thin page, a thin listing or a rejected entry", async () => {
-    const result = await allyouplayCanary(reader([discounted, { ...discounted, id: "x" }], 10));
-    expect(result.failures).toEqual(["only 1 priced discounted products on page 1", "only 10 products sellable in the US", "1 rejected: bad_id"]);
+  it("fails on a thin page, a thin listing, a wrong page or a rejected entry", async () => {
+    const thin = await allyouplayCanary(reader([{ hits: [discounted, { ...discounted, id: "x" }], nbHits: 2, page: 0 }, { hits: [], nbHits: 6388, page: 0 }]));
+    expect(thin.failures).toEqual([
+      "discounted: only 2 products in the index",
+      "discounted: only 1 priced products on page 1",
+      "discounted: 1 rejected: bad_id",
+      "US: only 0 priced products on page 1",
+    ]);
+    const wrongPage = await allyouplayCanary(reader([{ hits: page, nbHits: 1417, page: 3 }, { hits: page, nbHits: 10, page: 0 }]));
+    expect(wrongPage.failures).toEqual(["discounted: not the page asked for", "US: only 10 products in the index"]);
   });
 });

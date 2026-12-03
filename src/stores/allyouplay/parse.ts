@@ -69,7 +69,9 @@ export function parseHits(hits: unknown, region: Region): ParseResult {
 
 /**
  * Reads one multi-query response. On the page-0 pass each slice reports its size: its further
- * pages become `next` requests, and a slice over Algolia's 1,000-hit reach is an anomaly.
+ * pages become one `next` request per slice, keyed by the slice (`s<lo>`, at most 19 pages), so a
+ * key means the same products from sweep to sweep. A slice over Algolia's 1,000-hit reach is an
+ * anomaly. A page its slice says holds hits but that comes back empty fails the read.
  */
 export function parseQueries(body: string, region: Region, entry: PlanEntry, sweep: SweepKind): ParseResult & { total?: number; next: PlanEntry[] } {
   const sent = JSON.parse(entry.init?.body ?? "{}") as { requests?: { params?: string }[] };
@@ -81,7 +83,7 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry, swe
   }
   const offers = new Map<string, Offer>();
   const rejected: ParseResult["rejected"] = [];
-  const further: SliceQuery[] = [];
+  const further = new Map<number, SliceQuery[]>();
   let total = 0;
   let firstPass = false;
   results.forEach((result: unknown, index) => {
@@ -90,6 +92,10 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry, swe
     if (!isRecord(result) || typeof nbHits !== "number" || !Number.isSafeInteger(nbHits) || result.page !== slice.page) {
       throw new Error(`allyouplay result ${index} without hit counts`);
     }
+    const expected = Math.min(nbHits, PAGINATION_LIMIT) - slice.page * HITS_PER_PAGE;
+    if (expected > 0 && (!Array.isArray(result.hits) || result.hits.length === 0)) {
+      throw new Error(`allyouplay slice ${slice.lo} page ${slice.page} empty with ${nbHits} hits`);
+    }
     if (slice.page === 0) {
       firstPass = true;
       total += nbHits;
@@ -97,14 +103,13 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry, swe
         rejected.push({ productId: `slice:${slice.lo}-${slice.hi}`, reason: `over_cap_${nbHits - PAGINATION_LIMIT}_unreachable` });
       }
       const pages = Math.ceil(Math.min(nbHits, PAGINATION_LIMIT) / HITS_PER_PAGE);
-      for (let page = 1; page < pages; page += 1) further.push({ ...slice, page });
+      if (pages > 1) further.set(slice.lo, Array.from({ length: pages - 1 }, (_, index) => ({ ...slice, page: index + 1 })));
     }
     const parsed = parseHits(result.hits, region);
     for (const offer of parsed.offers) if (!offers.has(offer.productId)) offers.set(offer.productId, offer);
     rejected.push(...parsed.rejected);
   });
-  const parent = entry.key.split(":")[3];
-  const next = further.length > 0 ? queryEntries(region, sweep, apiKey, further, (index) => `${parent}.${index}`) : [];
+  const next = [...further].flatMap(([lo, pages]) => queryEntries(region, sweep, apiKey, pages, () => `s${lo}`));
   return { offers: [...offers.values()], rejected, next, ...(firstPass ? { total } : {}) };
 }
 

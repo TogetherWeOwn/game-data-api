@@ -7,8 +7,8 @@ import { DREAMGAME_REGIONS, entryKind } from "../../src/stores/dreamgame/plan";
 import deals from "../fixtures/dreamgame/deals_p1.html?raw";
 import games from "../fixtures/dreamgame/games_p2.html?raw";
 
-// Live pages from the home line on 2026-12-03, cut down to their catalog model with 8 products
-// (descriptions reduced to their Steam image URLs).
+// Live pages from the home line on 2026-12-03, cut down to their catalog model: deals page 1 with
+// 8 products (descriptions reduced to their Steam image URLs), games page 2 with all 24.
 const us = DREAMGAME_REGIONS[0];
 
 describe("dreamgame plan", () => {
@@ -32,13 +32,14 @@ describe("dreamgame parse", () => {
       initialMinor: 5999,
       finalMinor: 4799,
       discountPercent: 20,
-      meta: { kind: "game", title: "STAR WARS: Galactic Racer™", slug: "star-wars-galactic-racer", steamAppId: "4078430" },
+      meta: { kind: "game", title: "STAR WARS: Galactic Racer™", slug: "star-wars-galactic-racer" },
     });
     expect(byId.get("69f9e12eb34db7b3e9b5cf9c")).not.toHaveProperty("saleEndsAt");
     // The buy button is off: listed, not for sale.
     expect(byId.get("6a444d12795823e48d1f75ed")).toMatchObject({ status: "unavailable" });
     expect(byId.get("6aa41578c95cf8a12dcc86f6")!.meta!.kind).toBe("bundle");
-    expect(byId.get("68f0659de321ea41a54a32ad")!.meta).not.toHaveProperty("steamAppId");
+    // Description images may show another game: never a Steam id.
+    expect(parsed.offers.some((offer) => offer.meta?.steamAppId !== undefined)).toBe(false);
   });
 
   it("asks for every further page from page 1 only", () => {
@@ -62,15 +63,17 @@ describe("dreamgame parse", () => {
     expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(/without its catalog model/);
     expect(() => parseListingPage(deals, us, "hot", 2)).toThrow(/answered as page 1/);
     expect(pageModel(deals)!.Name).toBe("Dream Deals™");
+    const emptied = deals.replace(/"Products": \[.*\], "Id"/s, '"Products": [], "Id"');
+    expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(/page 1 empty in a listing of 370/);
   });
 });
 
 describe("dreamgame registration and canary", () => {
-  it("is registered as a home-line scrape that links games by Steam id or title", () => {
+  it("is registered as a home-line scrape that links games by title", () => {
     expect(adapterFor("dreamgame")).toBe(dreamgameAdapter);
     expect(dreamgameAdapter).toMatchObject({ route: "scrape", fetchStep: "home_proxy", apiSellable: true });
     expect(dreamgameAdapter.productUrl("x", "us", "rounds-4")).toBe("https://www.dreamgame.com/en/rounds-4");
-    expect(dreamgameAdapter.catalogHint!("a", { kind: "game", title: "ROUNDS", steamAppId: "1557740" }, null)).toEqual({ productId: "a", title: "ROUNDS", steamAppId: "1557740" });
+    expect(dreamgameAdapter.catalogHint!("a", { kind: "game", title: "ROUNDS", steamAppId: "1557740" }, null)).toEqual({ productId: "a", title: "ROUNDS" });
     expect(dreamgameAdapter.catalogHint!("a", { kind: "dlc", title: "X Soundtrack" }, null)).toEqual({ productId: "a" });
   });
 
@@ -85,7 +88,7 @@ describe("dreamgame registration and canary", () => {
   const gamesPage1 = games.replace('"PageNumber": 2', '"PageNumber": 1');
 
   it("passes on both listings' first pages", async () => {
-    expect(await dreamgameCanary(reader(deals, gamesPage1))).toEqual({ failures: [], storeCalls: 2, productsChecked: 16 });
+    expect(await dreamgameCanary(reader(deals, gamesPage1))).toEqual({ failures: [], storeCalls: 2, productsChecked: 31 });
   });
 
   it("fails on a thin listing or a currency change", async () => {
