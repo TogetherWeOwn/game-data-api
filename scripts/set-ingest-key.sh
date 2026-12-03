@@ -19,6 +19,10 @@ env_file="${3:?collector env file}"
 [[ -f "$env_file" ]] || { echo "no such env file: $env_file" >&2; exit 1; }
 
 { set +x; } 2>/dev/null # never trace the key
+# One rotation per env file at a time: overlapping runs could leave GitHub and the file with
+# different keys.
+exec 9>"$env_file.lock"
+flock -n 9 || { echo "another key change for $env_file is running" >&2; exit 1; }
 upper="$(tr '[:lower:]' '[:upper:]' <<<"$store")"
 umask 077
 key="$(openssl rand -hex 32)"

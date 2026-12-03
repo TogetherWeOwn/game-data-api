@@ -171,6 +171,26 @@ describe("canary gate", () => {
     expect(state.streak_runs).toBe(2);
   });
 
+  it("counts a redelivered run (same scheduled hour) once, and overlapping runs of distinct hours without losing either", () => {
+    let state = nextCanaryState(null, "gog", true, null, t0 + 60_000, t0);
+    state = nextCanaryState(state, "gog", true, null, t0 + HOUR_MS + 60_000, t0);
+    expect(state).toMatchObject({ streak_runs: 1, passes: 2 });
+    // 14:59 and 15:00 tickets finishing 15:10 and 15:20: both recorded, one counted for hour 15.
+    state = nextCanaryState(state, "gog", true, null, t0 + 3 * HOUR_MS + 10 * 60_000, t0 + 3 * HOUR_MS - 60_000);
+    state = nextCanaryState(state, "gog", true, null, t0 + 3 * HOUR_MS + 20 * 60_000, t0 + 3 * HOUR_MS);
+    expect(state).toMatchObject({ streak_runs: 2, passes: 4, streak_started_at: t0 + 60_000 });
+  });
+
+  it("closes the gate when a failure from a slot the opening streak covered lands late", () => {
+    let state = nextCanaryState(null, "gog", true, null, t0);
+    for (let run = 1; run < 6; run += 1) state = nextCanaryState(state, "gog", true, null, t0 + run * HOUR_MS);
+    const openedAt = t0 + 5 * HOUR_MS;
+    expect(state.enabled_at).toBe(openedAt);
+    expect(nextCanaryState(state, "gog", false, "late", openedAt + 60_000, openedAt - HOUR_MS).enabled_at).toBeNull();
+    // A failure scheduled after the gate opened keeps it open.
+    expect(nextCanaryState(state, "gog", false, "later", openedAt + 6 * HOUR_MS, openedAt + 6 * HOUR_MS).enabled_at).toBe(openedAt);
+  });
+
   it("restarts the streak after a failure or a long silence", () => {
     let state = nextCanaryState(null, "gog", true, null, t0);
     state = nextCanaryState(state, "gog", true, null, t0 + HOUR_MS);
@@ -223,16 +243,25 @@ describe("runCanary (GOG)", () => {
     expect(outcome.failures).toEqual(["1007: listing 999/249, price API 999/199"]);
   });
 
-  it("ignores a canary scheduled before the last recorded run, so a redelivery cannot count twice", async () => {
+  it("records a late failure even after a later pass, and closes a gate that streak opened", async () => {
     const { page, prices } = canaryFixtures(60);
-    const fetcher = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    const good = respond({ [GOG_CANARY_ENTRY.url]: page, "*": prices });
+    const bad = respond({ "*": new Response("oops", { status: 500 }) });
     await env.DB.prepare("DELETE FROM store_canary WHERE store = 'gog'").run();
-    // Scheduled at 14:00, recorded at 15:30; a message scheduled at 15:00 is older than that run.
-    const ran = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 2 * HOUR_MS }, fetcher, () => t0 + 3.5 * HOUR_MS);
-    expect(ran.passed).toBe(true);
-    const old = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 3 * HOUR_MS }, fetcher, () => t0 + 4 * HOUR_MS);
-    expect(old).toMatchObject({ passed: false, failures: ["superseded_slot"], storeCalls: 0 });
-    expect(await env.DB.prepare("SELECT runs, streak_runs FROM store_canary WHERE store = 'gog'").first()).toEqual({ runs: 1, streak_runs: 1 });
+    for (let run = 0; run < 5; run += 1) {
+      const scheduledAt = t0 + run * HOUR_MS;
+      await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt }, good, () => scheduledAt + 60_000);
+    }
+    // Slot 7 passes first and opens the gate; slot 6's failure finishes afterwards.
+    const seventh = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 6 * HOUR_MS }, good, () => t0 + 6 * HOUR_MS + 60_000);
+    expect(seventh.enabledAt).toBe(t0 + 6 * HOUR_MS + 60_000);
+    const sixth = await runCanary(env, gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: t0 + 5 * HOUR_MS }, bad, () => t0 + 6 * HOUR_MS + 120_000);
+    expect(sixth.passed).toBe(false);
+    expect(await env.DB.prepare("SELECT streak_runs, streak_started_at, enabled_at FROM store_canary WHERE store = 'gog'").first()).toEqual({
+      streak_runs: 0,
+      streak_started_at: null,
+      enabled_at: null,
+    });
   });
 
   it("records a blocked canary as a store block", async () => {

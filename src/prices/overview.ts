@@ -75,7 +75,7 @@ export async function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
             adapter.canary === undefined
               ? null
               : {
-                  status: canary === undefined ? "pending" : canary.last_pass_at === canary.last_run_at ? "passing" : "failing",
+                  status: canary === undefined ? "pending" : canary.streak_started_at !== null ? "passing" : "failing",
                   last_run_at: iso(canary?.last_run_at),
                   last_pass_at: iso(canary?.last_pass_at),
                   streak_started_at: iso(canary?.streak_started_at),
