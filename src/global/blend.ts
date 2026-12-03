@@ -109,7 +109,9 @@ export async function snapshotBlend(db: D1Database, now: number, counters: Count
   const lease = `global.blend:${at}`;
   const done = `global.blend-done:${at}`;
   if (await db.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(done).first()) return;
-  if (!(await acquireLease(db, lease, now, BLEND_CLAIM_MS))) return;
+  // Another delivery holds the hour and has not finished: fail so this message retries, and the
+  // hour is written once that claim completes or lapses.
+  if (!(await acquireLease(db, lease, now, BLEND_CLAIM_MS))) throw new Error("blend_in_progress");
   counters.rows_written = (counters.rows_written ?? 0) + 1;
   try {
     const [steam, igdb] = await db.batch<Record<string, unknown>>([
@@ -181,14 +183,20 @@ export async function snapshots(db: D1Database, now: number): Promise<Snapshots 
 function withChanges(where: string): string {
   return `
     SELECT c.rank, c.game_id, c.steam_appid, c.score,
-      coalesce(p1.rank, a1.rank) AS rank_24h,
-      coalesce(p1.score, a1.score, (SELECT score FROM global_blend WHERE at = ?2 ORDER BY rank DESC LIMIT 1)) AS score_24h,
-      coalesce(p7.rank, a7.rank) AS rank_7d,
-      coalesce(p7.score, a7.score, (SELECT score FROM global_blend WHERE at = ?3 ORDER BY rank DESC LIMIT 1)) AS score_7d
+      coalesce(p1.rank, m1.rank, a1.rank) AS rank_24h,
+      coalesce(p1.score, m1.score, a1.score, (SELECT score FROM global_blend WHERE at = ?2 ORDER BY rank DESC LIMIT 1)) AS score_24h,
+      coalesce(p7.rank, m7.rank, a7.rank) AS rank_7d,
+      coalesce(p7.score, m7.score, a7.score, (SELECT score FROM global_blend WHERE at = ?3 ORDER BY rank DESC LIMIT 1)) AS score_7d
     FROM global_blend AS c
     LEFT JOIN global_blend AS p1 ON p1.subject = c.subject AND p1.at = ?2
     LEFT JOIN global_blend AS p7 ON p7.subject = c.subject AND p7.at = ?3
-    -- A Steam app linked to a catalog game since then continues its unmapped history.
+    -- A game's Steam app may have been listed under another identity earlier: the store-created
+    -- game it had before the catalog merged it into an IGDB game, or its bare Steam ID before it
+    -- was linked at all. Its earlier entry under that identity is its history.
+    LEFT JOIN game_external_ids AS ids ON c.game_id IS NOT NULL AND ids.provider = 'steam'
+      AND ids.external_id = CAST(c.steam_appid AS TEXT) AND ids.store_game_id <> c.game_id
+    LEFT JOIN global_blend AS m1 ON m1.subject = 'game:' || ids.store_game_id AND m1.at = ?2
+    LEFT JOIN global_blend AS m7 ON m7.subject = 'game:' || ids.store_game_id AND m7.at = ?3
     LEFT JOIN global_blend AS a1 ON c.game_id IS NOT NULL AND a1.subject = 'steam:' || c.steam_appid AND a1.at = ?2
     LEFT JOIN global_blend AS a7 ON c.game_id IS NOT NULL AND a7.subject = 'steam:' || c.steam_appid AND a7.at = ?3
     WHERE c.at = ?1 ${where}`;

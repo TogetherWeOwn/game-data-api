@@ -488,6 +488,29 @@ describe("queue dispatch", () => {
     expect(acked).toEqual(["slot", "sample", "hourly"]);
     expect(await app(1)).toMatchObject({ players: 3 });
   });
+
+  it("retries the hourly message while another delivery holds an unfinished snapshot", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (7, 1, ?, 0, 50)").bind(t0).run();
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.blend:${t0}`, t0 + 5 * 60_000).run();
+    const deliver = async (now: number) => {
+      const outcome: string[] = [];
+      await handleQueue({
+        queue: "test",
+        messages: [{
+          id: "hourly", body: { kind: "global.hourly" }, attempts: 1, timestamp: new Date(),
+          ack: () => outcome.push("ack"), retry: () => outcome.push("retry"),
+        }],
+        ackAll: () => undefined,
+        retryAll: () => undefined,
+      } as unknown as MessageBatch<unknown>, captureQueue().env, { fetcher: async () => new Response(), now: () => now, steamFetch: steam({}) });
+      return outcome;
+    };
+    expect(await deliver(t0 + 60_000)).toEqual(["retry"]);
+    // The redelivery after the claim lapses writes the hour.
+    expect(await deliver(t0 + 6 * 60_000)).toEqual(["ack"]);
+    expect(await env.DB.prepare("SELECT subject FROM global_blend WHERE at = ?").bind(t0).all()
+      .then((result) => result.results)).toEqual([{ subject: "steam:7" }]);
+  });
 });
 
 describe("Global blend and Twitch", () => {
@@ -623,6 +646,27 @@ describe("Global blend and Twitch", () => {
     expect(await budget(() => blendOfGame(counted, snaps, "00000000-0000-4000-8000-000000000000"))).toBeLessThan(50);
   });
 
+  it("continues a game's history under the store game the catalog merged into it", async () => {
+    await importStoreGames(env.DB, "steam", [{ external_id: "41", name: "Merged Later" }]);
+    await importIgdbGames(env.DB, [{
+      external_id: "4100", name: "Merged Later", metadata: { first_release_date: null, genres: [], platforms: [] },
+      external_ids: [{ provider: "steam", external_id: "41" }],
+    }]);
+    const link = (await env.DB.prepare("SELECT game_id, store_game_id FROM game_external_ids WHERE provider = 'steam' AND external_id = '41'")
+      .first<{ game_id: string; store_game_id: string }>())!;
+    expect(link.store_game_id).not.toBe(link.game_id);
+    const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
+    const row = (at: number, rank: number, subject: string, gameId: string | null, score: number) =>
+      env.DB.prepare("INSERT INTO global_blend VALUES (?, ?, ?, ?, 41, ?)").bind(at, rank, subject, gameId, score);
+    await env.DB.batch([
+      row(hour, 1, `game:${link.game_id}`, link.game_id, 50),
+      row(hour - DAY_MS, 1, `game:${link.store_game_id}`, link.store_game_id, 55),
+      row(hour - DAY_MS, 2, "steam:1", null, 5),
+    ]);
+    const snaps = (await snapshots(env.DB, t0))!;
+    expect(await blendOfGame(env.DB, snaps, link.game_id)).toMatchObject({ rank_change_24h: 0, score_change_24h: -5 });
+  });
+
   it("writes one blended snapshot an hour from Steam and IGDB ranks and prunes after 8 days", async () => {
     await importStoreGames(env.DB, "steam", [{ external_id: "31", name: "Blend Steam" }]);
     await importIgdbGames(env.DB, [{
@@ -658,7 +702,7 @@ describe("Global blend and Twitch", () => {
     // A run that claimed the next hour and died before committing leaves it open once the claim lapses.
     await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)")
       .bind(`global.blend:${t0 + HOUR_MS}`, t0 + HOUR_MS + 5 * 60_000).run();
-    await runHourly(env, deps(steam({}), t0 + HOUR_MS + 60_000));
+    await expect(runHourly(env, deps(steam({}), t0 + HOUR_MS + 60_000))).rejects.toThrow("blend: blend_in_progress");
     expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend WHERE at = ?").bind(t0 + HOUR_MS).first("n")).toBe(0);
     await runHourly(env, deps(steam({}), t0 + HOUR_MS + 6 * 60_000));
     expect(await env.DB.prepare("SELECT subject FROM global_blend WHERE at = ? ORDER BY rank").bind(t0 + HOUR_MS).all()

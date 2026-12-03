@@ -255,7 +255,8 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps): Promise<Count
     counters.rows_written = (counters.rows_written ?? 0) + (result.meta.rows_written ?? 0);
   });
   await step("ranks", () => snapshotRanks(env, day, now, counters));
-  await step("blend", () => snapshotBlend(env.DB, now, counters));
+  // The clock is read again so the snapshot lands in the hour its inputs are read in.
+  await step("blend", () => snapshotBlend(env.DB, deps.now(), counters));
   await step("prune", () => prune(env, day, now, counters));
   await addCounters(env.DB, day, counters);
   if (errors.length > 0) throw new Error(errors.join("; "));
