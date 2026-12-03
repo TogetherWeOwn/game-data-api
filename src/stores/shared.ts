@@ -102,3 +102,61 @@ export function balancedObject(html: string, start: number): string | null {
   }
   return null;
 }
+
+const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/** Decodes the five XML entities and numeric character references; unknown ones stay as written. */
+export function decodeXmlText(text: string): string {
+  return text.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,4});/gi, (whole, name: string) => {
+    if (name[0] !== "#") return XML_ENTITIES[name.toLowerCase()] ?? whole;
+    const code = name[1] === "x" || name[1] === "X" ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+/**
+ * Every `<tag>…</tag>` element body in a flat XML feed, in order (no nesting of `tag` inside
+ * itself), or null when the structure is broken: an element without a closer, an opener inside an
+ * open element, or an element whose own children do not nest (a lost closing tag would otherwise
+ * read as an empty field). One forward pass, so a malformed body costs linear time.
+ */
+export function xmlElements(xml: string, tag: string): string[] | null {
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  const found: string[] = [];
+  let at = xml.indexOf(open);
+  while (at !== -1) {
+    const start = at + open.length;
+    const end = xml.indexOf(close, start);
+    if (end === -1) return null;
+    const next = xml.indexOf(open, start);
+    if (next !== -1 && next < end) return null;
+    const element = xml.slice(start, end);
+    if (!xmlBalanced(element)) return null;
+    found.push(element);
+    at = next;
+  }
+  return found;
+}
+
+const XML_TAG = /<(\/?)([A-Za-z_][\w.:-]*)[^<>]*?(\/?)>/g;
+
+/** Whether every child tag in an element body opens and closes in order, with no stray `<`. */
+export function xmlBalanced(element: string): boolean {
+  const open: string[] = [];
+  let tags = 0;
+  for (const [, closing, name, selfClosing] of element.matchAll(XML_TAG)) {
+    tags += 1;
+    if (selfClosing === "/") continue;
+    if (closing !== "/") open.push(name);
+    else if (open.pop() !== name) return false;
+  }
+  // Every `<` must start a tag the pattern read.
+  return open.length === 0 && element.split("<").length - 1 === tags;
+}
+
+/** The trimmed, decoded text of the first `<tag>` child holding plain text ("" for `<tag/>`), or undefined when absent. */
+export function xmlChild(element: string, tag: string): string | undefined {
+  const match = new RegExp(`<${tag}>([^<]*)</${tag}>|<${tag}\\s*/>`).exec(element);
+  return match === null ? undefined : decodeXmlText((match[1] ?? "").trim());
+}

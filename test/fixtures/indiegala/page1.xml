@@ -1,0 +1,287 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:wfw="http://wellformedweb.org/CommentAPI/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:sy="http://purl.org/rss/1.0/modules/syndication/" xmlns:slash="http://purl.org/rss/1.0/modules/slash/">
+    <channel>
+        <title>Indiegala store</title>
+        <description>Indiegala store games!</description>
+        <link>http://www.indiegala.com/store</link>
+        <language>en</language>
+        <copyright>Indiegala 2017</copyright>
+        <lastBuildDate>Dec. 3, 2026, 2:35 p.m.</lastBuildDate>
+        <currentPage>1</currentPage>
+        <totalPages>1</totalPages>
+        <totalGames>8</totalGames>
+        <ttl>3600</ttl>
+        <atom:link href="http://www.indiegala.com/rss_games_list" rel="self" type="application/rss+xml" />
+        <image>
+            <url>https://www.indiegala.com/img/indielogo_header.png</url>
+            <title>Indiegala logo</title>
+            <link>https://www.indiegala.com/store</link>
+            <description>Feed provided by Indiegala. Click to visit.</description>
+        </image>
+        <browse>
+            <item>
+                <title>Red Faction Triple Pack</title>
+                <product>Red Faction Triple Pack</product>
+                <sku>red-faction-triple-pack</sku>
+                <platforms>
+                    <platform>Windows</platform>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/red-faction-triple-pack/00001_ig</link>
+                <publisher>Deep Silver</publisher>
+                <priceEUR>59.99</priceEUR>
+                <priceUSD>59.99</priceUSD>
+                <priceGBP>53.49</priceGBP>
+                <discountPercentEUR>91.68</discountPercentEUR>
+                <discountPercentUSD>91.68</discountPercentUSD>
+                <discountPercentGBP>91.68</discountPercentGBP>
+                <discountStart>2024-01-25T18:00:00Z</discountStart>
+                <discountEnd>2050-02-12T00:59:00Z</discountEnd>
+                <discountPriceEUR>4.99</discountPriceEUR>
+                <discountPriceUSD>4.99</discountPriceUSD>
+                <discountPriceGBP>4.45</discountPriceGBP>
+                <prices></prices>
+                <date>2018-07-03T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>None</notAvailableRegions>
+                <regionStockAvailable>AD,AE,AF,AG,AL,AM,AO,AR,AT,AU,AZ,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BY,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KG,KH,KI,KM,KN,KP,KR,KW,KZ,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,MD,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RU,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TJ,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,UZ,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionStockAvailable>
+                <regionAvailable>AD,AE,AF,AG,AL,AM,AO,AR,AT,AU,AZ,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BY,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KG,KH,KI,KM,KN,KP,KR,KW,KZ,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,MD,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RU,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TJ,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,UZ,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionAvailable>
+                <boximg>store-img_game/games/medium/00001_ig.jpg</boximg>
+                <boximg_small>store-img_game/games/small/00001_ig.jpg</boximg_small>
+                <isDLC>None</isDLC>
+                <drminfo>
+                            Steam key
+                </drminfo>
+            </item>
+<item>
+                <title>Where the Bees Make Honey</title>
+                <product>Where the Bees Make Honey</product>
+                <sku>where-the-bees-make-honey</sku>
+                <platforms>
+                    <platform>Windows</platform>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/where-the-bees-make-honey/1001640</link>
+                <publisher>Whitethorn Games</publisher>
+                <priceEUR>8.19</priceEUR>
+                <priceUSD>9.99</priceUSD>
+                <priceGBP>7.19</priceGBP>
+                <discountPercentEUR>85.0</discountPercentEUR>
+                <discountPercentUSD>85.0</discountPercentUSD>
+                <discountPercentGBP>85.0</discountPercentGBP>
+                <discountStart>2026-11-05T02:00:00Z</discountStart>
+                <discountEnd>2026-12-17T23:59:00Z</discountEnd>
+                <discountPriceEUR>1.22</discountPriceEUR>
+                <discountPriceUSD>1.49</discountPriceUSD>
+                <discountPriceGBP>1.07</discountPriceGBP>
+                <prices></prices>
+                <date>2019-03-26T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>AM,AZ,BY,KG,KZ,MD,RU,TJ,UZ</notAvailableRegions>
+                <regionStockAvailable>AD,AE,AF,AG,AL,AO,AR,AT,AU,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KH,KI,KM,KN,KP,KR,KW,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionStockAvailable>
+                <regionAvailable>AD,AE,AF,AG,AL,AO,AR,AT,AU,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KH,KI,KM,KN,KP,KR,KW,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionAvailable>
+                <boximg>store-img_game/games/medium/1001640.jpg</boximg>
+                <boximg_small>store-img_game/games/small/1001640.jpg</boximg_small>
+                <isDLC>None</isDLC>
+                <drminfo>
+                            Steam key
+                </drminfo>
+            </item>
+<item>
+                <title>Blood &amp; Chocolat</title>
+                <product>Blood &amp; Chocolat</product>
+                <sku>blood-chocolat</sku>
+                <platforms>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/blood-chocolat/1000000000030</link>
+                <publisher>337</publisher>
+                <priceEUR>6.49</priceEUR>
+                <priceUSD>6.49</priceUSD>
+                <priceGBP>5.99</priceGBP>
+                <discountPercentEUR>0.0</discountPercentEUR>
+                <discountPercentUSD>0.0</discountPercentUSD>
+                <discountPercentGBP>0.0</discountPercentGBP>
+                <discountStart>2024-03-26T14:18:54Z</discountStart>
+                <discountEnd>2024-03-27T14:18:54Z</discountEnd>
+                <discountPriceEUR>6.49</discountPriceEUR>
+                <discountPriceUSD>6.49</discountPriceUSD>
+                <discountPriceGBP>5.99</discountPriceGBP>
+                <prices></prices>
+                <date>2021-12-11T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>None</notAvailableRegions>
+                <regionStockAvailable>AD,AE,AF,AG,AL,AM,AO,AR,AT,AU,AZ,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BY,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KG,KH,KI,KM,KN,KP,KR,KW,KZ,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,MD,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RU,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TJ,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,UZ,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionStockAvailable>
+                <regionAvailable>AD,AE,AF,AG,AL,AM,AO,AR,AT,AU,AZ,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BY,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KG,KH,KI,KM,KN,KP,KR,KW,KZ,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,MD,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RU,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TJ,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,UZ,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionAvailable>
+                <boximg>store-img_game/games/medium/1000000000030.jpg</boximg>
+                <boximg_small>store-img_game/games/small/1000000000030.jpg</boximg_small>
+                <isDLC>None</isDLC>
+                <drminfo>
+                                DRM free
+                </drminfo>
+            </item>
+<item>
+                <title>Borderlands 3 Season Pass (Epic)</title>
+                <product>Borderlands 3 Season Pass (Epic)</product>
+                <sku>borderlands-3-season-pass-epic</sku>
+                <platforms>
+                    <platform>Windows</platform>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/borderlands-3-season-pass-epic/00001_pass_epic</link>
+                <publisher>Take-Two Interactive</publisher>
+                <priceEUR>49.98</priceEUR>
+                <priceUSD>49.99</priceUSD>
+                <priceGBP>41.63</priceGBP>
+                <discountPercentEUR>74.41</discountPercentEUR>
+                <discountPercentUSD>74.41</discountPercentUSD>
+                <discountPercentGBP>74.41</discountPercentGBP>
+                <discountStart>2024-11-06T02:00:00Z</discountStart>
+                <discountEnd>2024-12-03T00:59:00Z</discountEnd>
+                <discountPriceEUR>49.98</discountPriceEUR>
+                <discountPriceUSD>49.99</discountPriceUSD>
+                <discountPriceGBP>41.63</discountPriceGBP>
+                <prices></prices>
+                <date>2019-09-13T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>AM,AR,AZ,BN,BR,BY,CL,CN,CO,CU,EC,GE,HK,ID,IN,IR,KG,KH,KP,KZ,LA,LK,MD,MO,MX,MY,PE,PH,PY,RU,SG,SY,TH,TJ,TM,TW,UA,UY,UZ,VN</notAvailableRegions>
+                <regionStockAvailable>AD,AT,BA,BE,BG,CH,CY,CZ,DE,DK,EE,ES,FI,FO,FR,GB,GI,GR,HR,HU,IE,IM,IS,IT,LI,LT,LU,LV,MC,ME,MK,MT,NL,NO,PL,PT,RO,RS,SE,SK,SM,VA</regionStockAvailable>
+                <regionAvailable>AD,AE,AF,AG,AL,AO,AT,AU,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BO,BS,BT,BW,BZ,CA,CD,CF,CG,CH,CM,CR,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EE,EG,ER,ES,ET,FI,FJ,FM,FO,FR,GA,GB,GD,GH,GI,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,IE,IL,IM,IQ,IS,IT,JM,JO,JP,KE,KI,KM,KN,KR,KW,LB,LC,LI,LR,LS,LT,LU,LV,LY,MA,MC,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PG,PK,PL,PT,PW,QA,RO,RS,RW,SA,SB,SC,SD,SE,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SZ,TD,TG,TL,TN,TO,TR,TT,TV,TZ,UG,US,VA,VC,VE,VU,WS,YE,ZA,ZM,ZW</regionAvailable>
+                <boximg>store-img_game/games/medium/00001_pass_epic.jpg</boximg>
+                <boximg_small>store-img_game/games/small/00001_pass_epic.jpg</boximg_small>
+                <isDLC>00001_epic</isDLC>
+                <drminfo>
+                                DRM free
+                </drminfo>
+            </item>
+<item>
+                <title>Borderlands 3: Bounty of Blood (Epic)</title>
+                <product>Borderlands 3: Bounty of Blood (Epic)</product>
+                <sku>borderlands-3-bounty-of-blood-epic</sku>
+                <platforms>
+                    <platform>Windows</platform>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/borderlands-3-bounty-of-blood-epic/00012_epic</link>
+                <publisher>Take-Two Interactive</publisher>
+                <priceEUR>14.98</priceEUR>
+                <priceUSD>14.99</priceUSD>
+                <priceGBP>12.48</priceGBP>
+                <discountPercentEUR>0.0</discountPercentEUR>
+                <discountPercentUSD>0.0</discountPercentUSD>
+                <discountPercentGBP>0.0</discountPercentGBP>
+                <discountStart>2020-07-02T14:26:46Z</discountStart>
+                <discountEnd>2020-07-03T14:26:46Z</discountEnd>
+                <discountPriceEUR>14.98</discountPriceEUR>
+                <discountPriceUSD>14.99</discountPriceUSD>
+                <discountPriceGBP>12.48</discountPriceGBP>
+                <prices></prices>
+                <date>2020-06-25T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>AM,AZ,BH,BY,CU,GE,IR,KG,KR,KW,KZ,LB,MD,MM,QA,RU,SD,SY,TJ,TM,UA,UZ,VE</notAvailableRegions>
+                <regionStockAvailable>AD,AR,AT,BA,BE,BG,BN,BR,CH,CL,CN,CN,CO,CY,CZ,DE,DK,EC,EE,ES,FI,FO,FR,GB,GI,GR,HK,HR,HU,ID,IE,IM,IN,IS,IT,KH,LA,LI,LK,LT,LU,LV,MC,ME,MK,MO,MT,MX,MY,NL,NO,PE,PH,PL,PT,PY,RO,RS,SE,SG,SK,SM,TH,TW,UY,VA,VN</regionStockAvailable>
+                <regionAvailable>AD,AR,AT,BA,BE,BG,BN,BR,CH,CL,CN,CN,CO,CY,CZ,DE,DK,EC,EE,ES,FI,FO,FR,GB,GI,GR,HK,HR,HU,ID,IE,IM,IN,IS,IT,KH,LA,LI,LK,LT,LU,LV,MC,ME,MK,MO,MT,MX,MY,NL,NO,PE,PH,PL,PT,PY,RO,RS,SE,SG,SK,SM,TH,TW,UY,VA,VN</regionAvailable>
+                <boximg>store-img_game/games/medium/00012_epic.jpg</boximg>
+                <boximg_small>store-img_game/games/small/00012_epic.jpg</boximg_small>
+                <isDLC>00001_epic</isDLC>
+                <drminfo>
+                                DRM free
+                </drminfo>
+            </item>
+<item>
+                <title>EMBR</title>
+                <product>EMBR</product>
+                <sku>embr</sku>
+                <platforms>
+                    <platform>Windows</platform>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/embr/1062830</link>
+                <publisher>Curve Games</publisher>
+                <priceEUR>19.99</priceEUR>
+                <priceUSD>19.99</priceUSD>
+                <priceGBP>17.99</priceGBP>
+                <discountPercentEUR>80.0</discountPercentEUR>
+                <discountPercentUSD>80.0</discountPercentUSD>
+                <discountPercentGBP>80.0</discountPercentGBP>
+                <discountStart>2026-11-05T02:00:00Z</discountStart>
+                <discountEnd>2026-11-17T23:59:00Z</discountEnd>
+                <discountPriceEUR>19.99</discountPriceEUR>
+                <discountPriceUSD>19.99</discountPriceUSD>
+                <discountPriceGBP>17.99</discountPriceGBP>
+                <prices></prices>
+                <date>2020-05-21T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>None</notAvailableRegions>
+                <regionStockAvailable>None</regionStockAvailable>
+                <regionAvailable>AD,AE,AF,AG,AL,AO,AR,AT,AU,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BZ,CA,CD,CF,CG,CH,CL,CM,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KH,KI,KM,KN,KP,KR,KW,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TL,TN,TO,TR,TT,TV,TW,TZ,UG,US,UY,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionAvailable>
+                <boximg>store-img_game/games/medium/1062830.jpg</boximg>
+                <boximg_small>store-img_game/games/small/1062830.jpg</boximg_small>
+                <isDLC>None</isDLC>
+                <drminfo>
+                            Steam key
+                </drminfo>
+            </item>
+<item>
+                <title>Castlevania Anniversary Collection</title>
+                <product>Castlevania Anniversary Collection</product>
+                <sku>castlevania-anniversary-collection</sku>
+                <platforms>
+                    <platform>Windows</platform>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/castlevania-anniversary-collection/1018010_US</link>
+                <publisher>Konami (US)</publisher>
+                <priceEUR>18.47</priceEUR>
+                <priceUSD>19.99</priceUSD>
+                <priceGBP>15.41</priceGBP>
+                <discountPercentEUR>60.0</discountPercentEUR>
+                <discountPercentUSD>60.0</discountPercentUSD>
+                <discountPercentGBP>60.0</discountPercentGBP>
+                <discountStart>2026-11-05T02:00:00Z</discountStart>
+                <discountEnd>2026-12-04T23:59:00Z</discountEnd>
+                <discountPriceEUR>7.38</discountPriceEUR>
+                <discountPriceUSD>7.99</discountPriceUSD>
+                <discountPriceGBP>6.16</discountPriceGBP>
+                <prices></prices>
+                <date>2019-05-16T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>AM,AZ,BY,CN,GE,JP,KG,KZ,MD,RU,TH,TJ,TW,UA,UZ,VN</notAvailableRegions>
+                <regionStockAvailable>AG,AR,BB,BO,BR,BS,BZ,CA,CL,CO,CR,DM,DO,EC,GD,GT,GY,HN,HT,JM,KN,LC,MX,NI,PA,PE,PY,SR,SV,TT,US,UY,VC,VE</regionStockAvailable>
+                <regionAvailable>AG,AR,BB,BO,BR,BS,BZ,CA,CL,CO,CR,DM,DO,EC,GD,GT,GY,HN,HT,JM,KN,LC,MX,NI,PA,PE,PY,SR,SV,TT,US,UY,VC,VE</regionAvailable>
+                <boximg>store-img_game/games/medium/1018010_US.jpg</boximg>
+                <boximg_small>store-img_game/games/small/1018010_US.jpg</boximg_small>
+                <isDLC>None</isDLC>
+                <drminfo>
+                            Steam key
+                </drminfo>
+            </item>
+<item>
+                <title>Re-Legion - Deluxe_Edition_</title>
+                <product>Re-Legion - Deluxe_Edition_</product>
+                <sku>re-legion-deluxe_edition</sku>
+                <platforms>
+                    <platform>Windows</platform>
+                </platforms>
+                <link>https://www.indiegala.com/store/game/re-legion-deluxe_edition/10026</link>
+                <publisher>713</publisher>
+                <priceEUR>14.25</priceEUR>
+                <priceUSD>14.25</priceUSD>
+                <priceGBP>12.07</priceGBP>
+                <discountPercentEUR>83.0</discountPercentEUR>
+                <discountPercentUSD>83.0</discountPercentUSD>
+                <discountPercentGBP>83.0</discountPercentGBP>
+                <discountStart>2026-06-24T02:00:00Z</discountStart>
+                <discountEnd>2026-07-13T23:59:00Z</discountEnd>
+                <discountPriceEUR>14.25</discountPriceEUR>
+                <discountPriceUSD>14.25</discountPriceUSD>
+                <discountPriceGBP>12.07</discountPriceGBP>
+                <prices></prices>
+                <date>2019-01-31T00:00:00Z</date>
+                <state>available</state>
+                <notAvailableRegions>AM,AZ,BY,KG,KZ,MD,RU,TJ,UZ</notAvailableRegions>
+                <regionStockAvailable>AD,AE,AF,AG,AL,AO,AR,AT,AU,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KH,KI,KM,KN,KP,KR,KW,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionStockAvailable>
+                <regionAvailable>AD,AE,AF,AG,AL,AO,AR,AT,AU,BA,BB,BD,BE,BF,BG,BH,BI,BJ,BN,BO,BR,BS,BT,BW,BZ,CA,CD,CF,CG,CH,CL,CM,CN,CO,CR,CU,CV,CY,CZ,DE,DJ,DK,DM,DO,DZ,EC,EE,EG,ER,ES,ET,FI,FJ,FM,FR,GA,GB,GD,GE,GH,GM,GN,GQ,GR,GT,GW,GY,HN,HR,HT,HU,ID,IE,IL,IN,IQ,IR,IS,IT,JM,JO,JP,KE,KH,KI,KM,KN,KP,KR,KW,LA,LB,LC,LI,LK,LR,LS,LT,LU,LV,LY,MA,MC,ME,MG,MH,MK,ML,MM,MN,MR,MT,MU,MV,MW,MX,MY,MZ,NA,NE,NG,NI,NL,NO,NP,NR,NZ,OM,PA,PE,PG,PH,PK,PL,PT,PW,PY,QA,RO,RS,RW,SA,SB,SC,SD,SE,SG,SI,SK,SL,SM,SN,SO,SR,SS,ST,SV,SY,SZ,TD,TG,TH,TL,TM,TN,TO,TR,TT,TV,TW,TZ,UA,UG,US,UY,VA,VC,VE,VN,VU,WS,YE,ZA,ZM,ZW</regionAvailable>
+                <boximg>store-img_game/games/medium/10026.jpg</boximg>
+                <boximg_small>store-img_game/games/small/10026.jpg</boximg_small>
+                <isDLC>None</isDLC>
+                <drminfo>
+                            Steam key
+                </drminfo>
+            </item>
+</browse>
+</channel>
+</rss>

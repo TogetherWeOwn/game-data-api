@@ -343,6 +343,15 @@ describe("refreshListingEntry with classify and detail reads", () => {
     expect(outcome.result).toBe("blocked");
   });
 
+  it("reads bodies up to the adapter's own limit", async () => {
+    const { env: queued } = capturingEnv();
+    const page = JSON.stringify({ rejected: [], offers: [priced("big", 999)] }) + " ".repeat(MAX_BODY_BYTES);
+    await expect(refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(200, page), () => t0 + 3 * DAY_MS)).rejects.toThrow("body_too_large");
+    const feedAdapter = { ...fakeAdapter, maxBodyBytes: 2 * MAX_BODY_BYTES };
+    const read = await refreshListingEntry(queued, feedAdapter, fakeMessage(), status(200, page), () => t0 + 3 * DAY_MS + 1);
+    expect(read).toMatchObject({ result: "written", changes: 1 });
+  });
+
   it("backs off on blocked, alerts without back-off on broken, and accepts empty", async () => {
     const { env: queued } = capturingEnv();
     expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(418, "{}"), () => t0)).result).toBe("broken");

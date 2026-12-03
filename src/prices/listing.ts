@@ -73,7 +73,7 @@ export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher,
   }
   let body: string;
   try {
-    body = await readBounded(response, MAX_BODY_BYTES);
+    body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
     // A block page too large to read is still a block: judge it by status.
     if (response.status === 403 || response.status === 429 || response.status === 503) {
