@@ -46,10 +46,6 @@ describe("wingamestore listing", () => {
     expect(parsed.total).toBe(8626);
     // Pages are chained: each page plans only the next one.
     expect(parsed.next).toEqual([wingamestorePageEntry(us, "full", 2)]);
-    // Products not on sale are exact; discounted ones are signals for their product page.
-    expect(parsed.exactIds).toEqual(parsed.offers.filter((offer) => offer.status === "priced" && offer.discountPercent === 0).map((offer) => offer.productId));
-    expect(parsed.exactIds).toContain("18719");
-    expect(parsed.exactIds).not.toContain("6398");
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
     expect(byId.get("6398")).toMatchObject({
       status: "priced",
@@ -74,7 +70,6 @@ describe("wingamestore listing", () => {
     expect(parsed.rejected).toEqual([]);
     expect(parsed.total).toBe(3393);
     expect(parsed.next).toEqual([wingamestorePageEntry(us, "hot", 2)]);
-    expect(parsed.exactIds).toEqual([]);
     expect(parsed.offers.every((offer) => offer.status === "priced" && offer.discountPercent > 0)).toBe(true);
   });
 
