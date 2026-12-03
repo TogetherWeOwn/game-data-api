@@ -75,3 +75,20 @@ The internal display plan can add `?view=display` to a lookup. The additional `d
 The shared refresh queue seeds the keyless Steam storefront game index and GOG's public game catalog daily. Steam's legacy keyless `GetAppList` endpoint has been retired. IGDB uses bulk game and external-game queries and refreshes weekly. Staging and production each make at most one IGDB request per second with one in flight, leaving capacity for TWO web on the shared Twitch app. Steam and GOG mappings are seeded from their own listings and only join across stores when IGDB supplies the IDs. The refresh cursor and normalized page hashes live in D1. Health reports the state and mapping count from the most recent completed sweep per source.
 
 Set the company's shared Twitch app credentials as Wrangler secrets named `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` in the relevant environment. Keep copies in the matching protected GitHub environment. Without both secrets, health reports `disabled: no credentials` for IGDB and store refreshes proceed.
+
+## IGDB images
+
+IGDB display metadata includes `cover_url` and `screenshot_urls` on the API's own origin. Show the catalog's IGDB attribution with these images. Existing catalog rows gain image URLs on their next IGDB refresh. A game without a cover returns `null` for `cover_url`.
+
+`GET /v1/img/{size}/{image_id}` is public. Supported sizes are `t_thumb`, `t_cover_small`, `t_cover_big`, `t_screenshot_med`, `t_720p` and `t_1080p`. A successful response is a JPEG with `Cache-Control: public, max-age=31536000, immutable`. `X-Image-Cache` reports `HIT` for an edge cache hit, `R2` for a mirror read, or `MISS` for a new mirror write. Cloudflare applies a per-IP limit of 200 edge misses per 10 seconds in each location. For a staging smoke check, GET `/v1/img/t_cover_big/co1wyy` twice from the same Cloudflare location and confirm HTTP 200 on both and `X-Image-Cache: HIT` on the second.
+
+### R2 cost per 10,000 games
+
+Sample GETs from IGDB averaged 23.4 kB for six `t_cover_big` covers and 38.7 kB for three `t_screenshot_med` screenshots. The estimates assume one cover and, where included, three screenshots per game, with one stored rendition per image. A first fill takes one Class A write and two Class B reads, including the mirror's check for a concurrent fill. Each later edge miss takes one Class B read. Every edge hit takes zero R2 operations.
+
+| Images requested and retained | Class A for first fills | Class B for first fills | Standard storage per month |
+| --- | ---: | ---: | ---: |
+| 10,000 covers | 10,000 ($0.045) | 20,000 ($0.0072) | 0.234 GB ($0.0035) |
+| 10,000 covers and 30,000 screenshots | 40,000 ($0.18) | 80,000 ($0.0288) | 1.39 GB ($0.021) |
+
+Dollar figures show proportional Standard rates before billing units and account-wide allowances. Another 40,000 edge misses add $0.0144 at that rate. Both scenarios fit within the Standard monthly free tier if the account has capacity left. R2 egress is free. The first request warms each rendition on demand. [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/)

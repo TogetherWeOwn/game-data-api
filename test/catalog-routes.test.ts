@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
-import { call, createAccount, migrate } from "./helpers";
+import { BASE, call, createAccount, migrate } from "./helpers";
 
 let displayKey: string;
 let mappingKey: string;
@@ -16,7 +16,10 @@ beforeAll(async () => {
   await importIgdbGames(env.DB, [{
     external_id: "1933",
     name: "Fixture IGDB Display Name",
-    metadata: { first_release_date: 1577836800, genres: ["Fixture Genre"], platforms: ["Fixture Platform"] },
+    metadata: {
+      first_release_date: 1577836800, genres: ["Fixture Genre"], platforms: ["Fixture Platform"],
+      cover_image_id: "co1wyy", screenshot_image_ids: ["sc2a"],
+    },
     external_ids: [
       { provider: "epic", external_id: "namespace/offer" },
       { provider: "gog", external_id: "1951020810" },
@@ -59,9 +62,13 @@ it("enforces display entitlement on metadata and name search and marks the retur
     display: {
       name: "Fixture IGDB Display Name", usage: "attribution-display-only", source: "igdb",
       attribution: { label: "IGDB.com" },
-      metadata: { genres: ["Fixture Genre"], first_release_date: 1577836800 },
+      metadata: {
+        genres: ["Fixture Genre"], first_release_date: 1577836800,
+        cover_url: `${BASE}/v1/img/t_cover_big/co1wyy`, screenshot_urls: [`${BASE}/v1/img/t_screenshot_med/sc2a`],
+      },
     },
   } });
+  expect(JSON.stringify(body)).not.toMatch(/image_id|images\.igdb\.com/);
   expect(await (await call(search, { key: displayKey })).json()).toEqual({ data: [body.data] });
   expect((await call("/v1/games?limit=51&q=fixture", { key: displayKey })).status).toBe(400);
   expect((await call("/v1/games/external/steam/111111111", { key: mappingKey })).status).toBe(404);

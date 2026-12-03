@@ -19,7 +19,10 @@ beforeAll(async () => {
 const gameFixture: IgdbGame = {
   external_id: "1942",
   name: "The Witcher 3: Wild Hunt",
-  metadata: { first_release_date: null, genres: ["Adventure", "Role-playing (RPG)"], platforms: [] },
+  metadata: {
+    first_release_date: null, genres: ["Adventure", "Role-playing (RPG)"], platforms: [],
+    cover_image_id: "co1wyy", screenshot_image_ids: ["mnljdjtrh44x4snmierh", "em1y2ugcwy2myuhvb9db"],
+  },
   external_ids: [
     { provider: "epic", external_id: "fixture-epic-offer" },
     { provider: "eshop", external_id: "70010000000000" },
@@ -53,6 +56,7 @@ describe("IGDB client", () => {
       expect(headers.get("Authorization")).toBe("Bearer fixture-app-token");
       if (url.pathname === "/v4/games") {
         expect(init?.body).toMatch(/where id > (0|1942); sort id asc; limit 100;/);
+        expect(init?.body).toContain("cover.image_id,screenshots.image_id");
         return Response.json(String(init?.body).includes("> 0;") ? gamesFixture : []);
       }
       expect(url.pathname).toBe("/v4/external_games");

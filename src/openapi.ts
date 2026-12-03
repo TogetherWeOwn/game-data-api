@@ -1,5 +1,7 @@
 import { version } from "../package.json";
 import { catalogOpenApiPaths } from "./catalog/openapi";
+import { IMAGE_CACHE_CONTROL } from "./images/mirror";
+import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
 
 /** OpenAPI 3.1 description of /v1. A test checks it lists exactly the routes the Worker serves. */
 
@@ -218,6 +220,34 @@ export function openApiDocument() {
     },
     paths: {
       ...catalogOpenApiPaths(keyOp),
+      "/v1/img/{size}/{image_id}": {
+        get: {
+          summary: "Get a mirrored IGDB image",
+          security: [],
+          parameters: [
+            { name: "size", in: "path", required: true, schema: { type: "string", enum: IGDB_IMAGE_SIZES } },
+            { name: "image_id", in: "path", required: true, schema: { type: "string", pattern: IGDB_IMAGE_ID.source } },
+          ],
+          responses: {
+            "200": {
+              description: "JPEG image. Show the catalog's IGDB attribution when displaying it.",
+              headers: {
+                "Cache-Control": { schema: { const: IMAGE_CACHE_CONTROL } },
+                "X-Image-Cache": { description: "HIT for the edge cache, R2 for the mirror, MISS for a new fill.", schema: { enum: ["HIT", "R2", "MISS"] } },
+              },
+              content: { "image/jpeg": {} },
+            },
+            "400": { description: "Invalid image size or image ID.", content: jsonContent(ref("Error")) },
+            "404": { description: "IGDB image not found.", content: jsonContent(ref("Error")) },
+            "429": {
+              description: "Per-IP limit on uncached requests in this Cloudflare location.",
+              headers: { "Retry-After": { schema: { type: "integer" } } },
+              content: jsonContent(ref("Error")),
+            },
+            "502": { description: "Image could not be mirrored. Retry later.", content: jsonContent(ref("Error")) },
+          },
+        },
+      },
       "/v1/health": {
         get: { summary: "Service health", responses: { "200": { description: "Healthy" }, "503": { description: "Unhealthy", content: jsonContent(ref("Error")) } } },
       },

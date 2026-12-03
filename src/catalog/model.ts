@@ -20,6 +20,8 @@ export interface IgdbGame {
     first_release_date: number | null;
     genres: string[];
     platforms: string[];
+    cover_image_id?: string | null;
+    screenshot_image_ids?: string[];
   };
   external_ids: ExternalId[];
 }
