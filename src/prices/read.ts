@@ -464,14 +464,17 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
   });
 }
 
-/** GET /v1/prices/status?days= — refresh volume, D1 writes and route health per store and day. */
+/**
+ * GET /v1/prices/status?days= — refresh volume, D1 writes and route health per store and day, and
+ * each store's canary with its last failure text (operator only: /v1/health shows states only).
+ */
 async function getStatus(env: WorkerEnv, url: URL, now: number) {
   const days = Number(url.searchParams.get("days") ?? "7");
   if (!Number.isInteger(days) || days < 1 || days > 90) {
     return errorResponse(400, "invalid_days", "days must be an integer from 1 to 90");
   }
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
-  const [daily, health, freshness] = await env.DB.batch([
+  const [daily, health, freshness, canaries] = await env.DB.batch([
     env.DB.prepare(
       `SELECT day, store, SUM(store_calls) AS storeCalls, SUM(products_checked) AS productsChecked,
          SUM(unchanged_bodies) AS unchangedBodies, SUM(changes) AS changes, SUM(rejected) AS rejected,
@@ -485,6 +488,10 @@ async function getStatus(env: WorkerEnv, url: URL, now: number) {
          MIN(last_success_at) AS oldestSuccess, MAX(last_success_at) AS newestSuccess,
          SUM(last_error IS NOT NULL) AS checkUnitsWithError
        FROM price_check GROUP BY store, region ORDER BY store, region`,
+    ),
+    env.DB.prepare(
+      `SELECT store, runs, passes, streak_runs AS streakRuns, last_run_at AS lastRunAt, last_pass_at AS lastPassAt,
+         last_failure AS lastFailure, enabled_at AS gateOpenedAt FROM store_canary ORDER BY store`,
     ),
   ]);
   return json({
@@ -501,6 +508,12 @@ async function getStatus(env: WorkerEnv, url: URL, now: number) {
       ...row,
       oldestSuccess: iso(row.oldestSuccess as number | null),
       newestSuccess: iso(row.newestSuccess as number | null),
+    })),
+    canaries: (canaries.results as Record<string, number | string | null>[]).map((row) => ({
+      ...row,
+      lastRunAt: iso(row.lastRunAt as number | null),
+      lastPassAt: iso(row.lastPassAt as number | null),
+      gateOpenedAt: iso(row.gateOpenedAt as number | null),
     })),
   });
 }
