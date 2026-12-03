@@ -38,6 +38,7 @@ import {
  *   { type: "canary", ticket, responses: { [entryKey]: { status, body } } }
  *       → { need: entry } until every read is relayed, then the canary result
  *   { type: "page", ticket, status, body } → the read's outcome, with `next` as [{ ticket, entry }]
+ *   { type: "page", ticket } for a page handed out with `direct: true`: the Worker reads it itself
  *
  * Tickets are issued here, HMAC-bound with INGEST_TICKET_SECRET (never on the collector), expire,
  * and are single use: every job field (region, sweep, entry, sweep start) comes from the ticket.
@@ -167,16 +168,18 @@ function isStoreResponse(value: unknown): value is StoreResponse {
 
 async function pageTickets(
   secret: string,
-  store: string,
+  adapter: StoreAdapter,
   pages: { kind: "listing" | "detail"; region: string; sweep: SweepKind; sweepAt: number; first: boolean; entry: PlanEntry }[],
   now: number,
-): Promise<{ ticket: string; entry: PlanEntry }[]> {
+): Promise<IssuedPage[]> {
   return Promise.all(
     pages.map(async (page) => ({
       entry: page.entry,
+      // Entries the Worker reads itself: the collector relays only the ticket, never a copy.
+      ...(adapter.readsDirectly?.(page.entry) ? { direct: true as const } : {}),
       ticket: await issueTicket(secret, {
         v: 1,
-        s: store,
+        s: adapter.store,
         t: page.kind,
         r: page.region,
         w: page.sweep,
@@ -191,7 +194,7 @@ async function pageTickets(
   );
 }
 
-type IssuedPage = { ticket: string; entry: PlanEntry };
+type IssuedPage = { ticket: string; entry: PlanEntry; direct?: true };
 
 async function outstandingPages(env: WorkerEnv, secret: string, store: string, issued: IssuedPage[], now: number): Promise<IssuedPage[]> {
   const key = `ingest/outstanding/${store}.json`;
@@ -232,7 +235,7 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
     const canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
     const issued = await pageTickets(
       secret,
-      adapter.store,
+      adapter,
       work.pages.map((page) => ({ kind: "listing", region: page.region, sweep: page.sweep, sweepAt: now, first: true, entry: page.entry })),
       now,
     );
@@ -316,13 +319,20 @@ function snapshotDirect(env: WorkerEnv, ticket: CanaryTicket, direct: EntryFetch
   };
 }
 
+/** Undoes a listing relay's follow-up claim (its prices are idempotent; its follow-ups are not saved). */
+function unclaimDispatch(db: D1Database, store: string, ticket: PageTicket): Promise<unknown> {
+  const dispatch = `listing:${store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
+  return db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatch).run();
+}
+
 async function handlePage(
   env: WorkerEnv,
   adapter: StoreAdapter,
   secret: string,
   ticket: PageTicket,
-  response: StoreResponse,
+  response: StoreResponse | null,
   now: number,
+  direct: EntryFetcher,
 ): Promise<Response> {
   if (!(await canaryGateOpen(env.DB, adapter))) {
     return errorResponse(409, "canary_gate_closed", "This store's canary has not passed for 24 h yet");
@@ -335,20 +345,26 @@ async function handlePage(
   }
   const message: PriceListingMessage | PriceDetailMessage =
     ticket.t === "detail"
-      ? { kind: "price.detail", store: adapter.store, region: ticket.r, entry: ticket.e, sweepAt: ticket.a }
+      ? { kind: "price.detail", store: adapter.store, region: ticket.r, entry: ticket.e, sweepAt: ticket.a, requestedAt: ticket.i }
       : { kind: "price.listing", store: adapter.store, region: ticket.r, entry: ticket.e, sweep: ticket.w, sweepAt: ticket.a, first: ticket.f };
   let outcome;
   try {
-    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, { [ticket.e.key]: response }, {}, defaultEntryFetcher), () => now);
+    const relayed: Record<string, StoreResponse> = response === null ? {} : { [ticket.e.key]: response };
+    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, relayed, {}, direct), () => now);
   } catch (error) {
-    if (!(error instanceof FetchFailure)) throw error;
-    // Transient: recorded on the page's check row; the ticket is freed so the collector may read again.
+    // Whatever failed (a transient store failure, or D1 mid-write), the ticket is freed so the
+    // collector may relay again and a `due` hands a sweep start out again: every write is idempotent.
+    // A follow-up claim the failed read made is undone too, so the retry hands its follow-ups out.
+    if (message.kind === "price.listing" && !(error instanceof FetchFailure)) {
+      await unclaimDispatch(env.DB, adapter.store, ticket);
+    }
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
+    if (!(error instanceof FetchFailure)) throw error;
     return json({ result: "failed", signal: error.signal, next: [] });
   }
   const next = await pageTickets(
     secret,
-    adapter.store,
+    adapter,
     [
       ...outcome.next.map((entry) => ({ kind: "listing" as const, region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, first: false, entry })),
       ...outcome.details.map((entry) => ({ kind: "detail" as const, region: ticket.r, sweep: ticket.w, sweepAt: ticket.a, first: false, entry })),
@@ -361,10 +377,7 @@ async function handlePage(
   } catch (error) {
     // Without a stored reply a retry could not recover the follow-ups: undo the dispatch claim and
     // free the ticket, so the retried relay produces them again (prices are already idempotent).
-    if (message.kind === "price.listing") {
-      const dispatch = `listing:${adapter.store}:${ticket.r}:${ticket.w}:${ticket.e.key}:${ticket.a}`;
-      await env.DB.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatch).run();
-    }
+    if (message.kind === "price.listing") await unclaimDispatch(env.DB, adapter.store, ticket);
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`ingest-ticket:${ticket.n}`).run();
     throw error;
   }
@@ -437,8 +450,10 @@ export async function handleIngest(
     }
     return handleCanary(env, adapter, ticket, responses as Record<string, StoreResponse>, now, direct);
   }
-  if (body.type === "page" && ticket.t !== "canary" && isStoreResponse(body)) {
-    return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body }, now);
+  if (body.type === "page" && ticket.t !== "canary") {
+    // A page the Worker reads itself needs no relayed copy (one sent anyway is never used).
+    if (adapter.readsDirectly?.(ticket.e)) return handlePage(env, adapter, ticketSecret, ticket, null, now, direct);
+    if (isStoreResponse(body)) return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body }, now, direct);
   }
   return errorResponse(400, "bad_body", "Unrecognised ingest body");
 }

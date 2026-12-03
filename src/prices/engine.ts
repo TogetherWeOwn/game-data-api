@@ -3,6 +3,7 @@ import { bnetAdapter } from "../stores/battlenet/adapter";
 import { fanaticalAdapter } from "../stores/fanatical/adapter";
 import { epicAdapter } from "../stores/epic/adapter";
 import { eaAdapter } from "../stores/ea";
+import { gmgAdapter } from "../stores/gmg/adapter";
 import { gogAdapter } from "../stores/gog/adapter";
 import { psnAdapter } from "../stores/psn/adapter";
 import { twoGameAdapter } from "../stores/twogame/adapter";
@@ -15,6 +16,7 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   steam: steamAdapter,
   gog: gogAdapter,
   "2game": twoGameAdapter,
+  gmg: gmgAdapter,
   fanatical: fanaticalAdapter,
   epic: epicAdapter,
   ubisoft: ubisoftAdapter,

@@ -159,6 +159,11 @@ export async function refreshListingEntry(
   } else {
     parse = pageParser(adapter, message.sweep);
   }
+  const signalOnly = adapter.mode === "listing" && adapter.listingIsSignalOnly === true;
+  const productPage = signalOnly && message.kind === "price.detail";
+  // A signal-only store's product pages write no check row (their products are confirmed by the
+  // listing rows), so the store keeps one row per index slice for every price read to scan.
+  const checkKey = productPage ? null : entry.key;
   const outcome: ListingOutcome = {
     result: "unchanged",
     storeCalls: 0,
@@ -176,7 +181,7 @@ export async function refreshListingEntry(
 
   const fail = async (error: unknown, at: number): Promise<ListingOutcome> => {
     if (!(error instanceof FetchFailure)) throw error;
-    await recordFailure(env, adapter.store, region.code, entry.key, outcome, error.signal, at);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at);
     if (error.blocked) {
       await recordBlock(db, adapter.store, error.signal, at);
       return { ...outcome, result: "blocked" };
@@ -209,7 +214,10 @@ export async function refreshListingEntry(
   const entries = parsed.offers.length + parsed.rejected.length;
   outcome.productsChecked = entries;
   outcome.rejected = parsed.rejected.length;
-  if (parsed.offers.length < MIN_PARSE_RATE * entries) {
+  // A signal-only store's product page validates one product, and its `classify` already turns
+  // block pages into blocks: a rejection leaves that product pending (stale after 72 h) instead of
+  // backing the whole store off.
+  if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
     return fail(new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true), fetchedAt);
   }
   if (body !== null && entries === 0 && (parsed.total ?? 0) > 0) {
@@ -236,6 +244,16 @@ export async function refreshListingEntry(
     await recordSlugs(db, adapter.store, parsed.offers, fetchedAt);
   }
 
+  const detailBudget = adapter.mode === "listing" ? (adapter.detailsPerPage ?? Infinity) : Infinity;
+  const signals =
+    signalOnly && message.kind === "price.listing"
+      ? await listingSignals(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt, detailBudget)
+      : null;
+  // A product page read after a newer read of it was accepted is stale: it writes nothing.
+  if (productPage && (await pageReadSuperseded(db, adapter.store, region.code, entry, readStart(message, fetchedAt)))) {
+    return { ...outcome, productsChecked: entries, result: "unchanged" };
+  }
+
   // Follow-up work is written down before the prices commit, so a failed send cannot lose it:
   // after a commit the same offers look unchanged and would produce no detail reads.
   const dispatchName =
@@ -249,7 +267,7 @@ export async function refreshListingEntry(
     const details = detailRequest
       ? [
           ...new Map(
-            (await detailCandidates(db, adapter.store, region.code, parsed))
+            (signals !== null ? signals.pending : await detailCandidates(db, adapter.store, region.code, parsed))
               .map((id) => detailRequest(id, region))
               .filter((detail) => !planned.has(detail.key))
               .map((detail) => [detail.key, detail]),
@@ -277,13 +295,22 @@ export async function refreshListingEntry(
   const rawResponses = [{ url: entry.url, body: body ?? "" }];
   const applied = await applyOffers(env, adapter, {
     region: region.code,
-    checkKey: entry.key,
-    offers: parsed.offers,
+    // A product page's own key orders nothing (no row is written): see `recordCheck`.
+    checkKey: checkKey ?? entry.key,
+    recordCheck: !productPage,
+    // A signal-only listing writes no price: it confirms the products its pages already validated.
+    offers: signals === null ? parsed.offers : [],
+    confirmedIds: signals?.confirmed,
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
   });
+  if (signals !== null && !signals.superseded) {
+    await recordSignals(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt);
+  } else if (productPage) {
+    await recordPageRead(db, adapter.store, region.code, entry, parsed.offers, readStart(message, fetchedAt));
+  }
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
@@ -328,6 +355,10 @@ export async function refreshListingEntry(
           await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatchName).run();
           throw error;
         }
+      }
+      if (signalOnly) {
+        const asked = planned.details.map(productOfPage).filter((id): id is string => id !== undefined);
+        await recordAttempts(db, adapter.store, region.code, asked, fetchedAt);
       }
     }
   }
@@ -403,6 +434,198 @@ async function changedCandidates(db: D1Database, store: string, region: string, 
       return offer.saleEndsAt !== undefined && key !== stateKey(offer);
     })
     .map((offer) => offer.productId);
+}
+
+/** A page read older than this no longer lets an unchanged listing confirm its price. */
+export const SIGNAL_CONFIRM_MAX_AGE_MS = 35 * DAY_MS;
+/**
+ * A product whose page was last read this long ago is read again, before confirmation lapses. With
+ * 12 reads per slice and sweep (48 a day), a dense 1,000-product slice spends ~36 a day on this.
+ */
+export const SIGNAL_REVALIDATE_AFTER_MS = 28 * DAY_MS;
+/** After a page read is asked for, the product waits a day per attempt (at most a week). */
+const SIGNAL_ATTEMPT_BACKOFF_MS = DAY_MS;
+const SIGNAL_ATTEMPT_BACKOFF_MAX = 7;
+/** Share of a page's budget kept for products never read, while any are left. */
+const FIRST_READ_SHARE = 1 / 3;
+
+/** The earliest the store can have been read: when the read was asked for, else its arrival. */
+function readStart(message: PriceListingMessage | PriceDetailMessage, fetchedAt: number): number {
+  return message.kind === "price.detail" && message.requestedAt !== undefined ? Math.min(message.requestedAt, fetchedAt) : fetchedAt;
+}
+
+function productOfPage(entry: PlanEntry): string | undefined {
+  return /:product:(.+)$/.exec(entry.key)?.[1];
+}
+
+interface ListingSignals {
+  /** Products whose page to read now, most useful first, within the page's budget. */
+  pending: string[];
+  /** Products whose listing is unchanged since their page validated it, recently enough. */
+  confirmed: string[];
+  /** A newer read of this listing page already committed: this one changes no signal. */
+  superseded: boolean;
+}
+
+interface SignalRow {
+  product_id: string;
+  signal_key: string;
+  signal_since: number;
+  read_at: number | null;
+  attempts: number;
+  attempted_at: number | null;
+  sale_ends_at: number | null;
+}
+
+/**
+ * Compares a signal-only listing page with the stored signals and picks the product pages to read.
+ * Due: a new or changed entry, an ended stored sale, a read getting old, and anything never
+ * validated. A product whose page was asked for waits a day per attempt in a row, whatever became
+ * of the read (gone, rejected, or never relayed), so no product holds a slot forever. Order:
+ * changes and ended sales, aging reads, retries; a third of the budget is kept for never-read
+ * products (Steam-linked first, the catalog bridge) while any are left.
+ *
+ * A product is confirmed only while its page read is no older than SIGNAL_CONFIRM_MAX_AGE_MS and
+ * its stored sale has not ended, so an unchanged index cannot keep an old page price fresh forever.
+ */
+async function listingSignals(
+  db: D1Database,
+  store: string,
+  region: string,
+  pageKey: string,
+  offers: readonly Offer[],
+  at: number,
+  budget: number,
+): Promise<ListingSignals> {
+  const newer = await db
+    .prepare("SELECT 1 AS newer FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?3 AND last_success_at > ?4")
+    .bind(store, region, pageKey, at)
+    .first<number>("newer");
+  if (newer !== null) return { pending: [], confirmed: [], superseded: true };
+  if (offers.length === 0) return { pending: [], confirmed: [], superseded: false };
+  const stored = await db
+    .prepare(
+      `SELECT s.product_id, s.signal_key, s.signal_since, s.read_at, s.attempts, s.attempted_at, c.sale_ends_at
+       FROM listing_signal s
+       LEFT JOIN price_current c ON c.store = s.store AND c.region = s.region AND c.product_id = s.product_id
+       WHERE s.store = ?1 AND s.region = ?2 AND s.product_id IN (SELECT value FROM json_each(?3))`,
+    )
+    .bind(store, region, JSON.stringify(offers.map((offer) => offer.productId)))
+    .all<SignalRow>();
+  const known = new Map(stored.results.map((row) => [row.product_id, row]));
+  const confirmed: string[] = [];
+  const urgent: { id: string; rank: number }[] = [];
+  const firstReads: { id: string; rank: number }[] = [];
+  for (const offer of offers) {
+    const row = known.get(offer.productId);
+    const changed = row === undefined || row.signal_key !== stateKey(offer);
+    const validated = !changed && row.read_at !== null && row.read_at >= row.signal_since;
+    const saleEnded = row?.sale_ends_at != null && row.sale_ends_at <= at;
+    if (validated && !saleEnded && at - row.read_at! <= SIGNAL_CONFIRM_MAX_AGE_MS) confirmed.push(offer.productId);
+    // A changed entry resets attempts (recordSignals), so only an unchanged one waits.
+    const waiting =
+      !changed && row.attempts > 0 && row.attempted_at !== null &&
+      at - row.attempted_at < Math.min(row.attempts, SIGNAL_ATTEMPT_BACKOFF_MAX) * SIGNAL_ATTEMPT_BACKOFF_MS;
+    if (waiting) continue;
+    const everRead = row?.read_at != null;
+    if ((changed && everRead) || (validated && saleEnded)) urgent.push({ id: offer.productId, rank: 0 });
+    else if (validated && at - row.read_at! >= SIGNAL_REVALIDATE_AFTER_MS) urgent.push({ id: offer.productId, rank: 1 });
+    else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 2 });
+    else if (!validated && (row?.attempts ?? 0) === 0) firstReads.push({ id: offer.productId, rank: offer.meta?.steamAppId ? 0 : 1 });
+    else if (!validated) firstReads.push({ id: offer.productId, rank: 2 });
+  }
+  const order = (items: { id: string; rank: number }[]) =>
+    items.sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((item) => item.id);
+  const first = order(firstReads);
+  const rest = order(urgent);
+  const kept = Number.isFinite(budget) ? Math.min(first.length, Math.ceil(budget * FIRST_READ_SHARE)) : 0;
+  const head = rest.slice(0, Math.max(0, budget - kept));
+  const pending = [...head, ...first, ...rest.slice(head.length)].slice(0, budget);
+  return { pending, confirmed, superseded: false };
+}
+
+/**
+ * Stores the listing's current state per product in one statement per page; only a new or changed
+ * signal writes a row. The guard on the slice's committed read is in the same statement, so a
+ * listing read that a newer one of the same slice overtook changes nothing, whatever the timing.
+ */
+async function recordSignals(
+  db: D1Database,
+  store: string,
+  region: string,
+  pageKey: string,
+  offers: readonly Offer[],
+  observedAt: number,
+): Promise<void> {
+  if (offers.length === 0) return;
+  await db
+    .prepare(
+      `INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since)
+       SELECT ?1, ?2, json_extract(value, '$[0]'), json_extract(value, '$[1]'), ?4 FROM json_each(?3)
+       WHERE NOT EXISTS (
+         SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5 AND last_success_at > ?4
+       )
+       ON CONFLICT (store, region, product_id) DO UPDATE SET
+         signal_key = excluded.signal_key, signal_since = excluded.signal_since, attempts = 0, attempted_at = NULL
+       WHERE listing_signal.signal_key <> excluded.signal_key AND listing_signal.signal_since < excluded.signal_since`,
+    )
+    .bind(store, region, JSON.stringify(offers.map((offer) => [offer.productId, stateKey(offer)])), observedAt, pageKey)
+    .run();
+}
+
+/** Counts a page read as asked for, so the product waits before it is asked for again. */
+async function recordAttempts(db: D1Database, store: string, region: string, productIds: readonly string[], at: number): Promise<void> {
+  if (productIds.length === 0) return;
+  await db
+    .prepare(
+      `UPDATE listing_signal SET attempts = attempts + 1, attempted_at = ?4
+       WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3))
+         AND (attempted_at IS NULL OR attempted_at < ?4)`,
+    )
+    .bind(store, region, JSON.stringify(productIds), at)
+    .run();
+}
+
+/** Whether a newer read of this product page was already accepted. */
+async function pageReadSuperseded(db: D1Database, store: string, region: string, entry: PlanEntry, readAt: number): Promise<boolean> {
+  const productId = productOfPage(entry);
+  if (productId === undefined) return false;
+  const newer = await db
+    .prepare("SELECT 1 AS newer FROM listing_signal WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at > ?4")
+    .bind(store, region, productId, readAt)
+    .first<number>("newer");
+  return newer !== null;
+}
+
+/**
+ * A product page read, timed by when it was asked for (the ticket's issue time, never the later
+ * arrival, so a slow relay cannot validate a newer index entry). One that validated its product
+ * records `read_at` (never moved back) and clears its attempts. One that validated nothing (the
+ * page is gone, or does not show this product) and is newer than the last validation withdraws
+ * it: `signal_since` moves past this read, so the index stops confirming the old page price until
+ * a later read validates it again.
+ */
+async function recordPageRead(
+  db: D1Database,
+  store: string,
+  region: string,
+  entry: PlanEntry,
+  offers: readonly Offer[],
+  readAt: number,
+): Promise<void> {
+  const productId = productOfPage(entry);
+  if (productId === undefined) return;
+  const validated = offers.some((offer) => offer.productId === productId);
+  await db
+    .prepare(
+      validated
+        ? `UPDATE listing_signal SET read_at = MAX(COALESCE(read_at, 0), ?4), attempts = 0, attempted_at = NULL
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3`
+        : `UPDATE listing_signal SET signal_since = ?4 + 1
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at < ?4 AND signal_since <= ?4`,
+    )
+    .bind(store, region, productId, readAt)
+    .run();
 }
 
 /**

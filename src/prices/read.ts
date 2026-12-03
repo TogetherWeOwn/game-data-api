@@ -21,6 +21,7 @@ interface CurrentRow {
   final_minor: number | null;
   discount_percent: number | null;
   changed_at: number;
+  sale_ends_at: number | null;
   source_route: string;
   fetch_step: string;
   api_sellable: number;
@@ -49,6 +50,16 @@ function confirmedAtFor(confirmed: string | null | undefined, productId: string)
 }
 
 const iso = (epochMs: number | null): string | null => (epochMs === null ? null : new Date(epochMs).toISOString());
+
+/**
+ * Served without an amount: a price nothing has confirmed for STALE_AFTER_MS, and a signal-only
+ * store's (GMG's) discount past its stored end, until its product page is read again (the index,
+ * which lags, is no evidence of the price after the sale).
+ */
+function isStale(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number, now: number): boolean {
+  if (now - confirmedAt > STALE_AFTER_MS) return true;
+  return adapter.mode === "listing" && adapter.listingIsSignalOnly === true && row.sale_ends_at !== null && row.sale_ends_at <= now;
+}
 
 function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor" | "discount_percent">) {
   if (row.currency === null) {
@@ -149,7 +160,7 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
   const prices = rows.map((row) => {
     // Checked by the last read that validated this product, or at least by its own change.
     const confirmedAt = Math.max(confirmedByRegion.get(row.region) ?? 0, row.changed_at);
-    const stale = now - confirmedAt > STALE_AFTER_MS;
+    const stale = isStale(adapter, row, confirmedAt, now);
     const history = historyByRegion.get(row.region) ?? [];
     // The slice is the whole history when it starts at the product's first observation.
     const lows =
@@ -292,7 +303,7 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
   const items = (rows.results as unknown as CurrentRow[]).map((row) => {
     const confirmed = confirmedById.get(row.product_id) ?? 0;
     const confirmedAt = Math.max(confirmed, row.changed_at);
-    const stale = now - confirmedAt > STALE_AFTER_MS;
+    const stale = isStale(adapter, row, confirmedAt, now);
     return {
       productId: row.product_id,
       storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
