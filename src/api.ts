@@ -456,6 +456,11 @@ export const routes: Route[] = [
         }
         return json({ checkoutUrl: url, sessionId: pending.id, plan: pending.plan, reused: true });
       }
+      // More unresolved sessions than one request checks: settle them before opening another.
+      if (unresolved.results.length === 5) {
+        const left = await db.prepare(`SELECT 1 AS n FROM checkout_sessions WHERE ${UNRESOLVED} LIMIT 1`).bind(account.id).first("n");
+        if (left !== null) throw new HttpError(409, "checkout_pending", "Earlier checkouts are still being checked. Try again.", { "Retry-After": "1" });
+      }
       // A few minutes over Stripe's 30-minute minimum, so network time can't push it under.
       const session = await createCheckoutSession(config, {
         accountId: account.id,

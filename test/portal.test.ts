@@ -500,7 +500,8 @@ describe("one open Checkout per account", () => {
         log.created.push(id);
         log.expiresAt.push(expiresAt);
         states.set(id, "open");
-        return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt });
+        // Stripe's own expiry (a little different from the one asked for) is what gets stored.
+        return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt + 7 });
       }
       const id = decodeURIComponent(url.split("/").at(-1)!);
       if (url.includes("/subscriptions/")) {
@@ -523,7 +524,7 @@ describe("one open Checkout per account", () => {
     const before = Math.floor(Date.now() / 1000);
     expect((await startCheckout(key)).status).toBe(201);
     expect(log.expiresAt[0]).toBeGreaterThanOrEqual(before + 30 * 60 + 60);
-    expect((await sessionRow(log.created[0]))?.expires_at).toBe(log.expiresAt[0]);
+    expect((await sessionRow(log.created[0]))?.expires_at).toBe(log.expiresAt[0] + 7);
   });
 
   it("hands back the open session for the same plan and refuses another plan", async () => {
@@ -556,6 +557,20 @@ describe("one open Checkout per account", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { code: "checkout_processing" } });
     expect(log.created).toHaveLength(0);
+  });
+
+  it("settles a backlog of old sessions before opening a new one", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const accountId = await accountOf(key);
+    for (let i = 0; i < 6; i++) {
+      await env.DB.prepare("INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at) VALUES (?, ?, 'pro', 'price_test_pro', ?)")
+        .bind(`cs_test_backlog${i}_${accountId}`, accountId, new Date(Date.now() - i * 1000).toISOString()).run();
+    }
+    const log = fakeStripe(new Map());
+    const first = await startCheckout(key);
+    expect(first.status).toBe(409);
+    expect(log.created).toHaveLength(0);
+    expect((await startCheckout(key)).status).toBe(201);
   });
 
   it("sets aside a paid session whose subscription has ended", async () => {
