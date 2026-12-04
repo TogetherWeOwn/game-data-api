@@ -129,27 +129,40 @@ export async function snapshotBlend(db: D1Database, now: number, at: number, cou
       (steam.results as { appid: number; game_id: string | null }[]).map((row, index) => ({ ...row, rank: index + 1 })),
       igdb.results as unknown as IgdbInput[],
     );
-    const changes = await priorChanges(db, at, entries);
-    // An hour with nothing to rank is still complete; only its marker is written.
-    const statements: D1PreparedStatement[] = [];
-    for (let start = 0; start < entries.length; start += INSERT_CHUNK) {
-      const rows = entries.slice(start, start + INSERT_CHUNK).map((entry, index) => {
-        const change = changes[start + index];
-        return [entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
-          change.rank_24h, change.score_24h, change.rank_7d, change.score_7d];
-      });
-      statements.push(db.prepare(`
-        INSERT OR IGNORE INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
-        SELECT ?1, value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8
-        FROM json_each(?2) WHERE NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?3)
-      `).bind(at, JSON.stringify(rows), done));
-    }
+    // An hour with nothing to rank is still complete: its marker and comparison row are written.
+    const statements = await snapshotWrites(db, at, entries, done);
     statements.push(db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(done, at + HOUR_MS));
     counters.rows_written += written(await db.batch(statements));
   } catch (error) {
     await db.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
     throw error;
   }
+}
+
+/**
+ * The statements that write one hour's snapshot: its rows with their changes and the comparison
+ * snapshots those changes used. With `done`, nothing is written once that marker exists.
+ */
+export async function snapshotWrites(db: D1Database, at: number, entries: BlendEntry[], done = ""): Promise<D1PreparedStatement[]> {
+  const { at_24h, at_7d, changes } = await priorChanges(db, at, entries);
+  const notDone = "NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?3)";
+  const statements: D1PreparedStatement[] = [];
+  for (let start = 0; start < entries.length; start += INSERT_CHUNK) {
+    const rows = entries.slice(start, start + INSERT_CHUNK).map((entry, index) => {
+      const change = changes[start + index];
+      return [entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
+        change.rank_24h, change.score_24h, change.rank_7d, change.score_7d];
+    });
+    statements.push(db.prepare(`
+      INSERT OR IGNORE INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
+      SELECT ?1, value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8
+      FROM json_each(?2) WHERE ${notDone}
+    `).bind(at, JSON.stringify(rows), done));
+  }
+  statements.push(db.prepare(`
+    INSERT OR IGNORE INTO global_blend_meta (at, at_24h, at_7d) SELECT ?1, ?2, ?4 WHERE ${notDone}
+  `).bind(at, at_24h, done, at_7d));
+  return statements;
 }
 
 export interface BlendView {
@@ -178,25 +191,21 @@ async function comparisonAts(db: D1Database, at: number): Promise<{ at_24h: numb
 }
 
 /**
- * The latest fresh snapshot and the ones its changes were measured against. A snapshot written
- * before changes were stored (migration 0021) has none, so it reports no comparison rather than an
- * empty rising list that claims one; the next hourly snapshot carries them.
+ * The latest fresh snapshot and the comparison snapshots its changes were measured against, as
+ * committed with it. A snapshot written before those were stored (migration 0021) reports none,
+ * rather than a rising list that claims a comparison; the next hourly snapshot carries them.
  */
 export async function snapshots(db: D1Database, now: number): Promise<Snapshots | null> {
   const latest = await db.prepare(`
-    SELECT at, score_24h, score_7d FROM global_blend WHERE at = (SELECT max(at) FROM global_blend) AND rank = 1
-  `).first<{ at: number; score_24h: number | null; score_7d: number | null }>();
-  if (!latest || latest.at < now - BLEND_FRESH_MS) return null;
-  const { at_24h, at_7d } = await comparisonAts(db, latest.at);
-  // Whenever a comparison snapshot existed at write time, every row's earlier score is set.
-  return {
-    at: latest.at,
-    at_24h: latest.score_24h === null ? null : at_24h,
-    at_7d: latest.score_7d === null ? null : at_7d,
-  };
+    SELECT b.at, m.at_24h, m.at_7d FROM (SELECT max(at) AS at FROM global_blend) AS b
+    LEFT JOIN global_blend_meta AS m ON m.at = b.at
+  `).first<{ at: number | null; at_24h: number | null; at_7d: number | null }>();
+  if (!latest || latest.at === null || latest.at < now - BLEND_FRESH_MS) return null;
+  return { at: latest.at, at_24h: latest.at_24h, at_7d: latest.at_7d };
 }
 
 interface PriorChange { rank_24h: number | null; score_24h: number | null; rank_7d: number | null; score_7d: number | null }
+interface PriorChanges { at_24h: number | null; at_7d: number | null; changes: PriorChange[] }
 
 /**
  * Each new entry's earlier rank and score, worked out once when the snapshot is written so reads
@@ -206,9 +215,9 @@ interface PriorChange { rank_24h: number | null; score_24h: number | null; rank_
  * itself. With no such row the rank is null and the score is that snapshot's lowest score (a lower
  * bound for a newcomer); with no comparison snapshot both are null.
  */
-export async function priorChanges(db: D1Database, at: number, entries: BlendEntry[]): Promise<PriorChange[]> {
-  if (entries.length === 0) return [];
+export async function priorChanges(db: D1Database, at: number, entries: BlendEntry[]): Promise<PriorChanges> {
   const { at_24h, at_7d } = await comparisonAts(db, at);
+  if (entries.length === 0) return { at_24h, at_7d, changes: [] };
   const gameIds = [...new Set(entries.flatMap((entry) => entry.game_id ?? []))];
   const snapshotRows = (prior: number | null) => db.prepare("SELECT rank, subject, score FROM global_blend WHERE at = ?").bind(prior ?? -1);
   const [day, week, mappings] = await db.batch<Record<string, unknown>>([
@@ -236,7 +245,7 @@ export async function priorChanges(db: D1Database, at: number, entries: BlendEnt
     return { bySubject, floor };
   };
   const windows = [index(day.results), index(week.results)];
-  return entries.map((entry) => {
+  const changes = entries.map((entry) => {
     const identities = [entry.subject, ...(entry.game_id ? aliases.get(entry.game_id) ?? [] : [])];
     const [d, w] = windows.map(({ bySubject, floor }, i) => {
       if ((i === 0 ? at_24h : at_7d) === null) return { rank: null, score: null };
@@ -249,6 +258,7 @@ export async function priorChanges(db: D1Database, at: number, entries: BlendEnt
     });
     return { rank_24h: d.rank, score_24h: d.score, rank_7d: w.rank, score_7d: w.score };
   });
+  return { at_24h, at_7d, changes };
 }
 
 type Window = "24h" | "7d";

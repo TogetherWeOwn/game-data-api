@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
-import { priorChanges } from "../src/global/blend";
+import { snapshotWrites } from "../src/global/blend";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { admin, call, createAccount, migrate } from "./helpers";
 
@@ -177,12 +177,7 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
     { rank: 2, subject: `game:${topGame}`, game_id: topGame, steam_appid: 730, score: 60.123 },
     { rank: 3, subject: `game:${unrankedGame}`, game_id: unrankedGame, steam_appid: 999, score: 10 },
   ];
-  const changes = await priorChanges(env.DB, hour, current);
-  await env.DB.batch(current.map((entry, index) => env.DB.prepare(`
-    INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(hour, entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
-    changes[index].rank_24h, changes[index].score_24h, changes[index].rank_7d, changes[index].score_7d)));
+  await env.DB.batch(await snapshotWrites(env.DB, hour, current));
 
   const body = await (await call(`/v1/games/${topGame}/rank`, { key: freeKey })).json() as { data: Record<string, unknown> };
   expect(body.data.global).toEqual({
@@ -225,9 +220,15 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
   }
   expect((await call("/v1/charts/global-top?offset=1000", { key: freeKey })).status).toBe(400);
 
-  // A snapshot written before changes were stored (the migration cutover) claims no comparison.
-  await env.DB.prepare("UPDATE global_blend SET rank_24h = NULL, score_24h = NULL, rank_7d = NULL, score_7d = NULL WHERE at = ?")
-    .bind(hour).run();
+  // Restoring the exact 7-day hour later does not relabel the comparison these changes used.
+  await row(hour - 7 * DAY_MS, 1, "steam:570", null, 570, 1).run();
+  const restored = await (await call("/v1/charts/global-trending?window=7d", { key: freeKey })).json() as {
+    data: { compared_to: string };
+  };
+  expect(restored.data.compared_to).toBe(new Date(hour - 7 * DAY_MS - HOUR_MS).toISOString());
+
+  // A snapshot written before comparisons were stored (the migration cutover) claims none.
+  await env.DB.prepare("DELETE FROM global_blend_meta WHERE at = ?").bind(hour).run();
   for (const window of ["24h", "7d"]) {
     const legacy = await (await call(`/v1/charts/global-trending?window=${window}`, { key: freeKey })).json() as {
       data: { compared_to: string | null; entries: unknown[] };

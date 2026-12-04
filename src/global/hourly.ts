@@ -259,6 +259,7 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
     env.DB.prepare("DELETE FROM global_chart WHERE period < ?").bind(daysBefore(day, KEEP_DAYS.chart)),
     env.DB.prepare("DELETE FROM global_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.counters)),
     env.DB.prepare("DELETE FROM global_blend WHERE at < ?").bind(now - BLEND_KEEP_MS),
+    env.DB.prepare("DELETE FROM global_blend_meta WHERE at < ?").bind(now - BLEND_KEEP_MS),
     env.DB.prepare("DELETE FROM global_twitch WHERE updated_at < ?").bind(now - TWITCH_KEEP_MS),
     // Sample messages expire 2 h after their slot, so a day of claims is plenty.
     env.DB.prepare("DELETE FROM global_chunk WHERE slot < ?").bind(now - DAY_MS),

@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
-import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, priorChanges, snapshots, sourceScore } from "../src/global/blend";
-import { runHourly as runHourlyMessage, type HourlyDeps, type HourlyMessage } from "../src/global/hourly";
+import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, priorChanges, snapshots, snapshotWrites, sourceScore } from "../src/global/blend";
+import { retierStatement, runHourly as runHourlyMessage, type HourlyDeps, type HourlyMessage } from "../src/global/hourly";
 import { trendOf } from "../src/global/read";
 import {
   DAILY_CALL_CAP, foldSample, MAX_SLOT_BUDGET, GLOBAL_SAMPLE, GLOBAL_SLOT, MAX_DISCOVERY_PER_SLOT, planSlot, sampleChunk, SAMPLE_CHUNK,
@@ -80,7 +80,7 @@ beforeAll(migrate);
 beforeEach(async () => {
   await env.DB.batch([
     "global_app", "global_app_day", "global_rank_day", "global_chart", "global_igdb_popularity", "global_day", "job_lease", "global_chunk",
-    "global_blend", "global_twitch",
+    "global_blend", "global_blend_meta", "global_twitch",
   ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   await env.DB.prepare("UPDATE global_sweep SET cursor = '', cycles = 0").run();
 });
@@ -522,12 +522,7 @@ describe("queue dispatch", () => {
 
 /** Writes a current snapshot the way the hourly job does, with its changes worked out. */
 async function writeSnapshot(at: number, entries: Parameters<typeof priorChanges>[2]) {
-  const changes = await priorChanges(env.DB, at, entries);
-  await env.DB.batch(entries.map((entry, index) => env.DB.prepare(`
-    INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(at, entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
-    changes[index].rank_24h, changes[index].score_24h, changes[index].rank_7d, changes[index].score_7d)));
+  await env.DB.batch(await snapshotWrites(env.DB, at, entries));
 }
 
 describe("Global blend and Twitch", () => {
@@ -684,16 +679,12 @@ describe("Global blend and Twitch", () => {
     const entries = games.map((game, i) => ({
       rank: i + 1, subject: `game:${game.game_id}`, game_id: game.game_id, steam_appid: Number(game.external_id), score: 99 - i / 20,
     }));
-    let changes: Awaited<ReturnType<typeof priorChanges>> = [];
+    let changes: Awaited<ReturnType<typeof priorChanges>>["changes"] = [];
     // Once an hour, at write time: measured 6,003 rows, of which the 1,000 games' own Steam mappings are
     // 3,999 whatever the catalog size. Scanning every Steam mapping instead read 8,004.
-    expect(await budget(async () => { changes = await priorChanges(batchCounted, hour, entries); })).toBeLessThan(7_000);
+    expect(await budget(async () => { ({ changes } = await priorChanges(batchCounted, hour, entries)); })).toBeLessThan(7_000);
     expect(changes.every((change) => change.rank_24h !== null && change.rank_7d !== null)).toBe(true);
-    await env.DB.batch(entries.map((entry, i) => env.DB.prepare(`
-      INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(hour, entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
-      changes[i].rank_24h, changes[i].score_24h, changes[i].rank_7d, changes[i].score_7d)));
+    await writeSnapshot(hour, entries);
 
     const counted = new Proxy(env.DB, {
       get(target, key) {
@@ -829,6 +820,15 @@ describe("Global blend and Twitch", () => {
     expect(await app(9)).toMatchObject({ tier: 3 });
     await runHourly(env, deps(steam({}), t0 + HOUR_MS + 7 * 60_000));
     expect(await app(9)).toMatchObject({ tier: 1 });
+
+    // With the gate recorded, the statement reads no app rows at all (it read every one before).
+    await env.DB.prepare(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+      INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) SELECT 100000 + i, 3, ?1, 0, i FROM n
+    `).bind(t0).run();
+    const gated = await retierStatement(env.DB, t0 + HOUR_MS + 8 * 60_000, `global.retier:${t0}`).run();
+    expect(gated.meta.changes).toBe(0);
+    expect(gated.meta.rows_read).toBeLessThan(20);
   });
 
   it("never lets an older Twitch read replace a newer one, even an empty one", async () => {
@@ -865,6 +865,9 @@ describe("Global blend and Twitch", () => {
       env.DB.prepare(`INSERT INTO global_igdb_popularity VALUES (3100, 3, 1, 1, ?1), (3200, 2, 1, 2, ?1), (3300, 1, 1, 1, ?1),
         (3200, 1, 1, 1, ?2)`).bind(t0, t0 - 4 * DAY_MS),
       env.DB.prepare("INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score) VALUES (?, 1, 'steam:1', NULL, 1, 50)").bind(t0 - 9 * DAY_MS),
+      // Yesterday app 31 was listed under its bare Steam ID, and app 32 led.
+      env.DB.prepare(`INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score) VALUES
+        (?1, 1, 'steam:32', NULL, 32, 90), (?1, 2, 'steam:31', NULL, 31, 5)`).bind(t0 - DAY_MS),
     ]);
     await runHourly(env, deps(steam({})));
     const snapshot = () => env.DB.prepare("SELECT at, rank, subject, game_id, steam_appid, score FROM global_blend WHERE at = ? ORDER BY rank")
@@ -876,6 +879,14 @@ describe("Global blend and Twitch", () => {
     expect(rows[0].score).toBeCloseTo(0.55 * sourceScore(2, 2000) + 0.15 * 100, 3);
     expect(rows[2].score).toBeCloseTo(0.15 * sourceScore(2, 500), 3);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend WHERE at < ?").bind(t0 - 8 * DAY_MS).first("n")).toBe(0);
+    // The hourly writer stores each row's changes and the comparison it used.
+    expect(await env.DB.prepare("SELECT rank_24h, score_24h, rank_7d, score_7d FROM global_blend WHERE at = ? ORDER BY rank").bind(t0).all()
+      .then((result) => result.results)).toEqual([
+      { rank_24h: 2, score_24h: 5, rank_7d: null, score_7d: null },
+      { rank_24h: 1, score_24h: 90, rank_7d: null, score_7d: null },
+      { rank_24h: null, score_24h: 5, rank_7d: null, score_7d: null },
+    ]);
+    expect(await snapshots(env.DB, t0)).toEqual({ at: t0, at_24h: t0 - DAY_MS, at_7d: null });
 
     await env.DB.prepare("UPDATE global_app SET sampled_at = ? WHERE appid = 31").bind(t0 - 2 * DAY_MS).run();
     await runHourly(env, deps(steam({}), t0 + 30 * 60_000));

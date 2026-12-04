@@ -6,4 +6,13 @@ ALTER TABLE global_blend ADD COLUMN score_24h REAL;
 ALTER TABLE global_blend ADD COLUMN rank_7d INTEGER;
 ALTER TABLE global_blend ADD COLUMN score_7d REAL;
 
+-- The comparison snapshots each hour's changes were measured against, committed with its rows, so a
+-- read reports the comparison that was used. A snapshot without this row (written before this
+-- migration) reports none.
+CREATE TABLE global_blend_meta (
+  at INTEGER PRIMARY KEY,
+  at_24h INTEGER,
+  at_7d INTEGER
+);
+
 INSERT INTO schema_version (version) VALUES (21);
