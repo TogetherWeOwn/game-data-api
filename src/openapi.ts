@@ -156,7 +156,7 @@ export function openApiDocument() {
               properties: {
                 code: { type: "string", examples: ["invalid_api_key", "rate_limited", "quota_exceeded"] },
                 message: { type: "string" },
-                referenceId: { type: "string", format: "uuid" },
+                referenceId: { type: "string", description: "Matches the X-Request-Id response header. Uses Cloudflare's Ray ID when available." },
                 help: {
                   type: "string",
                   format: "uri",

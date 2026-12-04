@@ -156,7 +156,8 @@ except urllib.error.HTTPError as err:
   <h3 id="authentication">Authentication</h3>
   <p>Send <code>Authorization: Bearer &lt;key&gt;</code> on every request. Manage keys in the <a href="/dashboard">dashboard</a>, or with <code>/v1/keys</code>: create up to 10 per account, rotate with a grace period, revoke. Production keys start with <code>gda_live_</code>, staging keys with <code>gda_test_</code>; neither works on the other.</p>
   <h3 id="errors">Limits and errors</h3>
-  <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Errors are JSON: <code>{"error": {"code", "message", "referenceId", "help"}}</code>. <code>help</code> is a link to the fix when there is one, such as the upgrade page. Quote <code>referenceId</code> when you contact us. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
+  <p>Every response includes an <code>X-Request-Id</code> header. Errors are JSON: <code>{"error": {"code", "message", "referenceId", "help"}}</code>. The <code>referenceId</code> matches the header. Quote either value when you contact us. <code>help</code> is a link to the fix when there is one, such as the upgrade page.</p>
+  <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
   <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${ERROR_CODES.map(
     (entry) => html`<tr><td>${entry.status}</td><td><code>${entry.code}</code></td><td>${inlineCode(entry.fix)}</td></tr>`,
   )}</tbody></table>

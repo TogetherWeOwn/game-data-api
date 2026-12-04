@@ -43,7 +43,7 @@ export const EXAMPLE_GAME = { steamAppId: "1245620", igdbUrl: "https://www.igdb.
 export const CONTACT_EMAIL = "api@togetherweown.com";
 
 /**
- * One policy for every page: no inline script or style, nothing third-party, no framing.
+ * One policy for every page: no inline script or style, no framing.
  * Forms post only to this origin (Checkout is a redirect from our own POST).
  */
 const SITE_HEADERS: Record<string, string> = {
@@ -55,6 +55,37 @@ const SITE_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "same-origin",
 };
+
+const BEACON_SCRIPT = "https://static.cloudflareinsights.com/beacon.min.js";
+const BEACON_ORIGIN = "https://cloudflareinsights.com";
+
+/** Covers all site documents, including portal POST results and error pages. */
+export function observePage(response: Response, requestId: string, token?: string): Response {
+  if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) return response;
+  const beacon = token && /^[0-9a-f]{32}$/i.test(token);
+  const error = response.status >= 400;
+  if (!beacon && !error) return response;
+
+  const rewriter = new HTMLRewriter();
+  if (beacon) {
+    const policy = SITE_HEADERS["Content-Security-Policy"]
+      .replace("script-src 'self'", `script-src 'self' ${BEACON_SCRIPT}`)
+      .replace("connect-src 'self'", `connect-src 'self' ${BEACON_ORIGIN}`);
+    response.headers.set("Content-Security-Policy", policy);
+    const snippet = html`<script type="module" fetchpriority="low" src="${BEACON_SCRIPT}" data-cf-beacon="${JSON.stringify({ token })}"></script>`;
+    rewriter.on("body", {
+      element(body) { body.append(snippet.value, { html: true }); },
+    });
+  }
+  if (error) {
+    response.headers.set("Cache-Control", "no-store");
+    const reference = html`<p>Request ID <code>${requestId}</code></p>`;
+    rewriter.on("main", {
+      element(main) { main.append(reference.value, { html: true }); },
+    });
+  }
+  return rewriter.transform(response);
+}
 
 export interface PageOptions {
   title: string;

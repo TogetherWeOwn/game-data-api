@@ -1,7 +1,9 @@
-import { exports } from "cloudflare:workers";
+import { createExecutionContext } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
+import worker from "../src/index";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { LEGAL_EFFECTIVE, landingPage, pricingPage, publicPlans } from "../src/site/pages";
@@ -19,6 +21,22 @@ afterAll(() => {
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
 describe("public site pages", () => {
+  it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy", "/signup", "/signup/verify", "/dashboard"])(
+    "loads one Web Analytics beacon with a matching CSP on %s",
+    async (path) => {
+      const token = "ab".repeat(16);
+      const response = await worker.fetch(new Request(`${origin}${path}`), { ...env, CF_WEB_ANALYTICS_TOKEN: token }, createExecutionContext());
+      const csp = response.headers.get("Content-Security-Policy");
+      expect(csp).toContain("script-src 'self' https://static.cloudflareinsights.com/beacon.min.js;");
+      expect(csp).toContain("connect-src 'self' https://cloudflareinsights.com;");
+      expect(csp).toContain("frame-ancestors 'none'");
+      const body = await response.text();
+      expect(body.match(/data-cf-beacon=/g)).toHaveLength(1);
+      expect(body).toContain(`<script type="module" fetchpriority="low" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;:&quot;${token}&quot;}"></script>`);
+      expect(body).not.toContain("Request ID <code>");
+    },
+  );
+
   it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy"])("serves %s as locked-down HTML", async (path) => {
     const response = await get(path);
     expect(response.status).toBe(200);

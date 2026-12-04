@@ -2,11 +2,12 @@ import { Admission, type AdmissionResult } from "./admission";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { billingConfig, checkoutEnabled } from "./billing";
 import type { WorkerEnv } from "./env";
-import { errorResponse, HttpError } from "./http";
+import { errorResponse, HttpError, requestIdFor } from "./http";
 import { sha256Hex, timingSafeEqualText } from "./keys";
 import { meter, type Outcome } from "./metering";
 import { PLANS, type Entitlement, type PlanId } from "./plans";
 import { signupDelivery } from "./signup";
+import { observePage } from "./site/html";
 
 export type { Principal } from "./auth";
 export type { Entitlement, PlanId } from "./plans";
@@ -258,7 +259,6 @@ function toErrorResponse(error: unknown, requestId: string, self?: SelfService):
     const { message, help } = publicError(error, self);
     return errorResponse(error.status, error.code, message, error.headers, requestId, help);
   }
-  console.error({ code: "unhandled_error", referenceId: requestId, name: (error as Error)?.name });
   return errorResponse(500, "internal_error", "Something went wrong on our side", {}, requestId);
 }
 
@@ -284,7 +284,15 @@ export class Router {
   }
 
   async handle(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
-    const requestId = crypto.randomUUID();
+    const requestId = requestIdFor(request);
+    const response = await this.dispatch(request, env, ctx, requestId);
+    const identified = response.headers.get("X-Request-Id") === requestId
+      ? response
+      : withHeaders(response, { "X-Request-Id": requestId });
+    return observePage(identified, requestId, env.CF_WEB_ANALYTICS_TOKEN);
+  }
+
+  private async dispatch(request: Request, env: WorkerEnv, ctx: ExecutionContext, requestId: string): Promise<Response> {
     const url = new URL(request.url);
     const allowed: string[] = [];
     let matched: { route: Route; params: Record<string, string> } | undefined;

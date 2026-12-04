@@ -53,6 +53,46 @@ async function errorCode(response: Response): Promise<string> {
   return ((await response.json()) as { error: { code: string } }).error.code;
 }
 
+describe("request IDs", () => {
+  const ray = "1234567890abcdef-DFW";
+
+  it("uses the edge Ray ID on public, authenticated and asset responses", async () => {
+    const { key } = await createAccount();
+    for (const [path, status] of [["/v1/health", 200], ["/v1/account", 200], ["/assets/site.css", 200]] as const) {
+      const response = await call(path, { key, headers: { "CF-Ray": ray } });
+      expect(response.status).toBe(status);
+      expect(response.headers.get("X-Request-Id")).toBe(ray);
+    }
+  });
+
+  it("uses the same ID in early, public-handler and keyed-handler JSON errors", async () => {
+    const { key } = await createAccount();
+    for (const [path, method, status] of [
+      ["/v1/missing", "GET", 404],
+      ["/v1/ingest/missing", "POST", 404],
+      ["/v1/prices/steam?region=invalid", "GET", 400],
+    ] as const) {
+      const response = await call(path, { method, key, headers: { "CF-Ray": ray } });
+      expect(response.status).toBe(status);
+      expect(response.headers.get("X-Request-Id")).toBe(ray);
+      expect(await response.json()).toMatchObject({ error: { referenceId: ray } });
+    }
+  });
+
+  it("generates distinct IDs when the Ray header is missing or malformed", async () => {
+    const missing = await call("/v1/account");
+    const invalid = await call("/v1/account", { headers: { "CF-Ray": "<b>invalid</b>", "X-Request-Id": "client-id" } });
+    const ids = [];
+    for (const response of [missing, invalid]) {
+      const id = response.headers.get("X-Request-Id");
+      expect(id).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+      expect(await response.json()).toMatchObject({ error: { referenceId: id } });
+      ids.push(id);
+    }
+    expect(new Set(ids).size).toBe(2);
+  });
+});
+
 describe("authentication", () => {
   it("401 missing_api_key with WWW-Authenticate when no key is sent", async () => {
     const response = await call("/v1/account");
