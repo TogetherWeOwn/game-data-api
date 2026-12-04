@@ -172,11 +172,12 @@ Global ranks come from our own samples of Steam current players (`ISteamUserStat
 | Request | Result |
 | --- | --- |
 | `GET /v1/ranks?limit=50&offset=0` | Our rank by 24 h peak, rank change against the daily snapshots of 1 and 7 days ago (top 2,000), and the trend score |
-| `GET /v1/games/{id}/rank` | A game's blended Global score and rank (`global`), its Steam player rank and trend (`ranking`), and its latest official Steam chart positions |
-| `GET /v1/charts/{steam-most-played\|steam-top-sellers}` | The latest official chart: positions as credited facts |
+| `GET /v1/games/{id}/rank` | A game's blended Global score and rank (`global`), its Steam player rank and trend (`ranking`), and its dated, credited official Steam chart positions (`charts`) |
 | `GET /v1/charts/global-top?limit=50&offset=0` | Our Global top 1,000 by blended score, with 24 h and 7 d rank and score changes |
 | `GET /v1/charts/global-trending?window=24h\|7d&limit=50` | Rising games: the largest blended score gains over the window |
 | `GET /v1/ranks/status` | Operator token. Steam calls, samples and D1 rows written per day; apps per tier; catalog sweep cursor. |
+
+The official Steam chart list URLs now return HTTP 410. Use the per-game rank request to read chart positions. See the [API changelog](CHANGELOG.md).
 
 ### Blended Global score
 

@@ -140,7 +140,12 @@ describe("docs page", () => {
       expect(section).toContain("curl --fail-with-body");
       expect(section).toContain("await fetch(");
       expect(section).toContain("response = requests.");
-      expect(section).toContain("response example");
+      if (section.startsWith(' id="get-v1-charts-chart">')) {
+        expect(section).toContain("<code>410</code>");
+        expect(section).toContain("Use GET /v1/games/{id}/rank and read data.charts");
+      } else {
+        expect(section).toContain("response example");
+      }
       if (section.includes("&quot;igdb_url&quot;")) {
         expect(section).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
       }
@@ -155,6 +160,7 @@ describe("docs page", () => {
     expect(body).toContain('<a class="skip-link" href="#main">');
     expect(body).toContain('<h3 id="authentication">Authentication</h3>');
     expect(body).toContain('id="error-quota_exceeded"');
+    expect(body).toContain('id="error-chart_list_retired"');
     expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');
     expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
     expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');

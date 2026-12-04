@@ -1,3 +1,4 @@
+import { API_ERRORS } from "../api-errors";
 import type { D1Reader } from "../env";
 import { igdbAttribution, igdbGameUrl } from "../catalog/attribution";
 import { getGame, readGameMetadata } from "../catalog/repository";
@@ -5,7 +6,7 @@ import { HttpError, json } from "../http";
 import { requireEntitlement, type BaseContext, type Route, type RouteContext } from "../routes";
 import { BLEND_SIZE, BLEND_WEIGHTS, blendOfGame, blendRising, blendTop, snapshots, type Snapshots } from "./blend";
 import {
-  chartPositions, details, globalStatus, igdbPopularity, latestChart, listRanked, rankOfApps, twitchViewers, type AppDetail,
+  chartPositions, details, globalStatus, igdbPopularity, listRanked, rankOfApps, twitchViewers, type AppDetail,
 } from "./read";
 import { DAILY_CALL_CAP } from "./sampler";
 import { isChart, type Chart } from "./steam";
@@ -164,20 +165,10 @@ export async function globalChart(c: RouteContext, name: "global-top" | "global-
   });
 }
 
-async function chart(c: RouteContext): Promise<Response> {
-  const name = c.params.chart;
-  if (!isChart(name)) throw new HttpError(404, "chart_not_found", "Unknown chart");
-  const result = await latestChart(c.db, name);
-  if (!result) throw new HttpError(404, "chart_not_found", "No data for this chart yet");
-  return json({
-    data: {
-      chart: name,
-      period: result.period,
-      fetched_at: new Date(result.fetched_at).toISOString(),
-      entries: await withIgdbGameUrls(c.db, result.entries),
-    },
-    attribution: { source: CHART_SOURCES[name], notice: attribution.ranks.notice },
-  });
+async function retiredChart(c: RouteContext): Promise<Response> {
+  if (!isChart(c.params.chart)) throw new HttpError(404, "chart_not_found", "Unknown chart");
+  const [status, message] = API_ERRORS.chart_list_retired;
+  throw new HttpError(status, "chart_list_retired", message);
 }
 
 async function status(c: BaseContext): Promise<Response> {
@@ -192,5 +183,5 @@ export const globalRoutes: Route[] = [
   // Our own charts come before the official-chart parameter route.
   { method: "GET", pattern: "/v1/charts/global-top", auth: "key", replicaRead: true, handler: (c) => globalChart(c, "global-top") },
   { method: "GET", pattern: "/v1/charts/global-trending", auth: "key", replicaRead: true, handler: (c) => globalChart(c, "global-trending") },
-  { method: "GET", pattern: "/v1/charts/:chart", auth: "key", replicaRead: true, handler: chart },
+  { method: "GET", pattern: "/v1/charts/:chart", auth: "key", handler: retiredChart },
 ];
