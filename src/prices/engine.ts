@@ -1,3 +1,7 @@
+import { zapagamesAdapter } from "../stores/zapagames/adapter";
+import { rockstarAdapter } from "../stores/rockstar/adapter";
+import { playsumAdapter } from "../stores/playsum/adapter";
+import { fireFlowerAdapter } from "../stores/fireflower/adapter";
 import { allyouplayAdapter } from "../stores/allyouplay/adapter";
 import { eshopAdapter } from "../stores/eshop/adapter";
 import { bnetAdapter } from "../stores/battlenet/adapter";
@@ -60,6 +64,10 @@ export const ADAPTERS: Readonly<Record<string, StoreAdapter>> = {
   discover: discoverAdapter,
   muve: muveAdapter,
   gamesporium: gamesporiumAdapter,
+  fireflower: fireFlowerAdapter,
+  playsum: playsumAdapter,
+  rockstar: rockstarAdapter,
+  zapagames: zapagamesAdapter,
   zoom: zoomAdapter,
 };
 

@@ -20,6 +20,8 @@ const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.ba
 
 /** Hosts each store's reads may go to. Anything else from the Worker is refused. */
 const READ_HOSTS = {
+  // Its Spree JSON answers the official API on the plain tier.
+  fireflower: ["fireflowergames.com"],
   epic: ["store.epicgames.com", "store-site-backend-static-ipv4.ak.epicgames.com"],
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
@@ -33,6 +35,9 @@ const READ_HOSTS = {
   gamersgate: ["www.gamersgate.com"],
   gamebillet: ["www.gamebillet.com"],
   gamesporium: ["gamesporium.com"],
+  playsum: ["store.playsum.live"],
+  rockstar: ["store.rockstargames.com"],
+  zapagames: ["zapagames.com"],
 };
 /**
  * Stores whose product page identifies the product only by the URL read: a product page that
@@ -54,13 +59,17 @@ const HOME_LINE_HOSTS = {
   gamersgate: ["www.gamersgate.com"],
   gamebillet: ["www.gamebillet.com"],
   gamesporium: ["gamesporium.com"],
+  playsum: ["store.playsum.live"],
+  rockstar: ["store.rockstargames.com"],
+  zapagames: ["zapagames.com"],
 };
 /** page-read caller per store (the job names on the owner's queue). */
 const CALLER_JOB = {
   epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
   dreamgame: "PRICE-DREAMGAME", nuuvem: "PRICE-NUUVEM", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
   wingamestore: "PRICE-WINGAMESTORE", gamersgate: "PRICE-GAMERSGATE", gamebillet: "PRICE-GAMEBILLET",
-  gamesporium: "PRICE-GAMESPORIUM",
+  gamesporium: "PRICE-GAMESPORIUM", fireflower: "PRICE-FIREFLOWER", playsum: "PRICE-PLAYSUM",
+  rockstar: "PRICE-ROCKSTAR", zapagames: "PRICE-ZAPAGAMES",
 };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
