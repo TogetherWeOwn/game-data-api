@@ -1,7 +1,8 @@
 import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
+import { ATTRIBUTION, BOARDS, MARKETS, PLATFORM, boardLookupUrl } from "./age-ratings/boards";
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
-import { PLANS } from "./plans";
+import { PLANS, publicPlans } from "./plans";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
@@ -29,6 +30,13 @@ const offer = { region, ...current, lows: { currency: "USD", trackedSince: at, a
 const storeOffer = { ...product, storeName: "Steam", storeUrl, ...offer };
 const retail = { ...product, prices: [offer] };
 const game = { data: { id, slug: "elden-ring", external_ids: { steam: [productId] }, igdb_url } };
+const ratingExample = { game_id: "00000000-0000-4000-8000-000000000003", platform: PLATFORM, attribution: ATTRIBUTION };
+const ratingScopes = BOARDS.map((board) => ({ board, market: MARKETS[board] }));
+const pcRatings = [
+  { rating: "Mature 17+", descriptors: ["Blood and Gore", "Intense Violence", "Nudity", "Strong Language", "Strong Sexual Content", "Use of Drugs and Alcohol"], source_url: "https://www.esrb.org/ratings/36949/cyberpunk-2077/" },
+  { rating: "PEGI 18", descriptors: ["Violence", "Bad language", "Sex", "In-game purchases"], source_url: boardLookupUrl("PEGI", "Cyberpunk 2077") },
+  { rating: "USK 18", descriptors: [], source_url: "https://usk.de/usktitle/48018/" },
+];
 const gamePrices = {
   id, igdb_url, offers: [storeOffer], summary: [{
     region, currency: "USD", exponent: 2,
@@ -95,7 +103,7 @@ const examples: Record<string, Example> = {
   "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
-  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows") })) } },
+  "GET /v1/plans": { operationId: "listPlans", response: { data: publicPlans() } },
   "GET /v1/exports/{dataset}": {
     operationId: "getBulkExport", params: { dataset: "prices" },
     response: {
@@ -132,6 +140,18 @@ const examples: Record<string, Example> = {
     errors: [["invalid_request", "cursor must be a positive delivery cursor"]],
   },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
+  "GET /v1/games/{id}/age-ratings": {
+    operationId: "getGameAgeRatings", params: { id: ratingExample.game_id },
+    response: { data: { ...ratingExample, coverage: ratingScopes.map((scope, index) => ({
+      ...scope, ...pcRatings[index], status: "verified", checked_at: at,
+    })) } },
+    errors: [badGame, noGame],
+  },
+  "POST /v1/games/{id}/age-ratings": {
+    operationId: "requestGameAgeRatings", params: { id: ratingExample.game_id },
+    response: { data: { ...ratingExample, coverage: ratingScopes.map((scope) => ({ ...scope, status: "pending" })) } },
+    errors: [badGame, noGame],
+  },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
   "GET /v1/games/external/{provider}/{externalId}": {
     operationId: "getGameByExternalId", params: { provider: store, externalId: productId }, response: game,

@@ -2,6 +2,7 @@ import { version } from "../package.json";
 import { priceAlertOpenApiPaths, priceAlertWebhooks } from "./alerts/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
+import { ageRatingOpenApiPaths } from "./age-ratings/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
 import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
@@ -239,7 +240,7 @@ export function openApiDocument(publicStatus = true) {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows", "ageRatings"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
@@ -249,6 +250,7 @@ export function openApiDocument(publicStatus = true) {
             bulkExports: { type: "boolean", description: "Whether the plan includes bulk exports." },
             priceHistoryDays: { type: ["integer", "null"], description: "Days of observed price changes available. Null means all stored history." },
             historicalLows: { type: "boolean", description: "Whether the plan can call the historical low endpoints." },
+            ageRatings: { type: "boolean", description: "Whether the plan can call the board age-rating endpoints." },
           },
         },
         HistoricalLow: historyLow,
@@ -368,6 +370,7 @@ export function openApiDocument(publicStatus = true) {
       "/assets/dashboard.js": { get: { summary: "Dashboard script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
+      ...ageRatingOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),

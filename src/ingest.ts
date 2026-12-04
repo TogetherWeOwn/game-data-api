@@ -1,4 +1,5 @@
 import type { WorkerEnv } from "./env";
+import { claimRating, collectionRequest, saveRating } from "./age-ratings/repository";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
@@ -477,13 +478,14 @@ export async function handleIngest(
 ): Promise<Response> {
   const fail: IngestError = (status, code, message) => errorResponse(status, code, message, {}, requestId);
   const time = typeof clock === "number" ? () => clock : clock;
+  const ratings = store === "age-ratings";
   const adapter = adapterFor(store);
-  if (adapter === null || adapter.fetchStep !== "home_proxy") {
+  if (!ratings && (adapter === null || adapter.fetchStep !== "home_proxy")) {
     return fail(404, "not_found", "No collector ingest for this store");
   }
-  const key = env[`INGEST_KEY_${store.toUpperCase()}`];
+  const key = ratings ? env.INGEST_KEY_AGE_RATINGS : env[`INGEST_KEY_${store.toUpperCase()}`];
   const ticketSecret = env.INGEST_TICKET_SECRET;
-  if (!key || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
+  if (!key || (!ratings && !ticketSecret)) return fail(503, "ingest_disabled", "Ingest is not configured");
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
   const signature = request.headers.get("X-GDA-Signature") ?? "";
   if (!Number.isSafeInteger(timestamp) || Math.abs(time() - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
@@ -498,7 +500,7 @@ export async function handleIngest(
   }
   let text: string;
   try {
-    text = await readBounded(new Response(request.body), MAX_REQUEST_BYTES);
+    text = await readBounded(new Response(request.body), ratings ? 2_048 : MAX_REQUEST_BYTES);
   } catch {
     return fail(413, "too_large", "Body too large");
   }
@@ -519,6 +521,17 @@ export async function handleIngest(
   } catch {
     return fail(400, "bad_body", "Body is not JSON");
   }
+  if (ratings) {
+    const parsed = collectionRequest.safeParse(body);
+    if (!parsed.success) return fail(400, "bad_body", "Invalid rating collector request");
+    const input = parsed.data;
+    if (input.type === "due") return json({ job: await claimRating(env.DB, input.board, now) });
+    const result = await saveRating(env.DB, input.lease, input.facts, now);
+    if (result === "invalid") return fail(400, "bad_body", "Invalid board rating facts");
+    if (result === "expired") return fail(409, "bad_ticket", "Unknown, expired or completed rating job");
+    return json({ recorded: true });
+  }
+  if (!adapter || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
   if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now);
   if (body?.type === "usage") {
     if (!(await recordHomeLineUsage(env.DATA, store, body, now))) {
