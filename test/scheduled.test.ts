@@ -34,7 +34,19 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
   }) as D1Database;
   const scheduledTime = Date.parse("2026-12-03T20:07:00Z");
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
-  await expect(worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue } as WorkerEnv))
+  const data = new Proxy(env.DATA, {
+    get(target, key) {
+      if (key === "list") {
+        return (options?: R2ListOptions) => {
+          expect(options?.prefix).not.toBe("exports/v1/files/");
+          return target.list(options);
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as R2Bucket;
+  await expect(worker.scheduled(controller, { ...env, DB: db, DATA: data, REFRESH_QUEUE: queue } as WorkerEnv))
     .rejects.toThrow("scheduled jobs failed: signup_prune");
 
   expect(sent).toContainEqual({ kind: "global.hourly", hour: Math.floor(scheduledTime / HOUR_MS) * HOUR_MS });

@@ -118,6 +118,10 @@ Record the proof, then run **Test site** with `operation=delete` and the same ke
 
 A rollback to a Worker version before the first SDK release temporarily removes the `/sdk/` routes. The release files stay in R2, and deploying a version that serves those routes restores the pinned npm install URLs.
 
+**Bulk export retention.** CI installs and reads back the enabled `bulk-export-files-v1` rule on the existing `DATA` bucket before uploading the Worker. Give the deploy token `Workers R2 Storage Write` for lifecycle configuration. Only `exports/v1/files/` objects become eligible at three days after upload. R2 normally deletes them within 24 hours of eligibility. Latest markers, raw responses, history archives, image mirrors and SDK artifacts are outside that prefix. Signed downloads expire after 15 minutes.
+
+To roll back the retention change, first restore the Worker version that runs the hourly export pruner and confirm it runs. Then remove only `bulk-export-files-v1` from the bucket through the protected rollout, keeping all other lifecycle rules. A Worker rollback alone leaves bucket configuration in place.
+
 **D1 replica switch.** The protected deploy enables replication after the Worker has pinned key
 lookups to the primary and passed health and Stripe verification. Set the GitHub environment
 variable `D1_READ_REPLICATION` to `disabled`
