@@ -466,6 +466,8 @@ export async function endUnpaidSubscription(
   subscriptionId: string,
   checkoutInvoice: string | null,
   fetcher: typeof fetch = stripeHttp.fetch,
+  /** Runs just before the cancel (the caller holds the session for a person meanwhile). */
+  beforeCancel: () => Promise<void> = async () => {},
 ): Promise<"paid" | "ended" | "reconcile"> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
@@ -489,7 +491,9 @@ export async function endUnpaidSubscription(
   const invoice = checkoutInvoice;
   if (!invoice || !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
   const before = await fetchSubscription(config, subscriptionId, fetcher);
-  if (TERMINAL_STATUSES.has(before.status)) return "ended";
+  // Already ended (say by an earlier delivery whose final read failed): safe to release only
+  // if nothing newer was billed before it ended.
+  if (TERMINAL_STATUSES.has(before.status)) return before.latestInvoice === invoice ? "ended" : "reconcile";
   const status = async () => {
     const current = await call(`invoices/${invoice}`, "GET");
     if (!current.ok) throw upstream();
@@ -507,11 +511,12 @@ export async function endUnpaidSubscription(
   // Billing can move while the void runs (say a proration invoice paid meanwhile): cancel
   // only a subscription that still shows exactly what was checked above.
   const after = await fetchSubscription(config, subscriptionId, fetcher);
-  if (TERMINAL_STATUSES.has(after.status)) return "ended";
+  if (TERMINAL_STATUSES.has(after.status)) return after.latestInvoice === invoice ? "ended" : "reconcile";
   // Voiding a subscription's first invoice can make Stripe mark it active; with the same
   // (now void) invoice still the latest and the same price, nothing else happened.
   const sameStatus = after.status === before.status || after.status === "active";
   if (after.latestInvoice !== invoice || !sameStatus || after.priceId !== before.priceId) return "reconcile";
+  await beforeCancel();
   await call(`subscriptions/${subscriptionId}`, "DELETE");
   const ended = await fetchSubscription(config, subscriptionId, fetcher);
   if (!TERMINAL_STATUSES.has(ended.status)) throw upstream();

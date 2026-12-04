@@ -12,6 +12,7 @@ import {
   createCheckoutSession,
   planForPrice,
   verifyStripeSignature,
+  webhookProofId,
   type BillingConfig,
 } from "../src/billing";
 import { admin, call, createAccount, migrate } from "./helpers";
@@ -286,6 +287,16 @@ describe("POST /v1/billing/webhook", () => {
     subscriptions.set(ids.subscription, { customer: ids.customer, status, price });
     return ids;
   }
+  /** Records this deploy's webhook proof, so Checkout gets past its startup gate. */
+  const proveWebhook = async () =>
+    env.DB.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)")
+      .bind(await webhookProofId(billingConfig(env), env.DEPLOY_ID ?? env.BUILD_COMMIT), new Date().toISOString())
+      .run();
+  /** The error code a Checkout request gets. */
+  const checkoutError = async (key: string) => {
+    const response = await call("/v1/billing/checkout", { key, method: "POST", body: JSON.stringify({ plan: "pro", successUrl: "https://example.com/ok", cancelUrl: "https://example.com/no" }) });
+    return ((await response.json()) as { error?: { code: string } }).error?.code;
+  };
   /** Stripe invoices the subscription for `price` and collects it: active, latest invoice paid. */
   function payFor(subscription: string, price: string) {
     const invoice = `in_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -518,6 +529,39 @@ describe("POST /v1/billing/webhook", () => {
     } finally {
       stripeHttp.fetch = realFake;
     }
+    // Held for a person: no new Checkout, and a later expiry event doesn't release it.
+    await proveWebhook();
+    expect(await checkoutError(created.key)).toBe("checkout_on_hold");
+    expect(await (await sendEvent(evt("checkout.session.expired", { id: sessionId }))).json()).toEqual({ received: true, applied: false });
+    expect(await checkoutError(created.key)).toBe("checkout_on_hold");
+  });
+
+  it("holds a failed Checkout while its cancel is unconfirmed, and releases it once a retry confirms nothing newer was billed", async () => {
+    const created = await createAccount();
+    const ids = stripeSub("past_due", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    const failed = paymentFailed(sessionId, ids);
+    const realFake = stripeHttp.fetch;
+    let canceled = false;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE") canceled = true;
+      else if (canceled && String(input).includes("/subscriptions/")) {
+        canceled = false;
+        return Response.json({ error: {} }, { status: 500 });
+      }
+      return realFake(input, init);
+    }) as typeof fetch;
+    try {
+      expect((await sendEvent(failed)).status).toBe(502);
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
+    expect(subscriptions.get(ids.subscription)?.status).toBe("canceled");
+    await proveWebhook();
+    expect(await checkoutError(created.key)).toBe("checkout_on_hold");
+    // Stripe redelivers the event; the subscription ended with nothing newer billed.
+    expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: true });
+    expect(await env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first("expires_at")).toBe(0);
   });
 
   it("a paid Checkout whose unsettled upgrade is past_due grants only the plan it paid for", async () => {
@@ -737,10 +781,12 @@ describe("POST /v1/billing/webhook", () => {
     } finally {
       stripeHttp.fetch = realFake;
     }
-    expect(await env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first("expires_at")).toBeNull();
-    // Held by an account (linked elsewhere): left to its own subscription events.
+    // The cancel may or may not have happened: the session stays held (-1) meanwhile.
+    expect(await env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first("expires_at")).toBe(-1);
+    // Held by an account (linked elsewhere): left to its own subscription events, and the
+    // held session stays held.
     await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = ? WHERE id = ?").bind(subscription, created.accountId).run();
-    expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: true });
+    expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false });
     expect(subscriptions.get(subscription)?.status).toBe("past_due");
   });
 
