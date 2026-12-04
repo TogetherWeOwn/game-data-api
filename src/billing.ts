@@ -20,7 +20,7 @@ export interface BillingConfig {
   prices: Partial<Record<PlanId, string>>;
   /** The only mode this environment accepts: `live` on production, else `test`. */
   mode?: StripeMode;
-  /** False when the deploy switched billing off (BILLING): no new Checkout. */
+  /** False when the deploy switched billing off (BILLING): no new Stripe sessions. */
   checkout?: boolean;
 }
 
@@ -34,7 +34,7 @@ export function billingConfig(env: WorkerEnv): BillingConfig {
     mode: env.KEY_ENV === "live" ? "live" : "test",
     // Every deploy sets BILLING explicitly (scripts/ci-deploy.sh): Wrangler keeps secrets a
     // deploy leaves out, so removing the Stripe secrets alone would not close Checkout.
-    // Off closes new Checkout only: webhooks keep settling sessions already open and the
+    // Off closes new Checkout and portal sessions. Webhooks keep settling sessions already open and the
     // subscriptions already sold, for as long as the secrets remain.
     checkout: env.BILLING === "on",
     secretKey: env.STRIPE_SECRET_KEY,
@@ -63,8 +63,7 @@ export function checkoutEnabled(config: BillingConfig): boolean {
 }
 
 export function billingPortalEnabled(config: BillingConfig): boolean {
-  return /^bpc_[A-Za-z0-9]+$/.test(config.portalConfiguration ?? "") &&
-    stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
+  return checkoutEnabled(config) && /^bpc_[A-Za-z0-9]+$/.test(config.portalConfiguration ?? "");
 }
 
 /** Create a session using our dedicated configuration, never the Stripe account's default. */
@@ -86,9 +85,10 @@ export async function createBillingPortalSession(
     customer_update?: { enabled?: boolean };
     payment_method_update?: { enabled?: boolean };
     subscription_cancel?: { enabled?: boolean; mode?: string; proration_behavior?: string };
+    subscription_pause?: { enabled?: boolean };
     subscription_update?: { enabled?: boolean };
   };
-  let portalConfig: { id?: unknown; livemode?: unknown; active?: unknown; features?: Features } | null;
+  let portalConfig: { id?: unknown; livemode?: unknown; active?: unknown; features?: Features; login_page?: { enabled?: boolean } } | null;
   try {
     const response = await stripeHttp.fetch(`https://api.stripe.com/v1/billing_portal/configurations/${configuration}`, {
       headers: { Authorization: `Bearer ${config.secretKey}` },
@@ -100,9 +100,11 @@ export async function createBillingPortalSession(
   }
   const features = portalConfig?.features;
   if (portalConfig?.id !== configuration || portalConfig.livemode !== (config.mode === "live") || portalConfig.active !== true ||
+      portalConfig.login_page?.enabled !== false ||
       features?.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
       features.subscription_cancel?.enabled !== true || features.subscription_cancel.mode !== "at_period_end" ||
-      features.subscription_cancel.proration_behavior !== "none" || features.subscription_update?.enabled !== false) {
+      features.subscription_cancel.proration_behavior !== "none" || features.subscription_update?.enabled !== false ||
+      features.subscription_pause?.enabled === true) {
     throw unavailable();
   }
   const session = await stripeRequest(config, "billing_portal/sessions", { customer, configuration, return_url: returnUrl }, crypto.randomUUID(), stripeHttp.fetch);

@@ -1,4 +1,5 @@
 import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
+import { billingManagementAvailable } from "../billing-portal";
 import { statusEnabled } from "../env";
 import { HttpError } from "../http";
 import { openApiDocument } from "../openapi";
@@ -32,7 +33,7 @@ const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Respo
 /** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
-  get("/pricing", async (c) => pricingPage(await pricing(c))),
+  get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env))),
   get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)))),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
   statusRoute("/status", statusPage),

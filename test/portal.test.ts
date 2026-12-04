@@ -120,6 +120,7 @@ describe("Stripe customer portal", () => {
   const verify = `${path}/verify`;
   const configuration = "bpc_testportal";
   const portalEnv = { ...emailDelivery, STRIPE_PORTAL_CONFIGURATION: configuration };
+  const stripeConfiguration = { id: configuration, active: true, livemode: false, login_page: { enabled: false } };
   const features = {
     customer_update: { enabled: false },
     payment_method_update: { enabled: true },
@@ -167,7 +168,7 @@ describe("Stripe customer portal", () => {
       if (String(input).endsWith(`/subscriptions/${subscription}`)) {
         return Response.json({ customer, status, livemode: false, cancel_at_period_end: true, items: { data: [{ price: { id: "price_test_pro" } }] } });
       }
-      if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({ id: configuration, active: true, livemode: false, features });
+      if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({ ...stripeConfiguration, features });
       expect(String(input)).toBe("https://api.stripe.com/v1/billing_portal/sessions");
       expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual({ customer, configuration, return_url: `${origin}/dashboard` });
       portalRequests++;
@@ -210,7 +211,7 @@ describe("Stripe customer portal", () => {
     stripeHttp.fetch = (async (input) => {
       if (String(input).endsWith(`/subscriptions/${subscription}`)) return Response.json({ customer, status: "active", livemode: false });
       if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({
-        id: configuration, active: true, livemode: false, features: { ...features, subscription_cancel: { enabled: true, mode: "immediately", proration_behavior: "none" } },
+        ...stripeConfiguration, features: { ...features, subscription_cancel: { enabled: true, mode: "immediately", proration_behavior: "none" } },
       });
       portalRequests++;
       return Response.json({});
@@ -227,6 +228,34 @@ describe("Stripe customer portal", () => {
     expect((await redeemWith()).status).toBe(503);
     expect(portalRequests).toBe(0);
     expect((await call(path)).status).toBe(503);
+    expect((await call(path, undefined, { ...portalEnv, BILLING: "off" })).status).toBe(503);
+  });
+
+  it.each([
+    ["terminal subscription", { status: "canceled" }, {}, {}, 409, 0],
+    ["different Stripe customer", { customer: "cus_other" }, {}, {}, 409, 0],
+    ["separate Stripe login", {}, { login_page: { enabled: true } }, {}, 503, 0],
+    ["subscription pausing", {}, { features: { ...features, subscription_pause: { enabled: true } } }, {}, 503, 0],
+    ["unexpected session host", {}, {}, { url: "https://billing.stripe.com.example.net/p/session" }, 502, 1],
+  ] as const)("refuses %s", async (_case, subscriptionPatch, configPatch, sessionPatch, status, expectedRequests) => {
+    const { email, customer, subscription } = await subscriber();
+    const { token, browser } = await billingLink(email);
+    let portalRequests = 0;
+    stripeHttp.fetch = (async (input) => {
+      if (String(input).endsWith(`/subscriptions/${subscription}`)) {
+        return Response.json({ customer, status: "active", livemode: false, ...subscriptionPatch });
+      }
+      if (String(input).endsWith(`/configurations/${configuration}`)) {
+        return Response.json({ ...stripeConfiguration, features, ...configPatch });
+      }
+      portalRequests++;
+      return Response.json({ customer, configuration, livemode: false, ...sessionPatch });
+    }) as typeof fetch;
+    const session = await formSession(verify, portalEnv);
+    const reply = await call(verify, post({ token: token! }, session, { Cookie: `${session.cookie}; ${browser}` }), portalEnv);
+    expect(reply.status).toBe(status);
+    expect(portalRequests).toBe(expectedRequests);
+    expect(await reply.text()).not.toContain("Continue to Stripe");
   });
 
   it("answers generically for a free or unknown address and never sends it a billing link", async () => {
@@ -234,6 +263,12 @@ describe("Stripe customer portal", () => {
     await redeem(await requestLink(email));
     expect((await billingLink(email)).token).toBeNull();
     expect((await billingLink(uniqueEmail())).token).toBeNull();
+  });
+
+  it("explains the available billing flow on pricing and keeps cancellation by email in the terms", async () => {
+    expect(await (await call("/pricing")).text()).toContain("to update your payment method, change plans, or cancel your renewal");
+    expect(await (await call("/pricing", undefined, portalEnv)).text()).toContain("choose Manage billing and verify your account email");
+    expect(await (await call("/terms", undefined, portalEnv)).text()).toContain("You may cancel at any time by emailing");
   });
 });
 
