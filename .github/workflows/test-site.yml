@@ -23,6 +23,10 @@ on:
         description: Confirm one signed webhook for a live Steam price drop, then delete the site
         type: boolean
         default: false
+      verify_age_ratings:
+        description: Verify the fixture age-rating workflow, then delete the site
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,10 +60,15 @@ jobs:
           REQUESTED_SHA: ${{ inputs.sha }}
           CLEANUP: ${{ inputs.cleanup_after_smoke }}
           PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
+          AGE_RATING_PROOF: ${{ inputs.verify_age_ratings }}
         run: |
           set -euo pipefail
           [[ "$PRICE_ALERT_PROOF" != true || "$CLEANUP" == true ]] || {
             echo '::error::The price-alert proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$AGE_RATING_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The age-rating proof requires cleanup_after_smoke'
             exit 1
           }
           [[ "$KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
@@ -146,6 +155,14 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: python3 -B .github/scripts/test_site_price_alerts.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify the board age-rating fixtures on workers.dev
+        if: inputs.verify_age_ratings
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_age_ratings.py "$SITE_KEY" "$SITE_URL"
       - name: Delete the site after the proof
         if: always() && inputs.cleanup_after_smoke && steps.deploy.outputs.url != ''
         env:

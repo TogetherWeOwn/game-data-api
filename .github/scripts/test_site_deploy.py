@@ -30,6 +30,7 @@ def worker_secrets(key, staging_seed):
 
     return {
         "INGEST_TICKET_SECRET": derive("ingest-ticket"),
+        "INGEST_KEY_AGE_RATINGS": derive("age-ratings"),
         "IGDB_IMAGE_SIGNING_KEY": derive("image-signing"),
         "ADMIN_TOKEN_SHA256": hashlib.sha256(derive("admin-token").encode()).hexdigest(),
     }
