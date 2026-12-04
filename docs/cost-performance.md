@@ -179,3 +179,93 @@ D1 query log for the 3 hours after it). The local guard measures 2,511,012 → 5
 3. **D1 read replication for keyed reads.** Keyed routes cost ~50 ms over `/v1/plans` from
    Europe (one D1 round trip to the primary). D1's Sessions API with read replicas would serve
    reads from a nearby replica; measure the deals and offers p50 by region first.
+
+## Pass 2 (GDA-COSTPERF, 2026-12-04)
+
+### Production baseline
+
+Cloudflare GraphQL, 02:29–14:19 UTC on December 4. Production health reported `b22ebf3`;
+the code audit and staging baseline used `85ef0ff` from `origin/main`. CPU percentiles
+are for successful invocations. Analytics Engine route percentiles cover gateway overhead
+(authentication and admission). The dataset does not measure handler latency.
+
+| Production signal | Observed |
+|---|---:|
+| Fetch | 243, CPU p50 / p95 3.7 / 15.0 ms |
+| Queue | 6,190 successful, CPU p50 / p95 13.3 / 314.8 ms, wall 2.8 / 34.0 s, 6 disconnected |
+| Cron | 12, CPU p50 / p95 194 / 313 ms, wall 48 / 95 s |
+| D1 | 26.9 M rows read, 5.77 M rows written |
+| R2 | 17,624 HEAD, 41 GET, 10 LIST, 11,245 PUT |
+| Production refresh queue | 42,606 writes, 49,798 reads, 41,876 deletes, 134,280 billable operations |
+| Metered deals | 9 requests, gateway p50 / p95 47 / 197 ms |
+| Metered game catalog search | 3 requests, gateway p50 / p95 28 / 53 ms |
+
+Over 60% of sampled D1 rows read and the largest share of summed query time came from the
+two price-refresh statements beginning `WITH resolved` (16.6 M rows, roughly 20 min of summed
+query duration). The next ingest statement, the `price_check` upsert, read 4.34 M rows. These
+are in the STORES-INGEST lane. The public health summary read 603 k rows across 80 calls and
+already has a 60-second isolate TTL. The former reseller mapping scan did not appear among the
+top queries in this window.
+
+The hourly Worker dispatches six jobs independently. Store scheduling issues up to seven
+archive-marker HEADs per adapter per tick, then checks manifests, canaries and due work.
+Refresh sends pack up to 100 messages and 256 KB into each batch. Global sends two sampling
+slots and one hourly rollup, with at most one send batch per sampling slot. The consumer handles
+up to 10 messages per invocation and two concurrent invocations, with messages handled in
+sequence and individual retries. The R2 aggregate has no object-path breakdown. Producer
+batching reduces calls while the billable operation count follows the messages.
+
+### Changes and measured results
+
+Game searches, lookups, deals, game offers and store price GETs share a bounded one-minute
+Cache API and isolate cache. Keys include the origin, build, plan and the inputs the route
+uses. The gateway authenticates, applies entitlements and charges quota before reuse. Rate
+limit headers and request IDs are generated on every call. Client responses use
+`private, no-store`. Price entries expire at the earliest applicable staleness deadline or
+deal end. The longest cache lifetime is well inside the lifetime of a newly signed image URL.
+
+| SQLite plan in local D1 | Before | After |
+|---|---:|---:|
+| Catalog prefix, 20 results near the end of 10,000 names | Index scan, 9,970 rows | Index range, 20 rows |
+| Steam confirmation, one bucket out of 64 | Store and region seek, 65 rows | Store, region and bucket seek, 3 rows |
+
+The catalog prefix uses explicit bounds on the existing NOCASE `games_name_search` index.
+The confirmation query includes the third primary-key column when the store has no HOT
+listing pages. Deal candidates still seek their partial indexes, and bounded price-history
+reads use the snapshot primary key. Both fixes use existing indexes.
+
+| GET route | Staging before, p50 / p95 | Local warm before → after, p50 / p95 |
+|---|---:|---:|
+| `/v1/games?q=…` | Internal key required | 2 / 10 → <1 / 1 ms |
+| `/v1/games/external/steam/730` | 149 / 365 ms | 1 / 4 → <1 / 1 ms |
+| `/v1/deals?limit=50` | 717 / 1,218 ms | 1 / 2 → <1 / 1 ms |
+| `/v1/prices/steam?region=us&limit=100` | 192 / 372 ms | 4 / 9 → <1 / 1 ms |
+| `/v1/prices/steam/730?region=us` | 169 / 286 ms | 2 / 10 → <1 / 1 ms |
+| `/v1/games/{id}/prices?region=us` | 190 / 247 ms | 1 / 4 → <1 / 1 ms |
+| `/v1/prices/steam/730/history?region=us` | 140 / 182 ms | 1 / 3 → <1 / 1 ms |
+
+Staging had 15 sequential TTFB samples per route in multiple European Cloudflare locations.
+Local Workers had 40 warm response samples per route, after five warm-ups, on the same
+synthetic catalog with 150 current Steam prices. The clock resolves to whole milliseconds.
+Local cache misses also paid Cache API overhead, for example 11 / 20 ms for catalog search and
+6 / 11 ms for the Steam listing. A local test served a Cache API hit after resetting isolate
+state and exercised unauthorized, wrong-plan and exhausted-quota requests against that entry.
+Use the staging deployment of this PR to measure actual `X-Read-Cache` hit rates and latency
+on `workers.dev`. Cloudflare documents full Cache API support on custom domains.
+[Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
+
+### Monthly cost estimate
+
+If the observed production workload repeated for 30 days, it would consume about 393 k Worker
+invocations, 38.8 M CPU-ms, 1.64 B D1 rows read, 351 M D1 rows written, 8.17 M Queue operations,
+685 k R2 Class A operations and 1.07 M Class B operations. Using the full account allowances
+for this estimate gives about **$309/month** before and after the read-path change. That is
+the $5 Workers base, $301 for D1 write overage, $2.87 for Queue overage and $0.18 for CPU
+overage, before storage or shared-account consumption. The window includes heavy refresh and
+catalog activity, so this is a run-rate scenario. Cache hits eliminate handler D1 reads and
+the two query changes save rows on misses. The measured volume is well within the D1 read
+allowance, so neither changes this bill estimate at the shown traffic.
+[Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) ·
+[D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) ·
+[Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/) ·
+[R2 pricing](https://developers.cloudflare.com/r2/pricing/)

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { call, createAccount, migrate } from "./helpers";
-import { bucketCheckKey, bucketOf, DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { bucketCheckKey, bucketOf, DAY_MS, HOUR_MS, STALE_AFTER_MS } from "../src/prices/engine";
 import { WINDOWS } from "../src/prices/lows";
 import { BATCH_IDS_MAX, priceHandlers } from "../src/prices/read";
 
@@ -189,6 +189,32 @@ describe("batch current prices", () => {
     expect(body.items[0].prices).toHaveLength(1);
     const [, , history] = batches[0].rowsRead;
     expect(history).toBeLessThan(20);
+  });
+
+  it("seeks the applicable Steam check bucket without reading the whole region", async () => {
+    await Promise.all(Array.from({ length: 64 }, (_, index) => check("steam", "us", `unrelated:${index}`, {})));
+    const { batches } = await handled("/v1/prices/steam?ids=9100002&region=us");
+    expect(batches[0].rowsRead[1]).toBeLessThan(10);
+  });
+
+  it("stops serving cached amounts when the price confirmation expires", async () => {
+    const boundary = now + STALE_AFTER_MS;
+    await track("9100120", "us", "USD", [{ at: now, initial: 1000, final: 500 }]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(boundary - 10_000);
+    try {
+      const path = "/v1/prices/steam/9100120?region=us";
+      const first = await get(path);
+      expect(first.headers.get("X-Read-Cache")).toBe("miss");
+      expect(await first.json()).toMatchObject({ prices: [{ status: "priced" }] });
+      clock.mockReturnValue(boundary);
+      const hit = await get(path);
+      expect(hit.headers.get("X-Read-Cache")).toBe("isolate");
+      expect(await hit.json()).toMatchObject({ prices: [{ status: "priced" }] });
+      clock.mockReturnValue(boundary + 1);
+      expect(await (await get(path)).json()).toMatchObject({ prices: [{ status: "stale", price: null }] });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("serves explicit checked times, staleness and an exact low", async () => {

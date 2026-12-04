@@ -1,8 +1,8 @@
 import { isGameId } from "../catalog/routes";
 import { HttpError, json, readJsonObject } from "../http";
-import { BATCH_IDS_MAX } from "../prices/read";
+import { BATCH_IDS_MAX, earliestPriceExpiry } from "../prices/read";
+import { cachedRead, readParams } from "../read-cache";
 import type { Route, RouteContext } from "../routes";
-import { cached, cacheKey } from "./cache";
 import { listDeals } from "./deals";
 import { pricesForGames, resolveGames, type ResolvedGame } from "./game";
 import { adapterFor } from "../prices/engine";
@@ -22,13 +22,12 @@ async function gamePrices(c: RouteContext): Promise<Response> {
   if (!isGameId(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
   const region = parseRegion(c.url.searchParams.get("region"));
   const now = Date.now();
-  const body = await cached(cacheKey(`/v1/games/${id}/prices`, new URLSearchParams(region === null ? {} : { region })), now, async () => {
+  return cachedRead(c, ["game-prices", id, region], now, async () => {
     const game = (await resolveGames(c.env.DB, [id])).get(id);
     if (game === undefined) throw new HttpError(404, "game_not_found", "Game not found");
     const [prices] = await pricesForGames(c.env, [game], region, now);
-    return { data: { ...prices, region } };
+    return { body: { data: { ...prices, region } }, expiresAt: earliestPriceExpiry(prices.offers) };
   });
-  return json(body);
 }
 
 /**
@@ -80,14 +79,11 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
   });
 }
 
-const DEAL_PARAMS = new Set(["store", "region", "currency", "min_discount", "max_price", "sort", "limit", "cursor"]);
+const DEAL_PARAMS = ["store", "region", "currency", "min_discount", "max_price", "sort", "limit", "cursor"] as const;
 
 async function deals(c: RouteContext): Promise<Response> {
   const now = Date.now();
-  // Parameters the handler ignores must not split the cache.
-  const known = new URLSearchParams([...c.url.searchParams].filter(([name]) => DEAL_PARAMS.has(name)));
-  const page = await cached(cacheKey("/v1/deals", known), now, () => listDeals(c.env, c.url, now), (result) => result.expiresAt);
-  return json(page.body);
+  return cachedRead(c, ["deals", ...readParams(c.url, DEAL_PARAMS)], now, () => listDeals(c.env, c.url, now));
 }
 
 export const offerRoutes: Route[] = [

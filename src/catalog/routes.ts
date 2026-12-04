@@ -1,9 +1,11 @@
-import { HttpError, json } from "../http";
+import { HttpError } from "../http";
 import { isIgdbImageId } from "../images/model";
 import { createImageUrlSigner, type ImageUrlSigner } from "../images/signing";
+import { sha256Hex } from "../keys";
+import { cachedRead } from "../read-cache";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution } from "./attribution";
-import { isProvider, normalizeExternalId } from "./model";
+import { isProvider, normalizeExternalId, searchName } from "./model";
 import { getGame, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
 const storeAttribution = {
@@ -57,6 +59,14 @@ function imageSigner(c: RouteContext): Promise<ImageUrlSigner | null> {
   return createImageUrlSigner(c.env.IGDB_IMAGE_SIGNING_KEY, c.url.origin);
 }
 
+let imageKeyVersion: { key: string; fingerprint: string } | undefined;
+
+async function imageVersion(key: string | undefined): Promise<string | null> {
+  if (!key) return null;
+  if (imageKeyVersion?.key !== key) imageKeyVersion = { key, fingerprint: await sha256Hex(key) };
+  return imageKeyVersion.fingerprint;
+}
+
 function displayRequested(c: RouteContext): boolean {
   const view = c.url.searchParams.get("view");
   if (view === null || view === "mapping") return false;
@@ -67,17 +77,20 @@ function displayRequested(c: RouteContext): boolean {
 
 async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
   const display = displayRequested(c);
-  const game = await getGame(c.env.DB, selector);
-  if (!game) throw new HttpError(404, "game_not_found", "Game not found");
-  if ("slug" in selector && selector.slug !== game.slug) {
-    const suffix = display ? "?view=display" : "";
-    // Store associations can change when IGDB corrects a mapping.
-    return new Response(null, {
-      status: 307,
-      headers: { Location: `/v1/games/slug/${game.slug}${suffix}`, "Cache-Control": "no-store" },
-    });
-  }
-  return json({ data: await gameView(game, display, display ? await imageSigner(c) : null) });
+  const image = display ? await imageVersion(c.env.IGDB_IMAGE_SIGNING_KEY) : null;
+  return cachedRead(c, ["game", selector, display, image], Date.now(), async () => {
+    const game = await getGame(c.env.DB, selector);
+    if (!game) throw new HttpError(404, "game_not_found", "Game not found");
+    if ("slug" in selector && selector.slug !== game.slug) {
+      const suffix = display ? "?view=display" : "";
+      // Store associations can change when IGDB corrects a mapping.
+      return new Response(null, {
+        status: 307,
+        headers: { Location: `/v1/games/slug/${game.slug}${suffix}`, "Cache-Control": "no-store" },
+      });
+    }
+    return { body: { data: await gameView(game, display, display ? await imageSigner(c) : null) } };
+  });
 }
 
 async function search(c: RouteContext): Promise<Response> {
@@ -87,9 +100,12 @@ async function search(c: RouteContext): Promise<Response> {
   if (!/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) {
     throw new HttpError(400, "invalid_limit", "limit must be an integer from 1 to 50");
   }
-  const games = await searchGames(c.env.DB, q, Number(limit));
-  const signImage = await imageSigner(c);
-  return json({ data: await Promise.all(games.map((game) => gameView(game, true, signImage))) });
+  const image = await imageVersion(c.env.IGDB_IMAGE_SIGNING_KEY);
+  return cachedRead(c, ["games", searchName(q), limit, image], Date.now(), async () => {
+    const games = await searchGames(c.env.DB, q, Number(limit));
+    const signImage = await imageSigner(c);
+    return { body: { data: await Promise.all(games.map((game) => gameView(game, true, signImage))) } };
+  });
 }
 
 export const catalogRoutes: Route[] = [

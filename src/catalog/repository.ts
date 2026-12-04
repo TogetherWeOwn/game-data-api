@@ -298,12 +298,28 @@ export async function getGame(db: D1Database, selector: Selector): Promise<Catal
   return game ? decodeGame(game) : null;
 }
 
+/** Upper bound for normalized prefixes in SQLite NOCASE order. */
+function afterPrefix(prefix: string): string | null {
+  const characters = Array.from(prefix);
+  while (characters.length > 0) {
+    const last = characters.pop()!.codePointAt(0)!;
+    if (last < 0x10ffff) return characters.join("") + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
+  }
+  return null;
+}
+
 export async function searchGames(db: D1Database, query: string, limit: number): Promise<CatalogGame[]> {
-  const prefix = searchName(query).replace(/[\\_%]/g, "\\$&") + "%";
+  const name = searchName(query);
+  const prefix = name.replace(/[\\_%]/g, "\\$&") + "%";
+  // Writers store normalized lowercase names. Explicit bounds seek the existing NOCASE index
+  // even when D1 plans a bound LIKE as a scan. LIKE stops at NUL, so bound only its literal prefix.
+  const lower = name.split("\0", 1)[0];
+  const upper = afterPrefix(lower);
   const { results } = await db.prepare(`
     SELECT ${withMappings} FROM games AS canonical
-    WHERE merged_into IS NULL AND search_name LIKE ? ESCAPE '\\'
-    ORDER BY search_name, id LIMIT ?
-  `).bind(prefix, limit).all<GameResult>();
+    WHERE merged_into IS NULL AND search_name >= ?1 ${upper === null ? "" : "AND search_name < ?4"}
+      AND search_name LIKE ?2 ESCAPE '\\'
+    ORDER BY search_name, id LIMIT ?3
+  `).bind(lower, prefix, limit, ...(upper === null ? [] : [upper])).all<GameResult>();
   return results.map(decodeGame);
 }
