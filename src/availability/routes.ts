@@ -2,7 +2,7 @@ import { isGameId } from "../catalog/routes";
 import { HttpError, json } from "../http";
 import { offersFor, readOffers, resolveGames } from "../offers/game";
 import { storeName } from "../offers/stores";
-import { STALE_AFTER_MS } from "../prices/engine";
+import { DAY_MS, STALE_AFTER_MS } from "../prices/engine";
 import type { ProductPrice } from "../prices/read";
 import { steamAdapter } from "../prices/steam";
 import type { Route, RouteContext } from "../routes";
@@ -12,6 +12,9 @@ import { MARKETS, PLATFORMS, STORES } from "./model";
 type Store = (typeof STORES)[number];
 type Market = (typeof MARKETS)[number];
 type Platform = (typeof PLATFORMS)[number];
+
+// Price refreshes confirm purchase for the product. Platform evidence is reviewed separately.
+const PLATFORM_EVIDENCE_MAX_AGE_MS = 30 * DAY_MS;
 
 interface Evidence {
   store: Store;
@@ -93,7 +96,7 @@ function status(row: Evidence, price: ProductPrice | undefined, now: number) {
       ? Date.parse(row.release_time) : Infinity;
     return now < release && now - row.checked_at <= STALE_AFTER_MS ? "upcoming" : "unknown";
   }
-  return priced ? "available" : "unknown";
+  return priced && now - row.checked_at <= PLATFORM_EVIDENCE_MAX_AGE_MS ? "available" : "unknown";
 }
 
 function availabilityView(row: Evidence, price: ProductPrice | undefined, now: number) {

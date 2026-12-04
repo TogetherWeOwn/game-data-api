@@ -21,6 +21,7 @@ WITH fixture(store, namespace, product_id, market, platform, observation, age, r
     ('steam', 'app', '409810001', 'us', 'macos', 'upcoming', 0, NULL, '2099-10-30T20:30:00-07:00', '1805431065307946'),
     ('steam', 'app', '409810001', 'jp', 'macos', 'upcoming', 0, '2099-10-31', NULL, NULL),
     ('steam', 'app', '409810001', 'gb', 'macos', 'upcoming', 0, NULL, '2099-10-31T02:30:00+00:00', NULL),
+    ('steam', 'app', '409810001', 'gb', 'windows', 'listed', 2678400, NULL, NULL, NULL),
     ('steam', 'app', '409810001', 'jp', 'windows', 'upcoming', 0, NULL, '2000-10-31T08:30:00+09:00', NULL),
     ('steam', 'app', '409810001', 'ca', 'windows', 'delisted', 0, NULL, NULL, NULL),
     ('steam', 'app', '409810001', 'de', 'windows', 'listed', 0, NULL, NULL, NULL),
@@ -38,6 +39,7 @@ WITH fixture(store, product_id, region, amount, age, route, sellable) AS (
   VALUES
     ('steam', '409810001', 'us', 0, 0, 'store_api', 1),
     ('steam', '409810001', 'br', 500, 0, 'affiliate_feed', 1),
+    ('steam', '409810001', 'gb', 500, 0, 'store_api', 1),
     ('steam', '409810003', 'us', 500, 0, 'store_api', 1),
     ('xbox', 'ABC123456789', 'us', 700, 0, 'store_api', 1)
 )

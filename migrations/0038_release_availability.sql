@@ -55,4 +55,4 @@ VALUES
   ('xbox', 'product', 'BX3M8L83BBRW', 'us', 'xbox-one', 'listed', unixepoch('2026-12-04T23:19:00Z') * 1000, NULL),
   ('xbox', 'product', 'BX3M8L83BBRW', 'us', 'xbox-series', 'listed', unixepoch('2026-12-04T23:19:00Z') * 1000, NULL);
 
-INSERT INTO schema_version (version) VALUES (36);
+INSERT INTO schema_version (version) VALUES (38);

@@ -58,6 +58,7 @@ it("projects only attributed facts, including precision, offsets and different r
       { product: steam, market: "de", platform: "windows", status: "unknown", checked_at, source: steamSource("de"), release: null },
       { product: steam, market: "gb", platform: "macos", status: "upcoming", checked_at, source: steamSource("gb"),
         release: { time: "2099-10-31T02:30:00+00:00", source: { kind: "store", ...steamSource("gb") } } },
+      { product: steam, market: "gb", platform: "windows", status: "unknown", checked_at, source: steamSource("gb"), release: null },
       { product: steam, market: "jp", platform: "macos", status: "upcoming", checked_at, source: steamSource("jp"),
         release: { date: "2099-10-31", source: { kind: "store", ...steamSource("jp") } } },
       { product: steam, market: "jp", platform: "windows", status: "unknown", checked_at, source: steamSource("jp"),
