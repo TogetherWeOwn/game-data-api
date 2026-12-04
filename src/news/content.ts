@@ -35,8 +35,8 @@ export function overlaps(summary: string, text: string): boolean {
 
 const explicitReservation = /\b(?:text and data mining|(?:ai|model) training|tdm)\s+(?:is\s+|are\s+)?(?:expressly\s+)?(?:prohibited|forbidden|reserved|not (?:allowed|permitted))\b|\breserv(?:e|es|ed)\s+(?:all\s+)?(?:rights|permission)\s+(?:for|to|over)\s+(?:text and data mining|tdm|(?:ai|model) training)\b/i;
 
-const rightsTopic = /\b(?:tdm|text (?:and )?data mining|(?:ai|artificial intelligence|machine learning|model) training|train(?:ing)? (?:ai|artificial intelligence|machine learning|(?:the |any )?models?))\b/g;
-const restriction = /\b(?:reserv(?:e|es|ed|ation)|opt(?:ed|s)? out|prohibit(?:s|ed|ion)?|forbid(?:s|den)?|no permission|without permission|not (?:allowed|permitted|authori[sz]ed)|(?:may|must|shall|do|should) not|cannot|(?:can|don|doesn|isn|aren|won|mustn|shouldn) t)\b/;
+const rightsTopic = /\b(?:tdm|data mining|generative ai|artificial intelligence|machine learning|llms?|(?:ai|model) training|ai use|train(?:ing)? (?:ai|(?:the |any )?models?))\b/g;
+const restriction = /\b(?:reserv(?:e|es|ed|ation)|opt(?:ed|s)? out|prohibit(?:s|ed|ion)?|forbid(?:s|den)?|exclud(?:e|es|ed)|unauthori[sz]ed|no|without permission|not (?:for|licensed|allowed|permitted|authori[sz]ed)|(?:may|must|shall|do|should) not|cannot|(?:can|don|doesn|isn|aren|won|mustn|shouldn) t)\b/;
 
 export function textRights(value: string): Rights {
   const normalized = words(value).join(" ");

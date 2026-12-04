@@ -195,6 +195,16 @@ describe("Steam news poll replay", () => {
       "AI training: prohibited.",
       "We reserve the right to opt out of text and data mining.",
       "Please don’t use this for AI training.",
+      "No AI training.",
+      "Not for AI training or text and data mining.",
+      "Not licensed for AI training.",
+      "Use of this content to train generative AI models is prohibited.",
+      "You are not allowed to use this for machine learning.",
+      "Do not use this content for generative AI.",
+      "Data mining of this page is prohibited.",
+      "Using this content to train AI is not allowed.",
+      "Unauthorized use for AI training is not permitted.",
+      "Exclude this page from LLM use.",
     ].map(notice => ({ name: notice, rssRead: () => response(rss(item(notice + " " + BODY))), apiRead: undefined })),
     { name: "camel-case API opt-out", rssRead: () => response(), apiRead: () => json(api([jsonRow({ tdmReservation: 1 })])) },
     { name: "unresolved reservation namespace", rssRead: () => response(rss(item(BODY, '<x:reservation xmlns:x="https://example.test/rights">1</x:reservation>'))), apiRead: undefined },
@@ -238,6 +248,7 @@ describe("Steam news poll replay", () => {
     expect(apiRead).toHaveBeenCalledTimes(2);
     expect((await getItems()).results[0]).toMatchObject({ rights: "clear", body_hash: "a".repeat(64) });
     expect(h.digest.mock.calls).toEqual([[body]]);
+    expect(h.classify.mock.calls).toEqual([[title, body]]);
   });
 
   it("rejects unconfirmed press at a first-party permalink before digest or persistence", async () => {
