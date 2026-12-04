@@ -70,4 +70,10 @@ BEGIN
   SELECT RAISE(IGNORE);
 END;
 
+CREATE TRIGGER steam_news_block_removed_alias BEFORE INSERT ON steam_news_aliases
+WHEN EXISTS (SELECT 1 FROM steam_news_tombstone_aliases WHERE appid = NEW.appid AND api_gid = NEW.api_gid)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
+
 INSERT INTO schema_version (version) VALUES (33);
