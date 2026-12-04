@@ -1,10 +1,11 @@
 import { titleHint } from "../catalog-map";
-import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region } from "../../prices/types";
+import type { CanaryResult, CatalogHint, ListingAdapter, ListingParse, OfferMeta, PlanEntry, PricedOffer, Region } from "../../prices/types";
 import { parseEaGameDetail, parseEaListing } from "./parse";
 import {
   EA_PRODUCT_ID,
   EA_REGIONS,
   eaDetailRequest,
+  eaGameId,
   eaListingPage,
   eaListingPlan,
   eaProductUrl,
@@ -30,6 +31,15 @@ export {
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
+
+function eaCatalogHint(productId: string, meta: OfferMeta | undefined): CatalogHint | null {
+  // EA's /game/alchemy identifies PopCap as the developer. The catalog also has unrelated games
+  // named Alchemy. Use the PopCap record for EA's game and editions, including the Standard SKU.
+  if ((meta?.kind === "game" || meta?.kind === "edition") && eaGameId(productId) === "alchemy/alchemy") {
+    return { productId, igdbId: "3754" };
+  }
+  return titleHint(productId, meta);
+}
 
 /** Any EA page: a game detail entry (from a recheck `next`) or a listing page. */
 export function parseEaPage(body: string, region: Region, entry: PlanEntry): ListingParse {
@@ -119,8 +129,7 @@ export function createEaAdapter(options: { regions?: readonly Region[] } = {}): 
     productIdPattern: EA_PRODUCT_ID,
     productUrl: (productId) => eaProductUrl(productId),
     canary: (read) => eaCanary(read),
-    // Titles are the only evidence (src/stores/catalog-map.ts).
-    catalogHint: titleHint,
+    catalogHint: eaCatalogHint,
   };
 }
 
