@@ -118,26 +118,37 @@ async function intake(db: D1Database, body: Record<string, unknown>, now: number
 async function complete(db: D1Database, id: string, body: Record<string, unknown>, now: number) {
   const operator = requiredReference(body.completed_by, "completed_by");
   const verification = requiredReference(body.verification_ref, "verification_ref");
+  const prior = await getCase(db, id);
+  const supplied = body.verified_source_url === undefined ? null : parseTarget(body.verified_source_url, prior.appid).event;
+  if (body.verified_source_url !== undefined && supplied === null) {
+    throw new HttpError(400, "invalid_news_url", "verified_source_url must be the canonical Steam post URL");
+  }
   const [escalation] = await db.batch<Pick<Takedown, "id">>([
     db.prepare(`${markEscalation} AND id = ?2 RETURNING id`).bind(now, id),
     db.prepare(`
       WITH target AS (
-        SELECT coalesce(c.event_id, a.event_id, t.event_id) AS event_id
+        SELECT coalesce(c.event_id, a.event_id, t.event_id, ?5) AS event_id
         FROM steam_news_takedowns c
         LEFT JOIN steam_news_aliases a ON a.appid = c.appid AND a.api_gid = c.requested_gid
         LEFT JOIN steam_news_tombstone_aliases t ON t.appid = c.appid AND t.api_gid = c.requested_gid
-        WHERE c.id = ?1
+        WHERE c.id = ?1 AND (?5 IS NULL OR coalesce(c.event_id, a.event_id, t.event_id, ?5) = ?5)
       )
       UPDATE steam_news_takedowns SET event_id = (SELECT event_id FROM target),
         completed_at = max(recorded_at, ?2), completed_by = ?3, verification_ref = ?4
       WHERE id = ?1 AND completed_at IS NULL AND (SELECT event_id FROM target) IS NOT NULL
-    `).bind(id, now, operator, verification),
+    `).bind(id, now, operator, verification, supplied),
     ...invalidateNews(db, { caseId: id }),
+    db.prepare(`
+      INSERT INTO steam_news_tombstone_aliases (appid, api_gid, event_id)
+      SELECT appid, requested_gid, event_id FROM steam_news_takedowns
+      WHERE id = ?1 AND completed_at IS NOT NULL AND requested_gid IS NOT NULL
+      ON CONFLICT(appid, api_gid) DO NOTHING
+    `).bind(id),
   ]);
   logEscalations(escalation.results);
   const row = await getCase(db, id);
   if (row.completed_at === null) {
-    throw new HttpError(409, "unknown_news_alias", "The alias is unknown. Verify the app's official post URL before removing content.");
+    throw new HttpError(409, "unresolved_news_target", "Verify the alias and provide its matching canonical Steam post URL.");
   }
   return json({ data: await caseDetail(db, row) });
 }
