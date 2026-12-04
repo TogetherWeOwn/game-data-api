@@ -462,6 +462,33 @@ describe("POST /v1/billing/webhook", () => {
     expect((await account(created.accountId)).plan).toBe("pro");
   });
 
+  it("a replayed Checkout completion during dunning never revokes a paid upgrade", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    await sendEvent(completed(sessionId, customer, subscription));
+    // The customer upgrades to Pro and pays; later a Pro renewal fails.
+    subscriptions.set(subscription, { customer, status: "active", price: "price_test_pro" });
+    await sendEvent(subEvent("customer.subscription.updated", subscription));
+    subscriptions.set(subscription, { customer, status: "past_due", price: "price_test_pro" });
+    // Stripe redelivers the original completion under a new event id.
+    expect(await (await sendEvent(completed(sessionId, customer, subscription))).json()).toEqual({ received: true, applied: false, reason: "already_linked" });
+    expect((await account(created.accountId)).plan).toBe("pro");
+  });
+
+  it("refuses an admin plan edit on an account its Stripe subscription bills, but allows other edits", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_pro");
+    await sendEvent(completed(await session(created.accountId, "pro"), customer, subscription));
+    const edit = await admin(`/v1/admin/accounts/${created.accountId}`, "PATCH", { plan: "free" });
+    expect(edit.status).toBe(409);
+    expect(((await edit.json()) as { error: { code: string } }).error.code).toBe("plan_managed_by_billing");
+    expect((await admin(`/v1/admin/accounts/${created.accountId}`, "PATCH", { plan: "pro", monthlyQuota: 5 })).status).toBe(200);
+    // Unbilled accounts keep admin plan control.
+    const unbilled = await createAccount();
+    expect((await admin(`/v1/admin/accounts/${unbilled.accountId}`, "PATCH", { plan: "starter" })).status).toBe(200);
+  });
+
   it("an unpaid subscription drops to Free but stays linked, so paying it later restores the plan", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_test_pro");

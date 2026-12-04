@@ -314,10 +314,12 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   const accessNow = async () => {
     const subscription = await fetchSubscription(config, subscriptionId);
     const sold = session && subscription.priceId === session.price_id ? session.plan : await retiredPlan(db, subscription.priceId);
-    // While handling a Checkout, a price change whose charge hasn't settled (past_due)
+    // While a Checkout first links, a price change whose charge hasn't settled (past_due)
     // grants only the plan this Checkout paid for; the change applies once Stripe shows it
-    // paid (active), through the subscription's own events.
-    const unsettledChange = session !== null && subscription.status === "past_due" && subscription.priceId !== session.price_id;
+    // paid (active), through the subscription's own events. A replay of an already linked
+    // session reconciles against the subscription like any other event.
+    const unsettledChange =
+      session !== null && !session.completed_at && subscription.status === "past_due" && subscription.priceId !== session.price_id;
     const access = unsettledChange ? { plan: session.plan, ended: false } : accessFor(config, subscription, sold);
     if (!access && ["active", "trialing", "past_due"].includes(subscription.status)) {
       console.error({ code: "billing_unmapped_price", priceId: subscription.priceId });
