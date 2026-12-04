@@ -282,6 +282,16 @@ describe("ingest pages (Epic)", () => {
     // answer with the same follow-up tickets, and writes nothing again.
     const retry = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
     expect(retry).toMatchObject({ status: 200, body: reply.body });
+    const confirmations = await env.DATA.list({ prefix: "history/epic/2026/12/02/confirmations/us/" });
+    expect(confirmations.objects).toHaveLength(1);
+    const confirmation = await env.DATA.get(confirmations.objects[0].key);
+    expect(await confirmation?.json()).toMatchObject({
+      fetchedAt: t0 + HOUR_MS,
+      fetchStep: "home_proxy",
+      sourceRoute: "store_api",
+      notModifiedReads: 0,
+      productIds: expect.arrayContaining(["0".repeat(32)]),
+    });
   });
 
   it("frees the ticket after a transient failure and fails a short page", async () => {

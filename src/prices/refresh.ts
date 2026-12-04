@@ -1,9 +1,11 @@
 import type { WorkerEnv } from "../env";
+import { archiveConfirmation } from "./archive";
+import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
-import { FetchFailure, MissingRelayBody, type BatchAdapter, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
+import { FetchFailure, MissingRelayBody, type BatchAdapter, type FetchStep, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
 
-export type Fetcher = (url: string) => Promise<Response>;
+export type Fetcher = (url: string, conditional?: Validators) => Promise<Response>;
 
 const FETCH_TIMEOUT_MS = 20_000;
 /** Below this share of parseable entries a batch is treated as a block, not as price data. */
@@ -48,9 +50,9 @@ export function nestsDeeperThan(text: string, max: number): boolean {
   return false;
 }
 
-export const defaultFetcher: Fetcher = (url) =>
+export const defaultFetcher: Fetcher = (url, conditional) =>
   fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+    headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...conditional },
     // A redirect never takes a read off the store's origin; it is classified below.
     redirect: "manual",
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -91,15 +93,10 @@ export async function readBounded(response: Response, limit: number): Promise<st
   return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
-/**
- * Reads a store response. Blocks (403, 429, any 5xx, a redirect, a non-JSON page, a timeout, a
- * dropped connection or body) back the whole store off; other 4xx statuses and oversized bodies
- * fail only this read.
- */
-export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
-  let response: Response;
+/** Classifies network errors consistently for batch, listing and collector reads. */
+export async function fetchStoreResponse(get: () => Promise<Response>): Promise<Response> {
   try {
-    response = await fetcher(url);
+    return await get();
   } catch (error) {
     if (error instanceof MissingRelayBody) {
       throw error;
@@ -108,6 +105,14 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: numbe
     // off instead of every queued bucket retrying into it.
     throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);
   }
+}
+
+export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
+  return readStoreJson(await fetchStoreResponse(() => fetcher(url)), limit);
+}
+
+/** A block or invalid JSON backs off the store; other 4xx and oversized bodies fail only this read. */
+export async function readStoreJson(response: Response, limit = MAX_BODY_BYTES): Promise<string> {
   if (response.status !== 200) {
     await response.body?.cancel();
     const blocked =
@@ -426,6 +431,10 @@ export interface ApplyInput {
    */
   requireOpenGate?: boolean;
   rawResponses: readonly { url: string; body: string }[];
+  /** The transport that captured this observation, including relayed listings that only confirm. */
+  observationFetchStep?: FetchStep;
+  /** Number of upstream 304 responses used to validate this observation. */
+  notModifiedReads?: number;
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
   fetchedAt: number;
@@ -476,16 +485,18 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const after = input.after ?? [];
   const statements: D1PreparedStatement[] = [...before];
   const groups = priceGroups(offers);
-  if (groups.length > 0) {
-    // Content-addressed raw archive: the key is the digest of exactly the stored bytes, so a key
-    // never changes content and an identical response is stored once.
-    const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
+  // The key is the digest of the stored bytes. Repeated reads can point to the same evidence.
+  const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
+  const ensureSource = async () => {
     if ((await env.DATA.head(sourceRef)) === null) {
       await env.DATA.put(sourceRef, JSON.stringify(input.rawResponses), {
         httpMetadata: { contentType: "application/json" },
         customMetadata: { store: adapter.store, region: input.region, firstFetchedAt: String(input.fetchedAt) },
       });
     }
+  };
+  if (groups.length > 0) {
+    await ensureSource();
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     for (const group of groups) {
@@ -506,6 +517,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       );
     }
   }
+  const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
   const recordCheck = input.recordCheck !== false;
   if (recordCheck) statements.push(
     db
@@ -516,7 +528,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         input.checkKey,
         input.fetchedAt,
         input.bodyHash,
-        JSON.stringify(input.confirmedIds ?? offers.map((offer) => offer.productId)),
+        JSON.stringify(confirmedIds),
         JSON.stringify(input.unconfirmedIds),
       ),
   );
@@ -552,6 +564,26 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     result.changes += changed.size;
     for (const offer of groups[index]) {
       if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
+    }
+  }
+  if (result.checkRowsWritten > 0 && confirmedIds.length > 0 && input.rawResponses.length > 0) {
+    // Rejected entries can retain an earlier confirmation in D1 but have no evidence today.
+    try {
+      await archiveConfirmation(env.DATA, {
+        store: adapter.store,
+        region: input.region,
+        checkKey: input.checkKey,
+        fetchedAt: input.fetchedAt,
+        productIds: confirmedIds,
+        sourceRoute: adapter.route,
+        fetchStep: input.observationFetchStep ?? adapter.fetchStep,
+        apiSellable: adapter.apiSellable,
+        sourceRef,
+        notModifiedReads: input.notModifiedReads ?? 0,
+      }, groups.length === 0 ? ensureSource : undefined);
+    } catch {
+      // The next successful read can retry the archive. The price and its check have committed.
+      console.warn({ event: "price_heartbeat_archive_failed", store: adapter.store, region: input.region });
     }
   }
   return result;
@@ -591,15 +623,27 @@ export async function refreshBucket(
   const chunks = chunk(message.productIds, adapter.maxBatch);
   const fetched: { url: string; body: string }[] = [];
   let budget = MAX_BUCKET_BYTES;
+  let lastFetchedAt: number | undefined;
+  let notModifiedReads = 0;
   try {
     for (const productIds of chunks) {
       const url = adapter.batchUrl(productIds, region);
       outcome.storeCalls += 1;
       // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
-      const body = await fetchStoreBody(fetcher, url, Math.min(MAX_BATCH_READ_BYTES, budget));
+      const limit = Math.min(MAX_BATCH_READ_BYTES, budget);
+      const read = isKeyedSteamWebApi(url)
+        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now(), notModifiedReads: 0 }
+        : await readConditionalGet(
+            env.DATA, adapter.store, region.code, url, new Headers(),
+            (conditional) => fetchStoreResponse(() => fetcher(url, conditional)),
+            (response) => readStoreJson(response, limit),
+            now,
+          );
       // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
-      budget -= body.length;
-      fetched.push({ url, body });
+      budget -= read.body.length;
+      fetched.push({ url, body: read.body });
+      lastFetchedAt = read.fetchedAt;
+      notModifiedReads += read.notModifiedReads;
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {
@@ -612,7 +656,7 @@ export async function refreshBucket(
     }
     throw error;
   }
-  const fetchedAt = now();
+  const fetchedAt = lastFetchedAt ?? now();
   // The request scope is part of the hash: the same bytes for a different id list are not "unchanged".
   // One serialized copy at a time: with the batch caps and no raw controls (which would escape 6x),
   // bodies + JSON + UTF-8 bytes peak well under the isolate limit.
@@ -663,6 +707,7 @@ export async function refreshBucket(
     offers,
     unconfirmedIds: rejected.map((entry) => entry.productId).filter((id) => id !== "*"),
     rawResponses: fetched,
+    notModifiedReads,
     bodyHash,
     requireOpenGate: options.requireOpenGate,
     fetchedAt,

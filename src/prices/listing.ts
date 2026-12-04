@@ -3,6 +3,7 @@ import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelink
 import { linkResellerPage } from "./slugs";
 import { recordSlugs } from "./slugstore";
 import type { WorkerEnv } from "../env";
+import { readConditionalGet } from "./conditional";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { followupClaimStatements } from "./followups";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery, type StoreHealth } from "./health";
@@ -10,9 +11,11 @@ import { acquireLease } from "./lease";
 import {
   addRefreshDay,
   applyOffers,
-  fetchStoreBody,
+  fetchStoreResponse,
+  isKeyedSteamWebApi,
   MAX_BODY_BYTES,
   readBounded,
+  readStoreJson,
   recordFailure,
   type RefreshOutcome,
 } from "./refresh";
@@ -63,16 +66,11 @@ export const defaultEntryFetcher: EntryFetcher = (entry) =>
  * without it, core's fetchStoreBody rules apply (any non-200, redirect or non-JSON body is a block).
  */
 export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher, entry: PlanEntry): Promise<string | null> {
-  if (adapter.classify === undefined) {
-    return fetchStoreBody(() => fetchEntry(entry), entry.url);
-  }
-  let response: Response;
-  try {
-    response = await fetchEntry(entry);
-  } catch (error) {
-    if (error instanceof MissingRelayBody) throw error;
-    throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);
-  }
+  return readEntryResponse(adapter, await fetchStoreResponse(() => fetchEntry(entry)));
+}
+
+async function readEntryResponse(adapter: StoreAdapter, response: Response): Promise<string | null> {
+  if (adapter.classify === undefined) return readStoreJson(response);
   let body: string;
   try {
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
@@ -199,14 +197,24 @@ export async function refreshListingEntry(
     throw error;
   };
 
-  let body: string | null;
+  let observed: { body: string | null; fetchedAt: number; notModifiedReads: number };
   outcome.storeCalls = 1;
   try {
-    body = await readEntry(adapter, fetchEntry, entry);
+    const direct = adapter.fetchStep === "direct" || adapter.readsDirectly?.(entry) === true;
+    observed = direct && entry.init?.method !== "POST" && entry.init?.body === undefined && !isKeyedSteamWebApi(entry.url)
+      ? await readConditionalGet(
+          env.DATA, adapter.store, region.code, entry.url, new Headers(entry.init?.headers),
+          (conditional) => fetchStoreResponse(() => fetchEntry(conditional
+            ? { ...entry, init: { ...entry.init, headers: { ...entry.init?.headers, ...conditional } } }
+            : entry)),
+          (response) => readEntryResponse(adapter, response),
+          now,
+        )
+      : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now(), notModifiedReads: 0 };
   } catch (error) {
     return fail(error, now());
   }
-  const fetchedAt = now();
+  const { body, fetchedAt } = observed;
 
   let parsed: ListingParse = { offers: [], rejected: [] };
   if (body !== null) {
@@ -320,6 +328,8 @@ export async function refreshListingEntry(
     after: after.filter((statement) => statement !== null),
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
+    observationFetchStep: entryFetchStep(adapter, entry),
+    notModifiedReads: observed.notModifiedReads,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
     requireOpenGate: options.requireOpenGate,
