@@ -621,7 +621,7 @@ function parseGrace(body: Record<string, unknown>): number {
 export const routes: Route[] = [
   ...siteRoutes,
   ...mcpRoutes,
-  ...portalRoutes({ syncLimiter }),
+  ...portalRoutes({ syncLimiter, webhookProven }),
   ...catalogRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,

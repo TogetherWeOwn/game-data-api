@@ -80,7 +80,7 @@ beforeAll(migrate);
 beforeEach(async () => {
   await env.DB.batch([
     "global_app", "global_app_day", "global_rank_day", "global_chart", "global_igdb_popularity", "global_day", "job_lease", "global_chunk",
-    "global_blend", "global_blend_meta", "global_twitch",
+    "global_blend", "global_blend_meta", "global_twitch", "global_igdb_popularity_freshness",
   ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   await env.DB.prepare("UPDATE global_sweep SET cursor = '', cycles = 0").run();
 });
@@ -458,18 +458,25 @@ describe("hourly upkeep", () => {
     expect(await env.DB.prepare("SELECT owner FROM catalog_refresh_lock").first("owner")).toBeNull();
     expect(await env.DB.prepare("SELECT igdb_id, popularity_type, value, rank FROM global_igdb_popularity ORDER BY popularity_type").all()
       .then((result) => result.results)).toEqual([1, 2, 3, 4].map((type) => ({ igdb_id: 77, popularity_type: type, value: 0.5 / type, rank: 1 })));
-    // An unchanged re-read still stamps its rows, so the blend keeps counting them.
+    // An unchanged re-read refreshes the type while keeping the original input rows.
     await env.DB.prepare("DELETE FROM job_lease WHERE name = 'global.igdb'").run();
     await runHourly(igdbEnv, { ...deps(steam({}), t0 + 2 * HOUR_MS), igdbFetch });
     expect(await env.DB.prepare("SELECT DISTINCT updated_at FROM global_igdb_popularity").all()
-      .then((result) => result.results)).toEqual([{ updated_at: t0 + 2 * HOUR_MS }]);
+      .then((result) => result.results)).toEqual([{ updated_at: t0 + HOUR_MS }]);
+    expect(await env.DB.prepare("SELECT DISTINCT fetched_at FROM global_igdb_popularity_freshness").all()
+      .then((result) => result.results)).toEqual([{ fetched_at: t0 + 2 * HOUR_MS }]);
 
-    const bad = (async (input: RequestInfo | URL) => String(input).startsWith("https://id.twitch.tv")
+    const bad = (async (input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith("https://id.twitch.tv")
       ? json({ access_token: "token", expires_in: 3600, token_type: "bearer" })
       : String(input).startsWith("https://api.twitch.tv") ? json({ data: [] })
-      : json([{ game_id: 77, value: "high", popularity_type: 1 }])) as typeof fetch;
+      : String(init?.body).includes("popularity_type = 1;") ? json([{ game_id: 77, value: 0.5, popularity_type: 1 }])
+      : json([{ game_id: 77, value: "high", popularity_type: 2 }])) as typeof fetch;
     await env.DB.prepare("DELETE FROM job_lease").run();
-    await expect(runHourly(igdbEnv, { ...deps(steam({})), igdbFetch: bad })).rejects.toThrow("invalid_igdb_popularity");
+    await expect(runHourly(igdbEnv, { ...deps(steam({}), t0 + 3 * HOUR_MS), igdbFetch: bad })).rejects.toThrow("invalid_igdb_popularity");
+    const { results: freshness } = await env.DB.prepare("SELECT * FROM global_igdb_popularity_freshness ORDER BY popularity_type").all();
+    expect(freshness).toEqual([1, 2, 3, 4].map((type) => ({
+      popularity_type: type, fetched_at: t0 + (type === 1 ? 3 : 2) * HOUR_MS,
+    })));
   }, 30_000); // IGDB requests are paced one a second.
 });
 

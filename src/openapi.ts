@@ -363,6 +363,14 @@ export function openApiDocument(publicStatus = true) {
         post: sitePage("Spend a sign-in link: create the free account or sign in, and show a new API key once"),
       },
       "/dashboard": { get: sitePage("Key, usage and plan dashboard (uses the customer's API key)") },
+      "/dashboard/billing": {
+        get: sitePage("Request a billing link for an existing Stripe subscription"),
+        post: sitePage("Email a single-use billing link to the subscriber's account address"),
+      },
+      "/dashboard/billing/verify": {
+        get: sitePage("Confirm a billing link without spending it"),
+        post: sitePage("Verify the billing link in the requesting browser and open the account's Stripe customer portal"),
+      },
       "/assets/signup.js": { get: { summary: "Sign-in confirm script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/dashboard.js": { get: { summary: "Dashboard script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },

@@ -1,5 +1,6 @@
 import type { AccountRow } from "./accounts";
-import { billingConfig, checkoutEnabled } from "./billing";
+import { billingConfig, checkoutEnabled, type BillingConfig } from "./billing";
+import { billingManagementAvailable, issueBillingLink, redeemBillingLink } from "./billing-portal";
 import type { WorkerEnv } from "./env";
 import { HttpError } from "./http";
 import type { BaseContext, Route } from "./routes";
@@ -21,7 +22,9 @@ import {
 } from "./signup";
 import { assetResponse } from "./site/assets";
 import { DASHBOARD_JS, SIGNUP_JS } from "./site/dashboard-js";
-import { confirmPage, dashboardPage, keyIssuedPage, linkSentPage, messagePage, signupPage } from "./site/portal";
+import {
+  billingLinkSentPage, billingRequestPage, confirmPage, dashboardPage, keyIssuedPage, linkSentPage, messagePage, signupPage, stripePortalPage,
+} from "./site/portal";
 
 const TITLES: Record<number, string> = { 400: "Link not valid", 403: "Not allowed", 409: "Try again", 415: "Not allowed", 429: "Slow down", 503: "Not available" };
 
@@ -44,7 +47,8 @@ function pageRoute(method: "GET" | "POST", pattern: string, handler: (c: BaseCon
         return await handler(c);
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
-        return messagePage(TITLES[error.status] ?? "Something went wrong", error.message, error.status, error.headers);
+        const requestLink = pattern.startsWith("/dashboard/billing") ? "/dashboard/billing" : "/signup";
+        return messagePage(TITLES[error.status] ?? "Something went wrong", error.message, error.status, error.headers, requestLink);
       }
     },
   };
@@ -52,6 +56,7 @@ function pageRoute(method: "GET" | "POST", pattern: string, handler: (c: BaseCon
 
 export interface PortalDeps {
   syncLimiter(env: WorkerEnv, account: AccountRow): Promise<void>;
+  webhookProven(env: WorkerEnv, config: BillingConfig): Promise<boolean>;
 }
 
 /** Self-serve signup, email sign-in and the key dashboard (GDA-PORTAL 2/2). */
@@ -112,7 +117,38 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         plan: redeemed.plan,
       });
     }),
-    pageRoute("GET", "/dashboard", async (c) => dashboardPage(checkoutEnabled(billingConfig(c.env)))),
+    pageRoute("GET", "/dashboard", async (c) => dashboardPage(checkoutEnabled(billingConfig(c.env)), billingManagementAvailable(c.env))),
+    pageRoute("GET", "/dashboard/billing", async (c) =>
+      withNonce((nonce) => billingRequestPage(nonce, billingManagementAvailable(c.env))),
+    ),
+    pageRoute("POST", "/dashboard/billing", async (c) => {
+      if (!billingManagementAvailable(c.env)) return billingRequestPage("", false);
+      await gateSignup(c.request, c.env, "billing-request");
+      const form = await readForm(c.request);
+      checkFormOrigin(c.request, form, c.url.origin);
+      const email = normalizeEmail(form.get("email"));
+      if (!email) return withNonce((nonce) => billingRequestPage(nonce, true, "Enter a valid email address."));
+      const browser = browserId(c.request);
+      c.ctx.waitUntil(issueBillingLink(c.env, email, browser.id, c.url.origin, Date.now()));
+      const response = billingLinkSentPage(email);
+      response.headers.append("Set-Cookie", browser.cookie);
+      return response;
+    }),
+    // Mail scanners can open the landing page without spending the link.
+    pageRoute("GET", "/dashboard/billing/verify", async (c) =>
+      billingManagementAvailable(c.env) ? withNonce((nonce) => confirmPage(nonce, true)) : billingRequestPage("", false),
+    ),
+    pageRoute("POST", "/dashboard/billing/verify", async (c) => {
+      if (!billingManagementAvailable(c.env)) return billingRequestPage("", false);
+      await gateSignup(c.request, c.env, "billing-redeem");
+      const form = await readForm(c.request);
+      checkFormOrigin(c.request, form, c.url.origin);
+      if (!(await deps.webhookProven(c.env, billingConfig(c.env)))) {
+        throw new HttpError(503, "billing_unavailable", "Billing is starting up. Try again in a few minutes.", { "Retry-After": "60" });
+      }
+      const url = await redeemBillingLink(c.env, form.get("token") ?? "", requestBrowserId(c.request), c.url.origin, Date.now());
+      return stripePortalPage(url);
+    }),
     { method: "GET", pattern: "/assets/signup.js", auth: "public", handler: async () => assetResponse(SIGNUP_JS, "text/javascript; charset=utf-8") },
     { method: "GET", pattern: "/assets/dashboard.js", auth: "public", handler: async () => assetResponse(DASHBOARD_JS, "text/javascript; charset=utf-8") },
   ];
