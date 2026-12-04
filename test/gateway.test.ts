@@ -171,12 +171,12 @@ describe("authentication", () => {
 
   it("suspension reaches isolates that still cache the key through the limiter", async () => {
     const account = await createAccount();
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
     // Simulate another isolate suspending: only the limiter learns about it.
     await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).configure({ limits: { requestsPerMinute: 60, monthlyQuota: 10_000 }, status: "suspended", revision: 99 });
     const { admissionFor } = await import("../src/routes");
     admissionFor(env).forget(account.keyId);
-    const response = await call("/v1/account", { key: account.key });
+    const response = await call(DATA_PATH, { key: account.key });
     expect(response.status).toBe(403);
     expect(await errorCode(response)).toBe("account_suspended");
   });
@@ -238,12 +238,12 @@ describe("key lifecycle", () => {
 
   it("revocation reaches isolates that cached the key, through the limiter", async () => {
     const account = await createAccount();
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
     // Another isolate revokes: this isolate keeps its cached key row, only the limiter knows.
     await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).endKeyAt(account.keyId, Date.now(), "key_revoked");
     const { admissionFor } = await import("../src/routes");
     admissionFor(env).forget(account.keyId); // the lease ran out
-    const response = await call("/v1/account", { key: account.key });
+    const response = await call(DATA_PATH, { key: account.key });
     expect(response.status).toBe(401);
     expect(await errorCode(response)).toBe("api_key_revoked");
     expect(response.headers.get("WWW-Authenticate")).toContain("Bearer");
