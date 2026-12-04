@@ -70,7 +70,8 @@ FROM (
       ORDER BY s.final_minor, s.observed_at DESC) AS position
   FROM price_sale_event e
   CROSS JOIN game_price_snapshot s
-  WHERE s.store = e.store AND s.observed_at >= e.starts_at AND s.observed_at < e.ends_at
+  WHERE e.starts_at <= unixepoch('now') * 1000
+    AND s.store = e.store AND s.observed_at >= e.starts_at AND s.observed_at < e.ends_at
     AND s.status = 'priced' AND s.final_minor < s.initial_minor AND s.api_sellable = 1 AND s.source_route != 'affiliate_feed'
 )
 WHERE position = 1;
