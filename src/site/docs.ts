@@ -90,12 +90,13 @@ function renderOperation(op: DocOperation): SafeHtml {
 export const ERROR_CODES: readonly { status: number; code: string; fix: string }[] = [
   { status: 401, code: "missing_api_key", fix: "Send the key as `Authorization: Bearer <key>`." },
   { status: 401, code: "invalid_api_key", fix: "Check you copied the whole key. Production takes `gda_live_` keys, staging `gda_test_` keys." },
-  { status: 401, code: "api_key_revoked", fix: "The key was revoked. Create a new one in the dashboard." },
-  { status: 401, code: "api_key_expired", fix: "The key was rotated and its grace period ended. Use the replacement key." },
+  { status: 401, code: "wrong_environment_key", fix: "A `gda_live_` key was sent to staging, or a `gda_test_` key to production." },
+  { status: 401, code: "api_key_revoked", fix: "The key was revoked. Sign in again for a new key, or create one in the dashboard." },
+  { status: 401, code: "api_key_expired", fix: "The key was rotated and its grace period ended. Use the replacement key, or sign in again." },
   { status: 403, code: "account_suspended", fix: "Contact us." },
   { status: 404, code: "not_tracked", fix: "We don't track prices for that product in that region yet." },
-  { status: 429, code: "rate_limited", fix: "Over your key's per-minute limit. Wait `Retry-After` seconds, or upgrade for a higher limit." },
-  { status: 429, code: "quota_exceeded", fix: "Your account's monthly quota is used up. Upgrade from the dashboard (the `help` link), or wait for the reset in `X-Quota-Reset`." },
+  { status: 429, code: "rate_limited", fix: "Over your key's per-minute limit. Wait `Retry-After` seconds, or move to a bigger plan." },
+  { status: 429, code: "quota_exceeded", fix: "Your account's monthly quota is used up. Follow the `help` link (dashboard upgrade on Free, contact on a paid plan), or wait for the reset in `X-Quota-Reset`." },
 ];
 
 function quickStart(origin: string): SafeHtml {
@@ -120,15 +121,19 @@ curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/ranks?limit=10"
 
 # Your quota and rate limit (free: does not spend quota)
 curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage</code></pre>
-  <h3>JavaScript (Node 18+, Deno, Bun or Workers)</h3>
+  <h3>JavaScript (Node 18+)</h3>
+  <p>Save as <code>quickstart.mjs</code> and run <code>node quickstart.mjs</code>.</p>
   <pre><code>const res = await fetch("${origin}/v1/prices/steam/${app}?region=us", {
   headers: { Authorization: \`Bearer \${process.env.GDA_KEY}\` },
 });
 const body = await res.json();
 if (!res.ok) throw new Error(\`\${body.error.code}: \${body.error.message}\`);
 const [us] = body.prices;
-console.log(us.price.finalMinor / 10 ** us.price.exponent, us.price.currency);</code></pre>
+// price is null when the game is free, unavailable in the region or not recently checked
+if (us.price) console.log(us.price.finalMinor / 10 ** us.price.exponent, us.price.currency);
+else console.log("no price:", us.status);</code></pre>
   <h3>Python 3 (standard library only)</h3>
+  <p>Save as <code>quickstart.py</code> and run <code>python3 quickstart.py</code>.</p>
   <pre><code>import json, os, urllib.error, urllib.request
 
 req = urllib.request.Request(
@@ -138,7 +143,11 @@ req = urllib.request.Request(
 try:
     with urllib.request.urlopen(req) as res:
         us = json.load(res)["prices"][0]
-        print(us["price"]["finalMinor"] / 10 ** us["price"]["exponent"], us["price"]["currency"])
+        price = us["price"]  # None when free, unavailable in the region or not recently checked
+        if price:
+            print(price["finalMinor"] / 10 ** price["exponent"], price["currency"])
+        else:
+            print("no price:", us["status"])
 except urllib.error.HTTPError as err:
     error = json.load(err)["error"]
     print(err.code, error["code"], error["message"], error.get("help", ""))</code></pre>

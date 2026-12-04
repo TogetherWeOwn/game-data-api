@@ -100,7 +100,10 @@ export function forgetKey(env: WorkerEnv, keyId: string, defer?: (work: Promise<
   admissionFor(env).forget(keyId, defer);
 }
 
-/** The plan a self-serve customer upgrades to next. Business and internal have none. */
+/** Lost keys are recovered by signing in again, which issues a new key. */
+const KEY_HELP = (origin: string) => `${origin}/signup`;
+
+/** The plan a customer moves to next. Business and internal have none. */
 const NEXT_PLAN: Partial<Record<PlanId, PlanId>> = { free: "starter", starter: "pro", pro: "business" };
 const count = new Intl.NumberFormat("en-US");
 
@@ -114,49 +117,54 @@ interface PublicError {
 /**
  * Limiter denies as public errors (codes match the authentication errors for the same cause).
  * Each message says what happened and the next step, and `help` links to where to take it.
+ * Limits come from the limiter's answer, so the message matches the RateLimit and quota headers.
+ * Only a free account can start Checkout from the dashboard; a subscriber changes plan through us.
  */
 export function denyError(
   deny: { code: string; retryAfterMs: number },
-  principal: Pick<Principal, "plan" | "limits">,
-  quotaResetsAt: number,
+  plan: PlanId,
+  limits: Pick<AdmissionResult, "requestsPerMinute" | "monthlyQuota" | "quotaResetsAt">,
   origin: string,
 ): PublicError {
-  const plan = PLANS[principal.plan];
-  const next = NEXT_PLAN[principal.plan];
+  const current = PLANS[plan];
+  const next = NEXT_PLAN[plan];
   const upgrade = next ? PLANS[next] : undefined;
-  const selfServe = plan.purchasable || plan.id === "free";
+  const selfServe = plan === "free";
   switch (deny.code) {
-    case "rate_limited":
+    case "rate_limited": {
+      const retry = `Retry after ${Math.max(1, Math.ceil(deny.retryAfterMs / 1000))} seconds`;
       return {
         status: 429,
         code: "rate_limited",
         message:
-          `Rate limit reached: the ${plan.name} plan allows ${count.format(principal.limits.requestsPerMinute)} requests a minute per key. ` +
-          `Retry after ${Math.max(1, Math.ceil(deny.retryAfterMs / 1000))} seconds` +
-          (upgrade ? `, or upgrade to ${upgrade.name} for ${count.format(upgrade.requestsPerMinute)} a minute.` : "."),
-        help: upgrade ? `${origin}/pricing` : undefined,
+          `Rate limit reached: the ${current.name} plan allows ${count.format(limits.requestsPerMinute)} requests a minute per key. ` +
+          (upgrade
+            ? `${retry}, or ${selfServe ? "upgrade" : "contact us to move"} to ${upgrade.name} for ${count.format(upgrade.requestsPerMinute)} a minute.`
+            : `${retry}.`),
+        help: upgrade ? (selfServe ? `${origin}/pricing` : `${origin}/contact`) : undefined,
       };
+    }
     case "quota_exceeded":
       return {
         status: 429,
         code: "quota_exceeded",
         message:
-          `This account has used all ${count.format(principal.limits.monthlyQuota)} requests of its ${plan.name} plan for this month; the quota resets at ${new Date(quotaResetsAt).toISOString()}. ` +
-          (upgrade
+          `This account has used all ${count.format(limits.monthlyQuota)} requests of its ${current.name} plan for this month; the quota resets at ${new Date(limits.quotaResetsAt).toISOString()}. ` +
+          (upgrade && selfServe
             ? `To keep calling now, upgrade to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month) from the dashboard.`
-            : selfServe
-              ? "Contact us for a higher quota."
-              : "Contact us if you need more."),
-        help: upgrade ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`,
+            : upgrade
+              ? `To keep calling now, contact us to move to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month).`
+              : "Contact us for a higher quota."),
+        help: upgrade && selfServe ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`,
       };
     case "key_revoked":
-      return { status: 401, code: "api_key_revoked", message: "This API key was revoked. Create a new key in the dashboard.", help: `${origin}/dashboard` };
+      return { status: 401, code: "api_key_revoked", message: "This API key was revoked. Sign in again to get a new key, or create one in the dashboard with another active key.", help: KEY_HELP(origin) };
     case "key_expired":
       return {
         status: 401,
         code: "api_key_expired",
-        message: "This API key was rotated and its grace period has ended. Use the replacement key, or create one in the dashboard.",
-        help: `${origin}/dashboard`,
+        message: "This API key was rotated and its grace period has ended. Use the replacement key, or sign in again to get a new one.",
+        help: KEY_HELP(origin),
       };
     default:
       return { status: 403, code: "account_suspended", message: "This account is suspended. Contact support.", help: `${origin}/contact` };
@@ -168,7 +176,11 @@ function helpFor(code: string, origin: string): string | undefined {
   switch (code) {
     case "missing_api_key":
     case "invalid_api_key":
+    case "wrong_environment_key":
       return `${origin}/docs#authentication`;
+    case "api_key_revoked":
+    case "api_key_expired":
+      return KEY_HELP(origin);
     case "account_suspended":
       return `${origin}/contact`;
     case "entitlement_required":
@@ -333,7 +345,7 @@ export class Router {
 
     const deny = admission?.deny;
     if (admission && deny) {
-      const { status, code, message, help } = denyError(deny, principal, admission.quotaResetsAt, base.url.origin);
+      const { status, code, message, help } = denyError(deny, principal.plan, admission, base.url.origin);
       if (status === 429) headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
       if (status === 401) headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
       meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, billable: false });

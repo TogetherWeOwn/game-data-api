@@ -135,10 +135,10 @@ export class KeyResolver {
       throw new HttpError(401, "invalid_api_key", INVALID_KEY_MESSAGE, WWW_AUTHENTICATE);
     }
     if (record.keyStatus === "revoked") {
-      throw new HttpError(401, "api_key_revoked", "This API key was revoked. Create a new key in the dashboard.", WWW_AUTHENTICATE);
+      throw new HttpError(401, "api_key_revoked", "This API key was revoked. Sign in again to get a new key, or create one in the dashboard with another active key.", WWW_AUTHENTICATE);
     }
     if (record.expiresAt !== null && this.clock() >= record.expiresAt) {
-      throw new HttpError(401, "api_key_expired", "This API key was rotated and its grace period has ended. Use the replacement key, or create one in the dashboard.", WWW_AUTHENTICATE);
+      throw new HttpError(401, "api_key_expired", "This API key was rotated and its grace period has ended. Use the replacement key, or sign in again to get a new one.", WWW_AUTHENTICATE);
     }
     if (record.accountStatus !== "active") {
       throw new HttpError(403, "account_suspended", "This account is suspended. Contact support.");

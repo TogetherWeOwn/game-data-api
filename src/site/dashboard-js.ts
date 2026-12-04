@@ -79,6 +79,8 @@ async function load() {
     if (error.status !== 429) throw error;
     const offer = $("upgrade-offer");
     if (offer) offer.hidden = usage.plan !== "free";
+    // Subscribers change plan through us, so show them the contact line instead.
+    $("plan-manage").hidden = usage.plan === "free";
     say(
       error.code === "quota_exceeded"
         ? "This month's quota is used up, so keys can't be listed until it resets. You can still upgrade."
@@ -226,7 +228,8 @@ function start() {
     const offer = $("upgrade-offer");
     if (chosen && offer && !offer.hidden) {
       chosen.className = "button";
-      say("Selected the " + chosen.textContent + " plan. Press it to pay with Stripe Checkout.");
+      // Keep a load error (such as a rate limit) visible; the highlight still marks the plan.
+      if (!$("status").textContent) say("Selected the " + chosen.textContent + " plan. Press it to pay with Stripe Checkout.");
     }
     if (params.get("checkout") === "success") {
       say("Payment received. Your plan updates within a few seconds.");

@@ -62,7 +62,7 @@ describe("public site pages", () => {
     expect(body).toContain('href="/signup">Get a free key');
     expect(body).toContain("Is the free plan enough to evaluate?</strong> Yes. It has every endpoint a paid plan has and 10,000 requests a month");
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
-    expect(body).toContain("How do I upgrade?");
+    expect(body).toContain("How do I upgrade from Free?");
   });
 
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
@@ -104,11 +104,13 @@ describe("docs page", () => {
     expect(body).toContain(`"${origin}/v1/prices/steam/1245620?region=us"`);
     expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
     expect(body).toContain('<a class="skip-link" href="#main">');
-    expect(body).toContain("<h3>JavaScript (Node 18+, Deno, Bun or Workers)</h3>");
+    expect(body).toContain("<h3>JavaScript (Node 18+)</h3>");
     expect(body).toContain(`const res = await fetch("${origin}/v1/prices/steam/1245620?region=us", {`);
     expect(body).toContain("headers: { Authorization: `Bearer ${process.env.GDA_KEY}` },");
     expect(body).toContain("<h3>Python 3 (standard library only)</h3>");
     expect(body).toContain('"User-Agent": "my-app/1.0"');
+    expect(body).toContain("if (us.price) console.log(");
+    expect(body).toContain('print("no price:", us["status"])');
     expect(body).toContain('<h3 id="authentication">Authentication</h3>');
     expect(body).toContain("<td><code>quota_exceeded</code></td>");
     expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');

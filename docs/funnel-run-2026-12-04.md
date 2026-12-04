@@ -23,10 +23,11 @@ GDA-CUSTOMER1. A new customer walks the paid funnel on staging (`https://game-da
 - Quick start example game is now Elden Ring (Steam 1245620). Mapping, price and history all return 200 on staging. The landing sample no longer shows a slug the API does not return.
 - Docs quick start: copy-paste curl, JavaScript (`fetch`) and Python (standard library) examples, each run against staging; an Authentication section; an errors table (401, 403, 404, 429 codes and what to do); a note that the API never answers 402 because over-limit requests are refused, not billed.
 - Python example sends its own `User-Agent`, and the docs say why.
-- Every error a customer can fix carries a `help` link (additive field in the `Error` schema): docs for 401 key errors, `/pricing` for a rate limit, `/dashboard?plan=<next>` for a used-up quota (Business → `/contact`), `/contact` for a suspended account.
-- 429 messages name the plan, the limit, when to retry or when the quota resets, and the next plan up. 401 messages say what to check.
+- Every error a customer can fix carries a `help` link (additive field in the `Error` schema): docs for a missing, invalid or wrong-environment key, `/signup` (sign in again for a new key) for a revoked or expired key, `/contact` for a suspended account. Past a limit, a Free account gets `/pricing` (rate limit) or `/dashboard?plan=starter` (quota). A paid account gets `/contact`, because a subscriber can't start a second Checkout.
+- 429 messages name the plan, the effective limit (the same number as the `RateLimit-Limit` and `X-Quota-Limit` headers), when to retry or when the quota resets, and the next plan up. 401 messages say what to check.
 - Pricing FAQ: free plan is for evaluation (every endpoint, no card), what happens at each limit, how to upgrade, how to change or cancel, what data is and isn't included (no IGDB fields).
-- Dashboard: a per-minute 429 now says so instead of claiming the monthly quota is used up; the plan shows its name.
+- Dashboard: a per-minute 429 now says so instead of claiming the monthly quota is used up, and a chosen plan no longer overwrites that message. A subscriber who has used up the quota sees the contact line. The plan shows its name.
+- Quick-start samples handle `price: null` and say how to run them (`node quickstart.mjs`, `python3 quickstart.py`).
 
 ## Not fixed here (owner or other workstreams)
 
