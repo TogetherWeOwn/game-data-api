@@ -56,7 +56,9 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 | `GET /v1/catalog/mappings/status` | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token. |
 | `GET /v1/catalog/mappings/review/:store[?after=]` | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token. |
 
-Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all stored changes on Business. The same depth applies in MCP. Paid low endpoints use the full recorded history for all-time lows and the latest started calendar event per store by default. Pass its event ID explicitly with `event` to select an earlier event. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
+Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all recorded public changes on Business. History excludes affiliate feeds and returns an empty page when a tracked product has no public changes in the plan window. The same depth applies in MCP.
+
+Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started calendar event per store by default. Pass its event ID with `event` to select an earlier event. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
 
 For cross-store prices, resolve a catalog ID with one of the catalog routes below.
 

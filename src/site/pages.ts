@@ -37,7 +37,7 @@ function planCards(options: PricingOptions): SafeHtml {
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
         <li>Prices, ranks and cross-store ID mappings</li>
         <li><a href="/docs#price-history">${plan.priceHistoryDays === null ? "All recorded" : `${plan.priceHistoryDays} days of`} price history</a></li>
-        ${plan.entitlements.includes("historical_lows") ? html`<li>All-time, 90-day and sale-event lows</li>` : ""}
+        ${plan.entitlements.includes("historical_lows") ? html`<li><a href="/docs#price-history">Dedicated store and game lows, including sale events</a></li>` : ""}
         ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}
       </ul>
       ${planCta(plan, options)}
