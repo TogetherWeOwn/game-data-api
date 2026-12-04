@@ -1,0 +1,78 @@
+# Go to market: free developer listings
+
+GDA-CUSTOMER1. Where to list the Game Data API for free so developers find it, with text ready to paste. **Nothing here has been submitted, and no accounts have been created.** Each submission goes from an owner account.
+
+## Before submitting
+
+1. **Wait for release 3 to reach 100%.** Until live Stripe is on, production `/pricing` shows "Contact us for pricing" for paid plans. Lists require a working free tier and reviewers click through, so list once signup → key → upgrade works on production.
+2. **Run the docs quick start against production** with a `gda_live_` key (the release-3 gate covers this).
+3. **Optional but worth it: a custom domain** such as `api.togetherweown.com`. A `*.workers.dev` URL looks temporary in a directory, a later move breaks every listing's link, and on a zone we control Browser Integrity Check can be turned off for `/v1/*` so Python's default `urllib` client isn't refused (see `docs/funnel-run-2026-12-04.md`). If the domain comes later, update the links below first.
+4. **Data rules for all listing text:** we sell only our own data (prices, price history, ranks and trend scores, cross-store ID mappings). Never describe IGDB names, descriptions, images or ratings as part of the API. Say "official stores", never keyshops. Don't name a store as a partner.
+
+Links used below (production):
+
+- Site: `https://game-data-api-production.5150.workers.dev/`
+- Docs: `https://game-data-api-production.5150.workers.dev/docs`
+- OpenAPI 3.1: `https://game-data-api-production.5150.workers.dev/v1/openapi.json`
+- Pricing: `https://game-data-api-production.5150.workers.dev/pricing`
+
+## Ready-to-paste text
+
+**Name:** Game Data API
+
+**One line (≤ 100 characters, no trailing period, for GitHub lists):**
+
+> Official-store game prices and price history, popularity ranks, and cross-store game ID mappings
+
+**Short (≈ 300 characters):**
+
+> Game Data API is a REST API for game developers and deal, catalog and analytics sites. Get current prices and full price history from official stores (Steam, GOG, Epic and more), our Global popularity ranks and trend scores, and one ID that maps a game across stores. Free plan with 10,000 requests a month, no card.
+
+**Long (directories with a description field):**
+
+> Game Data API gives you three things in one JSON API with a single key:
+>
+> - **Store prices and price history.** Current price, discount and currency per region, read from each official store's own public data, with the store named and linked on every price. Price history, all-time and per-store lows, batch lookups of up to 100 games, and a deals feed. Official stores only, no keyshops.
+> - **Ranks and trends.** Our own Global popularity ranks with 24-hour and 7-day changes and trend scores.
+> - **Cross-store IDs.** Look a game up by any store's ID and get its IDs on every other store we match (Steam, GOG, Epic, PlayStation, Xbox and more).
+>
+> Free plan: 10,000 requests a month and 60 a minute, every endpoint, no card. Paid plans from Starter (250,000 a month) to Business (10 million a month) through Stripe; upgrades apply in seconds and keep your key. OpenAPI 3.1 spec, copy-paste curl, JavaScript and Python examples, `RateLimit-*` and quota headers on every call, and JSON errors with a link to the fix.
+>
+> Run by TWO Gaming LLC.
+
+**Tags / categories:** Games, Gaming, Video games, Prices, E-commerce, Price tracking, Data.
+
+**Auth:** API key (`Authorization: Bearer <key>`). **HTTPS:** Yes. **CORS:** No (keys are server-side only).
+
+**GitHub-list table row** (public-apis format):
+
+```
+| [Game Data API](https://game-data-api-production.5150.workers.dev/docs) | Official-store game prices and price history, popularity ranks, and cross-store game ID mappings | `apiKey` | Yes | No |
+```
+
+## Where to list
+
+Priority: **1** = do first (free, developer audience, little effort). Account column: what the owner needs. Checked 2026-12-04; re-read each site's current rules before submitting.
+
+| Pri | Listing | How to submit | Owner account needed | Notes |
+|---|---|---|---|---|
+| 1 | **public-apis/public-apis** (GitHub, the largest list) | Pull request adding the table row above to **Games & Comics**, in alphabetical order | GitHub account (the `TogetherWeOwn` org or the owner) | Their `CONTRIBUTING.md`: the API must have a free tier, the description must be ≤ 100 characters, and PRs that read as marketing are rejected. Keep the PR text factual. |
+| 1 | **public-api-lists/public-api-lists** (GitHub, also browsable as a website and JSON) | Pull request, same row, **Games & Comics** | GitHub account | Same table columns. |
+| 1 | **marcelscruz/public-apis** (GitHub, publicapis.dev) | Pull request; its README table has an extra "Call this API" (Postman) column | GitHub account | Do the Postman listing first and add the Run-in-Postman link, or leave that column empty. |
+| 1 | **APIs.guru OpenAPI directory** | "Add API" on apis.guru: submit the OpenAPI URL above | GitHub account (submission becomes a GitHub issue or PR) | Machine-readable, and other catalogs and code generators pull from it. Needs the spec URL to stay stable, which argues for the custom domain first. |
+| 2 | **Postman Public API Network** | Create a public workspace and import `/v1/openapi.json` as a collection with a `GDA_KEY` variable | Postman account (free team) | Gives a "Run in Postman" button for the docs and for marcelscruz's list. Never put a real key in the collection. |
+| 2 | **RapidAPI Hub** | Add the API as a provider, import the OpenAPI spec, set a free plan, and link to our own signup | RapidAPI provider account | Listing is free, but RapidAPI takes a cut of payments made through it. List the API, and point paid upgrades to our own pricing. Check its terms on links to external billing before publishing. |
+| 2 | **APILayer marketplace** | Provider application form | APILayer provider account | Curated, so approval isn't guaranteed. Revenue share if billing runs through them. |
+| 2 | **Free Public APIs** (freepublicapis.com) | Submission form on the site | Probably none (a contact email) | Lists APIs with a free tier and tests them on a schedule; give it the `/v1/plans` or `/v1/health` URL, which needs no key. |
+| 3 | **Product Hunt** | Launch post with the short text and screenshots of `/docs` and the dashboard | Product Hunt account (personal maker profile) | One-day spike; best after the custom domain and a short demo. |
+| 3 | **Hacker News: Show HN** | "Show HN: Game Data API – official-store game prices, ranks and cross-store IDs" linking to `/docs` | HN account | Post as the maker and answer comments the same day. Be plain about sources (official stores only) and limits. |
+| 3 | **Reddit**: r/gamedev, r/webdev (Showoff Saturday), r/SideProject | Text post with the short description and a curl example | Reddit account with some history (new accounts get filtered) | Read each subreddit's self-promotion rules; r/gamedev allows it only in specific threads. |
+| 3 | **dev.to / Hashnode article** | "Track game prices across Steam, GOG and Epic in 20 lines" using the quick start | dev.to or Hashnode account | Long-tail search traffic; reuse the docs examples. |
+
+Not worth doing: **ProgrammableWeb** shut down in 2023. Directories that charge for a listing are out of scope.
+
+## After listing
+
+- Watch new signups on staging and production. Account `createdAt` is in D1 `accounts`; first calls come from the Analytics Engine metering dataset (`GET /v1/usage?breakdown=true` per account).
+- Watch for free accounts that hit `quota_exceeded`. Their error and the dashboard both link to the upgrade, so that is the conversion point to track.
+- Keep listing text in step with `src/plans.ts`. When a plan's limits change, update this file and every listing that quotes them.
