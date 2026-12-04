@@ -70,11 +70,33 @@ For cross-store prices, resolve a catalog ID with one of the catalog routes belo
 
 `GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
 
+## Price-drop webhooks
+
+Starter, Pro and Business customers can register rules with `POST /v1/price-alerts`. See [the webhook guide](https://game-data-api-production.5150.workers.dev/docs#price-alerts) and `/v1/openapi.json` for the request, event and delivery-log schemas.
+
+| Plan | Rules per API key | New events per API key per UTC day |
+|---|---:|---:|
+| Starter | 5 | 100 |
+| Pro | 25 | 500 |
+| Business | 100 | 2,000 |
+
+Supply the public HTTPS callback, a lowercase region such as `us`, uppercase currency such as `USD`, and a catalog `gameId`, store, or both. `dropPercent` compares the new final price to the previous observed final price. `targetMinor` fires on a move from above to at or below the target, in currency minor units. First observations, repricing to the same amount, and prices in another currency do not qualify.
+
+Store the returned signing secret and verify ownership before the rule starts collecting events. Serve the registration challenge in `X-GDA-Webhook-Challenge` at `GET /.well-known/gda-price-alerts/{id}` on the callback's origin, then call `POST /v1/price-alerts/{id}/verify`. The callback must use default-port HTTPS and cannot include a query, fragment or credentials.
+
+The callback receives a `price.drop` event backed by two sellable price observations, with the store product ID, store link and our mapped game ID when present. Compute the hex HMAC-SHA256 of `<X-GDA-Timestamp>.<raw request body>` using the signing secret as UTF-8 bytes and compare it to `X-GDA-Signature` after the `v1=` prefix. Validate the Unix-seconds timestamp before processing and deduplicate by the signed body's `id`. Return a 2xx quickly. Failed requests retry up to three times with the same ID and body, then go to the dead-letter queue. A timeout can repeat a POST that reached the receiver.
+
+`GET /v1/price-alerts/deliveries` shows events and the latest attempt result for 30 days. Follow `nextCursor` for older entries. Once the daily cap is reached, extra matches are skipped until midnight UTC. A rules list and its log are scoped to the key that registered them. Re-create the rules with a replacement key before retiring the previous key. Downgrading to Free, suspending the account, revoking the key or deleting the rule stops future attempts.
+
 ## Deployments
 
 CI checks types, lint, Worker tests and a clean D1 migration on pull requests and pushes to `main`. On `main` it then applies staging D1 migrations, deploys that commit, checks that live health returns HTTP 200 with the expected version, commit and D1 status, and smoke-tests the gateway (`scripts/ci-deploy.sh`, `scripts/ci-verify.sh`).
 
 The same run's `production` job then waits for approval in the GitHub `production` environment (required reviewer, `main` only). It runs only when that run deployed the same commit to staging, and it refuses to deploy if `main` has moved since. Approve it only after the release gate in AGENTS.md is recorded for that commit; reject superseded pending runs. It applies production D1 migrations, deploys, and runs the same health and smoke checks against production.
+
+**Price alert release proof.** Run the Test site workflow with `verify_price_alerts` and `cleanup_after_smoke` enabled. The proof uses a previous Steam US observation from staging, reads its sale price again through the isolated Worker and Queue, and verifies a single HMAC-authenticated POST to a temporary workers.dev receiver. It repeats the live read to check that an unchanged confirmation adds no event. The workflow deletes and verifies removal of the test resources.
+
+**Price alert rollback.** Pause both alert queue consumers before reverting the Worker. Migration 0026 only adds tables, indexes and triggers, so the prior price writer can run with it applied. If leaving the prior Worker live, disable the trigger `price_alert_capture_drop` to stop outbox growth. Rehearse a Time Travel restore to the pre-migration bookmark on the temporary production copy. Keep the bookmark so a schema rollback is available if needed.
 
 Each GitHub environment (`staging`, `production`) holds the `CLOUDFLARE_ACCOUNT_ID` variable, its URL variable (`STAGING_URL`, `PRODUCTION_URL`) and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets (`ADMIN_TOKEN_SHA256`, `CF_ANALYTICS_TOKEN`, `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET`, `IGDB_IMAGE_SIGNING_KEY`, `INGEST_TICKET_SECRET`, `INGEST_KEY_<STORE>`, and optionally `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PRICE_STARTER`/`_PRO`/`_BUSINESS`, test mode on staging, live mode on production) are environment secrets too. CI uploads the ones that are set with `wrangler deploy --secrets-file`; never set them by hand with `wrangler secret put`, because the next deploy would not carry them. Production requires `ADMIN_TOKEN_SHA256`. Each environment has dedicated D1, R2, Queue, Analytics Engine and Durable Object bindings, pinned in `wrangler.jsonc`. Wrangler's top-level config is for local development.
 
@@ -89,6 +111,13 @@ The deploy step reports the `*.workers.dev` URL and checks the requested SHA, D1
 Record the proof, then run **Test site** with `operation=delete` and the same key. For a single deployment and smoke proof, select `cleanup_after_smoke` to delete in the same run. The hourly **test-site-sweep** workflow dispatches cleanup in the same per-key concurrency group for closed or merged PRs, sites idle over 24 hours, or sites older than 72 hours. It fails on any test-site custom domain. After onboarding or changing the sweep, dispatch it with `selftest=true` to prove creation, reachability and deletion.
 
 **Rollback.** `wrangler rollback <known-good version id> --env production` (the version ID recorded in the release gate before the deploy; never rely on the implicit default, which may pick an earlier faulty deployment) is safe only when the bad release applied no D1 migration and changed no Durable Object class; Cloudflare refuses rollbacks across a Durable Object class change, and a rollback never undoes applied D1 migrations. Otherwise fix forward through CI, or follow the schema recovery written down in that release's gate record (a D1 Time Travel restore to the bookmark taken before the migration).
+
+**D1 replica switch.** The protected deploy enables replication after the Worker has pinned key
+lookups to the primary and passed health and Stripe verification. Set the GitHub environment
+variable `D1_READ_REPLICATION` to `disabled`
+and run the protected deploy to send data reads to the primary. Use this switch before rolling
+back to a Worker version whose key lookup can use a replica. Remove the override to enable
+replication on the next protected deploy.
 
 **Switch-off (reversible, keeps quota state).** Disable the Worker's workers.dev route with the production deploy token: `POST /accounts/<account>/workers/scripts/game-data-api-production/subdomain` with `{"enabled": false}`, then check that `GET <PRODUCTION_URL>/v1/health` no longer answers. Re-enable with `{"enabled": true}`. The switch-off lasts only until the next deploy: production sets `workers_dev: true`, so any deploy or rerun reopens the route. Before switching off, reject every pending `production` deployment and do not approve or rerun one until the fix is released. The Worker, its Durable Objects (per-account limits and monthly usage), the cron and the queue consumer keep running. Never use `wrangler delete` on a live production Worker: it deletes the Durable Object namespaces, which resets every account's monthly usage. It is acceptable only before the first customer key exists. Record any rollback or switch-off in the release thread.
 

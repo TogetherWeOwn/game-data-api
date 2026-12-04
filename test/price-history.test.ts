@@ -164,6 +164,8 @@ it("bootstraps existing snapshots, including ties and private inputs, and mainta
   await snapshot("1234811", 9, 225, { db }).run();
   expect((await candidates()).results).toHaveLength(2);
 
+  // The current price writer expects the fully migrated schema.
+  await applyD1Migrations(db, migrations.filter(({ name }) => name > "0028_price_history_minimums.sql"));
   const apply = (after: D1PreparedStatement[] = []) => applyOffers({ ...env, DB: db }, steamAdapter, {
     region: "us", checkKey: "bucket:12", unconfirmedIds: [], fetchedAt: now + 1, after,
     offers: [{ productId: "1234811", status: "priced", currency: "USD", initialMinor: 1000, finalMinor: 40, discountPercent: 96 }],

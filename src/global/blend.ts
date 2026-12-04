@@ -6,6 +6,7 @@
  *
  * Twitch is not an input: its terms bar selling insights derived from Twitch data.
  */
+import type { D1Reader } from "../env";
 import { HOUR_MS } from "../prices/engine";
 import { acquireLease } from "../prices/scheduler";
 import { RANK_FRESH_MS, written, type Counters } from "./sampler";
@@ -192,7 +193,7 @@ export interface Snapshots {
 }
 
 /** The snapshots nearest before 24 h and 7 days ahead of `at`, within PRIOR_SLACK_MS. */
-async function comparisonAts(db: D1Database, at: number): Promise<{ at_24h: number | null; at_7d: number | null }> {
+async function comparisonAts(db: D1Reader, at: number): Promise<{ at_24h: number | null; at_7d: number | null }> {
   const before = (target: number) => db.prepare("SELECT max(at) AS at FROM global_blend WHERE at <= ?1 AND at >= ?2")
     .bind(target, target - PRIOR_SLACK_MS);
   const [day, week] = await db.batch<{ at: number | null }>([before(at - 24 * HOUR_MS), before(at - 7 * 24 * HOUR_MS)]);
@@ -204,7 +205,7 @@ async function comparisonAts(db: D1Database, at: number): Promise<{ at_24h: numb
  * committed with it. A snapshot written before those were stored (migration 0021) reports none,
  * rather than a rising list that claims a comparison; the next hourly snapshot carries them.
  */
-export async function snapshots(db: D1Database, now: number): Promise<Snapshots | null> {
+export async function snapshots(db: D1Reader, now: number): Promise<Snapshots | null> {
   const latest = await db.prepare(`
     SELECT b.at, m.at_24h, m.at_7d FROM (SELECT max(at) AS at FROM global_blend) AS b
     LEFT JOIN global_blend_meta AS m ON m.at = b.at
@@ -294,7 +295,7 @@ function view(row: ChangeRow): BlendView {
   };
 }
 
-export async function blendOfGame(db: D1Database, now: number, gameId: string): Promise<(BlendView & { as_of: string }) | null> {
+export async function blendOfGame(db: D1Reader, now: number, gameId: string): Promise<(BlendView & { as_of: string }) | null> {
   const row = await db.prepare(`
     SELECT at, ${COLUMNS} FROM global_blend
     WHERE subject = ?1 AND at = (SELECT max(at) FROM global_blend) AND at >= ?2
@@ -303,14 +304,14 @@ export async function blendOfGame(db: D1Database, now: number, gameId: string): 
 }
 
 /** Ranks in a snapshot run 1..n without gaps, so a page starts by rank. */
-export async function blendTop(db: D1Database, s: Snapshots, limit: number, offset: number): Promise<BlendView[]> {
+export async function blendTop(db: D1Reader, s: Snapshots, limit: number, offset: number): Promise<BlendView[]> {
   const { results } = await db.prepare(`SELECT ${COLUMNS} FROM global_blend WHERE at = ?1 AND rank > ?2 ORDER BY rank LIMIT ?3`)
     .bind(s.at, offset, limit).all<ChangeRow>();
   return results.map(view);
 }
 
 /** Rising: the largest score gains over the window, then the better current rank. One pass over the snapshot. */
-export async function blendRising(db: D1Database, s: Snapshots, window: Window, limit: number): Promise<BlendView[]> {
+export async function blendRising(db: D1Reader, s: Snapshots, window: Window, limit: number): Promise<BlendView[]> {
   if ((window === "24h" ? s.at_24h : s.at_7d) === null) return [];
   const past = window === "24h" ? "score_24h" : "score_7d";
   // Matches the window's partial index (migration 0023) exactly, so a page reads about `limit` rows.

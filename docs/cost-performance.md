@@ -173,9 +173,8 @@ D1 query log for the 3 hours after it). The local guard measures 2,511,012 → 5
    p.popularity_type, p.rank, ids.game_id FROM global_igdb_popularity AS p JOIN game_external_ids`
    reads ~4,000 rows per call at 41 ms p50 on staging; check it for the same loop-order trap.
    `GET /v1/games/{id}/rank` (218 ms p50) is the slowest keyed route after deals.
-3. **D1 read replication for keyed reads.** Keyed routes cost ~50 ms over `/v1/plans` from
-   Europe (one D1 round trip to the primary). D1's Sessions API with read replicas would serve
-   reads from a nearby replica; measure the deals and offers p50 by region first.
+3. **D1 read replication for keyed reads.** See the
+   [regional primary and replica measurements](#d1-read-replicas-2026-12-04).
 
 ## Pass 2 (GDA-COSTPERF, 2026-12-04)
 
@@ -298,6 +297,65 @@ The warm phase served all 30 JPEGs from edge or R2 with byte-for-byte matches to
 responses. The catalog supplied IGDB attribution and API-origin signed image URLs. After warming,
 all six unsigned image requests returned 403. The internal mapping view omitted display data
 and a free-plan key could not access the display search. This is a controlled staging sample.
+
+## D1 read replicas (2026-12-04)
+
+The staging and production D1 primaries both reported Western Europe (`WEUR`), with read
+replication disabled. On staging build `f6109bb`, a free-plan key from the Paris Cloudflare
+location (CDG) gave these p50 times to first byte over a reused HTTPS connection. Each route
+had 15 HTTP 200 samples. Catalog, deal, and offer samples were all application-cache misses.
+
+| GET route | Staging Paris p50 |
+|---|---:|
+| `/v1/plans` (no D1) | 24 ms |
+| `/v1/deals?limit=36…50` | 447 ms |
+| `/v1/games/{id}/prices?region=us` (offers) | 92 ms |
+| `/v1/games/{id}` | 57 ms |
+| `/v1/games/external/steam/{id}` (ID lookup) | 54 ms |
+| `/v1/games/{id}/rank` | 173 ms |
+
+The regional comparison used isolated Workers placed in Paris (CDG), Ashburn (IAD) and Tokyo
+(NRT), verified through Cloudflare's placement header. All three used the same isolated
+`WEUR` D1 primary, 160 synthetic games with Steam and GOG offers and rank data, and the same
+gateway and handlers as staging. The probes bypassed the application cache in both modes and
+used one reused HTTPS connection per region. Timing starts inside the placed Worker and
+includes key authentication and admission. Geography here describes Worker execution, since
+all three HTTPS connections originated on the same ops server.
+The benchmark used the rank handler from `f6109bb`. The rank query optimization merged
+independently afterwards. [Rank optimization](https://github.com/TogetherWeOwn/game-data-api/pull/141)
+
+The primary-only runs came first. After enabling replication on the isolated database, each
+Worker alternated the original primary binding with one unconstrained D1 session per data
+request. Each timing below is the median of 25 successful requests per mode. The same-window
+primary samples control for changes in network and gateway timing between runs.
+
+| GET route | Paris primary → session | Ashburn primary → session | Tokyo primary → session |
+|---|---:|---:|---:|
+| Plans (no D1) | 0 → 0 ms | 0 → 0 ms | 0 → 0 ms |
+| Deals (`limit=50`) | 21 → 21 ms | 286 → 136 ms | 772 → 271 ms |
+| Offers (`region=us`) | 18 → 19 ms | 277 → 121 ms | 752 → 267 ms |
+| Game lookup | 8 → 8 ms | 183 → 107 ms | 501 → 252 ms |
+| Steam ID lookup | 8 → 8 ms | 182 → 113 ms | 486 → 257 ms |
+| Game rank | 56 → 58 ms | 724 → 205 ms | 1,941 → 302 ms |
+
+D1 diagnostics reported the `WEUR` primary for plain reads in all three locations. Unconstrained
+sessions served from `ENAM` in Ashburn and `APAC` in Tokyo after propagation. Paris initially
+continued to use the `WEUR` primary and showed little timing difference. Ashburn and Tokyo
+benefited on every measured data route. Timing includes any primary auth lookup on a cold isolate
+and trips to the existing limiter. Cloudflare charges the same for query rows read and written
+with replicas enabled. [D1 read replication](https://developers.cloudflare.com/d1/best-practices/read-replication/)
+
+In a follow-up check, all four paired responses per route and location matched after accounting
+for `checked_ago_seconds`, which can change between consecutive requests. The deploy helper
+successfully disabled and re-enabled replication on the isolated database, including repeated
+calls in each mode.
+
+The Worker uses a single session for all catalog, price, offer or ranking queries in an admitted
+data request. D1 advances that session's bookmark between queries and enforces sequential
+consistency. Each request starts a new session. The API has no cross-request bookmark
+contract, and response cache entries carry no session state. The gateway reads account and
+key state from the primary when its auth cache misses. Existing writes use the original D1
+binding.
 
 ## Winter Sale paid-read load test (SALE-LOAD-READY, 2026-12-04)
 

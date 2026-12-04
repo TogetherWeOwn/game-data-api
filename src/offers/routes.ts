@@ -23,9 +23,9 @@ export async function gamePrices(c: RouteContext): Promise<Response> {
   const region = parseRegion(c.url.searchParams.get("region"));
   const now = Date.now();
   return cachedRead(c, ["game-prices", id, region], now, async () => {
-    const game = (await resolveGames(c.env.DB, [id])).get(id);
+    const game = (await resolveGames(c.db, [id])).get(id);
     if (game === undefined) throw new HttpError(404, "game_not_found", "Game not found");
-    const [prices] = await pricesForGames(c.env, [game], region, now);
+    const [prices] = await pricesForGames({ DB: c.db }, [game], region, now);
     return { body: { data: { ...prices, region } }, expiresAt: earliestPriceExpiry(prices.offers) };
   });
 }
@@ -58,7 +58,7 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
 
 async function readGamePriceBatch(c: RouteContext, requested: string[], region: string, now: number) {
   const valid = requested.filter(isGameId);
-  const games = valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(c.env.DB, valid);
+  const games = valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(c.db, valid);
   // Aliases of one game (merged ids) are read once.
   const unique = [...new Map([...games.values()].map((game) => [game.id, game])).values()];
   // Counted per requested id: every alias repeats its game's offers in the response.
@@ -68,7 +68,7 @@ async function readGamePriceBatch(c: RouteContext, requested: string[], region: 
     throw new HttpError(400, "too_many_offers", `These games have more than ${BATCH_OFFERS_MAX} store offers in ${region}; split the lookup`);
   }
   // No history reads: a batch costs its current-price rows, whatever the offers' history length.
-  const prices = await pricesForGames(c.env, unique, region, now, false);
+  const prices = await pricesForGames({ DB: c.db }, unique, region, now, false);
   const byGame = new Map(unique.map((game, index) => [game.id, prices[index]]));
   const byId = new Map(valid.flatMap((id) => {
     const game = games.get(id);
@@ -91,11 +91,11 @@ const DEAL_PARAMS = ["store", "region", "currency", "min_discount", "max_price",
 
 export async function deals(c: RouteContext): Promise<Response> {
   const now = Date.now();
-  return cachedRead(c, ["deals", ...readParams(c.url, DEAL_PARAMS)], now, () => listDeals(c.env, c.url, now));
+  return cachedRead(c, ["deals", ...readParams(c.url, DEAL_PARAMS)], now, () => listDeals({ DB: c.db }, c.url, now));
 }
 
 export const offerRoutes: Route[] = [
-  { method: "GET", pattern: "/v1/games/:id/prices", auth: "key", handler: gamePrices },
-  { method: "POST", pattern: "/v1/games/prices", auth: "key", handler: batchGamePrices },
-  { method: "GET", pattern: "/v1/deals", auth: "key", handler: deals },
+  { method: "GET", pattern: "/v1/games/:id/prices", auth: "key", replicaRead: true, handler: gamePrices },
+  { method: "POST", pattern: "/v1/games/prices", auth: "key", replicaRead: true, handler: batchGamePrices },
+  { method: "GET", pattern: "/v1/deals", auth: "key", replicaRead: true, handler: deals },
 ];

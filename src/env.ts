@@ -1,6 +1,9 @@
 import type { AccountLimiter } from "./limiter";
 import type { IgdbImageMirror } from "./images/mirror";
 
+/** Query surface shared by the primary binding and a request's read session. */
+export type D1Reader = Pick<D1Database, "prepare" | "batch">;
+
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
@@ -15,6 +18,7 @@ export interface WorkerEnv {
   MAP_DECISION_MODEL?: string;
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;
+  PRICE_ALERT_QUEUE?: Queue;
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */

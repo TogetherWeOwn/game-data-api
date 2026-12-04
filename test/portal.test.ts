@@ -226,8 +226,10 @@ describe("signup pages", () => {
     expect(source).toContain("sessionStorage");
     expect(source).toContain("generation++");
     expect(source).not.toContain("innerHTML");
-    // A rejected key shows the API's own recovery advice, which differs by deployment.
-    expect(source).toContain('alert(error.message + (error.help ? "\\n" + error.help : ""));');
+    // A rejected key shows its request ID and the API's deployment-specific recovery advice.
+    expect(source).toContain('error.requestId = response.headers.get("X-Request-Id");');
+    expect(source).toContain("const message = withRequestId(error.message, error.requestId);");
+    expect(source).toContain('alert(message + (error.help ? "\\n" + error.help : ""));');
     expect(source).toContain("const FREE_QUOTA = 10000;");
   });
 });

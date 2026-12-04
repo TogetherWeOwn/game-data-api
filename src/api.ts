@@ -1,4 +1,5 @@
 import { apiErrorDoc } from "./api-errors";
+import { priceAlertRoutes } from "./alerts/routes";
 import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
 import { version } from "../package.json";
@@ -593,6 +594,7 @@ export const routes: Route[] = [
   ...portalRoutes({ syncLimiter }),
   ...catalogRoutes,
   ...offerRoutes,
+  ...priceAlertRoutes,
   ...mappingRoutes,
   ...globalRoutes,
   ...exportRoutes,
@@ -611,11 +613,11 @@ export const routes: Route[] = [
   },
   // Prices. The operator status route comes before /v1/prices/:store so "status" is never a store.
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
-  { method: "GET", pattern: "/v1/prices/:store", auth: "key", handler: priceHandlers.list },
-  { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", handler: priceHandlers.product },
-  { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", handler: priceHandlers.history },
-  { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", entitlement: "historical_lows", handler: productHistoricalLows },
-  { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", entitlement: "historical_lows", handler: gameHistoricalLows },
+  { method: "GET", pattern: "/v1/prices/:store", auth: "key", replicaRead: true, handler: priceHandlers.list },
+  { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", replicaRead: true, handler: priceHandlers.product },
+  { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", replicaRead: true, handler: priceHandlers.history },
+  { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: productHistoricalLows },
+  { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: gameHistoricalLows },
 
   {
     method: "GET",

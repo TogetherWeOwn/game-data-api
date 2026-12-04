@@ -30,10 +30,12 @@ import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse, 
 CF = "https://api.cloudflare.com/client/v4"
 SITE_KEY = re.compile(r"[a-z0-9]{1,38}", re.ASCII)
 
-def http(method, url, token, body=None, ctype="application/json"):
+def http(method, url, token, body=None, ctype="application/json", *, user_agent=None):
     data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", f"Bearer {token}")
+    if user_agent is not None:
+        req.add_header("User-Agent", user_agent)
     if data is not None:
         req.add_header("Content-Type", ctype)
     try:
