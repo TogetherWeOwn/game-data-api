@@ -66,7 +66,8 @@ function hintsFor(adapter: StoreAdapter, products: readonly { productId: string;
 const evidenceTime = (slugs: Map<string, StoredSlug>, at: number) => (productId: string) => slugs.get(productId)?.observedAt ?? at;
 
 /**
- * Catalog links from one full-sweep listing page of a reseller (GMG, 2Game), read at `at`: links every product the page gives hints for, and, for a store whose listing has
+ * Catalog links from a store page read at `at`: links every product the page gives hints for,
+ * and, for a store whose listing has
  * no slugs, queues the slug redirects of products that are due (no slug first, then slugs not read
  * this month), at most SLUG_READS_PER_PAGE. Each ask claims its products for an hour, so the
  * regions of one sweep do not ask for the same product twice.
