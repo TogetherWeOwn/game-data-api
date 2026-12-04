@@ -115,17 +115,6 @@ async function search(c: RouteContext): Promise<Response> {
 export const catalogRoutes: Route[] = [
   { method: "GET", pattern: "/v1/games", auth: "key", replicaRead: true, entitlement: "display", handler: search },
   {
-    method: "GET", pattern: "/v1/games/:id/relationships", auth: "key", replicaRead: true,
-    entitlement: "product_relationships",
-    handler: async (c) => {
-      const id = c.params.id.toLowerCase();
-      if (!isGameId(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
-      const data = await getProductRelationships(c.db, id);
-      if (!data) throw new HttpError(404, "game_not_found", "Game not found");
-      return json({ data });
-    },
-  },
-  {
     method: "GET", pattern: "/v1/games/:id", auth: "key", replicaRead: true,
     handler: async (c) => {
       const id = c.params.id.toLowerCase();
@@ -154,6 +143,17 @@ export const catalogRoutes: Route[] = [
       if (!external_id) throw new HttpError(400, "invalid_external_id", "Invalid external ID for this provider");
       if (provider === "igdb") requireEntitlement(c, "display");
       return lookup(c, { provider, external_id });
+    },
+  },
+  {
+    method: "GET", pattern: "/v1/games/:id/relationships", auth: "key", replicaRead: true,
+    entitlement: "product_relationships",
+    handler: async (c) => {
+      const id = c.params.id.toLowerCase();
+      if (!isGameId(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
+      const data = await getProductRelationships(c.db, id);
+      if (!data) throw new HttpError(404, "game_not_found", "Game not found");
+      return json({ data });
     },
   },
 ];

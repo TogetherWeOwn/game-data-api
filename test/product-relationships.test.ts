@@ -131,3 +131,13 @@ it("requires a paid entitlement and treats a mapped edition as distinct from the
     data: { game_id: id, relationships: [] },
   });
 });
+
+it("preserves Free plan lookup for a game with the slug relationships", async () => {
+  const external_id = "900000004";
+  await importStoreGames(env.DB, "steam", [{ external_id, name: "Relationships" }]);
+  const id = await resolveExternalGameId(env.DB, "steam", external_id);
+  const { key } = await createAccount({ plan: "free" });
+  const response = await call("/v1/games/slug/relationships", { key });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ data: { id, slug: "relationships", external_ids: { steam: [external_id] } } });
+});
