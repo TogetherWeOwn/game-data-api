@@ -369,6 +369,10 @@ describe("rate limits and quotas", () => {
     const quota = { code: "quota_exceeded", retryAfterMs: 1000 };
     const free = { requestsPerMinute: 60, monthlyQuota: 10_000, quotaResetsAt };
     expect(denyError(quota, "free", free, open).help).toBe(`${BASE}/dashboard?plan=starter`);
+    const freeRate = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "free", free, open);
+    expect(freeRate.message).toBe("Rate limit reached: the Free plan allows 60 requests a minute per key. Retry after 2 seconds, or upgrade to Starter for 300 a minute.");
+    expect(freeRate.help).toBe(`${BASE}/pricing`);
+    expect(denyError({ code: "account_suspended", retryAfterMs: 0 }, "free", free, open)).toMatchObject({ status: 403, code: "account_suspended", help: `${BASE}/contact` });
     // Without Checkout a free account can't upgrade itself, so it goes to contact.
     const freeClosed = denyError(quota, "free", free, closed);
     expect(freeClosed.help).toBe(`${BASE}/contact`);
@@ -396,6 +400,9 @@ describe("rate limits and quotas", () => {
     const revokedStaging = denyError({ code: "key_revoked", retryAfterMs: 0 }, "free", free, closed);
     expect(revokedStaging.help).toBe(`${BASE}/contact`);
     expect(revokedStaging.message).not.toContain("sign in");
+    const expired = denyError({ code: "key_expired", retryAfterMs: 0 }, "free", free, open);
+    expect(expired).toMatchObject({ status: 401, code: "api_key_expired", help: `${BASE}/signup` });
+    expect(expired.message).toContain("Use the replacement key, or sign in again to get a new key.");
   });
 
   it("returns 429 rate_limited with Retry-After and RateLimit headers", async () => {
