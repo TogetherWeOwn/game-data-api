@@ -1,4 +1,5 @@
 import { apiErrorDoc } from "./api-errors";
+import { priceAlertRoutes } from "./alerts/routes";
 import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
 import { version } from "../package.json";
@@ -593,6 +594,7 @@ export const routes: Route[] = [
   ...portalRoutes({ syncLimiter }),
   ...catalogRoutes,
   ...offerRoutes,
+  ...priceAlertRoutes,
   ...mappingRoutes,
   ...globalRoutes,
   ...exportRoutes,

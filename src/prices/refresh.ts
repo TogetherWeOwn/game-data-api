@@ -1,3 +1,4 @@
+import { notifyPriceDrop, priceDropAt } from "../alerts/outbox";
 import type { WorkerEnv } from "../env";
 import { archiveConfirmation } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
@@ -552,6 +553,8 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   );
   const checkIndex = recordCheck ? statements.length - 1 : -1;
   statements.push(...after);
+  const alertIndex = groups.length > 0 && adapter.apiSellable ? statements.length : -1;
+  if (alertIndex !== -1) statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
   if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
   // A store with a canary writes only while its ship gate is open, checked inside the transaction:
   // a read already in flight when a late canary failure closes the gate commits nothing.
@@ -584,6 +587,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
     }
   }
+  if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0) await notifyPriceDrop(env);
   if (result.checkRowsWritten > 0 && confirmedIds.length > 0 && input.rawResponses.length > 0) {
     // Rejected entries can retain an earlier confirmation in D1 but have no evidence today.
     try {

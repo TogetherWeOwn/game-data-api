@@ -640,7 +640,8 @@ describe("applyOffers", () => {
     };
     const result = await applyOffers({ ...env, DB: db }, steamAdapter, input);
     expect(result.changedProductIds).toEqual(offers.map((offer) => offer.productId));
-    expect(statementsPerBatch).toEqual([5]);
+    // Two pairs of price writes, one confirmation, and one indexed alert outbox check.
+    expect(statementsPerBatch).toEqual([6]);
     expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = ?1").bind(offers[0].productId).first("final_minor")).toBe(1000);
     expect((await applyOffers(env, steamAdapter, input)).changes).toBe(0);
   });

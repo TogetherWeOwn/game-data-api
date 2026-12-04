@@ -1,4 +1,5 @@
 import { version } from "../package.json";
+import { priceAlertOpenApiPaths, priceAlertWebhooks } from "./alerts/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
@@ -315,6 +316,7 @@ export function openApiDocument(publicStatus = true) {
         },
       },
     },
+    webhooks: priceAlertWebhooks,
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
@@ -339,6 +341,7 @@ export function openApiDocument(publicStatus = true) {
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
+      ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
         get: {

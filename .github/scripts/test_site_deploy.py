@@ -14,6 +14,8 @@ RESOURCES = (
     ("db", "d1/database", "name", "uuid"),
     ("data", "r2/buckets", "name", "name"),
     ("refresh", "queues", "queue_name", "queue_id"),
+    ("alerts", "queues", "queue_name", "queue_id"),
+    ("altdlq", "queues", "queue_name", "queue_id"),
     ("kv", "storage/kv/namespaces", "title", "id"),
 )
 
@@ -79,6 +81,16 @@ def worker_config(key, commit, bundle, resources):
     source = json.loads(Path("wrangler.jsonc").read_text())
     staging = source["env"]["staging"]
     site = PREFIX + key
+    queue_names = {f"game-data-api-staging-{role}": f"{site}-{role}"
+                   for role, path, _, _ in RESOURCES if path == "queues"}
+    producers = [{**binding, "queue": queue_names[binding["queue"]]}
+                 for binding in staging["queues"]["producers"]]
+    consumers = []
+    for binding in staging["queues"]["consumers"]:
+        consumer = {**binding, "queue": queue_names[binding["queue"]]}
+        if "dead_letter_queue" in binding:
+            consumer["dead_letter_queue"] = queue_names[binding["dead_letter_queue"]]
+        consumers.append(consumer)
     limits = []
     for limit in staging["ratelimits"]:
         # Cloudflare rate-limit namespaces are account-wide. Reserve separate IDs
@@ -109,10 +121,7 @@ def worker_config(key, commit, bundle, resources):
             "migrations_dir": str(bundle / "migrations"),
         }],
         "r2_buckets": [{"binding": "DATA", "bucket_name": f"{site}-data"}],
-        "queues": {
-            "producers": [{**binding, "queue": f"{site}-refresh"} for binding in staging["queues"]["producers"]],
-            "consumers": [{**binding, "queue": f"{site}-refresh"} for binding in staging["queues"]["consumers"]],
-        },
+        "queues": {"producers": producers, "consumers": consumers},
         "kv_namespaces": [{"binding": "TEST_SITE_KV", "id": resources["kv"]}],
         "durable_objects": staging["durable_objects"],
         "migrations": staging["migrations"],

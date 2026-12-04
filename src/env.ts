@@ -15,6 +15,7 @@ export interface WorkerEnv {
   MAP_DECISION_MODEL?: string;
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;
+  PRICE_ALERT_QUEUE?: Queue;
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */
