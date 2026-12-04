@@ -1,7 +1,7 @@
 from pathlib import Path
 import unittest
 
-from test_site_deploy import provision, worker_config
+from test_site_deploy import provision, worker_config, worker_secrets
 
 
 class StubCloudflare:
@@ -20,6 +20,18 @@ class StubCloudflare:
 
 
 class ProvisionTests(unittest.TestCase):
+    def test_worker_secrets_are_stable_and_site_specific(self):
+        seed = "fixture seed"
+        first = worker_secrets("pr42", seed)
+        other = worker_secrets("pr43", seed)
+        self.assertEqual(first, worker_secrets("pr42", seed))
+        self.assertEqual(set(first), {"ADMIN_TOKEN_SHA256", "INGEST_TICKET_SECRET", "IGDB_IMAGE_SIGNING_KEY"})
+        self.assertEqual(len(set(first.values()) | set(other.values())), 6)
+        for secret in first.values():
+            self.assertRegex(secret, r"^[0-9a-f]{64}$")
+        with self.assertRaises(ValueError):
+            worker_secrets("pr42", "")
+
     def test_limit_is_checked_before_creating_any_resources(self):
         cf = StubCloudflare({"storage/kv/namespaces": [{"title": f"other-{i}"} for i in range(1000)]})
         with self.assertRaisesRegex(RuntimeError, r"1000/1000.*\$0.10/month"):

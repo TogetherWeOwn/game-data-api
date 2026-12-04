@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: deploy-ts-${{ inputs.key }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -123,34 +123,7 @@ jobs:
       - name: Apply migrations and deploy the isolated Worker
         id: deploy
         env:
-          ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
-          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
-          IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
-          IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}
-          IGDB_IMAGE_SIGNING_KEY: ${{ secrets.IGDB_IMAGE_SIGNING_KEY }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
-          STRIPE_PRICE_PRO: ${{ secrets.STRIPE_PRICE_PRO }}
-          STRIPE_PRICE_BUSINESS: ${{ secrets.STRIPE_PRICE_BUSINESS }}
-          INGEST_TICKET_SECRET: ${{ secrets.INGEST_TICKET_SECRET }}
-          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
-          INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
-          INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
-          INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
-          INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
-          INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}
-          INGEST_KEY_NUUVEM: ${{ secrets.INGEST_KEY_NUUVEM }}
-          INGEST_KEY_NEWEGG: ${{ secrets.INGEST_KEY_NEWEGG }}
-          INGEST_KEY_MACGAMESTORE: ${{ secrets.INGEST_KEY_MACGAMESTORE }}
-          INGEST_KEY_WINGAMESTORE: ${{ secrets.INGEST_KEY_WINGAMESTORE }}
-          INGEST_KEY_GAMERSGATE: ${{ secrets.INGEST_KEY_GAMERSGATE }}
-          INGEST_KEY_GAMEBILLET: ${{ secrets.INGEST_KEY_GAMEBILLET }}
-          INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
-          INGEST_KEY_FIREFLOWER: ${{ secrets.INGEST_KEY_FIREFLOWER }}
-          INGEST_KEY_PLAYSUM: ${{ secrets.INGEST_KEY_PLAYSUM }}
-          INGEST_KEY_ROCKSTAR: ${{ secrets.INGEST_KEY_ROCKSTAR }}
-          INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: bash .github/scripts/test-site-deploy.sh "$SITE_KEY" "$SITE_SHA" "$RUNNER_TEMP/test-site-bundle"
       - name: Verify the exact head on workers.dev
         env:

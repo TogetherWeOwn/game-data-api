@@ -23,8 +23,7 @@ A ts- Worker with a custom domain breaks the workers.dev-only rule: the domain
 is detached, the site deleted, and the run exits 2 so it shows red.
 
 Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, GITHUB_TOKEN (PR lookups),
-GITHUB_REPOSITORY. Dry run unless --apply (a dry run still writes the
-first-seen marker key `__ts_sweep_seen` into ts- KV namespaces).
+GITHUB_REPOSITORY. Dry run unless --apply or --dispatch.
 """
 import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 
@@ -92,28 +91,31 @@ class Cloudflare:
         code, body = self.http("DELETE", f"{CF}/accounts/{self.a}/{path}", self.t)
         return (code == 404 or code in (200, 204) and body.get("success") is not False), code, body
 
+def owned_resource(name, prefix):
+    return name.startswith(prefix) and bool(re.fullmatch(r"[a-z0-9]{1,38}-[a-z0-9]+", name[len(prefix):]))
+
 def inventory(cf, prefix):
     """All ts- resources: list of dicts kind/name/id/time."""
     items = []
     for w in cf.get_all("workers/scripts"):
-        if w["id"].startswith(prefix):
+        if owned_resource(w["id"], prefix):
             items.append({"kind": "worker", "name": w["id"], "id": w["id"],
                           "created": ts(w.get("created_on")), "modified": ts(w.get("modified_on"))})
     for d in cf.get_all("d1/database"):
-        if d["name"].startswith(prefix):
+        if owned_resource(d["name"], prefix):
             items.append({"kind": "d1", "name": d["name"], "id": d["uuid"], "created": ts(d.get("created_at")), "modified": None})
     for b in cf.get_all("r2/buckets"):
-        if b["name"].startswith(prefix):
+        if owned_resource(b["name"], prefix):
             items.append({"kind": "r2", "name": b["name"], "id": b["name"], "created": ts(b.get("creation_date")), "modified": None})
     for q in cf.get_all("queues"):
-        if q["queue_name"].startswith(prefix):
+        if owned_resource(q["queue_name"], prefix):
             items.append({"kind": "queue", "name": q["queue_name"], "id": q["queue_id"],
                           "created": ts(q.get("created_on")), "modified": ts(q.get("modified_on"))})
     for k in cf.get_all("storage/kv/namespaces"):
-        if k["title"].startswith(prefix):
+        if owned_resource(k["title"], prefix):
             items.append({"kind": "kv", "name": k["title"], "id": k["id"], "created": None, "modified": None})
     for h in cf.get_all("hyperdrive/configs"):
-        if h["name"].startswith(prefix):
+        if owned_resource(h["name"], prefix):
             items.append({"kind": "hyperdrive", "name": h["name"], "id": h["id"],
                           "created": ts(h.get("created_on")), "modified": ts(h.get("modified_on"))})
     return items
@@ -137,7 +139,7 @@ def decide(groups, now, idle_h, max_h, pr_lookup, only=None):
             continue
         times_c = [i["created"] for i in items if i["created"]]
         times_m = [i["modified"] or i["created"] for i in items if (i["modified"] or i["created"])]
-        m = re.search(r"-pr(\d+)$", key)  # key has no hyphen after the prefix
+        m = re.search(r"-pr([1-9][0-9]{0,9})$", key)
         state = pr_lookup(int(m.group(1))) if m else None
         if state in ("merged", "closed"):
             out[key] = f"PR {state}"
@@ -179,7 +181,7 @@ def remove(cf, item):
 
 def custom_domain_breaches(cf, prefix):
     doms = cf.get_all("workers/domains")
-    return [d for d in doms if str(d.get("service", "")).startswith(prefix)]
+    return [d for d in doms if owned_resource(str(d.get("service", "")), prefix)]
 
 def dispatch(repo, token, key):
     status, _ = http("POST", f"https://api.github.com/repos/{repo}/actions/workflows/test-site.yml/dispatches",

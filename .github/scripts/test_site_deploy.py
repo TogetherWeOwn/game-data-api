@@ -1,5 +1,6 @@
 """Provision isolated Cloudflare bindings and generate the test-site Wrangler config."""
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,21 @@ RESOURCES = (
     ("refresh", "queues", "queue_name", "queue_id", 10_000),
     ("kv", "storage/kv/namespaces", "title", "id", 1_000),
 )
+
+
+def worker_secrets(key, staging_seed):
+    if not SITE_KEY.fullmatch(key) or not staging_seed:
+        raise ValueError("A valid site key and a staging signing seed are required")
+
+    def derive(purpose):
+        context = f"game-data-api/test-site/v1/{key}/{purpose}".encode()
+        return hmac.digest(staging_seed.encode(), context, "sha256").hex()
+
+    return {
+        "INGEST_TICKET_SECRET": derive("ingest-ticket"),
+        "IGDB_IMAGE_SIGNING_KEY": derive("image-signing"),
+        "ADMIN_TOKEN_SHA256": hashlib.sha256(derive("admin-token").encode()).hexdigest(),
+    }
 
 
 def request(cf, method, path, body=None):
@@ -110,12 +126,13 @@ def worker_config(key, commit, bundle, resources):
 
 
 def main():
-    key, commit, bundle, config = sys.argv[1:]
+    key, commit, bundle, config, secret_file = sys.argv[1:]
     if not SITE_KEY.fullmatch(key) or not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise SystemExit("Expected a lowercase alphanumeric lane key and a full Git SHA")
     bundle = Path(bundle).resolve()
     if not (bundle / "worker" / "index.js").is_file() or not list((bundle / "migrations").glob("*.sql")):
         raise SystemExit("Missing Worker bundle or D1 migrations")
+    Path(secret_file).write_text(json.dumps(worker_secrets(key, os.environ["TEST_SITE_SIGNING_SEED"])))
     cf = Cloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     account_subdomain = request(cf, "GET", "workers/subdomain")["subdomain"]
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", account_subdomain):

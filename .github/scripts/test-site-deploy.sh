@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run with staging secrets and the trusted main checkout.
+# Run with staging deploy credentials and the trusted main checkout.
 set -euo pipefail
 set +x
 
@@ -8,21 +8,15 @@ sha="${2:?source SHA required}"
 bundle="${3:?bundle path required}"
 : "${CLOUDFLARE_ACCOUNT_ID:?Configure it in the staging GitHub environment}"
 : "${CLOUDFLARE_API_TOKEN:?Configure it in the staging GitHub environment}"
-if [[ -n "${STRIPE_SECRET_KEY:-}" && ! "$STRIPE_SECRET_KEY" =~ ^(sk|rk)_test_ ]]; then
-  echo '::error::Test sites require a Stripe test-mode secret'
-  exit 1
-fi
+: "${TEST_SITE_SIGNING_SEED:?Configure INGEST_TICKET_SECRET in the staging GitHub environment}"
 
 umask 077
 config="$(mktemp "$RUNNER_TEMP/test-site.XXXXXX.json")"
 secret_file="$(mktemp "$RUNNER_TEMP/test-site-secrets.XXXXXX.json")"
 trap 'rm -f -- "$config" "$secret_file"' EXIT
 
-python3 .github/scripts/test_site_deploy.py "$key" "$sha" "$bundle" "$config"
-jq -n 'env | with_entries(select(
-  (.key | test("^(ADMIN_TOKEN_SHA256|CF_ANALYTICS_TOKEN|IGDB_CLIENT_ID|IGDB_CLIENT_SECRET|IGDB_IMAGE_SIGNING_KEY|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|STRIPE_PRICE_(STARTER|PRO|BUSINESS)|INGEST_TICKET_SECRET|INGEST_KEY_[A-Z0-9_]+)$"))
-  and .value != ""
-))' > "$secret_file"
+python3 -B .github/scripts/test_site_deploy.py "$key" "$sha" "$bundle" "$config" "$secret_file"
+unset TEST_SITE_SIGNING_SEED
 
 npx --no-install wrangler d1 migrations apply DB --config "$config" --remote
 npx --no-install wrangler d1 execute DB --config "$config" --remote --command \

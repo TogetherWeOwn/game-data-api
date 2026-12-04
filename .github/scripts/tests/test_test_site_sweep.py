@@ -58,8 +58,14 @@ class T(unittest.TestCase):
         self.assertEqual(cf.deleted, []); self.assertIn("would delete worker ts-game-data-api-pr1-api", out)
     def test_other_projects_and_real_staging_untouched(self):
         cf = FakeCF(scripts=[{"id": "game-data-api-api-staging", "created_on": iso(500), "modified_on": iso(500)},
-                             {"id": "ts-nntune-pr1-api", "created_on": iso(500), "modified_on": iso(500)}])
+                             {"id": "ts-nntune-pr1-api", "created_on": iso(500), "modified_on": iso(500)},
+                             {"id": "ts-game-data-api-v2-pr1-api", "created_on": iso(500)}])
         run(cf, "--apply"); self.assertEqual(cf.deleted, [])
+
+    def test_row_key_with_leading_zero_does_not_match_a_pr(self):
+        cf = FakeCF(scripts=[{"id": "ts-game-data-api-pr05-api", "created_on": iso(1)}])
+        run(cf, "--apply", prs={5: "merged"})
+        self.assertEqual(cf.deleted, [])
     def test_custom_domain_on_test_site_is_red(self):
         cf = FakeCF(scripts=[{"id": "ts-game-data-api-pr3-api", "created_on": iso(1), "modified_on": iso(1)}],
                     domains=[{"id": "d1", "service": "ts-game-data-api-pr3-api", "hostname": "x.pyr8zdl.com"}])
