@@ -54,6 +54,7 @@ import {
 import { battleNetIngestEnabled, newsPaidReadEnabled, statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
+import { scorecardRoute } from "./scorecard";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId, sha256Hex } from "./keys";
@@ -642,6 +643,7 @@ export const routes: Route[] = [
   funnelRoute,
   ...publisherTakedownRoutes,
   ...newsTakedownRoutes,
+  scorecardRoute,
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
   // Home-line collectors: HMAC-signed per store, Worker-issued single-use tickets (src/ingest.ts).
   {
