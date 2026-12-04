@@ -16,6 +16,7 @@ esac
 : "${CLOUDFLARE_ACCOUNT_ID:?Configure CLOUDFLARE_ACCOUNT_ID in the GitHub environment}"
 : "${CLOUDFLARE_API_TOKEN:?Configure CLOUDFLARE_API_TOKEN in the GitHub environment}"
 : "${GITHUB_SHA:?GITHUB_SHA is not set}"
+: "${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}" "${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}"
 
 # One Stripe mode per environment, like API keys: staging is test-only, production is
 # live-only, so billing state never crosses modes. On production, setting the live key,
@@ -91,4 +92,4 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIEN
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"

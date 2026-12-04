@@ -1,5 +1,5 @@
 import { HttpError } from "./http";
-import { timingSafeEqualText } from "./keys";
+import { sha256Hex, timingSafeEqualText } from "./keys";
 import type { WorkerEnv } from "./env";
 import { isPlanId, PLANS, type PlanId } from "./plans";
 
@@ -170,6 +170,9 @@ export interface CheckoutState {
   status: "open" | "complete" | "expired";
   url: string | null;
   subscriptionId: string | null;
+  customerId: string | null;
+  invoiceId: string | null;
+  metadata: Record<string, unknown>;
 }
 
 /** A Checkout session's current state in Stripe. Fails closed (502) when it can't be read. */
@@ -193,7 +196,44 @@ export async function fetchCheckoutSession(config: BillingConfig, sessionId: str
     throw new HttpError(502, "billing_upstream_error", "Unexpected checkout session from the payment provider");
   }
   const subscription = typeof body.subscription === "string" ? body.subscription : (body.subscription as { id?: unknown } | null)?.id;
-  return { status, url: typeof body.url === "string" ? body.url : null, subscriptionId: typeof subscription === "string" ? subscription : null };
+  const customer = typeof body.customer === "string" ? body.customer : (body.customer as { id?: unknown } | null)?.id;
+  const invoice = typeof body.invoice === "string" ? body.invoice : (body.invoice as { id?: unknown } | null)?.id;
+  const metadata = typeof body.metadata === "object" && body.metadata !== null ? (body.metadata as Record<string, unknown>) : {};
+  return {
+    status,
+    url: typeof body.url === "string" ? body.url : null,
+    subscriptionId: typeof subscription === "string" ? subscription : null,
+    customerId: typeof customer === "string" ? customer : null,
+    invoiceId: typeof invoice === "string" ? invoice : null,
+    metadata,
+  };
+}
+
+/**
+ * Whether this is the proof session CI opened for this deploy attempt, expired, under this
+ * key: Stripe's own copy must carry the proof purpose and this `deployId`, so a probe from
+ * an earlier deploy (Stripe re-signs retries) never counts. False when this key's account
+ * has no such session (Stripe 404), it is another deploy's, or it was paid; still open or
+ * unreadable is a 503, so Stripe redelivers and the proof isn't lost to a transient failure.
+ */
+export async function proofSessionExpired(config: BillingConfig, sessionId: string, deployId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
+  requireMode(config);
+  const retry = () => new HttpError(503, "billing_upstream_error", "Could not confirm the proof session yet; retry");
+  let missing = false;
+  const probe: typeof fetch = async (input, init) => {
+    const response = await fetcher(input, init);
+    missing = response.status === 404;
+    return response;
+  };
+  try {
+    const state = await fetchCheckoutSession(config, sessionId, probe);
+    if (state.metadata.purpose !== PROOF_SESSION_PURPOSE || state.metadata.deploy !== deployId) return false;
+    if (state.status === "open") throw retry();
+    return state.status === "expired";
+  } catch (error) {
+    if (missing) return false;
+    throw error instanceof HttpError && error.status === 503 ? error : retry();
+  }
 }
 
 /** Expires an open Checkout session we no longer offer. Best effort: it expires anyway. */
@@ -246,11 +286,15 @@ export interface StripeEvent {
 export type BillingChange =
   /** A paid Checkout session we created: link its customer and subscription, set its plan. */
   | { kind: "link"; sessionId: string; customerId: string; subscriptionId: string }
+  /**
+   * A Checkout session that will never be paid (expired, or its delayed payment failed): it
+   * stops blocking a new Checkout, and a subscription it made without payment is canceled.
+   */
+  | { kind: "unpaid"; sessionId: string; subscriptionId: string | null }
   /** Some change to a subscription: re-read it and apply its current state to the account whose current subscription it is. */
   | { kind: "plan"; subscriptionId: string }
   | { kind: "ignore" };
 
-const ENDED_STATUSES = new Set(["canceled", "unpaid", "incomplete_expired"]);
 const PAID_CHECKOUT = new Set(["paid", "no_payment_required"]);
 
 /** Turns a verified Stripe event into the account change it implies. Pure. */
@@ -268,6 +312,11 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
       return { kind: "ignore" };
     }
     return { kind: "link", sessionId: object.id, customerId: object.customer, subscriptionId: object.subscription };
+  }
+  if (event.type === "checkout.session.async_payment_failed" || event.type === "checkout.session.expired") {
+    if (typeof object.id !== "string") return { kind: "ignore" };
+    const subscription = event.type === "checkout.session.async_payment_failed" && typeof object.subscription === "string" ? object.subscription : null;
+    return { kind: "unpaid", sessionId: object.id, subscriptionId: subscription };
   }
   if (event.type.startsWith("customer.subscription.")) {
     if (typeof object.id !== "string") return { kind: "ignore" };
@@ -295,6 +344,8 @@ export interface SubscriptionState {
   customer: string;
   status: string;
   priceId: string | null;
+  /** The subscription's most recent invoice, when Stripe reports one. */
+  latestInvoice?: string | null;
 }
 
 /** Reads a subscription's current state from Stripe, in the key's mode. */
@@ -325,8 +376,90 @@ export async function fetchSubscription(
     throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
   }
   const items = (body.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
-  return { id: subscriptionId, customer: body.customer, status: body.status, priceId: items[0]?.price?.id ?? null };
+  const latest = typeof body.latest_invoice === "string" ? body.latest_invoice : (body.latest_invoice as { id?: unknown } | null | undefined)?.id;
+  return {
+    id: subscriptionId,
+    customer: body.customer,
+    status: body.status,
+    priceId: items[0]?.price?.id ?? null,
+    latestInvoice: typeof latest === "string" ? latest : null,
+  };
 }
+
+/** Subscription states Stripe never leaves: `unpaid` and `past_due` can still be paid. */
+export const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
+
+/**
+ * Ends a subscription whose first payment failed, so it can never charge for access we
+ * never granted, unless it has been paid meanwhile: returns "paid" (fulfil it), "ended",
+ * or "reconcile" when newer billing activity makes canceling unsafe (logged; left open).
+ * The open invoice is voided before the cancel, and a voided invoice can't be paid, so a
+ * payment can't slip in between; a void refused because the invoice was paid means "paid".
+ * Anything unsettled is a 502, so Stripe retries the event.
+ */
+export async function endUnpaidSubscription(
+  config: BillingConfig,
+  subscriptionId: string,
+  checkoutInvoice: string | null,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<"paid" | "ended" | "reconcile"> {
+  const mode = requireMode(config);
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
+  const call = async (path: string, method: "GET" | "POST" | "DELETE") => {
+    try {
+      const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
+        method,
+        // No idempotency key: void and cancel are idempotent in Stripe, and a key would
+        // replay a cached error on every retry.
+        headers: { Authorization: `Bearer ${config.secretKey}` },
+        signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+      });
+      const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      return { ok: response.ok && body?.livemode === (mode === "live"), body };
+    } catch {
+      return { ok: false, body: null };
+    }
+  };
+  // Every decision is about the Checkout's own invoice (from Stripe's copy of the
+  // session), never whatever invoice the subscription made last.
+  const invoice = checkoutInvoice;
+  if (!invoice || !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
+  const before = await fetchSubscription(config, subscriptionId, fetcher);
+  if (TERMINAL_STATUSES.has(before.status)) return "ended";
+  const status = async () => {
+    const current = await call(`invoices/${invoice}`, "GET");
+    if (!current.ok) throw upstream();
+    return current.body?.status;
+  };
+  if ((await status()) === "paid") return "paid";
+  // Newer billing activity on a subscription no account holds (say a price change made a
+  // proration invoice): canceling could undo something else, so leave it for a person.
+  if (before.latestInvoice && before.latestInvoice !== invoice) return "reconcile";
+  if (!(await call(`invoices/${invoice}/void`, "POST")).ok) {
+    const now = await status();
+    if (now === "paid") return "paid";
+    if (now !== "void") throw upstream();
+  }
+  await call(`subscriptions/${subscriptionId}`, "DELETE");
+  if (!TERMINAL_STATUSES.has((await fetchSubscription(config, subscriptionId, fetcher)).status)) throw upstream();
+  return "ended";
+}
+
+/**
+ * The `billing_events` row recording that a Stripe event verified under this webhook secret
+ * (and this environment's mode). Checkout opens only once it exists: a webhook secret that
+ * is not the endpoint's signing secret would take payments it can never fulfil. The proof
+ * is scoped to the deploy attempt (DEPLOY_ID), Stripe key and webhook secret, and only CI's
+ * own probe counts: the expiry of the Checkout session it opened for this deploy attempt
+ * (scripts/ci-stripe-proof.sh), which the Worker reads back under its own key.
+ */
+export async function webhookProofId(config: Pick<BillingConfig, "secretKey" | "webhookSecret">, deployId = "local"): Promise<string> {
+  const scope = `game-data-api webhook proof ${deployId} ${config.secretKey ?? ""} ${config.webhookSecret ?? ""}`;
+  return `webhook-proof:${(await sha256Hex(scope)).slice(0, 32)}`;
+}
+
+/** Metadata CI puts on its proof Checkout session (scripts/ci-stripe-proof.sh). */
+export const PROOF_SESSION_PURPOSE = "deploy_webhook_proof";
 
 /**
  * The access a subscription's *current* state grants. Webhooks only say which
@@ -338,7 +471,11 @@ export function accessFor(
   subscription: SubscriptionState,
   retiredPlan: PlanId | null = null,
 ): { plan: PlanId; ended: boolean } | null {
-  if (ENDED_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
+  // Only states Stripe never leaves end the link to the account. `unpaid` grants nothing
+  // but stays linked, so paying it later (Stripe reactivates it) finds the account again,
+  // and no second Checkout opens while it can still be paid.
+  if (TERMINAL_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
+  if (subscription.status === "unpaid") return { plan: "free", ended: false };
   if (subscription.status !== "active" && subscription.status !== "trialing" && subscription.status !== "past_due") return null;
   // A price no longer configured still maps to the plan it was sold as (`retiredPlan`,
   // from our own Checkout records), so rotating a price never strands a subscriber.

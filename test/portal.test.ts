@@ -2,7 +2,7 @@ import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } fro
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MAX_ACTIVE_KEYS } from "../src/accounts";
-import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
+import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
 import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
@@ -13,6 +13,9 @@ const realFetch = stripeHttp.fetch;
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+  // Checkout opens only after a Stripe event has verified under the webhook secret.
+  await env.DB.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)")
+    .bind(await webhookProofId({ secretKey: "sk_test_vitest", webhookSecret: "whsec_test_only_secret" }), new Date().toISOString()).run();
 });
 
 // Every test request comes from the same local client: start each test with a fresh
@@ -629,8 +632,12 @@ describe("test-mode purchase end to end", () => {
 });
 
 async function sign(payload: string): Promise<string> {
+  return signWith(payload, "whsec_test_only_secret");
+}
+
+async function signWith(payload: string, secret: string): Promise<string> {
   const timestamp = Math.floor(Date.now() / 1000);
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("whsec_test_only_secret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${timestamp}.${payload}`));
   return `t=${timestamp},v1=${[...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
@@ -648,6 +655,49 @@ describe("Stripe live switch and display prices", () => {
     // A test-mode object under a live key is refused.
     const testObjects = (async () => Response.json({ id: "cus_1", livemode: false })) as unknown as typeof fetch;
     await expect(createCheckoutSession(live, input, testObjects)).rejects.toMatchObject({ code: "billing_unavailable" });
+  });
+
+  it("keeps Checkout closed until a Stripe event verifies under the webhook secret, and reports it in health", async () => {
+    const fresh = { STRIPE_WEBHOOK_SECRET: "whsec_not_yet_proven" };
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const health = async () => ((await (await call("/v1/health", undefined, fresh)).json()) as { billing: unknown }).billing;
+    expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "unverified" });
+    const body = JSON.stringify({ plan: "starter", successUrl: `${origin}/dashboard`, cancelUrl: `${origin}/dashboard` });
+    const closed = await call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body }, fresh);
+    expect(closed.status).toBe(503);
+    expect(((await closed.json()) as { error: { code: string } }).error.code).toBe("billing_unavailable");
+    const probe = (extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type: "checkout.session.expired", livemode: false, created: 1, data: { object: { id: "cs_probe", metadata: { purpose: "deploy_webhook_proof" }, ...extra } } });
+    // Stripe, under this deployment's key: the probe session exists and has expired.
+    stripeHttp.fetch = (async (input: RequestInfo | URL) =>
+      String(input).endsWith("/checkout/sessions/cs_probe")
+        ? Response.json({ id: "cs_probe", status: "expired", url: null, livemode: false, metadata: { purpose: "deploy_webhook_proof", deploy: "local" } })
+        : String(input).endsWith("/checkout/sessions/cs_old_deploy")
+        ? Response.json({ id: "cs_old_deploy", status: "expired", url: null, livemode: false, metadata: { purpose: "deploy_webhook_proof", deploy: "earlier-run.1" } })
+        : Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
+    const deliver = async (payload: string, secret = "whsec_not_yet_proven", overrides: Partial<WorkerEnv> = fresh) =>
+      call("/v1/billing/webhook", { method: "POST", body: payload, headers: { "Stripe-Signature": await signWith(payload, secret) } }, overrides);
+    // An event signed with another secret proves nothing.
+    expect((await deliver(probe(), "whsec_test_only_secret")).status).toBe(400);
+    // Nor does an ordinary event, or a probe this key's account does not have.
+    expect((await deliver(probe({ metadata: {} }))).status).toBe(200);
+    expect((await deliver(probe({ id: "cs_other_account" }))).status).toBe(200);
+    // A retried probe from an earlier deploy attempt (Stripe re-signs retries) proves nothing.
+    expect((await deliver(probe({ id: "cs_old_deploy" }))).status).toBe(200);
+    // A probe Stripe can't confirm yet is redelivered (503), not acknowledged without proof.
+    const realProbe = stripeHttp.fetch;
+    stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 500 })) as unknown as typeof fetch;
+    expect((await deliver(probe())).status).toBe(503);
+    stripeHttp.fetch = realProbe;
+    expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "unverified" });
+    // The deploy's probe: Stripe delivers the expiry of the session CI opened.
+    expect(await (await deliver(probe())).json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
+    expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "verified" });
+    // The proof is per deployed commit and Stripe key: a new deploy or key starts closed.
+    for (const next of [{ ...fresh, BUILD_COMMIT: "next-commit" }, { ...fresh, STRIPE_SECRET_KEY: "sk_test_otheraccount" }]) {
+      expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toMatchObject({ mode: "test", webhook: "unverified" });
+    }
+    expect(((await (await call("/v1/health", undefined, { STRIPE_SECRET_KEY: undefined })).json()) as { billing: unknown }).billing).toEqual({ mode: "off" });
   });
 
   it("acknowledges events of the other mode without applying them", async () => {
