@@ -345,7 +345,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         .bind(accountId, subscriptionId)
         .first<{ plan: string; revision: number }>();
       if (!row) return { wrote: false, changed: false };
-      const { access } = await accessNow();
+      const { subscription, access } = await accessNow();
       if (!access) {
         // Nothing to grant, but the observation still advances the revision, so an older
         // read in flight can't land after it.
@@ -356,15 +356,20 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         if (bumped.meta.changes === 1 || (await revisionOf()) === row.revision) return "no_access_change";
         continue;
       }
+      // past_due keeps the last paid entitlement: it never upgrades (an upgrade whose charge
+      // hasn't settled waits until Stripe shows the subscription active), though a
+      // downgrade or the same plan still applies, and dunning keeps the plan already paid.
+      const plan =
+        subscription.status === "past_due" && !access.ended && isUpgrade(row.plan, access.plan) ? (row.plan as PlanId) : access.plan;
       const result = await db
         .prepare(
           `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
              revision = revision + 1, billing_event_at = ?, updated_at = ?
            WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
         )
-        .bind(access.plan, access.ended ? 1 : 0, event.created, now(), accountId, subscriptionId, row.revision)
+        .bind(plan, access.ended ? 1 : 0, event.created, now(), accountId, subscriptionId, row.revision)
         .run();
-      if (result.meta.changes === 1) return { wrote: true, changed: access.ended || access.plan !== row.plan };
+      if (result.meta.changes === 1) return { wrote: true, changed: access.ended || plan !== row.plan };
       if ((await revisionOf()) === row.revision) return { wrote: false, changed: false };
     }
     throw busy();
@@ -482,6 +487,11 @@ async function webhookProven(env: WorkerEnv, config: BillingConfig): Promise<boo
   const seen = (await env.DB.prepare("SELECT 1 AS n FROM billing_events WHERE id = ?").bind(id).first("n")) !== null;
   if (seen) provenWebhooks.add(id);
   return seen;
+}
+
+/** Whether moving from `from` to `to` raises the monthly quota (an upgrade). */
+function isUpgrade(from: string, to: PlanId): boolean {
+  return isPlanId(from) && PLANS[to].monthlyQuota > PLANS[from].monthlyQuota;
 }
 
 /** The plan a price was sold as at our own Checkout (for prices no longer configured). */

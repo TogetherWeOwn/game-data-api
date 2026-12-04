@@ -432,9 +432,33 @@ describe("POST /v1/billing/webhook", () => {
     const { customer, subscription } = stripeSub("past_due", "price_test_pro");
     expect(await (await sendEvent(completed(await session(created.accountId, "starter"), customer, subscription))).json()).toEqual({ received: true, applied: true });
     expect((await account(created.accountId)).plan).toBe("starter");
+    // A subscription update while the upgrade is still past_due keeps the paid plan.
+    expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: true });
+    expect((await account(created.accountId)).plan).toBe("starter");
     // The upgrade's charge settles: Stripe shows the subscription active on Pro.
     subscriptions.set(subscription, { customer, status: "active", price: "price_test_pro" });
     expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: true });
+    expect((await account(created.accountId)).plan).toBe("pro");
+  });
+
+  it("past_due never upgrades a linked subscription, but downgrades and dunning on the paid plan apply", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_pro");
+    await sendEvent(completed(await session(created.accountId, "pro"), customer, subscription));
+    // Renewal fails: dunning keeps the plan already paid for.
+    subscriptions.set(subscription, { customer, status: "past_due", price: "price_test_pro" });
+    await sendEvent(subEvent("customer.subscription.updated", subscription));
+    expect((await account(created.accountId)).plan).toBe("pro");
+    // A downgrade applies at once, even while past_due.
+    subscriptions.set(subscription, { customer, status: "past_due", price: "price_test_starter" });
+    await sendEvent(subEvent("customer.subscription.updated", subscription));
+    expect((await account(created.accountId)).plan).toBe("starter");
+    // An upgrade while past_due waits for payment.
+    subscriptions.set(subscription, { customer, status: "past_due", price: "price_test_pro" });
+    await sendEvent(subEvent("customer.subscription.updated", subscription));
+    expect((await account(created.accountId)).plan).toBe("starter");
+    subscriptions.set(subscription, { customer, status: "active", price: "price_test_pro" });
+    await sendEvent(subEvent("customer.subscription.updated", subscription));
     expect((await account(created.accountId)).plan).toBe("pro");
   });
 
