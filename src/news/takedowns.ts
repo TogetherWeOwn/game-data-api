@@ -123,8 +123,7 @@ async function complete(db: D1Database, id: string, body: Record<string, unknown
   if (body.verified_source_url !== undefined && supplied === null) {
     throw new HttpError(400, "invalid_news_url", "verified_source_url must be the canonical Steam post URL");
   }
-  const [escalation] = await db.batch<Pick<Takedown, "id">>([
-    db.prepare(`${markEscalation} AND id = ?2 RETURNING id`).bind(now, id),
+  await db.batch([
     db.prepare(`
       WITH target AS (
         SELECT coalesce(c.event_id, a.event_id, t.event_id, ?5) AS event_id
@@ -145,7 +144,6 @@ async function complete(db: D1Database, id: string, body: Record<string, unknown
       ON CONFLICT(appid, api_gid) DO NOTHING
     `).bind(id),
   ]);
-  logEscalations(escalation.results);
   const row = await getCase(db, id);
   if (row.completed_at === null) {
     throw new HttpError(409, "unresolved_news_target", "Verify the alias and provide its matching canonical Steam post URL.");

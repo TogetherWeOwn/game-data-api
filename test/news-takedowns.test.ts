@@ -139,6 +139,19 @@ describe("publisher takedown", () => {
     expect(await readSteamNewsDelivery(env.DB, appid, EVENT)).toBeNull();
   });
 
+  it("avoids escalating a completed case when completion beats the next sweep", async () => {
+    const appid = 971004;
+    await migrate();
+    vi.setSystemTime(FRIDAY + 60_000);
+    expect((await intake("closed-before-sweep", appid, eventUrl(appid))).status).toBe(201);
+    vi.setSystemTime(MONDAY + 60_000);
+    expect(await data(await complete("closed-before-sweep"))).toMatchObject({
+      escalated_at: null, completed_on_time: true, completed_at: MONDAY + 60_000,
+    });
+    await escalateTakedowns(env.DB, MONDAY + SLOT_MS);
+    expect(await data(await admin(`${path}/closed-before-sweep`))).toMatchObject({ escalated_at: null });
+  });
+
   it("reprojects a pending or retried delivery when a revalidation adds a TDM reservation", async () => {
     const { appid } = await fixture(971003);
     await poll(appid, FRIDAY);
