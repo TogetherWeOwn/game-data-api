@@ -112,6 +112,13 @@ Record the proof, then run **Test site** with `operation=delete` and the same ke
 
 **Rollback.** `wrangler rollback <known-good version id> --env production` (the version ID recorded in the release gate before the deploy; never rely on the implicit default, which may pick an earlier faulty deployment) is safe only when the bad release applied no D1 migration and changed no Durable Object class; Cloudflare refuses rollbacks across a Durable Object class change, and a rollback never undoes applied D1 migrations. Otherwise fix forward through CI, or follow the schema recovery written down in that release's gate record (a D1 Time Travel restore to the bookmark taken before the migration).
 
+**D1 replica switch.** The protected deploy enables replication after the Worker has pinned key
+lookups to the primary and passed health and Stripe verification. Set the GitHub environment
+variable `D1_READ_REPLICATION` to `disabled`
+and run the protected deploy to send data reads to the primary. Use this switch before rolling
+back to a Worker version whose key lookup can use a replica. Remove the override to enable
+replication on the next protected deploy.
+
 **Switch-off (reversible, keeps quota state).** Disable the Worker's workers.dev route with the production deploy token: `POST /accounts/<account>/workers/scripts/game-data-api-production/subdomain` with `{"enabled": false}`, then check that `GET <PRODUCTION_URL>/v1/health` no longer answers. Re-enable with `{"enabled": true}`. The switch-off lasts only until the next deploy: production sets `workers_dev: true`, so any deploy or rerun reopens the route. Before switching off, reject every pending `production` deployment and do not approve or rerun one until the fix is released. The Worker, its Durable Objects (per-account limits and monthly usage), the cron and the queue consumer keep running. Never use `wrangler delete` on a live production Worker: it deletes the Durable Object namespaces, which resets every account's monthly usage. It is acceptable only before the first customer key exists. Record any rollback or switch-off in the release thread.
 
 ## Game catalog
