@@ -48,6 +48,7 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 | `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
 | `GET /v1/prices/steam?ids=620,730,…[&region=us]` | Batch lookup: up to 100 distinct appids per call (duplicates dropped), each item the `/v1/prices/steam/{appid}` body, in request order. Untracked or malformed ids are items with `prices: null` and `error: "not_tracked"` / `"invalid_product_id"`, not a failed call. One D1 round trip, and one metered unit per call (not weighted by id count). |
 | `GET /v1/prices/status[?days=7]` | Store calls, products checked, changes and D1 rows written per day; route health; freshness per region; each store's canary (runs, streak, gate, last failure text). |
+| `GET /v1/prices/status?view=stores` | One operator health record per store with the current price route, last canary pass, last successful refresh, home-line read attempts and refresh success rate for the UTC day, and the 24-hour price freshness state. |
 | `GET /v1/catalog/mappings/status` | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token. |
 | `GET /v1/catalog/mappings/review/:store[?after=]` | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token. |
 

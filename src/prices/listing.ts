@@ -5,7 +5,7 @@ import { recordSlugs } from "./slugstore";
 import type { WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { followupClaimStatements } from "./followups";
-import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
+import { getStoreHealth, isBackingOff, recordBlock, recordRecovery, type StoreHealth } from "./health";
 import { acquireLease } from "./lease";
 import {
   addRefreshDay,
@@ -189,7 +189,7 @@ export async function refreshListingEntry(
     if (!(error instanceof FetchFailure)) throw error;
     await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at);
     if (error.blocked) {
-      await recordBlock(db, adapter.store, error.signal, at);
+      await recordBlock(db, adapter.store, error.signal, at, entryFetchStep(adapter, entry));
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -816,12 +816,14 @@ export async function runCanary(
   });
   // A canary from a past slot (a queue backlog draining) proves nothing about now: not recorded.
   if (now() - message.scheduledAt > CANARY_EVERY_MS) return skip("stale_slot");
+  const health = await getStoreHealth(env.DB, adapter.store);
+  if (isBackingOff(health, now())) return skip("backoff");
   // One run per scheduled slot, claimed before any probe: a redelivery or a concurrent duplicate
   // cannot race the result of the slot.
   const lease = `canary-run:${adapter.store}:${slot}`;
   if (!(await acquireLease(env.DB, lease, now(), 2 * CANARY_EVERY_MS))) return skip("duplicate_slot");
   try {
-    return await probeAndRecord(env, adapter, message, fetchEntry, now);
+    return await probeAndRecord(env, adapter, message, fetchEntry, now, health);
   } catch (error) {
     // The slot's result was not recorded (a D1 failure): free the claim so the retry runs it.
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
@@ -835,6 +837,7 @@ async function probeAndRecord(
   message: PriceCanaryMessage,
   fetchEntry: EntryFetcher,
   now: () => number,
+  health: StoreHealth | null,
 ): Promise<CanaryOutcome> {
   const canary = adapter.canary!;
   const previous = await getCanaryState(env.DB, adapter.store);
@@ -842,11 +845,13 @@ async function probeAndRecord(
   let storeCalls = 0;
   let productsChecked = 0;
   let blockSignal: string | null = null;
+  let step = adapter.fetchStep;
   try {
     const result = await canary.call(
       adapter,
       async (entry) => {
         storeCalls += 1;
+        step = entryFetchStep(adapter, entry);
         const body = await readEntry(adapter, fetchEntry, entry);
         if (body === null) throw new FetchFailure(`canary_empty_${entry.key}`, false);
         return body;
@@ -902,13 +907,19 @@ async function probeAndRecord(
             .run();
     if (written.meta.changes === 0) console.warn({ event: "price_canary_raced", store: adapter.store });
   }
-  if (blockSignal !== null) await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at);
+  if (blockSignal !== null) await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step);
+  if (passed) await recordRecovery(env.DB, health, at);
   if (!passed) {
     console.error({ event: "price_canary_failed", store: adapter.store, failures: failures.slice(0, 20), scheduledAt: message.scheduledAt });
   } else if (previous?.enabled_at == null && next.enabled_at !== null) {
     console.log({ event: "price_canary_gate_opened", store: adapter.store, streakStartedAt: next.streak_started_at, streakRuns: next.streak_runs });
   }
   return { passed, failures, storeCalls, productsChecked, enabledAt };
+}
+
+function entryFetchStep(adapter: StoreAdapter, entry: PlanEntry) {
+  const direct = adapter.readsDirectly?.(entry) ?? (adapter.priceFetchStep === "direct");
+  return direct ? "direct" : adapter.fetchStep;
 }
 
 export interface DueSweepPage {

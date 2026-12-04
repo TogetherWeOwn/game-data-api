@@ -4,6 +4,7 @@ import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
 import { scheduleGlobal } from "./global/schedule";
+import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
 import { Router } from "./routes";
@@ -22,6 +23,7 @@ export const router = new Router(routes);
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
   const jobs = [
     ["prices", () => runScheduler(env, scheduledTime)],
+    ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
     ["global", () => scheduleGlobal(env, scheduledTime)],
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],

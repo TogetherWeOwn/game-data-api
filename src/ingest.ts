@@ -2,6 +2,7 @@ import type { WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
+import { recordHomeLineUsage } from "./prices/home-line-usage";
 import { acquireLease } from "./prices/lease";
 import {
   canaryGateOpen,
@@ -41,6 +42,7 @@ import {
  *       → { need: entry } until every read is relayed, then the canary result
  *   { type: "page", ticket, status, body } → the read's outcome, with `next` as [{ ticket, entry }]
  *   { type: "page", ticket } for a page handed out with `direct: true`: the Worker reads it itself
+ *   { type: "usage", runId, days: { YYYY-MM-DD: count } } records a collector's home-line attempts
  *
  * Tickets are issued here, HMAC-bound with INGEST_TICKET_SECRET (never on the collector), expire,
  * and are single use: every job field (region, sweep, entry, sweep start) comes from the ticket.
@@ -348,6 +350,9 @@ async function handleCanary(
 ): Promise<Response> {
   if (adapter.canary === undefined) return fail(404, "not_found", "This store has no canary");
   if (await ticketUsed(env.DB, ticket, now)) return fail(409, "ticket_used", "This canary run is already complete");
+  if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
+    return fail(409, "store_backoff", "This store is backing off");
+  }
   // The Worker's own reads are taken once per canary run and kept, so every negotiation round and
   // the final run see the same bytes, and concurrent submissions cannot multiply store fetches.
   const snapshot = snapshotDirect(env, ticket, direct);
@@ -515,6 +520,12 @@ export async function handleIngest(
     return fail(400, "bad_body", "Body is not JSON");
   }
   if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now);
+  if (body?.type === "usage") {
+    if (!(await recordHomeLineUsage(env.DATA, store, body, now))) {
+      return fail(400, "bad_body", "Invalid home-line usage report");
+    }
+    return json({ recorded: true });
+  }
   const ticket = await openTicket(ticketSecret, store, body?.ticket, now).catch(() => null);
   if (ticket === null) return fail(400, "bad_ticket", "Unknown, expired or foreign ticket");
   if (body.type === "canary" && ticket.t === "canary") {
