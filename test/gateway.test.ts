@@ -735,13 +735,14 @@ describe("routing and OpenAPI", () => {
     }
   });
 
-  it("documents exactly the routes the Worker serves", async () => {
+  it("documents the Worker's REST and site routes", async () => {
     const response = await call("/v1/openapi.json");
     expect(response.status).toBe(200);
     const document = (await response.json()) as ReturnType<typeof openApiDocument>;
     expect(document.openapi).toBe("3.1.0");
     const documented = Object.entries(document.paths).flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`)).sort();
-    const served = router.routes.map((r) => `${r.method} ${r.pattern.replace(/:(\w+)/g, "{$1}")}`).sort();
+    const served = router.routes.filter((r) => r.pattern !== "/mcp")
+      .map((r) => `${r.method} ${r.pattern.replace(/:(\w+)/g, "{$1}")}`).sort();
     expect(documented).toEqual(served);
   });
 

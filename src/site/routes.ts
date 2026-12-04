@@ -6,6 +6,7 @@ import type { BaseContext, Route } from "../routes";
 import { signupDelivery } from "../signup";
 import { assetResponse, SITE_CSS } from "./assets";
 import { docsPage } from "./docs";
+import { mcpDocsPage } from "./mcp";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
 import { statusJson, statusPage } from "./status";
 
@@ -33,6 +34,7 @@ export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
   get("/pricing", async (c) => pricingPage(await pricing(c))),
   get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)))),
+  get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
   statusRoute("/status", statusPage),
   statusRoute("/v1/status", statusJson),
   get("/about", () => aboutPage()),

@@ -17,7 +17,7 @@ function parseRegion(value: unknown): string | null {
 }
 
 /** GET /v1/games/{id}/prices[?region=] — every resellable store offer for one game. */
-async function gamePrices(c: RouteContext): Promise<Response> {
+export async function gamePrices(c: RouteContext): Promise<Response> {
   const id = c.params.id.toLowerCase();
   if (!isGameId(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
   const region = parseRegion(c.url.searchParams.get("region"));
@@ -81,7 +81,7 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
 
 const DEAL_PARAMS = ["store", "region", "currency", "min_discount", "max_price", "sort", "limit", "cursor"] as const;
 
-async function deals(c: RouteContext): Promise<Response> {
+export async function deals(c: RouteContext): Promise<Response> {
   const now = Date.now();
   return cachedRead(c, ["deals", ...readParams(c.url, DEAL_PARAMS)], now, () => listDeals(c.env, c.url, now));
 }

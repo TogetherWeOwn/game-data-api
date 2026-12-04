@@ -84,6 +84,7 @@ describe("public site pages", () => {
     expect(body).toContain('href="/signup">Get a free key');
     expect(body).toContain("Try prices, price history, ranks and store ID lookups with 10,000 requests a month");
     expect(body).toContain("Pro and Business include bulk exports.");
+    expect(body).toContain('<a href="/docs/mcp">MCP access for AI agents</a>');
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
     expect(body).toContain("How do I upgrade from Free?");
   });
@@ -180,7 +181,7 @@ describe("docs page", () => {
     expect(ops.some((op) => op.path === "/v1/img/{size}/{image_id}")).toBe(false);
     expect(ops.some((op) => op.path === "/docs")).toBe(false);
     const routeId = (method: string, path: string) => `${method} ${path}`;
-    const customerRoutes = routes.filter((route) => route.auth === "key" && route.entitlement !== "display");
+    const customerRoutes = routes.filter((route) => route.pattern.startsWith("/v1/") && route.auth === "key" && route.entitlement !== "display");
     const documentedKeyRoutes = ops.filter((op) => op.auth === "key").map((op) => routeId(op.method, op.path));
     expect(documentedKeyRoutes.sort()).toEqual(customerRoutes.map((route) =>
       routeId(route.method, route.pattern.replace(/:(\w+)/g, "{$1}")),

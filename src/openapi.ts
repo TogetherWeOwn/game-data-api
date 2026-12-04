@@ -284,6 +284,7 @@ export function openApiDocument(publicStatus = true) {
     },
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
+      "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
       "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
       "/pricing": { get: sitePage("Plans and limits") },
