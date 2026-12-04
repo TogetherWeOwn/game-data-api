@@ -8,18 +8,18 @@ describe("FireFlower Spree prices", () => {
   const region = fireFlowerAdapter.regions[0];
   const [entry] = fireFlowerAdapter.listingPlan(region);
   const record = (currency: string, slug = "synthetic-example") => ({
-      type: "product",
-      attributes: {
-        name: "Synthetic Example",
-        slug,
-        currency,
-        price: "4.99",
-        compare_at_price: "10.0",
-        purchasable: true,
-        available: true,
-        in_stock: true,
-      },
-    });
+    type: "product",
+    attributes: {
+      name: "Synthetic Example",
+      slug,
+      currency,
+      price: "4.99",
+      compare_at_price: "10.0",
+      purchasable: true,
+      available: true,
+      in_stock: true,
+    },
+  });
   const response = (currency: string) => JSON.stringify({
     data: [record(currency)],
     meta: { count: 1, total_count: 1, total_pages: 1 },
@@ -35,6 +35,7 @@ describe("FireFlower Spree prices", () => {
       offers: [], rejected: [{ reason: "unexpected currency" }],
     });
   });
+
   it("verifies the live route with a matching Spree product and rejects a different product", async () => {
     const listing = JSON.stringify({
       data: Array.from({ length: 24 }, (_, i) => record("EUR", `synthetic-${i}`)),
@@ -46,7 +47,6 @@ describe("FireFlower Spree prices", () => {
     expect(await check("synthetic-0")).toEqual({ failures: [], storeCalls: 2, productsChecked: 25 });
     expect((await check("wrong-product")).failures).toHaveLength(1);
   });
-
 });
 
 describe("Playsum US prices", () => {
@@ -65,10 +65,10 @@ describe("Playsum US prices", () => {
     ordersDisabled: false,
   };
   const productProps = (product: Record<string, unknown>) => JSON.stringify({
-      product: [0, Object.fromEntries(Object.entries(product).map(([key, value]) => [key, [0, value]]))],
-    }).replaceAll('"', "&quot;");
+    product: [0, Object.fromEntries(Object.entries(product).map(([key, value]) => [key, [0, value]]))],
+  }).replaceAll('"', "&quot;");
   const url = `https://store.playsum.live/product/${id}/synthetic-example`;
-  const page = (offset: number, publicPrice = 21.84) => {
+  const page = (offset: number, publicPrice = 21.84, upcoming = false) => {
     const schema = JSON.stringify({
       "@type": "SearchResultsPage",
       mainEntity: {
@@ -77,7 +77,7 @@ describe("Playsum US prices", () => {
       },
     });
     return `<script type="application/ld+json">${schema}</script>
-      <astro-island component-url="/_astro/ProductCard.hash.js" props="${productProps(product)}"></astro-island>
+      <astro-island component-url="/_astro/ProductCard.hash.js" props="${productProps({ ...product, upcoming })}"></astro-island>
       <a href="/search?offset=${offset}">Next</a>`;
   };
 
@@ -95,9 +95,16 @@ describe("Playsum US prices", () => {
     expect(playsumAdapter.parseListing(page(48), region, entry).rejected)
       .toEqual([{ productId: "*", reason: "invalid next offset" }]);
   });
+
   it("uses the regular price when the public offer confirms a sale is still pending", () => {
     expect(playsumAdapter.parseListing(page(24, 59.99), region, entry, Date.parse("2026-11-30T00:00:00Z"))).toMatchObject({
       offers: [{ initialMinor: 5999, finalMinor: 5999 }], rejected: [],
+    });
+  });
+
+  it("keeps an upcoming item without a preorder unpriced", () => {
+    expect(playsumAdapter.parseListing(page(24, 59.99, true), region, entry)).toMatchObject({
+      offers: [{ productId: id, status: "no_price" }], rejected: [],
     });
   });
 
@@ -110,7 +117,6 @@ describe("Playsum US prices", () => {
       Date.parse("2026-12-02T00:00:00Z"));
     expect(result).toMatchObject({ failures: ["too few Playsum listings", `${id}: Playsum listing and product prices disagree`], storeCalls: 2 });
   });
-
 });
 
 describe("Rockstar PC downloads", () => {
@@ -140,6 +146,16 @@ describe("Rockstar PC downloads", () => {
       offers: [], rejected: [{ reason: "unexpected country or currency" }],
     });
   });
+
+  it("uses the publisher's edition title for a premium SKU", () => {
+    const premium = page("US")
+      .replace('"itemSkuId":"204185"', '"itemSkuId":"328603","itemTitle":"Grand Theft Auto V: Premium Edition PC SKU"')
+      .replace('"en-US":"Red Dead Redemption 2"', '"en-US":"Grand Theft Auto V"');
+    expect(rockstarAdapter.parseListing(premium, region, entry).offers[0]).toMatchObject({
+      meta: { title: "Grand Theft Auto V: Premium Edition", edition: "Premium Edition" },
+    });
+  });
+
   it("reads either absolute timestamp unit and verifies the listing against the product page", async () => {
     const now = Date.parse("2026-12-04T10:00:00Z");
     const end = now + 3_600_000;
@@ -149,7 +165,6 @@ describe("Rockstar PC downloads", () => {
     const result = await rockstarAdapter.canary(async (request) => request.key === entry.key ? page("US") : productPage, now);
     expect(result).toEqual({ failures: ["only 1 priced PC downloads"], storeCalls: 2, productsChecked: 2 });
   });
-
 });
 
 describe("Zapagames US activation", () => {
@@ -175,8 +190,10 @@ describe("Zapagames US activation", () => {
       offers: [], rejected: [{ reason: "wrong product" }],
     });
   });
+
   it("handles regular listings and checks the sale page against the published product price", async () => {
-    const regular = page("can be activated").replace('<span class="price-old">$29.99</span>', "");
+    const regular = page("can be activated")
+      .replace('<span class="price-new">$6.85</span><span class="price-old">$29.99</span>', "$6.85");
     expect(parseZapagamesProduct(regular, region, entry).offers[0]).toMatchObject({ initialMinor: 685, finalMinor: 685 });
     expect(parseZapagamesProduct(page("can&#39;t be activated"), region, entry).offers[0]).toMatchObject({ status: "unavailable" });
     const list = (url: string) => `<link href="${url}" rel="canonical">"currency":"USD"
@@ -191,5 +208,4 @@ describe("Zapagames US activation", () => {
     expect((await check(page("can be activated"))).failures).toEqual([]);
     expect((await check(regular)).failures).toContain("74729: Zapagames listing and product prices disagree");
   });
-
 });
