@@ -36,6 +36,7 @@ function planCards(options: PricingOptions): SafeHtml {
         <li>${number.format(plan.monthlyQuota)} requests a month per account</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
         <li>Prices, price history, ranks and cross-store ID mappings</li>
+        ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}
       </ul>
       ${planCta(plan, options)}
     </section>`,
@@ -95,10 +96,11 @@ export function pricingPage(options: PricingOptions): Response {
   return page(
     { title: "Pricing · Game Data API", description: "Game Data API plans and limits.", path: "/pricing" },
     html`<h1>Pricing</h1>
-    <p class="lead">Start free with an email address. Every plan includes the same data. Paid plans raise your monthly quota and per-key rate limit, renew monthly, and can be cancelled at any time.</p>
+    <p class="lead">Start free with an email address. Paid plans raise your monthly quota and per-key rate limit. Pro and Business include bulk exports. Paid plans renew monthly and can be cancelled at any time.</p>
     ${planCards(options)}
     <h2>Questions</h2>
-    <p><strong>Is the free plan enough to evaluate?</strong> Yes. It has every endpoint a paid plan has and ${number.format(PLANS.free.monthlyQuota)} requests a month, with no card. Upgrade when you need more requests, not more features.</p>
+    <p><strong>Is the free plan enough to evaluate?</strong> Yes. Try prices, price history, ranks and store ID lookups with ${number.format(PLANS.free.monthlyQuota)} requests a month and no card.</p>
+    <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
     <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code> and starting a checkout, so you can always check usage and upgrade.</p>
     <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>; over the monthly quota it is <code>quota_exceeded</code>. The error's <code>help</code> link points to your next step: ${options.selfServe && options.checkout ? "the upgrade in your dashboard on the Free plan, or our contact page on a paid plan" : "our contact page"}. Requests over a limit are refused, never billed.</p>
     <p><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>

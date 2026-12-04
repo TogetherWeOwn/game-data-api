@@ -3,6 +3,7 @@ import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
+import { pruneExports } from "./exports/storage";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
@@ -31,6 +32,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
     ["map_decisions", () => scheduleMapDecisions(env)],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
+    ["export_prune", () => pruneExports(env.DATA, scheduledTime)],
   ] as const;
   const outcomes = await Promise.allSettled(jobs.map(([, run]) => run()));
   // Only job names leave this handler: exception text can carry fragments of stored or upstream data.
