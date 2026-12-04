@@ -109,3 +109,5 @@ BEGIN
   WHERE excluded.final_minor < price_history_minimum.final_minor
     OR (excluded.final_minor = price_history_minimum.final_minor AND excluded.observed_at > price_history_minimum.observed_at);
 END;
+
+INSERT INTO schema_version (version) VALUES (26);

@@ -148,6 +148,7 @@ it("bootstraps existing snapshots, including ties and private inputs, and mainta
     snapshot("1234811", 0, 10, { sellable: 0, db }),
   ]);
   await applyD1Migrations(db, [migration]);
+  expect(await db.prepare("SELECT MAX(version) AS version FROM schema_version").first("version")).toBe(26);
   const candidates = () => db.prepare("SELECT observed_at, final_minor FROM price_history_candidate ORDER BY observed_at").all();
   expect((await candidates()).results).toEqual([
     { observed_at: daysAgo(350), final_minor: 50 }, { observed_at: daysAgo(1), final_minor: 200 },
