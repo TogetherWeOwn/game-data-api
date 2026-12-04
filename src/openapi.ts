@@ -72,6 +72,68 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
   },
 });
 
+const count = { type: "integer", minimum: 0 };
+const utcDay = { type: "string", format: "date" };
+const utcTimestamp = { type: "string", format: "date-time" };
+const nullableCents = { type: ["integer", "null"] };
+const cohortCounts = {
+  signupAttempts: count,
+  keysIssued: count,
+  firstCalls: count,
+  paidPlans: count,
+  activatedAndPaid: count,
+};
+const funnelProperties = {
+  windowDays: { type: "integer" },
+  cohort: { type: "string" },
+  data: { type: "array", items: { type: "object", properties: { day: utcDay, ...cohortCounts } } },
+};
+const conversionRate = { type: ["number", "null"], minimum: 0, maximum: 1 };
+const costComponent = {
+  type: ["object", "null"],
+  description: "Null when this component's attributable cost is unavailable.",
+  properties: { usdCents: count, basis: { enum: ["billing_attribution", "provider_usage_estimate"] } },
+};
+const scorecardSchema = {
+  type: "object",
+  properties: {
+    asOf: utcTimestamp,
+    mode: { enum: ["live", "test"] },
+    funnel: { type: "object", properties: { ...funnelProperties, week: { type: "object", properties: {
+      fromDay: utcDay,
+      throughDay: utcDay,
+      counts: { type: "object", properties: cohortCounts },
+      keyIssuanceRate: conversionRate,
+      activationRate: conversionRate,
+      paidConversionRate: conversionRate,
+    } } } },
+    revenue: { type: "object", properties: {
+      status: { enum: ["available", "unavailable"] },
+      reason: { enum: ["configuration_missing", "source_incomplete", null] },
+      basis: { const: "gross_list" },
+      totalMrrUsdCents: nullableCents,
+      byPlan: { type: ["array", "null"], items: { type: "object", properties: {
+        plan: { enum: ["starter", "pro", "business"] },
+        mrrUsdCents: count,
+      } } },
+    } },
+    target: { type: "object", properties: { monthlyUsdCents: { const: 500000 }, remainingUsdCents: nullableCents } },
+    cost: { type: "object", properties: {
+      status: { enum: ["available", "partial", "unavailable"] },
+      reason: { enum: ["missing", "invalid", "source_error", null] },
+      window: { type: ["object", "null"], properties: {
+        start: utcTimestamp, end: utcTimestamp, infrastructure: costComponent, ai: costComponent,
+      } },
+    } },
+    costCoverage: { type: "object", properties: {
+      status: { enum: ["available", "unavailable"] },
+      basis: { const: "30_day_cost_run_rate" },
+      monthlyCostUsdCents: nullableCents,
+      grossMrrLessMonthlyCostUsdCents: nullableCents,
+    } },
+  },
+};
+
 const storeParam = { name: "store", in: "path", required: true, schema: { type: "string", enum: Object.keys(ADAPTERS) } };
 const productIdParam = { description: "Product identifier in the selected store’s format.", name: "productId", in: "path", required: true, schema: { type: "string", minLength: 1 } };
 const regionParam = (required: boolean) => ({
@@ -708,23 +770,11 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/admin/funnel": {
         get: adminOp("Read aggregate signup milestones by UTC signup day for the last 90 days", {
-          type: "object",
-          properties: {
-            windowDays: { type: "integer" },
-            cohort: { type: "string" },
-            data: {
-              type: "array",
-              items: { type: "object", properties: {
-                day: { type: "string", format: "date" },
-                signupAttempts: { type: "integer" },
-                keysIssued: { type: "integer" },
-                firstCalls: { type: "integer" },
-                paidPlans: { type: "integer" },
-                activatedAndPaid: { type: "integer" },
-              } },
-            },
-          },
+          type: "object", properties: funnelProperties,
         }),
+      },
+      "/v1/admin/scorecard": {
+        get: adminOp("Read weekly signup conversion, gross Stripe MRR, and attributable costs", scorecardSchema),
       },
       "/v1/admin/accounts": {
         post: adminOp(

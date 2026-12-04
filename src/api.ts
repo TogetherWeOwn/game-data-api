@@ -53,6 +53,7 @@ import {
 import { statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
+import { scorecardRoute } from "./scorecard";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId } from "./keys";
@@ -603,6 +604,7 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   funnelRoute,
+  scorecardRoute,
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
   // Home-line collectors: HMAC-signed per store, Worker-issued single-use tickets (src/ingest.ts).
   {
