@@ -118,4 +118,4 @@ done
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}"

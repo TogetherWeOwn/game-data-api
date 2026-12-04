@@ -115,6 +115,128 @@ const bearer = (key: string) => ({ headers: { Authorization: `Bearer ${key}` } }
 const tokenRow = async (token: string) =>
   env.DB.prepare("SELECT used_at, redemption FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ used_at: number | null }>();
 
+describe("Stripe customer portal", () => {
+  const path = "/dashboard/billing";
+  const verify = `${path}/verify`;
+  const configuration = "bpc_testportal";
+  const portalEnv = { ...emailDelivery, STRIPE_PORTAL_CONFIGURATION: configuration };
+  const features = {
+    customer_update: { enabled: false },
+    payment_method_update: { enabled: true },
+    subscription_cancel: { enabled: true, mode: "at_period_end", proration_behavior: "none" },
+    subscription_update: { enabled: false },
+  };
+
+  async function subscriber() {
+    const email = uniqueEmail();
+    const issued = await redeem(await requestLink(email));
+    const accountId = /Account <code>(acct_[a-z2-7]{16})/.exec(issued.body)![1];
+    const customer = `cus_${accountId.slice(5)}`;
+    const subscription = `sub_${accountId.slice(5)}`;
+    await env.DB.prepare("UPDATE accounts SET plan = 'pro', stripe_customer_id = ?, stripe_subscription_id = ? WHERE id = ?")
+      .bind(customer, subscription, accountId).run();
+    return { email, key: issued.key!, accountId, customer, subscription };
+  }
+
+  async function billingLink(email: string) {
+    const previous = sent.length;
+    const response = await call(path, post({ email }, await formSession(path, portalEnv)), portalEnv);
+    expect(response.status).toBe(200);
+    const browser = /__Host-gda_browser=[A-Za-z0-9_-]{43}/.exec(response.headers.get("Set-Cookie") ?? "")?.[0];
+    const match = sent.length > previous && /\/dashboard\/billing\/verify#token=([^\s]+)/.exec(sent.at(-1)!.text);
+    const body = await response.text();
+    expect(body).toContain("a billing link is on its way");
+    expect(body).not.toContain("#token=");
+    return { token: match ? match[1] : null, browser };
+  }
+
+  it("binds a single-use emailed link to the current account and browser, then keeps paid access until Stripe ends it", async () => {
+    const { email, key, accountId, customer, subscription } = await subscriber();
+    expect(await (await call("/dashboard", undefined, portalEnv)).text()).toContain(`href="${path}">Manage billing</a>`);
+    const { token, browser } = await billingLink(email);
+    expect(token).toMatch(new RegExp(`^${accountId}\\.[A-Za-z0-9_-]{43}$`));
+    const session = await formSession(verify, portalEnv);
+    const redeemInBrowser = (value: string, browserCookie = browser, requestOrigin = origin) =>
+      call(verify, post({ token: value, customer: "cus_other", return_url: "https://example.net" }, session, {
+        Cookie: `${session.cookie}; ${browserCookie}`, Origin: requestOrigin,
+      }), portalEnv);
+
+    let status = "active";
+    let portalRequests = 0;
+    stripeHttp.fetch = (async (input, init) => {
+      if (String(input).endsWith(`/subscriptions/${subscription}`)) {
+        return Response.json({ customer, status, livemode: false, cancel_at_period_end: true, items: { data: [{ price: { id: "price_test_pro" } }] } });
+      }
+      if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({ id: configuration, active: true, livemode: false, features });
+      expect(String(input)).toBe("https://api.stripe.com/v1/billing_portal/sessions");
+      expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual({ customer, configuration, return_url: `${origin}/dashboard` });
+      portalRequests++;
+      return Response.json({ customer, configuration, livemode: false, url: "https://billing.stripe.com/p/session?secret=testexample" });
+    }) as typeof fetch;
+    expect((await redeemInBrowser(token!, "__Host-gda_browser=" + "a".repeat(43))).status).toBe(400);
+    expect((await redeemInBrowser(token!, browser, "https://example.net")).status).toBe(403);
+    expect((await redeemInBrowser(await emailLink(email))).status).toBe(400);
+    const signupSession = await formSession("/signup/verify", portalEnv);
+    expect((await call("/signup/verify", post({ token: token!.split(".")[1] }, signupSession, { Cookie: `${signupSession.cookie}; ${browser}` }), portalEnv)).status).toBe(400);
+    expect(portalRequests).toBe(0);
+
+    const confirm = await formSession(verify, portalEnv);
+    const redeemOnce = () => call(verify, post({ token: token!, customer: "cus_other", return_url: "https://example.net" },
+      confirm, { Cookie: `${confirm.cookie}; ${browser}` }), portalEnv);
+    const replies = await Promise.all([redeemOnce(), redeemOnce()]);
+    expect(replies.map((reply) => reply.status).sort()).toEqual([200, 400]);
+    const opened = replies.find((reply) => reply.ok)!;
+    expect(opened.headers.get("Cache-Control")).toBe("no-store");
+    expect(await opened.text()).toContain('href="https://billing.stripe.com/p/session?secret=testexample"');
+    expect(portalRequests).toBe(1);
+
+    const deliver = async (type: string) => {
+      const body = JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type, livemode: false, created: Math.floor(Date.now() / 1000),
+        data: { object: { id: subscription, customer, status, cancel_at_period_end: true } } });
+      return call("/v1/billing/webhook", { method: "POST", body, headers: { "Stripe-Signature": await sign(body) } });
+    };
+    const plan = async () => (await (await call("/v1/usage", bearer(key))).json()) as unknown;
+    expect((await deliver("customer.subscription.updated")).status).toBe(200);
+    expect(await plan()).toMatchObject({ plan: "pro", quota: { limit: 2_000_000 } });
+    status = "canceled";
+    expect((await deliver("customer.subscription.deleted")).status).toBe(200);
+    expect(await plan()).toMatchObject({ quota: { limit: 10_000 } });
+    expect(await (await call("/v1/account", bearer(key))).json()).toMatchObject({ account: { plan: "free", billing: { subscriptionActive: false } } });
+  });
+
+  it("refuses a stale account binding and a portal configuration that allows immediate cancellation", async () => {
+    const { email, accountId, customer, subscription } = await subscriber();
+    let portalRequests = 0;
+    stripeHttp.fetch = (async (input) => {
+      if (String(input).endsWith(`/subscriptions/${subscription}`)) return Response.json({ customer, status: "active", livemode: false });
+      if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({
+        id: configuration, active: true, livemode: false, features: { ...features, subscription_cancel: { enabled: true, mode: "immediately", proration_behavior: "none" } },
+      });
+      portalRequests++;
+      return Response.json({});
+    }) as typeof fetch;
+    const { token, browser } = await billingLink(email);
+    const redeemWith = async (overrides: Partial<WorkerEnv> = portalEnv) => {
+      const session = await formSession(verify, overrides);
+      return call(verify, post({ token: token! }, session, { Cookie: `${session.cookie}; ${browser}` }), overrides);
+    };
+    expect((await redeemWith({ ...portalEnv, STRIPE_WEBHOOK_SECRET: "whsec_unverified_billing" })).status).toBe(503);
+    await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = 'sub_new' WHERE id = ?").bind(accountId).run();
+    expect((await redeemWith()).status).toBe(400);
+    await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = ? WHERE id = ?").bind(subscription, accountId).run();
+    expect((await redeemWith()).status).toBe(503);
+    expect(portalRequests).toBe(0);
+    expect((await call(path)).status).toBe(503);
+  });
+
+  it("answers generically for a free or unknown address and never sends it a billing link", async () => {
+    const email = uniqueEmail();
+    await redeem(await requestLink(email));
+    expect((await billingLink(email)).token).toBeNull();
+    expect((await billingLink(uniqueEmail())).token).toBeNull();
+  });
+});
+
 describe("signup pages", () => {
   it("keeps the beacon and its request ID on a sign-in error page", async () => {
     const ray = "1234567890abcdef-DFW";

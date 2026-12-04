@@ -41,18 +41,52 @@ export function linkSentPage(email: string, link: string | null): Response {
 }
 
 /** The token arrives in the URL fragment (never sent to the server); the script copies it into the form. */
-export function confirmPage(nonce: string): Response {
+export function confirmPage(nonce: string, billing = false): Response {
+  const path = billing ? "/dashboard/billing" : "/signup";
   return page(
-    { title: "Confirm sign-in · Game Data API", path: "/signup", cache: "no-store", script: "/assets/signup.js" },
+    { title: billing ? "Confirm billing access · Game Data API" : "Confirm sign-in · Game Data API", path, cache: "no-store", script: "/assets/signup.js" },
     html`<h1>Confirm</h1>
-    <p>Continue to create your account, or sign in, and see your API key.</p>
-    <form method="post" action="/signup/verify" id="confirm-form">
+    <p>${billing ? "Confirm to open a secure Stripe session for your subscription." : "Continue to create your account, or sign in, and see your API key."}</p>
+    <form method="post" action="${path}/verify" id="confirm-form">
       <input type="hidden" name="token" id="token">
       <input type="hidden" name="nonce" value="${nonce}">
-      <button class="button" type="submit" id="confirm-button" disabled>Show my API key</button>
+      <button class="button" type="submit" id="confirm-button" disabled>${billing ? "Confirm billing access" : "Show my API key"}</button>
     </form>
-    <p class="muted" id="no-token" hidden>This link is incomplete. Open the full link from your email, or <a href="/signup">ask for a new one</a>.</p>
+    <p class="muted" id="no-token" hidden>This link is incomplete. Open the full link from your email, or <a href="${path}">ask for a new one</a>.</p>
     <noscript><p class="notice">This step needs JavaScript, so the link's secret never leaves your browser until you confirm.</p></noscript>`,
+  );
+}
+
+export function billingRequestPage(nonce: string, available: boolean, error?: string): Response {
+  return page(
+    { title: "Manage billing · Game Data API", path: "/dashboard/billing", cache: "no-store", status: available ? error ? 400 : 200 : 503 },
+    html`<h1>Manage billing</h1>
+    ${available ? html`<p>Verify the email on your Game Data API account to update your payment method or cancel your subscription in Stripe.</p>
+    ${error ? html`<p class="notice" role="alert">${error}</p>` : ""}
+    <form class="stack" method="post" action="/dashboard/billing">
+      <label for="email">Account email</label>
+      <input id="email" name="email" type="email" autocomplete="email" required maxlength="254">
+      <input type="hidden" name="nonce" value="${nonce}">
+      <button class="button" type="submit">Email me a billing link</button>
+    </form>` : html`<p>Online billing management is currently unavailable. <a href="/contact">Contact us</a> for help with your subscription.</p>`}`,
+  );
+}
+
+export function billingLinkSentPage(email: string): Response {
+  return page(
+    { title: "Check your email · Game Data API", path: "/dashboard/billing", cache: "no-store" },
+    html`<h1>Check your email</h1>
+    <p>If <strong>${email}</strong> belongs to an eligible account, a billing link is on its way. Open it in this browser within 30 minutes.</p>
+    <p class="muted">Check spam if the link does not arrive. If you still need help, <a href="/contact">contact us</a>.</p>`,
+  );
+}
+
+export function stripePortalPage(url: string): Response {
+  return page(
+    { title: "Continue to Stripe · Game Data API", path: "/dashboard/billing", cache: "no-store" },
+    html`<h1>Manage your subscription</h1>
+    <p>In Stripe, you can update your payment method or cancel at the end of your current billing period.</p>
+    <p><a class="button" href="${url}" rel="noreferrer">Continue to Stripe</a></p>`,
   );
 }
 
@@ -73,10 +107,10 @@ export function keyIssuedPage(options: { origin: string; secret: string; account
   );
 }
 
-export function messagePage(title: string, message: string, status: number, headers: Record<string, string> = {}): Response {
+export function messagePage(title: string, message: string, status: number, headers: Record<string, string> = {}, path = "/signup"): Response {
   const response = page(
-    { title: `${title} · Game Data API`, path: "/signup", status, cache: "no-store" },
-    html`<h1>${title}</h1><p role="alert">${message}</p><p><a href="/signup">Ask for a new link</a> or <a href="/contact">contact us</a>.</p>`,
+    { title: `${title} · Game Data API`, path, status, cache: "no-store" },
+    html`<h1>${title}</h1><p role="alert">${message}</p><p><a href="${path}">Ask for a new link</a> or <a href="/contact">contact us</a>.</p>`,
   );
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
   return response;
@@ -86,7 +120,7 @@ function planButtons(): SafeHtml {
   return html`${plansWithCheckout.map((id) => html`<button class="button secondary" type="button" data-checkout="${id}">${PLANS[id].name}</button> `)}`;
 }
 
-export function dashboardPage(checkoutOpen: boolean): Response {
+export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean): Response {
   return page(
     { title: "Dashboard · Game Data API", path: "/dashboard", cache: "no-store", script: "/assets/dashboard.js" },
     html`<h1>Dashboard</h1>
@@ -100,6 +134,7 @@ export function dashboardPage(checkoutOpen: boolean): Response {
       </form>
       <noscript><p class="notice">The dashboard needs JavaScript.</p></noscript>
       <p class="muted">Lost your key? <a href="/signup">Get a sign-in link by email</a>; it issues a new key.</p>
+      ${billingAvailable ? html`<p>Already subscribed? <a href="/dashboard/billing">Manage billing</a> with your account email.</p>` : ""}
     </section>
     <div id="app" hidden>
       <p class="actions"><button class="button secondary" type="button" id="signout">Forget key in this tab</button></p>
@@ -118,7 +153,9 @@ export function dashboardPage(checkoutOpen: boolean): Response {
         ${checkoutOpen
           ? html`<p id="upgrade-offer" hidden>Choose a monthly plan to continue to Stripe Checkout. ${planButtons()}</p>`
           : html`<p>Paid plans are not open for checkout here. <a href="/contact">Contact us</a>.</p>`}
-        <p id="plan-manage" hidden>To change or cancel your subscription, <a href="/contact">contact us</a>.</p>
+        <p id="plan-manage" hidden>${billingAvailable
+          ? html`<a class="button secondary" href="/dashboard/billing">Manage billing</a> Update your payment method or cancel at period end.`
+          : html`For help with your subscription, <a href="/contact">contact us</a>.`}</p>
         <p><a href="/pricing">Compare plans</a></p>
       </section>
       <section aria-labelledby="keys-title">
