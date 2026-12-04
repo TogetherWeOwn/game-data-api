@@ -20,16 +20,16 @@ const path = "/v1/admin/news/takedowns";
 const eventUrl = (appid: number, event = EVENT) => `https://store.steampowered.com/news/app/${appid}/view/${event}`;
 const aliasUrl = (gid = GID) => `https://steamstore-a.akamaihd.net/news/externalpost/${OFFICIAL_FEED}/${gid}`;
 
-function feed(appid: number, options: { gid?: string; title?: string; apiLink?: string; rss?: boolean } = {}): Fetch {
+function feed(appid: number, options: { gids?: string[]; title?: string; apiLink?: string; rss?: boolean } = {}): Fetch {
   const title = options.title ?? TITLE;
   return async url => url === rssUrl(appid) ? new Response(
     `<rss version="2.0"><channel><link>https://store.steampowered.com/news/app/${appid}/</link><language>en-us</language><generator>Steam News RSS</generator>
       ${options.rss === false ? "" : `<item><title>${title}</title><link>${eventUrl(appid)}</link><pubDate>${new Date(posted).toUTCString()}</pubDate><description>${BODY}</description></item>`}
     </channel></rss>`, { headers: { "content-type": "text/xml", ETag: '"news-fixture"' } },
-  ) : Response.json({ appnews: { appid, newsitems: [{
-    appid, gid: options.gid ?? GID, feedname: OFFICIAL_FEED, date: posted / 1_000,
-    title, url: options.apiLink ?? aliasUrl(options.gid), contents: BODY,
-  }] } });
+  ) : Response.json({ appnews: { appid, newsitems: (options.gids ?? [GID]).map(gid => ({
+    appid, gid, feedname: OFFICIAL_FEED, date: posted / 1_000,
+    title, url: options.apiLink ?? aliasUrl(gid), contents: BODY,
+  })) } });
 }
 
 async function fixture(appid: number) {
@@ -99,7 +99,7 @@ describe("publisher takedown", () => {
     expect(await data(await admin(path))).toEqual([]);
 
     const replayDigest = vi.fn(async () => "b".repeat(64));
-    await poll(appid, MONDAY, feed(appid, { title: "Edited patch 4.13", gid: NEW_GID }), replayDigest);
+    await poll(appid, MONDAY, feed(appid, { title: "Edited patch 4.13", gids: [NEW_GID] }), replayDigest);
     await env.DB.batch([
       env.DB.prepare("DELETE FROM game_external_ids WHERE game_id = ?").bind(game),
       env.DB.prepare("DELETE FROM games WHERE id = ?").bind(game),
@@ -107,8 +107,12 @@ describe("publisher takedown", () => {
       env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, 'fixture-merged')").bind(String(appid)),
     ]);
     await poll(appid, TUESDAY, feed(appid, { apiLink: eventUrl(appid, "9929"), rss: false }), replayDigest);
+    await poll(appid, TUESDAY + DAY_MS, feed(appid, {
+      apiLink: eventUrl(appid), gids: ["61949840549020", "61949840549021"], rss: false,
+    }), replayDigest);
     expect(replayDigest).not.toHaveBeenCalled();
-    expect((await data(await admin(`${path}/weekend-1`))).aliases).toEqual([GID, NEW_GID]);
+    expect((await data(await admin(`${path}/weekend-1`))).aliases)
+      .toEqual([GID, NEW_GID, "61949840549020", "61949840549021"]);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM steam_news_items WHERE appid = ?").bind(appid).first("n")).toBe(0);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM steam_news_publications WHERE appid = ?").bind(appid).first("n")).toBe(0);
     expect(await readSteamNewsItem(env.DB, appid, EVENT)).toEqual({ source_url: eventUrl(appid) });
