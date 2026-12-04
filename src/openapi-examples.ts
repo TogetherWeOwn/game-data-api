@@ -1,4 +1,5 @@
 import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
+import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
 
@@ -47,6 +48,13 @@ const accountId = `acct_${keyId}`;
 const limits = { requestsPerMinute: PLANS.free.requestsPerMinute, monthlyQuota: PLANS.free.monthlyQuota };
 const key = { id: keyId, prefix: `gda_live_${keyId}`, name: "My integration", last4: "abcd", status: "active", createdAt: at, expiresAt: null, revokedAt: null };
 const issued = { ...key, secret: "shown-once-in-the-real-response" };
+const alertId = "00000000-0000-4000-8000-000000000002";
+const alertRequest = { endpoint: "https://hooks.example.com/price", gameId: id, store, region, currency: price.currency, targetMinor: 4000 };
+const alert = { ...alertRequest, id: alertId, dropPercent: null, createdAt: at, verifiedAt: at };
+const alertEvent = {
+  id: `evt_1_${alertId}`, type: "price.drop", alertId, observedAt: at, gameId: id,
+  store, productId, storeUrl, region, currency: price.currency, previousMinor: price.initialMinor, finalMinor: price.finalMinor,
+};
 
 interface Example {
   operationId: string;
@@ -97,6 +105,26 @@ const examples: Record<string, Example> = {
     },
     errors: [["entitlement_required", "This route needs the 'bulk_exports' entitlement on your plan", "/docs#data"],
       ["unknown_export", "Unknown export dataset"], ["export_unavailable", "Bulk exports are temporarily unavailable"]],
+  },
+  "GET /v1/price-alerts": {
+    operationId: "listPriceAlerts", response: { data: [alert], limits: PRICE_ALERT_LIMITS.starter },
+  },
+  "POST /v1/price-alerts": {
+    operationId: "createPriceAlert", body: alertRequest,
+    response: { data: { ...alert, verifiedAt: null }, signingSecret: "a".repeat(64), challenge: "b".repeat(64) },
+  },
+  "POST /v1/price-alerts/{id}/verify": {
+    operationId: "verifyPriceAlert", params: { id: alertId }, response: { data: alert },
+  },
+  "DELETE /v1/price-alerts/{id}": {
+    operationId: "deletePriceAlert", params: { id: alertId }, response: { id: alertId, deleted: true },
+  },
+  "GET /v1/price-alerts/deliveries": {
+    operationId: "listPriceAlertDeliveries", response: {
+      data: [{ id: alertEvent.id, alertId, event: alertEvent, state: "delivered", attempts: 1,
+        lastAttemptAt: Date.parse(at), lastHttpStatus: 204, lastError: null, finishedAt: Date.parse(at) }],
+      nextCursor: null,
+    },
   },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },

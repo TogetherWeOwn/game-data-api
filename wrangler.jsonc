@@ -3,6 +3,7 @@
   "name": "game-data-api-local",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   "observability": {
@@ -20,9 +21,14 @@
     { "binding": "DATA", "bucket_name": "game-data-api-local-data" }
   ],
   "queues": {
-    "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-local-refresh" }],
+    "producers": [
+      { "binding": "REFRESH_QUEUE", "queue": "game-data-api-local-refresh" },
+      { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-local-alerts" }
+    ],
     "consumers": [
-      { "queue": "game-data-api-local-refresh", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 }
+      { "queue": "game-data-api-local-refresh", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
+      { "queue": "game-data-api-local-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-local-alertsdlq" },
+      { "queue": "game-data-api-local-alertsdlq", "max_retries": 3 }
     ]
   },
   "analytics_engine_datasets": [
@@ -59,10 +65,15 @@
         { "binding": "DATA", "bucket_name": "game-data-api-staging-data" }
       ],
       "queues": {
-        "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-staging-refresh" }],
-    "consumers": [
-      { "queue": "game-data-api-staging-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 }
-    ]
+        "producers": [
+          { "binding": "REFRESH_QUEUE", "queue": "game-data-api-staging-refresh" },
+          { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-staging-alerts" }
+        ],
+        "consumers": [
+          { "queue": "game-data-api-staging-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
+          { "queue": "game-data-api-staging-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-staging-alertsdlq" },
+          { "queue": "game-data-api-staging-alertsdlq", "max_retries": 3 }
+        ]
       },
       "analytics_engine_datasets": [
         { "binding": "METERING", "dataset": "game_data_api_staging_metering" }
@@ -99,10 +110,15 @@
         { "binding": "DATA", "bucket_name": "game-data-api-production-data" }
       ],
       "queues": {
-        "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-production-refresh" }],
-    "consumers": [
-      { "queue": "game-data-api-production-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 }
-    ]
+        "producers": [
+          { "binding": "REFRESH_QUEUE", "queue": "game-data-api-production-refresh" },
+          { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-production-alerts" }
+        ],
+        "consumers": [
+          { "queue": "game-data-api-production-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
+          { "queue": "game-data-api-production-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-production-alertsdlq" },
+          { "queue": "game-data-api-production-alertsdlq", "max_retries": 3 }
+        ]
       },
       "analytics_engine_datasets": [
         { "binding": "METERING", "dataset": "game_data_api_production_metering" }
