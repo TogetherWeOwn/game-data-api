@@ -1,12 +1,12 @@
-import { HttpError } from "../http";
+import { HttpError, json, readJsonObject } from "../http";
 import { isIgdbImageId } from "../images/model";
 import { createImageUrlSigner, type ImageUrlSigner } from "../images/signing";
 import { sha256Hex } from "../keys";
 import { cachedRead } from "../read-cache";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution, igdbGameUrl } from "./attribution";
-import { isProvider, normalizeExternalId, searchName } from "./model";
-import { getGame, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
+import { externalKey, isProvider, MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS, normalizeExternalId, searchName } from "./model";
+import { getGame, getGamesByExternalIds, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
 const storeAttribution = {
   steam: { label: "Steam", url: "https://store.steampowered.com/" },
@@ -28,22 +28,26 @@ async function imageUrls(cover: unknown, screenshots: unknown, signImage: ImageU
   return { cover_url, screenshot_urls };
 }
 
-async function gameView(game: CatalogGame, display: boolean, internal: boolean, signImage: ImageUrlSigner | null) {
+function gameMapping(game: CatalogGame, internal: boolean, igdbGamePage: string | undefined) {
   const externalIds: Record<string, string[]> = {};
   for (const { provider, external_id } of game.mappings) {
     (externalIds[provider] ??= []).push(external_id);
   }
-  const storedMetadata = readGameMetadata(game);
-  const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
   // An IGDB ID is a cross-reference on public plans, so it needs a store ID to map to.
   if (!internal && game.mappings.every(({ provider }) => provider === "igdb")) delete externalIds.igdb;
-  const mapping = { id: game.id, slug: game.slug, external_ids: externalIds, igdb_url: igdbGameUrl(igdb_game_url) };
+  return { id: game.id, slug: game.slug, external_ids: externalIds, igdb_url: igdbGameUrl(igdbGamePage) };
+}
+
+async function gameView(game: CatalogGame, display: boolean, internal: boolean, signImage: ImageUrlSigner | null) {
+  const storedMetadata = readGameMetadata(game);
+  const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
+  const mapping = gameMapping(game, internal, igdb_game_url);
   if (!display) return mapping;
 
   const igdb = igdbAttribution(igdb_game_url);
   return {
     ...mapping,
-    ...(externalIds.igdb || game.display_source === "igdb" ? { attribution: igdb } : {}),
+    ...(mapping.external_ids.igdb || game.display_source === "igdb" ? { attribution: igdb } : {}),
     display: {
       name: game.display_name,
       source: game.display_source,
@@ -111,8 +115,38 @@ async function search(c: RouteContext): Promise<Response> {
   });
 }
 
+async function batchMappings(c: RouteContext): Promise<Response> {
+  const { ids } = await readJsonObject(c.request, MAX_MAPPING_BATCH_BYTES);
+  if (!Array.isArray(ids) || ids.length === 0) {
+    throw new HttpError(400, "invalid_request", "ids must be a non-empty array of store identifiers");
+  }
+  if (ids.length > MAX_MAPPING_BATCH_IDS) {
+    throw new HttpError(400, "too_many_ids", `ids accepts at most ${MAX_MAPPING_BATCH_IDS} store identifiers`);
+  }
+  const inputs = (ids as unknown[]).map((id) => {
+    if (!id || typeof id !== "object" || !("provider" in id) || !("external_id" in id)) {
+      throw new HttpError(400, "invalid_request", "Each ID must supply provider and external_id");
+    }
+    const { provider, external_id } = id;
+    if (typeof provider !== "string" || !isProvider(provider) || provider === "igdb") {
+      throw new HttpError(400, "invalid_provider", "Unknown store ID provider");
+    }
+    const normalized = typeof external_id === "string" ? normalizeExternalId(provider, external_id) : null;
+    if (!normalized) throw new HttpError(400, "invalid_external_id", "Invalid external ID for this provider");
+    return { requested: { provider, external_id }, lookup: { provider, external_id: normalized } };
+  });
+  const games = await getGamesByExternalIds(c.env.DB, inputs.map(({ lookup }) => lookup));
+  return json({ items: inputs.map(({ requested, lookup }) => {
+    const game = games.get(externalKey(lookup));
+    return game
+      ? { ...requested, mapping: gameMapping(game, false, readGameMetadata(game)?.igdb_game_url) }
+      : { ...requested, mapping: null, error: "game_not_found" };
+  }) });
+}
+
 export const catalogRoutes: Route[] = [
   { method: "GET", pattern: "/v1/games", auth: "key", entitlement: "display", handler: search },
+  { method: "POST", pattern: "/v1/games/mappings", auth: "key", handler: batchMappings },
   {
     method: "GET", pattern: "/v1/games/:id", auth: "key",
     handler: async (c) => {
