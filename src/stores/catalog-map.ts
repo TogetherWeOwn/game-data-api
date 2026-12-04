@@ -115,7 +115,7 @@ function prefixed(prefix: string, found: Matches): Matches {
 export function titleHint(productId: string, meta: OfferMeta | undefined): CatalogHint | null {
   if (meta === undefined) return null;
   if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined) return { productId };
-  return { productId, title: meta.title, edition: meta.edition };
+  return { productId, title: meta.title, edition: meta.edition, exactTitle: true };
 }
 
 /** What the store sells on: same-name games that do not run there are not the product. */
@@ -145,23 +145,24 @@ const GAME_PLATFORMS_SQL = `SELECT games.id AS key, games.id AS game_id, games.d
     games.display_metadata->>'$.platforms' AS platforms
   FROM json_each(?) AS keys JOIN games ON games.id = keys.value`;
 
-/**
- * Per candidate game, whether it runs on `platform`: null when its platforms are unknown (no IGDB
- * metadata, or an empty list). Store-only Steam and GOG records run on PC.
- */
+/** Missing or unreadable platform metadata is treated as unknown. */
+export function gamePlatforms(raw: string | null): string[] {
+  try {
+    const platforms: unknown = JSON.parse(raw ?? "null");
+    return Array.isArray(platforms) ? platforms.filter((value): value is string => typeof value === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function runsOnPlatform(platform: Platform, source: string, platforms: readonly string[]): boolean | null {
+  if (platform === "pc" && (source === "steam" || source === "gog")) return true;
+  return platforms.length > 0 ? platforms.includes(PLATFORM_NAMES[platform]) : null;
+}
+
 async function onPlatform(db: D1Database, platform: Platform, gameIds: Iterable<string>): Promise<Map<string, boolean | null>> {
   const found = await rows(db, GAME_PLATFORMS_SQL, [...new Set(gameIds)]) as (Row & { source: string; platforms: string | null })[];
-  const wanted = PLATFORM_NAMES[platform];
-  return new Map(found.map((row) => {
-    if (platform === "pc" && (row.source === "steam" || row.source === "gog")) return [row.game_id, true];
-    let platforms: unknown = null;
-    try {
-      platforms = row.platforms === null ? null : JSON.parse(row.platforms);
-    } catch {
-      // Unreadable platforms are unknown.
-    }
-    return [row.game_id, Array.isArray(platforms) && platforms.length > 0 ? platforms.includes(wanted) : null];
-  }));
+  return new Map(found.map((row) => [row.game_id, runsOnPlatform(platform, row.source, gamePlatforms(row.platforms))]));
 }
 
 /**

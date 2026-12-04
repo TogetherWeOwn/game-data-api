@@ -12,8 +12,8 @@ const PC = "PC (Microsoft Windows)";
 const t0 = Date.parse("2026-12-03T12:00:00Z");
 const game = async (igdbId: string) => (await resolveExternalGameId(env.DB, "igdb", igdbId))!;
 const candidates = [
-  { id: "a", name: "Chaser", released: "2003-03-01", platforms: [PC] },
-  { id: "b", name: "Chaser", released: null, platforms: [] },
+  { id: "a", name: "Chaser", source: "igdb", released: "2003-03-01", platforms: [PC] },
+  { id: "b", name: "Chaser", source: "igdb", released: null, platforms: [] },
 ];
 
 /** A Workers AI stand-in answering each call from `answer` and recording the inputs. */
@@ -67,6 +67,8 @@ beforeEach(async () => {
 describe("decision model answers", () => {
   it("labels each candidate with its name, release date and platforms, and offers none", () => {
     const input = decisionInput("fortuna", "pc", 'Chaser "Deluxe"', candidates, t0);
+    expect(input.model).toBe("clef");
+    expect(decisionInput("fortuna", "pc", "Chaser", candidates, t0, "@cf/cloudflare/clef-flash").model).toBe("clef-flash");
     expect(input.state).toContain("Today is 2026-12-03");
     expect(input.state).toContain("A PC (Windows) game store (fortuna)");
     expect(input.state).toContain('JSON string "Chaser \\"Deluxe\\""');
@@ -84,7 +86,8 @@ describe("decision model answers", () => {
     expect(readDecision({ result: answer("g2", 0.95) }, candidates, "m")).toMatchObject({ decision: "applied", gameId: "b" });
     expect(readDecision(answer("g1", 0.89), candidates, "m")).toEqual({ decision: "review", gameId: "a", confidence: 0.89, decidedBy: "m" });
     expect(readDecision(answer("none", 0.99), candidates, "m")).toEqual({ decision: "review", gameId: null, confidence: 0.99, decidedBy: "m" });
-    expect(readDecision(answer("g3", 0.99), candidates, "m")).toMatchObject({ decision: "review", gameId: null });
+    expect(readDecision(answer("g3", 0.99), candidates, "m")).toBeNull();
+    expect(readDecision(answer("g01", 0.99), candidates, "m")).toBeNull();
     // An answer of another shape is no decision: the row is asked again.
     expect(readDecision(answer("g1", 1.5), candidates, "m")).toBeNull();
     expect(readDecision({ answers: {} }, candidates, "m")).toBeNull();
@@ -250,6 +253,17 @@ describe("the decision job", () => {
       ambiguous: new Map([["twin", { title: "Twin", candidates: third }]]),
     }, () => t0 + 2);
     expect(await review("fortuna", "twin")).toEqual({ decision: null, game_id: null, confidence: null, decided_by: null, attempts: 0 });
+  });
+
+  it("excludes known incompatible candidates from the model's choices", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "orchard", title: "Orchard" }], t0);
+    const { ai } = fakeAi(({ questions }) => {
+      expect(Object.keys(questions.game.criteria)).toEqual(["g1", "none"]);
+      expect(questions.game.criteria.g1).toContain("platforms: unknown");
+      return { answers: { game: { choice: "g1", probabilities: { g1: 0.97 } } } };
+    });
+    expect(await runMapDecisions(withAi(ai), t0 + 1)).toMatchObject({ decided: 1, applied: 1 });
+    expect(await link("fortuna", "orchard")).toBe(await game("2006"));
   });
 
   it("leaves a row whose candidates left the catalog for review without asking", async () => {

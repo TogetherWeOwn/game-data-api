@@ -94,7 +94,7 @@ describe("title tiers after a product's own title", () => {
 
   it("gives title-only stores' games and editions a title, and nothing else any evidence", () => {
     expect(titleHint("e", { kind: "edition", title: "Far Cry 6 Gold Edition", edition: "Gold Edition" }))
-      .toEqual({ productId: "e", title: "Far Cry 6 Gold Edition", edition: "Gold Edition" });
+      .toEqual({ productId: "e", title: "Far Cry 6 Gold Edition", edition: "Gold Edition", exactTitle: true });
     expect(titleHint("d", { kind: "dlc", title: "Far Cry 6 - Season Pass" })).toEqual({ productId: "d" });
     expect(titleHint("u", undefined)).toBeNull();
   });

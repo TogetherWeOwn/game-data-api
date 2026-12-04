@@ -1,5 +1,5 @@
 import type { WorkerEnv } from "../env";
-import { storePlatform, type Platform } from "../stores/catalog-map";
+import { gamePlatforms, runsOnPlatform, storePlatform, type Platform } from "../stores/catalog-map";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "./model";
 
 export const MAP_DECIDE = "catalog.map_decide";
@@ -24,6 +24,7 @@ interface ReviewRow {
 interface Candidate {
   id: string;
   name: string;
+  source: string;
   /** First release date, YYYY-MM-DD. */
   released: string | null;
   platforms: string[];
@@ -39,7 +40,10 @@ export interface Decision {
 const PLATFORM_LABEL: Record<Platform, string> = { pc: "PC (Windows)", mac: "Mac" };
 
 /** The decision model's input: the product, and each candidate as one labelled choice. */
-export function decisionInput(store: string, platform: Platform, title: string, candidates: readonly Candidate[], now: number) {
+export function decisionInput(
+  store: string, platform: Platform, title: string, candidates: readonly Candidate[], now: number,
+  model = DEFAULT_DECISION_MODEL,
+) {
   const criteria: Record<string, string> = {};
   candidates.forEach((candidate, index) => {
     const released = candidate.released === null ? "release date unknown" : `first released ${candidate.released}`;
@@ -49,6 +53,7 @@ export function decisionInput(store: string, platform: Platform, title: string, 
   criteria.none = "None of these, or the title alone cannot tell them apart";
   const today = new Date(now).toISOString().slice(0, 10);
   return {
+    model: model === "@cf/cloudflare/clef-flash" ? "clef-flash" : "clef",
     state:
       `Today is ${today}. A ${PLATFORM_LABEL[platform]} game store (${store}) sells a product whose title is the JSON ` +
       `string ${JSON.stringify(title)}. Several catalog games share that name. Pick the catalog game this product is, ` +
@@ -71,31 +76,25 @@ export function readDecision(raw: unknown, candidates: readonly Candidate[], mod
   if (typeof choice !== "string" || typeof probability !== "number" || !Number.isFinite(probability) || probability < 0 || probability > 1) {
     return null;
   }
-  const index = /^g(\d+)$/.exec(choice)?.[1];
-  const candidate = index === undefined ? undefined : candidates[Number(index) - 1];
   const confidence = Math.round(probability * 10_000) / 10_000;
-  if (candidate === undefined) return { decision: "review", gameId: null, confidence, decidedBy: model };
+  if (choice === "none") return { decision: "review", gameId: null, confidence, decidedBy: model };
+  const candidate = candidates.find((_, index) => choice === `g${index + 1}`);
+  if (candidate === undefined) return null;
   return { decision: probability >= CONFIDENCE_THRESHOLD ? "applied" : "review", gameId: candidate.id, confidence, decidedBy: model };
 }
 
 async function candidateDetails(db: D1Database, ids: string[]): Promise<Map<string, Candidate>> {
   const { results } = await db
     .prepare(
-      `SELECT id, display_name, display_metadata->>'$.first_release_date' AS released, display_metadata->>'$.platforms' AS platforms
+      `SELECT id, display_name, display_source, display_metadata->>'$.first_release_date' AS released,
+              display_metadata->>'$.platforms' AS platforms
        FROM games WHERE id IN (SELECT value FROM json_each(?1))`,
     )
     .bind(JSON.stringify(ids))
-    .all<{ id: string; display_name: string; released: number | null; platforms: string | null }>();
+    .all<{ id: string; display_name: string; display_source: string; released: number | null; platforms: string | null }>();
   return new Map(results.map((row) => {
-    let platforms: string[] = [];
-    try {
-      const parsed: unknown = row.platforms === null ? [] : JSON.parse(row.platforms);
-      if (Array.isArray(parsed)) platforms = parsed.filter((value): value is string => typeof value === "string");
-    } catch {
-      // No platforms is "unknown" to the model.
-    }
     const released = typeof row.released === "number" ? new Date(row.released * 1000).toISOString().slice(0, 10) : null;
-    return [row.id, { id: row.id, name: row.display_name, released, platforms }];
+    return [row.id, { id: row.id, name: row.display_name, source: row.display_source, released, platforms: gamePlatforms(row.platforms) }];
   }));
 }
 
@@ -131,16 +130,19 @@ export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ re
     AND max(observed_at, coalesce((SELECT judged_at FROM reseller_link_judged
       WHERE provider = ?1 AND external_id = ?2), observed_at)) = ?7`;
   for (const [index, row] of rows.entries()) {
-    const candidates = ids[index].flatMap((id) => details.get(id) ?? []);
+    const found = ids[index].flatMap((id) => details.get(id) ?? []);
+    const platform = storePlatform(row.provider);
+    const candidates = found.filter((candidate) => runsOnPlatform(platform, candidate.source, candidate.platforms) !== false);
     // Only listing-linked providers: IGDB-owned links are never written here.
     const linkable = isResellerLinkedProvider(row.provider) || isStoreLinkedProvider(row.provider);
     let decision: Decision | null;
     let failure = "";
-    if (candidates.length !== ids[index].length || !linkable) {
-      decision = { decision: "review", gameId: null, confidence: null, decidedBy: linkable ? "error:stale_candidates" : "error:unlinkable_provider" };
+    if (!linkable || found.length !== ids[index].length || candidates.length === 0) {
+      const reason = !linkable ? "unlinkable_provider" : found.length !== ids[index].length ? "stale_candidates" : "incompatible_platform";
+      decision = { decision: "review", gameId: null, confidence: null, decidedBy: `error:${reason}` };
     } else {
       try {
-        const input = decisionInput(row.provider, storePlatform(row.provider), row.title, candidates, now);
+        const input = decisionInput(row.provider, platform, row.title, candidates, now, model);
         const answer = await env.AI.run(model as Parameters<Ai["run"]>[0], input as never);
         decision = readDecision(answer, candidates, model);
         if (decision === null) failure = "malformed";
