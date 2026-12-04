@@ -53,7 +53,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | Steam | yes | yes | yes | `steam` | have |
 | Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
 | WinGameStore | yes | yes | yes | `wingamestore` | have (USD only¹¹) |
-| Zapagames |  | yes | yes | `zapagames` | have |
+| Zapagames |  | yes | yes | `zapagames` | have (four landing pages) |
 | ZOOM Platform |  | yes |  | `zoom` | have |
 
 ¹ CheapShark lists Gamesplanet as a single store; the four regional Gamesplanet storefronts are separate rows here, as ITAD and gg.deals list them. They are one store id, `gamesplanet`, with regions `us`, `gb`, `de` and `fr`.
@@ -90,7 +90,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 ## STORES-E sources
 
 - **FireFlower Games** reads EUR prices from the public Spree storefront JSON API. The collector uses the plain tier for JSON. The canary compares the catalog and product endpoints.
-- **Playsum** reads USD prices, stock and sale dates from the structured product-card data in the public search pages. Its public product JSON returns 403. The canary compares the listing, product model and product structured offer.
+- **Playsum** reads USD prices, stock and sale dates from the structured product-card data in the public search pages. Its public product JSON returns 403. A full sweep runs daily and is capped at 200 reads. The sampled search pages were about 2.5 MB each, so a sweep relays at most about 500 MB at that size. The canary compares the listing, product model and product structured offer.
 - **Rockstar Store** reads US prices from the publisher's store listing data for nine verified PC download SKUs. The same storefront returns prices for different countries according to the reader's IP. The canary compares the listing with the Red Dead Redemption 2 product page.
 - **Zapagames** checks listings on the Steam, On Sale, New Releases and Bestsellers landing pages. Their page-two links redirect back to page one. Each product page must verify US activation, stock and the visible USD price before the adapter publishes it.
 

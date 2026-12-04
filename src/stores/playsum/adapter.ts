@@ -46,7 +46,9 @@ function readModels(html: string, component: "ProductCard" | "ProductMediaGaller
   return models;
 }
 
-function parseOffer(model: Record<string, unknown>, id: string, slug: string, region: Region, fetchedAt?: number): Offer | string {
+function parseOffer(
+  model: Record<string, unknown>, id: string, slug: string, region: Region, publicPrice: unknown, fetchedAt?: number,
+): Offer | string {
   const title = scalar(model.name);
   if (typeof title !== "string" || title.trim() === "") return "missing title";
   if (scalar(model.currency) !== region.currency) return "unexpected currency";
@@ -57,6 +59,7 @@ function parseOffer(model: Record<string, unknown>, id: string, slug: string, re
   const disabled = scalar(model.ordersDisabled);
   if (typeof disabled !== "boolean") return "missing order status";
   if (stock === "OUT_OF_STOCK" || disabled) return { productId: id, status: "unavailable", meta };
+  if (scalar(model.upcoming) === true && scalar(model.preOrder) !== true) return { productId: id, status: "no_price", meta };
   if (stock !== "IN_STOCK") return "unrecognized stock status";
   const regular = scalar(model.price);
   const sale = scalar(model.discountPrice);
@@ -67,7 +70,10 @@ function parseOffer(model: Record<string, unknown>, id: string, slug: string, re
   const end = typeof rawEnd === "string" ? Date.parse(rawEnd) : NaN;
   const start = typeof rawStart === "string" ? Date.parse(rawStart) : NaN;
   if (!Number.isFinite(end) || !Number.isFinite(start) || end <= start) return "invalid sale dates";
-  if (fetchedAt !== undefined && (start > fetchedAt || end <= fetchedAt)) return "sale outside its published window";
+  if (fetchedAt !== undefined && (start > fetchedAt || end <= fetchedAt)) {
+    // The structured public offer distinguishes a queued or ended discount from a stale sale price.
+    return publicPrice === regular ? pricedOffer(id, region.currency, regular, null, meta) : "sale outside its published window";
+  }
   return pricedOffer(id, region.currency, regular, { major: sale, endsAt: end }, meta);
 }
 
@@ -80,21 +86,22 @@ export function parsePlaysumPage(html: string, region: Region, entry: PlanEntry,
   if (!Array.isArray(links) || links.length !== models.length || models.length === 0 || models.length > PAGE_SIZE) {
     return fail("listing model and visible product count disagree");
   }
-  const slugs = new Map<string, string>();
+  const products = new Map<string, { slug: string; publicPrice: unknown }>();
   for (const link of links) {
     const item = isRecord(link) ? link.item : undefined;
-    const path = isRecord(item) && isRecord(item.offers) ? productPath(item.offers.url) : null;
-    if (path === null || !PRODUCT_ID.test(path[1]) || slugs.has(path[1])) return fail("invalid or duplicate canonical product link");
-    slugs.set(path[1], path[2]);
+    const offer = isRecord(item) && isRecord(item.offers) ? item.offers : undefined;
+    const path = productPath(offer?.url);
+    if (path === null || !PRODUCT_ID.test(path[1]) || products.has(path[1])) return fail("invalid or duplicate canonical product link");
+    products.set(path[1], { slug: path[2], publicPrice: offer?.priceCurrency === region.currency ? offer.price : undefined });
   }
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   for (const model of models) {
     const id = scalar(model.productId);
-    const slug = typeof id === "string" ? slugs.get(id) : undefined;
-    if (typeof id !== "string" || slug === undefined) return fail("model has no canonical product link");
-    slugs.delete(id);
-    const offer = parseOffer(model, id, slug, region, fetchedAt);
+    const product = typeof id === "string" ? products.get(id) : undefined;
+    if (typeof id !== "string" || product === undefined) return fail("model has no canonical product link");
+    products.delete(id);
+    const offer = parseOffer(model, id, product.slug, region, product.publicPrice, fetchedAt);
     if (typeof offer === "string") rejected.push({ productId: id, reason: offer });
     else offers.push(offer);
   }
@@ -135,7 +142,7 @@ export const playsumAdapter: ListingAdapter = {
     const details = ldJson(body, "Product")?.offers;
     const model = readModels(body, "ProductMediaGallery")[0];
     const own = model !== undefined && scalar(model.productId) === sample.productId && sample.meta?.slug
-      ? parseOffer(model, sample.productId, sample.meta.slug, US, now) : null;
+      ? parseOffer(model, sample.productId, sample.meta.slug, US, isRecord(details) ? details.price : undefined, now) : null;
     if (!isRecord(details) || details.url !== url || details.priceCurrency !== US.currency ||
         details.price !== sample.finalMinor / 100 || own === null || typeof own === "string" ||
         own.status !== "priced" || own.initialMinor !== sample.initialMinor || own.finalMinor !== sample.finalMinor) {

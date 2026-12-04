@@ -46,6 +46,7 @@ const READ_HOSTS = {
 const SAME_PAGE_PRODUCTS = new Set(["gamebillet"]);
 
 const HOME_LINE_HOSTS = {
+  fireflower: [],
   epic: ["store.epicgames.com"],
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],

@@ -30,8 +30,10 @@ function pageProps(html: string): Record<string, unknown> | undefined {
 
 function skuOffer(sku: Record<string, unknown>, productId: string, region: Region, fetchedAt?: number): Offer | string {
   const names = sku.gameNames;
-  const title = productId === "328603" ? "Grand Theft Auto V: Premium Edition" : isRecord(names) ? names["en-US"] : undefined;
-  if (typeof title !== "string" || title.trim() === "") return "missing title";
+  const gameName = isRecord(names) ? names["en-US"] : undefined;
+  if (typeof gameName !== "string" || gameName.trim() === "") return "missing title";
+  const skuTitle = typeof sku.itemTitle === "string" ? sku.itemTitle.split(/\s+PC(?:\s|$)/)[0].trim() : "";
+  const title = skuTitle.startsWith(`${gameName}: `) && editionFromTitle(skuTitle) !== undefined ? skuTitle : gameName;
   const edition = editionFromTitle(title);
   const meta: OfferMeta = edition === undefined ? { title, kind: "game" } : { title, kind: "edition", edition };
   if (sku.country !== region.code.toUpperCase() || sku.currency !== region.currency) return "unexpected country or currency";
@@ -40,14 +42,13 @@ function skuOffer(sku: Record<string, unknown>, productId: string, region: Regio
   const initial = sku.originalPrice;
   const final = sku.salePrice;
   if (typeof initial !== "number" || typeof final !== "number" || initial <= 0 || final <= 0) return "missing paid price";
-  const end = sku.discountEndDate;
-  if (final < initial && typeof end !== "number") return "missing discount end field";
-  if (typeof end === "number" && (!Number.isSafeInteger(end) || end < 0)) return "invalid discount end";
-  if (final < initial && typeof end === "number" && end > 0 && fetchedAt !== undefined && end <= fetchedAt) return "expired sale price";
-  return pricedOffer(productId, region.currency, initial, initial === final ? null : {
-    major: final,
-    ...(typeof end === "number" && end > 0 ? { endsAt: end } : {}),
-  }, meta);
+  const rawEnd = sku.discountEndDate;
+  if (final < initial && typeof rawEnd !== "number") return "missing discount end field";
+  if (typeof rawEnd === "number" && (!Number.isSafeInteger(rawEnd) || rawEnd < 0)) return "invalid discount end";
+  // Positive absolute timestamps can be expressed in seconds or milliseconds. Zero means no end supplied.
+  const end = typeof rawEnd === "number" && rawEnd > 0 ? rawEnd < 10_000_000_000 ? rawEnd * 1000 : rawEnd : undefined;
+  if (final < initial && end !== undefined && fetchedAt !== undefined && end <= fetchedAt) return "expired sale price";
+  return pricedOffer(productId, region.currency, initial, initial === final ? null : { major: final, endsAt: end }, meta);
 }
 
 export function parseRockstarPage(html: string, region: Region, entry: PlanEntry, fetchedAt?: number): ListingParse {

@@ -88,7 +88,7 @@ export function parseZapagamesProduct(html: string, region: Region, entry: PlanE
     return fail("missing USD product model");
   }
   const meta = metadata(title, slug);
-  const activation = /This version of the product (can(?:not|'t)? be activated) in\s*<strong>\s*United States\s*<\/strong>/i.exec(html);
+  const activation = /This version of the product (can(?:not|(?:'|&#39;|&#x27;|&apos;)t)? be activated) in\s*<strong>\s*United States\s*<\/strong>/i.exec(html);
   if (activation === null) return fail("missing United States activation");
   const stock = /<div class="product__stock\b[^"]*">\s*([^<]+)/i.exec(html)?.[1].trim();
   if (activation[1].toLowerCase() !== "can be activated" || stock === "Out of Stock") {
@@ -97,7 +97,7 @@ export function parseZapagamesProduct(html: string, region: Region, entry: PlanE
   if (stock !== "In Stock" && stock !== "Pre-Order") return fail("unknown availability");
   // The storefront's JSON-LD price can include a different amount. Use the actual price bar.
   const bar = /<div class="product-price">([\s\S]*?)<\/div>/i.exec(html)?.[1] ?? "";
-  const final = dollars(/<span class="price-new">([^<]+)<\/span>/i.exec(bar)?.[1]);
+  const final = dollars(/<span class="price-new">([^<]+)<\/span>/i.exec(bar)?.[1] ?? bar);
   const before = /<span class="price-old">([^<]+)<\/span>/i.exec(bar)?.[1];
   const initial = before === undefined ? final : dollars(before);
   if (initial === null || final === null || (before === undefined && bar.includes("price-percent"))) return fail("invalid product price bar");
@@ -125,17 +125,26 @@ export const zapagamesAdapter: ListingAdapter = {
   signalRevalidateAfterMs: 48 * HOUR_MS,
   sweepEveryMs: 12 * HOUR_MS,
   async canary(read) {
-    const entry = listEntry("on-sale");
-    const listing = parseZapagamesListing(await read(entry), US, entry);
-    const failures = listing.rejected.map(({ productId, reason }) => `${productId}: ${reason}`);
-    const priced = listing.offers.filter((offer) => offer.status === "priced");
-    if (priced.length < 10) failures.push("too few Zapagames products in the sale listing");
-    let storeCalls = 1;
+    const failures: string[] = [];
+    let productsChecked = 0;
+    let storeCalls = 0;
+    let saleOffers: ListingParse["offers"] = [];
+    for (const list of LISTS) {
+      const entry = listEntry(list);
+      const listing = parseZapagamesListing(await read(entry), US, entry);
+      storeCalls += 1;
+      productsChecked += listing.offers.length + listing.rejected.length;
+      failures.push(...listing.rejected.map(({ productId, reason }) => `${list} ${productId}: ${reason}`));
+      if (listing.offers.length < 10) failures.push(`too few Zapagames products in ${list}`);
+      if (list === "on-sale") saleOffers = listing.offers;
+    }
+    const priced = saleOffers.filter((offer) => offer.status === "priced");
     let agreed = false;
     for (const sample of priced.filter((offer) => offer.discountPercent > 0).slice(0, 3)) {
       const probe = detailEntry(sample.productId);
       const detail = parseZapagamesProduct(await read(probe), US, probe);
       storeCalls += 1;
+      productsChecked += 1;
       const own = detail.offers.at(0);
       if (own?.status === "unavailable") continue;
       if (own?.status !== "priced" || own.finalMinor !== sample.finalMinor || own.initialMinor !== sample.initialMinor) {
@@ -146,7 +155,7 @@ export const zapagamesAdapter: ListingAdapter = {
       break;
     }
     if (!agreed) failures.push("no US-eligible discounted product validated");
-    return { failures, storeCalls, productsChecked: listing.offers.length + storeCalls - 1 };
+    return { failures, storeCalls, productsChecked };
   },
   catalogHint(productId, meta) {
     if (meta?.title === undefined || (meta.kind !== "game" && meta.kind !== "edition")) return null;
