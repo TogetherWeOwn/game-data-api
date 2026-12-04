@@ -16,6 +16,9 @@ export interface KeyRecord {
   revision: number;
 }
 
+const INVALID_KEY_MESSAGE =
+  "The API key is not valid. Check that you sent the whole key: production takes gda_live_ keys, staging gda_test_ keys";
+
 export interface Principal {
   accountId: string;
   keyId: string;
@@ -109,11 +112,11 @@ export class KeyResolver {
   async authenticate(request: Request, keyEnv: KeyEnv, beforeLoad?: () => Promise<void>): Promise<Principal> {
     const candidate = presentedKey(request);
     if (candidate === null) {
-      throw new HttpError(401, "missing_api_key", "Send your API key as 'Authorization: Bearer <key>'", WWW_AUTHENTICATE);
+      throw new HttpError(401, "missing_api_key", "No API key was sent. Send it as 'Authorization: Bearer <key>'; get a free key at /signup", WWW_AUTHENTICATE);
     }
     const parsed = parseKey(candidate);
     if (!parsed.ok) {
-      throw new HttpError(401, "invalid_api_key", "The API key is not valid", WWW_AUTHENTICATE);
+      throw new HttpError(401, "invalid_api_key", INVALID_KEY_MESSAGE, WWW_AUTHENTICATE);
     }
     if (parsed.env !== keyEnv) {
       throw new HttpError(
@@ -129,13 +132,13 @@ export class KeyResolver {
     const presentedHash = await sha256Hex(parsed.plaintext);
     const matches = timingSafeEqualText(presentedHash, record?.keyHash ?? "0".repeat(64));
     if (!record || !matches) {
-      throw new HttpError(401, "invalid_api_key", "The API key is not valid", WWW_AUTHENTICATE);
+      throw new HttpError(401, "invalid_api_key", INVALID_KEY_MESSAGE, WWW_AUTHENTICATE);
     }
     if (record.keyStatus === "revoked") {
-      throw new HttpError(401, "api_key_revoked", "This API key was revoked", WWW_AUTHENTICATE);
+      throw new HttpError(401, "api_key_revoked", "This API key was revoked. Sign in again to get a new key, or create one in the dashboard with another active key.", WWW_AUTHENTICATE);
     }
     if (record.expiresAt !== null && this.clock() >= record.expiresAt) {
-      throw new HttpError(401, "api_key_expired", "This API key was rotated and its grace period has ended", WWW_AUTHENTICATE);
+      throw new HttpError(401, "api_key_expired", "This API key was rotated and its grace period has ended. Use the replacement key, or sign in again to get a new one.", WWW_AUTHENTICATE);
     }
     if (record.accountStatus !== "active") {
       throw new HttpError(403, "account_suspended", "This account is suspended. Contact support.");

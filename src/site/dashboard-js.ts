@@ -3,7 +3,11 @@
  * public API with the customer's own key, kept in sessionStorage for this tab only. All
  * output goes through textContent; nothing is parsed as HTML.
  */
+import { PLANS } from "../plans";
+
 export const DASHBOARD_JS = `const STORE = "gda.key";
+// The free quota, to tell a free account from one whose upgrade hasn't reached the key cache yet.
+const FREE_QUOTA = ${PLANS.free.monthlyQuota};
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
 // Bumped on sign-out and key change; responses for an older key are dropped.
@@ -29,6 +33,8 @@ async function api(method, path, body) {
   if (!response.ok) {
     const error = new Error((data.error && data.error.message) || "Request failed (" + response.status + ")");
     error.status = response.status;
+    error.code = data.error && data.error.code;
+    error.help = data.error && data.error.help;
     throw error;
   }
   return data;
@@ -77,15 +83,24 @@ async function load() {
   } catch (error) {
     if (error.status !== 429) throw error;
     const offer = $("upgrade-offer");
-    if (offer) offer.hidden = usage.plan !== "free";
-    say("This month's quota is used up, so keys can't be listed until it resets. You can still upgrade.");
+    // The plan label can lag an upgrade by up to a minute; the limits come from the limiter.
+    const free = usage.plan === "free" && usage.quota.limit === FREE_QUOTA;
+    if (offer) offer.hidden = !free;
+    // Subscribers change plan through us, so show them the contact line instead.
+    $("plan-manage").hidden = free;
+    say(
+      error.code === "quota_exceeded"
+        ? "This month's quota is used up, so keys can't be listed until it resets. " +
+            (free && offer ? "You can still upgrade." : "Contact us to raise it.")
+        : "This key hit its per-minute rate limit, so keys can't be listed right now. Reload in a minute.",
+    );
     return;
   }
   const [{ account, keyId }, keys] = details;
   fill($("account"), [
     ["Account ID", account.id],
     ["Email", account.email || "—"],
-    ["Plan", account.plan],
+    ["Plan", account.plan.charAt(0).toUpperCase() + account.plan.slice(1)],
     ["Status", account.status],
     ["Rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
   ]);
@@ -123,7 +138,8 @@ async function run(action) {
     if (error.status === 401) {
       signOut();
       say("");
-      alert("That key is not active. Use another key or get a sign-in link.");
+      // The API's message and help link say how to recover on this deployment.
+      alert(error.message + (error.help ? "\\n" + error.help : ""));
       return;
     }
     say(error.message);
@@ -221,7 +237,8 @@ function start() {
     const offer = $("upgrade-offer");
     if (chosen && offer && !offer.hidden) {
       chosen.className = "button";
-      say("Selected the " + chosen.textContent + " plan. Press it to pay with Stripe Checkout.");
+      // Keep a load error (such as a rate limit) visible; the highlight still marks the plan.
+      if (!$("status").textContent) say("Selected the " + chosen.textContent + " plan. Press it to pay with Stripe Checkout.");
     }
     if (params.get("checkout") === "success") {
       say("Payment received. Your plan updates within a few seconds.");

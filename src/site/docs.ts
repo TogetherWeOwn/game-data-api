@@ -86,28 +86,80 @@ function renderOperation(op: DocOperation): SafeHtml {
   </section>`;
 }
 
+/** Error codes a customer can get from any API-key route, and what to do about each. */
+export const ERROR_CODES: readonly { status: number; code: string; fix: string }[] = [
+  { status: 401, code: "missing_api_key", fix: "Send the key as `Authorization: Bearer <key>`." },
+  { status: 401, code: "invalid_api_key", fix: "Check you copied the whole key. Production takes `gda_live_` keys, staging `gda_test_` keys." },
+  { status: 401, code: "wrong_environment_key", fix: "A `gda_live_` key was sent to staging, or a `gda_test_` key to production." },
+  { status: 401, code: "api_key_revoked", fix: "The key was revoked. Follow the `help` link: it says how to get a new key here." },
+  { status: 401, code: "api_key_expired", fix: "The key was rotated and its grace period ended. Use the replacement key, or follow the `help` link." },
+  { status: 403, code: "account_suspended", fix: "Contact us." },
+  { status: 404, code: "not_tracked", fix: "We don't track prices for that product in that region yet." },
+  { status: 429, code: "rate_limited", fix: "Over your key's per-minute limit. Wait `Retry-After` seconds, or move to a bigger plan." },
+  { status: 429, code: "quota_exceeded", fix: "Your account's monthly quota is used up. Follow the `help` link (dashboard upgrade on Free, contact on a paid plan), or wait for the reset in `X-Quota-Reset`." },
+];
+
 function quickStart(origin: string): SafeHtml {
+  const app = EXAMPLE_GAME.steamAppId;
   return html`<h2 id="quick-start">Quick start</h2>
   <ol>
-    <li>Get a key (it starts with <code>gda_</code>) and keep it secret: send it only in the <code>Authorization</code> header, from your server.</li>
+    <li><a href="/signup">Get a free key</a> (no card). It starts with <code>gda_</code>. Keep it secret: send it only in the <code>Authorization</code> header, from your server.</li>
     <li>Save it in your shell: <code>export GDA_KEY=gda_...</code></li>
-    <li>Call the API:</li>
+    <li>Make your first call with any of the examples below.</li>
   </ol>
-  <p>The examples use Steam app ${EXAMPLE_GAME.steamAppId}. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</p>
+  <p>The examples use Steam app ${app}. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</p>
+  <h3>curl</h3>
   <pre><code># Map a game across stores by its Steam app ID
-curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/games/external/steam/${EXAMPLE_GAME.steamAppId}
+curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/games/external/steam/${app}
 
 # Current Steam price in the US, and its price history
-curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${EXAMPLE_GAME.steamAppId}?region=us"
-curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${EXAMPLE_GAME.steamAppId}/history?region=us"
+curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${app}?region=us"
+curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${app}/history?region=us"
 
 # Our Global popularity ranks
 curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/ranks?limit=10"
 
 # Your quota and rate limit (free: does not spend quota)
 curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage</code></pre>
-  <h3>Limits and errors</h3>
-  <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Over a limit you get <code>429</code> with <code>Retry-After</code>. Errors are JSON: <code>{"error": {"code", "message", "referenceId"}}</code>.</p>
+  <h3>JavaScript (Node 18+)</h3>
+  <p>Save as <code>quickstart.mjs</code> and run <code>node quickstart.mjs</code>.</p>
+  <pre><code>const res = await fetch("${origin}/v1/prices/steam/${app}?region=us", {
+  headers: { Authorization: \`Bearer \${process.env.GDA_KEY}\` },
+});
+const body = await res.json();
+if (!res.ok) throw new Error(\`\${body.error.code}: \${body.error.message}\`);
+const [us] = body.prices;
+// price is null when the game is free, unavailable in the region or not recently checked
+if (us.price) console.log(us.price.finalMinor / 10 ** us.price.exponent, us.price.currency);
+else console.log("no price:", us.status);</code></pre>
+  <h3>Python 3 (standard library only)</h3>
+  <p>Save as <code>quickstart.py</code> and run <code>python3 quickstart.py</code>.</p>
+  <pre><code>import json, os, urllib.error, urllib.request
+
+req = urllib.request.Request(
+    "${origin}/v1/prices/steam/${app}?region=us",
+    headers={"Authorization": f"Bearer {os.environ['GDA_KEY']}", "User-Agent": "my-app/1.0"},
+)
+try:
+    with urllib.request.urlopen(req) as res:
+        us = json.load(res)["prices"][0]
+        price = us["price"]  # None when free, unavailable in the region or not recently checked
+        if price:
+            print(price["finalMinor"] / 10 ** price["exponent"], price["currency"])
+        else:
+            print("no price:", us["status"])
+except urllib.error.HTTPError as err:
+    error = json.load(err)["error"]
+    print(err.code, error["code"], error["message"], error.get("help", ""))</code></pre>
+  <p>Prices are integers in the currency's minor unit: divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
+  <p>Send your own <code>User-Agent</code>, as the Python example does. Cloudflare, which hosts the API, refuses Python's default <code>Python-urllib</code> agent with <code>403</code> and <code>error code: 1010</code> before the request reaches us. <code>requests</code>, <code>httpx</code>, curl and <code>fetch</code> are fine as they are.</p>
+  <h3 id="authentication">Authentication</h3>
+  <p>Send <code>Authorization: Bearer &lt;key&gt;</code> on every request. Manage keys in the <a href="/dashboard">dashboard</a>, or with <code>/v1/keys</code>: create up to 10 per account, rotate with a grace period, revoke. Production keys start with <code>gda_live_</code>, staging keys with <code>gda_test_</code>; neither works on the other.</p>
+  <h3 id="errors">Limits and errors</h3>
+  <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Errors are JSON: <code>{"error": {"code", "message", "referenceId", "help"}}</code>. <code>help</code> is a link to the fix when there is one, such as the upgrade page. Quote <code>referenceId</code> when you contact us. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
+  <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${ERROR_CODES.map(
+    (entry) => html`<tr><td>${entry.status}</td><td><code>${entry.code}</code></td><td>${inlineCode(entry.fix)}</td></tr>`,
+  )}</tbody></table>
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>

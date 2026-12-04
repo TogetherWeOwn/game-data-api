@@ -10,12 +10,13 @@ export function errorResponse(
   message: string,
   headers: Record<string, string> = {},
   referenceId: string = crypto.randomUUID(),
+  help?: string,
 ): Response {
   if (status >= 500) {
     // Only the code and reference go to logs: never request bodies, keys or tokens.
     console.error({ code, referenceId });
   }
-  return json({ error: { code, message, referenceId } }, status, {
+  return json({ error: { code, message, referenceId, ...(help ? { help } : {}) } }, status, {
     ...headers,
     "X-Request-Id": referenceId,
   });

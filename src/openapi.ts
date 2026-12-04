@@ -17,7 +17,7 @@ const errorResponses = {
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
   "429": {
     description:
-      "Per-key rate limit (`rate_limited`), monthly account quota (`quota_exceeded`), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`).",
+      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; `help` links to the dashboard upgrade on the Free plan, or to contact on a paid plan), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
     headers: {
       "Retry-After": { description: "Seconds until the request can succeed.", schema: { type: "integer" } },
     },
@@ -157,6 +157,11 @@ export function openApiDocument() {
                 code: { type: "string", examples: ["invalid_api_key", "rate_limited", "quota_exceeded"] },
                 message: { type: "string" },
                 referenceId: { type: "string", format: "uuid" },
+                help: {
+                  type: "string",
+                  format: "uri",
+                  description: "Where to fix it, when there is a next step: the docs for a missing, invalid or wrong-environment key, sign-in for a revoked or expired key, the dashboard or pricing page for a Free account past a limit, contact for a paid account past a limit or a suspended account.",
+                },
               },
             },
           },

@@ -1,10 +1,12 @@
 import { Admission, type AdmissionResult } from "./admission";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
+import { billingConfig, checkoutEnabled } from "./billing";
 import type { WorkerEnv } from "./env";
 import { errorResponse, HttpError } from "./http";
 import { sha256Hex, timingSafeEqualText } from "./keys";
 import { meter, type Outcome } from "./metering";
-import type { Entitlement } from "./plans";
+import { PLANS, type Entitlement, type PlanId } from "./plans";
+import { signupDelivery } from "./signup";
 
 export type { Principal } from "./auth";
 export type { Entitlement, PlanId } from "./plans";
@@ -100,14 +102,121 @@ export function forgetKey(env: WorkerEnv, keyId: string, defer?: (work: Promise<
   admissionFor(env).forget(keyId, defer);
 }
 
-/** Limiter denies as public errors (codes match the authentication errors for the same cause). */
-const DENY_STATUS: Record<string, { status: number; code: string; message: string }> = {
-  rate_limited: { status: 429, code: "rate_limited", message: "Rate limit exceeded for this API key" },
-  quota_exceeded: { status: 429, code: "quota_exceeded", message: "Monthly request quota exhausted for this account" },
-  key_revoked: { status: 401, code: "api_key_revoked", message: "This API key was revoked" },
-  key_expired: { status: 401, code: "api_key_expired", message: "This API key was rotated and its grace period has ended" },
-  account_suspended: { status: 403, code: "account_suspended", message: "This account is suspended. Contact support." },
-};
+/** What this deployment lets a customer do on their own, so error help never points at a dead end. */
+export interface SelfService {
+  origin: string;
+  /** Emailed sign-in links reach existing accounts (staging links only create new ones). */
+  emailSignIn: boolean;
+  /** Stripe Checkout is open, so a free account can upgrade from the dashboard. */
+  checkout: boolean;
+}
+
+export function selfServiceFor(env: WorkerEnv, origin: string): SelfService {
+  return { origin, emailSignIn: signupDelivery(env) === "email", checkout: checkoutEnabled(billingConfig(env)) };
+}
+
+/** The plan a customer moves to next. Business and internal have none. */
+const NEXT_PLAN: Partial<Record<PlanId, PlanId>> = { free: "starter", starter: "pro", pro: "business" };
+const count = new Intl.NumberFormat("en-US");
+
+interface PublicError {
+  status: number;
+  code: string;
+  message: string;
+  help?: string;
+}
+
+/** Revoked and expired keys, from either the key cache or the limiter. */
+function keyRecovery(code: "api_key_revoked" | "api_key_expired", self: SelfService): PublicError {
+  const getNew = self.emailSignIn
+    ? { text: "sign in again to get a new key", help: `${self.origin}/signup` }
+    : { text: "create one in the dashboard with another active key, or contact us", help: `${self.origin}/contact` };
+  const message =
+    code === "api_key_revoked"
+      ? `This API key was revoked. To keep calling, ${getNew.text}.`
+      : `This API key was rotated and its grace period has ended. Use the replacement key, or ${getNew.text}.`;
+  return { status: 401, code, message, help: getNew.help };
+}
+
+/**
+ * Limiter denies as public errors (codes match the authentication errors for the same cause).
+ * Each message says what happened and the next step, and `help` links to where to take it.
+ * Limits come from the limiter's answer, so the message matches the RateLimit and quota headers.
+ * Only a free account can start Checkout from the dashboard; a subscriber changes plan through us.
+ * Plan advice is given only when the limiter's limits are the cached plan's, since a plan change
+ * reaches the limiter before every isolate's key cache.
+ */
+export function denyError(
+  deny: { code: string; retryAfterMs: number },
+  plan: PlanId,
+  limits: Pick<AdmissionResult, "requestsPerMinute" | "monthlyQuota" | "quotaResetsAt">,
+  self: SelfService,
+): PublicError {
+  const { origin } = self;
+  const current = PLANS[plan];
+  const planKnown = current.requestsPerMinute === limits.requestsPerMinute && current.monthlyQuota === limits.monthlyQuota;
+  const next = planKnown ? NEXT_PLAN[plan] : undefined;
+  const upgrade = next ? PLANS[next] : undefined;
+  const dashboardUpgrade = plan === "free" && self.checkout;
+  const ownLimits = planKnown ? `the ${current.name} plan allows` : "this key allows";
+  switch (deny.code) {
+    case "rate_limited": {
+      const retry = `Retry after ${Math.max(1, Math.ceil(deny.retryAfterMs / 1000))} seconds`;
+      return {
+        status: 429,
+        code: "rate_limited",
+        message:
+          `Rate limit reached: ${ownLimits} ${count.format(limits.requestsPerMinute)} requests a minute per key. ` +
+          (upgrade
+            ? `${retry}, or ${dashboardUpgrade ? "upgrade" : "contact us to move"} to ${upgrade.name} for ${count.format(upgrade.requestsPerMinute)} a minute.`
+            : `${retry}.`),
+        help: upgrade ? (dashboardUpgrade ? `${origin}/pricing` : `${origin}/contact`) : planKnown ? undefined : `${origin}/pricing`,
+      };
+    }
+    case "quota_exceeded": {
+      const used = planKnown
+        ? `This account has used all ${count.format(limits.monthlyQuota)} requests of its ${current.name} plan for this month`
+        : `This account has used all ${count.format(limits.monthlyQuota)} requests of its quota for this month`;
+      const nextStep = upgrade
+        ? dashboardUpgrade
+          ? `To keep calling now, upgrade to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month) from the dashboard.`
+          : `To keep calling now, contact us to move to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month).`
+        : "Contact us for a higher quota.";
+      return {
+        status: 429,
+        code: "quota_exceeded",
+        message: `${used}; the quota resets at ${new Date(limits.quotaResetsAt).toISOString()}. ${nextStep}`,
+        help: upgrade && dashboardUpgrade ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`,
+      };
+    }
+    case "key_revoked":
+      return keyRecovery("api_key_revoked", self);
+    case "key_expired":
+      return keyRecovery("api_key_expired", self);
+    default:
+      return { status: 403, code: "account_suspended", message: "This account is suspended. Contact support.", help: `${origin}/contact` };
+  }
+}
+
+/** Public form of errors raised before or outside the limiter, with `help` where there is a next step. */
+function publicError(error: HttpError, self: SelfService): PublicError {
+  const { status, code, message } = error;
+  switch (code) {
+    case "missing_api_key":
+    case "invalid_api_key":
+    case "wrong_environment_key":
+      return { status, code, message, help: `${self.origin}/docs#authentication` };
+    case "api_key_revoked":
+    case "api_key_expired":
+      return keyRecovery(code, self);
+    case "account_suspended":
+      return { status, code, message, help: `${self.origin}/contact` };
+    case "entitlement_required":
+      return { status, code, message, help: `${self.origin}/docs#data` };
+    default:
+      return { status, code, message };
+  }
+}
 
 /** Lookups of uncached key ids per client IP; unauthenticated traffic can force these. */
 async function gateKeyLookup(request: Request, env: WorkerEnv): Promise<void> {
@@ -143,9 +252,11 @@ function withHeaders(response: Response, headers: Record<string, string>): Respo
   return mutable;
 }
 
-function toErrorResponse(error: unknown, requestId: string): Response {
+function toErrorResponse(error: unknown, requestId: string, self?: SelfService): Response {
   if (error instanceof HttpError) {
-    return errorResponse(error.status, error.code, error.message, error.headers, requestId);
+    if (!self) return errorResponse(error.status, error.code, error.message, error.headers, requestId);
+    const { message, help } = publicError(error, self);
+    return errorResponse(error.status, error.code, message, error.headers, requestId, help);
   }
   console.error({ code: "unhandled_error", referenceId: requestId, name: (error as Error)?.name });
   return errorResponse(500, "internal_error", "Something went wrong on our side", {}, requestId);
@@ -221,7 +332,7 @@ export class Router {
       principal = await resolverFor(env).authenticate(request, env.KEY_ENV, () => gateKeyLookup(request, env));
     } catch (error) {
       // Unauthenticated: nothing to meter against.
-      return toErrorResponse(error, requestId);
+      return toErrorResponse(error, requestId, selfServiceFor(env, base.url.origin));
     }
 
     const colo = String((request as Request & { cf?: { colo?: string } }).cf?.colo ?? "");
@@ -254,7 +365,7 @@ export class Router {
       }
     } catch (error) {
       const overheadMs = performance.now() - started;
-      const response = error instanceof HttpError ? toErrorResponse(error, requestId) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId);
+      const response = error instanceof HttpError ? toErrorResponse(error, requestId, selfServiceFor(env, base.url.origin)) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId);
       meter(env.METERING, { ...event, outcome: outcomeFor(response.status), status: response.status, overheadMs, billable: false });
       return response;
     }
@@ -263,19 +374,19 @@ export class Router {
     headers["Server-Timing"] = `gateway;dur=${overheadMs.toFixed(2)}`;
 
     const deny = admission?.deny;
-    if (deny) {
-      const { status, code, message } = DENY_STATUS[deny.code];
+    if (admission && deny) {
+      const { status, code, message, help } = denyError(deny, principal.plan, admission, selfServiceFor(env, base.url.origin));
       if (status === 429) headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
       if (status === 401) headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
       meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, billable: false });
-      return errorResponse(status, code, message, headers, requestId);
+      return errorResponse(status, code, message, headers, requestId, help);
     }
 
     let response: Response;
     try {
       response = await route.handler({ ...base, principal });
     } catch (error) {
-      response = toErrorResponse(error, requestId);
+      response = toErrorResponse(error, requestId, selfServiceFor(env, base.url.origin));
     }
     meter(env.METERING, {
       ...event,
