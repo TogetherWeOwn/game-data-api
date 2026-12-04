@@ -53,6 +53,14 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 | `GET /v1/catalog/mappings/status` | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token. |
 | `GET /v1/catalog/mappings/review/:store[?after=]` | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token. |
 
+For cross-store prices, resolve a catalog ID with one of the catalog routes below.
+
+| Route | Returns |
+|---|---|
+| `GET /v1/games/{id}/prices?region=us` | Current offers, historical lows, and the cheapest offer per region and currency. Omit `region` for all regions. |
+| `POST /v1/games/prices` | Batch offers for up to 100 catalog IDs. Send `ids` and one lowercase `region` such as `us` in the JSON body. |
+| `GET /v1/deals?region=us&currency=USD` | Current discounts. Pass `next` as `cursor` to continue. An offer can have `gameId: null` while its store product is unmapped. |
+
 `GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
 
 ## Deployments
@@ -85,7 +93,7 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | --- | --- |
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
-| `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `epic`, `xbox`, `psn` or `eshop`. Direct `igdb` lookup requires the `display` entitlement. |
+| `GET /v1/games/external/{provider}/{externalId}` | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
 Each provider maps to an array of strings so a game can have several app or product IDs. Stores IGDB has no IDs for link their products from their own listings: an ID the store lists (Steam app ID, IGDB ID) decides; otherwise the title, then the title without marks and store tags, then without its edition (an edition maps to its game; add-ons never do). When several games share the name, only one on the store's platform is taken; anything still ambiguous is left unmapped and listed for review. Each hour, while undecided review rows exist, a queue job asks a Workers AI decision model (Clef, at most 40 rows per run) to pick among a row's candidates; a pick with probability of at least 0.9 is applied, everything else stays on the review list. A decision is dropped when the product's title or candidates change. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
