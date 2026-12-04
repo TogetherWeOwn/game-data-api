@@ -1,4 +1,5 @@
-import { statusEnabled, type WorkerEnv } from "../env";
+import { newsPaidReadEnabled, statusEnabled, type WorkerEnv } from "../env";
+import { openApiDocument } from "../openapi";
 import type { Route } from "../routes";
 import { customerOperations } from "../site/docs";
 
@@ -26,9 +27,15 @@ const filter = (key: string, operation: string, value: string | number) => ({
   key, operation, value, type: typeof value,
 });
 
-let operations: { method: string; path: string }[] | undefined;
-export function statusOperations() {
-  return operations ??= customerOperations().map(({ method, path }) => ({ method, path }));
+const operations = new Map<boolean, { method: string; path: string }[]>();
+export function statusOperations(env: WorkerEnv) {
+  const paidNews = newsPaidReadEnabled(env);
+  let list = operations.get(paidNews);
+  if (!list) {
+    list = customerOperations(openApiDocument(true, paidNews)).map(({ method, path }) => ({ method, path }));
+    operations.set(paidNews, list);
+  }
+  return list;
 }
 
 function routeFilters(operation: { method: string; path: string }, routes: Route[]) {
@@ -118,7 +125,7 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     filter(OUTCOME, "neq", "canceled"),
     filter(OUTCOME, "neq", "responseStreamDisconnected"),
   ];
-  const operations = statusOperations();
+  const operations = statusOperations(env);
   const endpoints: EndpointMetrics[] = [];
   for (let i = 0; i < operations.length; i += 2) {
     const batch = await Promise.all(operations.slice(i, i + 2).map(async (operation) => {

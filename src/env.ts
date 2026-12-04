@@ -22,6 +22,8 @@ export interface WorkerEnv {
   STEAM_NEWS_QUEUE?: Queue;
   /** "canary" admits at most 25 mapped Steam apps. Anything else disables collection. */
   STEAM_NEWS?: string;
+  /** Paid official news history is exposed only when this switch is on. */
+  NEWS_PAID_READ?: "on" | "off";
   /** Optional classification of eligible official posts only. */
   STEAM_NEWS_AI?: string;
   METERING: AnalyticsEngineDataset;
@@ -86,6 +88,10 @@ export interface WorkerEnv {
 
 export function statusEnabled(env: WorkerEnv): boolean {
   return env.KEY_ENV !== "live" || env.PUBLIC_STATUS === "on";
+}
+
+export function newsPaidReadEnabled(env: WorkerEnv): boolean {
+  return env.NEWS_PAID_READ === "on";
 }
 
 export function battleNetIngestEnabled(env: WorkerEnv): boolean {

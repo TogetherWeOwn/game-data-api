@@ -4,6 +4,7 @@ import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
+import { gameNewsOperation, gameNewsResponse } from "./news/openapi";
 import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
 import { addOpenApiExamples } from "./openapi-examples";
@@ -157,7 +158,7 @@ const managementLimit = {
   description: "More than 120 usage or checkout calls per minute for the account (`rate_limited`), or too many key lookups from the same IP (`too_many_auth_attempts`).",
 };
 
-export function openApiDocument(publicStatus = true) {
+export function openApiDocument(publicStatus = true, newsPaidRead = true) {
   const document = {
     openapi: "3.1.0",
     info: {
@@ -379,6 +380,9 @@ export function openApiDocument(publicStatus = true) {
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
+      ...(newsPaidRead ? {
+        "/v1/games/{id}/news": { get: keyOp("Official update history", gameNewsResponse, gameNewsOperation) },
+      } : {}),
       "/v1/img/{size}/{image_id}": {
         get: {
           summary: "Get a mirrored IGDB image using a signed catalog URL",
