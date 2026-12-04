@@ -207,7 +207,7 @@ describe("POST /v1/billing/webhook", () => {
   /** Invoices by id: "open", "paid" or "void". */
   const invoices = new Map<string, string>();
   /** Stripe's copy of Checkout sessions: the subscription and customer each one made. */
-  const stripeSessions = new Map<string, { subscription: string; customer: string }>();
+  const stripeSessions = new Map<string, { subscription: string; customer: string; invoice?: string }>();
   const realFetch = stripeHttp.fetch;
   beforeAll(() => {
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -226,7 +226,7 @@ describe("POST /v1/billing/webhook", () => {
       if (checkout) {
         const made = stripeSessions.get(decodeURIComponent(checkout[1]));
         if (!made) return Response.json({ error: {} }, { status: 404 });
-        return Response.json({ id: checkout[1], status: "complete", url: null, livemode: false, subscription: made.subscription, customer: made.customer, metadata: {} });
+        return Response.json({ id: checkout[1], status: "complete", url: null, livemode: false, subscription: made.subscription, customer: made.customer, invoice: made.invoice ?? null, metadata: {} });
       }
       const id = url.split("/").pop() as string;
       const sub = subscriptions.get(id);
@@ -268,7 +268,13 @@ describe("POST /v1/billing/webhook", () => {
   const subEvent = (type: string, subscription: string) => evt(type, { id: subscription, object: "subscription" });
   /** A failed delayed payment for a session, as Stripe records and sends it. */
   const paymentFailed = (sessionId: string, ids: { customer: string; subscription: string }) => {
-    stripeSessions.set(sessionId, ids);
+    // The Checkout's own invoice: the subscription's latest, or a new open one.
+    const sub = subscriptions.get(ids.subscription)!;
+    if (!sub.invoice) {
+      sub.invoice = `in_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      invoices.set(sub.invoice, "open");
+    }
+    stripeSessions.set(sessionId, { customer: ids.customer, subscription: ids.subscription, invoice: sub.invoice });
     return evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", ...ids });
   };
 
@@ -406,6 +412,30 @@ describe("POST /v1/billing/webhook", () => {
     const forged = evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", ...other });
     expect(await (await sendEvent(forged)).json()).toEqual({ received: true, applied: false, reason: "subscription_mismatch" });
     expect(subscriptions.get(other.subscription)?.status).toBe("past_due");
+  });
+
+  it("leaves a failed Checkout for a person when its subscription billed something newer", async () => {
+    const created = await createAccount();
+    const ids = stripeSub("past_due", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    const failed = paymentFailed(sessionId, ids);
+    // A proration invoice came after the Checkout's own invoice.
+    subscriptions.set(ids.subscription, { ...subscriptions.get(ids.subscription)!, invoice: "in_proration1" });
+    invoices.set("in_proration1", "open");
+    expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
+    expect(subscriptions.get(ids.subscription)?.status).toBe("past_due");
+    expect(invoices.get("in_proration1")).toBe("open");
+  });
+
+  it("a paid Checkout whose unsettled upgrade is past_due grants only the plan it paid for", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("past_due", "price_test_pro");
+    expect(await (await sendEvent(completed(await session(created.accountId, "starter"), customer, subscription))).json()).toEqual({ received: true, applied: true });
+    expect((await account(created.accountId)).plan).toBe("starter");
+    // The upgrade's charge settles: Stripe shows the subscription active on Pro.
+    subscriptions.set(subscription, { customer, status: "active", price: "price_test_pro" });
+    expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: true });
+    expect((await account(created.accountId)).plan).toBe("pro");
   });
 
   it("an unpaid subscription drops to Free but stays linked, so paying it later restores the plan", async () => {

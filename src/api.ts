@@ -264,8 +264,16 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         return json({ received: true, applied: false, reason: "subscription_mismatch" });
       }
       const held = await db.prepare("SELECT 1 AS n FROM accounts WHERE stripe_subscription_id = ?").bind(change.subscriptionId).first("n");
-      if (held === null && (await endUnpaidSubscription(config, change.subscriptionId)) === "paid") {
-        change = { kind: "link", sessionId: change.sessionId, customerId: checkout.customerId, subscriptionId: change.subscriptionId };
+      if (held === null) {
+        const outcome = await endUnpaidSubscription(config, change.subscriptionId, checkout.invoiceId);
+        if (outcome === "paid") {
+          change = { kind: "link", sessionId: change.sessionId, customerId: checkout.customerId, subscriptionId: change.subscriptionId };
+        } else if (outcome === "reconcile") {
+          // The session keeps blocking a new Checkout until a person settles it.
+          console.error({ code: "billing_failed_checkout_needs_reconciliation", subscriptionId: change.subscriptionId });
+          await claim().run();
+          return json({ received: true, applied: false, reason: "needs_reconciliation" });
+        }
       }
     }
     if (change.kind === "unpaid") {
@@ -306,7 +314,11 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   const accessNow = async () => {
     const subscription = await fetchSubscription(config, subscriptionId);
     const sold = session && subscription.priceId === session.price_id ? session.plan : await retiredPlan(db, subscription.priceId);
-    const access = accessFor(config, subscription, sold);
+    // While handling a Checkout, a price change whose charge hasn't settled (past_due)
+    // grants only the plan this Checkout paid for; the change applies once Stripe shows it
+    // paid (active), through the subscription's own events.
+    const unsettledChange = session !== null && subscription.status === "past_due" && subscription.priceId !== session.price_id;
+    const access = unsettledChange ? { plan: session.plan, ended: false } : accessFor(config, subscription, sold);
     if (!access && ["active", "trialing", "past_due"].includes(subscription.status)) {
       console.error({ code: "billing_unmapped_price", priceId: subscription.priceId });
     }
@@ -382,6 +394,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         // A paid session always links its subscription, even when the price changed since
         // (or the state grants nothing yet), so later subscription events find the account.
         // The plan is the one the current state grants, else unchanged until it grants one.
+        const grant = access?.plan ?? null;
         // The link and the session's completion commit together (one D1 transaction).
         const [linked] = await db.batch([
           db
@@ -393,7 +406,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
                  AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL
                    AND (expires_at IS NULL OR expires_at > 0))`,
             )
-            .bind(access?.plan ?? null, customerId, subscriptionId, event.created, now(), accountId, revision, customerId, subscriptionId, sessionId, accountId),
+            .bind(grant, customerId, subscriptionId, event.created, now(), accountId, revision, customerId, subscriptionId, sessionId, accountId),
           db
             .prepare(
               `UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL

@@ -171,6 +171,7 @@ export interface CheckoutState {
   url: string | null;
   subscriptionId: string | null;
   customerId: string | null;
+  invoiceId: string | null;
   metadata: Record<string, unknown>;
 }
 
@@ -196,12 +197,14 @@ export async function fetchCheckoutSession(config: BillingConfig, sessionId: str
   }
   const subscription = typeof body.subscription === "string" ? body.subscription : (body.subscription as { id?: unknown } | null)?.id;
   const customer = typeof body.customer === "string" ? body.customer : (body.customer as { id?: unknown } | null)?.id;
+  const invoice = typeof body.invoice === "string" ? body.invoice : (body.invoice as { id?: unknown } | null)?.id;
   const metadata = typeof body.metadata === "object" && body.metadata !== null ? (body.metadata as Record<string, unknown>) : {};
   return {
     status,
     url: typeof body.url === "string" ? body.url : null,
     subscriptionId: typeof subscription === "string" ? subscription : null,
     customerId: typeof customer === "string" ? customer : null,
+    invoiceId: typeof invoice === "string" ? invoice : null,
     metadata,
   };
 }
@@ -388,12 +391,18 @@ export const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
 /**
  * Ends a subscription whose first payment failed, so it can never charge for access we
- * never granted, unless it has been paid meanwhile: returns "paid" (fulfil it) or "ended".
+ * never granted, unless it has been paid meanwhile: returns "paid" (fulfil it), "ended",
+ * or "reconcile" when newer billing activity makes canceling unsafe (logged; left open).
  * The open invoice is voided before the cancel, and a voided invoice can't be paid, so a
  * payment can't slip in between; a void refused because the invoice was paid means "paid".
  * Anything unsettled is a 502, so Stripe retries the event.
  */
-export async function endUnpaidSubscription(config: BillingConfig, subscriptionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<"paid" | "ended"> {
+export async function endUnpaidSubscription(
+  config: BillingConfig,
+  subscriptionId: string,
+  checkoutInvoice: string | null,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<"paid" | "ended" | "reconcile"> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
   const call = async (path: string, method: "GET" | "POST" | "DELETE") => {
@@ -411,24 +420,25 @@ export async function endUnpaidSubscription(config: BillingConfig, subscriptionI
       return { ok: false, body: null };
     }
   };
+  // Every decision is about the Checkout's own invoice (from Stripe's copy of the
+  // session), never whatever invoice the subscription made last.
+  const invoice = checkoutInvoice;
+  if (!invoice || !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
   const before = await fetchSubscription(config, subscriptionId, fetcher);
-  const invoice = before.latestInvoice;
-  if (invoice && !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
   if (TERMINAL_STATUSES.has(before.status)) return "ended";
-  // Active alone isn't proof the failed payment was collected: its invoice must be paid.
-  if (before.status === "active" || before.status === "trialing") {
-    if (!invoice) throw upstream();
+  const status = async () => {
     const current = await call(`invoices/${invoice}`, "GET");
     if (!current.ok) throw upstream();
-    if (current.body?.status === "paid") return "paid";
-  }
-  if (invoice) {
-    if (!(await call(`invoices/${invoice}/void`, "POST")).ok) {
-      const current = await call(`invoices/${invoice}`, "GET");
-      if (!current.ok) throw upstream();
-      if (current.body?.status === "paid") return "paid";
-      if (current.body?.status !== "void") throw upstream();
-    }
+    return current.body?.status;
+  };
+  if ((await status()) === "paid") return "paid";
+  // Newer billing activity on a subscription no account holds (say a price change made a
+  // proration invoice): canceling could undo something else, so leave it for a person.
+  if (before.latestInvoice && before.latestInvoice !== invoice) return "reconcile";
+  if (!(await call(`invoices/${invoice}/void`, "POST")).ok) {
+    const now = await status();
+    if (now === "paid") return "paid";
+    if (now !== "void") throw upstream();
   }
   await call(`subscriptions/${subscriptionId}`, "DELETE");
   if (!TERMINAL_STATUSES.has((await fetchSubscription(config, subscriptionId, fetcher)).status)) throw upstream();
