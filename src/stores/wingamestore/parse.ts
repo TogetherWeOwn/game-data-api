@@ -116,8 +116,11 @@ export function parseWingamestoreListing(html: string, region: Region, entry: Pl
   // Card ids carry the page served (`searchpageN-prod-M`): a store that ignored the page number
   // would serve page 1 under every later page's key. Past the last page (the listing shrank
   // mid-sweep) a store may serve its last page: the chain ends.
-  if (pageShown !== null && pageShown !== page) {
-    if (page > pages) return { offers: [], rejected: [], next: [] };
+  const differentPage = pageShown !== null && pageShown !== page;
+  if (page > pages && (differentPage || (page > 1 && entries === 0))) {
+    return { offers: [], rejected: [], next: [], confirmedEmpty: true };
+  }
+  if (differentPage) {
     throw new FetchFailure(`wingamestore: asked for page ${page}, got ${pageShown}`, false);
   }
   const next = page < pages && entries > 0 ? [wingamestorePageEntry(region, sweep, page + 1)] : [];

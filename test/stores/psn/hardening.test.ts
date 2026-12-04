@@ -190,7 +190,7 @@ describe("PSN T0 round-3 paging", () => {
   it("writes nothing and reports no total for a later page past a listing that shrank", () => {
     const later = psnAdapter.listingPlan(us)[0]!;
     const entry = { ...later, key: later.key.replace(/:0$/, ":5000") };
-    expect(page([], { offset: 5000, size: 1000, totalCount: 4993, isLast: true }, entry)).toEqual({ offers: [], rejected: [] });
+    expect(page([], { offset: 5000, size: 1000, totalCount: 4993, isLast: true }, entry)).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
   });
 
   it("reports the total for an empty first page, so the runner treats vanished prices as a block", () => {

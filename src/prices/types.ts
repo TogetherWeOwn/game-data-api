@@ -162,6 +162,8 @@ interface AdapterBase {
 export type ListingParse = ParseResult & {
   total?: number;
   next?: PlanEntry[];
+  /** The store confirms this page has no offers, for example when it is past the end of a listing. */
+  confirmedEmpty?: true;
   /**
    * Products on this page whose detail the adapter wants read even when the listing shows no
    * change (data only the product page has, such as a members-only price). Ids that are not

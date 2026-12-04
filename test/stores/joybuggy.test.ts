@@ -90,7 +90,7 @@ describe("JoyBuggy parse", () => {
     const first = joyBuggyPageEntry(us, 1);
     expect(parseJoyBuggyListing(body(page1), us, first).next).toEqual([joyBuggyPageEntry(us, 2)]);
     expect(parseJoyBuggyListing(body([row({})]), us, first).next).toEqual([joyBuggyPageEntry(us, 2)]);
-    expect(parseJoyBuggyListing("[]", us, joyBuggyPageEntry(us, 24))).toEqual({ offers: [], rejected: [] });
+    expect(parseJoyBuggyListing("[]", us, joyBuggyPageEntry(us, 24))).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
     expect(() => parseJoyBuggyListing("{\"error\":1}", us, first)).toThrow(FetchFailure);
   });
 });

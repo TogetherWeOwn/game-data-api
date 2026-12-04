@@ -60,7 +60,7 @@ describe("gamebillet listing", () => {
     // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
     expect(() => parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
     // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
-    expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 362))).toEqual({ offers: [], rejected: [], next: [] });
+    expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 362))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });
 
   it("reads cards off sale as change signals only: a card does not show where the key activates", () => {

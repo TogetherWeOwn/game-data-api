@@ -3,6 +3,7 @@ import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelink
 import { linkResellerPage } from "./slugs";
 import { recordSlugs } from "./slugstore";
 import type { WorkerEnv } from "../env";
+import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet } from "./conditional";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { followupClaimStatements } from "./followups";
@@ -66,22 +67,29 @@ export const defaultEntryFetcher: EntryFetcher = (entry) =>
  * without it, core's fetchStoreBody rules apply (any non-200, redirect or non-JSON body is a block).
  */
 export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher, entry: PlanEntry): Promise<string | null> {
-  return readEntryResponse(adapter, await fetchStoreResponse(() => fetchEntry(entry)));
+  return readEntryResponse(adapter, await fetchStoreResponse(() => fetchEntry(entry)), entry.url);
 }
 
-async function readEntryResponse(adapter: StoreAdapter, response: Response): Promise<string | null> {
-  if (adapter.classify === undefined) return readStoreJson(response);
+async function readEntryResponse(adapter: StoreAdapter, response: Response, url: string): Promise<string | null> {
+  if (adapter.classify === undefined) return readStoreJson(response, MAX_BODY_BYTES, url);
+  if (isBlockStatus(response.status)) {
+    await response.body?.cancel();
+    throw new FetchFailure(`classified_blocked_${response.status}`, true);
+  }
   let body: string;
   try {
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
-    // A block page too large to read is still a block: judge it by status.
-    if (response.status === 403 || response.status === 429 || response.status === 503) {
-      throw new FetchFailure(`classified_blocked_${response.status}`, true);
-    }
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
-  const verdict = adapter.classify({ status: response.status, location: response.headers.get("Location"), body });
+  const challenge = challengeSignal(response.headers, body);
+  if (challenge !== null) throw new FetchFailure(challenge, true);
+  const location = response.headers.get("Location");
+  const verdict = adapter.classify({ status: response.status, location, body });
+  // An adapter may recognize a redirect that carries no data (e.g. Battle.net's anonymous SSO probe).
+  if (verdict !== "empty" && response.status >= 300 && response.status < 400 && isLoginUrl(location, url)) {
+    throw new FetchFailure("login_redirect", true);
+  }
   if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${response.status}`, true);
   if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${response.status}`, false);
   return verdict === "empty" ? null : body;
@@ -184,7 +192,7 @@ export async function refreshListingEntry(
 
   const fail = async (error: unknown, at: number): Promise<ListingOutcome> => {
     if (!(error instanceof FetchFailure)) throw error;
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked);
     if (error.blocked) {
       await recordBlock(db, adapter.store, error.signal, at, entryFetchStep(adapter, entry));
       return { ...outcome, result: "blocked" };
@@ -207,7 +215,7 @@ export async function refreshListingEntry(
           (conditional) => fetchStoreResponse(() => fetchEntry(conditional
             ? { ...entry, init: { ...entry.init, headers: { ...entry.init?.headers, ...conditional } } }
             : entry)),
-          (response) => readEntryResponse(adapter, response),
+          (response) => readEntryResponse(adapter, response, entry.url),
           now,
         )
       : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now(), notModifiedReads: 0 };
@@ -233,10 +241,15 @@ export async function refreshListingEntry(
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
     return fail(new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true), fetchedAt);
   }
-  if (body !== null && entries === 0 && (parsed.total ?? 0) > 0) {
-    // The store says the listing has entries but sent none on this page. (An empty partition
-    // reports 0; a page past the end is never planned, because pages come from the total.)
-    return fail(new FetchFailure("empty_page_with_total", true), fetchedAt);
+  if (body !== null && entries === 0 && !parsed.confirmedEmpty) {
+    // The store says this page should have entries but sent none.
+    if ((parsed.total ?? 0) > 0) return fail(new FetchFailure("empty_page_with_total", true), fetchedAt);
+    if (
+      parsed.total === undefined && !parsed.next?.length &&
+      await pageHadPrice(db, adapter.store, region.code, checkKey, entry, readStart(message, fetchedAt))
+    ) {
+      return fail(new FetchFailure("empty_previously_priced_page", true), fetchedAt);
+    }
   }
   if (parsed.rejected.length > 0) {
     console.warn({
@@ -498,6 +511,26 @@ function readStart(message: PriceListingMessage | PriceDetailMessage, fetchedAt:
 
 function productOfPage(entry: PlanEntry): string | undefined {
   return /:product:(.+)$/.exec(entry.key)?.[1];
+}
+
+/** Look up price evidence only when the parser returned no evidence of what happened. */
+async function pageHadPrice(
+  db: D1Database, store: string, region: string, checkKey: string | null, entry: PlanEntry, at: number,
+): Promise<boolean> {
+  if (checkKey === null) {
+    const productId = productOfPage(entry);
+    if (productId === undefined) return false;
+    return (await db.prepare(
+      `SELECT 1 FROM price_current
+       WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND status = 'priced' AND changed_at < ?4`,
+    ).bind(store, region, productId, at).first()) !== null;
+  }
+  return (await db.prepare(
+    `SELECT 1 FROM price_check c, json_each(c.confirmed) p
+     JOIN price_current o ON o.store = c.store AND o.region = c.region AND o.product_id = p.key
+     WHERE c.store = ?1 AND c.region = ?2 AND c.check_key = ?3 AND c.last_success_at < ?4
+       AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
+  ).bind(store, region, checkKey, at).first()) !== null;
 }
 
 interface ListingSignals {

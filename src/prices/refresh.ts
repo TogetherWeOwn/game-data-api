@@ -1,5 +1,6 @@
 import type { WorkerEnv } from "../env";
 import { archiveConfirmation } from "./archive";
+import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
@@ -109,16 +110,17 @@ export async function fetchStoreResponse(get: () => Promise<Response>): Promise<
 }
 
 export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
-  return readStoreJson(await fetchStoreResponse(() => fetcher(url)), limit);
+  return readStoreJson(await fetchStoreResponse(() => fetcher(url)), limit, url);
 }
 
 /** A block or invalid JSON backs off the store; other 4xx and oversized bodies fail only this read. */
-export async function readStoreJson(response: Response, limit = MAX_BODY_BYTES): Promise<string> {
+export async function readStoreJson(response: Response, limit: number, url: string): Promise<string> {
   if (response.status !== 200) {
     await response.body?.cancel();
-    const blocked =
-      response.status === 403 || response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400);
-    throw new FetchFailure(`http_${response.status}`, blocked);
+    const redirect = response.status >= 300 && response.status < 400;
+    const blocked = isBlockStatus(response.status) || response.status >= 500 || redirect;
+    const signal = redirect && isLoginUrl(response.headers.get("Location"), url) ? "login_redirect" : `http_${response.status}`;
+    throw new FetchFailure(signal, blocked);
   }
   let body: string;
   try {
@@ -126,6 +128,8 @@ export async function readStoreJson(response: Response, limit = MAX_BODY_BYTES):
   } catch (error) {
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
+  const challenge = challengeSignal(response.headers, body);
+  if (challenge !== null) throw new FetchFailure(challenge, true);
   if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body) || nestsDeeperThan(body, MAX_JSON_DEPTH)) {
     // A challenge or login page instead of the store's JSON.
     throw new FetchFailure("non_json_body", true);
@@ -648,7 +652,7 @@ export async function refreshBucket(
         : await readConditionalGet(
             env.DATA, adapter.store, region.code, url, new Headers(),
             (conditional) => fetchStoreResponse(() => fetcher(url, conditional)),
-            (response) => readStoreJson(response, limit),
+            (response) => readStoreJson(response, limit, url),
             now,
           );
       // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
@@ -661,9 +665,10 @@ export async function refreshBucket(
     if (!(error instanceof FetchFailure)) {
       throw error;
     }
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, now());
+    const at = now();
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked);
     if (error.blocked) {
-      await recordBlock(db, adapter.store, error.signal, now());
+      await recordBlock(db, adapter.store, error.signal, at);
       return { ...outcome, result: "blocked" };
     }
     throw error;
@@ -698,7 +703,7 @@ export async function refreshBucket(
   outcome.rejected = rejected.length;
   if (offers.length < MIN_PARSE_RATE * message.productIds.length) {
     const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, signal, fetchedAt);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, signal, fetchedAt, true);
     await recordBlock(db, adapter.store, signal, fetchedAt);
     return { ...outcome, result: "blocked" };
   }
@@ -752,6 +757,7 @@ export async function recordFailure(
   outcome: Pick<RefreshOutcome, "storeCalls" | "rejected">,
   signal: string,
   at: number,
+  blocked = false,
 ): Promise<void> {
   // A null key (a signal-only store's product page) is counted and logged without a check row.
   const check = checkKey === null ? null : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
@@ -766,5 +772,5 @@ export async function recordFailure(
     priceRowsWritten: 0,
     bookkeepingBatches: 1,
   });
-  console.warn({ event: "price_refresh_failed", store, region, checkKey, signal });
+  if (!blocked) console.warn({ event: "price_refresh_failed", store, region, checkKey, signal });
 }

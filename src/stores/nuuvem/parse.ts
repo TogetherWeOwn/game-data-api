@@ -1,5 +1,5 @@
 import { CURRENCY_EXPONENT } from "../../prices/money";
-import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
+import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
 import { isRecord, parseJson } from "../shared";
 import { MAX_PAGES, NUUVEM_PRODUCT_ID, PLATFORMS, batchOf, isSlug, listingEntry, locale, nextBatch, type Listing, type SweepKind } from "./plan";
 
@@ -132,7 +132,7 @@ const PAGE_SIZE = 20;
  * and the next batch of its chain. A publisher past 30 pages is split by platform once; past that its tail is
  * an anomaly.
  */
-export function parseListingPage(html: string, region: Region, sweep: SweepKind, listing: Listing, page: number, entry: PlanEntry): ParseResult & { next: PlanEntry[] } {
+export function parseListingPage(html: string, region: Region, sweep: SweepKind, listing: Listing, page: number, entry: PlanEntry): ListingParse & { next: PlanEntry[] } {
   if (!html.includes(`/${locale(region)}/`)) throw new FetchFailure("nuuvem page without the region's store links", true);
   const { totalPages, totalCount } = pager(html, page);
   if (totalPages !== Math.ceil(totalCount / PAGE_SIZE)) throw new FetchFailure("nuuvem pager with a page count that does not match its product count", true);
@@ -145,7 +145,7 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
     // Only a publisher may have nothing (in a region, or left after a shrink): the catalog and the
     // promo listing never do.
     if (listing.kind !== "publisher") throw new FetchFailure(`nuuvem ${listing.kind} listing without products`, true);
-    return { offers: [], rejected: [], next: [] };
+    return { offers: [], rejected: [], next: [], confirmedEmpty: true };
   }
   if (cards === 0) throw new FetchFailure(`nuuvem ${listing.kind} page ${page} without products`, true);
   if (cards > Math.min(PAGE_SIZE, totalCount - PAGE_SIZE * (page - 1))) {

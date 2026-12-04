@@ -86,7 +86,7 @@ describe("PlanetPlay parse", () => {
     expect(parsePlanetPlayListing(body(pageUs), us, first).next).toEqual([planetPlayPageEntry(us, 2)]);
     // A live GB page 1 held 199 products: short pages occur mid-catalog.
     expect(parsePlanetPlayListing(page([asset({})]), us, first).next).toEqual([planetPlayPageEntry(us, 2)]);
-    expect(parsePlanetPlayListing(page([]), us, planetPlayPageEntry(us, 30))).toEqual({ offers: [], rejected: [] });
+    expect(parsePlanetPlayListing(page([]), us, planetPlayPageEntry(us, 30))).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
     expect(() => parsePlanetPlayListing("<html>", us, first)).toThrow(FetchFailure);
   });
 });

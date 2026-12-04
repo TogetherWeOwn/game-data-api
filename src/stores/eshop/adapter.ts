@@ -2,6 +2,7 @@ import {
   FetchFailure,
   type CanaryResult,
   type ListingAdapter,
+  type ListingParse,
   type ParseResult,
   type PlanEntry,
   type PricedOffer,
@@ -86,12 +87,15 @@ export const eshopAdapter = {
   listingPlan: (region: Region) => sweepPlan(region, "all"),
   hotListingPlan: (region: Region) => sweepPlan(region, "deals"),
 
-  parseListing(body: string, region: Region, entry: PlanEntry) {
+  parseListing(body: string, region: Region, entry: PlanEntry): ListingParse {
     const eshop = eshopRegion(region);
     if (eshop.source === "algolia") {
       const page = parseAlgoliaResults(body, eshop, Date.now(), requestedFilters(entry));
       const next = page.next.length > 0 ? algoliaRequests(eshop, page.next) : undefined;
-      return { offers: page.offers, rejected: page.rejected, next };
+      return {
+        offers: page.offers, rejected: page.rejected, next,
+        ...(page.offers.length === 0 && page.rejected.length === 0 && { confirmedEmpty: true }),
+      };
     }
     const position = solrEntryPage(entry);
     const start = Number(new URL(entry.url).searchParams.get("start") ?? "0");
@@ -110,7 +114,8 @@ export const eshopAdapter = {
     // shrinking total) never report one.
     const entries = page.offers.length + page.rejected.length;
     const total = position?.page === 0 && (entries > 0 || page.rawDocs === 0) ? page.total : undefined;
-    return { offers: page.offers, rejected: page.rejected, total, next };
+    const confirmedEmpty = entries === 0 && page.total !== undefined && (page.rawDocs > 0 || start >= page.total);
+    return { offers: page.offers, rejected: page.rejected, total, next, ...(confirmedEmpty && { confirmedEmpty: true }) };
   },
 
   /**

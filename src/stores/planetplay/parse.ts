@@ -71,7 +71,7 @@ export function parsePlanetPlayListing(body: string, region: Region, entry: Plan
   if (pageNumber === null) throw new Error(`not a planetplay listing key: ${entry.key}`);
   const { count, ...parsed } = parsePlanetPlayPage(body, region);
   if (count > PLANETPLAY_PAGE_SIZE) throw new FetchFailure("planetplay: oversized page", false);
-  if (count === 0) return parsed;
+  if (count === 0) return { ...parsed, confirmedEmpty: true };
   if (pageNumber >= PLANETPLAY_MAX_PAGES) throw new FetchFailure("planetplay: page chain too long", false);
   return { ...parsed, next: [planetPlayPageEntry(region, pageNumber + 1)] };
 }

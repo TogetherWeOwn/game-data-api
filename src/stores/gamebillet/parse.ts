@@ -114,7 +114,7 @@ export function parseGamebilletListing(html: string, region: Region, entry: Plan
   const { page: shown, pages, ...parsed } = parseGamebilletPage(html, region);
   // A store that ignored the page number would serve page 1 under every later page's key.
   // Past the last page (the listing shrank mid-sweep) a store may serve its last page: the chain ends.
-  if (shown !== page && page > pages) return { offers: [], rejected: [], next: [] };
+  if (shown !== page && page > pages) return { offers: [], rejected: [], next: [], confirmedEmpty: true };
   if (pages > 0 && shown !== page) throw new FetchFailure(`gamebillet: asked for page ${page}, got ${shown}`, false);
   const entries = parsed.offers.length + parsed.rejected.length;
   if (entries > GAMEBILLET_PAGE_SIZE) throw new FetchFailure("gamebillet: oversized page", false);
