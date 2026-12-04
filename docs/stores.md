@@ -1,6 +1,6 @@
 # Official-store registry
 
-Every official store that CheapShark, IsThereAnyDeal or gg.deals supports, and whether this API has a price adapter for it. **Store id** is the adapter key in `src/prices/engine.ts` `ADAPTERS` and the `provider` value in `game_external_ids`; ids of stores not built yet are reserved here, so every batch uses the same one. **Status** is `have` (the adapter is registered) or the dispatch queue row that owns building it (`STORES-A` … `STORES-D` in `t3-handoff/progress/game-data-api.queue.md`). The batch that ships or drops a store updates its row here in the same PR.
+Every official store that CheapShark, IsThereAnyDeal or gg.deals supports, and whether this API has a price adapter for it. **Store id** is the adapter key in `src/prices/engine.ts` `ADAPTERS` and the `provider` value in `game_external_ids`; ids of stores not built yet are reserved here, so every batch uses the same one. **Status** is `have` (the adapter is registered) or the dispatch queue row that owns building it (`STORES-A` … `STORES-E` in `t3-handoff/progress/game-data-api.queue.md`). The batch that ships or drops a store updates its row here in the same PR.
 
 Sources were read on 2026-12-03 for this list only. None of them is a price source: CheapShark, IsThereAnyDeal and gg.deals are banned as data sources (AGENTS.md, Data sources).
 
@@ -21,7 +21,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | EA app / EA Store (was Origin) | inactive | yes | yes | `ea` | have |
 | Epic Games Store | yes | yes | yes | `epic` | have |
 | Fanatical | yes | yes | yes | `fanatical` | have |
-| FireFlower Games |  | yes |  | `fireflower` | not built: see "No adapter yet" |
+| FireFlower Games |  | yes |  | `fireflower` | have |
 | Fortuna Digital |  | yes | yes | `fortuna` | have |
 | 2Game | inactive |  |  | `2game` | have |
 | GameBillet | yes | yes | yes | `gamebillet` | have (USD only; timed sales and full prices¹³) |
@@ -47,28 +47,27 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 | PlanetPlay |  | yes | yes | `planetplay` | have |
 | PlayerLand |  | yes | yes | `playerland` | no route⁶ |
 | PlayStation Store |  |  | yes | `psn` | have |
-| Playsum |  | yes | yes | `playsum` | no route⁷ |
-| Rockstar Store |  |  | yes | `rockstar` | not built: see "No adapter yet" |
+| Playsum |  | yes | yes | `playsum` | have |
+| Rockstar Store |  |  | yes | `rockstar` | have |
 | Startselect |  |  | yes | `startselect` | **unassigned** |
 | Steam | yes | yes | yes | `steam` | have |
 | Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
 | WinGameStore | yes | yes | yes | `wingamestore` | have (USD only¹¹) |
-| Zapagames |  | yes | yes | `zapagames` | not built: see "No adapter yet" |
+| Zapagames |  | yes | yes | `zapagames` | have (four landing pages) |
 | ZOOM Platform |  | yes |  | `zoom` | have |
 
 ¹ CheapShark lists Gamesplanet as a single store; the four regional Gamesplanet storefronts are separate rows here, as ITAD and gg.deals list them. They are one store id, `gamesplanet`, with regions `us`, `gb`, `de` and `fr`.
 
 ² DreamGame prices in the reader's country currency, and its only switch (`/changecurrency`) is disallowed by its robots.txt, so only the home line's own region (US, USD) is read.
 
-³ DLGamer (checked 2026-12-03): no feed, API or public search JSON (its search API needs a server token). Its pages, read on the home line, show every product out of stock, publish no regular price (only the sale price and a percentage), keep discounts flagged after their end dates, and fix the currency by the reader's IP. Revisit if a European home-line read shows stock, or DLGamer offers a priced feed.
+³ DLGamer (rechecked 2026-12-04): the current US marketplace model and the product page sampled over the home line reported zero stock. The search API requires a server token. The live US route supplies no purchasable prices to canary.
 
-⁴ Gamesload (checked 2026-12-03): every path, sitemap and API URL answers 503 "This site is currently under maintenance", and has since 2026-10-21.
+⁴ Gamesload (rechecked 2026-12-04): its homepage and sitemap still say the site is under maintenance.
 
 ⁵ JoyBuggy (JoyBuggy ApS, Denmark) charges one USD price everywhere and labels each key's activation territory (`GLBL`, `EU`, `ROW (...)`, `EFIGS`, ...). Only worldwide and North American keys count as US offers; `ROW`, `EU` and similar territories may exclude the US and are recorded as unavailable (2,895 of 4,408 products were US-eligible and in stock on 2026-12-03).
 
-⁶ PlayerLand (checked 2026-12-03): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
+⁶ PlayerLand (rechecked 2026-12-04): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
 
-⁷ Playsum (checked 2026-12-03): store.playsum.live is server-rendered (Astro). Its product API (`api.playsum.live/v1/shop/product/*`) answers 403 to outside callers, and a search page is ~2.5 MB per 48 products (~90 pages per sweep), priced in the country of the reader's IP with no country or currency switch. That is too heavy for the home line, and a Worker cannot choose its country. It will be revisited if Playsum publishes a feed or API.
 
 ⁸ Nuuvem sells in many Latin American currencies; the adapter reads Brazil (BRL) and the US (USD). Its robots.txt allows pages 1–30 of a listing, so the full sweep partitions the catalog by publisher. Its partner Store API needs a token tied to a store account, which our rules (never sign in to a store) leave out.
 
@@ -86,12 +85,14 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 ## No adapter yet
 
-Official stores checked for a route and not built yet (STORES-D, 2026-12-03). Each needs the route named here; none of them is a keyshop.
+- **Amazon (PC digital)** (`amazon`): its partner API requires a licence for redistribution. Public PC download searches returned an error on the home line on 2026-12-04. The accessible best-seller listing returned hardware, subscriptions and gift cards, with no qualifying PC downloads to verify.
 
-- **Zapagames** (`zapagames`): OpenCart shop. Cloudflare challenges our server, and it has no JSON, feed or sitemap (the OpenCart feed routes answer empty). The only route is an HTML scrape of its category pages on the home line: ~134 pages for ~2,000 products, with prices in the currency the session's country picks (USD on the home line). This is the largest of these by deals (~1,650 on sale).
-- **FireFlower Games** (`fireflower`): WordPress with Easy Digital Downloads. Cloudflare challenges our server, and the EDD and WooCommerce APIs answer 404. The only route is an HTML scrape of its ~250 product listing on the home line.
-- **Rockstar Store** (`rockstar`): Next.js store whose page data prices ~10 PC products in the visitor's country only, chosen by IP. Query, cookie and locale overrides were all ignored, so only the home line's own country can be read. Every product is also sold on Steam and Epic.
-- **Amazon (PC digital)** (`amazon`): the Product Advertising API needs an Associates account and its licence allows website use only, not the paid API (legal doc, limit 6). Scraping amazon.com search and product pages on the home line is the remaining route and needs its own design (anti-bot pages, mixed sellers, physical vs digital).
+## STORES-E sources
+
+- **FireFlower Games** reads EUR prices from the public Spree storefront JSON API. The collector uses the plain tier for JSON. The canary compares the catalog and product endpoints.
+- **Playsum** reads USD prices, stock and sale dates from the structured product-card data in the public search pages. Its public product JSON returns 403. A full sweep runs daily and is capped at 200 reads. The sampled search pages were about 2.5 MB each, so a sweep relays at most about 500 MB at that size. The canary compares the listing, product model and product structured offer.
+- **Rockstar Store** reads US prices from the publisher's store listing data for nine verified PC download SKUs. The same storefront returns prices for different countries according to the reader's IP. The canary compares the listing with the Red Dead Redemption 2 product page.
+- **Zapagames** checks listings on the Steam, On Sale, New Releases and Bestsellers landing pages. Their page-two links redirect back to page one. Each product page must verify US activation, stock and the visible USD price before the adapter publishes it.
 
 Partial coverage in built adapters:
 - **Discover Games** reads EUR only, from the German SKU of each product read: its listing prices by the reader's IP country (whatever region is asked) and converts by exchange rate, so listing cards are change signals only (discount and its end). Other currencies would need their country's SKU.

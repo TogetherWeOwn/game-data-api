@@ -31,6 +31,10 @@ export const STORE_NAMES: Readonly<Record<string, string>> = {
   discover: "Discover Games Store",
   muve: "Muve",
   gamesporium: "Gamesporium",
+  fireflower: "FireFlower Games",
+  playsum: "Playsum",
+  rockstar: "Rockstar Store",
+  zapagames: "Zapagames",
   zoom: "ZOOM Platform",
 };
 
