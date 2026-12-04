@@ -8,6 +8,7 @@ import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
 import { addOpenApiExamples } from "./openapi-examples";
 import { ADAPTERS } from "./prices/engine";
+import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
@@ -99,7 +100,13 @@ const accountIdParam = { name: "accountId", in: "path", required: true, schema: 
 const dateTime = { type: "string", format: "date-time" };
 const saleEventParam = {
   name: "event", in: "query", schema: { type: "string" },
-  description: "Started store-wide sale event ID. Defaults to the latest started event for each store.",
+  description: "Started sale event ID from the sale calendar for the requested region. Defaults to the latest started event for each store and region.",
+};
+const calendarEvent = {
+  id: { type: "string" }, name: { type: "string" }, store: { type: "string" }, storeName: { type: "string" },
+  region: { type: ["string", "null"], description: "Null means all regions supported by the store." },
+  startsAt: dateTime, endsAt: dateTime, state: { type: "string", enum: SALE_STATES },
+  source: { type: "object", required: ["name", "url"], properties: { name: { type: "string" }, url: { type: "string", format: "uri" } } },
 };
 const historyStore = {
   store: { type: "string" }, storeName: { type: "string" }, productId: { type: "string" }, storeUrl: { type: "string", format: "uri" },
@@ -682,6 +689,29 @@ export function openApiDocument(publicStatus = true) {
           },
           "200",
           priceErrors,
+        ),
+      },
+      [SALE_CALENDAR_PATH]: {
+        get: keyOp(
+          "Official store sale calendar",
+          { type: "object", required: ["data", "truncated"], properties: {
+            data: { type: "array", maxItems: MAX_SALE_CALENDAR_EVENTS, items: {
+              type: "object", required: Object.keys(calendarEvent), properties: calendarEvent,
+            } },
+            truncated: { type: "boolean", description: "More events match. Narrow the date range or filters." },
+          } },
+          {
+            description: "Requires Starter or higher. Steamworks seasonal sales are returned in start-time order. " +
+              "Windows are start-inclusive and end-exclusive. Use an active or historical event's ID as `event` on either lows route with the same region. " +
+              "Calendar dates are UTC and include events that overlap the requested range.",
+            parameters: [
+              regionParam(true),
+              { ...storeParam, in: "query", required: false },
+              { name: "state", in: "query", schema: { type: "string", enum: SALE_STATES } },
+              { name: "from", in: "query", schema: { type: "string", format: "date" }, description: "Inclusive UTC date. Defaults to 90 days ago." },
+              { name: "to", in: "query", schema: { type: "string", format: "date" }, description: `Exclusive UTC date. Defaults to ${MAX_SALE_CALENDAR_DAYS} days after from.` },
+            ],
+          },
         ),
       },
       "/v1/prices/{store}/{productId}/lows": {

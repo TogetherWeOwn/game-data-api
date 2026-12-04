@@ -1,7 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
 import { canaryCadenceMs, type CanaryState } from "./listing";
-import { nextStoreSale } from "./sale-calendar";
+import { storeSaleWindows, type SaleWindow } from "./sale-calendar";
 
 const iso = (epochMs: number | null | undefined): string | null =>
   epochMs === null || epochMs === undefined ? null : new Date(epochMs).toISOString();
@@ -109,15 +109,16 @@ export function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
 }
 
 /** Forecasts the two sale boundaries using the current ship gate and the dispatch cadence. */
-function canarySchedule(store: string, gateOpen: boolean, now: number) {
-  const sale = nextStoreSale(store, now);
+function canarySchedule(sales: readonly SaleWindow[], gateOpen: boolean, now: number) {
+  const sale = sales[0];
   return {
-    cadence_hours: canaryCadenceMs(store, gateOpen, now) / HOUR_MS,
+    cadence_hours: canaryCadenceMs(gateOpen, sale !== undefined && sale.starts_at <= now) / HOUR_MS,
     sale_window: sale === undefined ? null : {
-      starts_at: iso(sale.startsAt),
-      ends_at: iso(sale.endsAt),
-      during_hours: canaryCadenceMs(store, gateOpen, sale.startsAt) / HOUR_MS,
-      after_hours: canaryCadenceMs(store, gateOpen, sale.endsAt) / HOUR_MS,
+      starts_at: iso(sale.starts_at),
+      ends_at: iso(sale.ends_at),
+      during_hours: canaryCadenceMs(gateOpen, true) / HOUR_MS,
+      after_hours: canaryCadenceMs(gateOpen, sales.some((next) =>
+        next.starts_at <= sale.ends_at && next.ends_at > sale.ends_at)) / HOUR_MS,
     },
   };
 }
@@ -129,7 +130,7 @@ function canarySchedule(store: string, gateOpen: boolean, now: number) {
  * one-row-per-store canary and health tables; GET /v1/health goes through cachedPriceHealth.
  */
 async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<FreshnessSnapshot | null>) {
-  const [[checks, canaries, health], observation] = await Promise.all([
+  const [[checks, canaries, health, sales], observation] = await Promise.all([
     db.batch([
       db.prepare(
         `SELECT store, MAX(checked_at) AS last_checked_at, MAX(last_success_at) AS last_success_at,
@@ -137,6 +138,7 @@ async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<Fr
       ),
       db.prepare("SELECT * FROM store_canary"),
       db.prepare("SELECT store, state, blocked_until FROM store_health"),
+      storeSaleWindows(db, now),
     ]),
     snapshot,
   ]);
@@ -178,7 +180,7 @@ async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<Fr
                   streak_started_at: iso(canary?.streak_started_at),
                   streak_runs: canary?.streak_runs ?? 0,
                   gate_opened_at: iso(canary?.enabled_at),
-                  ...canarySchedule(adapter.store, canary?.enabled_at != null, now),
+                  ...canarySchedule((sales.results as SaleWindow[]).filter(({ store }) => store === adapter.store), canary?.enabled_at != null, now),
                 },
         },
       ] as const;
