@@ -28,7 +28,6 @@ CREATE TABLE price_alert_drops (
   region TEXT NOT NULL,
   currency TEXT NOT NULL,
   game_id TEXT NOT NULL,
-  linked_id TEXT NOT NULL,
   product_slug TEXT,
   previous_minor INTEGER NOT NULL,
   final_minor INTEGER NOT NULL,
@@ -83,24 +82,32 @@ WHEN OLD.status = 'priced' AND NEW.status = 'priced'
   AND NEW.changed_at > OLD.changed_at
 BEGIN
   INSERT INTO price_alert_drops
-    (store, product_id, region, currency, game_id, linked_id, product_slug, previous_minor, final_minor, observed_at)
-  SELECT NEW.store, NEW.product_id, NEW.region, NEW.currency, mapping.canonical_id, mapping.linked_id,
+    (store, product_id, region, currency, game_id, product_slug, previous_minor, final_minor, observed_at)
+  -- Follow the same 32-hop bound as catalog offer lookups, in both directions.
+  WITH RECURSIVE chain(id, hops) AS (
+    SELECT game_id, 0 FROM game_external_ids WHERE provider = NEW.store AND external_id = NEW.product_id
+    UNION ALL
+    SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+    WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+  ), canonical(id) AS MATERIALIZED (
+    SELECT chain.id FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
+  ), members(id, hops) AS (
+    SELECT id, 0 FROM canonical
+    UNION ALL
+    SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id
+    WHERE members.hops < 32
+  )
+  SELECT NEW.store, NEW.product_id, NEW.region, NEW.currency, COALESCE((SELECT id FROM canonical), ''),
     (SELECT slug FROM store_product_slug WHERE store = NEW.store AND product_id = NEW.product_id),
     OLD.final_minor, NEW.final_minor, NEW.changed_at
-  FROM (
-    SELECT COALESCE(g.merged_into, g.id, '') AS canonical_id, COALESCE(g.id, '') AS linked_id
-    FROM (SELECT 1) AS offer
-    LEFT JOIN game_external_ids e ON e.provider = NEW.store AND e.external_id = NEW.product_id
-    LEFT JOIN games g ON g.id = e.game_id
-  ) AS mapping
   WHERE EXISTS (
     SELECT 1 FROM price_alerts a
+    JOIN api_keys k ON k.id = a.key_id JOIN accounts account ON account.id = k.account_id
     WHERE a.verified_at IS NOT NULL AND a.verified_at <= NEW.changed_at
       AND a.region = NEW.region AND a.currency = NEW.currency
-      AND a.store IN ('', NEW.store) AND a.game_id IN (
-        SELECT '' UNION SELECT mapping.canonical_id UNION SELECT mapping.linked_id
-        UNION SELECT id FROM games WHERE merged_into = mapping.canonical_id AND mapping.canonical_id <> ''
-      )
+      AND a.store IN ('', NEW.store) AND a.game_id IN (SELECT '' UNION ALL SELECT id FROM members)
+      AND k.status = 'active' AND (k.expires_at IS NULL OR k.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      AND account.status = 'active' AND account.plan IN ('starter', 'pro', 'business')
       AND ((a.drop_percent IS NOT NULL AND NEW.final_minor * 100 <= OLD.final_minor * (100 - a.drop_percent))
         OR (a.target_minor IS NOT NULL AND OLD.final_minor > a.target_minor AND NEW.final_minor <= a.target_minor))
   );

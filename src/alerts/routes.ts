@@ -6,6 +6,7 @@ import { currencyExponent } from "../prices/money";
 import type { Route, RouteContext } from "../routes";
 import { alertEndpoint, newAlertSecret, verifyAlertEndpoint } from "./endpoint";
 import { alertLimitSql, currentAlertKey, PRICE_ALERT_LIMITS } from "./limits";
+import { DAY_MS } from "./outbox";
 
 const ROOT = "/v1/price-alerts";
 const PAGE_SIZE = 50;
@@ -178,8 +179,8 @@ async function deliveries({ env, principal, url }: RouteContext): Promise<Respon
   }
   const { results } = await env.DB.prepare(`SELECT sequence, id, alert_id AS alertId, payload, state, attempts,
     last_attempt_at AS lastAttemptAt, last_http_status AS lastHttpStatus, last_error AS lastError, finished_at AS finishedAt
-    FROM price_alert_deliveries WHERE key_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT ?`)
-    .bind(principal.keyId, before, PAGE_SIZE + 1).all<DeliveryLogRow>();
+    FROM price_alert_deliveries WHERE key_id = ? AND sequence < ? AND observed_at >= ? ORDER BY sequence DESC LIMIT ?`)
+    .bind(principal.keyId, before, Date.now() - 30 * DAY_MS, PAGE_SIZE + 1).all<DeliveryLogRow>();
   const page = results.slice(0, PAGE_SIZE);
   return json({
     data: page.map((row) => ({

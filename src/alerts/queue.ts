@@ -1,5 +1,6 @@
 import type { WorkerEnv } from "../env";
 import { adapterFor } from "../prices/engine";
+import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 import { postAlert } from "./endpoint";
 import { alertLimitSql, currentAlertKey } from "./limits";
 import { ALERT_DELIVER, ALERT_DRAIN, alertQueue, DAY_MS } from "./outbox";
@@ -18,7 +19,6 @@ interface Drop {
   region: string;
   currency: string;
   game_id: string;
-  linked_id: string;
   product_slug: string | null;
   previous_minor: number;
   final_minor: number;
@@ -36,20 +36,26 @@ async function fanOut(db: D1Database, now: number): Promise<boolean> {
     return true;
   }
 
-  const { results: alerts } = await db.prepare(`SELECT alert.id
+  const at = new Date(now).toISOString();
+  const { results: alerts } = await db.prepare(`WITH RECURSIVE members(id, hops) AS (
+      SELECT ?5, 0 WHERE ?5 <> ''
+      UNION ALL
+      SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id
+      WHERE members.hops < ${MAX_MERGE_HOPS}
+    ) SELECT alert.id
     FROM price_alerts alert
+    JOIN api_keys k ON k.id = alert.key_id JOIN accounts a ON a.id = k.account_id
     WHERE alert.verified_at IS NOT NULL AND alert.verified_at <= ?1
       AND alert.region = ?2 AND alert.currency = ?3 AND alert.store IN ('', ?4)
-      AND alert.game_id IN (SELECT '' UNION SELECT ?5 UNION SELECT ?6
-        UNION SELECT id FROM games WHERE merged_into = ?5 AND ?5 <> '')
+      AND alert.game_id IN (SELECT '' UNION ALL SELECT id FROM members)
+      AND ${currentAlertKey("?6")} AND (${alertLimitSql("deliveriesPerDay")}) > 0
       AND alert.id > ?7
       AND ((alert.drop_percent IS NOT NULL AND ?8 * 100 <= ?9 * (100 - alert.drop_percent))
         OR (alert.target_minor IS NOT NULL AND ?9 > alert.target_minor AND ?8 <= alert.target_minor))
     ORDER BY alert.id LIMIT ?10`)
-    .bind(drop.observed_at, drop.region, drop.currency, drop.store, drop.game_id, drop.linked_id,
+    .bind(drop.observed_at, drop.region, drop.currency, drop.store, drop.game_id, at,
       drop.cursor, drop.final_minor, drop.previous_minor, BATCH_SIZE).all<{ id: string }>();
 
-  const at = new Date(now).toISOString();
   const day = Math.floor(now / DAY_MS);
   const limit = alertLimitSql("deliveriesPerDay");
   const insert = db.prepare(`INSERT INTO price_alert_deliveries (id, alert_id, key_id, payload, observed_at, day)
@@ -121,7 +127,7 @@ async function deliver(db: D1Database, message: DeliveryMessage, now: number, fe
   if (!delivery) return;
   if (delivery.attempts >= MAX_ATTEMPTS) {
     await deadLetter(db, message, now);
-    throw new Error("alert_attempts_exhausted");
+    return;
   }
   const receiver = await db.prepare(`SELECT alert.endpoint, alert.signing_secret FROM price_alerts alert
     JOIN api_keys k ON k.id = alert.key_id JOIN accounts a ON a.id = k.account_id

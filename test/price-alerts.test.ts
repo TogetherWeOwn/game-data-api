@@ -155,6 +155,51 @@ it("signs exactly one event for a crossed target and stays quiet on first, uncha
   expect(work).toEqual([]);
 });
 
+it("matches a surviving game and its merged aliases, and signs the surviving ID", async () => {
+  const { key } = await createAccount({ plan: "starter" });
+  const product = "622";
+  const [canonical, middle, leaf, sibling] = Array.from({ length: 4 }, () => crypto.randomUUID());
+  const game = env.DB.prepare("INSERT INTO games (id, slug, display_name, search_name, display_source, merged_into) VALUES (?1, ?1, 'Test', 'test', 'igdb', ?2)");
+  await env.DB.batch([
+    game.bind(canonical, null), game.bind(middle, canonical), game.bind(leaf, middle), game.bind(sibling, middle),
+    env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)").bind(product, leaf),
+  ]);
+  const canonicalAlert = await activeAlert(key, { gameId: canonical, store: undefined });
+  const aliasAlert = await activeAlert(key, { gameId: sibling, store: undefined });
+  const { isolated, work } = lane();
+  const now = Date.now() + 100;
+  await observe(isolated, product, 2000, now);
+  await observe(isolated, product, 1200, now + 1);
+  expect(work).toEqual([{ kind: ALERT_DRAIN }]);
+  const events = new Map<string, string>();
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "cloudflare-dns.com") return dns(url);
+    const event = JSON.parse(String(init?.body)) as { alertId: string; gameId: string };
+    events.set(event.alertId, event.gameId);
+    return new Response(null, { status: 204 });
+  };
+  await consumeAll(isolated, work, now + 2, fetcher);
+  expect(events).toEqual(new Map([[canonicalAlert.data.id, canonical], [aliasAlert.data.id, canonical]]));
+});
+
+it.each([
+  ["downgraded", "UPDATE accounts SET plan = 'free' WHERE id = ?", "accountId"],
+  ["suspended", "UPDATE accounts SET status = 'suspended' WHERE id = ?", "accountId"],
+  ["revoked", "UPDATE api_keys SET status = 'revoked' WHERE id = ?", "keyId"],
+  ["expired", "UPDATE api_keys SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", "keyId"],
+] as const)("avoids outbox writes for verified rules on a %s account or key", async (_reason, deactivate, scope) => {
+  const account = await createAccount({ plan: "starter" });
+  await activeAlert(account.key);
+  const { isolated, work } = lane();
+  const now = Date.now() + 100;
+  await observe(isolated, "623", 2000, now);
+  await env.DB.prepare(deactivate).bind(account[scope]).run();
+  await observe(isolated, "623", 1200, now + 1);
+  expect(work).toEqual([]);
+  expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM price_alert_drops").first("count")).toBe(0);
+});
+
 it("limits events per key per UTC day and preserves the event ID across retries and dead-letter delivery", async () => {
   const { key, keyId } = await createAccount({ plan: "starter" });
   await activeAlert(key, { targetMinor: undefined, dropPercent: 50 });
