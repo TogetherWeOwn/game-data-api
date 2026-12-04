@@ -155,10 +155,10 @@ export async function handleAlertMessage(
   if (body?.kind !== ALERT_DRAIN && body?.kind !== ALERT_DELIVER) return false;
   try {
     if (body.kind === ALERT_DRAIN) {
-      if (!queue.endsWith("-alertsdlq")) await drain(env, now);
+      if (!queue.endsWith("-altdlq")) await drain(env, now);
     } else if (typeof body.id === "string" && typeof body.dispatchAt === "number") {
       const delivery = { kind: ALERT_DELIVER, id: body.id, dispatchAt: body.dispatchAt } as const;
-      if (queue.endsWith("-alertsdlq")) await deadLetter(env.DB, delivery, now);
+      if (queue.endsWith("-altdlq")) await deadLetter(env.DB, delivery, now);
       else await deliver(env.DB, delivery, now, fetcher);
     }
     message.ack();

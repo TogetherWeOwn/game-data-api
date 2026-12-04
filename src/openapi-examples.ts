@@ -82,6 +82,7 @@ const noGame: ErrorExample = ["game_not_found", "Game not found"];
 const noChart: ErrorExample = ["chart_not_found", "No data for this chart yet"];
 const badLimit: ErrorExample = ["invalid_limit", "limit must be an integer from 1 to 100"];
 const noKey: ErrorExample = ["key_not_found", "No key with that id on this account"];
+const noAlert: ErrorExample = ["alert_not_found", "No price alert with that ID on this API key"];
 const keyRevoked: ErrorExample = ["key_revoked", "This key is already revoked"];
 const badJson: ErrorExample = ["invalid_json", "The request body is not valid JSON"];
 const tooLarge: ErrorExample = ["body_too_large", "Request bodies are limited to 16384 bytes"];
@@ -112,12 +113,16 @@ const examples: Record<string, Example> = {
   "POST /v1/price-alerts": {
     operationId: "createPriceAlert", body: alertRequest,
     response: { data: { ...alert, verifiedAt: null }, signingSecret: "a".repeat(64), challenge: "b".repeat(64) },
+    errors: [["invalid_request", "Supply exactly one of dropPercent or targetMinor"], noGame,
+      ["price_alert_limit", "This key can register up to 5 price alerts"], badJson, tooLarge],
   },
   "POST /v1/price-alerts/{id}/verify": {
     operationId: "verifyPriceAlert", params: { id: alertId }, response: { data: alert },
+    errors: [noAlert, ["price_alert_verification_failed", "The endpoint did not return the expected webhook challenge"]],
   },
   "DELETE /v1/price-alerts/{id}": {
     operationId: "deletePriceAlert", params: { id: alertId }, response: { id: alertId, deleted: true },
+    errors: [noAlert],
   },
   "GET /v1/price-alerts/deliveries": {
     operationId: "listPriceAlertDeliveries", response: {
@@ -125,6 +130,7 @@ const examples: Record<string, Example> = {
         lastAttemptAt: Date.parse(at), lastHttpStatus: 204, lastError: null, finishedAt: Date.parse(at) }],
       nextCursor: null,
     },
+    errors: [["invalid_request", "cursor must be a positive delivery cursor"]],
   },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },

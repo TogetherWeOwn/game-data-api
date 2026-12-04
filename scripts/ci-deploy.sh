@@ -105,7 +105,7 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB
   | with_entries(select(.value != null and .value != ""))' > "$secrets_file"
 
 require_current_main
-for queue in "game-data-api-$env_name-alerts" "game-data-api-$env_name-alertsdlq"; do
+for queue in "game-data-api-$env_name-alerts" "game-data-api-$env_name-altdlq"; do
   if ! info="$(npx --no-install wrangler queues info "$queue" --env "$env_name" 2>&1)"; then
     if [[ "$info" != *"Queue \"$queue\" does not exist."* ]]; then
       printf '%s\n' "$info" >&2

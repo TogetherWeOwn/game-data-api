@@ -15,7 +15,7 @@ RESOURCES = (
     ("data", "r2/buckets", "name", "name"),
     ("refresh", "queues", "queue_name", "queue_id"),
     ("alerts", "queues", "queue_name", "queue_id"),
-    ("alertsdlq", "queues", "queue_name", "queue_id"),
+    ("altdlq", "queues", "queue_name", "queue_id"),
     ("kv", "storage/kv/namespaces", "title", "id"),
 )
 

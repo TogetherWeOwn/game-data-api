@@ -82,7 +82,7 @@ def main(key, url):
     match = re.fullmatch(rf"{site}-api\.([a-z0-9-]+)\.workers\.dev", host.netloc)
     if not match or host.scheme != "https" or host.path or host.query or host.fragment:
         raise RuntimeError("Expected the isolated workers.dev origin")
-    receiver = f"{site}-receiver"
+    receiver = f"{site}-hook"
     target = f"https://{receiver}.{match.group(1)}.workers.dev/price-drop"
     cf = Cloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     database = named(cf, "d1/database", "name", f"{site}-db", "uuid")

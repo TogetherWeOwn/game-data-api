@@ -68,7 +68,7 @@ async function consume(isolated: WorkerEnv, body: unknown, now: number, fetcher:
   const ack = vi.fn();
   const retry = vi.fn();
   const message = { body, ack, retry, attempts } as unknown as Message<unknown>;
-  await expect(handleAlertMessage(isolated, dlq ? "test-alertsdlq" : "test-alerts", message, now, fetcher)).resolves.toBe(true);
+  await expect(handleAlertMessage(isolated, dlq ? "test-altdlq" : "test-alerts", message, now, fetcher)).resolves.toBe(true);
   return { ack, retry };
 }
 

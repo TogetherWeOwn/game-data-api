@@ -27,8 +27,8 @@
     ],
     "consumers": [
       { "queue": "game-data-api-local-refresh", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
-      { "queue": "game-data-api-local-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-local-alertsdlq" },
-      { "queue": "game-data-api-local-alertsdlq", "max_retries": 3 }
+      { "queue": "game-data-api-local-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-local-altdlq" },
+      { "queue": "game-data-api-local-altdlq", "max_retries": 3 }
     ]
   },
   "analytics_engine_datasets": [
@@ -71,8 +71,8 @@
         ],
         "consumers": [
           { "queue": "game-data-api-staging-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
-          { "queue": "game-data-api-staging-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-staging-alertsdlq" },
-          { "queue": "game-data-api-staging-alertsdlq", "max_retries": 3 }
+          { "queue": "game-data-api-staging-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-staging-altdlq" },
+          { "queue": "game-data-api-staging-altdlq", "max_retries": 3 }
         ]
       },
       "analytics_engine_datasets": [
@@ -116,8 +116,8 @@
         ],
         "consumers": [
           { "queue": "game-data-api-production-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
-          { "queue": "game-data-api-production-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-production-alertsdlq" },
-          { "queue": "game-data-api-production-alertsdlq", "max_retries": 3 }
+          { "queue": "game-data-api-production-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-production-altdlq" },
+          { "queue": "game-data-api-production-altdlq", "max_retries": 3 }
         ]
       },
       "analytics_engine_datasets": [
