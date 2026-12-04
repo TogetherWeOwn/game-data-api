@@ -1,8 +1,9 @@
 import type { WorkerEnv } from "../env";
+import { archiveConfirmation } from "./archive";
 import { readConditionalGet, type Validators } from "./conditional";
-import { bucketCheckKey, DAY_MS, sha256Hex, stateKey, utcDay } from "./engine";
+import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
-import { FetchFailure, MissingRelayBody, type BatchAdapter, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
+import { FetchFailure, MissingRelayBody, type BatchAdapter, type FetchStep, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
 
 export type Fetcher = (url: string, conditional?: Validators) => Promise<Response>;
 
@@ -209,9 +210,7 @@ INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status,
 SELECT ?2, product_id, ?3, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
   state_key, ?5, ?6, ?7, ?8, member_program, member_price_minor, member_price_ends_at
 FROM keyed
-WHERE (previous_key IS NULL OR previous_key <> state_key)
-  AND NOT EXISTS (SELECT 1 FROM game_price_snapshot s WHERE s.store = ?2 AND s.region = ?3
-    AND s.product_id = keyed.product_id AND s.observed_at >= ?4)
+WHERE previous_key IS NULL OR previous_key <> state_key
 RETURNING product_id`;
 
 // The all-time low restarts when the currency changes; its `since` is the start of the latest
@@ -249,27 +248,6 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
       OR (excluded.final_minor = price_current.low_minor AND NOT ${SAME_FINAL_BEFORE}))
     THEN excluded.changed_at ELSE price_current.low_since END
 WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
-
-// A change already observed today counts as that day's sample. Otherwise the first confirmed
-// read can copy the current state into history. Keep current price, first-seen and low dates intact.
-const HEARTBEAT_SQL = `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
-  final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
-  member_program, member_price_minor, member_price_ends_at)
-SELECT c.store, c.product_id, c.region, ?4, c.status, c.currency, c.initial_minor, c.final_minor,
-  c.discount_percent, c.sale_ends_at, c.state_key, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
-  c.member_program, c.member_price_minor, c.member_price_ends_at
-FROM json_each(?1) AS ids
-CROSS JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = ids.value
-WHERE c.changed_at < ?5 AND NOT EXISTS (
-  SELECT 1 FROM game_price_snapshot s WHERE s.store = ?2 AND s.region = ?3 AND s.product_id = ids.value AND s.observed_at >= ?5
-) AND NOT EXISTS (
-  SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?6 AND last_success_at >= ?4
-) AND (?7 IS NULL OR NOT EXISTS (
-  SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = ids.value AND read_at > ?7
-)) AND (NOT ?8 OR EXISTS (
-  SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = ids.value
-    AND read_at >= signal_since AND read_at <= ?4
-))`;
 
 // The confirmation map is merged at commit time against the committed row: products this read
 // validated (?6) get its time; products it covered but rejected (?7) keep whatever confirmation is
@@ -453,6 +431,8 @@ export interface ApplyInput {
    */
   requireOpenGate?: boolean;
   rawResponses: readonly { url: string; body: string }[];
+  /** The transport that captured this observation, including relayed listings that only confirm. */
+  observationFetchStep?: FetchStep;
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
   fetchedAt: number;
@@ -503,16 +483,18 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const after = input.after ?? [];
   const statements: D1PreparedStatement[] = [...before];
   const groups = priceGroups(offers);
-  if (groups.length > 0) {
-    // Content-addressed raw archive: the key is the digest of exactly the stored bytes, so a key
-    // never changes content and an identical response is stored once.
-    const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
+  // The key is the digest of the stored bytes. Repeated reads can point to the same evidence.
+  const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
+  const ensureSource = async () => {
     if ((await env.DATA.head(sourceRef)) === null) {
       await env.DATA.put(sourceRef, JSON.stringify(input.rawResponses), {
         httpMetadata: { contentType: "application/json" },
         customMetadata: { store: adapter.store, region: input.region, firstFetchedAt: String(input.fetchedAt) },
       });
     }
+  };
+  if (groups.length > 0) {
+    await ensureSource();
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     for (const group of groups) {
@@ -534,18 +516,6 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     }
   }
   const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
-  const heartbeatIndex = statements.length;
-  const dayStart = Math.floor(input.fetchedAt / DAY_MS) * DAY_MS;
-  // Heartbeats run after every change, so repeated IDs in a response and concurrent deliveries
-  // cannot cause a second daily sample. Rejected products aren't evidence for today's history.
-  const heartbeat = db.prepare(HEARTBEAT_SQL);
-  for (const ids of chunk([...new Set(confirmedIds)], PRICE_GROUP_SIZE)) {
-    statements.push(heartbeat.bind(
-      JSON.stringify(ids), adapter.store, input.region, input.fetchedAt, dayStart,
-      input.checkKey, input.pageReadAt ?? null, input.confirmedIds === undefined ? 0 : 1,
-    ));
-  }
-  const heartbeatEnd = statements.length;
   const recordCheck = input.recordCheck !== false;
   if (recordCheck) statements.push(
     db
@@ -594,13 +564,25 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
     }
   }
-  const gateOffset = gated ? 1 : 0;
-  let heartbeats = 0;
-  for (const row of results.slice(heartbeatIndex + gateOffset, heartbeatEnd + gateOffset)) {
-    heartbeats += row.meta.changes ?? 0;
-    result.priceRowsWritten += row.meta.rows_written ?? 0;
+  if (result.checkRowsWritten > 0 && confirmedIds.length > 0 && input.rawResponses.length > 0) {
+    // Rejected entries can retain an earlier confirmation in D1 but have no evidence today.
+    try {
+      await archiveConfirmation(env.DATA, {
+        store: adapter.store,
+        region: input.region,
+        checkKey: input.checkKey,
+        fetchedAt: input.fetchedAt,
+        productIds: confirmedIds,
+        sourceRoute: adapter.route,
+        fetchStep: input.observationFetchStep ?? adapter.fetchStep,
+        apiSellable: adapter.apiSellable,
+        sourceRef,
+      }, groups.length === 0 ? ensureSource : undefined);
+    } catch {
+      // The next successful read can retry the archive. The price and its check have committed.
+      console.warn({ event: "price_heartbeat_archive_failed", store: adapter.store, region: input.region });
+    }
   }
-  if (heartbeats > 0) console.log({ event: "price_heartbeat", store: adapter.store, region: input.region, rows: heartbeats });
   return result;
 }
 

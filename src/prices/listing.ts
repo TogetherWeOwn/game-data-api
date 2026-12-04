@@ -197,7 +197,7 @@ export async function refreshListingEntry(
     throw error;
   };
 
-  let observed: { body: string | null; fetchedAt: number; revalidated: boolean };
+  let observed: { body: string | null; fetchedAt: number };
   outcome.storeCalls = 1;
   try {
     const direct = adapter.fetchStep === "direct" || adapter.readsDirectly?.(entry) === true;
@@ -210,7 +210,7 @@ export async function refreshListingEntry(
           (response) => readEntryResponse(adapter, response),
           now,
         )
-      : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now(), revalidated: false };
+      : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now() };
   } catch (error) {
     return fail(error, now());
   }
@@ -328,6 +328,7 @@ export async function refreshListingEntry(
     after: after.filter((statement) => statement !== null),
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
+    observationFetchStep: entryFetchStep(adapter, entry),
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
     requireOpenGate: options.requireOpenGate,
@@ -408,7 +409,7 @@ export async function refreshListingEntry(
   await addRefreshDay(db, utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,
     productsChecked: outcome.productsChecked,
-    unchangedBodies: observed.revalidated ? 1 : 0,
+    unchangedBodies: 0,
     changes: outcome.changes,
     rejected: outcome.rejected,
     failures: 0,

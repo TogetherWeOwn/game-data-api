@@ -1,5 +1,6 @@
 import type { WorkerEnv } from "../env";
-import { DAY_MS, utcDay } from "./engine";
+import { DAY_MS, sha256Hex, utcDay } from "./engine";
+import type { FetchStep, SourceRoute } from "./types";
 
 const PAGE = 5_000;
 
@@ -19,12 +20,44 @@ export function archiveMarkerKey(store: string, day: string): string {
   return `${archivePrefix(store, day)}_complete.json`;
 }
 
+interface DailyConfirmation {
+  store: string;
+  region: string;
+  checkKey: string;
+  fetchedAt: number;
+  productIds: readonly string[];
+  sourceRoute: SourceRoute;
+  fetchStep: FetchStep;
+  apiSellable: boolean;
+  sourceRef: string;
+}
+
+/** One compact history record per validated product set in a refresh unit each UTC day. */
+export async function archiveConfirmation(
+  bucket: R2Bucket,
+  confirmation: DailyConfirmation,
+  ensureSource?: () => Promise<void>,
+): Promise<void> {
+  const { store, region, fetchedAt, checkKey } = confirmation;
+  const productIds = [...new Set(confirmation.productIds)].sort();
+  const scope = await sha256Hex(JSON.stringify([checkKey, productIds]));
+  const day = utcDay(fetchedAt);
+  const key = `${archivePrefix(store, day)}confirmations/${region}/${scope}.json`;
+  if (await bucket.head(key)) return;
+  await ensureSource?.();
+  const result = await bucket.put(key, JSON.stringify({ ...confirmation, productIds }), {
+    httpMetadata: { contentType: "application/json" },
+    onlyIf: { etagDoesNotMatch: "*" },
+  });
+  if (result !== null) console.log({ event: "price_heartbeat", store, region, products: productIds.length });
+}
+
 /**
  * Exports one UTC day of price changes to R2 as NDJSON parts of at most PAGE rows
  * (history/<store>/YYYY/MM/DD/part-NNNNN.ndjson), then the completion marker. Memory stays one
- * page; a re-run rewrites the same keys. D1 stays the source of truth. There is deliberately no
- * index on observed_at: it would double the rows written per change, and this keyset scan is
- * reads only.
+ * page; a re-run rewrites the same keys. Confirmation records have their own prefix and can
+ * arrive independently of the changes export. D1 is the source of truth for changes. This
+ * read-only keyset scan avoids an observed_at index, which would double writes per change.
  */
 export async function archiveDay(env: WorkerEnv, store: string, day: string): Promise<{ parts: number; rows: number }> {
   const start = Date.parse(`${day}T00:00:00Z`);

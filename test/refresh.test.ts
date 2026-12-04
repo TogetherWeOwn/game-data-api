@@ -423,22 +423,35 @@ describe("refreshBucket", () => {
       return new Response(null, { status: 304 });
     };
     const heartbeat = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight);
-    expect(heartbeat).toMatchObject({ result: "unchanged", storeCalls: 1, changes: 0, priceRowsWritten: 1 });
+    expect(heartbeat).toMatchObject({ result: "unchanged", storeCalls: 1, changes: 0, priceRowsWritten: 0 });
     const replay = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight + HOUR_MS);
     expect(replay).toMatchObject({ changes: 0, priceRowsWritten: 0 });
 
     const snapshots = await env.DB.prepare(
       "SELECT observed_at, state_key, source_ref FROM game_price_snapshot WHERE store = 'steam' AND region = 'gb' AND product_id = ? ORDER BY observed_at",
     ).bind(productId).all();
-    expect(snapshots.results).toHaveLength(2);
-    expect(snapshots.results[1]).toEqual({ ...snapshots.results[0], observed_at: midnight });
+    expect(snapshots.results).toHaveLength(1);
+    const archived = (day: string) => env.DATA.list({ prefix: `history/steam/2026/12/${day}/confirmations/gb/` });
+    for (const [day, fetchedAt] of [["10", beforeMidnight], ["11", midnight]] as const) {
+      const { objects } = await archived(day);
+      expect(objects).toHaveLength(1);
+      const row = await (await env.DATA.get(objects[0].key))!.json();
+      expect(row).toMatchObject({
+        productIds: [productId],
+        fetchedAt,
+        sourceRef: snapshots.results[0].source_ref,
+        sourceRoute: "store_api",
+        fetchStep: "direct",
+      });
+    }
     expect(await env.DB.prepare("SELECT changed_at, low_since FROM price_current WHERE store = 'steam' AND region = 'gb' AND product_id = ?").bind(productId).first())
       .toMatchObject({ changed_at: beforeMidnight, low_since: beforeMidnight });
     expect(await env.DB.prepare("SELECT store_calls, changes, price_rows_written FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-11'").first())
-      .toMatchObject({ store_calls: 2, changes: 0, price_rows_written: 1 });
+      .toMatchObject({ store_calls: 2, changes: 0, price_rows_written: 0 });
 
     const blocked = await refreshBucket(env, steamAdapter, work, async () => new Response(null, { status: 429 }), () => midnight + DAY_MS);
     expect(blocked).toMatchObject({ result: "blocked", priceRowsWritten: 0 });
+    expect((await archived("12")).objects).toHaveLength(0);
     expect(await env.DB.prepare("SELECT last_success_at, checked_at FROM price_check WHERE region = 'gb' AND check_key = ?")
       .bind(bucketCheckKey(940)).first()).toEqual({ last_success_at: midnight + HOUR_MS, checked_at: midnight + DAY_MS });
     await env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'").run();
@@ -616,8 +629,7 @@ describe("applyOffers", () => {
     };
     const result = await applyOffers({ ...env, DB: db }, steamAdapter, input);
     expect(result.changedProductIds).toEqual(offers.map((offer) => offer.productId));
-    // Two groups each for history changes, current prices and heartbeats, plus one check.
-    expect(statementsPerBatch).toEqual([7]);
+    expect(statementsPerBatch).toEqual([5]);
     expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = ?1").bind(offers[0].productId).first("final_minor")).toBe(1000);
     expect((await applyOffers(env, steamAdapter, input)).changes).toBe(0);
   });

@@ -34,7 +34,7 @@ function effectiveFinal(point: HistoryPoint, currency: string): number | null {
 
 /**
  * The lowest final price in `currency` in effect at any moment of [windowStart, now].
- * History holds changes and daily confirmations, so the point in effect at windowStart (the last one at
+ * History holds one point per change, so the point in effect at windowStart (the last one at
  * or before it) counts as well as every point inside the window. `at` is the start of the
  * latest period at that price: consecutive points with the same effective final price (a
  * discount- or list-price-only change) are one period, traced back past windowStart through
