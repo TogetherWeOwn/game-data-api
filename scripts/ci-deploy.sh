@@ -4,7 +4,8 @@
 #
 # Usage: scripts/ci-deploy.sh <staging|production>
 # Unset secrets are left out of the upload. Removing a GitHub secret does not delete
-# the deployed one: use `wrangler secret delete`.
+# the deployed one, so billing is switched by the BILLING var every deploy sets: "on" only
+# with STRIPE_SECRET_KEY set here, so removing the Stripe secrets and redeploying turns it off.
 set -euo pipefail
 set +x # never trace: the secrets file holds credentials
 
@@ -77,6 +78,10 @@ require_current_main() {
   fi
 }
 
+billing=off
+[[ -n "${STRIPE_SECRET_KEY:-}" ]] && billing=on
+echo "Billing: $billing"
+
 umask 077
 secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
 trap 'rm -f -- "$secrets_file"' EXIT
@@ -92,4 +97,4 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIEN
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing"

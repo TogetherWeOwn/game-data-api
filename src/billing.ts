@@ -27,8 +27,12 @@ const STRIPE_TIMEOUT_MS = 5_000;
 export const stripeHttp: { fetch: typeof fetch } = { fetch: (input, init) => fetch(input, init) };
 
 export function billingConfig(env: WorkerEnv): BillingConfig {
+  const mode = env.KEY_ENV === "live" ? "live" : "test";
+  // Every deploy sets BILLING explicitly (scripts/ci-deploy.sh): Wrangler keeps secrets a
+  // deploy leaves out, so removing the Stripe secrets alone would not turn billing off.
+  if (env.BILLING !== "on") return { mode, prices: {} };
   return {
-    mode: env.KEY_ENV === "live" ? "live" : "test",
+    mode,
     secretKey: env.STRIPE_SECRET_KEY,
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
     prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
@@ -386,6 +390,48 @@ export async function fetchSubscription(
   };
 }
 
+/**
+ * Whether Stripe has collected payment for the subscription's current price: its latest
+ * invoice is paid and bills that price. A plan change Stripe hasn't invoiced yet (say a
+ * proration deferred to the next renewal) is not settled. Unreadable invoices are a 502,
+ * so Stripe retries the event.
+ */
+export async function priceSettled(config: BillingConfig, subscription: SubscriptionState, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
+  const mode = requireMode(config);
+  const invoice = subscription.latestInvoice;
+  if (!invoice || !subscription.priceId || !/^in_[A-Za-z0-9]+$/.test(invoice)) return false;
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  const get = async (path: string): Promise<Record<string, unknown>> => {
+    let body: Record<string, unknown> | null;
+    try {
+      const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
+        headers: { Authorization: `Bearer ${config.secretKey}` },
+        signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+      });
+      if (!response.ok) throw upstream();
+      body = (await response.json()) as Record<string, unknown> | null;
+    } catch {
+      throw upstream();
+    }
+    if (typeof body !== "object" || body === null || body.livemode !== (mode === "live")) throw upstream();
+    return body;
+  };
+  type Line = { price?: { id?: unknown } | string | null; pricing?: { price_details?: { price?: unknown } } | null };
+  type Lines = { data?: Line[]; has_more?: boolean };
+  // Older API versions name the price on the line, newer ones under pricing.price_details.
+  const bills = (lines: Lines | undefined) =>
+    (lines?.data ?? []).some((line) => {
+      const price = typeof line.price === "string" ? line.price : (line.price?.id ?? line.pricing?.price_details?.price);
+      return price === subscription.priceId;
+    });
+  const body = await get(`invoices/${invoice}`);
+  if (body.status !== "paid") return false;
+  const lines = body.lines as Lines | undefined;
+  if (bills(lines)) return true;
+  if (!lines?.has_more) return false;
+  return bills((await get(`invoices/${invoice}/lines?limit=100`)) as Lines);
+}
+
 /** Subscription states Stripe never leaves: `unpaid` and `past_due` can still be paid. */
 export const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
@@ -440,6 +486,11 @@ export async function endUnpaidSubscription(
     if (now === "paid") return "paid";
     if (now !== "void") throw upstream();
   }
+  // Billing can move while the void runs (say a proration invoice paid meanwhile): cancel
+  // only a subscription that still shows exactly what was checked above.
+  const after = await fetchSubscription(config, subscriptionId, fetcher);
+  if (TERMINAL_STATUSES.has(after.status)) return "ended";
+  if (after.latestInvoice !== invoice || after.status !== before.status || after.priceId !== before.priceId) return "reconcile";
   await call(`subscriptions/${subscriptionId}`, "DELETE");
   if (!TERMINAL_STATUSES.has((await fetchSubscription(config, subscriptionId, fetcher)).status)) throw upstream();
   return "ended";

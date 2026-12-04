@@ -39,6 +39,8 @@ import {
   stripeMode,
   verifyStripeSignature,
   webhookProofId,
+  priceSettled,
+  type SubscriptionState,
   PROOF_SESSION_PURPOSE,
   type BillingChange,
   type BillingConfig,
@@ -314,13 +316,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   const accessNow = async () => {
     const subscription = await fetchSubscription(config, subscriptionId);
     const sold = session && subscription.priceId === session.price_id ? session.plan : await retiredPlan(db, subscription.priceId);
-    // While a Checkout first links, a price change whose charge hasn't settled (past_due)
-    // grants only the plan this Checkout paid for; the change applies once Stripe shows it
-    // paid (active), through the subscription's own events. A replay of an already linked
-    // session reconciles against the subscription like any other event.
-    const unsettledChange =
-      session !== null && !session.completed_at && subscription.status === "past_due" && subscription.priceId !== session.price_id;
-    const access = unsettledChange ? { plan: session.plan, ended: false } : accessFor(config, subscription, sold);
+    const access = accessFor(config, subscription, sold);
     if (!access && ["active", "trialing", "past_due"].includes(subscription.status)) {
       console.error({ code: "billing_unmapped_price", priceId: subscription.priceId });
     }
@@ -334,6 +330,21 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   const revisionOf = () => db.prepare("SELECT revision FROM accounts WHERE id = ?").bind(accountId).first<number>("revision");
   const ATTEMPTS = 4;
   const busy = () => new HttpError(503, "billing_busy", "Billing is changing for this account; retry");
+
+  /**
+   * The one entitlement rule, for the first link and every later event alike. `settled` is
+   * the plan already paid for: the Checkout's plan when it first links, afterwards the
+   * account's plan. A downgrade, the same plan or an ended subscription applies as Stripe
+   * shows it. A higher plan applies only once Stripe has collected payment for its price
+   * (active, latest invoice paid and billing that price): never while past_due or trialing,
+   * nor for a change Stripe hasn't invoiced yet (a proration deferred to renewal).
+   */
+  const entitled = async (settled: string, subscription: SubscriptionState, access: { plan: PlanId; ended: boolean }): Promise<PlanId> => {
+    if (access.ended || !isUpgrade(settled, access.plan)) return access.plan;
+    if (subscription.status === "active" && (await priceSettled(config, subscription))) return access.plan;
+    console.warn({ code: "billing_upgrade_unsettled", subscriptionId, status: subscription.status });
+    return settled as PlanId;
+  };
 
   /**
    * Writes Stripe's current state to the account that holds this subscription. It always
@@ -358,11 +369,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         if (bumped.meta.changes === 1 || (await revisionOf()) === row.revision) return "no_access_change";
         continue;
       }
-      // past_due keeps the last paid entitlement: it never upgrades (an upgrade whose charge
-      // hasn't settled waits until Stripe shows the subscription active), though a
-      // downgrade or the same plan still applies, and dunning keeps the plan already paid.
-      const plan =
-        subscription.status === "past_due" && !access.ended && isUpgrade(row.plan, access.plan) ? (row.plan as PlanId) : access.plan;
+      const plan = await entitled(row.plan, subscription, access);
       const result = await db
         .prepare(
           `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
@@ -401,7 +408,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         // A paid session always links its subscription, even when the price changed since
         // (or the state grants nothing yet), so later subscription events find the account.
         // The plan is the one the current state grants, else unchanged until it grants one.
-        const grant = access?.plan ?? null;
+        const grant = access ? await entitled(session.plan, subscription, access) : null;
         // The link and the session's completion commit together (one D1 transaction).
         const [linked] = await db.batch([
           db
