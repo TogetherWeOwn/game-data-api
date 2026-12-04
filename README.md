@@ -16,7 +16,7 @@ npm run dev
 
 ## Accounts, keys and limits
 
-The documentation is at `GET /docs` and the full contract is `GET /v1/openapi.json` (OpenAPI 3.1).
+Open `/docs#quick-start` for curl, TypeScript and Python examples. The full contract is `GET /v1/openapi.json` (OpenAPI 3.1). The [TypeScript client](packages/client/README.md) builds from that contract.
 
 - **Keys** look like `gda_test_<id>_<secret><crc>` (`gda_live_` on production). The 16-character id is public and is the key's prefix in listings. The CRC lets the Worker reject typos and random strings without touching D1. Only SHA-256 of the full key is stored, and it is compared in constant time. The secret is returned once on create or rotate. Send it as `Authorization: Bearer <key>` or `X-API-Key`. Query strings are never read.
 - **Lifecycle:** `POST /v1/keys`, `GET /v1/keys`, `POST /v1/keys/{id}/rotate` (the old key works for `graceSeconds`, 24 h by default) and `DELETE /v1/keys/{id}`. An account can have at most 10 active keys, and a rotated key still in its grace period does not count. A key can be rotated only after its own predecessor's grace has ended. Revoking a replacement also ends its predecessor's grace. Every credential change re-checks the calling key and account in the same D1 statement. A revoked or expired key stops working everywhere within 10 seconds, or 30 seconds if the limiter could not be told.

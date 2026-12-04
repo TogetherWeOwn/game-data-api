@@ -3,8 +3,10 @@ import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { globalOpenApiPaths } from "./global/openapi";
 import { offerOpenApiPaths } from "./offers/openapi";
-import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES } from "./images/model";
-import { IMAGE_CLIENT_CACHE_CONTROL } from "./images/route";
+import { ALL_REGIONS } from "./offers/stores";
+import { addOpenApiExamples } from "./openapi-examples";
+import { ADAPTERS } from "./prices/engine";
+import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
@@ -44,12 +46,13 @@ const keyOp = (
   extra: Record<string, unknown> = {},
   okStatus = "200",
   more: Record<string, unknown> = {},
+  metered = true,
 ) => ({
   summary,
   security: [{ apiKey: [] }],
   ...extra,
   responses: {
-    [okStatus]: { description: "Success", headers: limitHeaders, content: jsonContent(okSchema) },
+    [okStatus]: { description: "Success", headers: metered ? limitHeaders : { "X-Request-Id": limitHeaders["X-Request-Id"] }, content: jsonContent(okSchema) },
     ...errorResponses,
     ...more,
   },
@@ -67,13 +70,13 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
   },
 });
 
-const storeParam = { name: "store", in: "path", required: true, schema: { type: "string", enum: ["steam"] } };
-const productIdParam = { name: "productId", in: "path", required: true, schema: { type: "string", pattern: "^[1-9][0-9]{0,9}$" } };
+const storeParam = { name: "store", in: "path", required: true, schema: { type: "string", enum: Object.keys(ADAPTERS) } };
+const productIdParam = { description: "Product identifier in the selected store’s format.", name: "productId", in: "path", required: true, schema: { type: "string", minLength: 1 } };
 const regionParam = (required: boolean) => ({
   name: "region",
   in: "query",
   required,
-  schema: { type: "string", enum: ["us", "gb", "de", "jp", "br", "ca"] },
+  schema: { type: "string", enum: [...ALL_REGIONS].sort() },
 });
 const priceErrors = {
   "400": { description: "Bad region, product id, cursor or limit.", content: jsonContent(ref("Error")) },
@@ -90,8 +93,24 @@ const body = (schema: unknown, required = true) => ({ requestBody: { required, c
 const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
 
+const dateTime = { type: "string", format: "date-time" };
+const nullableDateTime = { type: ["string", "null"], format: "date-time" };
+const priceStatus = { type: "string", enum: ["priced", "no_price", "unavailable", "stale"] };
+const low = {
+  type: ["object", "null"],
+  required: ["finalMinor", "since", "sinceExact"],
+  properties: { finalMinor: { type: "integer" }, since: dateTime, sinceExact: { type: "boolean" } },
+};
+const currentPrice = {
+  status: priceStatus, price: ref("Money"), changedAt: dateTime, checkedAt: dateTime,
+};
+const managementLimit = {
+  ...errorResponses["429"],
+  description: "More than 120 usage or checkout calls per minute for the account (`rate_limited`), or too many key lookups from the same IP (`too_many_auth_attempts`).",
+};
+
 export function openApiDocument() {
-  return {
+  const document = {
     openapi: "3.1.0",
     info: {
       title: "Game Data API",
@@ -112,38 +131,38 @@ export function openApiDocument() {
       },
       schemas: {
         IgdbAttribution: igdbAttributionSchema,
+        Money: {
+          type: ["object", "null"],
+          required: ["currency", "exponent", "initialMinor", "finalMinor", "discountPercent"],
+          properties: {
+            currency: { type: "string" }, exponent: { type: "integer" },
+            initialMinor: { type: ["integer", "null"] }, finalMinor: { type: ["integer", "null"] },
+            discountPercent: { type: ["integer", "null"] },
+          },
+        },
+        Provenance: {
+          type: "object",
+          required: ["store", "storeUrl", "route", "fetchStep", "fetchedAt", "apiSellable", "sourceRef"],
+          properties: {
+            store: { type: "string" },
+            storeUrl: { type: "string", format: "uri", description: "The store's own product page (no affiliate tag)." },
+            route: { type: "string", enum: ["store_api", "scrape", "affiliate_feed"] },
+            fetchStep: { type: "string", enum: ["direct", "home_proxy"] },
+            fetchedAt: dateTime, apiSellable: { type: "boolean" }, sourceRef: { type: "string" },
+          },
+        },
         Price: {
           type: "object",
-          description:
-            "One region. `price` amounts are integers in minor units of `currency` (10^exponent per unit); `price` is null when `status` is `stale` (not confirmed for 72 h), `no_price` or `unavailable`.",
+          description: "A regional price. Amounts are in currency minor units (10^exponent per unit). Price is null for stale, unavailable or no-price offers.",
+          required: ["region", "status", "price", "changedAt", "checkedAt", "lows", "provenance"],
           properties: {
-            region: { type: "string" },
-            status: { type: "string", enum: ["priced", "no_price", "unavailable", "stale"] },
-            price: {
+            region: { type: "string" }, ...currentPrice,
+            lows: {
               type: ["object", "null"],
-              properties: {
-                currency: { type: "string" },
-                exponent: { type: "integer" },
-                initialMinor: { type: "integer" },
-                finalMinor: { type: "integer" },
-                discountPercent: { type: "integer" },
-              },
+              required: ["currency", "trackedSince", "allTime", "months12", "months3"],
+              properties: { currency: { type: "string" }, trackedSince: nullableDateTime, allTime: low, months12: low, months3: low },
             },
-            changedAt: { type: "string", format: "date-time" },
-            checkedAt: { type: "string", format: "date-time" },
-            lows: { type: ["object", "null"] },
-            provenance: {
-              type: "object",
-              properties: {
-                store: { type: "string" },
-                storeUrl: { type: "string", format: "uri", description: "The store's own product page (no affiliate tag)." },
-                route: { type: "string", enum: ["store_api", "scrape", "affiliate_feed"] },
-                fetchStep: { type: "string", enum: ["direct", "home_proxy"] },
-                fetchedAt: { type: "string", format: "date-time" },
-                apiSellable: { type: "boolean" },
-                sourceRef: { type: "string" },
-              },
-            },
+            provenance: ref("Provenance"),
           },
         },
         Error: {
@@ -160,18 +179,26 @@ export function openApiDocument() {
                 help: {
                   type: "string",
                   format: "uri",
-                  description: "Where to fix it, when there is a next step: the docs for a missing, invalid or wrong-environment key, sign-in for a revoked or expired key, the dashboard or pricing page for a Free account past a limit, contact for a paid account past a limit or a suspended account.",
+                  description: "Customer error documentation or a direct link to take the next step, such as key recovery or a plan upgrade.",
                 },
               },
             },
           },
         },
+        CustomerError: {
+          allOf: [ref("Error"), {
+            type: "object",
+            properties: { error: { type: "object", required: ["help"], properties: { help: { type: "string", format: "uri" } } } },
+          }],
+        },
         Limits: {
           type: "object",
+          required: ["requestsPerMinute", "monthlyQuota"],
           properties: { requestsPerMinute: { type: "integer" }, monthlyQuota: { type: "integer" } },
         },
         Plan: {
           type: "object",
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
@@ -182,6 +209,7 @@ export function openApiDocument() {
         },
         Account: {
           type: "object",
+          required: ["id", "name", "email", "plan", "status", "limits", "billing", "createdAt"],
           properties: {
             id: { type: "string" },
             name: { type: "string" },
@@ -189,12 +217,13 @@ export function openApiDocument() {
             plan: { type: "string" },
             status: { type: "string", enum: ["active", "suspended"] },
             limits: ref("Limits"),
-            billing: { type: "object", properties: { customerLinked: { type: "boolean" }, subscriptionActive: { type: "boolean" } } },
+            billing: { type: "object", required: ["customerLinked", "subscriptionActive"], properties: { customerLinked: { type: "boolean" }, subscriptionActive: { type: "boolean" } } },
             createdAt: { type: "string", format: "date-time" },
           },
         },
         ApiKey: {
           type: "object",
+          required: ["id", "prefix", "name", "last4", "status", "createdAt", "expiresAt", "revokedAt"],
           properties: {
             id: { type: "string" },
             prefix: { type: "string", description: "Public identifier, safe to log." },
@@ -207,16 +236,18 @@ export function openApiDocument() {
           },
         },
         IssuedApiKey: {
-          allOf: [ref("ApiKey"), { type: "object", properties: { secret: { type: "string", description: "Shown once. Store it now." } } }],
+          allOf: [ref("ApiKey"), { type: "object", required: ["secret"], properties: { secret: { type: "string", description: "Shown once. Store it now." } } }],
         },
         Usage: {
           type: "object",
+          required: ["accountId", "plan", "period", "quota", "rateLimit", "breakdown"],
           properties: {
             accountId: { type: "string" },
             plan: { type: "string" },
             period: { type: "string", examples: ["2026-12"] },
             quota: {
               type: "object",
+              required: ["limit", "used", "reserved", "remaining", "resetsAt"],
               properties: {
                 limit: { type: "integer" },
                 used: { type: "integer", description: "Units charged this month, including `reserved`." },
@@ -228,10 +259,12 @@ export function openApiDocument() {
                 resetsAt: { type: "string", format: "date-time" },
               },
             },
-            rateLimit: ref("Limits"),
+            rateLimit: { type: "object", required: ["requestsPerMinute"], properties: { requestsPerMinute: { type: "integer" } } },
             breakdown: {
               type: "object",
+              required: ["available"],
               description: "Per-route metering from Analytics Engine when `breakdown=true` (lags by about a minute).",
+              properties: { available: { type: "boolean" }, since: dateTime, rows: { type: "array", items: { type: "object", additionalProperties: true } } },
             },
           },
         },
@@ -291,13 +324,23 @@ export function openApiDocument() {
         },
       },
       "/v1/health": {
-        get: { summary: "Service health", responses: { "200": { description: "Healthy" }, "503": { description: "Unhealthy", content: jsonContent(ref("Error")) } } },
+        get: { summary: "Service health", responses: { "200": { description: "Healthy", content: jsonContent({
+          type: "object", required: ["version", "d1Reachable", "catalog", "igdbDump", "prices", "billing"],
+          properties: {
+            version: { type: "string" }, commit: { type: "string" }, d1Reachable: { const: true },
+            catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
+            prices: { type: "object", additionalProperties: true }, billing: { type: "object", additionalProperties: true },
+          },
+        }) }, "503": { description: "Unhealthy", content: jsonContent(ref("Error")) } } },
       },
-      "/v1/openapi.json": { get: { summary: "This document", responses: { "200": { description: "OpenAPI 3.1" } } } },
+      "/v1/openapi.json": { get: { summary: "This document", responses: { "200": { description: "OpenAPI 3.1. The example is abbreviated.", content: jsonContent({
+        type: "object", required: ["openapi", "info", "paths"], additionalProperties: true,
+        properties: { openapi: { type: "string" }, info: { type: "object", additionalProperties: true }, paths: { type: "object", additionalProperties: true } },
+      }) } } } },
       "/v1/plans": {
-        get: { summary: "List plans and their limits", responses: { "200": { description: "Plans", content: jsonContent({ type: "object", properties: { data: { type: "array", items: ref("Plan") } } }) } } },
+        get: { summary: "List plans and their limits", responses: { "200": { description: "Plans", content: jsonContent({ type: "object", required: ["data"], properties: { data: { type: "array", items: ref("Plan") } } }) } } },
       },
-      "/v1/account": { get: keyOp("The calling key's account", { type: "object", properties: { account: ref("Account"), keyId: { type: "string" } } }) },
+      "/v1/account": { get: keyOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
         get: {
           summary: "Exact quota usage this month, with optional per-route metering. Does not spend quota.",
@@ -307,21 +350,17 @@ export function openApiDocument() {
             "200": { description: "Success", headers: { "X-Request-Id": limitHeaders["X-Request-Id"] }, content: jsonContent(ref("Usage")) },
             "401": errorResponses["401"],
             "403": errorResponses["403"],
-            "429": {
-              description: "More than 120 usage reads per minute for the account (`rate_limited`).",
-              headers: { "Retry-After": { schema: { type: "integer" } } },
-              content: jsonContent(ref("Error")),
-            },
+            "429": managementLimit,
             "502": { description: "Analytics Engine readback failed (`analytics_upstream_error`).", content: jsonContent(ref("Error")) },
             "503": { description: "Analytics readback is not configured (`analytics_unavailable`).", content: jsonContent(ref("Error")) },
           },
         },
       },
       "/v1/keys": {
-        get: keyOp("List the account's keys", { type: "object", properties: { data: { type: "array", items: ref("ApiKey") } } }),
+        get: keyOp("List the account's keys", { type: "object", required: ["data"], properties: { data: { type: "array", items: ref("ApiKey") } } }),
         post: keyOp(
           "Create a key (max 10 active; a rotated key in its grace period does not count)",
-          { type: "object", properties: { key: ref("IssuedApiKey") } },
+          { type: "object", required: ["key"], properties: { key: ref("IssuedApiKey") } },
           body({ type: "object", properties: { name: { type: "string", maxLength: 100 } } }, false),
           "201",
           conflict("`key_limit_reached`"),
@@ -330,7 +369,7 @@ export function openApiDocument() {
       "/v1/keys/{keyId}/rotate": {
         post: keyOp(
           "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace.",
-          { type: "object", properties: { key: ref("IssuedApiKey"), previousKey: { type: "object" } } },
+          { type: "object", required: ["key", "previousKey"], properties: { key: ref("IssuedApiKey"), previousKey: { type: "object", required: ["id", "expiresAt"], properties: { id: { type: "string" }, expiresAt: dateTime } } } },
           { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
           "201",
           { ...conflict("`key_revoked`, `key_already_rotated`, `predecessor_in_grace`"), ...notFound },
@@ -339,7 +378,7 @@ export function openApiDocument() {
       "/v1/keys/{keyId}": {
         delete: keyOp(
           "Revoke a key (takes effect everywhere within 10 seconds, 30 if the limiter update fails)",
-          { type: "object", properties: { key: ref("ApiKey") } },
+          { type: "object", required: ["key"], properties: { key: ref("ApiKey") } },
           { parameters: [keyIdParam] },
           "200",
           { ...conflict("`key_revoked`"), ...notFound },
@@ -348,14 +387,15 @@ export function openApiDocument() {
       "/v1/billing/checkout": {
         post: keyOp(
           "Start a Stripe Checkout session for a paid plan (test mode except on production with live keys)",
-          { type: "object", properties: { checkoutUrl: { type: "string" }, sessionId: { type: "string" } } },
+          { type: "object", required: ["checkoutUrl", "sessionId"], properties: { checkoutUrl: { type: "string" }, sessionId: { type: "string" } } },
           body({
             type: "object",
             required: ["plan", "successUrl", "cancelUrl"],
             properties: { plan: { type: "string", enum: ["starter", "pro", "business"] }, successUrl: { type: "string", format: "uri" }, cancelUrl: { type: "string", format: "uri" } },
           }),
           "201",
-          { "503": { description: "Billing is not configured (`billing_unavailable`).", content: jsonContent(ref("Error")) }, ...conflict("`subscription_exists`, `internal_account`") },
+          { "429": managementLimit, ...conflict("`subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`") },
+          false,
         ),
       },
       "/v1/billing/webhook": {
@@ -381,7 +421,10 @@ export function openApiDocument() {
                 title: "Listing",
                 type: "object",
                 required: ["store", "region", "items", "next"],
-                properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } },
+                properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: {
+                  type: "object", required: ["productId", "storeUrl", "status", "price", "changedAt", "checkedAt"],
+                  properties: { productId: { type: "string" }, storeUrl: { type: "string", format: "uri" }, ...currentPrice },
+                } }, next: { type: ["string", "null"] } },
               },
               {
                 title: "Batch lookup (`ids`)",
@@ -435,7 +478,7 @@ export function openApiDocument() {
       "/v1/prices/{store}/{productId}": {
         get: keyOp(
           "A product's current price per region with checked time, all-time / 12-month / 3-month lows and provenance. Amounts are integers in ISO 4217 minor units.",
-          { type: "object", properties: { store: { type: "string" }, productId: { type: "string" }, prices: { type: "array", items: ref("Price") } } },
+          { type: "object", required: ["store", "productId", "prices"], properties: { store: { type: "string" }, productId: { type: "string" }, prices: { type: "array", items: ref("Price") } } },
           { parameters: [storeParam, productIdParam, regionParam(false)] },
           "200",
           priceErrors,
@@ -444,7 +487,16 @@ export function openApiDocument() {
       "/v1/prices/{store}/{productId}/history": {
         get: keyOp(
           "Every recorded price change in one region, newest first (keyset paged with `before`, epoch ms)",
-          { type: "object", properties: { changes: { type: "array", items: { type: "object" } }, next: { type: ["integer", "null"] } } },
+          {
+            type: "object", required: ["store", "productId", "region", "changes", "next"],
+            properties: {
+              store: { type: "string" }, productId: { type: "string" }, region: { type: "string" },
+              changes: { type: "array", items: {
+                type: "object", required: ["observedAt", "status", "price", "provenance"],
+                properties: { observedAt: dateTime, status: priceStatus, price: ref("Money"), provenance: ref("Provenance") },
+              } }, next: { type: ["integer", "null"] },
+            },
+          },
           { parameters: [storeParam, productIdParam, regionParam(true), { name: "before", in: "query", schema: { type: "integer" } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000 } }] },
           "200",
           priceErrors,
@@ -483,7 +535,7 @@ export function openApiDocument() {
       "/v1/catalog/mappings/review/{store}": {
         get: adminOp(
           "Store products left unmapped because their title names several catalog games, with the candidates (keyset paged with `after`)",
-          { type: "object", properties: { data: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } } },
+          { type: "object", required: ["data"], properties: { data: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } } },
           { parameters: [{ name: "store", in: "path", required: true, schema: { type: "string" } }, { name: "after", in: "query", schema: { type: "string" } }] },
         ),
       },
@@ -510,11 +562,13 @@ export function openApiDocument() {
         patch: adminOp("Change plan, status or limit overrides", { type: "object", properties: { account: ref("Account") } }, { parameters: [accountIdParam], ...body({ type: "object" }) }),
       },
       "/v1/admin/accounts/{accountId}/keys": {
-        post: adminOp("Issue a key for an account", { type: "object", properties: { key: ref("IssuedApiKey") } }, { parameters: [accountIdParam] }, "201"),
+        post: adminOp("Issue a key for an account", { type: "object", required: ["key"], properties: { key: ref("IssuedApiKey") } }, { parameters: [accountIdParam] }, "201"),
       },
       "/v1/admin/accounts/{accountId}/keys/{keyId}": {
-        delete: adminOp("Revoke an account's key", { type: "object", properties: { key: ref("ApiKey") } }, { parameters: [accountIdParam, keyIdParam] }),
+        delete: adminOp("Revoke an account's key", { type: "object", required: ["key"], properties: { key: ref("ApiKey") } }, { parameters: [accountIdParam, keyIdParam] }),
       },
     },
   };
+  addOpenApiExamples(document.paths);
+  return document;
 }

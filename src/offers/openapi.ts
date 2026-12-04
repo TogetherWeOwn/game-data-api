@@ -112,7 +112,7 @@ export function offerOpenApiPaths(keyOp: KeyOperation) {
           required: ["sort", "items", "next"],
           properties: {
             sort: text,
-            items: { type: "array", items: { ...offer, properties: { ...offer.properties, gameId: { type: ["string", "null"], format: "uuid" } } } },
+            items: { type: "array", items: { ...offer, required: [...offer.required, "gameId"], properties: { ...offer.properties, gameId: { type: ["string", "null"], format: "uuid" } } } },
             next: { type: ["string", "null"], description: "Pass as `cursor` for the next page; null on the last page." },
           },
         }, {

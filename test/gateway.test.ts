@@ -433,7 +433,7 @@ describe("rate limits and quotas", () => {
     expect(stale.message).toBe("Rate limit reached: this key allows 300 requests a minute per key. Retry after 2 seconds.");
     expect(stale.help).toBe(`${BASE}/pricing`);
     const internal = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "internal", { requestsPerMinute: 3000, monthlyQuota: 10_000_000, quotaResetsAt }, open);
-    expect(internal).toMatchObject({ status: 429, help: undefined });
+    expect(internal).toMatchObject({ status: 429, help: `${BASE}/docs#error-rate_limited` });
     expect(internal.message).toBe("Rate limit reached: the Internal plan allows 3,000 requests a minute per key. Retry after 2 seconds.");
     // Key recovery by email sign-in only where links reach existing accounts.
     expect(denyError({ code: "key_revoked", retryAfterMs: 0 }, "free", free, open)).toMatchObject({ status: 401, code: "api_key_revoked", help: `${BASE}/signup` });
@@ -696,6 +696,20 @@ describe("routing and OpenAPI", () => {
     expect(response.status).toBe(400);
     expect(await errorCode(response)).toBe("invalid_path");
     expect(response.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("returns the same request reference and a recovery link for route validation failures", async () => {
+    const { key } = await createAccount();
+    for (const [path, code] of [
+      ["/v1/prices/steam/1245620?region=xx", "invalid_region"],
+      ["/v1/games/bad-id", "invalid_game_id"],
+      ["/v1/no-such-route", "not_found"],
+    ]) {
+      const response = await call(path, { key });
+      expect(await response.json()).toMatchObject({ error: {
+        code, referenceId: response.headers.get("X-Request-Id"), help: `${BASE}/docs#error-${code}`,
+      } });
+    }
   });
 
   it("documents exactly the routes the Worker serves", async () => {

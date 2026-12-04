@@ -5,7 +5,7 @@ import { importIgdbGames } from "../src/catalog/repository";
 import { router } from "../src/index";
 import { IMAGE_CACHE_CONTROL, imageObjectKey } from "../src/images/mirror";
 import type { IgdbImageSize } from "../src/images/model";
-import { IMAGE_CLIENT_CACHE_CONTROL } from "../src/images/route";
+import { IMAGE_CLIENT_CACHE_CONTROL } from "../src/images/model";
 import { createImageUrlSigner } from "../src/images/signing";
 import { BASE, call, migrate } from "./helpers";
 
