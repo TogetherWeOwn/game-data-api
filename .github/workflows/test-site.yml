@@ -1,0 +1,185 @@
+name: Test site
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Deploy, explicitly delete, or apply the hourly sweep's expiry rules
+        type: choice
+        options: [deploy, delete, sweep]
+        default: deploy
+      key:
+        description: pr<N> or a lowercase alphanumeric row slug (up to 38 characters)
+        required: true
+      sha:
+        description: Exact same-repository PR head SHA, or blank for a row on main
+      pull_request:
+        description: Use this PR head for a row slug (pr<N> keys infer the PR)
+      cleanup_after_smoke:
+        description: Delete after smoke, including for a merged PR
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: deploy-ts-${{ inputs.key }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Resolve approved source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ inputs.key }}
+          PR: ${{ inputs.pull_request }}
+          REQUESTED_SHA: ${{ inputs.sha }}
+          CLEANUP: ${{ inputs.cleanup_after_smoke }}
+        run: |
+          set -euo pipefail
+          [[ "$KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
+          if [[ "$KEY" =~ ^pr([1-9][0-9]*)$ ]]; then
+            [[ -z "$PR" || "$PR" == "${BASH_REMATCH[1]}" ]] || exit 1
+            PR="${BASH_REMATCH[1]}"
+          fi
+          if [[ -n "$PR" ]]; then
+            [[ "$PR" =~ ^[1-9][0-9]{0,9}$ && "$REQUESTED_SHA" =~ ^[a-f0-9]{40}$ ]] || {
+              echo '::error::Specify a valid PR number and its full head SHA'
+              exit 1
+            }
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+              jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" --arg cleanup "$CLEANUP" '
+                .head.repo.full_name == $repo and .head.sha == $sha and .base.ref == "main" and
+                (.state == "open" or (.merged and $cleanup == "true"))' > /dev/null || {
+                  echo "::error::PR #$PR must have that exact head in this repository and target main"
+                  exit 1
+                }
+            echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
+          else
+            [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]] || {
+              echo '::error::A row without a PR uses the workflow main SHA'
+              exit 1
+            }
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build without staging credentials
+        working-directory: source
+        run: bash ../policy/.github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-site-bundle
+          path: ${{ runner.temp }}/test-site-bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    env:
+      SITE_KEY: ${{ inputs.key }}
+      SITE_SHA: ${{ needs.build.outputs.sha }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: test-site-bundle
+          path: ${{ runner.temp }}/test-site-bundle
+      - name: Apply migrations and deploy the isolated Worker
+        id: deploy
+        env:
+          ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
+          IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}
+          IGDB_IMAGE_SIGNING_KEY: ${{ secrets.IGDB_IMAGE_SIGNING_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+          STRIPE_PRICE_PRO: ${{ secrets.STRIPE_PRICE_PRO }}
+          STRIPE_PRICE_BUSINESS: ${{ secrets.STRIPE_PRICE_BUSINESS }}
+          INGEST_TICKET_SECRET: ${{ secrets.INGEST_TICKET_SECRET }}
+          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
+          INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
+          INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
+          INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
+          INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
+          INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}
+          INGEST_KEY_NUUVEM: ${{ secrets.INGEST_KEY_NUUVEM }}
+          INGEST_KEY_NEWEGG: ${{ secrets.INGEST_KEY_NEWEGG }}
+          INGEST_KEY_MACGAMESTORE: ${{ secrets.INGEST_KEY_MACGAMESTORE }}
+          INGEST_KEY_WINGAMESTORE: ${{ secrets.INGEST_KEY_WINGAMESTORE }}
+          INGEST_KEY_GAMERSGATE: ${{ secrets.INGEST_KEY_GAMERSGATE }}
+          INGEST_KEY_GAMEBILLET: ${{ secrets.INGEST_KEY_GAMEBILLET }}
+          INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
+          INGEST_KEY_FIREFLOWER: ${{ secrets.INGEST_KEY_FIREFLOWER }}
+          INGEST_KEY_PLAYSUM: ${{ secrets.INGEST_KEY_PLAYSUM }}
+          INGEST_KEY_ROCKSTAR: ${{ secrets.INGEST_KEY_ROCKSTAR }}
+          INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
+        run: bash .github/scripts/test-site-deploy.sh "$SITE_KEY" "$SITE_SHA" "$RUNNER_TEMP/test-site-bundle"
+      - name: Verify the exact head on workers.dev
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+        run: bash .github/scripts/test-site-smoke.sh "$SITE_URL" "$SITE_SHA"
+      - name: Delete the site after the proof
+        if: always() && inputs.cleanup_after_smoke && steps.deploy.outputs.url != ''
+        run: python3 .github/scripts/test_site_sweep.py --project game-data-api --apply --only "ts-game-data-api-$SITE_KEY" --delete
+
+  delete:
+    if: github.ref == 'refs/heads/main' && (inputs.operation == 'delete' || inputs.operation == 'sweep')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: staging
+      deployment: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      GITHUB_TOKEN: ${{ github.token }}
+      SITE_KEY: ${{ inputs.key }}
+      OPERATION: ${{ inputs.operation }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Delete and verify Cloudflare resources
+        run: |
+          [[ "$SITE_KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
+          args=(--project game-data-api --apply --only "ts-game-data-api-$SITE_KEY")
+          if [[ "$OPERATION" == delete ]]; then args+=(--delete); fi
+          python3 .github/scripts/test_site_sweep.py "${args[@]}"

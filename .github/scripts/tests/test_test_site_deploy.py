@@ -1,0 +1,57 @@
+from pathlib import Path
+import unittest
+
+from test_site_deploy import provision, worker_config
+
+
+class StubCloudflare:
+    a, t = "account", "token"
+
+    def __init__(self, resources=None):
+        self.resources = resources or {}
+        self.writes = []
+
+    def get_all(self, path):
+        return self.resources.get(path, [])
+
+    def http(self, method, url, token, body):
+        self.writes.append((method, url, body))
+        return 200, {"result": {**body, "uuid": "db", "queue_id": "queue", "id": "kv"}}
+
+
+class ProvisionTests(unittest.TestCase):
+    def test_limit_is_checked_before_creating_any_resources(self):
+        cf = StubCloudflare({"storage/kv/namespaces": [{"title": f"other-{i}"} for i in range(1000)]})
+        with self.assertRaisesRegex(RuntimeError, r"1000/1000.*\$0.10/month"):
+            provision(cf, "pr42")
+        self.assertEqual(cf.writes, [])
+
+    def test_provision_isolated_names_and_bucket_expiry(self):
+        cf = StubCloudflare()
+        self.assertEqual(provision(cf, "pr42"), {"db": "db", "data": "ts-game-data-api-pr42-data",
+                                                "refresh": "queue", "kv": "kv"})
+        self.assertEqual([body for method, _, body in cf.writes if method == "POST"], [
+            {"name": "ts-game-data-api-pr42-db"},
+            {"name": "ts-game-data-api-pr42-data"},
+            {"queue_name": "ts-game-data-api-pr42-refresh"},
+            {"title": "ts-game-data-api-pr42-kv"},
+        ])
+        self.assertEqual(cf.writes[-1][2]["rules"][0]["deleteObjectsTransition"]["condition"]["maxAge"], 604800)
+
+    def test_worker_config_forbids_shared_services_and_crons(self):
+        resources = {"db": "private-db", "kv": "private-kv"}
+        bundle = Path("/tmp/bundle")
+        config = worker_config("pr42", "a" * 40, bundle, resources)
+        other = worker_config("pr43", "b" * 40, bundle, resources)
+        self.assertEqual(config["name"], "ts-game-data-api-pr42-api")
+        self.assertTrue(config["workers_dev"])
+        self.assertFalse(config["preview_urls"])
+        self.assertEqual(config["routes"], [])
+        self.assertEqual(config["triggers"], {"crons": []})
+        self.assertNotIn("ai", config)
+        self.assertNotIn("analytics_engine_datasets", config)
+        self.assertNotIn("send_email", config)
+        self.assertEqual(config["d1_databases"][0]["database_id"], "private-db")
+        self.assertEqual(config["kv_namespaces"][0]["id"], "private-kv")
+        self.assertEqual(config["vars"]["KEY_ENV"], "test")
+        self.assertNotEqual(config["ratelimits"], other["ratelimits"])
