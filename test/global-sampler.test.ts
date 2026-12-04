@@ -768,7 +768,7 @@ describe("Global blend and Twitch", () => {
       expect(await budget(() => blendRising(counted, snaps, window, 50))).toBeLessThan(60);
       expect(await blendRising(env.DB, snaps, window, 50)).toHaveLength(50);
     }
-    expect(await budget(() => blendOfGame(counted, snaps, games[0].game_id))).toBeLessThan(5);
+    expect(await budget(() => blendOfGame(counted, t0, games[0].game_id))).toBeLessThan(5);
   }, 30_000);
 
 
@@ -785,8 +785,7 @@ describe("Global blend and Twitch", () => {
     await env.DB.prepare(`INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score)
       VALUES (?1, 1, ?2, ?3, 41, 55), (?1, 2, 'steam:1', NULL, 1, 5)`).bind(hour - DAY_MS, `game:${link.store_game_id}`, link.store_game_id).run();
     await writeSnapshot(hour, [{ rank: 1, subject: `game:${link.game_id}`, game_id: link.game_id, steam_appid: 41, score: 50 }]);
-    const snaps = (await snapshots(env.DB, t0))!;
-    expect(await blendOfGame(env.DB, snaps, link.game_id)).toMatchObject({ rank_change_24h: 0, score_change_24h: -5 });
+    expect(await blendOfGame(env.DB, t0, link.game_id)).toMatchObject({ rank_change_24h: 0, score_change_24h: -5 });
   });
 
   it("compares a game with several Steam apps against its best earlier entry", async () => {
@@ -802,8 +801,7 @@ describe("Global blend and Twitch", () => {
         VALUES (?1, 1, 'steam:51', NULL, 51, 55), (?1, 2, 'steam:52', NULL, 52, 20), (?1, 3, 'steam:1', NULL, 1, 5)`).bind(hour - DAY_MS),
     ]);
     await writeSnapshot(hour, [{ rank: 1, subject: `game:${gameId}`, game_id: gameId, steam_appid: 52, score: 40 }]);
-    const snaps = (await snapshots(env.DB, t0))!;
-    expect(await blendOfGame(env.DB, snaps, gameId)).toMatchObject({ rank_change_24h: 0, score_change_24h: -15 });
+    expect(await blendOfGame(env.DB, t0, gameId)).toMatchObject({ rank_change_24h: 0, score_change_24h: -15 });
   });
 
   it("compares with the best earlier rank across a game's own ID and its newly linked Steam app", async () => {
@@ -822,7 +820,7 @@ describe("Global blend and Twitch", () => {
     ]);
     await writeSnapshot(hour, [{ rank: 1, subject: `game:${gameId}`, game_id: gameId, steam_appid: 61, score: 70 }]);
     const snaps = (await snapshots(env.DB, t0))!;
-    expect(await blendOfGame(env.DB, snaps, gameId)).toMatchObject({ rank_change_24h: 0, score_change_24h: -15 });
+    expect(await blendOfGame(env.DB, t0, gameId)).toMatchObject({ rank_change_24h: 0, score_change_24h: -15 });
     expect(await blendRising(env.DB, snaps, "24h", 10)).toEqual([]);
   });
 

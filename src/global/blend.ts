@@ -125,7 +125,8 @@ export async function snapshotBlend(db: D1Database, clock: () => number, at: num
       `).bind(now - RANK_FRESH_MS, STEAM_POOL),
       db.prepare(`
         SELECT p.popularity_type, p.rank, ids.game_id FROM global_igdb_popularity AS p
-        JOIN game_external_ids AS ids ON ids.provider = 'igdb' AND ids.external_id = CAST(p.igdb_id AS TEXT)
+        -- Scan the bounded popularity pool and seek each mapping by its primary key.
+        CROSS JOIN game_external_ids AS ids ON ids.provider = 'igdb' AND ids.external_id = CAST(p.igdb_id AS TEXT)
         WHERE p.updated_at >= ?1 AND p.rank <= ?2
       `).bind(now - IGDB_FRESH_MS, IGDB_POOL),
     ]);
@@ -293,10 +294,12 @@ function view(row: ChangeRow): BlendView {
   };
 }
 
-export async function blendOfGame(db: D1Database, s: Snapshots, gameId: string): Promise<BlendView | null> {
-  const row = await db.prepare(`SELECT ${COLUMNS} FROM global_blend WHERE subject = ?1 AND at = ?2`)
-    .bind(`game:${gameId}`, s.at).first<ChangeRow>();
-  return row ? view(row) : null;
+export async function blendOfGame(db: D1Database, now: number, gameId: string): Promise<(BlendView & { as_of: string }) | null> {
+  const row = await db.prepare(`
+    SELECT at, ${COLUMNS} FROM global_blend
+    WHERE subject = ?1 AND at = (SELECT max(at) FROM global_blend) AND at >= ?2
+  `).bind(`game:${gameId}`, now - BLEND_FRESH_MS).first<ChangeRow & { at: number }>();
+  return row ? { ...view(row), as_of: new Date(row.at).toISOString() } : null;
 }
 
 /** Ranks in a snapshot run 1..n without gaps, so a page starts by rank. */

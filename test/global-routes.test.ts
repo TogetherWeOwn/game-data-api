@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
 import { snapshotWrites } from "../src/global/blend";
+import { rankOfApps } from "../src/global/read";
+import { RANK_FRESH_MS } from "../src/global/sampler";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { admin, call, createAccount, migrate } from "./helpers";
 
@@ -241,4 +243,14 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
     };
     expect(legacy.data).toMatchObject({ compared_to: null, entries: [] });
   }
+});
+
+it("keeps the better app, tie order, and Steam sample cutoff in the per-game rank", async () => {
+  const cutoff = now - RANK_FRESH_MS;
+  await env.DB.prepare(`INSERT INTO global_app (appid, peak_24h, sampled_at) VALUES
+    (100, 5000, ?1), (200, 4000, ?2), (300, 4000, ?2), (350, 4000, ?2), (400, 3900, ?2)
+  `).bind(cutoff - 1, cutoff).run();
+  const ranked = await rankOfApps(env.DB, [400, 300, 350, 100, 900], now);
+  expect(ranked).toMatchObject({ rank: 2, row: { appid: 300 } });
+  expect(await rankOfApps(env.DB, [100, 900], now)).toBeNull();
 });
