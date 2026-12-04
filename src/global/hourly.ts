@@ -45,10 +45,24 @@ async function retryLater(db: D1Database, name: string, now: number): Promise<vo
 }
 
 /**
+ * Re-ranks tracked apps once per hour. The scan is skipped outright when `gate` is already recorded
+ * (a constant condition SQLite checks before reading global_app), and the gate is recorded in the
+ * same transaction, so overlapping deliveries never both scan.
+ */
+async function retierOnce(db: D1Database, now: number, hour: number): Promise<number> {
+  const gate = `global.retier:${hour}`;
+  const results = await db.batch([
+    retierStatement(db, now, gate),
+    db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(gate, hour + HOUR_MS),
+  ]);
+  return written(results);
+}
+
+/**
  * Re-ranks tracked apps into tiers by 24 h peak. Only apps whose tier changes are written; a
  * promoted app becomes due at once so it is sampled at its new rate from the next slot.
  */
-export function retierStatement(db: D1Database, now: number): D1PreparedStatement {
+export function retierStatement(db: D1Database, now: number, gate = ""): D1PreparedStatement {
   return db.prepare(`
     UPDATE global_app SET tier = ranked.tier,
       due_at = CASE WHEN ranked.tier < global_app.tier THEN min(global_app.due_at, ?1) ELSE global_app.due_at END
@@ -58,10 +72,13 @@ export function retierStatement(db: D1Database, now: number): D1PreparedStatemen
         WHEN row_number() OVER (ORDER BY ranked DESC, peak_24h DESC, appid) <= ?2 THEN 1
         WHEN row_number() OVER (ORDER BY ranked DESC, peak_24h DESC, appid) <= ?3 THEN 2
         ELSE 3 END AS tier
-      FROM (SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app)
+      FROM (
+        SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app
+        WHERE NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?5)
+      )
     ) AS ranked
     WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
-  `).bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS);
+  `).bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS, gate);
 }
 
 async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, counters: Counters): Promise<void> {
@@ -179,19 +196,25 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
   // At most one Twitch read per clock hour, failed reads included; a failure waits for the next hour.
   if (!(await acquireLease(env.DB, `global.twitch:${hour}`, now, 2 * HOUR_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
+  // Checked again right before the first Helix call: a delivery that reaches it after its hour has
+  // ended leaves the read to the next hour's own message.
+  if (hourOf(deps.now()) !== hour) return;
   try {
     const result = await readTwitch(client);
     const rows = JSON.stringify(result);
+    // A read never replaces one that started later, so an older run finishing last can't win.
+    const newer = "EXISTS (SELECT 1 FROM global_twitch WHERE updated_at > ?2)";
     const results = await env.DB.batch([
-      env.DB.prepare("DELETE FROM global_twitch WHERE twitch_game_id NOT IN (SELECT value->>'twitch_game_id' FROM json_each(?1))")
-        .bind(rows),
+      env.DB.prepare(`
+        DELETE FROM global_twitch WHERE twitch_game_id NOT IN (SELECT value->>'twitch_game_id' FROM json_each(?1)) AND NOT ${newer}
+      `).bind(rows, now),
       env.DB.prepare(`
         INSERT INTO global_twitch (twitch_game_id, igdb_id, rank, viewers, channels, updated_at)
-        SELECT value->>'twitch_game_id', value->>'igdb_id', value->>'rank', value->>'viewers', value->>'channels', ?1
-        FROM json_each(?2) WHERE true
+        SELECT value->>'twitch_game_id', value->>'igdb_id', value->>'rank', value->>'viewers', value->>'channels', ?2
+        FROM json_each(?1) WHERE NOT ${newer}
         ON CONFLICT (twitch_game_id) DO UPDATE SET igdb_id = excluded.igdb_id, rank = excluded.rank,
           viewers = excluded.viewers, channels = excluded.channels, updated_at = excluded.updated_at
-      `).bind(now, rows),
+      `).bind(rows, now),
     ]);
     counters.rows_written += written(results);
   } finally {
@@ -222,7 +245,7 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
     env.DB.prepare("DELETE FROM global_chunk WHERE slot < ?").bind(now - DAY_MS),
     // Old day leases of this job family are no longer needed.
     env.DB.prepare(
-      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%') AND leased_until < ?",
+      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%' OR name LIKE 'global.retier:%') AND leased_until < ?",
     ).bind(now - DAY_MS),
   ]);
   counters.rows_written = (counters.rows_written ?? 0) + 1 + written(results);
@@ -274,8 +297,7 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Parti
   await step("igdb", () => refreshIgdb(env, deps, counters));
   await step("twitch", () => refreshTwitch(env, deps, hour, counters));
   await step("retier", async () => {
-    const result = await retierStatement(env.DB, now).run();
-    counters.rows_written = (counters.rows_written ?? 0) + (result.meta.rows_written ?? 0);
+    counters.rows_written = (counters.rows_written ?? 0) + await retierOnce(env.DB, now, hour);
   });
   await step("ranks", () => snapshotRanks(env, day, now, counters));
   // The blend reads its inputs at its own clock, into the hour this message is for.

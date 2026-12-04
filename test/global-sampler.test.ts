@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
-import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, snapshots, sourceScore } from "../src/global/blend";
+import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, priorChanges, snapshots, sourceScore } from "../src/global/blend";
 import { runHourly as runHourlyMessage, type HourlyDeps, type HourlyMessage } from "../src/global/hourly";
 import { trendOf } from "../src/global/read";
 import {
@@ -520,6 +520,16 @@ describe("queue dispatch", () => {
   });
 });
 
+/** Writes a current snapshot the way the hourly job does, with its changes worked out. */
+async function writeSnapshot(at: number, entries: Parameters<typeof priorChanges>[2]) {
+  const changes = await priorChanges(env.DB, at, entries);
+  await env.DB.batch(entries.map((entry, index) => env.DB.prepare(`
+    INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(at, entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
+    changes[index].rank_24h, changes[index].score_24h, changes[index].rank_7d, changes[index].score_7d)));
+}
+
 describe("Global blend and Twitch", () => {
   it("scores each source by log rank and blends with fixed weights", () => {
     expect(sourceScore(1, 500)).toBe(100);
@@ -636,16 +646,52 @@ describe("Global blend and Twitch", () => {
     }
   }, 40_000); // Helix requests are paced one a second.
 
-  it("keeps chart queries to point lookups on earlier snapshots (mapped games)", async () => {
+  it("keeps the hourly change work and chart reads small (real catalog mappings)", async () => {
+    // 1,000 catalog games, each with a Steam app that ranked under its bare Steam ID a day and a week ago.
+    await importStoreGames(env.DB, "steam", Array.from({ length: 1000 }, (_, i) => ({ external_id: String(90_001 + i), name: `Budget ${i}` })));
+    const games = await env.DB.prepare("SELECT external_id, game_id FROM game_external_ids WHERE provider = 'steam' AND external_id >= '90001' AND external_id <= '91000'")
+      .all<{ external_id: string; game_id: string }>().then((result) => result.results);
+    expect(games).toHaveLength(1000);
     const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
-    for (const at of [hour, hour - DAY_MS, hour - 7 * DAY_MS]) {
+    for (const [at, step] of [[hour - DAY_MS, 13], [hour - 7 * DAY_MS, 17]] as const) {
       await env.DB.prepare(`
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
         INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score)
-        SELECT ?1, i, 'game:g' || ((i * ?2) % 1000 + 1), 'g' || ((i * ?2) % 1000 + 1), (i * ?2) % 1000 + 1, 100.0 - i / 10.0 FROM n
-      `).bind(at, at === hour ? 7 : 13).run();
+        SELECT ?1, i, 'steam:' || (90001 + (i * CAST(?2 AS INTEGER)) % 1000), NULL, 90001 + (i * CAST(?2 AS INTEGER)) % 1000, 100.0 - i / 10.0 FROM n
+      `).bind(at, step).run();
     }
     let read = 0;
+    const budget = async (work: () => Promise<unknown>) => {
+      read = 0;
+      await work();
+      return read;
+    };
+    const batchCounted = new Proxy(env.DB, {
+      get(target, key) {
+        if (key === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            const results = await target.batch(statements);
+            for (const result of results) read += result.meta.rows_read ?? 0;
+            return results;
+          };
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const entries = games.map((game, i) => ({
+      rank: i + 1, subject: `game:${game.game_id}`, game_id: game.game_id, steam_appid: Number(game.external_id), score: 99 - i / 20,
+    }));
+    let changes: Awaited<ReturnType<typeof priorChanges>> = [];
+    // Once an hour, at write time: measured 4,004 rows.
+    expect(await budget(async () => { changes = await priorChanges(batchCounted, hour, entries); })).toBeLessThan(6_000);
+    expect(changes.every((change) => change.rank_24h !== null && change.rank_7d !== null)).toBe(true);
+    await env.DB.batch(entries.map((entry, i) => env.DB.prepare(`
+      INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(hour, entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
+      changes[i].rank_24h, changes[i].score_24h, changes[i].rank_7d, changes[i].score_7d)));
+
     const counted = new Proxy(env.DB, {
       get(target, key) {
         if (key !== "prepare") return Reflect.get(target, key, target);
@@ -653,11 +699,11 @@ describe("Global blend and Twitch", () => {
           const wrap = (statement: D1PreparedStatement): D1PreparedStatement => new Proxy(statement, {
             get(inner, name) {
               if (name === "bind") return (...values: unknown[]) => wrap(inner.bind(...values));
-              if (name === "all") {
-                return async () => {
+              if (name === "all" || name === "first") {
+                return async (...args: unknown[]) => {
                   const result = await inner.all();
                   read += result.meta.rows_read ?? 0;
-                  return result;
+                  return name === "all" ? result : (result.results[0] ?? null) && (args[0] ? (result.results[0] as Record<string, unknown>)[args[0] as string] : result.results[0]);
                 };
               }
               const value = Reflect.get(inner, name, inner);
@@ -670,19 +716,15 @@ describe("Global blend and Twitch", () => {
     }) as D1Database;
     const snaps = (await snapshots(env.DB, t0))!;
     expect(snaps).toEqual({ at: hour, at_24h: hour - DAY_MS, at_7d: hour - 7 * DAY_MS });
-    const budget = async (work: () => Promise<unknown>) => {
-      read = 0;
-      await work();
-      return read;
-    };
-    // Measured: 350, 7 and ~5,850: every row looks up its best earlier rank across its identities,
-    // and rising has to look at every current row once (precomputing rising lists is issue #88).
-    expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(500);
-    expect(await budget(() => blendTop(counted, snaps, 1, 999))).toBeLessThan(20);
-    expect(await budget(() => blendRising(counted, snaps, "24h", 50))).toBeLessThan(6_500);
-    expect(await budget(() => blendRising(counted, snaps, "7d", 50))).toBeLessThan(6_500);
-    expect(await budget(() => blendOfGame(counted, snaps, "00000000-0000-4000-8000-000000000000"))).toBeLessThan(50);
-  });
+    // Per request, no history is joined. Measured: page 50, deepest page 1, rising 1,740 (one pass over
+    // the snapshot; it was 12,447 when changes were joined at read time), one game 1.
+    expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(80);
+    expect(await budget(() => blendTop(counted, snaps, 1, 999))).toBeLessThan(10);
+    expect(await budget(() => blendRising(counted, snaps, "24h", 50))).toBeLessThan(2_500);
+    expect(await budget(() => blendRising(counted, snaps, "7d", 50))).toBeLessThan(2_500);
+    expect(await budget(() => blendOfGame(counted, snaps, games[0].game_id))).toBeLessThan(5);
+  }, 30_000);
+
 
   it("continues a game's history under the store game the catalog merged into it", async () => {
     await importStoreGames(env.DB, "steam", [{ external_id: "41", name: "Merged Later" }]);
@@ -694,13 +736,9 @@ describe("Global blend and Twitch", () => {
       .first<{ game_id: string; store_game_id: string }>())!;
     expect(link.store_game_id).not.toBe(link.game_id);
     const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
-    const row = (at: number, rank: number, subject: string, gameId: string | null, score: number) =>
-      env.DB.prepare("INSERT INTO global_blend VALUES (?, ?, ?, ?, 41, ?)").bind(at, rank, subject, gameId, score);
-    await env.DB.batch([
-      row(hour, 1, `game:${link.game_id}`, link.game_id, 50),
-      row(hour - DAY_MS, 1, `game:${link.store_game_id}`, link.store_game_id, 55),
-      row(hour - DAY_MS, 2, "steam:1", null, 5),
-    ]);
+    await env.DB.prepare(`INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score)
+      VALUES (?1, 1, ?2, ?3, 41, 55), (?1, 2, 'steam:1', NULL, 1, 5)`).bind(hour - DAY_MS, `game:${link.store_game_id}`, link.store_game_id).run();
+    await writeSnapshot(hour, [{ rank: 1, subject: `game:${link.game_id}`, game_id: link.game_id, steam_appid: 41, score: 50 }]);
     const snaps = (await snapshots(env.DB, t0))!;
     expect(await blendOfGame(env.DB, snaps, link.game_id)).toMatchObject({ rank_change_24h: 0, score_change_24h: -5 });
   });
@@ -714,10 +752,10 @@ describe("Global blend and Twitch", () => {
     const gameId = (await env.DB.prepare("SELECT game_id FROM game_external_ids WHERE provider = 'igdb' AND external_id = '5100'").first<string>("game_id"))!;
     const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO global_blend VALUES (?, 1, ?, ?, 52, 40)").bind(hour, `game:${gameId}`, gameId),
-      env.DB.prepare(`INSERT INTO global_blend VALUES (?1, 1, 'steam:51', NULL, 51, 55), (?1, 2, 'steam:52', NULL, 52, 20),
-        (?1, 3, 'steam:1', NULL, 1, 5)`).bind(hour - DAY_MS),
+      env.DB.prepare(`INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score)
+        VALUES (?1, 1, 'steam:51', NULL, 51, 55), (?1, 2, 'steam:52', NULL, 52, 20), (?1, 3, 'steam:1', NULL, 1, 5)`).bind(hour - DAY_MS),
     ]);
+    await writeSnapshot(hour, [{ rank: 1, subject: `game:${gameId}`, game_id: gameId, steam_appid: 52, score: 40 }]);
     const snaps = (await snapshots(env.DB, t0))!;
     expect(await blendOfGame(env.DB, snaps, gameId)).toMatchObject({ rank_change_24h: 0, score_change_24h: -15 });
   });
@@ -731,11 +769,12 @@ describe("Global blend and Twitch", () => {
     const gameId = (await env.DB.prepare("SELECT game_id FROM game_external_ids WHERE provider = 'igdb' AND external_id = '6100'").first<string>("game_id"))!;
     const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO global_blend VALUES (?, 1, ?, ?, 61, 70)").bind(hour, `game:${gameId}`, gameId),
       // Earlier, the game's own ID held only an IGDB-driven 20 while its Steam app ranked on its own at 85.
-      env.DB.prepare("INSERT INTO global_blend VALUES (?1, 1, 'steam:61', NULL, 61, 85), (?1, 2, ?2, ?3, NULL, 20), (?1, 3, 'steam:1', NULL, 1, 5)")
+      env.DB.prepare(`INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score)
+        VALUES (?1, 1, 'steam:61', NULL, 61, 85), (?1, 2, ?2, ?3, NULL, 20), (?1, 3, 'steam:1', NULL, 1, 5)`)
         .bind(hour - DAY_MS, `game:${gameId}`, gameId),
     ]);
+    await writeSnapshot(hour, [{ rank: 1, subject: `game:${gameId}`, game_id: gameId, steam_appid: 61, score: 70 }]);
     const snaps = (await snapshots(env.DB, t0))!;
     expect(await blendOfGame(env.DB, snaps, gameId)).toMatchObject({ rank_change_24h: 0, score_change_24h: -15 });
     expect(await blendRising(env.DB, snaps, "24h", 10)).toEqual([]);
@@ -779,6 +818,31 @@ describe("Global blend and Twitch", () => {
     await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1").run();
   }, 20_000);
 
+  it("never scans for tiers twice in an hour, even across overlapping deliveries", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
+    // Another delivery already committed this hour's retier gate; this one's step marker read was stale.
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${t0}`, t0 + HOUR_MS).run();
+    await runHourly(env, deps(steam({}), t0 + 10 * 60_000));
+    expect(await app(9)).toMatchObject({ tier: 3 });
+    await runHourly(env, deps(steam({}), t0 + HOUR_MS + 7 * 60_000));
+    expect(await app(9)).toMatchObject({ tier: 1 });
+  });
+
+  it("never lets an older Twitch read replace a newer one", async () => {
+    await env.DB.prepare("INSERT INTO global_twitch VALUES ('1', 77, 1, 999, 9, ?)").bind(t0 + 20 * 60_000).run();
+    const twitch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.host === "id.twitch.tv") return token.clone();
+      if (url.host !== "api.twitch.tv") return json([]);
+      if (url.pathname === "/helix/games/top") return json({ data: [{ id: "1", igdb_id: "77" }, { id: "2", igdb_id: "" }] });
+      return json({ data: [{ id: "5", game_id: "1", viewer_count: 3 }], pagination: {} });
+    }) as typeof fetch;
+    // This read started at 10:05, before the committed 10:20 one: it changes nothing.
+    await runHourly(igdbEnv(), { ...deps(steam({}), t0 + 5 * 60_000), igdbFetch: twitch });
+    expect(await env.DB.prepare("SELECT twitch_game_id, viewers, updated_at FROM global_twitch").all().then((result) => result.results))
+      .toEqual([{ twitch_game_id: "1", viewers: 999, updated_at: t0 + 20 * 60_000 }]);
+  }, 20_000);
+
   it("writes one blended snapshot an hour from Steam and IGDB ranks and prunes after 8 days", async () => {
     await importStoreGames(env.DB, "steam", [{ external_id: "31", name: "Blend Steam" }]);
     await importIgdbGames(env.DB, [{
@@ -795,7 +859,7 @@ describe("Global blend and Twitch", () => {
         (31, 1, ?1, 0, 500), (32, 1, ?1, 0, 900), (33, 1, ?2, 0, 99999)`).bind(t0, t0 - 2 * DAY_MS),
       env.DB.prepare(`INSERT INTO global_igdb_popularity VALUES (3100, 3, 1, 1, ?1), (3200, 2, 1, 2, ?1), (3300, 1, 1, 1, ?1),
         (3200, 1, 1, 1, ?2)`).bind(t0, t0 - 4 * DAY_MS),
-      env.DB.prepare("INSERT INTO global_blend VALUES (?, 1, 'steam:1', NULL, 1, 50)").bind(t0 - 9 * DAY_MS),
+      env.DB.prepare("INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score) VALUES (?, 1, 'steam:1', NULL, 1, 50)").bind(t0 - 9 * DAY_MS),
     ]);
     await runHourly(env, deps(steam({})));
     const snapshot = () => env.DB.prepare("SELECT at, rank, subject, game_id, steam_appid, score FROM global_blend WHERE at = ? ORDER BY rank")

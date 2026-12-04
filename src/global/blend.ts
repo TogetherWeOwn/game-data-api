@@ -129,15 +129,19 @@ export async function snapshotBlend(db: D1Database, now: number, at: number, cou
       (steam.results as { appid: number; game_id: string | null }[]).map((row, index) => ({ ...row, rank: index + 1 })),
       igdb.results as unknown as IgdbInput[],
     );
+    const changes = await priorChanges(db, at, entries);
     // An hour with nothing to rank is still complete; only its marker is written.
     const statements: D1PreparedStatement[] = [];
     for (let start = 0; start < entries.length; start += INSERT_CHUNK) {
-      const rows = entries.slice(start, start + INSERT_CHUNK)
-        .map((entry) => [entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score]);
+      const rows = entries.slice(start, start + INSERT_CHUNK).map((entry, index) => {
+        const change = changes[start + index];
+        return [entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
+          change.rank_24h, change.score_24h, change.rank_7d, change.score_7d];
+      });
       statements.push(db.prepare(`
-        INSERT OR IGNORE INTO global_blend (at, rank, subject, game_id, steam_appid, score)
-        SELECT ?1, value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?2)
-        WHERE NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?3)
+        INSERT OR IGNORE INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
+        SELECT ?1, value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, value->>6, value->>7, value->>8
+        FROM json_each(?2) WHERE NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?3)
       `).bind(at, JSON.stringify(rows), done));
     }
     statements.push(db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(done, at + HOUR_MS));
@@ -165,62 +169,82 @@ export interface Snapshots {
   at_7d: number | null;
 }
 
-/** The latest fresh snapshot and the ones nearest before 24 h and 7 days earlier. */
-export async function snapshots(db: D1Database, now: number): Promise<Snapshots | null> {
-  const at = await db.prepare("SELECT max(at) AS at FROM global_blend").first<number | null>("at");
-  if (at === null || at < now - BLEND_FRESH_MS) return null;
+/** The snapshots nearest before 24 h and 7 days ahead of `at`, within PRIOR_SLACK_MS. */
+async function comparisonAts(db: D1Database, at: number): Promise<{ at_24h: number | null; at_7d: number | null }> {
   const before = (target: number) => db.prepare("SELECT max(at) AS at FROM global_blend WHERE at <= ?1 AND at >= ?2")
     .bind(target, target - PRIOR_SLACK_MS);
   const [day, week] = await db.batch<{ at: number | null }>([before(at - 24 * HOUR_MS), before(at - 7 * 24 * HOUR_MS)]);
-  return { at, at_24h: day.results[0]?.at ?? null, at_7d: week.results[0]?.at ?? null };
+  return { at_24h: day.results[0]?.at ?? null, at_7d: week.results[0]?.at ?? null };
 }
 
+/** The latest fresh snapshot and the ones its changes were measured against. */
+export async function snapshots(db: D1Database, now: number): Promise<Snapshots | null> {
+  const at = await db.prepare("SELECT max(at) AS at FROM global_blend").first<number | null>("at");
+  if (at === null || at < now - BLEND_FRESH_MS) return null;
+  return { at, ...await comparisonAts(db, at) };
+}
+
+interface PriorChange { rank_24h: number | null; score_24h: number | null; rank_7d: number | null; score_7d: number | null }
+
 /**
- * Current snapshot rows with their changes. A subject outside an earlier top list has no rank
- * change, and its score change is measured from that list's lowest score: a lower bound.
+ * Each new entry's earlier rank and score, worked out once when the snapshot is written so reads
+ * never join history. An entry's earlier row is its best-ranked one under any identity it had then:
+ * a catalog game counts its own ID, the bare Steam ID of each of its Steam apps (before they were
+ * linked) and each store-created game the catalog merged into it; an unmapped Steam app counts only
+ * itself. With no such row the rank is null and the score is that snapshot's lowest score (a lower
+ * bound for a newcomer); with no comparison snapshot both are null.
  */
-/**
- * The best-ranked earlier row of a subject under any identity it had then. A catalog game counts
- * its own ID, the bare Steam ID of each of its Steam apps (before they were linked) and each
- * store-created game the catalog merged into it; an unmapped Steam app counts only itself. Rank
- * and score are then read from that one row.
- */
-const priorRank = (at: string) => `CASE WHEN c.game_id IS NULL
-  THEN (SELECT rank FROM global_blend WHERE subject = c.subject AND at = ${at})
-  ELSE (
-    SELECT min(h.rank) FROM global_blend AS h WHERE h.at = ${at} AND h.subject IN (
-      SELECT c.subject
-      UNION ALL SELECT 'steam:' || ids.external_id FROM game_external_ids AS ids WHERE ids.game_id = c.game_id AND ids.provider = 'steam'
-      UNION ALL SELECT 'game:' || ids.store_game_id FROM game_external_ids AS ids
-        WHERE ids.game_id = c.game_id AND ids.provider = 'steam' AND ids.store_game_id IS NOT NULL
-    )
-  ) END`;
+export async function priorChanges(db: D1Database, at: number, entries: BlendEntry[]): Promise<PriorChange[]> {
+  if (entries.length === 0) return [];
+  const { at_24h, at_7d } = await comparisonAts(db, at);
+  const gameIds = [...new Set(entries.flatMap((entry) => entry.game_id ?? []))];
+  const snapshotRows = (prior: number | null) => db.prepare("SELECT rank, subject, score FROM global_blend WHERE at = ?").bind(prior ?? -1);
+  const [day, week, mappings] = await db.batch<Record<string, unknown>>([
+    snapshotRows(at_24h),
+    snapshotRows(at_7d),
+    db.prepare(`
+      SELECT game_id, external_id, store_game_id FROM game_external_ids
+      WHERE game_id IN (SELECT value FROM json_each(?1)) AND provider = 'steam'
+    `).bind(JSON.stringify(gameIds)),
+  ]);
+  const aliases = new Map<string, string[]>();
+  for (const row of mappings.results as { game_id: string; external_id: string; store_game_id: string | null }[]) {
+    const list = aliases.get(row.game_id) ?? [];
+    list.push(`steam:${row.external_id}`);
+    if (row.store_game_id && row.store_game_id !== row.game_id) list.push(`game:${row.store_game_id}`);
+    aliases.set(row.game_id, list);
+  }
+  const index = (rows: unknown[]) => {
+    const bySubject = new Map<string, { rank: number; score: number }>();
+    let floor: number | null = null;
+    for (const row of rows as { rank: number; subject: string; score: number }[]) {
+      bySubject.set(row.subject, row);
+      if (floor === null || row.score < floor) floor = row.score;
+    }
+    return { bySubject, floor };
+  };
+  const windows = [index(day.results), index(week.results)];
+  return entries.map((entry) => {
+    const identities = [entry.subject, ...(entry.game_id ? aliases.get(entry.game_id) ?? [] : [])];
+    const [d, w] = windows.map(({ bySubject, floor }, i) => {
+      if ((i === 0 ? at_24h : at_7d) === null) return { rank: null, score: null };
+      let best: { rank: number; score: number } | undefined;
+      for (const identity of identities) {
+        const row = bySubject.get(identity);
+        if (row && (!best || row.rank < best.rank)) best = row;
+      }
+      return best ? { rank: best.rank, score: best.score } : { rank: null, score: floor };
+    });
+    return { rank_24h: d.rank, score_24h: d.score, rank_7d: w.rank, score_7d: w.score };
+  });
+}
 
 type Window = "24h" | "7d";
 
-/** Columns and joins for one window's change, or nulls when that window is not asked for. */
-function windowChange(window: Window, wanted: boolean): { columns: string; joins: string } {
-  const [p, at, suffix] = window === "24h" ? ["p1", "?2", "24h"] : ["p7", "?3", "7d"];
-  if (!wanted) return { columns: `NULL AS rank_${suffix}, NULL AS score_${suffix}`, joins: "" };
-  return {
-    columns: `${p}.rank AS rank_${suffix},
-      coalesce(${p}.score, (SELECT score FROM global_blend WHERE at = ${at} ORDER BY rank DESC LIMIT 1)) AS score_${suffix}`,
-    joins: `
-    LEFT JOIN global_blend AS ${p} ON ${p}.at = ${at} AND ${p}.rank = ${priorRank(at)}`,
-  };
-}
-
-function withChanges(where: string, windows: readonly Window[] = ["24h", "7d"]): string {
-  const day = windowChange("24h", windows.includes("24h"));
-  const week = windowChange("7d", windows.includes("7d"));
-  return `
-    SELECT c.rank, c.subject, c.game_id, c.steam_appid, c.score, ${day.columns}, ${week.columns}
-    FROM global_blend AS c ${day.joins} ${week.joins}
-    WHERE c.at = ?1 ${where}`;
-}
+const COLUMNS = "rank, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d";
 
 interface ChangeRow {
-  rank: number; subject: string; game_id: string | null; steam_appid: number | null; score: number;
+  rank: number; game_id: string | null; steam_appid: number | null; score: number;
   rank_24h: number | null; score_24h: number | null; rank_7d: number | null; score_7d: number | null;
 }
 
@@ -239,34 +263,25 @@ function view(row: ChangeRow): BlendView {
   };
 }
 
-const bindings = (s: Snapshots) => [s.at, s.at_24h ?? -1, s.at_7d ?? -1] as const;
-
 export async function blendOfGame(db: D1Database, s: Snapshots, gameId: string): Promise<BlendView | null> {
-  const { results } = await db.prepare(withChanges("AND c.subject = ?4")).bind(...bindings(s), `game:${gameId}`).all<ChangeRow>();
-  return results[0] ? view(results[0]) : null;
+  const row = await db.prepare(`SELECT ${COLUMNS} FROM global_blend WHERE subject = ?1 AND at = ?2`)
+    .bind(`game:${gameId}`, s.at).first<ChangeRow>();
+  return row ? view(row) : null;
 }
 
+/** Ranks in a snapshot run 1..n without gaps, so a page starts by rank. */
 export async function blendTop(db: D1Database, s: Snapshots, limit: number, offset: number): Promise<BlendView[]> {
-  // Ranks in a snapshot run 1..n without gaps, so the page starts by rank: no skipped rows are joined.
-  const { results } = await db.prepare(`${withChanges("AND c.rank > ?5")} ORDER BY c.rank LIMIT ?4`)
-    .bind(...bindings(s), limit, offset).all<ChangeRow>();
+  const { results } = await db.prepare(`SELECT ${COLUMNS} FROM global_blend WHERE at = ?1 AND rank > ?2 ORDER BY rank LIMIT ?3`)
+    .bind(s.at, offset, limit).all<ChangeRow>();
   return results.map(view);
 }
 
-/** Rising: the largest score gains over the window, then the better current rank. */
-/**
- * Rising: the largest score gains over the window, then the better current rank. Candidates are
- * ranked on that window alone; both windows' changes are then read for the chosen rows only.
- */
+/** Rising: the largest score gains over the window, then the better current rank. One pass over the snapshot. */
 export async function blendRising(db: D1Database, s: Snapshots, window: Window, limit: number): Promise<BlendView[]> {
-  const past = window === "24h" ? "score_24h" : "score_7d";
   if ((window === "24h" ? s.at_24h : s.at_7d) === null) return [];
-  const { results: chosen } = await db.prepare(`
-    SELECT subject FROM (${withChanges("", [window])}) WHERE score > ${past} ORDER BY score - ${past} DESC, rank LIMIT ?4
-  `).bind(...bindings(s), limit).all<{ subject: string }>();
-  if (chosen.length === 0) return [];
-  const { results } = await db.prepare(withChanges("AND c.subject IN (SELECT value FROM json_each(?4))"))
-    .bind(...bindings(s), JSON.stringify(chosen.map((row) => row.subject))).all<ChangeRow>();
-  const order = new Map(chosen.map((row, index) => [row.subject, index]));
-  return results.sort((a, b) => order.get(a.subject)! - order.get(b.subject)!).map(view);
+  const past = window === "24h" ? "score_24h" : "score_7d";
+  const { results } = await db.prepare(`
+    SELECT ${COLUMNS} FROM global_blend WHERE at = ?1 AND score > ${past} ORDER BY score - ${past} DESC, rank LIMIT ?2
+  `).bind(s.at, limit).all<ChangeRow>();
+  return results.map(view);
 }

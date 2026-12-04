@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
+import { priorChanges } from "../src/global/blend";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { admin, call, createAccount, migrate } from "./helpers";
 
@@ -159,10 +160,9 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
   expect((await call("/v1/charts/global-top", { key: freeKey })).status).toBe(404);
   const hour = Math.floor(now / HOUR_MS) * HOUR_MS;
   const row = (at: number, rank: number, subject: string, gameId: string | null, appid: number | null, score: number) =>
-    env.DB.prepare("INSERT INTO global_blend VALUES (?, ?, ?, ?, ?, ?)").bind(at, rank, subject, gameId, appid, score);
+    env.DB.prepare("INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(at, rank, subject, gameId, appid, score);
   await env.DB.batch([
-    row(hour, 1, "steam:570", null, 570, 80), row(hour, 2, `game:${topGame}`, topGame, 730, 60.123),
-    row(hour, 3, `game:${unrankedGame}`, unrankedGame, 999, 10),
     row(hour - DAY_MS, 1, `game:${topGame}`, topGame, 730, 70), row(hour - DAY_MS, 2, "steam:570", null, 570, 65),
     // Before it was linked to a catalog game, app 999 was listed under its Steam ID.
     row(hour - DAY_MS, 3, "steam:999", null, 999, 30),
@@ -171,6 +171,18 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
     row(hour - 7 * DAY_MS - HOUR_MS, 3, "steam:1", null, 1, 5),
     env.DB.prepare("INSERT INTO global_twitch VALUES ('9', 1942, 4, 1234, 7, ?)").bind(now),
   ]);
+  // The current hour is written the way the hourly snapshot writes it, changes included.
+  const current = [
+    { rank: 1, subject: "steam:570", game_id: null, steam_appid: 570, score: 80 },
+    { rank: 2, subject: `game:${topGame}`, game_id: topGame, steam_appid: 730, score: 60.123 },
+    { rank: 3, subject: `game:${unrankedGame}`, game_id: unrankedGame, steam_appid: 999, score: 10 },
+  ];
+  const changes = await priorChanges(env.DB, hour, current);
+  await env.DB.batch(current.map((entry, index) => env.DB.prepare(`
+    INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(hour, entry.rank, entry.subject, entry.game_id, entry.steam_appid, entry.score,
+    changes[index].rank_24h, changes[index].score_24h, changes[index].rank_7d, changes[index].score_7d)));
 
   const body = await (await call(`/v1/games/${topGame}/rank`, { key: freeKey })).json() as { data: Record<string, unknown> };
   expect(body.data.global).toEqual({
