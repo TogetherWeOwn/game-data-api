@@ -83,6 +83,7 @@ describe("public site pages", () => {
     expect(body).toContain("Monthly price shown at checkout");
     expect(body).toContain('href="/signup">Get a free key');
     expect(body).toContain("Try prices, price history, ranks and store ID lookups with 10,000 requests a month");
+    expect(body).toContain("Account, usage, key management and checkout calls are free and share a separate limit of 120 requests per minute per account.");
     expect(body).toContain("Pro and Business include bulk exports.");
     expect(body).toContain('<a href="/docs/mcp">MCP access for AI agents</a>');
     expect(body).toContain("Price-drop webhooks</a> with 5 rules per key and 100 events per key per day");
