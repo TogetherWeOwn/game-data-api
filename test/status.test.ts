@@ -15,6 +15,22 @@ it("keeps the production page and its links dormant until enabled", async () => 
   expect(await (await get("/v1/openapi.json")).json()).toMatchObject({ paths: expect.not.objectContaining({ "/v1/status": expect.anything() }) });
 });
 
+it("reports both status sources unavailable when their reads fail", async () => {
+  const unavailable = {
+    ...env, KEY_ENV: "live", PUBLIC_STATUS: "on", DB: env.UNMIGRATED_DB,
+    DATA: { get: async () => { throw new Error("R2 unavailable"); } } as unknown as R2Bucket,
+  } as const;
+  const get = (path: string) => worker.fetch(new Request(`https://game-data-api.test${path}`), unavailable, createExecutionContext());
+  const json = await get("/v1/status");
+  expect(json.status).toBe(503);
+  expect(await json.json()).toMatchObject({ stores: null, window_start: null, window_end: null });
+  const page = await get("/status");
+  expect(page.status).toBe(503);
+  const body = await page.text();
+  expect(body).toContain("Endpoint measurements are currently unavailable.");
+  expect(body).toContain("Store freshness is currently unavailable.");
+});
+
 it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 15_000 }, async () => {
   await migrate();
   const now = Date.now();
@@ -28,6 +44,11 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
     expect(request.dry).toBe(true);
     expect(request.view).toBe("calculations");
     expect(filters).toContainEqual({ key: "$metadata.service", operation: "eq", value: "game-data-api-staging", type: "string" });
+    if (calculations.length === 1) {
+      for (const value of ["canceled", "responseStreamDisconnected"]) {
+        expect(filters).toContainEqual({ key: "$workers.outcome", operation: "neq", value, type: "string" });
+      }
+    }
     const path = filters.find((filter: { operation: string }) => filter.operation === "regex")?.value;
     if (path === "^/v1/prices/[^/]+$") {
       expect(filters).toContainEqual({ key: "$workers.event.path", operation: "neq", value: "/v1/prices/status", type: "string" });
