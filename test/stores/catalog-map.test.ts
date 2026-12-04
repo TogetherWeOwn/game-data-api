@@ -2,7 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { importStoreGames, resolveExternalGameId } from "../../src/catalog/repository";
-import { NAME_SQL, resolveCatalogGames, SLUG_SQL } from "../../src/stores/catalog-map";
+import { IGDB_SQL, NAME_SQL, resolveCatalogGames, SLUG_SQL, STEAM_SQL } from "../../src/stores/catalog-map";
 import { twoGameTitleSlug } from "../../src/stores/twogame/parse";
 
 const steam = async (id: string) => (await resolveExternalGameId(env.DB, "steam", id))!;
@@ -124,5 +124,24 @@ describe("reseller products to catalog games", () => {
       // An equality SEARCH, never a SCAN of the catalog (even one walking an index).
       for (const detail of games) expect(detail).toMatch(/^SEARCH games USING (COVERING )?INDEX \S+ \((search_name|slug)=\?\)/);
     }
+  });
+
+  it("looks store ids up one primary-key seek per id, not by walking the provider", async () => {
+    for (const sql of [STEAM_SQL, IGDB_SQL]) {
+      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind("[]").all<{ detail: string }>();
+      expect(results.map((row) => row.detail)).toEqual([
+        expect.stringMatching(/^SCAN keys VIRTUAL TABLE/),
+        "SEARCH ids USING PRIMARY KEY (provider=? AND external_id=?)",
+      ]);
+    }
+    // Rows read stay proportional to the ids asked for, whatever the provider's size.
+    await env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+       INSERT INTO game_external_ids (provider, external_id, game_id)
+       SELECT 'steam', 'bulk-' || i, (SELECT game_id FROM game_external_ids WHERE provider = 'steam' AND external_id = '20010') FROM n`,
+    ).run();
+    const keys = Array.from({ length: 500 }, (_, i) => `absent-${i}`);
+    const { meta } = await env.DB.prepare(STEAM_SQL).bind(JSON.stringify(keys)).all();
+    expect(meta.rows_read).toBeLessThanOrEqual(2 * keys.length);
   });
 });

@@ -2,7 +2,7 @@ import { igdbAttribution } from "../catalog/attribution";
 import type { WorkerEnv } from "../env";
 import { adapterFor } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
-import { readCurrentPrices, type ProductPrice } from "../prices/read";
+import { currentPricesRead, type ProductPrice } from "../prices/read";
 import { storeName } from "./stores";
 
 export interface Listing {
@@ -15,8 +15,8 @@ export interface Listing {
 const listingKey = (store: string, productId: string) => `${store}\u0000${productId}`;
 
 /**
- * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: one
- * readCurrentPrices batch per store, run in parallel. Products of stores without a price adapter,
+ * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: every
+ * store's readCurrentPrices statements in one D1 batch. Products of stores without a price adapter,
  * ids the adapter would reject and stores that do not price the region are skipped. Per store,
  * the regions read are `region`, else the listings' own regions, else all the store prices.
  */
@@ -42,14 +42,16 @@ export async function readOffers(
     if (region === null && listing.region !== undefined) entry.pairs?.push([listing.productId, listing.region]);
     else entry.pairs = null;
   }
-  const perStore = await Promise.all(
-    [...byStore].map(async ([store, { ids, regions, pairs }]) => {
-      const adapter = adapterFor(store)!;
-      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const;
-    }),
-  );
+  const reads = [...byStore].map(([store, { ids, regions, pairs }]) =>
+    [store, currentPricesRead(env, adapterFor(store)!, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const);
   const offers = new Map<string, ProductPrice[]>();
-  for (const [store, prices] of perStore) {
+  if (reads.length === 0) return offers;
+  // One batch for every store: one D1 round trip instead of one queued request per store.
+  const results = await env.DB.batch(reads.flatMap(([, read]) => read.statements));
+  let offset = 0;
+  for (const [store, read] of reads) {
+    const prices = read.parse(results.slice(offset, offset + read.statements.length));
+    offset += read.statements.length;
     for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
   }
   return offers;

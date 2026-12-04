@@ -10,7 +10,7 @@ export type { CatalogHint };
 
 const BATCH = 500;
 /** Longer merge chains are treated as broken and left unmapped. */
-const MAX_MERGE_HOPS = 32;
+export const MAX_MERGE_HOPS = 32;
 
 interface Row {
   key: string;
@@ -27,11 +27,14 @@ async function rows(db: D1Database, sql: string, keys: string[]): Promise<Row[]>
   return found;
 }
 
+// CROSS JOIN keeps the keys as the outer loop, so each key is one primary-key seek. D1 keeps no
+// ANALYZE statistics, and with a plain JOIN SQLite walks every row of the provider (the literal
+// PK prefix) and rescans the keys for each: ~76M rows read per 500-key batch on staging.
 const idSql = (provider: "steam" | "igdb") => `SELECT ids.external_id AS key, ids.game_id AS game_id
   FROM json_each(?) AS keys
-  JOIN game_external_ids AS ids ON ids.provider = '${provider}' AND ids.external_id = keys.value`;
-const STEAM_SQL = idSql("steam");
-const IGDB_SQL = idSql("igdb");
+  CROSS JOIN game_external_ids AS ids ON ids.provider = '${provider}' AND ids.external_id = keys.value`;
+export const STEAM_SQL = idSql("steam");
+export const IGDB_SQL = idSql("igdb");
 // Current title or current slug only: a renamed game keeps its old slug in game_slugs, and that
 // old name may now belong to a different game. Merged records stay eligible (a store record
 // merged into a differently named game still identifies it); every hit is resolved through
