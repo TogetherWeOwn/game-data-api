@@ -56,14 +56,19 @@ export function confirmPage(nonce: string): Response {
   );
 }
 
-export function keyIssuedPage(options: { secret: string; accountId: string; created: boolean; plan: string | null }): Response {
+export function keyIssuedPage(options: { origin: string; secret: string; accountId: string; created: boolean; plan: string | null }): Response {
   const next = options.plan ? `/dashboard?plan=${options.plan}` : "/dashboard";
+  const firstRequest = `${options.origin}/v1/prices/steam?region=us&limit=1`;
   return page(
     { title: "Your API key · Game Data API", path: "/signup", cache: "no-store", script: "/assets/dashboard.js" },
     html`<h1>${options.created ? "Your account is ready" : "You're signed in"}</h1>
     <p>Account <code>${options.accountId}</code>. Copy your API key now: we store only its hash and cannot show it again.</p>
     <p class="card secret" id="issued-key" data-key="${options.secret}">${options.secret}</p>
-    <p class="actions"><a class="button" href="${next}" id="to-dashboard">${options.plan ? "Continue to checkout" : "Open the dashboard"}</a> <a class="button secondary" href="/docs#quick-start">Quick start</a></p>
+    <h2>Make your first API call</h2>
+    <p>Set <code>GDA_KEY</code> to the key above in your terminal, then fetch the current US Steam price list.</p>
+    <pre><code>curl --fail-with-body -H "Authorization: Bearer $GDA_KEY" \\
+  "${firstRequest}"</code></pre>
+    <p class="actions"><a class="button" href="${next}" id="to-dashboard">${options.plan ? "Review your plan in the dashboard" : "Open the dashboard"}</a> <a class="button secondary" href="/docs#quick-start">More request examples</a></p>
     <p class="muted">Keep the key on your server. If it leaks, rotate or revoke it from the dashboard.</p>`,
   );
 }
@@ -106,11 +111,12 @@ export function dashboardPage(checkoutOpen: boolean): Response {
       <section aria-labelledby="usage-title">
         <h2 id="usage-title">Usage this month</h2>
         <dl id="usage"></dl>
+        <p id="limit-upgrade" hidden><a class="button" href="#upgrade">Upgrade for higher limits</a></p>
       </section>
       <section aria-labelledby="plan-title" id="upgrade">
         <h2 id="plan-title">Plan</h2>
         ${checkoutOpen
-          ? html`<p id="upgrade-offer">Upgrade with Stripe Checkout: ${planButtons()}</p>`
+          ? html`<p id="upgrade-offer" hidden>Choose a monthly plan to continue to Stripe Checkout. ${planButtons()}</p>`
           : html`<p>Paid plans are not open for checkout here. <a href="/contact">Contact us</a>.</p>`}
         <p id="plan-manage" hidden>To change or cancel your subscription, <a href="/contact">contact us</a>.</p>
         <p><a href="/pricing">Compare plans</a></p>

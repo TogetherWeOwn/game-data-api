@@ -50,6 +50,7 @@ import {
   type StripeEvent,
 } from "./billing";
 import { statusEnabled, type WorkerEnv } from "./env";
+import { funnelRoute } from "./funnel";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId } from "./keys";
@@ -210,6 +211,8 @@ async function getUsage(c: RouteContext): Promise<Response> {
 }
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
+// Set only in a revision-guarded Stripe grant. SQLite reads the previous plan on the RHS.
+const PAID_FUNNEL_FLAG = "CASE WHEN funnel_day IS NOT NULL AND plan = 'free' AND ?1 IN ('starter', 'pro', 'business') THEN 1 ELSE funnel_paid END";
 /** Stripe's minimum Checkout lifetime; an open session blocks a second one until then. */
 const CHECKOUT_TTL_SECONDS = 35 * 60;
 
@@ -401,7 +404,8 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
       const plan = await entitled(row.plan, subscription, access);
       const result = await db
         .prepare(
-          `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+          `UPDATE accounts SET plan = ?1, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
+             funnel_paid = ${PAID_FUNNEL_FLAG},
              revision = revision + 1, billing_event_at = ?, updated_at = ?
            WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
         )
@@ -458,7 +462,8 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         const [linked] = await db.batch([
           db
             .prepare(
-              `UPDATE accounts SET plan = COALESCE(?, plan), stripe_customer_id = ?, stripe_subscription_id = ?,
+              `UPDATE accounts SET plan = COALESCE(?1, plan), stripe_customer_id = ?, stripe_subscription_id = ?,
+                 funnel_paid = ${PAID_FUNNEL_FLAG},
                  revision = revision + 1, billing_event_at = ?, updated_at = ?
                WHERE id = ? AND plan != 'internal' AND revision = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
                  AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
@@ -587,6 +592,7 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
+  funnelRoute,
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
   // Home-line collectors: HMAC-signed per store, Worker-issued single-use tickets (src/ingest.ts).
   {

@@ -223,6 +223,7 @@ export async function createSignupToken(
   networks: ClientNetworks | null,
 ): Promise<string> {
   const token = randomToken();
+  const tokenHash = await sha256Hex(token);
   const host = networks?.host ?? null;
   const wide = networks?.wide ?? null;
   // Sign-in links (an account has this address) are exempt from the shared and per-network caps,
@@ -232,12 +233,12 @@ export async function createSignupToken(
   const since = now - 86_400_000;
   // The refusal reason is read in the same transaction as the insert, so a link withdrawn
   // concurrently (a failed send) cannot change the answer.
-  const [, insert, perAddress, perHost, perWide] = await db.batch([
+  const [, insert, , perAddress, perHost, perWide] = await db.batch([
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
       .prepare(
-        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash, net_hash, new_account)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${hasAccount} THEN 0 ELSE 1 END
+        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash, net_hash, new_account, funnel_day)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${hasAccount} THEN 0 ELSE 1 END, ?
          WHERE (SELECT count(*) FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?) < ?
            AND (${hasAccount} OR (
              (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND created_at > ?) < ?
@@ -245,14 +246,19 @@ export async function createSignupToken(
              AND (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?) < ?))`,
       )
       .bind(
-        await sha256Hex(token), email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser), host, wide,
-        email,
+        tokenHash, email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser), host, wide,
+        email, new Date(now).toISOString().slice(0, 10),
         email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR,
         email,
         since, LINKS_PER_DAY,
         host, since, LINKS_PER_NETWORK_PER_DAY,
         wide, since, LINKS_PER_WIDE_NETWORK_PER_DAY,
       ),
+    db.prepare(
+      `INSERT INTO signup_funnel_days (day, signup_attempts)
+       SELECT funnel_day, 1 FROM signup_tokens WHERE token_hash = ? AND new_account = 1
+       ON CONFLICT(day) DO UPDATE SET signup_attempts = signup_attempts + 1`,
+    ).bind(tokenHash),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?").bind(email, now - 3_600_000),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND ip_hash = ? AND created_at > ?").bind(host, since),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?").bind(wide, since),
@@ -414,9 +420,10 @@ export async function redeemSignupToken(env: WorkerEnv, token: string, browser: 
       spend,
       db
         .prepare(
-          `INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at)
-           SELECT ?, ?, ?, 'free', 'active', ?, ?
-           WHERE ${spentByUs} AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`,
+          `INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at, funnel_day)
+           SELECT ?, ?, ?, 'free', 'active', ?, ?, CASE WHEN new_account = 1 THEN funnel_day END
+           FROM signup_tokens WHERE token_hash = ? AND redemption = ?
+             AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`,
         )
         .bind(id, row.email.slice(0, 200), row.email, at, at, tokenHash, redemption, row.email),
       db

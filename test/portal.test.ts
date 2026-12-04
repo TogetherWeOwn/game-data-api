@@ -7,6 +7,7 @@ import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
 import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
+import { admin } from "./helpers";
 
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
@@ -213,6 +214,7 @@ describe("signup pages", () => {
     const body = await page.text();
     expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
     expect(body).toContain('data-checkout="business"');
+    expect(body).toContain('<p id="limit-upgrade" hidden><a class="button" href="#upgrade">Upgrade for higher limits</a>');
     expect(body).toContain('<input id="key" type="password"');
     expect(body).not.toMatch(/name="key"/);
     expect(body).toContain('id="key-submit" disabled');
@@ -238,6 +240,8 @@ describe("signup and sign-in", () => {
     expect(first.status).toBe(200);
     expect(first.body).toContain("Your account is ready");
     expect(first.key).not.toBeNull();
+    expect(first.body).toContain('curl --fail-with-body -H "Authorization: Bearer $GDA_KEY"');
+    expect(first.body).toContain(`${origin}/v1/prices/steam?region=us&amp;limit=1`);
 
     const account = await call("/v1/account", bearer(first.key!));
     expect(account.status).toBe(200);
@@ -612,19 +616,49 @@ describe("signup and sign-in", () => {
 });
 
 describe("test-mode purchase end to end", () => {
-  it("signs up, buys Pro through Checkout and keeps a working key on the Pro plan", async () => {
-    const key = (await redeem(await requestLink(uniqueEmail(), "pro"))).key!;
+  const stages = ["signupAttempts", "keysIssued", "firstCalls", "paidPlans", "activatedAndPaid"] as const;
+  async function funnelCounts() {
+    const result = await admin("/v1/admin/funnel");
+    expect(result.status).toBe(200);
+    expect(result.headers.get("Cache-Control")).toBe("no-store");
+    const { data } = await result.json<{ data: Record<(typeof stages)[number], number>[] }>();
+    return stages.map((stage) => data.reduce((sum, day) => sum + day[stage], 0));
+  }
+
+  it.each([true, false])("counts each signup milestone once (first call before payment: %s)", async (activateFirst) => {
+    const baseline = await funnelCounts();
+    const delta = async () => (await funnelCounts()).map((count, i) => count - baseline[i]);
+    const email = uniqueEmail();
+    const abandoned = await requestLink(email);
+    const key = (await redeem(await requestLink(email, "pro"))).key!;
+    expect((await redeem(abandoned)).status).toBe(403);
+    const signInKey = (await redeem(await emailLink(email))).key!;
+    expect((await call("/v1/admin/funnel", bearer(key))).status).toBe(401);
+    expect((await call("/v1/prices/invalid?region=us", bearer(key))).status).toBe(404);
+    expect((await call("/v1/account", bearer(key))).status).toBe(200);
+    expect(await delta()).toEqual([2, 1, 0, 0, 0]);
+    const activate = async () => {
+      const responses = await Promise.all([key, signInKey].map((secret) =>
+        call("/v1/prices/steam?region=us&limit=1", bearer(secret)),
+      ));
+      expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    };
+    if (activateFirst) {
+      await activate();
+      await expect.poll(delta).toEqual([2, 1, 1, 0, 0]);
+    }
     const subscription = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const customer = `cus_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
     let sessionId = "";
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith("/customers")) return Response.json({ id: "cus_e2e", livemode: false });
+      if (url.endsWith("/customers")) return Response.json({ id: customer, livemode: false });
       if (url.endsWith("/checkout/sessions")) {
         sessionId = `cs_test_${crypto.randomUUID().slice(0, 8)}`;
         expect(new URLSearchParams(String(init?.body)).get("line_items[0][price]")).toBe("price_test_pro");
         return Response.json({ id: sessionId, url: `https://checkout.stripe.com/c/pay/${sessionId}`, livemode: false });
       }
-      return Response.json({ id: subscription, livemode: false, customer: "cus_e2e", status: "active", items: { data: [{ price: { id: "price_test_pro" } }] } });
+      return Response.json({ id: subscription, livemode: false, customer, status: "active", items: { data: [{ price: { id: "price_test_pro" } }] } });
     }) as typeof fetch;
 
     const checkout = await call("/v1/billing/checkout", {
@@ -640,10 +674,15 @@ describe("test-mode purchase end to end", () => {
       type: "checkout.session.completed",
       livemode: false,
       created: Math.floor(Date.now() / 1000),
-      data: { object: { id: sessionId, mode: "subscription", payment_status: "paid", customer: "cus_e2e", subscription } },
+      data: { object: { id: sessionId, mode: "subscription", payment_status: "paid", customer, subscription } },
     });
-    const webhook = await call("/v1/billing/webhook", { method: "POST", body: event, headers: { "Stripe-Signature": await sign(event) } });
+    const deliver = async () => call("/v1/billing/webhook", { method: "POST", body: event, headers: { "Stripe-Signature": await sign(event) } });
+    const webhook = await deliver();
     expect(await webhook.json()).toEqual({ received: true, applied: true });
+    expect((await deliver()).status).toBe(200);
+    expect(await delta()).toEqual([2, 1, Number(activateFirst), 1, Number(activateFirst)]);
+    await activate();
+    await expect.poll(delta).toEqual([2, 1, 1, 1, 1]);
 
     const account = await call("/v1/account", bearer(key));
     expect(account.status).toBe(200);
