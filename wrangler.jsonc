@@ -80,7 +80,8 @@
         { "name": "AUTH_LIMITER", "namespace_id": "4102", "simple": { "limit": 50, "period": 10 } },
         { "name": "IMAGE_LIMITER", "namespace_id": "4112", "simple": { "limit": 200, "period": 10 } },
         { "name": "SIGNUP_LIMITER", "namespace_id": "4122", "simple": { "limit": 5, "period": 60 } }
-      ]
+      ],
+      "ai": { "binding": "AI" }
     },
     "production": {
       "name": "game-data-api-production",
@@ -122,7 +123,8 @@
       ],
       "send_email": [
         { "name": "SIGNUP_EMAIL", "allowed_sender_addresses": ["no-reply@togetherweown.com"] }
-      ]
+      ],
+      "ai": { "binding": "AI" }
     }
   }
 }

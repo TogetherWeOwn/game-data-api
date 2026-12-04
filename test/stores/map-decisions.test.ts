@@ -1,0 +1,220 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { CONFIDENCE_THRESHOLD, DECISIONS_PER_RUN, decisionInput, MAX_ATTEMPTS, readDecision, runMapDecisions, scheduleMapDecisions } from "../../src/catalog/mapdecide";
+import { importIgdbGames, resolveExternalGameId } from "../../src/catalog/repository";
+import { linkResellerProducts } from "../../src/catalog/resellerlinks";
+import { linkStoreProducts } from "../../src/catalog/storelinks";
+import type { WorkerEnv } from "../../src/env";
+import { migrate } from "../helpers";
+
+const PC = "PC (Microsoft Windows)";
+const t0 = Date.parse("2026-12-03T12:00:00Z");
+const game = async (igdbId: string) => (await resolveExternalGameId(env.DB, "igdb", igdbId))!;
+const candidates = [
+  { id: "a", name: "Chaser", released: "2003-03-01", platforms: [PC] },
+  { id: "b", name: "Chaser", released: null, platforms: [] },
+];
+
+/** A Workers AI stand-in answering each call from `answer` and recording the inputs. */
+function fakeAi(answer: (input: { state: string; questions: { game: { criteria: Record<string, string> } } }) => unknown) {
+  const calls: unknown[] = [];
+  const ai = {
+    run: async (model: string, input: never) => {
+      calls.push({ model, input });
+      return answer(input);
+    },
+  } as unknown as Ai;
+  return { ai, calls };
+}
+
+const withAi = (ai: Ai | undefined): WorkerEnv => ({ ...(env as unknown as WorkerEnv), AI: ai });
+
+const review = (provider: string, externalId: string) => env.DB
+  .prepare("SELECT decision, game_id, confidence, decided_by, attempts FROM catalog_map_review WHERE provider = ? AND external_id = ?")
+  .bind(provider, externalId)
+  .first<{ decision: string | null; game_id: string | null; confidence: number | null; decided_by: string | null; attempts: number }>();
+
+const link = (provider: string, externalId: string) => env.DB
+  .prepare("SELECT game_id FROM game_external_ids WHERE provider = ? AND external_id = ?")
+  .bind(provider, externalId)
+  .first<string>("game_id");
+
+beforeAll(async () => {
+  await migrate();
+  const igdb = (external_id: string, name: string, platforms: string[], first_release_date: number | null = null) => ({
+    external_id, name, external_ids: [],
+    metadata: { first_release_date, genres: [], platforms },
+  });
+  await importIgdbGames(env.DB, [
+    igdb("2001", "Twin", [PC], Date.parse("2015-05-01T00:00:00Z") / 1000),
+    igdb("2002", "Twin", [PC, "Mac"]),
+    igdb("2003", "Kao", [PC]),
+    igdb("2004", "Kao", [PC]),
+    igdb("2005", "Orchard", ["Mac"]),
+    igdb("2006", "Orchard", []),
+  ]);
+});
+
+beforeEach(async () => {
+  await env.DB.batch([env.DB.prepare("DELETE FROM catalog_map_review"), env.DB.prepare("DELETE FROM game_external_ids WHERE provider IN ('fortuna', 'macgamestore')")]);
+});
+
+describe("decision model answers", () => {
+  it("labels each candidate with its name, release date and platforms, and offers none", () => {
+    const input = decisionInput("fortuna", "pc", 'Chaser "Deluxe"', candidates, t0);
+    expect(input.state).toContain("Today is 2026-12-03");
+    expect(input.state).toContain("A PC (Windows) game store (fortuna)");
+    expect(input.state).toContain('JSON string "Chaser \\"Deluxe\\""');
+    expect(decisionInput("macgamestore", "mac", "Chaser", candidates, t0).state).toContain("A Mac game store (macgamestore)");
+    expect(input.questions.game.criteria).toEqual({
+      g1: `Chaser (first released 2003-03-01); platforms: ${PC}`,
+      g2: "Chaser (release date unknown); platforms: unknown",
+      none: "None of these, or the title alone cannot tell them apart",
+    });
+  });
+
+  it("applies only a candidate at or above the threshold; anything else is left for review", () => {
+    const answer = (choice: string, p: number) => ({ answers: { game: { choice, probabilities: { [choice]: p } } } });
+    expect(readDecision(answer("g1", CONFIDENCE_THRESHOLD), candidates, "m")).toEqual({ decision: "applied", gameId: "a", confidence: CONFIDENCE_THRESHOLD, decidedBy: "m" });
+    expect(readDecision({ result: answer("g2", 0.95) }, candidates, "m")).toMatchObject({ decision: "applied", gameId: "b" });
+    expect(readDecision(answer("g1", 0.89), candidates, "m")).toEqual({ decision: "review", gameId: "a", confidence: 0.89, decidedBy: "m" });
+    expect(readDecision(answer("none", 0.99), candidates, "m")).toEqual({ decision: "review", gameId: null, confidence: 0.99, decidedBy: "m" });
+    expect(readDecision(answer("g3", 0.99), candidates, "m")).toMatchObject({ decision: "review", gameId: null });
+    // An answer of another shape is no decision: the row is asked again.
+    expect(readDecision(answer("g1", 1.5), candidates, "m")).toBeNull();
+    expect(readDecision({ answers: {} }, candidates, "m")).toBeNull();
+  });
+});
+
+describe("the decision job", () => {
+  it("decides undecided rows, links confident picks, and keeps them through the next sweep", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }, { productId: "kao", title: "Kao" }], t0);
+    const { ai, calls } = fakeAi((input) => {
+      const criteria = input.questions.game.criteria;
+      // Confident about Twin's 2015 record; unsure about Kao.
+      const year = Object.entries(criteria).find(([, text]) => text.includes("2015"))?.[0];
+      return year ? { answers: { game: { choice: year, probabilities: { [year]: 0.97 } } } } : { answers: { game: { choice: "g1", probabilities: { g1: 0.5 } } } };
+    });
+
+    expect(await runMapDecisions(withAi(ai), t0 + 1)).toEqual({ result: "decided", decided: 2, applied: 1 });
+    expect(calls).toHaveLength(2);
+    expect(await review("fortuna", "twin")).toEqual({ decision: "applied", game_id: await game("2001"), confidence: 0.97, decided_by: "@cf/cloudflare/clef", attempts: 0 });
+    expect(await review("fortuna", "kao")).toMatchObject({ decision: "review", confidence: 0.5 });
+    expect(await link("fortuna", "twin")).toBe(await game("2001"));
+    expect(await link("fortuna", "kao")).toBeNull();
+
+    // A redelivered run finds nothing to decide.
+    expect(await runMapDecisions(withAi(ai), t0 + 2)).toEqual({ result: "nothing_due", decided: 0, applied: 0 });
+    // The next sweep keeps the applied link (still ambiguous by title) and the decision.
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }, { productId: "kao", title: "Kao" }], t0 + 3);
+    expect(await link("fortuna", "twin")).toBe(await game("2001"));
+    expect(await review("fortuna", "twin")).toMatchObject({ decision: "applied" });
+  });
+
+  it("drops a decision when the product's title or candidates change, and the link with it", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    const { ai } = fakeAi(() => ({ answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } }));
+    await runMapDecisions(withAi(ai), t0 + 1);
+    expect(await link("fortuna", "twin")).not.toBeNull();
+
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Kao" }], t0 + 2);
+    expect(await review("fortuna", "twin")).toEqual({ decision: null, game_id: null, confidence: null, decided_by: null, attempts: 0 });
+    expect(await link("fortuna", "twin")).toBeNull();
+  });
+
+  it("never writes a decision for a row that changed while the model was asked", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    // A newer sweep rewrites the row while the model is being asked about the old one.
+    const run = runMapDecisions(withAi({
+      run: async () => {
+        await env.DB.prepare("UPDATE catalog_map_review SET title = 'Twin 2'").run();
+        return { answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } };
+      },
+    } as unknown as Ai), t0 + 1);
+    await run;
+    expect(await review("fortuna", "twin")).toMatchObject({ decision: null });
+    expect(await link("fortuna", "twin")).toBeNull();
+  });
+
+  it("does nothing without the AI binding, and a failing call ends the run without using up attempts", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    expect(await runMapDecisions(withAi(undefined), t0)).toEqual({ result: "no_ai_binding" });
+    const { ai } = fakeAi(() => {
+      throw new Error("capacity");
+    });
+    expect(await runMapDecisions(withAi(ai), t0)).toEqual({ result: "decided", decided: 0, applied: 0 });
+    expect(await review("fortuna", "twin")).toMatchObject({ decision: null, attempts: 0 });
+  });
+
+  it("retries failed calls and unreadable answers up to MAX_ATTEMPTS, then leaves the row for review", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    const { ai } = fakeAi(() => ({ unexpected: true }));
+    for (let attempt = 1; attempt < MAX_ATTEMPTS; attempt++) {
+      await runMapDecisions(withAi(ai), t0);
+      expect(await review("fortuna", "twin")).toMatchObject({ decision: null, attempts: attempt });
+    }
+    await runMapDecisions(withAi(ai), t0);
+    expect(await review("fortuna", "twin")).toMatchObject({ decision: "review", decided_by: "error:malformed", game_id: null });
+    expect(await link("fortuna", "twin")).toBeNull();
+  });
+
+  it("decides store-linked products for the store's own platform; the job keeps an existing link, the next sweep applies the decision", async () => {
+    const offer = { productId: "orchard", title: "Orchard" };
+    await linkStoreProducts(env.DB, "macgamestore", [offer], t0);
+    expect(await review("macgamestore", "orchard")).toMatchObject({ decision: null });
+    const { ai, calls } = fakeAi(() => ({ answers: { game: { choice: "g1", probabilities: { g1: 0.95 } } } }));
+    // A link another path made meanwhile stays: the decision only adds a missing one.
+    await env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('macgamestore', 'orchard', ?)").bind(await game("2006")).run();
+    await runMapDecisions(withAi(ai), t0 + 1);
+    expect(JSON.stringify(calls[0])).toContain("A Mac game store (macgamestore)");
+    const orchards = [await game("2005"), await game("2006")].sort();
+    expect(await review("macgamestore", "orchard")).toMatchObject({ decision: "applied", game_id: orchards[0] });
+    expect(await link("macgamestore", "orchard")).toBe(await game("2006"));
+    // The next sweep applies the decision.
+    await linkStoreProducts(env.DB, "macgamestore", [offer], t0 + 2);
+    expect(await link("macgamestore", "orchard")).toBe(orchards[0]);
+  });
+
+  it("drops a decision when only the candidates change", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    const { ai } = fakeAi(() => ({ answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } }));
+    await runMapDecisions(withAi(ai), t0 + 1);
+    await env.DB.prepare("UPDATE catalog_map_review SET observed_at = ?1").bind(t0).run();
+    const { results } = await env.DB.prepare("SELECT candidates FROM catalog_map_review").all<{ candidates: string }>();
+    // Same title, a third same-name game now in the catalog.
+    const third = [...(JSON.parse(results[0].candidates) as string[]), await game("2003")].sort();
+    const { reviewStatements } = await import("../../src/stores/catalog-map");
+    await env.DB.batch(reviewStatements(env.DB, "fortuna", ["twin"], new Map([["twin", { title: "Twin", candidates: third }]]), () => t0 + 2, [{ external_id: "twin", title: "Twin", candidates: results[0].candidates }]));
+    expect(await review("fortuna", "twin")).toEqual({ decision: null, game_id: null, confidence: null, decided_by: null, attempts: 0 });
+  });
+
+  it("leaves a row whose candidates left the catalog for review without asking", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    await env.DB.prepare("UPDATE catalog_map_review SET candidates = json_array('gone-1', 'gone-2')").run();
+    const { ai, calls } = fakeAi(() => ({}));
+    await runMapDecisions(withAi(ai), t0);
+    expect(calls).toHaveLength(0);
+    expect(await review("fortuna", "twin")).toMatchObject({ decision: "review", decided_by: "error:stale_candidates" });
+  });
+
+  it("asks about at most DECISIONS_PER_RUN rows per run, oldest first", async () => {
+    await linkResellerProducts(env.DB, "fortuna", Array.from({ length: DECISIONS_PER_RUN + 5 }, (_, i) => ({ productId: `t${i}`, title: "Twin" })), t0);
+    const { ai, calls } = fakeAi(() => ({ answers: { game: { choice: "none", probabilities: { none: 0.9 } } } }));
+    await runMapDecisions(withAi(ai), t0);
+    expect(calls).toHaveLength(DECISIONS_PER_RUN);
+  });
+
+  it("queues a run from the cron only while undecided rows exist and AI is bound", async () => {
+    const sent: unknown[] = [];
+    const queue = { send: async (body: unknown) => void sent.push(body) } as unknown as Queue;
+    const cronEnv = (ai: Ai | undefined) => ({ ...withAi(ai), REFRESH_QUEUE: queue });
+    const { ai } = fakeAi(() => ({}));
+    await scheduleMapDecisions(cronEnv(ai));
+    expect(sent).toEqual([]);
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    await scheduleMapDecisions(cronEnv(undefined));
+    expect(sent).toEqual([]);
+    await scheduleMapDecisions(cronEnv(ai));
+    expect(sent).toEqual([{ kind: "catalog.map_decide" }]);
+  });
+});

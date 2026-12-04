@@ -1,5 +1,5 @@
 import type { Offer } from "../prices/types";
-import { listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type ListedReview } from "../stores/catalog-map";
+import { applyDecisions, listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type ListedReview } from "../stores/catalog-map";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
 /**
@@ -114,6 +114,7 @@ export async function linkStoreProducts(
         : []),
       storePlatform(provider),
     );
+    await applyDecisions(db, provider, byTitle);
     const review = reviewStatements(db, provider, chunk.map((product) => product.productId), byTitle.ambiguous, () => at, listed.results as ListedReview[]);
     if (review.length > 0) await db.batch(review);
 

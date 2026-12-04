@@ -1,4 +1,4 @@
-import { listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type CatalogHint, type ListedReview } from "../stores/catalog-map";
+import { applyDecisions, listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type CatalogHint, type ListedReview } from "../stores/catalog-map";
 import { normalizeExternalId, type ResellerLinkedProvider } from "./model";
 import type { LinkOutcome } from "./storelinks";
 
@@ -33,7 +33,9 @@ export async function linkResellerProducts(
   for (let start = 0; start < ids.length; start += CHUNK) {
     const chunk = ids.slice(start, start + CHUNK);
     const inChunk = new Set(chunk);
-    const { mapped, ambiguous } = await resolveCatalogMatches(db, valid.filter((hint) => inChunk.has(hint.productId)), storePlatform(provider));
+    const resolution = await resolveCatalogMatches(db, valid.filter((hint) => inChunk.has(hint.productId)), storePlatform(provider));
+    await applyDecisions(db, provider, resolution);
+    const { mapped, ambiguous } = resolution;
     const [existing, listed] = await db.batch<{ external_id: string; game_id: string } | ListedReview>([
       db
         .prepare("SELECT external_id, game_id FROM game_external_ids WHERE provider = ?1 AND external_id IN (SELECT value FROM json_each(?2))")
