@@ -261,20 +261,33 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
  * The day's rank snapshot, once. Its claim is committed with its rows, so a failed write leaves the
  * day open for the retry; once claimed, LIMIT 0 ends the scan before any app row is read.
  */
+/** Longest an older Worker's queue run could still write after taking its two-day day lease. */
+const LEGACY_WRITE_MS = 15 * 60_000;
+
 async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
   // Not the older Workers' `global.ranks:<day>` lease, which was taken before the write.
   const claim = `global.ranks-done:${day}`;
+  const legacy = `global.ranks:${day}`;
+  const legacyLive = now + 2 * DAY_MS - LEGACY_WRITE_MS;
   const results = await env.DB.batch([
     env.DB.prepare(`
       INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
       SELECT ?1, appid, row_number() OVER (ORDER BY peak_24h DESC, appid) FROM (
         SELECT appid, peak_24h FROM global_app WHERE peak_24h > 0 AND sampled_at >= ?3 ORDER BY peak_24h DESC, appid
-        -- A day that already has rows (an older Worker's committed snapshot) is never added to.
+        -- A day that already has rows (an older Worker's committed snapshot) is never added to, and
+        -- an older Worker's lease taken within LEGACY_WRITE_MS may still be about to write: the
+        -- next hour looks again.
         LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?4)
-          OR EXISTS (SELECT 1 FROM global_rank_day WHERE day = ?1) THEN 0 ELSE ?2 END
+          OR EXISTS (SELECT 1 FROM global_rank_day WHERE day = ?1)
+          OR EXISTS (SELECT 1 FROM job_lease WHERE name = ?5 AND leased_until > ?6) THEN 0 ELSE ?2 END
       )
-    `).bind(day, RANK_SNAPSHOT, now - RANK_FRESH_MS, claim),
-    env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(claim, now + 2 * DAY_MS),
+    `).bind(day, RANK_SNAPSHOT, now - RANK_FRESH_MS, claim, legacy, legacyLive),
+    // The day is done once it has a snapshot, or when no older Worker may still be writing it.
+    env.DB.prepare(`
+      INSERT OR IGNORE INTO job_lease (name, leased_until) SELECT ?1, ?2
+      WHERE EXISTS (SELECT 1 FROM global_rank_day WHERE day = ?3)
+        OR NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?4 AND leased_until > ?5)
+    `).bind(claim, now + 2 * DAY_MS, day, legacy, legacyLive),
   ]);
   counters.rows_written = (counters.rows_written ?? 0) + written(results);
 }

@@ -911,8 +911,8 @@ describe("Global blend and Twitch", () => {
 
   it("keeps the day's rank snapshot open when its write fails, even past an older Worker's lease", async () => {
     await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 1, ?, 0, 40)").bind(t0).run();
-    // An older Worker took its lease before writing; that is no proof the snapshot was written.
-    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 + 2 * DAY_MS).run();
+    // An older Worker took its lease 30 minutes ago and wrote nothing: no proof of a snapshot.
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 - 20 * 60_000 + 2 * DAY_MS).run();
     let fail = true;
     // A statement after the rank insert fails inside D1, so the whole batch rolls back.
     const db = watchedDb((statements, sqls) => {
@@ -928,6 +928,21 @@ describe("Global blend and Twitch", () => {
     await runHourly({ ...env, DB: db }, deps(steam({}), t0 + 20 * 60_000));
     expect(await env.DB.prepare("SELECT rank FROM global_rank_day WHERE day = ? AND appid = 9").bind(utcDay(t0)).first("rank")).toBe(1);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(1);
+  });
+
+  it("leaves the day to an older Worker that took its lease within 15 minutes", async () => {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (10, 1, ?, 0, 900)").bind(t0),
+      // Taken 5 minutes before this run: that Worker may still be about to insert.
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 + 5 * 60_000 + 2 * DAY_MS),
+    ]);
+    await runHourly(env, deps(steam({}), t0 + 10 * 60_000));
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_rank_day").first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(`global.ranks-done:${utcDay(t0)}`).first("n")).toBe(0);
+    // The next hour, with nothing written meanwhile, takes the day.
+    await runHourly(env, deps(steam({}), t0 + HOUR_MS + 10 * 60_000));
+    expect(await env.DB.prepare("SELECT appid, rank FROM global_rank_day WHERE day = ?").bind(utcDay(t0)).all().then((result) => result.results))
+      .toEqual([{ appid: 10, rank: 1 }]);
   });
 
   it("never adds to a day's rank snapshot an older Worker already wrote", async () => {
