@@ -19,6 +19,8 @@ export interface BillingConfig {
   prices: Partial<Record<PlanId, string>>;
   /** The only mode this environment accepts: `live` on production, else `test`. */
   mode?: StripeMode;
+  /** False when the deploy switched billing off (BILLING): no new Checkout. */
+  checkout?: boolean;
 }
 
 /** The HTTP client for Stripe calls. Tests replace `fetch` to stand in for Stripe's API. */
@@ -27,12 +29,13 @@ const STRIPE_TIMEOUT_MS = 5_000;
 export const stripeHttp: { fetch: typeof fetch } = { fetch: (input, init) => fetch(input, init) };
 
 export function billingConfig(env: WorkerEnv): BillingConfig {
-  const mode = env.KEY_ENV === "live" ? "live" : "test";
-  // Every deploy sets BILLING explicitly (scripts/ci-deploy.sh): Wrangler keeps secrets a
-  // deploy leaves out, so removing the Stripe secrets alone would not turn billing off.
-  if (env.BILLING !== "on") return { mode, prices: {} };
   return {
-    mode,
+    mode: env.KEY_ENV === "live" ? "live" : "test",
+    // Every deploy sets BILLING explicitly (scripts/ci-deploy.sh): Wrangler keeps secrets a
+    // deploy leaves out, so removing the Stripe secrets alone would not close Checkout.
+    // Off closes new Checkout only: webhooks keep settling sessions already open and the
+    // subscriptions already sold, for as long as the secrets remain.
+    checkout: env.BILLING === "on",
     secretKey: env.STRIPE_SECRET_KEY,
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
     prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
@@ -54,7 +57,7 @@ function requireMode(config: BillingConfig): StripeMode {
 
 /** Checkout opens only when payments can also be fulfilled: a key and a webhook secret. */
 export function checkoutEnabled(config: BillingConfig): boolean {
-  return stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
+  return config.checkout !== false && stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
 }
 
 /** Maps a Stripe price id back to a plan, using only configured prices. */
@@ -510,7 +513,11 @@ export async function endUnpaidSubscription(
   const sameStatus = after.status === before.status || after.status === "active";
   if (after.latestInvoice !== invoice || !sameStatus || after.priceId !== before.priceId) return "reconcile";
   await call(`subscriptions/${subscriptionId}`, "DELETE");
-  if (!TERMINAL_STATUSES.has((await fetchSubscription(config, subscriptionId, fetcher)).status)) throw upstream();
+  const ended = await fetchSubscription(config, subscriptionId, fetcher);
+  if (!TERMINAL_STATUSES.has(ended.status)) throw upstream();
+  // Stripe has no conditional cancel: a newer invoice made between the read above and the
+  // cancel (say a paid proration) can only be caught here, and is left for a person.
+  if (ended.latestInvoice !== invoice || ended.priceId !== before.priceId) return "reconcile";
   return "ended";
 }
 

@@ -55,12 +55,13 @@ describe("Stripe mode guard", () => {
     expect(checkoutEnabled(config)).toBe(true);
   });
 
-  it("turns billing off unless the deploy says BILLING=on, whatever Stripe secrets remain", () => {
+  it("closes new Checkout unless the deploy says BILLING=on, but keeps settling what was sold", () => {
     expect(checkoutEnabled(billingConfig(env))).toBe(true);
     for (const BILLING of ["off", undefined, "yes"]) {
       const off = billingConfig({ ...env, BILLING });
       expect(checkoutEnabled(off)).toBe(false);
-      expect(off).toEqual({ mode: "test", prices: {} });
+      // Webhooks still verify and reconcile under the secrets that remain.
+      expect(off).toMatchObject({ webhookSecret: env.STRIPE_WEBHOOK_SECRET, secretKey: env.STRIPE_SECRET_KEY, checkout: false });
     }
   });
 });
@@ -496,6 +497,27 @@ describe("POST /v1/billing/webhook", () => {
       stripeHttp.fetch = realFake;
     }
     expect(subscriptions.get(ids.subscription)?.status).toBe("active");
+  });
+
+  it("leaves a canceled Checkout subscription for a person when a newer invoice landed just before the cancel", async () => {
+    const created = await createAccount();
+    const ids = stripeSub("past_due", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    const failed = paymentFailed(sessionId, ids);
+    const realFake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        // A proration invoice is paid after the post-void read, just before the cancel.
+        invoices.set("in_latepaid1", "paid");
+        subscriptions.set(ids.subscription, { ...subscriptions.get(ids.subscription)!, invoice: "in_latepaid1" });
+      }
+      return realFake(input, init);
+    }) as typeof fetch;
+    try {
+      expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
   });
 
   it("a paid Checkout whose unsettled upgrade is past_due grants only the plan it paid for", async () => {
