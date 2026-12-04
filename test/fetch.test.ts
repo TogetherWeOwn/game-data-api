@@ -36,6 +36,15 @@ describe("fetchStoreBody", () => {
     await expect(fetchStoreBody(async () => new Response('{\r\n\t"ok": 1}'), "https://store.steampowered.com/")).resolves.toBe('{\r\n\t"ok": 1}');
   });
 
+  it("reports a login redirect or explicit challenge on the batch path", async () => {
+    const login = await failure(new Response(null, { status: 302, headers: { Location: "https://login.example.com/" } }));
+    expect(login).toMatchObject({ signal: "login_redirect", blocked: true });
+    const challenge = await failure(new Response("{}", { headers: { "cf-mitigated": "challenge" } }));
+    expect(challenge).toMatchObject({ signal: "challenge_cloudflare", blocked: true });
+    const json = '{"name":"PerimeterX Captcha Challenge","source":"datadome"}';
+    await expect(fetchStoreBody(async () => new Response(json), "https://store.steampowered.com/")).resolves.toBe(json);
+  });
+
   it("refuses JSON nested deeper than the limit, ignoring brackets in strings", async () => {
     const deep = '{"x":' + "[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH) + "}";
     expect(await failure(new Response(deep))).toMatchObject({ signal: "non_json_body", blocked: true });

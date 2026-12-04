@@ -99,6 +99,13 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(false, stdout, stderr, hosts)).toEqual({ answer: { status: 200, body: stdout }, problem: null });
   });
 
+  it("relays a same-host login destination as a block and discards its body", () => {
+    const { stdout, stderr } = stub("https://www.nuuvem.com/us-en/sign-in?return=%2Fcatalog");
+    expect(storeAnswer(false, stdout, stderr, hosts)).toEqual({ answer: { status: 403, body: "" }, problem: "login_redirect" });
+    const product = stub("https://www.nuuvem.com/catalog?next=%2Fsign-in");
+    expect(storeAnswer(false, product.stdout, product.stderr, hosts).problem).toBeNull();
+  });
+
   it("relays a read redirected to another site as a block, without its body", () => {
     for (const final of ["https://evil.example/x", "https://nuuvem.com.evil.example/", "http://www.nuuvem.com/downgraded"]) {
       const { stdout, stderr } = stub(final);

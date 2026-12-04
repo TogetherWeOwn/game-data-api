@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { MAX_BODY_BYTES } from "../src/prices/refresh";
@@ -548,8 +548,51 @@ describe("refreshListingEntry with classify and detail reads", () => {
 
     expect((await refreshListingEntry(queued, fakeAdapter, fakeMessage(), status(302), () => t0 + 2)).result).toBe("blocked");
     expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first("last_signal")).toBe(
-      "classified_blocked_302",
+      "login_redirect",
     );
+  });
+
+  it.each([
+    [403, "", undefined, "classified_blocked_403"],
+    [429, "", undefined, "classified_blocked_429"],
+    [503, "", undefined, "classified_blocked_503"],
+    [200, "<html><title>Just a moment...</title></html>", undefined, "challenge_cloudflare"],
+    [200, "<html><h1>Access Denied</h1></html>", undefined, "challenge_access_denied"],
+    [200, '<html><iframe src="https://geo.captcha-delivery.com/captcha/"></iframe></html>', undefined, "challenge_datadome"],
+    [200, '<html><div id="px-captcha"></div></html>', undefined, "challenge_perimeterx"],
+    [302, "", "/account/sign-in?return=%2Fdeals", "login_redirect"],
+  ] as const)("backs off on HTTP %i with body %s and location %s", async (code, body, location, signal) => {
+    const fetcher = vi.fn<EntryFetcher>().mockImplementation(async () => new Response(body, {
+      status: code,
+      headers: location === undefined ? {} : { Location: location },
+    }));
+    const warn = vi.spyOn(console, "warn");
+    try {
+      expect(await refreshListingEntry(env, fakeAdapter, fakeMessage(), fetcher, () => t0)).toMatchObject({ result: "blocked", changes: 0 });
+      expect(await refreshListingEntry(env, fakeAdapter, fakeMessage(), fetcher, () => t0 + 1)).toMatchObject({ result: "skipped_backoff" });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first("last_signal")).toBe(signal);
+      expect(warn.mock.calls).toEqual([[expect.objectContaining({ event: "store_blocked", store: "fake", step: "direct", signal })]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("blocks an unexplained empty parse of a previously priced page", async () => {
+    const { env: queued } = capturingEnv();
+    const message = fakeMessage();
+    const page = JSON.stringify({ rejected: [], offers: [priced("a", 999)] });
+    await refreshListingEntry(queued, fakeAdapter, message, status(200, page), () => t0);
+
+    const empty = { rejected: [], offers: [] };
+    const explicit = await refreshListingEntry(queued, fakeAdapter, message, status(200, JSON.stringify({ ...empty, total: 0 })), () => t0 + 1);
+    expect(explicit.result).toBe("unchanged");
+    await refreshListingEntry(queued, fakeAdapter, message, status(200, page), () => t0 + 2);
+
+    const unexplained = await refreshListingEntry(queued, fakeAdapter, message, status(200, JSON.stringify(empty)), () => t0 + 3);
+    expect(unexplained.result).toBe("blocked");
+    expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'fake'").first("last_signal")).toBe("empty_previously_priced_page");
+    expect(await env.DB.prepare("SELECT last_success_at FROM price_check WHERE store = 'fake'").first("last_success_at")).toBe(t0 + 2);
   });
 
   it("queues `next` pages found while reading a page", async () => {
