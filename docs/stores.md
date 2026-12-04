@@ -10,6 +10,14 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 **Ship gate:** a store with a live canary publishes no prices until its canary has passed 6 consecutive runs (pipeline §3a, 2026-12-03; was 24 h). While the gate is closed the canary runs on every hourly run, Worker cron and home-line collectors alike, and at most one pass per UTC hour counts; a failure restarts the count. Once the gate opens the canary drops back to every 6 h and a failure still alerts (`price_canary_failed` in Workers Logs). `GET /v1/health` shows each store's `streak_runs` and `gate_opened_at`.
 
+## Store health
+
+`GET /v1/prices/status?view=stores` uses the operator token and returns one record per registered store. `current_route` identifies where prices are read, and `home_line_reads_today` counts Camoufox attempts reported by completed collector runs, including canaries and retries. The count resets at UTC midnight. The UTC-day refresh success rate counts successful listing, detail and batch refresh attempts over recorded attempts. It is null before the first attempt.
+
+A store becomes `stale` once it has been enabled for 24 hours and has no current price confirmed in the last 24 hours. An unchanged price confirmed by a live read is fresh. Empty, unpriced and canary-only responses leave the freshness clock running. The Worker snapshots the state each hour for `GET /v1/health`. The operator view calculates it on demand.
+
+Run `scripts/check-store-health.mjs <API URL> <state file>` on the ops host every 15 minutes under `flock`, using a separate state file per environment. It groups newly stale stores into one OpenMausBot alert to the Head of Engineering. A store can alert again after recovery. Four consecutive failed checks also trigger an alert. Set `OMB_CLI_BIN` to the installed OpenMausBot CLI path if it is outside cron's PATH. Add `--dry-run` to print the stale stores without sending an alert or changing state. On rollout, deploy the Worker before advancing the ops collector checkout and wait for the first freshness snapshot before enabling the monitor. Enable the production monitor with the release train after release 4. To stop the monitor, remove its cron entry.
+
 | Store | CheapShark | ITAD | gg.deals | Store id | Status |
 |---|---|---|---|---|---|
 | AllYouPlay | yes | yes | yes | `allyouplay` | have |

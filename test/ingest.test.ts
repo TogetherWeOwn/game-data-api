@@ -2,7 +2,8 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { handleIngest, signIngest } from "../src/ingest";
-import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
+import { homeLineReadsToday } from "../src/prices/home-line-usage";
 import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
 import { followupClaimStatements, sweepStartStatements } from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
@@ -91,6 +92,19 @@ describe("ingest authentication", () => {
   it("refuses bodies and tickets it did not issue", async () => {
     expect((await ingest({ type: "price", finalMinor: 1 })).status).toBe(400);
     expect((await ingest({ type: "page", ticket: "e30.00", status: 200, body: "{}" })).status).toBe(400);
+  });
+
+  it("counts signed collector usage by UTC day once per run and rejects out-of-window reports", async () => {
+    const today = utcDay(t0);
+    const yesterday = utcDay(t0 - DAY_MS);
+    const usage = { type: "usage", runId: crypto.randomUUID(), days: { [today]: 3, [yesterday]: 2 } };
+    expect((await ingest(usage, { key: "nope" })).status).toBe(401);
+    expect((await ingest(usage)).status).toBe(200);
+    expect((await ingest(usage)).status).toBe(200);
+    expect((await ingest({ ...usage, runId: crypto.randomUUID(), days: { [today]: 4 } })).status).toBe(200);
+    expect((await ingest({ ...usage, days: { [utcDay(t0 - 2 * DAY_MS)]: 8 } })).status).toBe(400);
+    expect((await homeLineReadsToday(env.DATA, today)).get("epic")).toBe(7);
+    expect((await homeLineReadsToday(env.DATA, yesterday)).get("epic")).toBe(2);
   });
 });
 
@@ -192,6 +206,19 @@ describe("ingest canary (Epic)", () => {
     ).body;
     expect(blocked).toMatchObject({ passed: false, failures: ["http_403"] });
     expect(await env.DB.prepare("SELECT state FROM store_health WHERE store = 'epic'").first("state")).toBe("blocked");
+    const afterBlock = t0 + 6 * HOUR_MS;
+    expect(await env.DB.prepare("SELECT blocked_until FROM store_health WHERE store = 'epic'").first("blocked_until"))
+      .toBe(afterBlock + 15 * 60_000);
+    expect((await ingest({ type: "due" }, { at: afterBlock + 10 * 60_000 })).body).toMatchObject({ backingOff: true });
+    const nextHour = afterBlock + HOUR_MS;
+    const retry = ((await ingest({ type: "due" }, { at: nextHour })).body as Work).canary!.ticket;
+    const clean = {
+      ...offerResponses(),
+      [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
+    };
+    expect((await ingest({ type: "canary", ticket: retry, responses: clean }, { at: nextHour })).body).toMatchObject({ passed: true });
+    expect(await env.DB.prepare("SELECT state, consecutive_blocks FROM store_health WHERE store = 'epic'").first())
+      .toMatchObject({ state: "ok", consecutive_blocks: 0 });
   });
 
   it("refuses an oversized responses map", async () => {

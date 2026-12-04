@@ -1,6 +1,7 @@
 import { IGDB_URL } from "../catalog/attribution";
 import { PLANS, type Plan, type PlanId } from "../plans";
-import { COMPANY, CONTACT_EMAIL, EXAMPLE_GAME, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { EXAMPLE_GAME } from "../public-api";
+import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
 
 /** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
@@ -51,6 +52,7 @@ function sampleMapping(origin: string): SafeHtml {
   "data": {
     "id": "…",
     "slug": "…",
+    "igdb_url": "${EXAMPLE_GAME.igdbUrl}",
     "external_ids": { "steam": ["${EXAMPLE_GAME.steamAppId}"], "psn": ["…"], "xbox": ["…"], "igdb": ["…"] }
   }
 }</code></pre>
@@ -123,7 +125,8 @@ export function contactPage(): Response {
     { title: "Contact · Game Data API", path: "/contact" },
     html`<h1>Contact</h1>
     <p>Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for sales, custom limits, billing or support. Include your account ID (from the dashboard or <code>GET /v1/account</code>), never your API key.</p>
-    <p>${COMPANY}, Texas, USA.</p>`,
+    <p>${COMPANY}, Texas, USA.</p>
+    <p>Game ID references are credited to <a href="${IGDB_URL}">IGDB.com</a>. See <a href="/about">About</a> for our data sources.</p>`,
   );
 }
 
@@ -167,7 +170,7 @@ export function privacyPage(): Response {
       <li><strong>Sign-in links</strong>: the address, and one-way hashes of the link, of a random browser ID and (keyed, so they can't be reversed from a database copy) of your IP address and its network, used to cap sign-ups per network. Links expire after 30 minutes; records are deleted from our database by the first hourly cleanup after they are 2 days old (database backups keep them up to 30 days longer).</li>
       <li><strong>Usage counters</strong>: requests per key in the current minute, per account in the current month, and per account per minute for usage and checkout requests, to enforce your plan's limits and prevent abuse. They reset each minute and each month.</li>
       <li><strong>Usage records</strong> for each request made with an API key: account and key ID, time, method, route, result and HTTP status, request ID, our gateway's processing time, whether it counted toward your quota, and the Cloudflare location that served it, to show your usage and detect abuse. Kept up to 3 months.</li>
-      <li><strong>Signup analytics</strong>: your account records the signup day and whether you made a successful data request or started a paid plan. These details are kept while your account exists. We also keep an anonymous daily count of signup attempts.</li>
+      <li><strong>Signup analytics</strong>: your account records the signup day and whether you made a successful data request or started a paid plan, so we can measure and improve sign-up. These details are kept while your account exists. We also keep an anonymous daily count of signup attempts.</li>
       <li><strong>IP address</strong>: used to rate-limit sign-up and requests. We do not store the address itself in our database, only the keyed hashes on sign-in link records described above; Cloudflare's logs, including our Worker request logs, may hold it for up to 7 days.</li>
       <li><strong>Site performance</strong>: Cloudflare Web Analytics measures page visits and browser performance using a cookie-free beacon.</li>
       <li><strong>Billing</strong>: Stripe handles payment. When you start a checkout we send Stripe your email address and account ID to set up your Stripe customer. We keep the Stripe customer and subscription IDs and a record of each checkout and billing event, never card details. Stripe uses your payment details under its own privacy policy (<a href="https://stripe.com/privacy">stripe.com/privacy</a>). We keep billing records while your account exists. When you ask us to close your account, we delete them except what tax law requires us to keep.</li>
@@ -179,7 +182,7 @@ export function privacyPage(): Response {
     <h2>Where it is stored</h2>
     <p>In the United States and on Cloudflare's global network. If you are outside the US, your data is transferred there to provide the service you signed up for.</p>
     <h2>Your rights</h2>
-    <p>Email ${contactLink} to get a copy of your data, correct it, or delete your account. Depending on where you live (for example the EU, UK or California), you may also object to or restrict processing and complain to your data-protection authority. We answer within 30 days and will not treat you differently for asking. Legal basis (EU/UK): performing our contract with you, and our legitimate interest in security and abuse prevention.</p>
+    <p>Email ${contactLink} to get a copy of your data, correct it, or delete your account. Depending on where you live (for example the EU, UK or California), you may also object to or restrict processing and complain to your data-protection authority. We answer within 30 days and will not treat you differently for asking. Legal basis (EU/UK): performing our contract with you, and our legitimate interests in security, abuse prevention and measuring and improving sign-up.</p>
     <h2>Children</h2>
     <p>The service is not for anyone under 18.</p>
     <h2>Changes</h2>

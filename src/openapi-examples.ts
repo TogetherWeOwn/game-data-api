@@ -1,5 +1,5 @@
 import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
-import { EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
+import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
@@ -7,7 +7,8 @@ const id = EXAMPLE_GAME_ID;
 const keyId = "abcdefghijklmnop";
 const at = "2026-12-01T12:00:00.000Z";
 const reset = "2027-01-01T00:00:00.000Z";
-const productId = "1245620";
+const productId = EXAMPLE_GAME.steamAppId;
+const igdb_url = EXAMPLE_GAME.igdbUrl;
 const store = "steam";
 const region = "us";
 const product = { store, productId };
@@ -19,9 +20,9 @@ const current = { status: "priced", price, changedAt: at, checkedAt: at };
 const offer = { region, ...current, lows: { currency: "USD", trackedSince: at, allTime: low, months12: low, months3: low }, provenance };
 const storeOffer = { ...product, storeName: "Steam", storeUrl, ...offer };
 const retail = { ...product, prices: [offer] };
-const game = { data: { id, slug: "elden-ring", external_ids: { steam: [productId] } } };
+const game = { data: { id, slug: "elden-ring", external_ids: { steam: [productId] }, igdb_url } };
 const gamePrices = {
-  id, offers: [storeOffer], summary: [{
+  id, igdb_url, offers: [storeOffer], summary: [{
     region, currency: "USD", exponent: 2,
     lowest: { ...product, finalMinor: price.finalMinor, initialMinor: price.initialMinor, discountPercent: price.discountPercent },
     historicalLow: { ...product, finalMinor: price.finalMinor, since: at },
@@ -92,14 +93,14 @@ const examples: Record<string, Example> = {
     errors: [["ids_required", "ids must be an array of catalog game IDs"], badJson, tooLarge],
   },
   "GET /v1/deals": {
-    operationId: "listDeals", params: { region, currency: price.currency, limit: 10 }, response: { sort: "discount", items: [{ ...storeOffer, gameId: id }], next: null },
+    operationId: "listDeals", params: { region, currency: price.currency, limit: 10 }, response: { sort: "discount", items: [{ ...storeOffer, gameId: id, igdb_url }], next: null },
     errors: [["currency_required", "max_price and sort=price need a currency"]],
   },
-  "GET /v1/ranks": { operationId: "listRanks", params: { limit: 1 }, response: { data: [ranked], meta: { limit: 1, offset: 0, as_of: at }, attribution: ranks }, errors: [badLimit] },
-  "GET /v1/games/{id}/rank": { operationId: "getGameRank", params: { id }, response: { data: { game_id: id, global: { ...blend, as_of: at }, ranking: ranked, charts: [{ chart, period: "2026-12-01", rank: 20, last_week_rank: null, source }] }, attribution: { ...ranks, ...global } }, errors: [badGame, noGame] },
-  "GET /v1/charts/{chart}": { operationId: "getStoreChart", params: { chart }, response: { data: { chart, period: "2026-12-01", fetched_at: at, entries: [entry] }, attribution: { source, notice: ranks.ranks.notice } }, errors: [noChart] },
-  "GET /v1/charts/global-top": { operationId: "getGlobalTop", params: { limit: 1 }, response: { data: { chart: "global-top", as_of: at, entries: [blend] }, meta: { limit: 1, offset: 0 }, attribution: global }, errors: [badLimit, noChart] },
-  "GET /v1/charts/global-trending": { operationId: "getGlobalTrending", params: { window: "24h", limit: 1 }, response: { data: { chart: "global-trending", window: "24h", as_of: at, compared_to: "2026-11-30T12:00:00.000Z", entries: [blend] }, attribution: global }, errors: [["invalid_window", "window must be 24h or 7d"], noChart] },
+  "GET /v1/ranks": { operationId: "listRanks", params: { limit: 1 }, response: { data: [{ ...ranked, igdb_url }], meta: { limit: 1, offset: 0, as_of: at }, attribution: ranks }, errors: [badLimit] },
+  "GET /v1/games/{id}/rank": { operationId: "getGameRank", params: { id }, response: { data: { game_id: id, igdb_url, global: { ...blend, as_of: at }, ranking: ranked, charts: [{ chart, period: "2026-12-01", rank: 20, last_week_rank: null, source }] }, attribution: { ...ranks, ...global } }, errors: [badGame, noGame] },
+  "GET /v1/charts/{chart}": { operationId: "getStoreChart", params: { chart }, response: { data: { chart, period: "2026-12-01", fetched_at: at, entries: [{ ...entry, igdb_url }] }, attribution: { source, notice: ranks.ranks.notice } }, errors: [noChart] },
+  "GET /v1/charts/global-top": { operationId: "getGlobalTop", params: { limit: 1 }, response: { data: { chart: "global-top", as_of: at, entries: [{ ...blend, igdb_url }] }, meta: { limit: 1, offset: 0 }, attribution: global }, errors: [badLimit, noChart] },
+  "GET /v1/charts/global-trending": { operationId: "getGlobalTrending", params: { window: "24h", limit: 1 }, response: { data: { chart: "global-trending", window: "24h", as_of: at, compared_to: "2026-11-30T12:00:00.000Z", entries: [{ ...blend, igdb_url }] }, attribution: global }, errors: [["invalid_window", "window must be 24h or 7d"], noChart] },
   "GET /v1/account": { operationId: "getAccount", response: { account: { id: accountId, name: "Example Studio", email: "dev@example.com", plan: "free", status: "active", limits, billing: { customerLinked: false, subscriptionActive: false }, createdAt: at }, keyId }, errors: [["account_not_found", "No account with that id"]] },
   "GET /v1/usage": { operationId: "getUsage", response: { accountId, plan: "free", period: "2026-12", quota: { limit: limits.monthlyQuota, used: 25, reserved: 3, remaining: limits.monthlyQuota - 25, resetsAt: reset }, rateLimit: { requestsPerMinute: limits.requestsPerMinute }, breakdown: { available: true } }, errors: [retry, ["analytics_upstream_error", "Usage analytics are temporarily unavailable"], ["analytics_unavailable", "Usage analytics are not configured in this environment"]] },
   "GET /v1/keys": { operationId: "listKeys", response: { data: [key] } },

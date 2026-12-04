@@ -14,6 +14,7 @@ const GAME = "00000000-0000-4000-8000-000000000001";
 const MERGED = "00000000-0000-4000-8000-000000000002";
 const UNSELLABLE = "00000000-0000-4000-8000-000000000003";
 const BARE = "00000000-0000-4000-8000-000000000004";
+const IGDB_GAME_URL = "https://www.igdb.com/games/game";
 
 interface Offer {
   store: string;
@@ -31,7 +32,7 @@ function game(id: string, mergedInto: string | null = null) {
   return env.DB.prepare(
     `INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata, merged_into)
      VALUES (?1, ?1, 'Game', 'game', 'igdb', ?2, ?3)`,
-  ).bind(id, JSON.stringify({ igdb_game_url: "https://www.igdb.com/games/game", genres: ["secret"] }), mergedInto);
+  ).bind(id, JSON.stringify({ igdb_game_url: IGDB_GAME_URL, genres: ["secret"] }), mergedInto);
 }
 const mapping = (provider: string, externalId: string, gameId: string) =>
   env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?1, ?2, ?3)").bind(provider, externalId, gameId);
@@ -83,7 +84,8 @@ describe("GET /v1/games/{id}/prices", () => {
     expect(response.headers.get("RateLimit-Limit")).not.toBeNull();
     const { data } = await response.json<{ data: { id: string; attribution: unknown; offers: Offer[]; summary: unknown[] } }>();
     expect(data.id).toBe(GAME);
-    expect(data.attribution).toEqual({ source: "IGDB", url: "https://www.igdb.com", game_url: "https://www.igdb.com/games/game" });
+    expect(data).toHaveProperty("igdb_url", IGDB_GAME_URL);
+    expect(data.attribution).toEqual({ source: "IGDB", url: "https://www.igdb.com", game_url: IGDB_GAME_URL });
     expect(JSON.stringify(data)).not.toContain("secret");
     expect(data.offers.map((offer) => [offer.region, offer.store, offer.price?.finalMinor])).toEqual([
       ["de", "steam", 2000], ["us", "gog", 1000], ["us", "steam", 1500],
@@ -219,6 +221,8 @@ describe("POST /v1/games/prices", () => {
     expect(body.items.map((item) => [item.id, item.error ?? item.prices?.offers.length])).toEqual([
       [BARE, 0], [GAME, 2], ["bad", "invalid_game_id"], ["00000000-0000-4000-8000-00000000ffff", "game_not_found"],
     ]);
+    expect(body.items[1].prices).toHaveProperty("igdb_url", IGDB_GAME_URL);
+    expect(JSON.stringify(body)).not.toContain("secret");
   });
 
   it("resolves aliases of one game to one shared game", async () => {
@@ -273,6 +277,8 @@ describe("GET /v1/deals", () => {
   it("lists sellable discounts by discount, with the catalog game, paged by cursor", async () => {
     const first = await (await get("/v1/deals?limit=1")).json<{ items: Offer[]; next: string | null }>();
     expect(first.items.map((item) => [item.store, item.productId, item.gameId, item.price?.discountPercent])).toEqual([["gog", "4200", GAME, 50]]);
+    expect(first.items[0]).toHaveProperty("igdb_url", IGDB_GAME_URL);
+    expect(JSON.stringify(first)).not.toContain("secret");
     expect(first.next).not.toBeNull();
     const second = await (await get(`/v1/deals?limit=1&cursor=${first.next}`)).json<{ items: Offer[]; next: string | null }>();
     expect(second.items.map((item) => [item.store, item.productId])).toEqual([["steam", "4100"]]);

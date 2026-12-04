@@ -49,6 +49,9 @@ describe("public site pages", () => {
     const body = await response.text();
     // IGDB attribution and the company links are in every footer.
     expect(body).toContain('Game IDs: <a href="https://www.igdb.com">IGDB.com</a>');
+    if (path === "/contact" || path === "/about") {
+      expect(body.split("</main>")[0]).toContain('<a href="https://www.igdb.com">IGDB.com</a>');
+    }
     for (const link of ["/about", "/contact", "/terms", "/privacy"]) expect(body).toContain(`href="${link}"`);
     expect(body).toContain("TWO Gaming LLC");
     expect(body).not.toMatch(/<script>|style="/);
@@ -135,6 +138,9 @@ describe("docs page", () => {
       expect(section).toContain("await fetch(");
       expect(section).toContain("response = requests.");
       expect(section).toContain("response example");
+      if (section.includes("&quot;igdb_url&quot;")) {
+        expect(section).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
+      }
     }
     expect(body).toContain(`${origin}/v1/prices/steam/1245620?region=us`);
     expect(body).toContain("/v1/games/${GDA_GAME_ID}/prices?region=us");

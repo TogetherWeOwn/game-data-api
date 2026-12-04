@@ -4,7 +4,7 @@ import { createImageUrlSigner, type ImageUrlSigner } from "../images/signing";
 import { sha256Hex } from "../keys";
 import { cachedRead } from "../read-cache";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
-import { igdbAttribution } from "./attribution";
+import { igdbAttribution, igdbGameUrl } from "./attribution";
 import { isProvider, normalizeExternalId, searchName } from "./model";
 import { getGame, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
@@ -28,16 +28,18 @@ async function imageUrls(cover: unknown, screenshots: unknown, signImage: ImageU
   return { cover_url, screenshot_urls };
 }
 
-async function gameView(game: CatalogGame, display: boolean, signImage: ImageUrlSigner | null) {
+async function gameView(game: CatalogGame, display: boolean, internal: boolean, signImage: ImageUrlSigner | null) {
   const externalIds: Record<string, string[]> = {};
   for (const { provider, external_id } of game.mappings) {
     (externalIds[provider] ??= []).push(external_id);
   }
-  const mapping = { id: game.id, slug: game.slug, external_ids: externalIds };
-  if (!display) return mapping;
-
   const storedMetadata = readGameMetadata(game);
   const { igdb_game_url, cover_image_id, screenshot_image_ids, ...metadata } = storedMetadata ?? {};
+  // An IGDB ID is a cross-reference on public plans, so it needs a store ID to map to.
+  if (!internal && game.mappings.every(({ provider }) => provider === "igdb")) delete externalIds.igdb;
+  const mapping = { id: game.id, slug: game.slug, external_ids: externalIds, igdb_url: igdbGameUrl(igdb_game_url) };
+  if (!display) return mapping;
+
   const igdb = igdbAttribution(igdb_game_url);
   return {
     ...mapping,
@@ -89,7 +91,8 @@ async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
         headers: { Location: `/v1/games/slug/${game.slug}${suffix}`, "Cache-Control": "no-store" },
       });
     }
-    return { body: { data: await gameView(game, display, display ? await imageSigner(c) : null) } };
+    const internal = c.principal.entitlements.has("display");
+    return { body: { data: await gameView(game, display, internal, display ? await imageSigner(c) : null) } };
   });
 }
 
@@ -104,7 +107,7 @@ async function search(c: RouteContext): Promise<Response> {
   return cachedRead(c, ["games", searchName(q), limit, image], Date.now(), async () => {
     const games = await searchGames(c.env.DB, q, Number(limit));
     const signImage = await imageSigner(c);
-    return { body: { data: await Promise.all(games.map((game) => gameView(game, true, signImage))) } };
+    return { body: { data: await Promise.all(games.map((game) => gameView(game, true, true, signImage))) } };
   });
 }
 

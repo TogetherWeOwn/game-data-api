@@ -6,6 +6,7 @@ import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
 import { currencyExponent } from "./money";
+import { operatorStoreStatus } from "./store-status";
 import type { StoreAdapter } from "./types";
 
 const LIST_LIMIT_MAX = 1_000;
@@ -530,6 +531,7 @@ async function listPrices({ env, url }: BaseContext, adapter: StoreAdapter, now:
  * each store's canary with its last failure text (operator only: /v1/health shows states only).
  */
 async function getStatus({ env, url, requestId }: BaseContext, now: number) {
+  if (url.searchParams.get("view") === "stores") return json(await operatorStoreStatus(env, now));
   const days = Number(url.searchParams.get("days") ?? "7");
   if (!Number.isInteger(days) || days < 1 || days > 90) {
     return errorResponse(400, "invalid_days", "days must be an integer from 1 to 90", {}, requestId);

@@ -1,6 +1,6 @@
 import { HOUR_MS } from "./engine";
 
-/** Back-off after consecutive blocked reads: 15 min, then 1 h, then 6 h (pipeline §3). */
+/** Back-off after consecutive blocked reads: 15 min, then 1 h, then 6 h (pipeline §4). */
 export const BLOCK_BACKOFF_MS = [15 * 60_000, HOUR_MS, 6 * HOUR_MS] as const;
 
 export interface StoreHealth {
@@ -20,7 +20,7 @@ export function isBackingOff(health: StoreHealth | null, now: number): boolean {
   return health?.state === "blocked" && health.blocked_until !== null && health.blocked_until > now;
 }
 
-export async function recordBlock(db: D1Database, store: string, signal: string, now: number): Promise<void> {
+export async function recordBlock(db: D1Database, store: string, signal: string, now: number, step = "direct"): Promise<void> {
   // One statement, so concurrent blocked reads each escalate the ladder instead of racing; an
   // observation older than the stored state (a delayed failure after a recovery) changes nothing.
   const [first, second, third] = BLOCK_BACKOFF_MS;
@@ -46,7 +46,9 @@ export async function recordBlock(db: D1Database, store: string, signal: string,
   console.warn({
     event: "store_blocked",
     store,
+    step,
     signal,
+    at: new Date(now).toISOString(),
     consecutive: row.consecutive_blocks,
     backoffMs: row.blocked_until - now,
   });

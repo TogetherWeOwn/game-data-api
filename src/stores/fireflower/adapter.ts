@@ -74,6 +74,7 @@ export const fireFlowerAdapter: ListingAdapter = {
   mode: "listing",
   route: "store_api",
   fetchStep: "home_proxy",
+  priceFetchStep: "direct", // The ops collector reads the storefront JSON on page-read's plain tier.
   apiSellable: true,
   regions: [EU],
   productIdPattern: PRODUCT_ID,
