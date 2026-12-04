@@ -24,6 +24,17 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - name: Pack and verify the downloadable SDK
+        run: |
+          bash scripts/package-sdk.sh "$RUNNER_TEMP/sdk"
+          node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: sdk-release
+          path: ${{ runner.temp }}/sdk
+          if-no-files-found: error
+          overwrite: true
       - name: Apply migrations in local D1
         run: npm run db:migrate:local -- --persist-to "$RUNNER_TEMP/game-data-api-d1"
 
@@ -60,6 +71,11 @@ jobs:
           else
             echo '::notice::A newer main commit superseded this staging deploy'
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.current.outputs.deploy == 'true'
+        with: &sdk-artifact
+          name: sdk-release
+          path: ${{ runner.temp }}/sdk
       - name: Apply staging migrations and deploy
         if: steps.current.outputs.deploy == 'true'
         env: &worker-env
@@ -103,7 +119,9 @@ jobs:
         if: steps.current.outputs.deploy == 'true'
         env:
           STAGING_URL: ${{ vars.STAGING_URL }}
-        run: scripts/ci-verify.sh "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
+        run: |
+          scripts/ci-verify.sh "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
+          node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "$STAGING_URL"
       - name: Prove the Stripe webhook secret (opens Checkout)
         if: steps.current.outputs.deploy == 'true'
         env:
@@ -145,6 +163,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: *sdk-artifact
       - name: Apply production migrations and deploy
         env: *worker-env
         run: scripts/ci-deploy.sh production
@@ -152,7 +172,9 @@ jobs:
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
           EXPECT_PUBLIC_STATUS: ${{ secrets.CF_STATUS_LOGS_TOKEN != '' }}
-        run: scripts/ci-verify.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+        run: |
+          scripts/ci-verify.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+          node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "$PRODUCTION_URL"
       - name: Prove the Stripe webhook secret (opens Checkout)
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
