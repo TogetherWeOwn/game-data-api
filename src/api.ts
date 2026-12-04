@@ -6,6 +6,7 @@ import { handleIngest } from "./ingest";
 import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
+import { availabilityRoutes } from "./availability/routes";
 import { catalogRoutes } from "./catalog/routes";
 import { globalRoutes } from "./global/routes";
 import {
@@ -626,6 +627,7 @@ export const routes: Route[] = [
   ...mcpRoutes,
   ...portalRoutes({ syncLimiter, webhookProven }),
   ...catalogRoutes,
+  ...availabilityRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,
