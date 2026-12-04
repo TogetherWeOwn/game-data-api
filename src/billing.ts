@@ -292,7 +292,6 @@ export type BillingChange =
   | { kind: "plan"; subscriptionId: string }
   | { kind: "ignore" };
 
-const ENDED_STATUSES = new Set(["canceled", "unpaid", "incomplete_expired"]);
 const PAID_CHECKOUT = new Set(["paid", "no_payment_required"]);
 
 /** Turns a verified Stripe event into the account change it implies. Pure. */
@@ -401,7 +400,9 @@ export async function endUnpaidSubscription(config: BillingConfig, subscriptionI
     try {
       const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
         method,
-        headers: { Authorization: `Bearer ${config.secretKey}`, ...(method === "GET" ? {} : { "Idempotency-Key": `${method}-${path}` }) },
+        // No idempotency key: void and cancel are idempotent in Stripe, and a key would
+        // replay a cached error on every retry.
+        headers: { Authorization: `Bearer ${config.secretKey}` },
         signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
       });
       const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
@@ -416,7 +417,7 @@ export async function endUnpaidSubscription(config: BillingConfig, subscriptionI
   if (TERMINAL_STATUSES.has(before.status)) return "ended";
   // Active alone isn't proof the failed payment was collected: its invoice must be paid.
   if (before.status === "active" || before.status === "trialing") {
-    if (!invoice) return "paid";
+    if (!invoice) throw upstream();
     const current = await call(`invoices/${invoice}`, "GET");
     if (!current.ok) throw upstream();
     if (current.body?.status === "paid") return "paid";
@@ -460,7 +461,11 @@ export function accessFor(
   subscription: SubscriptionState,
   retiredPlan: PlanId | null = null,
 ): { plan: PlanId; ended: boolean } | null {
-  if (ENDED_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
+  // Only states Stripe never leaves end the link to the account. `unpaid` grants nothing
+  // but stays linked, so paying it later (Stripe reactivates it) finds the account again,
+  // and no second Checkout opens while it can still be paid.
+  if (TERMINAL_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
+  if (subscription.status === "unpaid") return { plan: "free", ended: false };
   if (subscription.status !== "active" && subscription.status !== "trialing" && subscription.status !== "past_due") return null;
   // A price no longer configured still maps to the plan it was sold as (`retiredPlan`,
   // from our own Checkout records), so rotating a price never strands a subscriber.

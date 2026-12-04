@@ -23,11 +23,14 @@ fi
 # probe can prove it.
 deploy_id="${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}"
 
-# Billing state of the deployment under test: "stale" while health still reports another
-# commit (GITHUB_SHA), "unreachable" on a transient failure; both are retried.
+# Billing state of the deployment under test: "stale" while health still answers from
+# another commit or deploy attempt (the Worker this deploy replaced), "unreachable" on a
+# transient failure; both are retried.
 billing_state() {
   curl -q -sS --max-time 15 "$base/v1/health" 2>/dev/null |
-    jq -r --arg commit "${GITHUB_SHA:-}" 'if $commit != "" and .commit != $commit then "stale" else (.billing.webhook // .billing.mode // "missing") end' 2>/dev/null ||
+    jq -r --arg commit "${GITHUB_SHA:-}" --arg deploy "$deploy_id" '
+      if ($commit != "" and .commit != $commit) or (.billing.mode != "off" and .billing.deploy != $deploy) then "stale"
+      else (.billing.webhook // .billing.mode // "missing") end' 2>/dev/null ||
     echo unreachable
 }
 
@@ -69,9 +72,10 @@ if ! grep -qx '\*' <<<"$enabled"; then
 fi
 
 # The proof is per deploy attempt (see webhookProofId): a fresh deploy starts unverified.
-for _ in $(seq 1 12); do
+deadline=$((SECONDS + 60))
+while :; do
   state="$(billing_state)"
-  [[ "$state" == unreachable || "$state" == stale ]] || break
+  [[ ("$state" == unreachable || "$state" == stale) && $SECONDS -lt $deadline ]] || break
   sleep 5
 done
 if [[ "$state" == verified ]]; then
@@ -97,7 +101,8 @@ echo "Opened and expired Checkout session $session_id (never payable); waiting f
 
 # Five minutes: if the Worker couldn't confirm the probe yet it answers 503 and Stripe
 # redelivers the event.
-for _ in $(seq 1 60); do
+deadline=$((SECONDS + 300))
+while ((SECONDS < deadline)); do
   sleep 5
   state="$(billing_state)"
   if [[ "$state" == verified ]]; then

@@ -658,7 +658,7 @@ describe("Stripe live switch and display prices", () => {
     const fresh = { STRIPE_WEBHOOK_SECRET: "whsec_not_yet_proven" };
     const key = (await redeem(await requestLink(uniqueEmail()))).key!;
     const health = async () => ((await (await call("/v1/health", undefined, fresh)).json()) as { billing: unknown }).billing;
-    expect(await health()).toEqual({ mode: "test", webhook: "unverified" });
+    expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "unverified" });
     const body = JSON.stringify({ plan: "starter", successUrl: `${origin}/dashboard`, cancelUrl: `${origin}/dashboard` });
     const closed = await call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body }, fresh);
     expect(closed.status).toBe(503);
@@ -686,13 +686,13 @@ describe("Stripe live switch and display prices", () => {
     stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 500 })) as unknown as typeof fetch;
     expect((await deliver(probe())).status).toBe(503);
     stripeHttp.fetch = realProbe;
-    expect(await health()).toEqual({ mode: "test", webhook: "unverified" });
+    expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "unverified" });
     // The deploy's probe: Stripe delivers the expiry of the session CI opened.
     expect(await (await deliver(probe())).json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
-    expect(await health()).toEqual({ mode: "test", webhook: "verified" });
+    expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "verified" });
     // The proof is per deployed commit and Stripe key: a new deploy or key starts closed.
     for (const next of [{ ...fresh, BUILD_COMMIT: "next-commit" }, { ...fresh, STRIPE_SECRET_KEY: "sk_test_otheraccount" }]) {
-      expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toEqual({ mode: "test", webhook: "unverified" });
+      expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toMatchObject({ mode: "test", webhook: "unverified" });
     }
     expect(((await (await call("/v1/health", undefined, { STRIPE_SECRET_KEY: undefined })).json()) as { billing: unknown }).billing).toEqual({ mode: "off" });
   });

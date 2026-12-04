@@ -142,11 +142,12 @@ async function health(c: BaseContext): Promise<Response> {
  * Billing state for health and the deploy's webhook proof: off, or this environment's
  * Stripe mode and whether its webhook secret has verified a real Stripe event yet.
  */
-async function billingHealth(env: WorkerEnv): Promise<{ mode: string; webhook: "verified" | "unverified" } | { mode: "off" }> {
+async function billingHealth(env: WorkerEnv): Promise<{ mode: string; deploy: string; webhook: "verified" | "unverified" } | { mode: "off" }> {
   const config = billingConfig(env);
   const mode = checkoutEnabled(config) ? stripeMode(config) : null;
   if (!mode) return { mode: "off" };
-  return { mode, webhook: (await webhookProven(env, config)) ? "verified" : "unverified" };
+  // The deploy attempt lets CI tell this Worker from the one it replaced.
+  return { mode, deploy: deployIdOf(env), webhook: (await webhookProven(env, config)) ? "verified" : "unverified" };
 }
 
 /**
@@ -389,7 +390,8 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
                  revision = revision + 1, billing_event_at = ?, updated_at = ?
                WHERE id = ? AND plan != 'internal' AND revision = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
                  AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
-                 AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL)`,
+                 AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL
+                   AND (expires_at IS NULL OR expires_at > 0))`,
             )
             .bind(access?.plan ?? null, customerId, subscriptionId, event.created, now(), accountId, revision, customerId, subscriptionId, sessionId, accountId),
           db
