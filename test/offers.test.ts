@@ -90,13 +90,16 @@ describe("GET /v1/games/{id}/prices", () => {
     expect(data.offers.map((offer) => [offer.region, offer.store, offer.price?.finalMinor])).toEqual([
       ["de", "steam", 2000], ["us", "gog", 1000], ["us", "steam", 1500],
     ]);
+    expect(data.offers[0]).toMatchObject({ fetched_at: new Date(now - HOUR_MS).toISOString(), checked_ago_seconds: expect.any(Number) });
     expect(data.offers[1]).toMatchObject({ storeName: "GOG", productId: "4200", status: "priced" });
     expect(data.offers[2].storeUrl).toContain("4100");
     expect(data.summary).toEqual([
       expect.objectContaining({ region: "de", currency: "EUR", lowest: expect.objectContaining({ store: "steam", finalMinor: 2000 }) }),
       expect.objectContaining({
         region: "us", currency: "USD",
-        lowest: expect.objectContaining({ store: "gog", finalMinor: 1000 }),
+        lowest: expect.objectContaining({
+          store: "gog", finalMinor: 1000, fetched_at: new Date(now - HOUR_MS).toISOString(), checked_ago_seconds: expect.any(Number),
+        }),
         historicalLow: expect.objectContaining({ store: "steam", finalMinor: 999 }),
       }),
     ]);
@@ -277,6 +280,7 @@ describe("GET /v1/deals", () => {
   it("lists sellable discounts by discount, with the catalog game, paged by cursor", async () => {
     const first = await (await get("/v1/deals?limit=1")).json<{ items: Offer[]; next: string | null }>();
     expect(first.items.map((item) => [item.store, item.productId, item.gameId, item.price?.discountPercent])).toEqual([["gog", "4200", GAME, 50]]);
+    expect(first.items[0]).toMatchObject({ fetched_at: new Date(now - HOUR_MS).toISOString(), checked_ago_seconds: expect.any(Number) });
     expect(first.items[0]).toHaveProperty("igdb_url", IGDB_GAME_URL);
     expect(JSON.stringify(first)).not.toContain("secret");
     expect(first.next).not.toBeNull();
@@ -417,10 +421,17 @@ describe("GET /v1/deals", () => {
         cursor = page.next;
       }
       expect(seen).toEqual(["fresh-deal"]);
+      await env.DB.prepare(
+        `INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
+         VALUES ('zoom', 'us', 'page:recovered-deal', ?1, ?1, ?2, 1)`,
+      ).bind(now, JSON.stringify({ "stale-deal": now })).run();
+      const recovered = await get("/v1/deals?store=zoom&limit=1");
+      expect(await recovered.json()).toMatchObject({ items: [{ productId: "stale-deal", price: { finalMinor: 100 } }] });
     } finally {
       await env.DB.batch([
         env.DB.prepare("DELETE FROM price_current WHERE store = 'zoom'"),
         env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'zoom'"),
+        env.DB.prepare("DELETE FROM price_check WHERE store = 'zoom' AND check_key = 'page:recovered-deal'"),
       ]);
     }
   });

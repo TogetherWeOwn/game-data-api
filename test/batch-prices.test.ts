@@ -4,6 +4,8 @@ import { call, createAccount, migrate } from "./helpers";
 import { bucketCheckKey, bucketOf, DAY_MS, HOUR_MS, STALE_AFTER_MS } from "../src/prices/engine";
 import { WINDOWS } from "../src/prices/lows";
 import { BATCH_IDS_MAX, priceHandlers } from "../src/prices/read";
+import { applyOffers, recordFailure } from "../src/prices/refresh";
+import { steamAdapter } from "../src/prices/steam";
 
 let apiKey = "";
 const get = (path: string) => call(path, { key: apiKey });
@@ -96,6 +98,13 @@ interface BatchBody {
   items: { store: string; productId: string; prices: Record<string, unknown>[] | null; error?: string }[];
 }
 
+function expectSameProductPrice(item: BatchBody["items"][number], single: BatchBody["items"][number]) {
+  expect(single).toEqual({
+    ...item,
+    prices: item.prices?.map((price) => ({ ...price, checked_ago_seconds: expect.any(Number) })) ?? null,
+  });
+}
+
 beforeAll(async () => {
   await migrate();
   apiKey = (await createAccount({ plan: "internal" })).key;
@@ -143,8 +152,8 @@ describe("batch current prices", () => {
     ]);
     expect(body.items[1]).toEqual({ store: "steam", productId: "123", prices: null, error: "not_tracked" });
     for (const item of [body.items[0], body.items[3]]) {
-      const single = await (await get(`/v1/prices/steam/${item.productId}?region=us`)).json();
-      expect(item).toEqual(single);
+      const single = await (await get(`/v1/prices/steam/${item.productId}?region=us`)).json<BatchBody["items"][number]>();
+      expectSameProductPrice(item, single);
     }
   });
 
@@ -152,8 +161,9 @@ describe("batch current prices", () => {
     const body = await (await get("/v1/prices/steam?ids=9100001,9100002")).json<BatchBody>();
     expect(body.region).toBeNull();
     expect(body.items[0].prices?.map((price) => price.region)).toEqual(["ca", "us"]);
-    expect(body.items[0]).toEqual(await (await get("/v1/prices/steam/9100001")).json());
-    expect(body.items[1]).toEqual(await (await get("/v1/prices/steam/9100002")).json());
+    for (const item of body.items) {
+      expectSameProductPrice(item, await (await get(`/v1/prices/steam/${item.productId}`)).json<BatchBody["items"][number]>());
+    }
   });
 
   it("bounds the 12-month low's lookback to the last 50 changes before the window", async () => {
@@ -165,7 +175,7 @@ describe("batch current prices", () => {
       since: new Date(now - WINDOWS.months12 - 50 * DAY_MS).toISOString(),
       sinceExact: false,
     });
-    expect(body.items[0]).toEqual(await (await get("/v1/prices/steam/9100003?region=us")).json());
+    expectSameProductPrice(body.items[0], await (await get("/v1/prices/steam/9100003?region=us")).json<BatchBody["items"][number]>());
   });
 
   it("reads 50 ids in one D1 round trip: current rows, check rows and five history chunks", async () => {
@@ -197,21 +207,54 @@ describe("batch current prices", () => {
     expect(batches[0].rowsRead[1]).toBeLessThan(10);
   });
 
-  it("stops serving cached amounts when the price confirmation expires", async () => {
+  it("hides cached HOT prices after 72 hours and restores them on the next successful check", async () => {
+    const productId = "9100120";
+    const checkKey = bucketCheckKey(bucketOf(productId));
     const boundary = now + STALE_AFTER_MS;
-    await track("9100120", "us", "USD", [{ at: now, initial: 1000, final: 500 }]);
+    const apply = (fetchedAt: number) => applyOffers(env, steamAdapter, {
+      region: "us", checkKey, fetchedAt, bodyHash: productId, rawResponses: [], unconfirmedIds: [],
+      offers: [{ productId, status: "priced", currency: "USD", initialMinor: 1000, finalMinor: 500, discountPercent: 50 }],
+    });
+    expect((await apply(now)).changes).toBe(1);
     const clock = vi.spyOn(Date, "now").mockReturnValue(boundary - 10_000);
     try {
-      const path = "/v1/prices/steam/9100120?region=us";
-      const first = await get(path);
-      expect(first.headers.get("X-Read-Cache")).toBe("miss");
-      expect(await first.json()).toMatchObject({ prices: [{ status: "priced" }] });
+      const paths = [
+        `/v1/prices/steam/${productId}?region=us`,
+        `/v1/prices/steam?ids=${productId}&region=us`,
+        "/v1/prices/steam?region=us&after=9100119&limit=1",
+      ];
+      const readPrices = async (cache: string) => Promise.all(paths.map(async (path) => {
+        const response = await get(path);
+        expect(response.headers.get("X-Read-Cache")).toBe(cache);
+        type Price = { status: string; storeUrl?: string; provenance?: { storeUrl: string } };
+        const body = await response.json<{ prices?: Price[]; items?: (Price & { prices?: Price[] })[] }>();
+        const row = body.prices?.[0] ?? body.items?.[0].prices?.[0] ?? body.items?.[0];
+        if (row === undefined) throw new Error(`Missing price from ${path}`);
+        return { ...row, storeUrl: row.storeUrl ?? row.provenance?.storeUrl };
+      }));
+      const fetched_at = new Date(now).toISOString();
+      const storeUrl = steamAdapter.productUrl(productId, "us");
+      for (const price of await readPrices("miss")) {
+        expect(price).toMatchObject({ status: "priced", fetched_at, checked_ago_seconds: 259_190, storeUrl });
+      }
       clock.mockReturnValue(boundary);
-      const hit = await get(path);
-      expect(hit.headers.get("X-Read-Cache")).toBe("isolate");
-      expect(await hit.json()).toMatchObject({ prices: [{ status: "priced" }] });
+      for (const price of await readPrices("isolate")) expect(price.status).toBe("priced");
       clock.mockReturnValue(boundary + 1);
-      expect(await (await get(path)).json()).toMatchObject({ prices: [{ status: "stale", price: null }] });
+      await recordFailure(env, "steam", "us", checkKey, { storeCalls: 1, rejected: 0 }, "upstream blocked", boundary + 1);
+      for (const price of await readPrices("miss")) {
+        expect(price).toMatchObject({ status: "stale", price: null, fetched_at, checked_ago_seconds: 259_200, storeUrl });
+      }
+      const history = await get(`/v1/prices/steam/${productId}/history?region=us`);
+      expect(await history.json()).toMatchObject({ changes: [{ status: "priced", fetched_at, checked_ago_seconds: 259_200 }] });
+
+      const recoveredAt = boundary + 2;
+      clock.mockReturnValue(recoveredAt);
+      expect((await apply(recoveredAt)).changes).toBe(0);
+      for (const price of await readPrices("miss")) {
+        expect(price).toMatchObject({
+          status: "priced", price: { finalMinor: 500 }, fetched_at, checkedAt: new Date(recoveredAt).toISOString(), checked_ago_seconds: 0, storeUrl,
+        });
+      }
     } finally {
       clock.mockRestore();
     }
@@ -230,7 +273,11 @@ describe("batch current prices", () => {
     // 9100004 sits in 9100002's bucket map from an older assignment: that row must not confirm it.
     expect(unconfirmed).toMatchObject({ status: "stale", price: null, checkedAt: new Date(now - 10 * DAY_MS).toISOString() });
     const alone = (await (await get("/v1/prices/steam/9100004?region=us")).json()) as { prices: Record<string, unknown>[] };
-    expect(alone.prices[0]).toEqual(unconfirmed);
+    expect(alone.prices[0]).toEqual({ ...unconfirmed, checked_ago_seconds: expect.any(Number) });
+    const listing = await (await get("/v1/prices/steam?region=us&after=9100001&limit=3")).json<{ items: Record<string, unknown>[] }>();
+    expect(listing.items.find((item) => item.productId === "9100004")).toMatchObject({
+      status: "stale", price: null, fetched_at: new Date(now - 10 * DAY_MS).toISOString(),
+    });
   });
 
   it("accepts HOT page confirmations on a batch store and any page row on a listing store", async () => {

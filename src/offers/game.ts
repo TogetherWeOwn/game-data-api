@@ -93,7 +93,9 @@ function summarize(offers: readonly Offer[]) {
     region: string;
     currency: string;
     exponent: number | null;
-    lowest: { store: string; productId: string; finalMinor: number; initialMinor: number | null; discountPercent: number | null } | null;
+    lowest: (Pick<Offer, "store" | "productId" | "fetched_at" | "checked_ago_seconds"> & {
+      finalMinor: number; initialMinor: number | null; discountPercent: number | null;
+    }) | null;
     historicalLow: { store: string; productId: string; finalMinor: number; since: string | null } | null;
   }>();
   const unknownLow = new Set<string>();
@@ -108,6 +110,7 @@ function summarize(offers: readonly Offer[]) {
       group.lowest = {
         store: offer.store, productId: offer.productId, finalMinor: final,
         initialMinor: offer.price.initialMinor, discountPercent: offer.price.discountPercent,
+        fetched_at: offer.fetched_at, checked_ago_seconds: offer.checked_ago_seconds,
       };
     }
     if (offer.lows?.currency !== currency) continue;

@@ -150,8 +150,8 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
       items,
       next: last === undefined ? null : encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]),
     },
-    /** A cached page must not outlive the first sale or price confirmation it lists. */
-    expiresAt: Math.min(earliestPriceExpiry(items), ...saleEnds),
+    /** Re-read past-due candidates so they can return as soon as a live check confirms them. */
+    expiresAt: Math.min(earliestPriceExpiry([...offers.values()].flat()), ...saleEnds),
   };
 }
 
