@@ -83,7 +83,8 @@ async function load() {
     $("plan-manage").hidden = usage.plan === "free";
     say(
       error.code === "quota_exceeded"
-        ? "This month's quota is used up, so keys can't be listed until it resets. You can still upgrade."
+        ? "This month's quota is used up, so keys can't be listed until it resets. " +
+            (usage.plan === "free" && offer ? "You can still upgrade." : "Contact us to raise it.")
         : "This key hit its per-minute rate limit, so keys can't be listed right now. Reload in a minute.",
     );
     return;

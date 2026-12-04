@@ -65,6 +65,12 @@ describe("public site pages", () => {
     expect(body).toContain("How do I upgrade from Free?");
   });
 
+  it("sends upgrades to contact while Checkout is closed", async () => {
+    const pricing = await pricingPage({ amounts: {}, selfServe: true, checkout: false }).text();
+    expect(pricing).toContain('<a href="/contact">Contact us</a>; self-serve checkout is not open yet.');
+    expect(pricing).toContain("points to your next step: our contact page.");
+  });
+
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
     const options = { amounts: { starter: "$49 / month" }, selfServe: true, checkout: true };
     const pricing = await pricingPage(options).text();

@@ -364,27 +364,38 @@ describe("unauthenticated lookup gate", () => {
 describe("rate limits and quotas", () => {
   it("points each plan at its next step when a limit is reached", () => {
     const quotaResetsAt = Date.UTC(2027, 0, 1);
+    const open = { origin: BASE, emailSignIn: true, checkout: true };
+    const closed = { origin: BASE, emailSignIn: false, checkout: false };
     const quota = { code: "quota_exceeded", retryAfterMs: 1000 };
-    const starter = denyError(quota, "starter", { requestsPerMinute: 300, monthlyQuota: 250_000, quotaResetsAt }, BASE);
+    const free = { requestsPerMinute: 60, monthlyQuota: 10_000, quotaResetsAt };
+    expect(denyError(quota, "free", free, open).help).toBe(`${BASE}/dashboard?plan=starter`);
+    // Without Checkout a free account can't upgrade itself, so it goes to contact.
+    const freeClosed = denyError(quota, "free", free, closed);
+    expect(freeClosed.help).toBe(`${BASE}/contact`);
+    expect(freeClosed.message).toContain("contact us to move to Starter");
     // Subscribers can't start a second Checkout, so they go to contact, not the dashboard.
+    const starter = denyError(quota, "starter", { requestsPerMinute: 300, monthlyQuota: 250_000, quotaResetsAt }, open);
     expect(starter.help).toBe(`${BASE}/contact`);
     expect(starter.message).toContain("resets at 2027-01-01T00:00:00.000Z");
     expect(starter.message).toContain("contact us to move to Pro (2,000,000 requests a month)");
-    const business = denyError(quota, "business", { requestsPerMinute: 3000, monthlyQuota: 10_000_000, quotaResetsAt }, BASE);
+    const business = denyError(quota, "business", { requestsPerMinute: 3000, monthlyQuota: 10_000_000, quotaResetsAt }, open);
     expect(business).toMatchObject({ status: 429, code: "quota_exceeded", help: `${BASE}/contact` });
     expect(business.message).toContain("Contact us for a higher quota.");
-    const proRate = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "pro", { requestsPerMinute: 1200, monthlyQuota: 1, quotaResetsAt }, BASE);
+    const proRate = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "pro", { requestsPerMinute: 1200, monthlyQuota: 2_000_000, quotaResetsAt }, open);
     expect(proRate.message).toContain("or contact us to move to Business for 3,000 a minute.");
     expect(proRate.help).toBe(`${BASE}/contact`);
-    // The limiter's effective limit wins over the plan default, matching RateLimit-Limit.
-    const internal = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "internal", { requestsPerMinute: 10, monthlyQuota: 1, quotaResetsAt }, BASE);
+    // A just-upgraded key: the limiter already enforces Starter while this isolate caches Free.
+    const stale = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "free", { requestsPerMinute: 300, monthlyQuota: 250_000, quotaResetsAt }, open);
+    expect(stale.message).toBe("Rate limit reached: this key allows 300 requests a minute per key. Retry after 2 seconds.");
+    expect(stale.help).toBe(`${BASE}/pricing`);
+    const internal = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "internal", { requestsPerMinute: 3000, monthlyQuota: 10_000_000, quotaResetsAt }, open);
     expect(internal).toMatchObject({ status: 429, help: undefined });
-    expect(internal.message).toBe("Rate limit reached: the Internal plan allows 10 requests a minute per key. Retry after 2 seconds.");
-    expect(denyError({ code: "key_revoked", retryAfterMs: 0 }, "free", { requestsPerMinute: 60, monthlyQuota: 10_000, quotaResetsAt }, BASE)).toMatchObject({
-      status: 401,
-      code: "api_key_revoked",
-      help: `${BASE}/signup`,
-    });
+    expect(internal.message).toBe("Rate limit reached: the Internal plan allows 3,000 requests a minute per key. Retry after 2 seconds.");
+    // Key recovery by email sign-in only where links reach existing accounts.
+    expect(denyError({ code: "key_revoked", retryAfterMs: 0 }, "free", free, open)).toMatchObject({ status: 401, code: "api_key_revoked", help: `${BASE}/signup` });
+    const revokedStaging = denyError({ code: "key_revoked", retryAfterMs: 0 }, "free", free, closed);
+    expect(revokedStaging.help).toBe(`${BASE}/contact`);
+    expect(revokedStaging.message).not.toContain("sign in");
   });
 
   it("returns 429 rate_limited with Retry-After and RateLimit headers", async () => {
@@ -398,7 +409,8 @@ describe("rate limits and quotas", () => {
     expect(first.headers.get("Server-Timing")).toMatch(/^gateway;dur=\d+\.\d\d$/);
     const limited = responses[3];
     const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
-    expect(error.message).toMatch(/^Rate limit reached: the Free plan allows 3 requests a minute per key\. Retry after \d+ seconds, or upgrade to Starter for 300 a minute\.$/);
+    // Custom limits aren't the Free plan's, so the message gives the limit without plan advice.
+    expect(error.message).toMatch(/^Rate limit reached: this key allows 3 requests a minute per key\. Retry after \d+ seconds\.$/);
     expect(error.help).toBe(`${BASE}/pricing`);
     expect(await errorCode(limited)).toBe("rate_limited");
     const retryAfter = Number(limited.headers.get("Retry-After"));
@@ -415,9 +427,8 @@ describe("rate limits and quotas", () => {
     const limited = await call("/v1/account", { key: account.key });
     expect(limited.status).toBe(429);
     const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
-    expect(error.message).toContain("used all 2 requests of its Free plan for this month");
-    expect(error.message).toContain("upgrade to Starter (250,000 requests a month) from the dashboard");
-    expect(error.help).toBe(`${BASE}/dashboard?plan=starter`);
+    expect(error.message).toContain("used all 2 requests of its quota for this month");
+    expect(error.help).toBe(`${BASE}/contact`);
     expect(await errorCode(limited)).toBe("quota_exceeded");
     const now = new Date();
     const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
