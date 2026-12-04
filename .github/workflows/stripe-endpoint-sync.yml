@@ -1,0 +1,36 @@
+# Manual: subscribe one environment's Stripe webhook endpoint to every event the Worker
+# handles (scripts/stripe-webhook-events.txt), using that environment's STRIPE_SECRET_KEY.
+# Adds missing events only; never creates endpoints or touches signing secrets. The
+# production environment's protection rules (required reviewer, main only) apply.
+name: Stripe webhook endpoint sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment whose Stripe endpoint to sync
+        type: choice
+        options: [staging, production]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stripe-endpoint-sync-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Subscribe the webhook endpoint to the handled events
+        env:
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          BASE_URL: ${{ inputs.environment == 'production' && vars.PRODUCTION_URL || vars.STAGING_URL }}
+        run: scripts/stripe-endpoint-sync.sh "${BASE_URL:?Configure the environment URL variable}"

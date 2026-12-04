@@ -39,8 +39,8 @@ billing_state() {
 stripe() { curl -q -sS --max-time 20 --fail-with-body --config <(printf 'user = "%s:"\n' "$STRIPE_SECRET_KEY") "$@"; }
 api=https://api.stripe.com/v1
 hook_url="$base/v1/billing/webhook"
-required=(checkout.session.completed checkout.session.async_payment_succeeded checkout.session.async_payment_failed
-  checkout.session.expired customer.subscription.created customer.subscription.updated customer.subscription.deleted)
+# Every event the Worker handles (one list, shared with scripts/stripe-endpoint-sync.sh).
+mapfile -t required < "$(dirname "$0")/stripe-webhook-events.txt"
 
 # Checked on every deploy, even one already proven: a disabled endpoint or a dropped event
 # would leave Checkout taking payments that are never fulfilled. Never changed from here.
@@ -66,7 +66,7 @@ if ! grep -qx '\*' <<<"$enabled"; then
   missing=()
   for event in "${required[@]}"; do grep -qxF "$event" <<<"$enabled" || missing+=("$event"); done
   if ((${#missing[@]})); then
-    echo "::error::Stripe webhook endpoint $endpoint_id is not subscribed to: ${missing[*]}. Add them in the Stripe dashboard and re-run this job."
+    echo "::error::Stripe webhook endpoint $endpoint_id is not subscribed to: ${missing[*]}. Run the \"Stripe webhook endpoint sync\" workflow for this environment, then re-run this job."
     exit 1
   fi
 fi
