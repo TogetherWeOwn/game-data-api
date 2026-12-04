@@ -141,7 +141,30 @@ traffic stay inside the $5 base plan.
 
 ### After (staging, measured after the merge deploys)
 
-Pending the staging deploy of this change; filled in by the follow-up docs PR.
+Staging on b02e618 (includes #99 as adbb894), 2026-12-04, same method as the before numbers
+(p50 / p95, time to first byte):
+
+| Route | Before | After |
+|---|---|---|
+| `GET /v1/deals?limit=50`, all stores (7 on the page), n = 15 twice | 294 / 370 ms | 262–272 / 487–496 ms |
+| same, cache misses forced (distinct `min_discount`), n = 15 | ~290 ms (n = 6) | 282 / 319 ms |
+| `GET /v1/deals?limit=50&store=steam`, n = 8 | 135 ms | 129 / 169 ms |
+| `GET /v1/deals?limit=50&store=gamersgate`, n = 8 | 172 ms | 152 / 184 ms |
+| `GET /v1/deals?limit=10`, n = 10 | 154 ms (n = 8) | 149 / 189 ms |
+| `GET /v1/games/{id}/prices`, n = 15 | 114 / 162 ms | 121 / 139 ms |
+| `GET /v1/usage` (baseline), n = 10 | 105 / 144 ms | 103 / 137 ms |
+
+Fixes 2 and 3 cut D1 requests per deals page from 10 to 3, but the p50 gain is ~25 ms (≈ 10%),
+not the ~130 ms the store fan-out suggested. Queuing of parallel per-store requests was only a
+small part of it; most of the multi-store cost is executing the stores' statements (current rows,
+check rows and history per store), which a shared batch still runs one after another. The p95
+tail (~490 ms) is noise from single slow requests in both after runs. Next pass: time the batch's
+statements on a multi-store page; the history statements (12- and 3-month lows, one per 10
+products per store) are the likely bulk.
+
+Fix 1 on staging: the reseller linking job has not run since the deploy (no linking query in the
+D1 query log for the 3 hours after it). The local guard measures 2,511,012 → 500 rows read per
+500-key batch; confirm the staging rows read on the next run in pass 2.
 
 ### Next candidates
 
