@@ -525,6 +525,36 @@ async function writeSnapshot(at: number, entries: Parameters<typeof priorChanges
   await env.DB.batch(await snapshotWrites(env.DB, at, entries));
 }
 
+/** env.DB whose batches pass through `onBatch` with each statement's SQL, to observe or alter them. */
+function watchedDb(onBatch: (statements: D1PreparedStatement[], sqls: string[]) => D1PreparedStatement[]): D1Database {
+  // D1 needs its own statement objects in a batch, so each wrapper maps back to one.
+  const rawOf = new WeakMap<object, { raw: D1PreparedStatement; sql: string }>();
+  const wrap = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+    const proxy = new Proxy(statement, {
+      get(inner, name) {
+        if (name === "bind") return (...values: unknown[]) => wrap(inner.bind(...values), sql);
+        const value = Reflect.get(inner, name, inner);
+        return typeof value === "function" ? value.bind(inner) : value;
+      },
+    });
+    rawOf.set(proxy, { raw: statement, sql });
+    return proxy;
+  };
+  return new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "prepare") return (sql: string) => wrap(target.prepare(sql), sql);
+      if (key === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          const raw = statements.map((statement) => rawOf.get(statement)?.raw ?? statement);
+          return target.batch(onBatch(raw, statements.map((statement) => rawOf.get(statement)?.sql ?? "")));
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as D1Database;
+}
+
 describe("Global blend and Twitch", () => {
   it("scores each source by log rank and blends with fixed weights", () => {
     expect(sourceScore(1, 500)).toBe(100);
@@ -874,54 +904,44 @@ describe("Global blend and Twitch", () => {
     await runHourlyMessage(env, { ...deps(crossing), now: () => (late ? t0 + HOUR_MS + 1_000 : t0 + 59 * 60_000) }, { kind: "global.hourly", hour: t0 });
     expect(await app(9)).toMatchObject({ tier: 3 });
     expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name IN ('global.retier-last', ?, ?)")
-      .bind(`global.ranks:${utcDay(t0)}`, `global.prune:${utcDay(t0)}`).first("n")).toBe(0);
+      .bind(`global.ranks-done:${utcDay(t0)}`, `global.prune-done:${utcDay(t0)}`).first("n")).toBe(0);
   });
 
-  it("keeps the day's rank snapshot open when its write fails", async () => {
+  it("keeps the day's rank snapshot open when its write fails, even past an older Worker's lease", async () => {
     await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 1, ?, 0, 40)").bind(t0).run();
+    // An older Worker took its lease before writing; that is no proof the snapshot was written.
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 + 2 * DAY_MS).run();
     let fail = true;
-    const sqlOf = new WeakMap<object, string>();
-    const flaky = new Proxy(env.DB, {
-      get(target, key) {
-        if (key === "prepare") {
-          return (sql: string) => {
-            const statement = target.prepare(sql);
-            sqlOf.set(statement, sql);
-            return new Proxy(statement, {
-              get(inner, name) {
-                if (name === "bind") {
-                  return (...values: unknown[]) => {
-                    const bound = inner.bind(...values);
-                    sqlOf.set(bound, sql);
-                    return bound;
-                  };
-                }
-                const value = Reflect.get(inner, name, inner);
-                return typeof value === "function" ? value.bind(inner) : value;
-              },
-            });
-          };
-        }
-        if (key === "batch") {
-          return async (statements: D1PreparedStatement[]) => {
-            if (fail && statements.some((statement) => sqlOf.get(statement)?.includes("INTO global_rank_day"))) {
-              fail = false;
-              throw new Error("D1_ERROR: simulated");
-            }
-            return target.batch(statements);
-          };
-        }
-        const value = Reflect.get(target, key, target);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    }) as D1Database;
-    await expect(runHourly({ ...env, DB: flaky }, deps(steam({}), t0 + 10 * 60_000))).rejects.toThrow("ranks: D1_ERROR: simulated");
-    const claim = `global.ranks:${utcDay(t0)}`;
+    // A statement after the rank insert fails inside D1, so the whole batch rolls back.
+    const db = watchedDb((statements, sqls) => {
+      if (!fail || !sqls.some((sql) => sql.includes("INTO global_rank_day"))) return statements;
+      fail = false;
+      return [...statements, env.DB.prepare("SELECT * FROM no_such_table")];
+    });
+    await expect(runHourly({ ...env, DB: db }, deps(steam({}), t0 + 10 * 60_000))).rejects.toThrow("ranks:");
+    const claim = `global.ranks-done:${utcDay(t0)}`;
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_rank_day").first("n")).toBe(0);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(0);
     // The same hour's retry writes the snapshot.
-    await runHourly({ ...env, DB: flaky }, deps(steam({}), t0 + 20 * 60_000));
+    await runHourly({ ...env, DB: db }, deps(steam({}), t0 + 20 * 60_000));
     expect(await env.DB.prepare("SELECT rank FROM global_rank_day WHERE day = ? AND appid = 9").bind(utcDay(t0)).first("rank")).toBe(1);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(1);
+  });
+
+  it("skips a pruned day without touching retained history, and honours an older Worker's retier gate", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.prune-done:${utcDay(t0)}`, t0 + 2 * DAY_MS),
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${t0}`, t0 + HOUR_MS),
+    ]);
+    const executed: string[] = [];
+    const db = watchedDb((statements, sqls) => {
+      executed.push(...sqls);
+      return statements;
+    });
+    await runHourly({ ...env, DB: db }, deps(steam({}), t0 + 10 * 60_000));
+    expect(executed.some((sql) => sql.includes("DELETE FROM global_app_day"))).toBe(false);
+    expect(await app(9)).toMatchObject({ tier: 3 });
   });
 
   it("never lets an older Twitch read replace a newer one, even an empty one", async () => {

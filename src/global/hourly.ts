@@ -85,7 +85,9 @@ export function retierStatement(db: D1Database, now: number, hour = Number.MAX_S
       FROM (
         SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app
         -- Once this hour or a later one has retiered, LIMIT 0 ends the scan before any app row is read.
-        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?6 AND leased_until >= ?5) THEN 0 ELSE -1 END
+        -- The per-hour gate older Workers recorded counts too.
+        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?6 AND leased_until >= ?5)
+          OR EXISTS (SELECT 1 FROM job_lease WHERE name = 'global.retier:' || CAST(?5 AS INTEGER)) THEN 0 ELSE -1 END
       )
     ) AS ranked
     WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
@@ -258,7 +260,8 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
  * day open for the retry; once claimed, LIMIT 0 ends the scan before any app row is read.
  */
 async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
-  const claim = `global.ranks:${day}`;
+  // Not the older Workers' `global.ranks:<day>` lease, which was taken before the write.
+  const claim = `global.ranks-done:${day}`;
   const results = await env.DB.batch([
     env.DB.prepare(`
       INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
@@ -272,9 +275,14 @@ async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters:
   counters.rows_written = (counters.rows_written ?? 0) + written(results);
 }
 
-/** The day's pruning, once; its claim is committed with the deletes, so a failure leaves it open. */
+/**
+ * The day's pruning, once; its claim is committed with the deletes, so a failure leaves it open.
+ * A claimed day is skipped before any delete runs: the deletes' own guard only keeps overlapping
+ * deliveries apart, and SQLite would still walk retained history to evaluate it.
+ */
 async function prune(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
-  const claim = `global.prune:${day}`;
+  const claim = `global.prune-done:${day}`;
+  if (await env.DB.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(claim).first()) return;
   const unclaimed = "NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?2)";
   const remove = (sql: string, bound: string | number) => env.DB.prepare(`${sql} AND ${unclaimed}`).bind(bound, claim);
   const results = await env.DB.batch([
@@ -289,7 +297,7 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
     remove("DELETE FROM global_chunk WHERE slot < ?1", now - DAY_MS),
     // Old day leases of this job family are no longer needed.
     remove(
-      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%' OR name LIKE 'global.retier:%') AND leased_until < ?1",
+      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.ranks-done:%' OR name LIKE 'global.prune-done:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%' OR name LIKE 'global.retier:%') AND leased_until < ?1",
       now - DAY_MS,
     ),
     env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(claim, now + 2 * DAY_MS),
