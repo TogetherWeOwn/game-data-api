@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Admission, type AdmissionInput } from "../src/admission";
 import type { AccountLimiter, AcquireRequest, Grant, ReturnedUnits } from "../src/limiter";
 
@@ -66,8 +66,13 @@ describe("Admission (per-isolate leases)", () => {
     expect(await used()).toBe(65 + (refill.want - 1));
   });
 
-  it.each([false, true])("returns leftovers when a refill fails (limiter received the refill: %s)", async (received) => {
+  it.each([
+    { received: false, deferred: false },
+    { received: true, deferred: true },
+  ])("returns leftovers when a refill fails (received: $received, deferred: $deferred)", async ({ received, deferred }) => {
     const { stub, input, used, advance } = await setup();
+    const recovery: Promise<unknown>[] = [];
+    const defer = deferred ? (work: Promise<unknown>) => recovery.push(work) : undefined;
     let now = T0;
     let refillGrant = 0;
     const admission = new Admission(() => ({
@@ -84,8 +89,31 @@ describe("Admission (per-isolate leases)", () => {
     expect(await used()).toBe(3);
 
     now = advance(11_000);
-    await expect(admission.admit(input)).rejects.toThrow("refill failed");
+    await expect(admission.admit(input, defer)).rejects.toThrow("refill failed");
+    expect(recovery).toHaveLength(deferred ? 1 : 0);
+    await Promise.all(recovery);
     expect(await used()).toBe(2 + refillGrant);
+  });
+
+  it("keeps a replacement refill in flight when the forgotten refill fails", async () => {
+    const { input } = await setup();
+    const forgotten = Promise.withResolvers<Grant>();
+    const replacement = Promise.withResolvers<Grant>();
+    const acquire = vi.fn(async () => fakeGrant())
+      .mockReturnValueOnce(forgotten.promise)
+      .mockReturnValueOnce(replacement.promise);
+    const admission = new Admission(() => ({ acquire, returnUnits: async () => {} }) as never);
+
+    const failed = expect(admission.admit(input)).rejects.toThrow("refill failed");
+    admission.forget(input.keyId);
+    const next = admission.admit(input);
+    forgotten.reject(new Error("refill failed"));
+    await failed;
+
+    const joined = admission.admit(input);
+    replacement.resolve(fakeGrant());
+    expect((await Promise.all([next, joined])).map((result) => result.allowed)).toEqual([true, true]);
+    expect(acquire).toHaveBeenCalledTimes(2);
   });
 
   it("returns leftovers at lease expiry through the deferred task", async () => {
