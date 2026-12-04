@@ -28,8 +28,6 @@ const IGDB_LOCK_MS = 180_000;
 /** job_lease row holding the start time of the last committed Twitch read (never pruned). */
 const TWITCH_LAST_READ = "global.twitch-last-read";
 
-class TwitchHourPassed extends Error {}
-
 /** Twitch rows not refreshed for this long are dropped, so the site never shows stale live viewers. */
 const TWITCH_KEEP_MS = DAY_MS;
 const KEEP_DAYS = { appDay: 35, rankDay: 35, chart: 400, counters: 90 };
@@ -191,11 +189,16 @@ async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, co
  */
 async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, counters: Counters): Promise<void> {
   let calls = 0;
+  let hourPassed = false;
   // Counts the requests that actually reach Helix, retries included, and stops before the first one
-  // if this delivery's hour has ended meanwhile (token and pacing waits come first).
+  // if this delivery's hour has ended meanwhile (token and pacing waits come first). The shared
+  // fetch helper wraps what this throws, so the flag is what marks the skip.
   const counted = ((input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).startsWith("https://api.twitch.tv/")) {
-      if (calls === 0 && hourOf(deps.now()) !== hour) throw new TwitchHourPassed();
+      if (calls === 0 && hourOf(deps.now()) !== hour) {
+        hourPassed = true;
+        throw new Error("twitch_hour_passed");
+      }
       calls++;
     }
     return deps.igdbFetch(input, init);
@@ -211,8 +214,8 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
     try {
       result = await readTwitch(client);
     } catch (error) {
-      // The next hour's own message reads Twitch instead.
-      if (error instanceof TwitchHourPassed) return;
+      // A skip, not a failure: the next hour's own message reads Twitch instead.
+      if (hourPassed) return;
       throw error;
     }
     const rows = JSON.stringify(result);
@@ -321,7 +324,7 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Parti
   });
   await step("ranks", () => snapshotRanks(env, day, now, counters));
   // The blend reads its inputs at its own clock, into the hour this message is for.
-  await step("blend", () => snapshotBlend(env.DB, deps.now(), hour, counters));
+  await step("blend", () => snapshotBlend(env.DB, deps.now, hour, counters));
   await step("prune", () => prune(env, day, now, counters));
   await addCounters(env.DB, day, counters);
   if (errors.length > 0) throw new Error(errors.join("; "));

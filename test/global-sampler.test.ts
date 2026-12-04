@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames } from "../src/catalog/repository";
-import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, priorChanges, snapshots, snapshotWrites, sourceScore } from "../src/global/blend";
+import { blend, blendOfGame, blendRising, blendTop, BLEND_WEIGHTS, priorChanges, snapshotBlend, snapshots, snapshotWrites, sourceScore } from "../src/global/blend";
 import { retierStatement, runHourly as runHourlyMessage, type HourlyDeps, type HourlyMessage } from "../src/global/hourly";
 import { trendOf } from "../src/global/read";
 import {
@@ -846,6 +846,42 @@ describe("Global blend and Twitch", () => {
     expect(await env.DB.prepare("SELECT count(*) AS n FROM global_twitch").first("n")).toBe(0);
     expect(await env.DB.prepare("SELECT leased_until FROM job_lease WHERE name = 'global.twitch-last-read'").first("leased_until"))
       .toBe(t0 + 20 * 60_000);
+  }, 20_000);
+
+  it("skips the hour's Twitch read and snapshot once the hour has ended, without failing", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (41, 1, ?, 0, 500)").bind(t0).run();
+    const helix: string[] = [];
+    let late = false;
+    // The clock crosses into the next hour during earlier steps or the token request (the token
+    // may already be cached), before the first Helix call.
+    const twitch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("https://id.twitch.tv")) {
+        late = true;
+        return token.clone();
+      }
+      if (!url.startsWith("https://api.twitch.tv")) return json([]);
+      helix.push(url);
+      return json({ data: [] });
+    }) as typeof fetch;
+    const steamFetch = steam({});
+    const crossing: typeof steamFetch = (...args) => {
+      late = true;
+      return steamFetch(...args);
+    };
+    const clock = { ...deps(crossing), now: () => (late ? t0 + HOUR_MS + 1_000 : t0 + 59 * 60_000), igdbFetch: twitch };
+    await runHourlyMessage(igdbEnv(), clock, { kind: "global.hourly", hour: t0 });
+    expect(helix).toEqual([]);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend").first("n")).toBe(0);
+
+    // A snapshot whose inputs were read as the hour ended is not written, and its claim is released.
+    const ticks = [t0 + 59 * 60_000, t0 + HOUR_MS + 1_000];
+    await snapshotBlend(env.DB, () => ticks.shift() ?? t0 + HOUR_MS + 1_000, t0, {});
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend").first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(`global.blend:${t0}`).first("n")).toBe(0);
+    // Within the hour it is written.
+    await snapshotBlend(env.DB, () => t0 + 59 * 60_000, t0, {});
+    expect(await env.DB.prepare("SELECT steam_appid FROM global_blend WHERE at = ?").bind(t0).first("steam_appid")).toBe(41);
   }, 20_000);
 
   it("writes one blended snapshot an hour from Steam and IGDB ranks and prunes after 8 days", async () => {

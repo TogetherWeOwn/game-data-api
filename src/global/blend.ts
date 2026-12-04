@@ -104,9 +104,13 @@ export const hourOf = (now: number) => Math.floor(now / HOUR_MS) * HOUR_MS;
  * completion is a marker committed in the same transaction as the rows, so a run that dies before
  * committing leaves the hour open for the next delivery once the claim lapses.
  */
-export async function snapshotBlend(db: D1Database, now: number, at: number, counters: Counters): Promise<void> {
+export async function snapshotBlend(db: D1Database, clock: () => number, at: number, counters: Counters): Promise<void> {
   const lease = `global.blend:${at}`;
   const done = `global.blend-done:${at}`;
+  // An hour's snapshot holds only inputs read within that hour: a delivery that reaches it after the
+  // hour has ended writes nothing, and that hour stays without a snapshot.
+  const now = clock();
+  if (hourOf(now) !== at) return;
   if (await db.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(done).first()) return;
   // Another delivery holds the hour and has not finished: fail so this message retries, and the
   // hour is written once that claim completes or lapses.
@@ -125,6 +129,10 @@ export async function snapshotBlend(db: D1Database, now: number, at: number, cou
         WHERE p.updated_at >= ?1 AND p.rank <= ?2
       `).bind(now - IGDB_FRESH_MS, IGDB_POOL),
     ]);
+    if (hourOf(clock()) !== at) {
+      await db.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
+      return;
+    }
     const entries = blend(
       (steam.results as { appid: number; game_id: string | null }[]).map((row, index) => ({ ...row, rank: index + 1 })),
       igdb.results as unknown as IgdbInput[],
