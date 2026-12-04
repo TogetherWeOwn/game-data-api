@@ -19,10 +19,13 @@ import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
 import { handleQueue } from "../src/queue";
+import { dreamgameAdapter } from "../src/stores/dreamgame/adapter";
+import { pageEntry as dreamgamePage } from "../src/stores/dreamgame/plan";
 import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
+import dreamgameGames from "./fixtures/dreamgame/games_p2.html?raw";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
@@ -214,6 +217,26 @@ describe("refreshListingEntry (GOG)", () => {
     const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": empty }), () => t0);
     expect(outcome).toMatchObject({ result: "unchanged", next: [] });
   });
+});
+
+it("keeps a DreamGame sweep healthy when a previously priced page is past the new end", async () => {
+  const message: PriceListingMessage = {
+    kind: "price.listing", store: "dreamgame", region: us.code, sweep: "full",
+    sweepAt: t0, first: false, entry: dreamgamePage(us, "full", 2),
+  };
+  expect(await refreshListingEntry(env, dreamgameAdapter, message, respond({ "*": dreamgameGames }), () => t0)).toMatchObject({
+    result: "written",
+  });
+  const shrunk = `<html><script>this.Model = ${JSON.stringify({
+    Products: [],
+    PagingFilteringContext: { TotalItems: 24, TotalPages: 1, PageNumber: 2, PageSize: 24 },
+  })};</script></html>`;
+  const later = { ...message, sweepAt: t0 + HOUR_MS };
+  expect(await refreshListingEntry(env, dreamgameAdapter, later, respond({ "*": shrunk }), () => later.sweepAt)).toMatchObject({
+    result: "unchanged", changes: 0, next: [],
+  });
+  expect(await count("SELECT COUNT(*) AS n FROM store_health WHERE store = 'dreamgame'")).toBe(0);
+  expect(await env.DB.prepare("SELECT last_success_at FROM price_check WHERE store = 'dreamgame'").first("last_success_at")).toBe(later.sweepAt);
 });
 
 describe("canary gate", () => {

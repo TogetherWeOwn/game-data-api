@@ -154,7 +154,7 @@ describe("nuuvem parse", () => {
     const emptyPublisher = segaUs
       .replace(/<article[\s\S]*<\/article>/, "")
       .replace("&quot;total_pages&quot;:1,&quot;total_count&quot;:1", "&quot;total_pages&quot;:0,&quot;total_count&quot;:0");
-    expect(parse(emptyPublisher, listingEntry(us, "full", { kind: "publisher", publisher: "sega" }, 1), us)).toEqual({ offers: [], rejected: [], next: [] });
+    expect(parse(emptyPublisher, listingEntry(us, "full", { kind: "publisher", publisher: "sega" }, 1), us)).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });
 
   it("fails when the pager and the cards disagree", () => {
@@ -179,7 +179,7 @@ describe("nuuvem parse", () => {
     const shrunk = publisher2k
       .replace(/<article[\s\S]*<\/article>/, "")
       .replace("&quot;current_page&quot;:1,&quot;total_pages&quot;:5,&quot;total_count&quot;:92", "&quot;current_page&quot;:5,&quot;total_pages&quot;:4,&quot;total_count&quot;:80");
-    expect(parse(shrunk, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 5))).toEqual({ offers: [], rejected: [], next: [] });
+    expect(parse(shrunk, listingEntry(br, "full", { kind: "publisher", publisher: "2k" }, 5))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });
 });
 

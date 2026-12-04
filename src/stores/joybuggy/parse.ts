@@ -63,7 +63,7 @@ export function parseJoyBuggyListing(body: string, region: Region, entry: PlanEn
   if (page === null) throw new Error(`not a joybuggy listing key: ${entry.key}`);
   const { count, ...parsed } = parseJoyBuggyPage(body, region);
   if (count > JOYBUGGY_PAGE_SIZE) throw new FetchFailure("joybuggy: oversized page", false);
-  if (count === 0) return parsed;
+  if (count === 0) return { ...parsed, confirmedEmpty: true };
   if (page >= JOYBUGGY_MAX_PAGES) throw new FetchFailure("joybuggy: page chain too long", false);
   return { ...parsed, next: [joyBuggyPageEntry(region, page + 1)] };
 }

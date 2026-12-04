@@ -132,7 +132,7 @@ export function parseEaListing(body: string, region: Region, entry: PlanEntry): 
   }
   const offset = eaOffsetOf(entry);
   if (data.items.length === 0 && offset >= total) {
-    return { offers: [], rejected: [] };
+    return { offers: [], rejected: [], confirmedEmpty: true };
   }
   const result: ListingParse = { offers: [], rejected: [], total };
   if (offset === 0) {

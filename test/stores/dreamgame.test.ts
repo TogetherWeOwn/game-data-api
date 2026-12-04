@@ -68,7 +68,7 @@ describe("dreamgame parse", () => {
     expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(/page 1 empty in a listing of 370/);
     // The listing shrank during the sweep: a page past its new end is empty by right, without a total.
     const shrunk = emptied.replace('"TotalItems": 370', '"TotalItems": 24').replace('"TotalPages": 16', '"TotalPages": 1').replace('"PageNumber": 1', '"PageNumber": 2');
-    expect(parseListingPage(shrunk, us, "hot", 2)).toEqual({ offers: [], rejected: [], next: [] });
+    expect(parseListingPage(shrunk, us, "hot", 2)).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
     // The page count must follow from the item count, or planned pages would skip products.
     expect(() => parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1)).toThrow(/370 items in 0 pages, not pages of 24/);
     expect(() => parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);

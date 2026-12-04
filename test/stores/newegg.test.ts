@@ -90,7 +90,7 @@ describe("Newegg search page", () => {
       .toThrow("broken_newegg_department");
     // Newegg serves a page past the end as the last page: the end of a shrunken partition, or a wrong page.
     const last = pageOf([item({})], { total: 3200, page: 34 });
-    expect(parseNeweggListing(last, us, neweggPageEntry(us, "game", 35))).toEqual({ offers: [], rejected: [] });
+    expect(parseNeweggListing(last, us, neweggPageEntry(us, "game", 35))).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
     expect(() => parseNeweggListing(pageOf([item({})], { total: 3298, page: 34 }), us, neweggPageEntry(us, "game", 35)))
       .toThrow("broken_newegg_page_34_expected_35");
     expect(() => parseNeweggListing(gamePage, us, neweggPageEntry(us, "dlc", 1))).toThrow(/_expected_8000,600555228$/);
@@ -99,9 +99,9 @@ describe("Newegg search page", () => {
   it("tells an empty result list from a page whose rows were all skipped", () => {
     const combo = { IsCombo: true, ComboCell: { ComboId: "Combo.4567" }, ItemCell: null };
     const skipped = parseNeweggListing(pageOf([combo], { total: 200, page: 2 }), us, neweggPageEntry(us, "game", 2));
-    expect(skipped).toEqual({ offers: [], rejected: [] });
+    expect(skipped).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
     expect(() => parseNeweggListing(pageOf([], { total: 200, page: 2 }), us, neweggPageEntry(us, "game", 2))).toThrow("broken_newegg_empty_page_of_200");
-    expect(parseNeweggListing(pageOf([], { total: 0 }), us, neweggPageEntry(us, "game", 1))).toEqual({ offers: [], rejected: [] });
+    expect(parseNeweggListing(pageOf([], { total: 0 }), us, neweggPageEntry(us, "game", 1))).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
   });
 });
 

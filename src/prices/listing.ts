@@ -241,16 +241,15 @@ export async function refreshListingEntry(
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
     return fail(new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true), fetchedAt);
   }
-  if (body !== null && entries === 0 && (parsed.total ?? 0) > 0) {
-    // The store says the listing has entries but sent none on this page. (An empty partition
-    // reports 0; a page past the end is never planned, because pages come from the total.)
-    return fail(new FetchFailure("empty_page_with_total", true), fetchedAt);
-  }
-  if (
-    body !== null && entries === 0 && parsed.total === undefined && !parsed.next?.length &&
-    await pageHadPrice(db, adapter.store, region.code, checkKey, entry, readStart(message, fetchedAt))
-  ) {
-    return fail(new FetchFailure("empty_previously_priced_page", true), fetchedAt);
+  if (body !== null && entries === 0 && !parsed.confirmedEmpty) {
+    // The store says this page should have entries but sent none.
+    if ((parsed.total ?? 0) > 0) return fail(new FetchFailure("empty_page_with_total", true), fetchedAt);
+    if (
+      parsed.total === undefined && !parsed.next?.length &&
+      await pageHadPrice(db, adapter.store, region.code, checkKey, entry, readStart(message, fetchedAt))
+    ) {
+      return fail(new FetchFailure("empty_previously_priced_page", true), fetchedAt);
+    }
   }
   if (parsed.rejected.length > 0) {
     console.warn({

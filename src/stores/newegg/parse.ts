@@ -121,10 +121,12 @@ export function parseNeweggListing(html: string, region: Region, entry: PlanEntr
   if (at === null) throw new Error(`not a newegg listing key: ${entry.key}`);
   const partition = NEWEGG_PARTITIONS[at.partition];
   const { offers, rejected, total } = parseNeweggPage(html, region, partition.kind, { facets: [Number(partition.facet)], page: at.page });
-  if (at.page !== 1) return { offers, rejected };
+  const parsed: ListingParse = { offers, rejected };
+  if (offers.length === 0 && rejected.length === 0) parsed.confirmedEmpty = true;
+  if (at.page !== 1) return parsed;
   const pages = Math.min(NEWEGG_MAX_PAGES, Math.ceil(total / NEWEGG_PAGE_SIZE));
   const next = Array.from({ length: Math.max(0, pages - 1) }, (_, index) => neweggPageEntry(region, at.partition, index + 2));
-  return { offers, rejected, ...(next.length > 0 && { next }) };
+  return { ...parsed, ...(next.length > 0 && { next }) };
 }
 
 /** A challenge is a block; any other answer without search state (404s included) is broken. */
