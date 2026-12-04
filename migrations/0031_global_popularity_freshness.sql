@@ -5,4 +5,4 @@ CREATE TABLE global_igdb_popularity_freshness (
   fetched_at INTEGER NOT NULL
 ) STRICT;
 
-INSERT INTO schema_version (version) VALUES (30);
+INSERT INTO schema_version (version) VALUES (31);

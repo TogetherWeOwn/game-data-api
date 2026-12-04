@@ -24,7 +24,7 @@ what was measured, what changed (with before and after numbers) and the next can
 
 ## Global popularity refresh writes
 
-Migration 0030 is additive. The new Worker reads the existing per-row timestamps at cutover.
+Migration 0031 is additive. The new Worker reads the existing per-row timestamps at cutover.
 After a type is successfully fetched, its freshness timestamp and any input changes commit in
 one D1 transaction. An empty fetch removes that type's inputs and advances its timestamp.
 
