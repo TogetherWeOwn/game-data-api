@@ -22,6 +22,28 @@ what was measured, what changed (with before and after numbers) and the next can
   by database. Pin join order (`CROSS JOIN`, `INDEXED BY`) where it matters and assert the plan in
   a test.
 
+## Global popularity refresh writes
+
+Migration 0030 is additive. The new Worker reads the existing per-row timestamps at cutover.
+After a type is successfully fetched, its freshness timestamp and any input changes commit in
+one D1 transaction. An empty fetch removes that type's inputs and advances its timestamp.
+
+If reverting to a Worker that reads only per-row timestamps, stop the new popularity writer
+and rehydrate the legacy timestamps before resuming the old Worker. Rehearse this on the restore
+copy and apply the update through the protected rollback path.
+
+```sql
+UPDATE global_igdb_popularity AS p SET updated_at = f.fetched_at
+FROM global_igdb_popularity_freshness AS f
+WHERE f.popularity_type = p.popularity_type AND f.fetched_at > p.updated_at;
+```
+
+For rollout measurement, use `d1QueriesAdaptiveGroups` on production D1. Compare the first
+complete UTC window on the new build with a baseline with matching popularity upsert and
+blend query counts. Sum reads and writes across the popularity delete, input upsert, type
+freshness upsert and blend input lookup, and report refresh and blend counts with the totals.
+Use synthetic replay for exact parity of ranks and internal display values.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)
