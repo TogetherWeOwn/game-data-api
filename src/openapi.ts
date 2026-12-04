@@ -515,7 +515,7 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/prices/{store}/{productId}/history": {
         get: keyOp(
-          "Every recorded price change in one region, newest first (keyset paged with `before`, epoch ms)",
+          "Recorded price changes and daily confirmations in one region, newest first (keyset paged with `before`, epoch ms)",
           {
             type: "object", required: ["store", "productId", "region", "changes", "next"],
             properties: {

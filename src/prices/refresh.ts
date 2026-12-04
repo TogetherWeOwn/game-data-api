@@ -1,9 +1,10 @@
 import type { WorkerEnv } from "../env";
-import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
+import { readConditionalGet, type Validators } from "./conditional";
+import { bucketCheckKey, DAY_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { FetchFailure, MissingRelayBody, type BatchAdapter, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
 
-export type Fetcher = (url: string) => Promise<Response>;
+export type Fetcher = (url: string, conditional?: Validators) => Promise<Response>;
 
 const FETCH_TIMEOUT_MS = 20_000;
 /** Below this share of parseable entries a batch is treated as a block, not as price data. */
@@ -48,9 +49,9 @@ export function nestsDeeperThan(text: string, max: number): boolean {
   return false;
 }
 
-export const defaultFetcher: Fetcher = (url) =>
+export const defaultFetcher: Fetcher = (url, conditional) =>
   fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+    headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...conditional },
     // A redirect never takes a read off the store's origin; it is classified below.
     redirect: "manual",
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -91,15 +92,10 @@ export async function readBounded(response: Response, limit: number): Promise<st
   return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
-/**
- * Reads a store response. Blocks (403, 429, any 5xx, a redirect, a non-JSON page, a timeout, a
- * dropped connection or body) back the whole store off; other 4xx statuses and oversized bodies
- * fail only this read.
- */
-export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
-  let response: Response;
+/** Classifies network errors consistently for batch, listing and collector reads. */
+export async function fetchStoreResponse(get: () => Promise<Response>): Promise<Response> {
   try {
-    response = await fetcher(url);
+    return await get();
   } catch (error) {
     if (error instanceof MissingRelayBody) {
       throw error;
@@ -108,6 +104,14 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: numbe
     // off instead of every queued bucket retrying into it.
     throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);
   }
+}
+
+export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
+  return readStoreJson(await fetchStoreResponse(() => fetcher(url)), limit);
+}
+
+/** A block or invalid JSON backs off the store; other 4xx and oversized bodies fail only this read. */
+export async function readStoreJson(response: Response, limit = MAX_BODY_BYTES): Promise<string> {
   if (response.status !== 200) {
     await response.body?.cancel();
     const blocked =
@@ -205,7 +209,9 @@ INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status,
 SELECT ?2, product_id, ?3, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
   state_key, ?5, ?6, ?7, ?8, member_program, member_price_minor, member_price_ends_at
 FROM keyed
-WHERE previous_key IS NULL OR previous_key <> state_key
+WHERE (previous_key IS NULL OR previous_key <> state_key)
+  AND NOT EXISTS (SELECT 1 FROM game_price_snapshot s WHERE s.store = ?2 AND s.region = ?3
+    AND s.product_id = keyed.product_id AND s.observed_at >= ?4)
 RETURNING product_id`;
 
 // The all-time low restarts when the currency changes; its `since` is the start of the latest
@@ -243,6 +249,27 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
       OR (excluded.final_minor = price_current.low_minor AND NOT ${SAME_FINAL_BEFORE}))
     THEN excluded.changed_at ELSE price_current.low_since END
 WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
+
+// A change already observed today counts as that day's sample. Otherwise the first confirmed
+// read can copy the current state into history. Keep current price, first-seen and low dates intact.
+const HEARTBEAT_SQL = `INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+  final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
+  member_program, member_price_minor, member_price_ends_at)
+SELECT c.store, c.product_id, c.region, ?4, c.status, c.currency, c.initial_minor, c.final_minor,
+  c.discount_percent, c.sale_ends_at, c.state_key, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
+  c.member_program, c.member_price_minor, c.member_price_ends_at
+FROM json_each(?1) AS ids
+CROSS JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = ids.value
+WHERE c.changed_at < ?5 AND NOT EXISTS (
+  SELECT 1 FROM game_price_snapshot s WHERE s.store = ?2 AND s.region = ?3 AND s.product_id = ids.value AND s.observed_at >= ?5
+) AND NOT EXISTS (
+  SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?6 AND last_success_at >= ?4
+) AND (?7 IS NULL OR NOT EXISTS (
+  SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = ids.value AND read_at > ?7
+)) AND (NOT ?8 OR EXISTS (
+  SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = ids.value
+    AND read_at >= signal_since AND read_at <= ?4
+))`;
 
 // The confirmation map is merged at commit time against the committed row: products this read
 // validated (?6) get its time; products it covered but rejected (?7) keep whatever confirmation is
@@ -506,6 +533,19 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       );
     }
   }
+  const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
+  const heartbeatIndex = statements.length;
+  const dayStart = Math.floor(input.fetchedAt / DAY_MS) * DAY_MS;
+  // Heartbeats run after every change, so repeated IDs in a response and concurrent deliveries
+  // cannot cause a second daily sample. Rejected products aren't evidence for today's history.
+  const heartbeat = db.prepare(HEARTBEAT_SQL);
+  for (const ids of chunk([...new Set(confirmedIds)], PRICE_GROUP_SIZE)) {
+    statements.push(heartbeat.bind(
+      JSON.stringify(ids), adapter.store, input.region, input.fetchedAt, dayStart,
+      input.checkKey, input.pageReadAt ?? null, input.confirmedIds === undefined ? 0 : 1,
+    ));
+  }
+  const heartbeatEnd = statements.length;
   const recordCheck = input.recordCheck !== false;
   if (recordCheck) statements.push(
     db
@@ -516,7 +556,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         input.checkKey,
         input.fetchedAt,
         input.bodyHash,
-        JSON.stringify(input.confirmedIds ?? offers.map((offer) => offer.productId)),
+        JSON.stringify(confirmedIds),
         JSON.stringify(input.unconfirmedIds),
       ),
   );
@@ -554,6 +594,13 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
     }
   }
+  const gateOffset = gated ? 1 : 0;
+  let heartbeats = 0;
+  for (const row of results.slice(heartbeatIndex + gateOffset, heartbeatEnd + gateOffset)) {
+    heartbeats += row.meta.changes ?? 0;
+    result.priceRowsWritten += row.meta.rows_written ?? 0;
+  }
+  if (heartbeats > 0) console.log({ event: "price_heartbeat", store: adapter.store, region: input.region, rows: heartbeats });
   return result;
 }
 
@@ -591,15 +638,25 @@ export async function refreshBucket(
   const chunks = chunk(message.productIds, adapter.maxBatch);
   const fetched: { url: string; body: string }[] = [];
   let budget = MAX_BUCKET_BYTES;
+  let lastFetchedAt: number | undefined;
   try {
     for (const productIds of chunks) {
       const url = adapter.batchUrl(productIds, region);
       outcome.storeCalls += 1;
       // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
-      const body = await fetchStoreBody(fetcher, url, Math.min(MAX_BATCH_READ_BYTES, budget));
+      const limit = Math.min(MAX_BATCH_READ_BYTES, budget);
+      const read = isKeyedSteamWebApi(url)
+        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now() }
+        : await readConditionalGet(
+            env.DATA, adapter.store, region.code, url, new Headers(),
+            (conditional) => fetchStoreResponse(() => fetcher(url, conditional)),
+            (response) => readStoreJson(response, limit),
+            now,
+          );
       // UTF-16 length never exceeds the UTF-8 bytes read, and it is what the isolate holds.
-      budget -= body.length;
-      fetched.push({ url, body });
+      budget -= read.body.length;
+      fetched.push({ url, body: read.body });
+      lastFetchedAt = read.fetchedAt;
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {
@@ -612,7 +669,7 @@ export async function refreshBucket(
     }
     throw error;
   }
-  const fetchedAt = now();
+  const fetchedAt = lastFetchedAt ?? now();
   // The request scope is part of the hash: the same bytes for a different id list are not "unchanged".
   // One serialized copy at a time: with the batch caps and no raw controls (which would escape 6x),
   // bodies + JSON + UTF-8 bytes peak well under the isolate limit.

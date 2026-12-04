@@ -45,9 +45,9 @@ interface SnapshotRow extends CurrentRow {
   observed_at: number;
 }
 
-/** Per region, at most this many changes since the 12-month window opened (4 reads a day max). */
+/** Per region, at most this many observations since the 12-month window opened. */
 const WINDOW_HISTORY_LIMIT = 2_000;
-/** Changes before the window start read to trace a low's period back to where it began. */
+/** Observations before the window start read to trace a low's period back to where it began. */
 const PERIOD_LOOKBACK = 50;
 
 const iso = (epochMs: number | null): string | null => (epochMs === null ? null : new Date(epochMs).toISOString());
@@ -179,7 +179,7 @@ function bucketChecks(adapter: StoreAdapter): string {
 
 /** Product ids per history statement, so one statement's result stays far below D1's size limit. */
 const HISTORY_IDS_PER_STATEMENT = 10;
-/** Per (product, region), the earliest changes from the lookback start that a read keeps. */
+/** Per (product, region), the earliest observations from the lookback start that a read keeps. */
 const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
 
 /** The statements of one store's current-price read, and how to turn their results into prices. */
@@ -193,7 +193,7 @@ export interface CurrentPricesRead {
  * product id (absent when nothing is tracked in the requested regions). One D1 batch (one round
  * trip, one snapshot) whatever the id count: the current rows, the check rows that confirm them,
  * and one history statement per HISTORY_IDS_PER_STATEMENT ids. History per tracked (product,
- * region) runs from PERIOD_LOOKBACK changes before the 12-month window (the point in effect and
+ * region) runs from PERIOD_LOOKBACK observations before the 12-month window (the point in effect and
  * how long its price had run), capped at PAIR_HISTORY_LIMIT rows in SQL. All-time low and
  * first-seen live on the current row.
  */
@@ -402,8 +402,8 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
 }
 
 /**
- * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — recorded changes, newest
- * first, keyset paged: pass the returned `next` (epoch ms) as `before` for older changes.
+ * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — changes and daily
+ * confirmations, newest first. Pass the returned `next` (epoch ms) as `before` for older rows.
  */
 async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string) {
   const region = parseRegion(adapter, url);
