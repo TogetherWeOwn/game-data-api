@@ -63,6 +63,8 @@ async function retierOnce(db: D1Database, now: number, hour: number): Promise<nu
       INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
       ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until WHERE leased_until < excluded.leased_until
     `).bind(RETIER_LAST, hour),
+    // The per-hour gate older Workers check, so one still running during a deploy skips this hour.
+    db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${hour}`, hour + HOUR_MS),
   ]);
   return written(results);
 }

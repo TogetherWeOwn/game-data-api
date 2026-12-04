@@ -874,6 +874,8 @@ describe("Global blend and Twitch", () => {
     await runHourly(env, deps(steam({}), t0 + HOUR_MS + 7 * 60_000));
     expect(await app(9)).toMatchObject({ tier: 1 });
     expect(await retierLast()).toBe(t0 + HOUR_MS);
+    // Older Workers still running during a deploy see their own per-hour gate.
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(`global.retier:${t0 + HOUR_MS}`).first("n")).toBe(1);
 
     // A delivery for an earlier hour that reaches its retier after a newer hour's pass changes nothing.
     await env.DB.prepare("UPDATE global_app SET tier = 3 WHERE appid = 9").run();
