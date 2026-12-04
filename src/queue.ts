@@ -62,7 +62,8 @@ function directAdapter(store: string): StoreAdapter {
 
 const globalDeps = (deps: QueueDeps) => ({
   steamFetch: deps.steamFetch ?? steamFetch,
-  igdbFetch: deps.igdbFetch ?? fetch,
+  // Workers' fetch throws "Illegal invocation" when called as a method of another object.
+  igdbFetch: deps.igdbFetch ?? ((input, init) => fetch(input, init)),
   now: deps.now,
 });
 

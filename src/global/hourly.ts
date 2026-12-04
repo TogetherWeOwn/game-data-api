@@ -201,7 +201,9 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
       }
       calls++;
     }
-    return deps.igdbFetch(input, init);
+    // Called unbound: Workers' own fetch rejects any other `this`.
+    const fetcher = deps.igdbFetch;
+    return fetcher(input, init);
   }) as typeof fetch;
   const client = IgdbClient.fromEnv(env, counted);
   if (!client) return;
