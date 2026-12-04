@@ -398,7 +398,8 @@ describe("credential changes check the caller in the same write", () => {
       headers: { Authorization: `Bearer ${account.key}` },
     }), { ...env, DB: db }, createExecutionContext());
     expect(response.status).toBe(409);
-    expect(await errorCode(response)).toBe("key_revoke_conflict");
+    expect(response.headers.get("Retry-After")).toBe("1");
+    expect(await response.json()).toMatchObject({ error: { code: "key_revoke_conflict", help: `${BASE}/docs#error-key_revoke_conflict` } });
     expect((await call("/v1/account", { key: account.key })).status).toBe(200);
   });
 });

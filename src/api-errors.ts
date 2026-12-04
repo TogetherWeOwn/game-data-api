@@ -45,6 +45,7 @@ export const API_ERRORS = {
   method_not_allowed: [405, "Use an HTTP method listed in the `Allow` header."],
   key_limit_reached: [409, "Revoke an unused key before creating another."],
   key_revoked: [409, "Choose an active key for this operation."],
+  key_revoke_conflict: [409, "Wait for `Retry-After` before trying the revoke again."],
   key_already_rotated: [409, "Rotate the replacement key."],
   predecessor_in_grace: [409, "Wait for the earlier rotation's grace period or revoke its predecessor."],
   subscription_exists: [409, "Contact support to change your subscription."],
