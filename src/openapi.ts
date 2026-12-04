@@ -2,7 +2,7 @@ import { version } from "../package.json";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { globalOpenApiPaths } from "./global/openapi";
-import { offerOpenApiPaths } from "./offers/openapi";
+import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
 import { addOpenApiExamples } from "./openapi-examples";
 import { ADAPTERS } from "./prices/engine";
@@ -102,14 +102,19 @@ const low = {
   properties: { finalMinor: { type: "integer" }, since: dateTime, sinceExact: { type: "boolean" } },
 };
 const currentPrice = {
-  status: priceStatus, price: ref("Money"), changedAt: dateTime, checkedAt: dateTime,
+  status: priceStatus, price: ref("Money"), changedAt: dateTime,
+  checkedAt: { ...dateTime, description: "UTC time of the last successful confirmation for this product and region." },
+  ...priceAgeProperties,
 };
+const currentPriceDisplay =
+  "After more than 72 hours without a successful confirmation, offers (including HOT titles) have `status: stale` and `price: null`, with their store links still provided. " +
+  "The next successful confirmation makes an available price visible again. Current prices come from live store observations. History and archives are never used as current prices.";
 const managementLimit = {
   ...errorResponses["429"],
   description: "More than 120 usage or checkout calls per minute for the account (`rate_limited`), or too many key lookups from the same IP (`too_many_auth_attempts`).",
 };
 
-export function openApiDocument() {
+export function openApiDocument(publicStatus = true) {
   const document = {
     openapi: "3.1.0",
     info: {
@@ -153,8 +158,8 @@ export function openApiDocument() {
         },
         Price: {
           type: "object",
-          description: "A regional price. Amounts are in currency minor units (10^exponent per unit). Price is null for stale, unavailable or no-price offers.",
-          required: ["region", "status", "price", "changedAt", "checkedAt", "lows", "provenance"],
+          description: `A regional price. Amounts are in currency minor units (10^exponent per unit). Unavailable and no-price offers have a null price. ${currentPriceDisplay}`,
+          required: ["region", ...Object.keys(currentPrice), "lows", "provenance"],
           properties: {
             region: { type: "string" }, ...currentPrice,
             lows: {
@@ -272,6 +277,7 @@ export function openApiDocument() {
     },
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
+      "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
       "/pricing": { get: sitePage("Plans and limits") },
       "/about": { get: sitePage("About and data sources") },
@@ -337,6 +343,34 @@ export function openApiDocument() {
         type: "object", required: ["openapi", "info", "paths"], additionalProperties: true,
         properties: { openapi: { type: "string" }, info: { type: "object", additionalProperties: true }, paths: { type: "object", additionalProperties: true } },
       }) } } } },
+      "/v1/status": {
+        get: {
+          summary: "Observed 24-hour endpoint uptime, p95 Worker latency and store price freshness",
+          responses: {
+            "200": { description: "Status snapshot. Unavailable measurements are null.", content: jsonContent({
+              type: "object",
+              properties: {
+                window_start: { type: ["string", "null"], format: "date-time" },
+                window_end: { type: ["string", "null"], format: "date-time" },
+                endpoints: { type: "array", items: { type: "object", properties: {
+                  method: { type: "string" },
+                  path: { type: "string" },
+                  uptime_pct: { type: ["number", "null"] },
+                  p95_latency_ms: { type: ["number", "null"] },
+                } } },
+                stores: { type: ["array", "null"], items: { type: "object", properties: {
+                  store: { type: "string" },
+                  active: { type: "boolean" },
+                  last_success_at: { type: ["string", "null"], format: "date-time" },
+                  canary: { enum: ["pending", "passing", "failing", null] },
+                  canary_checked_at: { type: ["string", "null"], format: "date-time" },
+                } } },
+              },
+            }) },
+            "503": { description: "Both status sources are unavailable." },
+          },
+        },
+      },
       "/v1/plans": {
         get: { summary: "List plans and their limits", responses: { "200": { description: "Plans", content: jsonContent({ type: "object", required: ["data"], properties: { data: { type: "array", items: ref("Plan") } } }) } } },
       },
@@ -422,7 +456,7 @@ export function openApiDocument() {
                 type: "object",
                 required: ["store", "region", "items", "next"],
                 properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: {
-                  type: "object", required: ["productId", "storeUrl", "status", "price", "changedAt", "checkedAt"],
+                  type: "object", required: ["productId", "storeUrl", ...Object.keys(currentPrice)],
                   properties: { productId: { type: "string" }, storeUrl: { type: "string", format: "uri" }, ...currentPrice },
                 } }, next: { type: ["string", "null"] } },
               },
@@ -456,7 +490,8 @@ export function openApiDocument() {
             description:
               "Batch lookup: pass `ids` (comma-separated, or repeated) with up to 100 distinct product ids; duplicates are dropped and `region` is optional (all regions when absent). " +
               "Untracked or malformed ids come back as items with `prices: null` and an `error` code instead of failing the call. `ids` cannot be combined with `after` or `limit`. " +
-              "A batch call is one request: it is rate limited and counted against the monthly quota as one unit, whatever the id count.",
+              "A batch call is one request: it is rate limited and counted against the monthly quota as one unit, whatever the id count. " +
+              currentPriceDisplay,
             parameters: [
               storeParam,
               { ...regionParam(false), description: "Required for the listing; optional with `ids`." },
@@ -492,8 +527,8 @@ export function openApiDocument() {
             properties: {
               store: { type: "string" }, productId: { type: "string" }, region: { type: "string" },
               changes: { type: "array", items: {
-                type: "object", required: ["observedAt", "status", "price", "provenance"],
-                properties: { observedAt: dateTime, status: priceStatus, price: ref("Money"), provenance: ref("Provenance") },
+                type: "object", required: ["observedAt", "status", "price", "provenance", ...Object.keys(priceAgeProperties)],
+                properties: { observedAt: dateTime, status: priceStatus, price: ref("Money"), provenance: ref("Provenance"), ...priceAgeProperties },
               } }, next: { type: ["integer", "null"] },
             },
           },
@@ -593,5 +628,9 @@ export function openApiDocument() {
     },
   };
   addOpenApiExamples(document.paths);
+  if (!publicStatus) {
+    Reflect.deleteProperty(document.paths, "/status");
+    Reflect.deleteProperty(document.paths, "/v1/status");
+  }
   return document;
 }

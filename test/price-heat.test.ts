@@ -7,7 +7,7 @@ import { applyOffers, refreshBucket } from "../src/prices/refresh";
 import { dueBucketMessages } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
 import type { PricedOffer } from "../src/prices/types";
-import { migrate } from "./helpers";
+import { call, createAccount, migrate } from "./helpers";
 
 beforeAll(migrate);
 
@@ -93,5 +93,11 @@ it("reads legacy and heat confirmations and rejects a price older than an unchan
   expect(late.changes).toBe(0);
   expect(await read(t0 + 4 * HOUR_MS)).toMatchObject({
     price: { finalMinor: 1000 }, checkedAt: new Date(t0 + 4 * HOUR_MS).toISOString(),
+  });
+  const { key } = await createAccount();
+  const response = await call(`/v1/prices/steam?region=us&after=9990000&limit=1`, { key });
+  expect(response.status).toBe(200);
+  expect((await response.json<{ items: { productId: string; checkedAt: string }[] }>()).items[0]).toMatchObject({
+    productId: id, checkedAt: new Date(t0 + 4 * HOUR_MS).toISOString(),
   });
 });

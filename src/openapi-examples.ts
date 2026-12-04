@@ -16,7 +16,8 @@ const storeUrl = `https://store.steampowered.com/app/${productId}/`;
 const price = { currency: "USD", exponent: 2, initialMinor: 5999, finalMinor: 3999, discountPercent: 33 };
 const provenance = { store, storeUrl, route: "store_api", fetchStep: "direct", fetchedAt: at, apiSellable: true, sourceRef: `steam:${productId}` };
 const low = { finalMinor: price.finalMinor, since: at, sinceExact: true };
-const current = { status: "priced", price, changedAt: at, checkedAt: at };
+const priceAge = { fetched_at: at, checked_ago_seconds: 900 };
+const current = { status: "priced", price, changedAt: at, checkedAt: at, ...priceAge };
 const offer = { region, ...current, lows: { currency: "USD", trackedSince: at, allTime: low, months12: low, months3: low }, provenance };
 const storeOffer = { ...product, storeName: "Steam", storeUrl, ...offer };
 const retail = { ...product, prices: [offer] };
@@ -24,7 +25,7 @@ const game = { data: { id, slug: "elden-ring", external_ids: { steam: [productId
 const gamePrices = {
   id, igdb_url, offers: [storeOffer], summary: [{
     region, currency: "USD", exponent: 2,
-    lowest: { ...product, finalMinor: price.finalMinor, initialMinor: price.initialMinor, discountPercent: price.discountPercent },
+    lowest: { ...product, finalMinor: price.finalMinor, initialMinor: price.initialMinor, discountPercent: price.discountPercent, ...priceAge },
     historicalLow: { ...product, finalMinor: price.finalMinor, since: at },
   }],
 };
@@ -77,6 +78,9 @@ const examples: Record<string, Example> = {
     errors: [["database_unavailable", "Database health check failed"], ["schema_unavailable", "Database schema is unavailable"]],
   },
   "GET /v1/openapi.json": { operationId: "getOpenApi", response: { openapi: "3.1.0", info: { title: "Game Data API", version: "0.1.0" }, paths: {} } },
+  "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
+    endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
+    stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
   "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable })) } },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
@@ -111,7 +115,7 @@ const examples: Record<string, Example> = {
     errors: [["region_required", "listing needs a region"], ["unknown_store", "Unknown store example"]],
   },
   "GET /v1/prices/{store}/{productId}": { operationId: "getPrice", params: { ...product, region }, response: retail, errors: [["invalid_product_id", "Invalid steam product id"], ["not_tracked", "No steam prices are tracked for 123"]] },
-  "GET /v1/prices/{store}/{productId}/history": { operationId: "getPriceHistory", params: { ...product, region, limit: 1 }, response: { ...product, region, changes: [{ observedAt: at, status: current.status, price, provenance }], next: Date.parse(at) }, errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]] },
+  "GET /v1/prices/{store}/{productId}/history": { operationId: "getPriceHistory", params: { ...product, region, limit: 1 }, response: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }], next: Date.parse(at) }, errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]] },
 };
 
 export interface OpenApiMedia {

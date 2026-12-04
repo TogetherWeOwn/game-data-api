@@ -78,6 +78,28 @@ function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor
   };
 }
 
+function priceAge(fetchedAt: number, checkedAt: number, now: number) {
+  return {
+    fetched_at: iso(fetchedAt),
+    checked_ago_seconds: Math.max(0, Math.floor((now - checkedAt) / 1000)),
+  };
+}
+
+function currentPrice(adapter: StoreAdapter, row: CurrentRow, confirmed: number, now: number) {
+  // An unchanged live read can confirm the price without writing a new snapshot.
+  const confirmedAt = Math.max(confirmed, row.changed_at);
+  const expiresAt = staleAt(adapter, row, confirmedAt);
+  const stale = expiresAt <= now;
+  return {
+    [priceExpiry]: expiresAt,
+    status: stale ? "stale" : row.status,
+    price: stale ? null : money(row),
+    changedAt: iso(row.changed_at),
+    checkedAt: iso(confirmedAt),
+    ...priceAge(row.changed_at, confirmedAt, now),
+  };
+}
+
 function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
   return {
     store: adapter.store,
@@ -111,7 +133,7 @@ export const BATCH_IDS_MAX = 100;
 export type ProductPrice = ReturnType<typeof productPrice>;
 const priceExpiry = Symbol("priceExpiry");
 
-/** The next time a price becomes stale. Symbols stay out of JSON, including spread offer views. */
+/** A stale price's deadline has passed, so its response is re-read on the next request. */
 export function earliestPriceExpiry(prices: Iterable<ProductPrice>): number {
   let expiresAt = Infinity;
   for (const price of prices) expiresAt = Math.min(expiresAt, price[priceExpiry]);
@@ -127,10 +149,6 @@ function productPrice(
   sellableOnly: boolean,
   windows: boolean,
 ) {
-  // Checked by the last read that validated this product, or at least by its own change.
-  const confirmedAt = Math.max(confirmed, row.changed_at);
-  const expiresAt = staleAt(adapter, row, confirmedAt);
-  const stale = expiresAt <= now;
   // The slice is the whole history when it starts at the product's first observation.
   // Sellable-only reads (src/offers) keep an unavailable product's lows in the currency they were
   // recorded in; the per-store routes report none for it, as before.
@@ -145,12 +163,8 @@ function productPrice(
         // Without history reads (batch game lookups) only the stored all-time low is known.
         : { months12: null, months3: null };
   return {
-    [priceExpiry]: stale ? Infinity : expiresAt,
     region: row.region,
-    status: stale ? "stale" : row.status,
-    price: stale ? null : money(row),
-    changedAt: iso(row.changed_at),
-    checkedAt: iso(confirmedAt),
+    ...currentPrice(adapter, row, confirmed, now),
     lows:
       lows === null
         ? null
@@ -180,6 +194,11 @@ function bucketChecks(adapter: StoreAdapter): string {
 
 function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
   return adapter.store === "steam" ? steamCheckKeys(productId) : [bucketCheckKey(bucketOf(productId))];
+}
+
+function canConfirmProduct(adapter: StoreAdapter, checkKey: string, productId: string): boolean {
+  // A stale entry in another bucket's map (an older assignment) never confirms a product.
+  return adapter.mode !== "batch" || !checkKey.startsWith("bucket:") || productCheckKeys(adapter, productId).includes(checkKey);
 }
 
 /** Product ids per history statement, so one statement's result stays far below D1's size limit. */
@@ -331,16 +350,11 @@ function parseCurrentPrices(
   }
   // Latest confirmation per requested (product, region) across the check rows that may confirm it.
   const confirmedByPair = new Map<string, number>();
-  const keysByProduct = adapter.mode === "batch"
-    ? new Map(productIds.map((id) => [id, productCheckKeys(adapter, id)]))
-    : null;
   for (const row of checks.results as unknown as { region: string; check_key: string; confirmed: string }[]) {
     const confirmed = parseConfirmed(row.confirmed);
-    const isBucket = row.check_key.startsWith("bucket:");
     for (const id of productIds) {
       const at = confirmed[id];
-      // A stale entry in another bucket's map (an older assignment) never confirms a product.
-      if (at === undefined || (keysByProduct !== null && isBucket && !keysByProduct.get(id)?.includes(row.check_key))) {
+      if (at === undefined || !canConfirmProduct(adapter, row.check_key, id)) {
         continue;
       }
       const key = pairKey(id, row.region);
@@ -413,7 +427,7 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
  * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — recorded changes, newest
  * first, keyset paged: pass the returned `next` (epoch ms) as `before` for older changes.
  */
-async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string) {
+async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
   const region = parseRegion(adapter, url);
   if (region === null) {
     throw new HttpError(400, "region_required", "history needs a region");
@@ -446,6 +460,7 @@ async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapte
       region,
       changes: result.results.map((row) => ({
         observedAt: iso(row.observed_at),
+        ...priceAge(row.observed_at, row.observed_at, now),
         status: row.status,
         price: money(row),
         provenance: provenance(adapter, row, row.observed_at),
@@ -507,25 +522,22 @@ async function listPrices({ env, url }: BaseContext, adapter: StoreAdapter, now:
   ]);
   // Latest confirmation per product across the region's check rows (bucket or listing page).
   const confirmedById = new Map<string, number>();
-  for (const row of checks.results as unknown as { confirmed: string }[]) {
+  const wanted = new Set(pageIds);
+  for (const row of checks.results as unknown as { check_key: string; confirmed: string }[]) {
     for (const [id, at] of Object.entries(parseConfirmed(row.confirmed))) {
-      confirmedById.set(id, Math.max(confirmedById.get(id) ?? 0, at));
+      if (wanted.has(id) && canConfirmProduct(adapter, row.check_key, id)) {
+        confirmedById.set(id, Math.max(confirmedById.get(id) ?? 0, at));
+      }
     }
   }
   let expiresAt = Infinity;
   const items = (rows.results as unknown as CurrentRow[]).map((row) => {
-    const confirmed = confirmedById.get(row.product_id) ?? 0;
-    const confirmedAt = Math.max(confirmed, row.changed_at);
-    const freshnessEnd = staleAt(adapter, row, confirmedAt);
-    const stale = freshnessEnd <= now;
-    if (!stale) expiresAt = Math.min(expiresAt, freshnessEnd);
+    const price = currentPrice(adapter, row, confirmedById.get(row.product_id) ?? 0, now);
+    expiresAt = Math.min(expiresAt, price[priceExpiry]);
     return {
       productId: row.product_id,
       storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
-      status: stale ? "stale" : row.status,
-      price: stale ? null : money(row),
-      changedAt: iso(row.changed_at),
-      checkedAt: iso(confirmedAt),
+      ...price,
     };
   });
   return {
@@ -624,8 +636,9 @@ export const priceHandlers = {
   history: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
     const productId = productIdFor(adapter, c.params.productId);
+    const now = Date.now();
     return cachedRead(c, ["price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
-      Date.now(), () => getProductHistory(c, adapter, productId));
+      now, () => getProductHistory(c, adapter, productId, now));
   },
   /** GET /v1/prices/status (operator) */
   status: (c: BaseContext) => getStatus(c, Date.now()),

@@ -2,7 +2,7 @@ import { Admission, type AdmissionResult } from "./admission";
 import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { billingConfig, checkoutEnabled } from "./billing";
-import type { WorkerEnv } from "./env";
+import { statusEnabled, type WorkerEnv } from "./env";
 import { trackFirstCall } from "./funnel";
 import { errorResponse, HttpError, requestIdFor } from "./http";
 import { sha256Hex, timingSafeEqualText } from "./keys";
@@ -292,7 +292,7 @@ export class Router {
     const identified = response.headers.get("X-Request-Id") === requestId
       ? response
       : withHeaders(response, { "X-Request-Id": requestId });
-    return observePage(identified, requestId, env.CF_WEB_ANALYTICS_TOKEN);
+    return observePage(identified, requestId, env.CF_WEB_ANALYTICS_TOKEN, statusEnabled(env));
   }
 
   private async dispatch(request: Request, env: WorkerEnv, ctx: ExecutionContext, requestId: string): Promise<Response> {

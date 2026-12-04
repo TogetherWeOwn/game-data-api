@@ -16,7 +16,7 @@ interface ParameterSchema {
 
 const METHODS = ["get", "post", "patch", "delete"] as const;
 /** Public routes worth documenting for customers; the rest without an API key are internal. */
-const PUBLIC_PATHS = new Set(["/v1/health", "/v1/plans", "/v1/openapi.json"]);
+const PUBLIC_PATHS = new Set(["/v1/health", "/v1/plans", "/v1/openapi.json", "/v1/status"]);
 /**
  * API-key operations that need the internal `display` entitlement for every request, so no
  * public plan can call them. Kept in step with the route table by a test.
@@ -157,6 +157,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     { title: "API documentation · Game Data API", description: "Endpoints, authentication and quick-start examples for the Game Data API.", path: "/docs" },
     html`<h1>API documentation</h1>
     <p class="lead">Version ${document.info.version}. REST over HTTPS, JSON responses. This page is generated from the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>, which has every schema.</p>
+    ${"/v1/status" in document.paths && html`<p><a href="/status">Service status</a></p>`}
     ${quickStart()}
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>
