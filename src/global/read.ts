@@ -66,17 +66,20 @@ export async function listRanked(db: D1Database, limit: number, offset: number, 
 /** The best-ranked of the given apps, with its live rank. */
 export async function rankOfApps(db: D1Database, appids: number[], now: number): Promise<RankedApp | null> {
   const fresh = now - RANK_FRESH_MS;
-  const row = await db.prepare(`
-    SELECT ${APP_COLUMNS} FROM global_app WHERE appid IN (SELECT value FROM json_each(?)) AND ${RANKED}
-    ORDER BY peak_24h DESC, appid LIMIT 1
-  `).bind(JSON.stringify(appids), fresh).first<AppRow>();
-  if (!row) return null;
-  // Walks the rank index up to this app: bounded by the number of tracked apps (tens of thousands).
-  const ahead = await db.prepare(`
-    SELECT (SELECT count(*) FROM global_app WHERE peak_24h > ?1 AND sampled_at >= ?3)
-      + (SELECT count(*) FROM global_app WHERE peak_24h = ?1 AND appid < ?2 AND sampled_at >= ?3) AS ahead
-  `).bind(row.peak_24h, row.appid, fresh).first<number>("ahead");
-  return { rank: (ahead ?? 0) + 1, row };
+  // Find the best app by primary key, then walk only the rank-index ranges ahead of it.
+  const best = await db.prepare(`
+    WITH best AS (
+      SELECT ${APP_COLUMNS} FROM global_app WHERE appid IN (SELECT value FROM json_each(?)) AND ${RANKED}
+      ORDER BY peak_24h DESC, appid LIMIT 1
+    )
+    SELECT best.*,
+      1 + (SELECT count(*) FROM global_app WHERE peak_24h > best.peak_24h AND sampled_at >= ?2)
+        + (SELECT count(*) FROM global_app WHERE peak_24h = best.peak_24h AND appid < best.appid AND sampled_at >= ?2) AS rank
+    FROM best
+  `).bind(JSON.stringify(appids), fresh).first<AppRow & { rank: number }>();
+  if (!best) return null;
+  const { rank, ...row } = best;
+  return { rank, row };
 }
 
 const shiftDay = (day: string, days: number) => utcDay(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS);

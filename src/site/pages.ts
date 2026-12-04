@@ -1,4 +1,5 @@
 import { IGDB_URL } from "../catalog/attribution";
+import { PRICE_ALERT_LIMITS } from "../alerts/limits";
 import { PLANS, type Plan, type PlanId } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
 import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
@@ -35,8 +36,11 @@ function planCards(options: PricingOptions): SafeHtml {
       <ul>
         <li>${number.format(plan.monthlyQuota)} requests a month per account</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
-        <li>Prices, price history, ranks and cross-store ID mappings</li>
+        <li>Prices, ranks and cross-store ID mappings</li>
+        <li><a href="/docs#price-history">${plan.priceHistoryDays === null ? "All recorded" : `${plan.priceHistoryDays} days of`} price history</a></li>
+        ${plan.entitlements.includes("historical_lows") ? html`<li><a href="/docs#price-history">Dedicated store and game lows, including sale events</a></li>` : ""}
         ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}
+        ${plan.purchasable && html`<li><a href="/docs#price-alerts">Price-drop webhooks</a> with ${number.format(PRICE_ALERT_LIMITS[plan.id].subscriptions)} rules per key and ${number.format(PRICE_ALERT_LIMITS[plan.id].deliveriesPerDay)} events per key per day</li>`}
       </ul>
       ${planCta(plan, options)}
     </section>`,
@@ -78,7 +82,7 @@ export function landingPage(origin: string, options: PricingOptions): Response {
     <h2>What you get</h2>
     <div class="grid">
       <section class="card"><h3>Store prices</h3><p>Current price, discount and currency per region, with the store named and linked on every price. Only from official stores: no keyshops.</p></section>
-      <section class="card"><h3>Price history</h3><p>Every price change we have seen, historical lows and per-store lows, built by us.</p></section>
+      <section class="card"><h3>Price history</h3><p>Recorded price changes and historical lows for stores and games.</p></section>
       <section class="card"><h3>Ranks and trends</h3><p>Our own Global popularity ranks and trend scores, plus a game's position on named official store charts.</p></section>
       <section class="card"><h3>Cross-store IDs</h3><p>Look a game up by any store's ID and get its IDs on every other store we match.</p></section>
     </div>
@@ -96,7 +100,7 @@ export function pricingPage(options: PricingOptions): Response {
   return page(
     { title: "Pricing · Game Data API", description: "Game Data API plans and limits.", path: "/pricing" },
     html`<h1>Pricing</h1>
-    <p class="lead">Start free with an email address. Paid plans raise your monthly quota and per-key rate limit. Pro and Business include bulk exports. Paid plans renew monthly and can be cancelled at any time.</p>
+    <p class="lead">Start free with an email address. Paid plans include price-drop webhooks and raise your monthly quota and per-key rate limit. Pro and Business include bulk exports. Paid plans renew monthly and can be cancelled at any time.</p>
     ${planCards(options)}
     <p>Starter, Pro and Business include <a href="/docs/mcp">MCP access for AI agents</a>. REST and MCP share your plan's request limits.</p>
     <h2>Questions</h2>

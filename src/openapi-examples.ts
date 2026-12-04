@@ -1,4 +1,5 @@
 import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
+import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
 
@@ -16,6 +17,12 @@ const storeUrl = `https://store.steampowered.com/app/${productId}/`;
 const price = { currency: "USD", exponent: 2, initialMinor: 5999, finalMinor: 3999, discountPercent: 33 };
 const provenance = { store, storeUrl, route: "store_api", fetchStep: "direct", fetchedAt: at, apiSellable: true, sourceRef: `steam:${productId}` };
 const low = { finalMinor: price.finalMinor, since: at, sinceExact: true };
+const lowStore = { ...product, storeName: "Steam", storeUrl };
+const historicalLow = { ...lowStore, finalMinor: price.finalMinor, observedAt: at };
+const historicalCurrency = { currency: "USD", exponent: 2, allTime: historicalLow, days90: historicalLow };
+const historicalStore = { ...lowStore, ...historicalCurrency, saleEvent: null };
+const paidLows: ErrorExample = ["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"];
+const unknownSale: ErrorExample = ["sale_event_not_found", "No started sale event matches that ID"];
 const priceAge = { fetched_at: at, checked_ago_seconds: 900 };
 const current = { status: "priced", price, changedAt: at, checkedAt: at, ...priceAge };
 const offer = { region, ...current, lows: { currency: "USD", trackedSince: at, allTime: low, months12: low, months3: low }, provenance };
@@ -41,6 +48,13 @@ const accountId = `acct_${keyId}`;
 const limits = { requestsPerMinute: PLANS.free.requestsPerMinute, monthlyQuota: PLANS.free.monthlyQuota };
 const key = { id: keyId, prefix: `gda_live_${keyId}`, name: "My integration", last4: "abcd", status: "active", createdAt: at, expiresAt: null, revokedAt: null };
 const issued = { ...key, secret: "shown-once-in-the-real-response" };
+const alertId = "00000000-0000-4000-8000-000000000002";
+const alertRequest = { endpoint: "https://hooks.example.com/price", gameId: id, store, region, currency: price.currency, targetMinor: 4000 };
+const alert = { ...alertRequest, id: alertId, dropPercent: null, createdAt: at, verifiedAt: at };
+const alertEvent = {
+  id: `evt_1_${alertId}`, type: "price.drop", alertId, observedAt: at, gameId: id,
+  store, productId, storeUrl, region, currency: price.currency, previousMinor: price.initialMinor, finalMinor: price.finalMinor,
+};
 
 interface Example {
   operationId: string;
@@ -68,6 +82,7 @@ const noGame: ErrorExample = ["game_not_found", "Game not found"];
 const noChart: ErrorExample = ["chart_not_found", "No data for this chart yet"];
 const badLimit: ErrorExample = ["invalid_limit", "limit must be an integer from 1 to 100"];
 const noKey: ErrorExample = ["key_not_found", "No key with that id on this account"];
+const noAlert: ErrorExample = ["alert_not_found", "No price alert with that ID on this API key"];
 const keyRevoked: ErrorExample = ["key_revoked", "This key is already revoked"];
 const badJson: ErrorExample = ["invalid_json", "The request body is not valid JSON"];
 const tooLarge: ErrorExample = ["body_too_large", "Request bodies are limited to 16384 bytes"];
@@ -81,7 +96,7 @@ const examples: Record<string, Example> = {
   "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
-  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, bulkExports: entitlements.includes("bulk_exports") })) } },
+  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows") })) } },
   "GET /v1/exports/{dataset}": {
     operationId: "getBulkExport", params: { dataset: "prices" },
     response: {
@@ -92,6 +107,31 @@ const examples: Record<string, Example> = {
     errors: [["entitlement_required", "This route needs the 'bulk_exports' entitlement on your plan", "/docs#data"],
       ["unknown_export", "Unknown export dataset"], ["export_unavailable", "Bulk exports are temporarily unavailable"]],
   },
+  "GET /v1/price-alerts": {
+    operationId: "listPriceAlerts", response: { data: [alert], limits: PRICE_ALERT_LIMITS.starter },
+  },
+  "POST /v1/price-alerts": {
+    operationId: "createPriceAlert", body: alertRequest,
+    response: { data: { ...alert, verifiedAt: null }, signingSecret: "a".repeat(64), challenge: "b".repeat(64) },
+    errors: [["invalid_request", "Supply exactly one of dropPercent or targetMinor"], noGame,
+      ["price_alert_limit", "This key can register up to 5 price alerts"], badJson, tooLarge],
+  },
+  "POST /v1/price-alerts/{id}/verify": {
+    operationId: "verifyPriceAlert", params: { id: alertId }, response: { data: alert },
+    errors: [noAlert, ["price_alert_verification_failed", "The endpoint did not return the expected webhook challenge"]],
+  },
+  "DELETE /v1/price-alerts/{id}": {
+    operationId: "deletePriceAlert", params: { id: alertId }, response: { id: alertId, deleted: true },
+    errors: [noAlert],
+  },
+  "GET /v1/price-alerts/deliveries": {
+    operationId: "listPriceAlertDeliveries", response: {
+      data: [{ id: alertEvent.id, alertId, event: alertEvent, state: "delivered", attempts: 1,
+        lastAttemptAt: Date.parse(at), lastHttpStatus: 204, lastError: null, finishedAt: Date.parse(at) }],
+      nextCursor: null,
+    },
+    errors: [["invalid_request", "cursor must be a positive delivery cursor"]],
+  },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
   "GET /v1/games/external/{provider}/{externalId}": {
@@ -99,6 +139,11 @@ const examples: Record<string, Example> = {
     errors: [["invalid_provider", "Unknown external ID provider"], ["invalid_external_id", "Invalid external ID for this provider"], noGame],
   },
   "GET /v1/games/{id}/prices": { operationId: "getGamePrices", params: { id, region }, response: { data: { ...gamePrices, region } }, errors: [badGame, noGame] },
+  "GET /v1/games/{id}/prices/lows": {
+    operationId: "getGameHistoricalLows", params: { id, region },
+    response: { data: { id, region, stores: [historicalStore], summary: [{ ...historicalCurrency, saleEvents: [] }] } },
+    errors: [badGame, noGame, paidLows, unknownSale],
+  },
   "POST /v1/games/prices": {
     operationId: "batchGamePrices", body: { ids: [id], region }, response: { region, items: [{ id, prices: batchGamePrices }] },
     errors: [["ids_required", "ids must be an array of catalog game IDs"], badJson, tooLarge],
@@ -126,6 +171,11 @@ const examples: Record<string, Example> = {
   },
   "GET /v1/prices/{store}/{productId}": { operationId: "getPrice", params: { ...product, region }, response: retail, errors: [["invalid_product_id", "Invalid steam product id"], ["not_tracked", "No steam prices are tracked for 123"]] },
   "GET /v1/prices/{store}/{productId}/history": { operationId: "getPriceHistory", params: { ...product, region, limit: 1 }, response: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }], next: Date.parse(at) }, errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]] },
+  "GET /v1/prices/{store}/{productId}/lows": {
+    operationId: "getProductHistoricalLows", params: { ...product, region },
+    response: { ...product, region, currencies: [historicalStore] },
+    errors: [["region_required", "lows needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"], paidLows, unknownSale],
+  },
 };
 
 export interface OpenApiMedia {

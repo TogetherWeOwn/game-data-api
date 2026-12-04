@@ -12,7 +12,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 ## Store health
 
-`GET /v1/health` shows the canary status, gate, current `cadence_hours`, and current or next `sale_window` per store. The window includes the start, excludes the end, and shows the cadence during and after the sale using the current gate state. Forecasting only reads the calendar and health state. Add upcoming store-wide sales to `src/prices/sale-calendar.ts` once an official announcement confirms their dates.
+`GET /v1/health` shows the canary status, gate, current `cadence_hours`, and current or next `sale_window` per store. The window includes the start, excludes the end, and shows the cadence during and after the sale using the current gate state. Forecasting only reads the calendar and health state. Once an official announcement confirms a store-wide sale, add its UTC bounds to `src/prices/sale-calendar.ts` and register the same window and a stable event ID in `price_sale_event` via a migration. Apply the migration before the event starts so price writes populate its lows.
 
 `GET /v1/prices/status?view=stores` uses the operator token and returns one record per registered store. `current_route` identifies where prices are read, and `home_line_reads_today` counts Camoufox attempts reported by completed collector runs, including canaries and retries. The count resets at UTC midnight. The UTC-day refresh success rate counts successful listing, detail and batch refresh attempts over recorded attempts. It is null before the first attempt.
 

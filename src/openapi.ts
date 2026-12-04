@@ -1,4 +1,5 @@
 import { version } from "../package.json";
+import { priceAlertOpenApiPaths, priceAlertWebhooks } from "./alerts/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
@@ -103,6 +104,34 @@ const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: 
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
 
 const dateTime = { type: "string", format: "date-time" };
+const saleEventParam = {
+  name: "event", in: "query", schema: { type: "string" },
+  description: "Started store-wide sale event ID. Defaults to the latest started event for each store.",
+};
+const historyStore = {
+  store: { type: "string" }, storeName: { type: "string" }, productId: { type: "string" }, storeUrl: { type: "string", format: "uri" },
+};
+const historyLow = {
+  type: "object", required: [...Object.keys(historyStore), "finalMinor", "observedAt"],
+  properties: { ...historyStore, finalMinor: { type: "integer", minimum: 0 }, observedAt: dateTime },
+};
+const optionalHistoryLow = { anyOf: [ref("HistoricalLow"), { type: "null" }] };
+const historyCurrency = {
+  currency: { type: "string" }, exponent: { type: ["integer", "null"] },
+  allTime: ref("HistoricalLow"), days90: optionalHistoryLow,
+};
+const historySale = {
+  type: "object", required: ["id", "startsAt", "endsAt", "low"],
+  properties: { id: { type: "string" }, startsAt: dateTime, endsAt: dateTime, low: optionalHistoryLow },
+};
+const storeHistoryLows = {
+  type: "object", required: [...Object.keys(historyStore), ...Object.keys(historyCurrency), "saleEvent"],
+  properties: { ...historyStore, ...historyCurrency, saleEvent: { anyOf: [ref("HistoricalSaleLow"), { type: "null" }] } },
+};
+const historyLowsDescription =
+  "Requires Starter, Pro or Business. Amounts are in currency minor units. All-time covers the full recorded history. " +
+  "The 90-day window is rolling and includes a price still in effect at its start. Sale lows cover discounted prices during the named event, " +
+  "including a discount still in effect at its opening. Ties use the most recent observation. A missing low is null.";
 const exportDataset = { type: "string", enum: EXPORT_KINDS };
 const exportParam = { name: "dataset", in: "path", required: true, schema: exportDataset };
 const exportNotFound = { description: "Unknown dataset or unavailable file.", content: jsonContent(ref("Error")) };
@@ -217,7 +246,7 @@ export function openApiDocument(publicStatus = true) {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
@@ -225,8 +254,13 @@ export function openApiDocument(publicStatus = true) {
             monthlyQuota: { type: "integer" },
             purchasable: { type: "boolean" },
             bulkExports: { type: "boolean", description: "Whether the plan includes bulk exports." },
+            priceHistoryDays: { type: ["integer", "null"], description: "Days of observed price changes available. Null means all stored history." },
+            historicalLows: { type: "boolean", description: "Whether the plan can call the historical low endpoints." },
           },
         },
+        HistoricalLow: historyLow,
+        HistoricalSaleLow: historySale,
+        StoreHistoricalLows: storeHistoryLows,
         Account: {
           type: "object",
           required: ["id", "name", "email", "plan", "status", "limits", "billing", "createdAt"],
@@ -290,6 +324,7 @@ export function openApiDocument(publicStatus = true) {
         },
       },
     },
+    webhooks: priceAlertWebhooks,
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
@@ -314,6 +349,7 @@ export function openApiDocument(publicStatus = true) {
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
+      ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
       "/v1/img/{size}/{image_id}": {
         get: {
@@ -588,7 +624,7 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/prices/{store}/{productId}/history": {
         get: keyOp(
-          "Every recorded price change in one region, newest first (keyset paged with `before`, epoch ms)",
+          "Recorded public price changes in one region, newest first",
           {
             type: "object", required: ["store", "productId", "region", "changes", "next"],
             properties: {
@@ -596,12 +632,46 @@ export function openApiDocument(publicStatus = true) {
               changes: { type: "array", items: {
                 type: "object", required: ["observedAt", "status", "price", "provenance", ...Object.keys(priceAgeProperties)],
                 properties: { observedAt: dateTime, status: priceStatus, price: ref("Money"), provenance: ref("Provenance"), ...priceAgeProperties },
-              } }, next: { type: ["integer", "null"] },
+              } }, next: { type: ["integer", "null"], description: "Exclusive cursor in epoch milliseconds, or null when the history available on your plan ends." },
             },
           },
-          { parameters: [storeParam, productIdParam, regionParam(true), { name: "before", in: "query", schema: { type: "integer" } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000 } }] },
+          {
+            description: "Free includes 7 days, Starter 90 days, Pro 365 days and Business all stored changes. Pass `next` as `before` to fetch the next page. A tracked product with no changes in the plan window returns an empty list.",
+            parameters: [storeParam, productIdParam, regionParam(true), { name: "before", in: "query", schema: { type: "integer", minimum: 0 } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000, default: 1000 } }],
+          },
           "200",
           priceErrors,
+        ),
+      },
+      "/v1/prices/{store}/{productId}/lows": {
+        get: keyOp(
+          "All-time, 90-day and sale-event lows for one store product, by currency",
+          { type: "object", required: ["store", "productId", "region", "currencies"], properties: {
+            store: { type: "string" }, productId: { type: "string" }, region: { type: "string" },
+            currencies: { type: "array", items: ref("StoreHistoricalLows") },
+          } },
+          { description: historyLowsDescription, parameters: [storeParam, productIdParam, regionParam(true), saleEventParam] },
+          "200",
+          { ...priceErrors, "404": { description: "Unknown store, untracked product or no matching started sale event.", content: jsonContent(ref("Error")) } },
+        ),
+      },
+      "/v1/games/{id}/prices/lows": {
+        get: keyOp(
+          "All-time, 90-day and sale-event lows for a catalog game, across stores and by currency",
+          { type: "object", required: ["data"], properties: { data: {
+            type: "object", required: ["id", "region", "stores", "summary"], properties: {
+              id: { type: "string", format: "uuid" }, region: { type: "string" },
+              stores: { type: "array", items: ref("StoreHistoricalLows") },
+              summary: { type: "array", items: {
+                type: "object", required: [...Object.keys(historyCurrency), "saleEvents"],
+                properties: { ...historyCurrency, saleEvents: { type: "array", items: ref("HistoricalSaleLow") } },
+              } },
+            },
+          } } },
+          { description: historyLowsDescription, parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }, regionParam(true), saleEventParam] },
+          "200",
+          { "400": { description: "Invalid game ID or region.", content: jsonContent(ref("Error")) },
+            "404": { description: "Unknown game or no matching started sale event.", content: jsonContent(ref("Error")) } },
         ),
       },
       "/v1/prices/status": {

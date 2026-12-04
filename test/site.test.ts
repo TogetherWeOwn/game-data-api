@@ -85,6 +85,7 @@ describe("public site pages", () => {
     expect(body).toContain("Try prices, price history, ranks and store ID lookups with 10,000 requests a month");
     expect(body).toContain("Pro and Business include bulk exports.");
     expect(body).toContain('<a href="/docs/mcp">MCP access for AI agents</a>');
+    expect(body).toContain("Price-drop webhooks</a> with 5 rules per key and 100 events per key per day");
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
     expect(body).toContain("How do I upgrade from Free?");
   });

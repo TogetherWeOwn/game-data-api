@@ -1,3 +1,4 @@
+import { notifyPriceDrop, priceDropAt } from "../alerts/outbox";
 import type { WorkerEnv } from "../env";
 import { archiveConfirmation } from "./archive";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
@@ -447,6 +448,7 @@ export interface ApplyInput {
   /** Other refresh units that can confirm this product, such as Steam's daily and heat batches. */
   crossCheckKeys?: (productId: string) => string[];
   rawResponses: readonly { url: string; body: string }[];
+  conditionalArchive?: boolean;
   /** The transport that captured this observation, including relayed listings that only confirm. */
   observationFetchStep?: FetchStep;
   /** Number of upstream 304 responses used to validate this observation. */
@@ -504,8 +506,9 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   // The key is the digest of the stored bytes. Repeated reads can point to the same evidence.
   const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
   const ensureSource = async () => {
-    if ((await env.DATA.head(sourceRef)) === null) {
+    if (input.conditionalArchive || (await env.DATA.head(sourceRef)) === null) {
       await env.DATA.put(sourceRef, JSON.stringify(input.rawResponses), {
+        onlyIf: input.conditionalArchive ? new Headers({ "If-None-Match": "*" }) : undefined,
         httpMetadata: { contentType: "application/json" },
         customMetadata: { store: adapter.store, region: input.region, firstFetchedAt: String(input.fetchedAt) },
       });
@@ -550,6 +553,8 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   );
   const checkIndex = recordCheck ? statements.length - 1 : -1;
   statements.push(...after);
+  const alertIndex = groups.length > 0 && adapter.apiSellable ? statements.length : -1;
+  if (alertIndex !== -1) statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
   if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
   // A store with a canary writes only while its ship gate is open, checked inside the transaction:
   // a read already in flight when a late canary failure closes the gate commits nothing.
@@ -582,9 +587,12 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
     }
   }
+  if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0) await notifyPriceDrop(env);
   if (result.checkRowsWritten > 0 && confirmedIds.length > 0 && input.rawResponses.length > 0) {
     // Rejected entries can retain an earlier confirmation in D1 but have no evidence today.
     try {
+      // PSN details usually confirm distinct products in a burst. The conditional PUT
+      // deduplicates the confirmation without an extra R2 read for each product.
       await archiveConfirmation(env.DATA, {
         store: adapter.store,
         region: input.region,
@@ -596,7 +604,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         apiSellable: adapter.apiSellable,
         sourceRef,
         notModifiedReads: input.notModifiedReads ?? 0,
-      }, groups.length === 0 ? ensureSource : undefined);
+      }, groups.length === 0 ? ensureSource : undefined, input.conditionalArchive === true && groups.length > 0);
     } catch {
       // The next successful read can retry the archive. The price and its check have committed.
       console.warn({ event: "price_heartbeat_archive_failed", store: adapter.store, region: input.region });

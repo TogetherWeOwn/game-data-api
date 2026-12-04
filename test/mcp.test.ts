@@ -31,8 +31,9 @@ beforeAll(async () => {
       (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
        state_key, source_route, fetch_step, api_sellable, source_ref)
       VALUES ('steam', '730', 'us', ?1, 'priced', 'USD', 2000, 1000, 50, 'k', 'store_api', 'direct', 1, ?3),
-             ('steam', '730', 'us', ?2, 'priced', 'USD', 2000, 1, 99, 'p', 'store_api', 'direct', 0, ?3)`)
-      .bind(now - 100, now - 50, hidden),
+             ('steam', '730', 'us', ?2, 'priced', 'USD', 2000, 1, 99, 'p', 'store_api', 'direct', 0, ?3),
+             ('steam', '730', 'us', ?4, 'priced', 'USD', 2000, 1200, 40, 'old', 'store_api', 'direct', 1, ?3)`)
+      .bind(now - 100, now - 50, hidden, now - 10 * DAY_MS),
   ]);
   const rank = { rank: 1, subject: `game:${gameId}`, game_id: gameId, steam_appid: 730, score: 40 };
   await env.DB.batch(await snapshotWrites(env.DB, now - DAY_MS, [rank]));
@@ -55,7 +56,7 @@ it("lists and calls every tool through a Streamable HTTP client, sharing REST qu
         expect.objectContaining({ storeName: "Steam", price: expect.objectContaining({ finalMinor: 1000 }) }),
       ] }],
       ["price_history", { store: "steam", product_id: "730", region: "us", limit: 1 }, { game_id: gameId, igdb_url: igdbUrl,
-        changes: [expect.objectContaining({ price: expect.objectContaining({ finalMinor: 1000 }) })] }],
+        changes: [expect.objectContaining({ price: expect.objectContaining({ finalMinor: 1000 }) })], next: null }],
       ["global_ranks", {}, { data: { chart: "global-top", entries: [expect.objectContaining({ game_id: gameId, igdb_url: igdbUrl, score: 70 })] } }],
       ["global_trends", {}, { data: { chart: "global-trending", entries: [expect.objectContaining({ game_id: gameId, score_change_24h: 30 })] } }],
       ["search_deals", { region: "us" }, { items: [expect.objectContaining({ gameId, igdb_url: igdbUrl, storeName: "Steam" })] }],

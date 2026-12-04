@@ -46,13 +46,19 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 | Route | Returns |
 |---|---|
 | `GET /v1/prices/steam/{appid}[?region=us]` | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount. |
-| `GET /v1/prices/steam/{appid}/history?region=us` | Every recorded change, newest first. |
+| `GET /v1/prices/steam/{appid}/history?region=us` | Recorded public price changes, newest first, up to the plan's history depth. Pass `next` as `before` until `next` is null. |
+| `GET /v1/prices/{store}/{productId}/lows?region=us` | Paid. All-time, rolling 90-day and store sale-event lows per currency. |
+| `GET /v1/games/{id}/prices/lows?region=us` | Paid. The same lows for all mapped store products and the best across stores in each currency. |
 | `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
 | `GET /v1/prices/steam?ids=620,730,…[&region=us]` | Batch lookup: up to 100 distinct appids per call (duplicates dropped), each item the `/v1/prices/steam/{appid}` body, in request order. Untracked or malformed ids are items with `prices: null` and `error: "not_tracked"` / `"invalid_product_id"`, not a failed call. One D1 round trip, and one metered unit per call (not weighted by id count). |
 | `GET /v1/prices/status[?days=7]` | Store calls, products checked, changes and D1 rows written per day; route health; freshness per region; each store's canary (runs, streak, gate, last failure text). |
 | `GET /v1/prices/status?view=stores` | One operator health record per store with the current price route, last canary pass, last successful refresh, home-line read attempts and refresh success rate for the UTC day, and the 24-hour price freshness state. |
 | `GET /v1/catalog/mappings/status` | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token. |
 | `GET /v1/catalog/mappings/review/:store[?after=]` | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token. |
+
+Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all recorded public changes on Business. History excludes affiliate feeds and returns an empty page when a tracked product has no public changes in the plan window. The same depth applies in MCP.
+
+Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started calendar event per store by default. Pass its event ID with `event` to select an earlier event. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
 
 For cross-store prices, resolve a catalog ID with one of the catalog routes below.
 
@@ -64,11 +70,33 @@ For cross-store prices, resolve a catalog ID with one of the catalog routes belo
 
 `GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
 
+## Price-drop webhooks
+
+Starter, Pro and Business customers can register rules with `POST /v1/price-alerts`. See [the webhook guide](https://game-data-api-production.5150.workers.dev/docs#price-alerts) and `/v1/openapi.json` for the request, event and delivery-log schemas.
+
+| Plan | Rules per API key | New events per API key per UTC day |
+|---|---:|---:|
+| Starter | 5 | 100 |
+| Pro | 25 | 500 |
+| Business | 100 | 2,000 |
+
+Supply the public HTTPS callback, a lowercase region such as `us`, uppercase currency such as `USD`, and a catalog `gameId`, store, or both. `dropPercent` compares the new final price to the previous observed final price. `targetMinor` fires on a move from above to at or below the target, in currency minor units. First observations, repricing to the same amount, and prices in another currency do not qualify.
+
+Store the returned signing secret and verify ownership before the rule starts collecting events. Serve the registration challenge in `X-GDA-Webhook-Challenge` at `GET /.well-known/gda-price-alerts/{id}` on the callback's origin, then call `POST /v1/price-alerts/{id}/verify`. The callback must use default-port HTTPS and cannot include a query, fragment or credentials.
+
+The callback receives a `price.drop` event backed by two sellable price observations, with the store product ID, store link and our mapped game ID when present. Compute the hex HMAC-SHA256 of `<X-GDA-Timestamp>.<raw request body>` using the signing secret as UTF-8 bytes and compare it to `X-GDA-Signature` after the `v1=` prefix. Validate the Unix-seconds timestamp before processing and deduplicate by the signed body's `id`. Return a 2xx quickly. Failed requests retry up to three times with the same ID and body, then go to the dead-letter queue. A timeout can repeat a POST that reached the receiver.
+
+`GET /v1/price-alerts/deliveries` shows events and the latest attempt result for 30 days. Follow `nextCursor` for older entries. Once the daily cap is reached, extra matches are skipped until midnight UTC. A rules list and its log are scoped to the key that registered them. Re-create the rules with a replacement key before retiring the previous key. Downgrading to Free, suspending the account, revoking the key or deleting the rule stops future attempts.
+
 ## Deployments
 
 CI checks types, lint, Worker tests and a clean D1 migration on pull requests and pushes to `main`. On `main` it then applies staging D1 migrations, deploys that commit, checks that live health returns HTTP 200 with the expected version, commit and D1 status, and smoke-tests the gateway (`scripts/ci-deploy.sh`, `scripts/ci-verify.sh`).
 
 The same run's `production` job then waits for approval in the GitHub `production` environment (required reviewer, `main` only). It runs only when that run deployed the same commit to staging, and it refuses to deploy if `main` has moved since. Approve it only after the release gate in AGENTS.md is recorded for that commit; reject superseded pending runs. It applies production D1 migrations, deploys, and runs the same health and smoke checks against production.
+
+**Price alert release proof.** Run the Test site workflow with `verify_price_alerts` and `cleanup_after_smoke` enabled. The proof uses a previous Steam US observation from staging, reads its sale price again through the isolated Worker and Queue, and verifies a single HMAC-authenticated POST to a temporary workers.dev receiver. It repeats the live read to check that an unchanged confirmation adds no event. The workflow deletes and verifies removal of the test resources.
+
+**Price alert rollback.** Pause both alert queue consumers before reverting the Worker. Migration 0026 only adds tables, indexes and triggers, so the prior price writer can run with it applied. If leaving the prior Worker live, disable the trigger `price_alert_capture_drop` to stop outbox growth. Rehearse a Time Travel restore to the pre-migration bookmark on the temporary production copy. Keep the bookmark so a schema rollback is available if needed.
 
 Each GitHub environment (`staging`, `production`) holds the `CLOUDFLARE_ACCOUNT_ID` variable, its URL variable (`STAGING_URL`, `PRODUCTION_URL`) and the `CLOUDFLARE_API_TOKEN` secret. Worker secrets (`ADMIN_TOKEN_SHA256`, `CF_ANALYTICS_TOKEN`, `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET`, `IGDB_IMAGE_SIGNING_KEY`, `INGEST_TICKET_SECRET`, `INGEST_KEY_<STORE>`, and optionally `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PRICE_STARTER`/`_PRO`/`_BUSINESS`, test mode on staging, live mode on production) are environment secrets too. CI uploads the ones that are set with `wrangler deploy --secrets-file`; never set them by hand with `wrangler secret put`, because the next deploy would not carry them. Production requires `ADMIN_TOKEN_SHA256`. Each environment has dedicated D1, R2, Queue, Analytics Engine and Durable Object bindings, pinned in `wrangler.jsonc`. Wrangler's top-level config is for local development.
 

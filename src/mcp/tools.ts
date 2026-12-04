@@ -92,7 +92,7 @@ export const gameTools = [
     z.strictObject({ store, product_id: productId, region, limit: limit(100).default(50), before: z.int().nonnegative().optional() }),
     async (c, { store, product_id, ...query }) => {
       const [response, game] = await Promise.all([
-        priceHistory(readContext(c, { store, productId: product_id }, query), true),
+        priceHistory(readContext(c, { store, productId: product_id }, query)),
         gameForProduct(c, store, product_id),
       ]);
       const data = await response.json<PriceHistory>();

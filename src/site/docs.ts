@@ -2,6 +2,7 @@ import { API_ERRORS } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
 import type { OpenApiOperation } from "../openapi-examples";
+import { PLANS } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
 import { html, igdbGameLink, page, type SafeHtml } from "./html";
 import { requestExamples } from "./request-examples";
@@ -140,6 +141,17 @@ function errorsAndData(): SafeHtml {
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
   <h3>Game prices and deals</h3>
   <p><code>GET /v1/games/{id}/prices</code> returns every resellable store offer for a game with its checked time, lows and store link, and per region and currency the cheapest offer and lowest recorded price. <code>POST /v1/games/prices</code> looks up to 100 games in one region in one request. <code>GET /v1/deals</code> lists current discounts, filtered by store, region, currency, minimum discount or maximum price and paged with <code>cursor</code>. These responses carry no IGDB data beyond the credit.</p>
+  <h3 id="price-history">Price history and historical lows</h3>
+  <p>Free includes ${PLANS.free.priceHistoryDays} days of public store price changes, Starter ${PLANS.starter.priceHistoryDays} days, Pro ${PLANS.pro.priceHistoryDays} days, and Business all recorded public changes. The history endpoint excludes affiliate feeds and can return an empty page for a tracked product whose price stayed the same within the plan window. Pass <code>next</code> back as <code>before</code> until it is <code>null</code>. The same history depth applies in MCP. <a href="#get-v1-prices-store-productid-history">Price history endpoint and examples</a></p>
+  <p>Current-price responses include their low-price summaries on every plan. Starter, Pro and Business can also call the dedicated lows endpoints for all-time, rolling 90-day and named sale-event lows by currency. Each low credits the store and links to the product. <a href="#get-v1-prices-store-productid-lows">Store product lows</a> · <a href="#get-v1-games-id-prices-lows">Cross-store game lows</a></p>
+  <p>Sale lows use the most recent started event for each store by default. To choose a started event, send its ID as <code>event</code>, for example <code>steam-winter-2026</code> from December 17, 2026 at 18:00 UTC. A price carries into the start of a window if we last saw it in effect there and its known sale end has yet to pass. An unavailable or restricted observation ends that carryover.</p>
+  <h3 id="price-alerts">Price-drop webhooks</h3>
+  <ol>
+    <li>On Starter, Pro or Business, send <code>POST /v1/price-alerts</code> with your public HTTPS <code>endpoint</code>, <code>region</code>, <code>currency</code>, and a <code>gameId</code>, <code>store</code>, or both. Choose a minimum percentage drop from the previous observed price (<code>dropPercent</code>) or a crossing from above to at or below your target (<code>targetMinor</code>, in currency minor units).</li>
+    <li>Save the returned <code>signingSecret</code>. At your receiver's HTTPS origin, serve <code>GET /.well-known/gda-price-alerts/{id}</code> with a 2xx response and the returned <code>challenge</code> in the <code>X-GDA-Webhook-Challenge</code> response header. Call <code>POST /v1/price-alerts/{id}/verify</code> to activate the rule.</li>
+    <li>For each <code>price.drop</code> POST, verify <code>X-GDA-Signature</code> as <code>v1=</code> followed by the hex HMAC-SHA256 of <code>X-GDA-Timestamp</code>, a dot, and the raw body bytes. Use the signing secret as UTF-8 bytes and compare signatures in constant time. Reject stale timestamps and deduplicate by the signed body's <code>id</code> before returning 2xx.</li>
+  </ol>
+  <p>Get the last 30 days of delivery statuses and attempt counts from <code>GET /v1/price-alerts/deliveries</code>. An unsuccessful delivery gets up to three retries. Each keeps the same event ID and body. Daily event caps reset at midnight UTC. Rule management and delivery logs belong to the key that registered the rule. See <a href="/pricing">plan limits</a>.</p>
   <h3>Rank and popularity</h3>
   <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
   <h3 id="bulk-exports">Bulk exports on Pro and Business</h3>

@@ -1,4 +1,5 @@
 import { scheduleMapDecisions } from "./catalog/mapdecide";
+import { schedulePriceAlerts } from "./alerts/outbox";
 import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
@@ -27,6 +28,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
   const jobs = [
     ["prices", () => runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
+    ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
     ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
     ["global", () => scheduleGlobal(env, scheduledTime)],
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
