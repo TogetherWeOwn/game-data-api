@@ -2,7 +2,7 @@ import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } fro
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MAX_ACTIVE_KEYS } from "../src/accounts";
-import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp } from "../src/billing";
+import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
 import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
@@ -13,6 +13,9 @@ const realFetch = stripeHttp.fetch;
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+  // Checkout opens only after a Stripe event has verified under the webhook secret.
+  await env.DB.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)")
+    .bind(await webhookProofId("whsec_test_only_secret"), new Date().toISOString()).run();
 });
 
 // Every test request comes from the same local client: start each test with a fresh
@@ -626,8 +629,12 @@ describe("test-mode purchase end to end", () => {
 });
 
 async function sign(payload: string): Promise<string> {
+  return signWith(payload, "whsec_test_only_secret");
+}
+
+async function signWith(payload: string, secret: string): Promise<string> {
   const timestamp = Math.floor(Date.now() / 1000);
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("whsec_test_only_secret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${timestamp}.${payload}`));
   return `t=${timestamp},v1=${[...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
@@ -645,6 +652,27 @@ describe("Stripe live switch and display prices", () => {
     // A test-mode object under a live key is refused.
     const testObjects = (async () => Response.json({ id: "cus_1", livemode: false })) as unknown as typeof fetch;
     await expect(createCheckoutSession(live, input, testObjects)).rejects.toMatchObject({ code: "billing_unavailable" });
+  });
+
+  it("keeps Checkout closed until a Stripe event verifies under the webhook secret, and reports it in health", async () => {
+    const fresh = { STRIPE_WEBHOOK_SECRET: "whsec_not_yet_proven" };
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const health = async () => ((await (await call("/v1/health", undefined, fresh)).json()) as { billing: unknown }).billing;
+    expect(await health()).toEqual({ mode: "test", webhook: "unverified" });
+    const body = JSON.stringify({ plan: "starter", successUrl: `${origin}/dashboard`, cancelUrl: `${origin}/dashboard` });
+    const closed = await call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body }, fresh);
+    expect(closed.status).toBe(503);
+    expect(((await closed.json()) as { error: { code: string } }).error.code).toBe("billing_unavailable");
+    // An event signed with another secret proves nothing.
+    const expired = JSON.stringify({ id: "evt_proof", type: "checkout.session.expired", livemode: false, created: 1, data: { object: { id: "cs_selftest" } } });
+    expect((await call("/v1/billing/webhook", { method: "POST", body: expired, headers: { "Stripe-Signature": await sign(expired) } }, fresh)).status).toBe(400);
+    expect(await health()).toEqual({ mode: "test", webhook: "unverified" });
+    // The deploy's self-test: Stripe delivers the expiry of a session we never stored.
+    const signed = await signWith(expired, "whsec_not_yet_proven");
+    const response = await call("/v1/billing/webhook", { method: "POST", body: expired, headers: { "Stripe-Signature": signed } }, fresh);
+    expect(await response.json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
+    expect(await health()).toEqual({ mode: "test", webhook: "verified" });
+    expect(((await (await call("/v1/health", undefined, { STRIPE_SECRET_KEY: undefined })).json()) as { billing: unknown }).billing).toEqual({ mode: "off" });
   });
 
   it("acknowledges events of the other mode without applying them", async () => {

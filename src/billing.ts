@@ -1,5 +1,5 @@
 import { HttpError } from "./http";
-import { timingSafeEqualText } from "./keys";
+import { sha256Hex, timingSafeEqualText } from "./keys";
 import type { WorkerEnv } from "./env";
 import { isPlanId, PLANS, type PlanId } from "./plans";
 
@@ -246,6 +246,11 @@ export interface StripeEvent {
 export type BillingChange =
   /** A paid Checkout session we created: link its customer and subscription, set its plan. */
   | { kind: "link"; sessionId: string; customerId: string; subscriptionId: string }
+  /**
+   * A Checkout session that will never be paid (expired, or its delayed payment failed): it
+   * stops blocking a new Checkout, and a subscription it made without payment is canceled.
+   */
+  | { kind: "unpaid"; sessionId: string; subscriptionId: string | null }
   /** Some change to a subscription: re-read it and apply its current state to the account whose current subscription it is. */
   | { kind: "plan"; subscriptionId: string }
   | { kind: "ignore" };
@@ -268,6 +273,11 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
       return { kind: "ignore" };
     }
     return { kind: "link", sessionId: object.id, customerId: object.customer, subscriptionId: object.subscription };
+  }
+  if (event.type === "checkout.session.async_payment_failed" || event.type === "checkout.session.expired") {
+    if (typeof object.id !== "string") return { kind: "ignore" };
+    const subscription = event.type === "checkout.session.async_payment_failed" && typeof object.subscription === "string" ? object.subscription : null;
+    return { kind: "unpaid", sessionId: object.id, subscriptionId: subscription };
   }
   if (event.type.startsWith("customer.subscription.")) {
     if (typeof object.id !== "string") return { kind: "ignore" };
@@ -326,6 +336,40 @@ export async function fetchSubscription(
   }
   const items = (body.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
   return { id: subscriptionId, customer: body.customer, status: body.status, priceId: items[0]?.price?.id ?? null };
+}
+
+/**
+ * Cancels a subscription at once, so it never charges. Done when Stripe shows it ended,
+ * including when it already had; anything else is a 502 so Stripe retries the event.
+ */
+export async function cancelSubscription(config: BillingConfig, subscriptionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<void> {
+  if (!/^sub_[A-Za-z0-9]+$/.test(subscriptionId)) {
+    throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
+  }
+  requireMode(config);
+  try {
+    await fetcher(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${config.secretKey}`, "Idempotency-Key": `cancel-${subscriptionId}` },
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+  } catch {
+    // Settled by the read below either way.
+  }
+  const subscription = await fetchSubscription(config, subscriptionId, fetcher);
+  if (!ENDED_STATUSES.has(subscription.status)) {
+    throw new HttpError(502, "billing_upstream_error", "The payment provider did not cancel the subscription");
+  }
+}
+
+/**
+ * The `billing_events` row recording that a Stripe event verified under this webhook secret
+ * (and this environment's mode). Checkout opens only once it exists: a webhook secret that
+ * is not the endpoint's signing secret would take payments it can never fulfil. CI makes
+ * Stripe send one event after each deploy (scripts/ci-stripe-proof.sh).
+ */
+export async function webhookProofId(webhookSecret: string): Promise<string> {
+  return `webhook-proof:${(await sha256Hex(`game-data-api webhook proof ${webhookSecret}`)).slice(0, 32)}`;
 }
 
 /**

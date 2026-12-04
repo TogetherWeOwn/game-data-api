@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# CI only, after a deploy: prove the Worker's STRIPE_WEBHOOK_SECRET is the signing secret of
+# this environment's Stripe webhook endpoint. A `whsec_` carries no endpoint or mode, so a
+# wrong one would let Checkout take payments whose webhooks the Worker then rejects. The
+# Worker keeps Checkout closed (503) until a Stripe event verifies under its secret
+# (`billing.webhook` in /v1/health); this makes Stripe send one, with no charge: it opens a
+# Starter Checkout session and expires it at once, and Stripe delivers
+# `checkout.session.expired`. It also makes sure the endpoint is enabled and subscribed to
+# every event the Worker handles.
+#
+# Usage: scripts/ci-stripe-proof.sh <base-url>   (needs STRIPE_SECRET_KEY, STRIPE_PRICE_STARTER)
+set -euo pipefail
+set +x # never trace: requests carry the Stripe key
+
+base="${1:?Usage: scripts/ci-stripe-proof.sh <base-url>}"
+base="${base%/}"
+if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
+  echo "Stripe is off in this environment; nothing to prove."
+  exit 0
+fi
+: "${STRIPE_PRICE_STARTER:?STRIPE_PRICE_STARTER is required with STRIPE_SECRET_KEY}"
+
+billing_state() { curl -sS --max-time 15 "$base/v1/health" | jq -r '.billing.webhook // .billing.mode // "missing"'; }
+
+state="$(billing_state)"
+if [[ "$state" == verified ]]; then
+  echo "Stripe webhook secret already verified for this deployment's secret."
+  exit 0
+fi
+if [[ "$state" != unverified ]]; then
+  echo "::error::/v1/health reports billing '$state'; expected a Stripe mode with an unverified or verified webhook"
+  exit 1
+fi
+
+# The key goes to curl through a config file descriptor, never on the command line.
+stripe() { curl -sS --max-time 20 --fail-with-body --config <(printf 'user = "%s:"\n' "$STRIPE_SECRET_KEY") "$@"; }
+api=https://api.stripe.com/v1
+hook_url="$base/v1/billing/webhook"
+required=(checkout.session.completed checkout.session.async_payment_succeeded checkout.session.async_payment_failed
+  checkout.session.expired customer.subscription.created customer.subscription.updated customer.subscription.deleted)
+
+endpoints="$(stripe "$api/webhook_endpoints?limit=100")"
+matches="$(jq --arg url "$hook_url" '[.data[] | select(.url == $url)]' <<<"$endpoints")"
+if [[ "$(jq length <<<"$matches")" -ne 1 ]]; then
+  echo "::error::Expected exactly one Stripe webhook endpoint for $hook_url in this key's mode, found $(jq length <<<"$matches")"
+  exit 1
+fi
+endpoint_id="$(jq -r '.[0].id' <<<"$matches")"
+if [[ "$(jq -r '.[0].status' <<<"$matches")" != enabled ]]; then
+  echo "::error::Stripe webhook endpoint $endpoint_id is disabled"
+  exit 1
+fi
+enabled="$(jq -r '.[0].enabled_events[]' <<<"$matches")"
+if ! grep -qx '\*' <<<"$enabled"; then
+  missing=()
+  for event in "${required[@]}"; do grep -qxF "$event" <<<"$enabled" || missing+=("$event"); done
+  if ((${#missing[@]})); then
+    form=()
+    while IFS= read -r event; do [[ -n "$event" ]] && form+=(--data-urlencode "enabled_events[]=$event"); done < <(printf '%s\n' "$enabled" "${missing[@]}" | sort -u)
+    stripe "$api/webhook_endpoints/$endpoint_id" "${form[@]}" > /dev/null
+    echo "::notice::Subscribed Stripe webhook endpoint $endpoint_id to ${missing[*]}"
+  fi
+fi
+
+session="$(stripe "$api/checkout/sessions" \
+  --data-urlencode mode=subscription \
+  --data-urlencode "line_items[0][price]=$STRIPE_PRICE_STARTER" \
+  --data-urlencode "line_items[0][quantity]=1" \
+  --data-urlencode "success_url=$base/pricing" \
+  --data-urlencode "cancel_url=$base/pricing" \
+  --data-urlencode "metadata[purpose]=deploy_webhook_proof")"
+session_id="$(jq -r .id <<<"$session")"
+stripe -X POST "$api/checkout/sessions/$session_id/expire" > /dev/null
+echo "Opened and expired Checkout session $session_id (never payable); waiting for Stripe's webhook."
+
+for _ in $(seq 1 24); do
+  sleep 5
+  state="$(billing_state)"
+  if [[ "$state" == verified ]]; then
+    echo "Stripe webhook verified: the Worker's secret signs endpoint $endpoint_id's events. Checkout is open."
+    exit 0
+  fi
+done
+echo "::error::No Stripe event verified within 2 minutes. STRIPE_WEBHOOK_SECRET is probably not endpoint $endpoint_id's signing secret (or the endpoint is failing); Checkout stays closed (503). Fix the secret in this GitHub environment and redeploy."
+exit 1

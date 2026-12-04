@@ -98,6 +98,13 @@ jobs:
         env:
           STAGING_URL: ${{ vars.STAGING_URL }}
         run: scripts/ci-verify.sh "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
+      - name: Prove the Stripe webhook secret (opens Checkout)
+        if: steps.current.outputs.deploy == 'true'
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+        run: scripts/ci-stripe-proof.sh "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
 
   # Release gate (T3-WORKING-MODEL §2 step 8): this job waits for approval in the
   # `production` GitHub environment (required reviewer, main branch only). Approve
@@ -129,3 +136,9 @@ jobs:
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: scripts/ci-verify.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+      - name: Prove the Stripe webhook secret (opens Checkout)
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+        run: scripts/ci-stripe-proof.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"

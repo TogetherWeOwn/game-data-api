@@ -36,6 +36,8 @@ describe("GET /v1/health", () => {
         igdb: { status: "disabled: no credentials" },
       },
       igdbDump: { status: "disabled: no credentials" },
+      // Billing is on in tests; no Stripe event has verified the webhook secret here.
+      billing: { mode: "test", webhook: "unverified" },
     });
   });
 
