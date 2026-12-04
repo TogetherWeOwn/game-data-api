@@ -1,0 +1,10 @@
+// Throwaway probe for scripts/pqc-release-check.mjs. It only runs as a remote dev
+// session (`wrangler dev --remote`) and is never deployed; it has no bindings.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "game-data-api-pqc-probe",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": false,
+  "preview_urls": false
+}
