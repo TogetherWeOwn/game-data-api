@@ -16,10 +16,11 @@ export type StripeMode = "test" | "live";
 export interface BillingConfig {
   secretKey?: string;
   webhookSecret?: string;
+  portalConfiguration?: string;
   prices: Partial<Record<PlanId, string>>;
   /** The only mode this environment accepts: `live` on production, else `test`. */
   mode?: StripeMode;
-  /** False when the deploy switched billing off (BILLING): no new Checkout. */
+  /** False when the deploy switched billing off (BILLING): no new Stripe sessions. */
   checkout?: boolean;
 }
 
@@ -33,11 +34,12 @@ export function billingConfig(env: WorkerEnv): BillingConfig {
     mode: env.KEY_ENV === "live" ? "live" : "test",
     // Every deploy sets BILLING explicitly (scripts/ci-deploy.sh): Wrangler keeps secrets a
     // deploy leaves out, so removing the Stripe secrets alone would not close Checkout.
-    // Off closes new Checkout only: webhooks keep settling sessions already open and the
+    // Off closes new Checkout and portal sessions. Webhooks keep settling sessions already open and the
     // subscriptions already sold, for as long as the secrets remain.
     checkout: env.BILLING === "on",
     secretKey: env.STRIPE_SECRET_KEY,
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
+    portalConfiguration: env.STRIPE_PORTAL_CONFIGURATION,
     prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
   };
 }
@@ -58,6 +60,59 @@ function requireMode(config: BillingConfig): StripeMode {
 /** Checkout opens only when payments can also be fulfilled: a key and a webhook secret. */
 export function checkoutEnabled(config: BillingConfig): boolean {
   return config.checkout !== false && stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
+}
+
+export function billingPortalEnabled(config: BillingConfig): boolean {
+  return checkoutEnabled(config) && /^bpc_[A-Za-z0-9]+$/.test(config.portalConfiguration ?? "");
+}
+
+/** Create a session using our dedicated configuration, never the Stripe account's default. */
+export async function createBillingPortalSession(
+  config: BillingConfig,
+  customer: string,
+  subscriptionId: string,
+  returnUrl: string,
+): Promise<string> {
+  const unavailable = () => new HttpError(503, "billing_unavailable", "Billing management is unavailable. Try again later or contact us.");
+  if (!billingPortalEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer)) throw unavailable();
+  const subscription = await fetchSubscription(config, subscriptionId);
+  if (subscription.customer !== customer || TERMINAL_STATUSES.has(subscription.status)) {
+    throw new HttpError(409, "subscription_unavailable", "This subscription can no longer be managed here. Contact us for help.");
+  }
+
+  const configuration = config.portalConfiguration as string;
+  type Features = {
+    customer_update?: { enabled?: boolean };
+    payment_method_update?: { enabled?: boolean };
+    subscription_cancel?: { enabled?: boolean; mode?: string; proration_behavior?: string };
+    subscription_pause?: { enabled?: boolean };
+    subscription_update?: { enabled?: boolean };
+  };
+  let portalConfig: { id?: unknown; livemode?: unknown; active?: unknown; features?: Features; login_page?: { enabled?: boolean } } | null;
+  try {
+    const response = await stripeHttp.fetch(`https://api.stripe.com/v1/billing_portal/configurations/${configuration}`, {
+      headers: { Authorization: `Bearer ${config.secretKey}` },
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+    portalConfig = response.ok ? await response.json() as typeof portalConfig : null;
+  } catch {
+    throw unavailable();
+  }
+  const features = portalConfig?.features;
+  if (portalConfig?.id !== configuration || portalConfig.livemode !== (config.mode === "live") || portalConfig.active !== true ||
+      portalConfig.login_page?.enabled !== false ||
+      features?.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
+      features.subscription_cancel?.enabled !== true || features.subscription_cancel.mode !== "at_period_end" ||
+      features.subscription_cancel.proration_behavior !== "none" || features.subscription_update?.enabled !== false ||
+      features.subscription_pause?.enabled === true) {
+    throw unavailable();
+  }
+  const session = await stripeRequest(config, "billing_portal/sessions", { customer, configuration, return_url: returnUrl }, crypto.randomUUID(), stripeHttp.fetch);
+  const invalidSession = () => new HttpError(502, "billing_upstream_error", "Unexpected billing session from the payment provider");
+  if (session.customer !== customer || session.configuration !== configuration || typeof session.url !== "string") throw invalidSession();
+  const url = URL.parse(session.url);
+  if (url?.origin !== "https://billing.stripe.com" || url.username || url.password) throw invalidSession();
+  return url.href;
 }
 
 /** Maps a Stripe price id back to a plan, using only configured prices. */
