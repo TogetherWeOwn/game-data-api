@@ -10,6 +10,7 @@
 // A check whose prerequisites are missing is skipped unless required. Exit 1 on any failure.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
@@ -121,7 +122,10 @@ async function checkWorker() {
   const remaining = () => Math.max(0, deadline - Date.now());
   // Port 0: Wrangler binds a free port itself and announces it, so no other listener
   // on this host can answer in its place.
-  const dev = spawn(process.execPath, [wrangler, "dev", "--remote", "--config", config, "--ip", "127.0.0.1", "--port", "0", "--show-interactive-dev-session=false"], {
+  const dev = spawn(process.execPath, [wrangler, "dev", "--remote", "--config", config, "--ip", "127.0.0.1", "--port", "0", "--show-interactive-dev-session=false", "--env-file", "/dev/null"], {
+    // --env-file /dev/null replaces the implicit .env/.env.local/.dev.vars loading, and the
+    // probe directory as cwd keeps the caller's directory out of it.
+    cwd: dirname(config),
     detached: true,
     env: {
       ...baseEnv,
@@ -144,10 +148,16 @@ async function checkWorker() {
     dev.stdout.on("data", (chunk) => {
       if (out === null) return; // keep draining the pipe after the port is known
       out += chunk;
-      const match = out.replace(/\x1b\[[0-9;]*m/g, "").match(/Ready on http:\/\/127\.0\.0\.1:(\d+)/);
-      if (match) {
-        out = null;
-        resolve({ port: Number(match[1]) });
+      // Only complete lines: a chunk can end partway through the port number.
+      const lines = out.split("\n");
+      out = lines.pop();
+      for (const line of lines) {
+        const match = line.replace(/\x1b\[[0-9;]*m/g, "").match(/Ready on http:\/\/127\.0\.0\.1:(\d+)\s*$/);
+        if (match) {
+          out = null;
+          resolve({ port: Number(match[1]) });
+          return;
+        }
       }
     });
   });
