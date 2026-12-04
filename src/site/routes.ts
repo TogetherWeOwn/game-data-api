@@ -1,9 +1,13 @@
 import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
+import { statusEnabled } from "../env";
+import { HttpError } from "../http";
+import { openApiDocument } from "../openapi";
 import type { BaseContext, Route } from "../routes";
 import { signupDelivery } from "../signup";
 import { assetResponse, SITE_CSS } from "./assets";
 import { docsPage } from "./docs";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
+import { statusJson, statusPage } from "./status";
 
 /** Signup and Checkout availability, and display prices read from Stripe (cached). */
 async function pricing(c: BaseContext): Promise<PricingOptions> {
@@ -19,11 +23,18 @@ const get = (pattern: string, handler: (c: BaseContext) => Response | Promise<Re
   handler: async (c) => handler(c),
 });
 
+const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Response>) => get(pattern, (c) => {
+  if (!statusEnabled(c.env)) throw new HttpError(404, "not_found", "Route not found");
+  return handler(c);
+});
+
 /** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
   get("/pricing", async (c) => pricingPage(await pricing(c))),
-  get("/docs", (c) => docsPage(c.url.origin)),
+  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)))),
+  statusRoute("/status", statusPage),
+  statusRoute("/v1/status", statusJson),
   get("/about", () => aboutPage()),
   get("/contact", () => contactPage()),
   get("/terms", () => termsPage()),

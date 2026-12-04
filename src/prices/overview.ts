@@ -17,13 +17,13 @@ interface CheckSummary {
  * cannot multiply D1 reads.
  */
 export const PRICE_HEALTH_TTL_MS = 60_000;
-let cached: { at: number; value: Record<string, unknown> } | null = null;
+let cached: { at: number; value: Awaited<ReturnType<typeof priceHealth>> } | null = null;
 
 /**
  * priceHealth reused by every request of this isolate for PRICE_HEALTH_TTL_MS. Only a resolved
  * summary is kept: a Worker must not await another request's I/O, so concurrent misses each read.
  */
-export async function cachedPriceHealth(env: Pick<WorkerEnv, "DB">, now: number): Promise<Record<string, unknown>> {
+export async function cachedPriceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
   if (cached !== null && now >= cached.at && now - cached.at < PRICE_HEALTH_TTL_MS) {
     return cached.value;
   }
@@ -83,7 +83,7 @@ export async function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
                   gate_opened_at: iso(canary?.enabled_at),
                 },
         },
-      ];
+      ] as const;
     }),
   );
 }

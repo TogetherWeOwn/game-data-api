@@ -49,6 +49,12 @@ pre, code { font-family: var(--mono); font-size: 0.9em; }
 pre { background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.9rem 1rem; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.status-table { overflow: auto; max-block-size: 32rem; margin-block: 1rem; }
+.status-table caption { text-align: left; color: var(--muted); }
+.status-table table { border-collapse: separate; border-spacing: 0; }
+.status-table thead { position: sticky; inset-block-start: 0; z-index: 1; background: var(--bg); }
+.status-table tbody th { position: sticky; inset-inline-start: 0; background: var(--bg); overflow-wrap: anywhere; }
+.status-table tbody td { white-space: nowrap; }
 .method { font-family: var(--mono); font-weight: 700; }
 .endpoint { margin: 1.25rem 0; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
 .endpoint h3 { font-family: var(--mono); font-size: 1rem; overflow-wrap: anywhere; }

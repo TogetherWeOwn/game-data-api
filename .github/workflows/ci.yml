@@ -68,6 +68,7 @@ jobs:
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
           CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          CF_STATUS_LOGS_TOKEN: ${{ secrets.CF_STATUS_LOGS_TOKEN }}
           IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
           IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}
           IGDB_IMAGE_SIGNING_KEY: ${{ secrets.IGDB_IMAGE_SIGNING_KEY }}
@@ -140,6 +141,7 @@ jobs:
       - name: Verify live production health and smoke-test the gateway
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          EXPECT_PUBLIC_STATUS: ${{ secrets.CF_STATUS_LOGS_TOKEN != '' }}
         run: scripts/ci-verify.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
       - name: Prove the Stripe webhook secret (opens Checkout)
         env:

@@ -8,6 +8,7 @@ import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
 import { Router } from "./routes";
 import { pruneSignupTokens } from "./signup";
+import { refreshEndpointStatus } from "./status/metrics";
 
 export type { WorkerEnv } from "./env";
 export { IgdbImageMirror } from "./images/mirror";
@@ -27,6 +28,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
     ["map_decisions", () => scheduleMapDecisions(env)],
+    ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
   ] as const;
   const outcomes = await Promise.allSettled(jobs.map(([, run]) => run()));
   // Only job names leave this handler: exception text can carry fragments of stored or upstream data.
