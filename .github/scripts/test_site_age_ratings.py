@@ -26,7 +26,7 @@ FACTS = {
     "PEGI": {"rating": "PEGI 18", "descriptors": ["Violence"],
              "source_url": "https://pegi.info/search-pegi?q=Cyberpunk%202077"},
     "USK": {"rating": "USK 18", "descriptors": [], "rating_date": "2020-12-01",
-            "source_url": "https://usk.de/en/search-for-title/?title=Cyberpunk%202077"},
+            "source_url": "https://usk.de/usktitle/48018/"},
 }
 
 
