@@ -8,23 +8,34 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const failuresBeforeAlert = 4;
 
-export async function alertStaleStores(prices, previouslyAlerted, notify) {
+function storeIncidents(prices, previousStale) {
   const rows = Object.entries(prices ?? {});
   const valid = rows.length > 0 && rows.every(([store, row]) =>
-    /^[a-z0-9]+$/.test(store) && ["pending", "warming", "fresh", "stale"].includes(row?.price_freshness),
+    /^[a-z0-9]+$/.test(store) &&
+    ["pending", "warming", "fresh", "stale", "unknown"].includes(row?.price_freshness) &&
+    (row.canary === null || ["pending", "passing", "failing"].includes(row.canary?.status)),
   );
-  if (!valid) throw new Error("Store price freshness is unavailable");
+  if (!valid) throw new Error("Store health is unavailable");
 
-  const stale = rows.filter(([, row]) => row.price_freshness === "stale").map(([store]) => store).sort();
-  const newlyStale = stale.filter((store) => !previouslyAlerted.includes(store));
-  if (newlyStale.length > 0) await notify(newlyStale);
-  return stale;
+  const freshnessUnavailable = rows.some(([, row]) => row.price_freshness === "unknown");
+  return {
+    stale: freshnessUnavailable ? previousStale : rows.filter(([, row]) => row.price_freshness === "stale").map(([store]) => store).sort(),
+    failingCanaries: rows.filter(([, row]) => row.canary?.status === "failing").map(([store]) => store).sort(),
+    freshnessUnavailable,
+  };
 }
 
-export async function checkStoreHealth(state, getPrices, notifyStale, notifyMonitorFailure) {
+export async function checkStoreHealth(state, getPrices, notifyStores, notifyMonitorFailure) {
+  let next = state;
   try {
-    const stale = await alertStaleStores(await getPrices(), state.stale, notifyStale);
-    return { state: { stale, failures: 0 }, failed: false };
+    const { stale, failingCanaries, freshnessUnavailable } = storeIncidents(await getPrices(), state.stale);
+    const newlyStale = stale.filter((store) => !state.stale.includes(store));
+    const newlyFailing = failingCanaries.filter((store) => !state.failingCanaries?.includes(store));
+    if (newlyStale.length > 0 || newlyFailing.length > 0) await notifyStores({ stale: newlyStale, failingCanaries: newlyFailing });
+    next = { ...state, stale, failingCanaries };
+    // Canary state comes directly from D1 and can alert even while the freshness snapshot is missing.
+    if (freshnessUnavailable) throw new Error("Store price freshness is unavailable");
+    return { state: { ...next, failures: 0 }, failed: false };
   } catch {
     let failures = Math.min(state.failures + 1, failuresBeforeAlert);
     if (failures === failuresBeforeAlert && state.failures < failuresBeforeAlert) {
@@ -35,7 +46,7 @@ export async function checkStoreHealth(state, getPrices, notifyStale, notifyMoni
         failures -= 1;
       }
     }
-    return { state: { ...state, failures }, failed: true };
+    return { state: { ...next, failures }, failed: true };
   }
 }
 
@@ -51,11 +62,13 @@ async function main() {
     return (await response.json()).prices;
   };
 
-  let state = { stale: [], failures: 0 };
+  let state = { stale: [], failingCanaries: [], failures: 0 };
   let unreadableState = false;
   try {
     const previous = JSON.parse(await readFile(statePath, "utf8"));
-    if (!Array.isArray(previous?.stale) || !Number.isInteger(previous.failures) || previous.failures < 0) {
+    if (!Array.isArray(previous?.stale) ||
+      (previous.failingCanaries !== undefined && !Array.isArray(previous.failingCanaries)) ||
+      !Number.isInteger(previous.failures) || previous.failures < 0) {
       throw new SyntaxError("Invalid store health state");
     }
     state = previous;
@@ -65,8 +78,8 @@ async function main() {
   }
   if (mode === "--dry-run") {
     const prices = await getPrices();
-    const stale = await alertStaleStores(prices, state.stale, async () => {});
-    console.log(JSON.stringify({ monitored: Object.keys(prices).length, stale }));
+    const incidents = storeIncidents(prices, state.stale);
+    console.log(JSON.stringify({ monitored: Object.keys(prices).length, ...incidents }));
     return;
   }
   const send = async (title, text) => {
@@ -79,10 +92,12 @@ async function main() {
   const result = await checkStoreHealth(
     state,
     getPrices,
-    (stores) => send(
-      `Game Data API stale store prices (${stores.length})`,
-      `No fresh price for 24 hours at ${url.host} for ${stores.join(", ")}. Health: ${url.href}`,
-    ),
+    ({ stale, failingCanaries }) => {
+      const details = [];
+      if (failingCanaries.length > 0) details.push(`Live route canary failed for ${failingCanaries.join(", ")}. See price_canary_failed in Workers Logs.`);
+      if (stale.length > 0) details.push(`No fresh price for 24 hours for ${stale.join(", ")}.`);
+      return send(`Game Data API store health at ${url.host}`, `${details.join("\n")}\nHealth: ${url.href}`);
+    },
     () => send(
       "Game Data API store health monitor failing",
       `Four consecutive store health checks failed for ${url.host}. Check ${url.href}, the freshness cron and the ops monitor log.`,

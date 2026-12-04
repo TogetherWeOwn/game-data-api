@@ -22,14 +22,14 @@ describe("GET /v1/health", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     const { prices, ...rest } = (await response.json()) as { prices: Record<string, unknown> };
-    expect(prices.steam).toEqual({
+    expect(prices.steam).toMatchObject({
       route: "store_api",
       fetch_step: "direct",
       state: "ok",
       last_checked_at: null,
       last_success_at: null,
       price_freshness: "pending",
-      canary: { status: "pending", last_run_at: null, last_pass_at: null, streak_started_at: null, streak_runs: 0, gate_opened_at: null },
+      canary: { status: "pending", last_run_at: null, last_pass_at: null, streak_started_at: null, streak_runs: 0, gate_opened_at: null, cadence_hours: 1 },
     });
     expect(rest).toEqual({
       version,
@@ -60,7 +60,7 @@ describe("GET /v1/health", () => {
     ]);
     try {
       const body = { prices: await priceHealth(env, t + 60_000) };
-      expect(body.prices.steam).toEqual({
+      expect(body.prices.steam).toMatchObject({
         route: "store_api",
         fetch_step: "direct",
         state: "blocked",
@@ -84,6 +84,32 @@ describe("GET /v1/health", () => {
         env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'"),
         env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'"),
       ]);
+    }
+  });
+
+  it("reports Steam's sale cadence and returns to six hours at the end of the sale", async () => {
+    const opens = Date.parse("2026-12-17T18:00:00Z");
+    const closes = Date.parse("2027-01-04T18:00:00Z");
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, last_pass_at, streak_started_at, enabled_at) VALUES ('steam', ?1, ?1, ?1, ?1), ('gog', ?1, ?1, ?1, ?1)",
+    ).bind(opens - 6 * HOUR_MS).run();
+    try {
+      const before = await priceHealth(env, opens - 1);
+      expect(before.steam.canary).toMatchObject({
+        cadence_hours: 6,
+        sale_window: {
+          starts_at: "2026-12-17T18:00:00.000Z",
+          ends_at: "2027-01-04T18:00:00.000Z",
+          during_hours: 1,
+          after_hours: 6,
+        },
+      });
+      const during = await priceHealth(env, opens);
+      expect(during.steam.canary?.cadence_hours).toBe(1);
+      expect(during.gog.canary).toMatchObject({ cadence_hours: 6, sale_window: null });
+      expect((await priceHealth(env, closes)).steam.canary?.cadence_hours).toBe(6);
+    } finally {
+      await env.DB.prepare("DELETE FROM store_canary WHERE store IN ('steam', 'gog')").run();
     }
   });
 
