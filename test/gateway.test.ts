@@ -174,6 +174,35 @@ describe("authentication", () => {
   });
 });
 
+describe("D1 contention", () => {
+  it.each([
+    ["D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.", 503, "temporarily_unavailable"],
+    ["D1_ERROR: D1 DB is overloaded. Too many requests queued.", 503, "temporarily_unavailable"],
+    ["D1_ERROR: D1 DB is overloaded. Requests queued for too long.", 503, "temporarily_unavailable"],
+    ["D1_ERROR: database is locked: SQLITE_BUSY", 503, "temporarily_unavailable"],
+    ["D1_ERROR: no such table: game_external_ids", 500, "internal_error"],
+    ["Service is overloaded", 500, "internal_error"],
+  ] as const)("returns the right status for %s on an external lookup", async (message, status, code) => {
+    const { key } = await createAccount();
+    const db = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") return (sql: string) => {
+          if (sql.includes("FROM game_external_ids")) throw new Error(message);
+          return target.prepare(sql);
+        };
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const response = await worker.fetch(new Request(`${BASE}/v1/games/external/steam/620`, {
+      headers: { Authorization: `Bearer ${key}` },
+    }), { ...env, DB: db }, createExecutionContext());
+    expect(response.status).toBe(status);
+    expect(response.headers.get("Retry-After")).toBe(status === 503 ? "5" : null);
+    expect(await response.json()).toMatchObject({ error: { code, referenceId: response.headers.get("X-Request-Id") } });
+  });
+});
+
 describe("key lifecycle", () => {
   it("creates, lists, rotates with grace and revokes keys; the secret is shown once", async () => {
     const account = await createAccount();

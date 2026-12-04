@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import worker, { type WorkerEnv } from "../src/index";
 import { HOUR_MS } from "../src/prices/engine";
-import { migrate } from "./helpers";
+import { admin, migrate } from "./helpers";
 
 beforeAll(migrate);
 
@@ -32,4 +32,7 @@ it("lets every hourly job finish when one fails, then reports the failure", asyn
     .rejects.toThrow("scheduled jobs failed: signup_prune");
   // The Global hourly message went out, carrying the hour it was queued for.
   expect(sent).toContainEqual({ kind: "global.hourly", hour: Math.floor(scheduledTime / HOUR_MS) * HOUR_MS });
+  expect(await (await admin("/v1/catalog/mappings/status")).json()).toEqual({
+    computed_at: new Date(scheduledTime).toISOString(), stores: [],
+  });
 });

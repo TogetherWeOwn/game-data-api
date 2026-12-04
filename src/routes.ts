@@ -2,6 +2,7 @@ import { Admission, type AdmissionResult } from "./admission";
 import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { billingConfig, checkoutEnabled } from "./billing";
+import { isD1BusyError } from "./d1-errors";
 import { statusEnabled, type WorkerEnv } from "./env";
 import { trackFirstCall } from "./funnel";
 import { errorResponse, HttpError, requestIdFor } from "./http";
@@ -261,6 +262,10 @@ function toErrorResponse(error: unknown, requestId: string, origin: string, self
     if (!self) return errorResponse(error.status, error.code, error.message, error.headers, requestId, origin + apiErrorDoc(error.code));
     const { message, help } = publicError(error, self);
     return errorResponse(error.status, error.code, message, error.headers, requestId, help);
+  }
+  if (isD1BusyError(error)) {
+    const code = "temporarily_unavailable";
+    return errorResponse(503, code, "The database is temporarily busy", { "Retry-After": "5" }, requestId, origin + apiErrorDoc(code));
   }
   return errorResponse(500, "internal_error", "Something went wrong on our side", {}, requestId, origin + apiErrorDoc("internal_error"));
 }
