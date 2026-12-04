@@ -15,12 +15,33 @@ import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 const HYBRID = "X25519MLKEM768";
-const DEFAULT_GUARD = "/home/ubuntu/t3-handoff/bin/t3-pqc-tls-guard";
+const GUARD = "/home/ubuntu/t3-handoff/bin/t3-pqc-tls-guard";
 
+const FLAGS = new Set(["--require-worker", "--require-guard"]);
 const args = process.argv.slice(2);
+const unknown = args.filter((a) => a.startsWith("-") && !FLAGS.has(a));
+if (unknown.length) {
+  console.error(`Unknown option ${unknown.join(" ")}. Usage: node scripts/pqc-release-check.mjs [--require-worker] [--require-guard] [URL...]`);
+  process.exit(2);
+}
 const requireWorker = args.includes("--require-worker");
 const requireGuard = args.includes("--require-guard");
-const urls = args.filter((a) => !a.startsWith("--"));
+// Edge targets must be https URLs on the default port: the handshake always goes to :443.
+const hosts = args
+  .filter((a) => !FLAGS.has(a))
+  .map((a) => {
+    const url = URL.parse(a);
+    if (url?.protocol !== "https:" || url.port !== "") {
+      console.error(`Edge target must be an https:// URL on port 443: ${a}`);
+      process.exit(2);
+    }
+    return url.hostname;
+  });
+
+// Children get only what they need, so no inherited variable can redirect Wrangler's
+// API calls (CLOUDFLARE_API_BASE_URL), upload the environment as bindings
+// (CLOUDFLARE_INCLUDE_PROCESS_ENV) or hand the API token to the guard.
+const baseEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}) };
 
 let failed = false;
 const report = (check, status, detail) => {
@@ -40,8 +61,7 @@ function handshake(host, group) {
   });
 }
 
-async function checkEdge(url) {
-  const host = new URL(url).hostname;
+async function checkEdge(host) {
   const hybrid = await handshake(host, HYBRID);
   const classic = await handshake(host, "X25519");
   const ok = hybrid === HYBRID && classic === "X25519";
@@ -66,8 +86,22 @@ async function checkWorker() {
   }
   const port = await freePort();
   const config = fileURLToPath(new URL("./pqc-probe/wrangler.jsonc", import.meta.url));
-  const dev = spawn("npx", ["wrangler", "dev", "--remote", "--config", config, "--ip", "127.0.0.1", "--port", String(port), "--show-interactive-dev-session=false"], {
+  const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
+  if (!existsSync(wrangler)) {
+    report("worker", "FAIL", "wrangler is not installed: run npm ci");
+    return;
+  }
+  const dev = spawn(process.execPath, [wrangler, "dev", "--remote", "--config", config, "--ip", "127.0.0.1", "--port", String(port), "--show-interactive-dev-session=false"], {
     detached: true,
+    env: {
+      ...baseEnv,
+      CI: "true",
+      CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+      CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+      CLOUDFLARE_INCLUDE_PROCESS_ENV: "false",
+      CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
+      WRANGLER_SEND_METRICS: "false",
+    },
     stdio: ["ignore", "ignore", "inherit"],
   });
   try {
@@ -103,17 +137,17 @@ async function checkWorker() {
 }
 
 function checkGuard() {
-  const guard = process.env.T3_PQC_GUARD ?? DEFAULT_GUARD;
+  const guard = GUARD;
   if (!existsSync(guard)) {
     report("guard", requireGuard ? "FAIL" : "skip", `${guard} not found (runs on the ops server)`);
     return;
   }
-  const run = spawnSync("python3", ["-I", guard, "--product", "game-data-api"], { encoding: "utf8" });
+  const run = spawnSync("python3", ["-I", guard, "--product", "game-data-api"], { encoding: "utf8", env: baseEnv });
   const out = `${run.stdout ?? ""}${run.stderr ?? ""}`.trim().replaceAll("\n", " | ");
   report("guard", run.status === 0 ? "ok" : "FAIL", `t3-pqc-tls-guard exit ${run.status}: ${out}`);
 }
 
-for (const url of urls) await checkEdge(url);
+for (const host of hosts) await checkEdge(host);
 await checkWorker();
 checkGuard();
 process.exit(failed ? 1 : 0);
