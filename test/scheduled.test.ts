@@ -34,11 +34,12 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
   }) as D1Database;
   const scheduledTime = Date.parse("2026-12-03T20:07:00Z");
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
+  const listedPrefixes: (string | undefined)[] = [];
   const data = new Proxy(env.DATA, {
     get(target, key) {
       if (key === "list") {
         return (options?: R2ListOptions) => {
-          expect(options?.prefix).not.toBe("exports/v1/files/");
+          listedPrefixes.push(options?.prefix);
           return target.list(options);
         };
       }
@@ -49,6 +50,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
   await expect(worker.scheduled(controller, { ...env, DB: db, DATA: data, REFRESH_QUEUE: queue } as WorkerEnv))
     .rejects.toThrow("scheduled jobs failed: signup_prune");
 
+  expect(listedPrefixes).not.toContain("exports/v1/files/");
   expect(sent).toContainEqual({ kind: "global.hourly", hour: Math.floor(scheduledTime / HOUR_MS) * HOUR_MS });
   expect(await (await admin("/v1/catalog/mappings/status")).json()).toEqual({
     computed_at: new Date(scheduledTime).toISOString(), stores: [],
@@ -69,7 +71,6 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     ["map_decisions", "fulfilled"],
     ["mapping_status", "fulfilled"],
     ["endpoint_status", "fulfilled"],
-    ["export_prune", "fulfilled"],
   ]);
   for (const { wall_ms } of summary.jobs) {
     expect(wall_ms).toBeGreaterThanOrEqual(0);
