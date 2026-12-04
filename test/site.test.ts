@@ -165,14 +165,16 @@ describe("public site pages", () => {
 });
 
 describe("docs page", () => {
-  it("links the Free coverage recipe from the quick start and back to the live reference", async () => {
+  it("links the coverage and paid sale recipes from the quick start and back to the live reference", async () => {
     const docs = await (await get("/docs")).text();
     const quickStart = docs.slice(docs.indexOf('id="quick-start"'), docs.indexOf('id="reference"'));
     expect(quickStart).toContain('href="/docs/coverage"');
+    expect(quickStart).toContain('href="/docs/coverage#sale-lows"');
 
     const guide = await (await get("/docs/coverage")).text();
     expect(guide).toContain(`const origin = &quot;${origin}&quot;`);
-    for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store"]) {
+    expect(guide).toContain('id="sale-lows"');
+    for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store", "get-v1-prices-store-productid-lows", "get-v1-prices-store-productid-history"]) {
       expect(guide).toContain(`href="/docs#${id}"`);
       expect(docs).toContain(`id="${id}"`);
     }
