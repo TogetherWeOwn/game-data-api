@@ -81,7 +81,8 @@ export async function syncLimiter(env: WorkerEnv, account: AccountRow): Promise<
   }
 }
 
-/** Publishes a key's end to the limiter and drops this isolate's cached key. */
+/** Publishes a key's end to the limiter and drops this isolate's cached key.
+ * If the push fails, new refills use the key state from D1. */
 async function propagateKeyEnd(c: BaseContext, accountId: string, keyId: string, at: number, code: "key_revoked" | "key_expired") {
   try {
     await limiterStub(c.env, accountId).endKeyAt(keyId, at, code);

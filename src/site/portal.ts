@@ -70,7 +70,7 @@ export function replaceKeyPage(formId: string, nonce: string, keys: RecoveryKey[
         <label for="replace-key">Key to revoke (required)</label>
         <select id="replace-key" name="replace_key" required>
           <option value="" selected disabled>Choose an active key</option>
-          ${keys.map((key) => html`<option value="${key.id}">${key.name || "Unnamed key"} · ${key.id} · ends ${key.last4} · ${key.created_at.slice(0, 10)}</option>`)}
+          ${keys.map((key) => html`<option value="${key.id}">${key.name || "Unnamed key"} · ${key.id} · ends ${key.last4} · ${key.created_at.slice(0, 10)}${key.grace_until ? ` · Previous key works until ${key.grace_until}` : ""}</option>`)}
         </select>
       </div>
       <button class="button" type="submit">Revoke selected key and show replacement</button>
@@ -84,7 +84,7 @@ export function keyIssuedPage(options: { origin: string; secret: string; account
   return page(
     { title: "Your API key · Game Data API", path: "/signup", cache: "no-store", script: "/assets/dashboard.js" },
     html`<h1>${options.created ? "Your account is ready" : "You're signed in"}</h1>
-    ${options.replaced && html`<p>Your selected key was revoked.</p>`}
+    ${options.replaced && html`<p>Your selected key was revoked. Other keys keep their existing rotation deadlines.</p>`}
     <p>Account <code>${options.accountId}</code>. Copy your API key now: we store only its hash and cannot show it again.</p>
     <p class="card secret" id="issued-key" data-key="${options.secret}">${options.secret}</p>
     <h2>Make your first API call</h2>

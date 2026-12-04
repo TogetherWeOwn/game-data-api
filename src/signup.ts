@@ -189,16 +189,21 @@ export function browserId(request: Request): { id: string; cookie: string } {
 /** The id of the browser posting this request, if it has one. */
 export const requestBrowserId = (request: Request) => cookieValue(request, BROWSER_COOKIE) ?? null;
 
+function recoveryCookie(formId: string, token: string, maxAge: number): string {
+  return `${RECOVERY_COOKIE_PREFIX}${formId}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
+}
+
 /** Keeps the verified link out of the key picker's HTML. Tie the form to this specific link. */
 export async function recoveryForm(token: string): Promise<{ formId: string; cookie: string }> {
   const formId = await sha256Hex(`gda-recovery-form:${token}`);
-  return { formId, cookie: `${RECOVERY_COOKIE_PREFIX}${formId}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${TOKEN_TTL_MS / 1000}` };
+  return { formId, cookie: recoveryCookie(formId, token, TOKEN_TTL_MS / 1000) };
 }
 
-export async function recoveryToken(request: Request, formId: string | null): Promise<string | null> {
+export async function readRecoveryForm(request: Request, formId: string | null): Promise<{ token: string; clearCookie: string } | null> {
   if (!formId || !/^[a-f0-9]{64}$/.test(formId)) return null;
   const token = cookieValue(request, `${RECOVERY_COOKIE_PREFIX}${formId}`);
-  return token && timingSafeEqualText(formId, await sha256Hex(`gda-recovery-form:${token}`)) ? token : null;
+  if (!token || !timingSafeEqualText(formId, await sha256Hex(`gda-recovery-form:${token}`))) return null;
+  return { token, clearCookie: recoveryCookie(formId, "", 0) };
 }
 
 /**
@@ -345,7 +350,7 @@ export async function sendSignupEmail(env: WorkerEnv, email: string, link: strin
   }
 }
 
-export type RecoveryKey = Pick<KeySummaryRow, "id" | "name" | "last4" | "created_at">;
+export type RecoveryKey = Pick<KeySummaryRow, "id" | "name" | "last4" | "created_at"> & { grace_until: string | null };
 
 type Redeemed = {
   kind: "issued";
@@ -451,11 +456,15 @@ export async function redeemSignupToken(
       // Check authorization again before showing metadata from an account that may have
       // changed since the write. A concurrent redemption may also have spent the link.
       const { results: keys } = await db.prepare(
-        `SELECT id, name, last4, created_at FROM api_keys
+        `SELECT id, name, last4, created_at,
+           (SELECT max(p.expires_at) FROM api_keys p
+            WHERE p.rotated_to = api_keys.id AND p.account_id = api_keys.account_id
+              AND p.status = 'active' AND p.expires_at > ?) AS grace_until
+         FROM api_keys
          WHERE ${existingActiveKey} AND ${accountEligible} AND ${CAPPED_KEYS} >= ?
            AND EXISTS (SELECT 1 FROM signup_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)
          ORDER BY created_at DESC, id LIMIT ?`,
-      ).bind(existing.id, at, ...accountBinds, ...capBinds, tokenHash, now, MAX_ACTIVE_KEYS).all<RecoveryKey>();
+      ).bind(at, existing.id, at, ...accountBinds, ...capBinds, tokenHash, now, MAX_ACTIVE_KEYS).all<RecoveryKey>();
       if (keys.length > 0) return { kind: "choose_key", keys, selectionChanged: replaceKeyId !== null };
       throw new HttpError(409, "signin_changed", "This sign-in changed. Open the link from your email and try again.");
     }

@@ -16,8 +16,8 @@ import {
   normalizeEmail,
   paidPlan,
   readForm,
+  readRecoveryForm,
   recoveryForm,
-  recoveryToken,
   redeemSignupToken,
   requestBrowserId,
   signupDelivery,
@@ -108,7 +108,8 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       if (replaceKeyId !== null && !isKeyId(replaceKeyId)) {
         throw new HttpError(400, "invalid_key_choice", "Choose a key from the recovery form and try again.");
       }
-      const token = replaceKeyId === null ? form.get("token") : await recoveryToken(c.request, form.get("recovery"));
+      const continuation = replaceKeyId === null ? null : await readRecoveryForm(c.request, form.get("recovery"));
+      const token = replaceKeyId === null ? form.get("token") : continuation?.token;
       if (!isSignupToken(token)) throw new HttpError(400, "link_invalid", "Open the full link from your email and try again.");
       const redeemed = await redeemSignupToken(c.env, token, requestBrowserId(c.request), Date.now(), replaceKeyId);
       if (redeemed.kind === "choose_key") {
@@ -122,7 +123,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       if (redeemed.replacedKeyId !== null) {
         await deps.propagateKeyEnd(c, redeemed.account.id, redeemed.replacedKeyId, Date.now(), "key_revoked");
       }
-      return keyIssuedPage({
+      const response = keyIssuedPage({
         origin: c.url.origin,
         secret: redeemed.key.plaintext,
         accountId: redeemed.account.id,
@@ -130,6 +131,8 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         plan: redeemed.plan,
         replaced: redeemed.replacedKeyId !== null,
       });
+      if (continuation) response.headers.append("Set-Cookie", continuation.clearCookie);
+      return response;
     }),
     pageRoute("GET", "/dashboard", async (c) => dashboardPage(checkoutEnabled(billingConfig(c.env)))),
     { method: "GET", pattern: "/assets/signup.js", auth: "public", handler: async () => assetResponse(SIGNUP_JS, "text/javascript; charset=utf-8") },

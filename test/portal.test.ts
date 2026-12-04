@@ -335,7 +335,7 @@ describe("signup and sign-in", () => {
       ...bearer(predecessor.plaintext), method: "POST", body: '{"graceSeconds":3600}',
     });
     expect(rotated.status).toBe(201);
-    const { key: chosen } = await rotated.json<{ key: { id: string; secret: string } }>();
+    const { key: chosen, previousKey } = await rotated.json<{ key: { id: string; secret: string }; previousKey: { expiresAt: string } }>();
     const otherKeys = await Promise.all(Array.from({ length: MAX_ACTIVE_KEYS - 1 }, (_, index) =>
       createKey(env.DB, "test", account.id, `Integration ${index}`, "admin")));
     const untouched = otherKeys[0].key.plaintext;
@@ -343,6 +343,7 @@ describe("signup and sign-in", () => {
     expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(200);
 
     const token = await emailLink(email);
+    const secondToken = await emailLink(email);
     const session = await formSession("/signup/verify");
     const cookie = `${session.cookie}; ${browsers.get(token)}`;
     const choice = await call("/signup/verify", post({ token }, session, { Cookie: cookie }), { CF_WEB_ANALYTICS_TOKEN: "ab".repeat(16) });
@@ -353,6 +354,7 @@ describe("signup and sign-in", () => {
     const form = await choice.text();
     expect(form).toContain(`<option value="${chosen.id}">`);
     expect(form).not.toContain(`<option value="${predecessor.id}">`);
+    expect(form).toContain(`Previous key works until ${previousKey.expiresAt}`);
     expect(form).not.toContain(token);
     expect(form).not.toContain(chosen.secret);
     expect(form).toContain("data-cf-beacon=");
@@ -364,13 +366,26 @@ describe("signup and sign-in", () => {
     expect((await replace(chosen.id, cookie, "a".repeat(64))).status).toBe(400);
     expect((await replace(predecessor.id)).status).toBe(409);
     expect((await tokenRow(token))?.used_at).toBeNull();
+    const secondBrowser = `${session.cookie}; ${browsers.get(secondToken)}`;
+    const secondChoice = await call("/signup/verify", post({ token: secondToken }, session, { Cookie: secondBrowser }));
+    expect(secondChoice.status).toBe(409);
+    const secondCookie = secondChoice.headers.get("Set-Cookie")!.split(";")[0];
+    const secondRecovery = /name="recovery" value="([a-f0-9]{64})"/.exec(await secondChoice.text())![1];
 
     const results = await Promise.all([replace(chosen.id), replace(chosen.id)]);
     expect(results.map((result) => result.status).sort()).toEqual([200, 400]);
-    const body = await results.find((result) => result.ok)!.text();
+    const success = results.find((result) => result.ok)!;
+    expect(success.headers.get("Set-Cookie")).toBe(`__Host-gda_recovery_${recovery}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
+    const body = await success.text();
     const replacement = /data-key="(gda_test_[^"]+)"/.exec(body)![1];
     expect(body).toContain("Your selected key was revoked");
     expect((await replace(otherKeys[0].key.id)).status).toBe(400);
+    const stale = await call("/signup/verify", post({ recovery: secondRecovery, replace_key: chosen.id }, session, {
+      Cookie: `${secondBrowser}; ${secondCookie}`,
+    }));
+    expect(stale.status).toBe(409);
+    expect(await stale.text()).toContain("Choose a key from the updated list.");
+    expect((await tokenRow(secondToken))?.used_at).toBeNull();
     expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(401);
     expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(200);
     expect((await call("/v1/account", bearer(untouched))).status).toBe(200);
