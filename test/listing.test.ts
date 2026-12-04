@@ -14,7 +14,9 @@ import {
   runCanary,
 } from "../src/prices/listing";
 import type { BatchAdapter, ListingAdapter, PriceListingMessage } from "../src/prices/types";
+import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
+import { steamAdapter } from "../src/prices/steam";
 import { handleQueue } from "../src/queue";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
@@ -301,6 +303,36 @@ describe("runCanary (GOG)", () => {
 });
 
 describe("dueListingMessages", () => {
+  it("takes Steam from six-hour slots to hourly sale slots and back without pausing sweeps", async () => {
+    const opens = Date.parse("2026-12-17T18:00:00Z");
+    const closes = Date.parse("2027-01-04T18:00:00Z");
+    expect(isStoreSaleActive("steam", opens - 1)).toBe(false);
+    expect(isStoreSaleActive("steam", opens)).toBe(true);
+    expect(isStoreSaleActive("steam", closes - 1)).toBe(true);
+    expect(isStoreSaleActive("steam", closes)).toBe(false);
+    expect(isStoreSaleActive("gog", opens)).toBe(false);
+
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?1, ?1, 6, 6, ?1)",
+    ).bind(opens - 12 * HOUR_MS).run();
+    const adapter: BatchAdapter = {
+      ...steamAdapter,
+      regions: [us],
+      hotSweepEveryMs: HOUR_MS,
+      hotListingPlan: () => [{ key: "steam:hot", url: "https://store.steampowered.com/search/" }],
+    };
+    const kinds = async (now: number) => (await dueListingMessages(env, adapter, now)).messages.map((message) => message.kind);
+    expect(await kinds(opens - 6 * HOUR_MS)).toEqual(["price.canary", "price.listing"]);
+    expect(await kinds(opens - HOUR_MS)).toEqual(["price.listing"]);
+    expect(await kinds(opens)).toEqual(["price.canary", "price.listing"]);
+    expect(await kinds(opens + 30 * 60_000)).toEqual([]);
+    expect(await kinds(opens + HOUR_MS)).toEqual(["price.canary", "price.listing"]);
+    expect(await kinds(closes - HOUR_MS)).toEqual(["price.canary", "price.listing"]);
+    expect(await kinds(closes)).toEqual(["price.canary", "price.listing"]);
+    expect(await kinds(closes + HOUR_MS)).toEqual(["price.listing"]);
+    expect(await kinds(closes + 6 * HOUR_MS)).toEqual(["price.canary", "price.listing"]);
+  });
+
   it("queues only the canary until the gate opens, then one sweep per region per period", async () => {
     expect((await dueListingMessages(env, gogAdapter, t0)).messages).toEqual([{ kind: "price.canary", store: "gog", scheduledAt: t0 }]);
     expect((await dueListingMessages(env, gogAdapter, t0 + 30 * 60_000)).messages).toEqual([]);

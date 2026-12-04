@@ -16,6 +16,7 @@ import {
   recordFailure,
   type RefreshOutcome,
 } from "./refresh";
+import { isStoreSaleActive } from "./sale-calendar";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -37,10 +38,8 @@ const QUEUE_SEND_BATCH = 100;
 const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
-/** Canary cadence once a store's gate is open (pipeline §3a). */
+/** Regular canary cadence outside a sale once a store's gate is open (pipeline §3a). */
 export const CANARY_EVERY_MS = 6 * HOUR_MS;
-/** Canary cadence while a store's gate is closed: every hourly run. */
-export const CANARY_GATED_EVERY_MS = HOUR_MS;
 /** A store's sweeps and refreshes start once its canary has passed this many runs in a row. */
 export const CANARY_GATE_RUNS = 6;
 /** Signal prefix of `broken` responses (a retired query hash, a changed page): alert, no back-off, no retry. */
@@ -684,11 +683,6 @@ export interface CanaryState {
   enabled_at: number | null;
 }
 
-/** How often a store's canary runs: every hourly run until its gate opens, then every 6 h. */
-export function canaryEveryMs(state: CanaryState | null): number {
-  return state?.enabled_at == null ? CANARY_GATED_EVERY_MS : CANARY_EVERY_MS;
-}
-
 export function getCanaryState(db: D1Database, store: string): Promise<CanaryState | null> {
   return db.prepare("SELECT * FROM store_canary WHERE store = ?").bind(store).first<CanaryState>();
 }
@@ -805,8 +799,8 @@ export async function runCanary(
 ): Promise<CanaryOutcome> {
   const canary = adapter.canary;
   if (canary === undefined) throw new Error(`${adapter.store} has no canary`);
-  // Hourly slots: a gated store's canary runs every hour (an open one every 6 h, one slot in six).
-  const slot = Math.floor(message.scheduledAt / CANARY_GATED_EVERY_MS);
+  // Deduplicate each scheduled hour, including runs dispatched across a cadence change.
+  const slot = Math.floor(message.scheduledAt / HOUR_MS);
   const skip = async (reason: string): Promise<CanaryOutcome> => ({
     passed: false,
     failures: [reason],
@@ -926,20 +920,20 @@ export interface DueListingWork {
 }
 
 /**
- * What is due for one store, whatever its mode: the canary (if it has one) every hour while its
- * gate is closed and every 6 h after, and, once
- * the canary gate is open, a full sweep every `sweepEveryMs` (listing stores) and a HOT sweep
- * every `hotSweepEveryMs` (any store with HOT hooks). Each is handed out once per period
- * (job_lease), whoever asks.
+ * The canary runs hourly during a store-wide sale or while its gate is closed, and every 6 h
+ * otherwise. Once the canary gate is open, listing stores run a full sweep every `sweepEveryMs`
+ * and stores with HOT hooks run a HOT sweep every `hotSweepEveryMs`. Each job is handed out
+ * once per period (job_lease), whoever asks.
  */
 export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now: number): Promise<DueListingWork> {
   const work: DueListingWork = { canary: false, leases: [], pages: [] };
   if (adapter.canary !== undefined) {
-    const everyMs = canaryEveryMs(await getCanaryState(env.DB, adapter.store));
+    const gateOpen = await canaryGateOpen(env.DB, adapter);
+    const everyMs = gateOpen && !isStoreSaleActive(adapter.store, now) ? CANARY_EVERY_MS : HOUR_MS;
     const lease = `canary:${adapter.store}:${everyMs}:${Math.floor(now / everyMs)}`;
     work.canary = await acquireLease(env.DB, lease, now, everyMs);
     if (work.canary) work.leases.push(lease);
-    if (everyMs === CANARY_GATED_EVERY_MS) return work;
+    if (!gateOpen) return work;
   }
   const sweeps: { sweep: SweepKind; everyMs: number; plan: (region: Region) => PlanEntry[] }[] = [];
   if (adapter.mode === "listing") {

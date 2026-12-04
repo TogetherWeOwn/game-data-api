@@ -1,0 +1,21 @@
+interface SaleWindow {
+  startsAt: number;
+  endsAt: number;
+}
+
+/** Use official announcements for store-wide sales and record their bounds in UTC. */
+const saleWindows: Readonly<Record<string, readonly SaleWindow[] | undefined>> = {
+  // https://partner.steamgames.com/doc/marketing/upcoming_events
+  // Steam's 10 a.m. Pacific changeover is 18:00 UTC in winter and 17:00 UTC in daylight time.
+  steam: [
+    { startsAt: Date.parse("2026-12-17T18:00:00Z"), endsAt: Date.parse("2027-01-04T18:00:00Z") }, // Winter
+    { startsAt: Date.parse("2027-03-18T17:00:00Z"), endsAt: Date.parse("2027-03-25T17:00:00Z") }, // Spring
+    { startsAt: Date.parse("2027-06-24T17:00:00Z"), endsAt: Date.parse("2027-07-08T17:00:00Z") }, // Summer
+  ],
+};
+
+/** The opening instant is included and the closing instant returns to the regular cadence. */
+export function isStoreSaleActive(store: string, now: number): boolean {
+  const windows = Object.hasOwn(saleWindows, store) ? saleWindows[store] : undefined;
+  return windows?.some(({ startsAt, endsAt }) => startsAt <= now && now < endsAt) ?? false;
+}
