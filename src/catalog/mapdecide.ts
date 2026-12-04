@@ -1,5 +1,5 @@
 import type { WorkerEnv } from "../env";
-import { storePlatform, type Platform } from "../stores/catalog-map";
+import { gamePlatforms, runsOnPlatform, storePlatform, type Platform } from "../stores/catalog-map";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "./model";
 
 export const MAP_DECIDE = "catalog.map_decide";
@@ -17,11 +17,14 @@ interface ReviewRow {
   title: string;
   candidates: string;
   attempts: number;
+  observed_at: number;
+  judged_at: number;
 }
 
 interface Candidate {
   id: string;
   name: string;
+  source: string;
   /** First release date, YYYY-MM-DD. */
   released: string | null;
   platforms: string[];
@@ -37,7 +40,10 @@ export interface Decision {
 const PLATFORM_LABEL: Record<Platform, string> = { pc: "PC (Windows)", mac: "Mac" };
 
 /** The decision model's input: the product, and each candidate as one labelled choice. */
-export function decisionInput(store: string, platform: Platform, title: string, candidates: readonly Candidate[], now: number) {
+export function decisionInput(
+  store: string, platform: Platform, title: string, candidates: readonly Candidate[], now: number,
+  model = DEFAULT_DECISION_MODEL,
+) {
   const criteria: Record<string, string> = {};
   candidates.forEach((candidate, index) => {
     const released = candidate.released === null ? "release date unknown" : `first released ${candidate.released}`;
@@ -47,6 +53,7 @@ export function decisionInput(store: string, platform: Platform, title: string, 
   criteria.none = "None of these, or the title alone cannot tell them apart";
   const today = new Date(now).toISOString().slice(0, 10);
   return {
+    model: model === "@cf/cloudflare/clef-flash" ? "clef-flash" : "clef",
     state:
       `Today is ${today}. A ${PLATFORM_LABEL[platform]} game store (${store}) sells a product whose title is the JSON ` +
       `string ${JSON.stringify(title)}. Several catalog games share that name. Pick the catalog game this product is, ` +
@@ -69,31 +76,25 @@ export function readDecision(raw: unknown, candidates: readonly Candidate[], mod
   if (typeof choice !== "string" || typeof probability !== "number" || !Number.isFinite(probability) || probability < 0 || probability > 1) {
     return null;
   }
-  const index = /^g(\d+)$/.exec(choice)?.[1];
-  const candidate = index === undefined ? undefined : candidates[Number(index) - 1];
   const confidence = Math.round(probability * 10_000) / 10_000;
-  if (candidate === undefined) return { decision: "review", gameId: null, confidence, decidedBy: model };
+  if (choice === "none") return { decision: "review", gameId: null, confidence, decidedBy: model };
+  const candidate = candidates.find((_, index) => choice === `g${index + 1}`);
+  if (candidate === undefined) return null;
   return { decision: probability >= CONFIDENCE_THRESHOLD ? "applied" : "review", gameId: candidate.id, confidence, decidedBy: model };
 }
 
 async function candidateDetails(db: D1Database, ids: string[]): Promise<Map<string, Candidate>> {
   const { results } = await db
     .prepare(
-      `SELECT id, display_name, display_metadata->>'$.first_release_date' AS released, display_metadata->>'$.platforms' AS platforms
+      `SELECT id, display_name, display_source, display_metadata->>'$.first_release_date' AS released,
+              display_metadata->>'$.platforms' AS platforms
        FROM games WHERE id IN (SELECT value FROM json_each(?1))`,
     )
     .bind(JSON.stringify(ids))
-    .all<{ id: string; display_name: string; released: number | null; platforms: string | null }>();
+    .all<{ id: string; display_name: string; display_source: string; released: number | null; platforms: string | null }>();
   return new Map(results.map((row) => {
-    let platforms: string[] = [];
-    try {
-      const parsed: unknown = row.platforms === null ? [] : JSON.parse(row.platforms);
-      if (Array.isArray(parsed)) platforms = parsed.filter((value): value is string => typeof value === "string");
-    } catch {
-      // No platforms is "unknown" to the model.
-    }
     const released = typeof row.released === "number" ? new Date(row.released * 1000).toISOString().slice(0, 10) : null;
-    return [row.id, { id: row.id, name: row.display_name, released, platforms }];
+    return [row.id, { id: row.id, name: row.display_name, source: row.display_source, released, platforms: gamePlatforms(row.platforms) }];
   }));
 }
 
@@ -103,37 +104,45 @@ async function candidateDetails(db: D1Database, ids: string[]): Promise<Map<stri
  * uncounted: that is an outage, not the row); after
  * MAX_ATTEMPTS the row is left for review (`error:<reason>`), so a row the model cannot answer
  * never holds up the rest. Each
- * decision is written only if the row still has the title and candidates it was asked about; an
- * applied one also links the product unless it already has a link (the next listing sweep keeps
- * it through applyDecisions). Idempotent: a redelivered run finds those rows decided.
+ * decision is written only if the evidence and its observation are still current. The review
+ * update and any new link commit together. The next listing sweep uses the committed decision.
  */
 export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ result: string; decided?: number; applied?: number }> {
   if (env.AI === undefined) return { result: "no_ai_binding" };
   const model = env.MAP_DECISION_MODEL || DEFAULT_DECISION_MODEL;
   const { results: rows } = await env.DB
     .prepare(
-      `SELECT provider, external_id, title, candidates, attempts FROM catalog_map_review
-       WHERE decision IS NULL ORDER BY attempts, observed_at LIMIT ${DECISIONS_PER_RUN}`,
+      `SELECT review.provider, review.external_id, review.title, review.candidates, review.attempts, review.observed_at,
+              max(review.observed_at, coalesce(judged.judged_at, review.observed_at)) AS judged_at
+       FROM catalog_map_review AS review
+       LEFT JOIN reseller_link_judged AS judged ON judged.provider = review.provider AND judged.external_id = review.external_id
+       WHERE review.decision IS NULL ORDER BY review.attempts, review.observed_at LIMIT ${DECISIONS_PER_RUN}`,
     )
     .all<ReviewRow>();
   if (rows.length === 0) return { result: "nothing_due", decided: 0, applied: 0 };
   const ids = rows.map((row) => JSON.parse(row.candidates) as string[]);
   const details = await candidateDetails(env.DB, [...new Set(ids.flat())]);
 
-  let decided = 0;
-  let applied = 0;
+  const decisions: { index: number; applied: boolean }[] = [];
   const statements: D1PreparedStatement[] = [];
+  const currentReview = `provider = ?1 AND external_id = ?2 AND title = ?3 AND candidates = ?4
+    AND observed_at = ?5 AND attempts = ?6 AND decision IS NULL
+    AND max(observed_at, coalesce((SELECT judged_at FROM reseller_link_judged
+      WHERE provider = ?1 AND external_id = ?2), observed_at)) = ?7`;
   for (const [index, row] of rows.entries()) {
-    const candidates = ids[index].flatMap((id) => details.get(id) ?? []);
+    const found = ids[index].flatMap((id) => details.get(id) ?? []);
+    const platform = storePlatform(row.provider);
+    const candidates = found.filter((candidate) => runsOnPlatform(platform, candidate.source, candidate.platforms) !== false);
     // Only listing-linked providers: IGDB-owned links are never written here.
     const linkable = isResellerLinkedProvider(row.provider) || isStoreLinkedProvider(row.provider);
     let decision: Decision | null;
     let failure = "";
-    if (candidates.length !== ids[index].length || !linkable) {
-      decision = { decision: "review", gameId: null, confidence: null, decidedBy: linkable ? "error:stale_candidates" : "error:unlinkable_provider" };
+    if (!linkable || found.length !== ids[index].length || candidates.length === 0) {
+      const reason = !linkable ? "unlinkable_provider" : found.length !== ids[index].length ? "stale_candidates" : "incompatible_platform";
+      decision = { decision: "review", gameId: null, confidence: null, decidedBy: `error:${reason}` };
     } else {
       try {
-        const input = decisionInput(row.provider, storePlatform(row.provider), row.title, candidates, now);
+        const input = decisionInput(row.provider, platform, row.title, candidates, now, model);
         const answer = await env.AI.run(model as Parameters<Ai["run"]>[0], input as never);
         decision = readDecision(answer, candidates, model);
         if (decision === null) failure = "malformed";
@@ -144,41 +153,40 @@ export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ re
         break;
       }
     }
-    const same = [row.provider, row.external_id, row.title, row.candidates] as const;
+    const same = [row.provider, row.external_id, row.title, row.candidates, row.observed_at, row.attempts, row.judged_at] as const;
     if (decision === null) {
       console.log({ event: "map_decision_retry", provider: row.provider, failure, attempts: row.attempts + 1 });
       if (row.attempts + 1 < MAX_ATTEMPTS) {
         statements.push(env.DB
           .prepare(
-            `UPDATE catalog_map_review SET attempts = attempts + 1
-             WHERE provider = ?1 AND external_id = ?2 AND title = ?3 AND candidates = ?4 AND decision IS NULL`,
+            `UPDATE catalog_map_review SET attempts = attempts + 1 WHERE ${currentReview}`,
           )
           .bind(...same));
         continue;
       }
       decision = { decision: "review", gameId: null, confidence: null, decidedBy: `error:${failure}` };
     }
-    decided += 1;
+    decisions.push({ index: statements.length, applied: decision.decision === "applied" });
     statements.push(env.DB
       .prepare(
-        `UPDATE catalog_map_review SET decision = ?1, game_id = ?2, confidence = ?3, decided_at = ?4, decided_by = ?5
-         WHERE provider = ?6 AND external_id = ?7 AND title = ?8 AND candidates = ?9 AND decision IS NULL`,
+        `UPDATE catalog_map_review SET decision = ?8, game_id = ?9, confidence = ?10, decided_at = ?11, decided_by = ?12
+         WHERE ${currentReview}`,
       )
-      .bind(decision.decision, decision.gameId, decision.confidence, now, decision.decidedBy, ...same));
+      .bind(...same, decision.decision, decision.gameId, decision.confidence, now, decision.decidedBy));
     if (decision.decision === "applied") {
-      applied += 1;
+      // changes() refers to the guarded UPDATE immediately above in this D1 batch.
       statements.push(env.DB
         .prepare(
           `INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
-           SELECT ?1, ?2, ?3, NULL WHERE EXISTS (SELECT 1 FROM catalog_map_review
-             WHERE provider = ?1 AND external_id = ?2 AND decision = 'applied' AND game_id = ?3)
+           SELECT ?1, ?2, ?3, NULL WHERE changes() = 1
            ON CONFLICT (provider, external_id) DO NOTHING`,
         )
         .bind(row.provider, row.external_id, decision.gameId));
     }
   }
-  if (statements.length > 0) await env.DB.batch(statements);
-  return { result: "decided", decided, applied };
+  const results = statements.length > 0 ? await env.DB.batch(statements) : [];
+  const committed = decisions.filter(({ index }) => results[index].meta.changes === 1);
+  return { result: "decided", decided: committed.length, applied: committed.filter(({ applied }) => applied).length };
 }
 
 /** Hourly: queue one decision run while any review row is undecided. */

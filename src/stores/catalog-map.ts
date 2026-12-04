@@ -115,7 +115,7 @@ function prefixed(prefix: string, found: Matches): Matches {
 export function titleHint(productId: string, meta: OfferMeta | undefined): CatalogHint | null {
   if (meta === undefined) return null;
   if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined) return { productId };
-  return { productId, title: meta.title, edition: meta.edition };
+  return { productId, title: meta.title, edition: meta.edition, exactTitle: true };
 }
 
 /** What the store sells on: same-name games that do not run there are not the product. */
@@ -129,7 +129,7 @@ export function storePlatform(store: string): Platform {
 }
 
 /** How a product's game was found. */
-export type MatchMethod = "id" | "title" | VariantMethod | "platform" | "decision";
+export type MatchMethod = "id" | "title" | VariantMethod | "platform";
 
 export interface Resolution {
   /** Product id → its one catalog game. */
@@ -145,23 +145,24 @@ const GAME_PLATFORMS_SQL = `SELECT games.id AS key, games.id AS game_id, games.d
     games.display_metadata->>'$.platforms' AS platforms
   FROM json_each(?) AS keys JOIN games ON games.id = keys.value`;
 
-/**
- * Per candidate game, whether it runs on `platform`: null when its platforms are unknown (no IGDB
- * metadata, or an empty list). Store-only Steam and GOG records run on PC.
- */
+/** Missing or unreadable platform metadata is treated as unknown. */
+export function gamePlatforms(raw: string | null): string[] {
+  try {
+    const platforms: unknown = JSON.parse(raw ?? "null");
+    return Array.isArray(platforms) ? platforms.filter((value): value is string => typeof value === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function runsOnPlatform(platform: Platform, source: string, platforms: readonly string[]): boolean | null {
+  if (platform === "pc" && (source === "steam" || source === "gog")) return true;
+  return platforms.length > 0 ? platforms.includes(PLATFORM_NAMES[platform]) : null;
+}
+
 async function onPlatform(db: D1Database, platform: Platform, gameIds: Iterable<string>): Promise<Map<string, boolean | null>> {
   const found = await rows(db, GAME_PLATFORMS_SQL, [...new Set(gameIds)]) as (Row & { source: string; platforms: string | null })[];
-  const wanted = PLATFORM_NAMES[platform];
-  return new Map(found.map((row) => {
-    if (platform === "pc" && (row.source === "steam" || row.source === "gog")) return [row.game_id, true];
-    let platforms: unknown = null;
-    try {
-      platforms = row.platforms === null ? null : JSON.parse(row.platforms);
-    } catch {
-      // Unreadable platforms are unknown.
-    }
-    return [row.game_id, Array.isArray(platforms) && platforms.length > 0 ? platforms.includes(wanted) : null];
-  }));
+  return new Map(found.map((row) => [row.game_id, runsOnPlatform(platform, row.source, gamePlatforms(row.platforms))]));
 }
 
 /**
@@ -274,82 +275,4 @@ export async function resolveCatalogMatches(db: D1Database, hints: readonly Cata
     resolution.ambiguous.set(productId, { title, candidates: [...entry.candidates].sort() });
   }
   return resolution;
-}
-
-/** A product's current review row, as listedStatement reads it. */
-export interface ListedReview {
-  external_id: string;
-  title: string;
-  candidates: string;
-}
-
-/** The review rows of `ids`, read in the same batch as the links they are judged with. */
-export function listedStatement(db: D1Database, provider: string, ids: readonly string[]): D1PreparedStatement {
-  return db
-    .prepare("SELECT external_id, title, candidates FROM catalog_map_review WHERE provider = ?1 AND external_id IN (SELECT value FROM json_each(?2))")
-    .bind(provider, JSON.stringify(ids));
-}
-
-/**
- * Keeps catalog_map_review in step with one judgement of `judged` products (all from one store):
- * ambiguous ones are listed with their candidates, the rest leave the list. Only rows that change
- * are written, so an unchanged judgement makes no statement. `listed` is what listedStatement
- * read. `at` is when each product's evidence was observed; an older judgement changes nothing a
- * newer one wrote. The list is advisory and never links anything: a delayed read may list a
- * product its newer read cleared, until the next sweep judges it again.
- */
-export function reviewStatements(
-  db: D1Database,
-  provider: string,
-  judged: readonly string[],
-  ambiguous: Resolution["ambiguous"],
-  at: (productId: string) => number,
-  listed: readonly ListedReview[],
-): D1PreparedStatement[] {
-  const current = new Map(listed.map((row) => [row.external_id, row]));
-  const upserts = [...ambiguous]
-    .map(([id, entry]) => ({ id, title: entry.title, candidates: JSON.stringify(entry.candidates), at: at(id) }))
-    .filter((entry) => current.get(entry.id)?.title !== entry.title || current.get(entry.id)?.candidates !== entry.candidates);
-  const cleared = judged.filter((id) => !ambiguous.has(id) && current.has(id)).map((id) => ({ id, at: at(id) }));
-  const statements: D1PreparedStatement[] = [];
-  if (upserts.length > 0) {
-    statements.push(db.prepare(
-      `INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
-       SELECT ?1, value->>'id', value->>'title', value->>'candidates', value->>'at' FROM json_each(?2) WHERE true
-       ON CONFLICT (provider, external_id) DO UPDATE SET title = excluded.title, candidates = excluded.candidates,
-         observed_at = excluded.observed_at, decision = NULL, game_id = NULL, confidence = NULL, decided_at = NULL,
-         decided_by = NULL, attempts = 0
-       WHERE excluded.observed_at >= catalog_map_review.observed_at
-         AND (catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates)`,
-    ).bind(provider, JSON.stringify(upserts)));
-  }
-  if (cleared.length > 0) {
-    statements.push(db.prepare(
-      `DELETE FROM catalog_map_review WHERE provider = ?1 AND external_id IN (SELECT value->>'id' FROM json_each(?2))
-         AND observed_at <= (SELECT value->>'at' FROM json_each(?2) WHERE value->>'id' = catalog_map_review.external_id)`,
-    ).bind(provider, JSON.stringify(cleared)));
-  }
-  return statements;
-}
-
-/**
- * Ambiguous products the decision job (src/catalog/mapdecide.ts) settled: an `applied` decision
- * for the same title and candidates the product still has maps it to the chosen game. The product
- * stays in `ambiguous`, so its review row (and decision) is kept. Mutates `resolution`.
- */
-export async function applyDecisions(db: D1Database, provider: string, resolution: Resolution): Promise<void> {
-  if (resolution.ambiguous.size === 0) return;
-  const { results } = await db
-    .prepare(
-      `SELECT external_id, title, candidates, game_id FROM catalog_map_review
-       WHERE provider = ?1 AND external_id IN (SELECT value FROM json_each(?2)) AND decision = 'applied'`,
-    )
-    .bind(provider, JSON.stringify([...resolution.ambiguous.keys()]))
-    .all<{ external_id: string; title: string; candidates: string; game_id: string }>();
-  for (const row of results) {
-    const entry = resolution.ambiguous.get(row.external_id);
-    if (entry === undefined || entry.title !== row.title || JSON.stringify(entry.candidates) !== row.candidates) continue;
-    if (!entry.candidates.includes(row.game_id)) continue;
-    resolution.mapped.set(row.external_id, { gameId: row.game_id, method: "decision" });
-  }
 }
