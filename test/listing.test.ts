@@ -823,10 +823,18 @@ describe("PSN T0 round-2 follow-ups", () => {
 });
 
 describe("queued sweep pages", () => {
-  it("overlaps PSN detail writes with the next read and observes a block before reading again", async () => {
+  it.each([
+    { expiredBackoff: false, scenario: "overlaps a healthy PSN read with the previous write" },
+    { expiredBackoff: true, scenario: "finishes PSN back-off recovery before the next read" },
+  ])("$scenario and observes a new block before reading again", async ({ expiredBackoff }) => {
     await env.DB.prepare(
       "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('psn', ?1, ?1, ?1, 6, 6, 6, ?1)",
     ).bind(t0).run();
+    if (expiredBackoff) {
+      await env.DB.prepare(
+        "INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, updated_at) VALUES ('psn', 'blocked', 2, ?1, ?2)",
+      ).bind(t0 - 1, t0 - HOUR_MS).run();
+    }
     const body: PriceDetailMessage = {
       kind: "price.detail", store: "psn", region: "us", sweepAt: t0,
       entry: psnAdapter.detailRequest(psnProduct.data.productRetrieve.id, us),
@@ -858,13 +866,17 @@ describe("queued sweep pages", () => {
         now: () => t0,
         fetchEntry: async () => {
           if (++reads === 1) return Response.json(psnProduct);
+          if (expiredBackoff) expect(acked).toContain("success");
           blockRead.resolve();
           return new Response("blocked", { status: 429 });
         },
       },
     );
-    await Promise.all([writeStarted.promise, blockRead.promise]);
-    expect(acked).not.toContain("success");
+    await writeStarted.promise;
+    if (!expiredBackoff) {
+      await blockRead.promise;
+      expect(acked).not.toContain("success");
+    }
     finishWrite.resolve();
     await queued;
     expect(reads).toBe(2);

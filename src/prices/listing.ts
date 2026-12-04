@@ -250,7 +250,8 @@ export async function refreshListingEntry(
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
   }
-  options.onReadComplete?.();
+  // Let a successful probe clear expired back-off before the next read can record another block.
+  if (health?.state !== "blocked") options.onReadComplete?.();
   if (region.code === adapter.regions[0]?.code) {
     // Slugs are store-wide: kept from one region, before prices, so a retry rewrites them too.
     await recordSlugs(db, adapter.store, parsed.offers, fetchedAt);
