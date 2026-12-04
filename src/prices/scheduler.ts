@@ -12,7 +12,7 @@ import {
 } from "./engine";
 import { archiveMarkerKey } from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
-import { dueSteamHeatMessages } from "./heat";
+import { dueSteamHeatMessages, STEAM_DAILY_HOURS } from "./heat";
 import { acquireLease } from "./lease";
 import { resumeStalledSeed } from "./seed";
 import { canaryGateOpen, dueListingMessages, queueBatches, releaseLeases } from "./listing";
@@ -62,11 +62,12 @@ export async function newestManifestBefore(env: WorkerEnv, store: string, cutoff
 
 /** The buckets due in the hour containing `now`: every bucket comes up once per cycle. */
 export function dueBucketMessages(manifest: ProductManifest, regions: readonly string[], now: number): PriceRefreshMessage[] {
-  const slot = Math.floor(now / HOUR_MS) % CYCLE_HOURS;
+  const cycleHours = manifest.store === "steam" ? STEAM_DAILY_HOURS : CYCLE_HOURS;
+  const slot = Math.floor(now / HOUR_MS) % cycleHours;
   const byBucket = new Map<number, string[]>();
   for (const productId of manifest.productIds) {
     const bucket = bucketOf(productId);
-    if (bucket % CYCLE_HOURS === slot) {
+    if (bucket % cycleHours === slot) {
       const ids = byBucket.get(bucket);
       if (ids === undefined) {
         byBucket.set(bucket, [productId]);

@@ -86,8 +86,8 @@ export function adapterFor(store: string): StoreAdapter | null {
  */
 export const BUCKETS = 128;
 
-/** The hourly scheduler spreads the full batch-price sweep over a UTC day. */
-export const CYCLE_HOURS = 24;
+/** Default batch refresh cycle. Steam schedules its full sweep separately. */
+export const CYCLE_HOURS = 6;
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;

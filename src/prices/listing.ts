@@ -514,8 +514,8 @@ interface SignalRow {
  * Due: a new or changed entry, an ended stored sale, a read getting old, and anything never
  * validated. A product whose page was asked for waits a day per attempt in a row, whatever became
  * of the read (gone, rejected, or never relayed), so no product holds a slot forever. Order:
- * changes and ended sales, aging reads, retries; a third of the budget is kept for never-read
- * products (Steam-linked first, the catalog bridge) while any are left.
+ * changes and ended sales, pending changes, then the oldest validated reads. A third of the
+ * budget is kept for never-read products (Steam-linked first) while any are left.
  *
  * A product is confirmed only while its page read is no older than SIGNAL_CONFIRM_MAX_AGE_MS and
  * its stored sale has not ended, so an unchanged index cannot keep an old page price fresh forever.
@@ -552,8 +552,8 @@ async function listingSignals(
     .all<SignalRow>();
   const known = new Map(stored.results.map((row) => [row.product_id, row]));
   const confirmed: string[] = [];
-  const urgent: { id: string; rank: number }[] = [];
-  const firstReads: { id: string; rank: number }[] = [];
+  const urgent: { id: string; rank: number; readAt?: number }[] = [];
+  const firstReads: { id: string; rank: number; readAt?: number }[] = [];
   for (const offer of offers) {
     const row = known.get(offer.productId);
     const changed = row === undefined || row.signal_key !== stateKey(offer);
@@ -567,13 +567,13 @@ async function listingSignals(
     if (waiting) continue;
     const everRead = row?.read_at != null;
     if ((changed && everRead) || (validated && saleEnded)) urgent.push({ id: offer.productId, rank: 0 });
-    else if (validated && at - row.read_at! >= revalidateAfterMs) urgent.push({ id: offer.productId, rank: 1 });
-    else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 2 });
+    else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 1 });
+    else if (validated && at - row.read_at! >= revalidateAfterMs) urgent.push({ id: offer.productId, rank: 2, readAt: row.read_at! });
     else if (!validated && (row?.attempts ?? 0) === 0) firstReads.push({ id: offer.productId, rank: offer.meta?.steamAppId ? 0 : 1 });
     else if (!validated) firstReads.push({ id: offer.productId, rank: 2 });
   }
-  const order = (items: { id: string; rank: number }[]) =>
-    items.sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((item) => item.id);
+  const order = (items: { id: string; rank: number; readAt?: number }[]) =>
+    items.sort((a, b) => a.rank - b.rank || (a.readAt ?? 0) - (b.readAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((item) => item.id);
   const first = order(firstReads);
   const rest = order(urgent);
   const kept = Number.isFinite(budget) ? Math.min(first.length, Math.ceil(budget * FIRST_READ_SHARE)) : 0;

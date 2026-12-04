@@ -1,7 +1,8 @@
 import { RANK_FRESH_MS } from "../global/sampler";
-import { BUCKETS, CYCLE_HOURS, HOUR_MS, bucketCheckKey, bucketOf } from "./engine";
+import { BUCKETS, HOUR_MS, bucketCheckKey, bucketOf } from "./engine";
 import type { PriceRefreshMessage } from "./types";
 
+export const STEAM_DAILY_HOURS = 24;
 const HOT_HOURS = 4;
 const WARM_HOURS = 12;
 const HOT_PRODUCTS = 500;
@@ -12,15 +13,15 @@ const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
 const EXTRA_SHARDS = 2;
 
 function extraBucket(productId: string, hour: number): number {
-  return BUCKETS + hour * EXTRA_SHARDS + Math.floor(bucketOf(productId) / CYCLE_HOURS) % EXTRA_SHARDS;
+  return BUCKETS + hour * EXTRA_SHARDS + Math.floor(bucketOf(productId) / STEAM_DAILY_HOURS) % EXTRA_SHARDS;
 }
 
 /** Stable across promotions and demotions: old confirmations can age out in the normal way. */
 export function steamCheckKeys(productId: string): string[] {
   const bucket = bucketOf(productId);
   const keys = [bucketCheckKey(bucket)];
-  for (let offset = HOT_HOURS; offset < CYCLE_HOURS; offset += HOT_HOURS) {
-    keys.push(bucketCheckKey(extraBucket(productId, (bucket + offset) % CYCLE_HOURS)));
+  for (let offset = HOT_HOURS; offset < STEAM_DAILY_HOURS; offset += HOT_HOURS) {
+    keys.push(bucketCheckKey(extraBucket(productId, (bucket + offset) % STEAM_DAILY_HOURS)));
   }
   return keys;
 }
@@ -38,9 +39,9 @@ export async function dueSteamHeatMessages(
   regions: readonly string[],
   now: number,
 ): Promise<{ messages: PriceRefreshMessage[]; hotDue: number; warmDue: number; rowsRead: number }> {
-  const hour = Math.floor(now / HOUR_MS) % CYCLE_HOURS;
+  const hour = Math.floor(now / HOUR_MS) % STEAM_DAILY_HOURS;
   const candidates = productIds.filter((id) => {
-    const offset = (hour - bucketOf(id) % CYCLE_HOURS + CYCLE_HOURS) % CYCLE_HOURS;
+    const offset = (hour - bucketOf(id) % STEAM_DAILY_HOURS + STEAM_DAILY_HOURS) % STEAM_DAILY_HOURS;
     return offset > 0 && offset % HOT_HOURS === 0;
   });
   if (candidates.length === 0) return { messages: [], hotDue: 0, warmDue: 0, rowsRead: 0 };

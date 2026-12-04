@@ -16,6 +16,20 @@ const priced = (productId: string, extra?: Partial<PricedOffer>): PricedOffer =>
   productId, status: "priced", currency: "USD", initialMinor: 1000, finalMinor: 1000, discountPercent: 0, ...extra,
 });
 
+it("keeps Xbox full batch reads at six-hour intervals", () => {
+  const productIds = ["9NBLGGH4NNS1", "9P1RVG09S4LF"];
+  const manifest = { store: "xbox", generatedAt: t0, firstGeneratedAt: t0, productIds, sources: [] };
+  const hoursByProduct = new Map(productIds.map((id) => [id, [] as number[]]));
+  for (let hour = 0; hour < 24; hour += 1) {
+    for (const message of dueBucketMessages(manifest, ["us"], t0 + hour * HOUR_MS)) {
+      for (const id of message.productIds) hoursByProduct.get(id)?.push(hour);
+    }
+  }
+  for (const [id, hours] of hoursByProduct) {
+    expect(hours).toEqual([0, 6, 12, 18].map((offset) => bucketOf(id) % 6 + offset));
+  }
+});
+
 it("keeps daily coverage and schedules popularity and sales at their own cadence", async () => {
   const productIds = Array.from({ length: 5_106 }, (_, index) => String(1_000_000 + index));
   const [hot, warm, cold, sale, ending, later, expired, promoted] = [0, 1000, 5100, 5101, 5102, 5103, 5104, 5105].map((i) => productIds[i]);

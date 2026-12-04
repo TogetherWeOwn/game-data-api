@@ -166,6 +166,19 @@ describe("gmg signal-only sweeps", () => {
     expect((await refreshListingEntry(env, often, listing(due), serve(sliceBody), () => due)).details[0].key).toBe(key);
   });
 
+  it("spends a saturated page budget on pending price changes before weekly revalidation", async () => {
+    await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
+    await env.DB.prepare(
+      "UPDATE listing_signal SET read_at = ?1, attempts = 0, attempted_at = NULL WHERE store = 'gmg'",
+    ).bind(t0).run();
+    await env.DB.prepare("UPDATE listing_signal SET signal_since = ?1 WHERE store = 'gmg' AND product_id = ?2")
+      .bind(t0 + HOUR_MS, CASTLEVANIA).run();
+    const due = t0 + 7 * DAY_MS + HOUR_MS;
+    const result = await refreshListingEntry(env, { ...gmgAdapter, detailsPerPage: 1 }, listing(due), serve(sliceBody), () => due);
+    expect(result.details.map((entry) => entry.key)).toEqual([gmgDetailEntry(CASTLEVANIA, region).key]);
+    expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
+  });
+
   it("stops confirming a page price once its sale has ended or its read is five weeks old, and reads it again", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);
