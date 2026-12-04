@@ -26,6 +26,7 @@ import {
   accessFor,
   billingChangeFor,
   billingConfig,
+  checkoutInvoiceStatus,
   endUnpaidSubscription,
   proofSessionExpired,
   TERMINAL_STATUSES,
@@ -243,6 +244,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   const db = c.env.DB;
   await recordWebhookProof(c.env, config, event);
   let change: BillingChange = billingChangeFor(config, event);
+  let checkoutInvoicePaid = false;
   if (change.kind === "ignore") return json({ received: true, applied: false });
 
   const isDuplicate = async () => (await db.prepare("SELECT 1 AS seen FROM billing_events WHERE id = ?").bind(event.id).first("seen")) !== null;
@@ -267,12 +269,25 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
       }
       const owned = await db.prepare("SELECT 1 AS n FROM accounts WHERE stripe_subscription_id = ?").bind(change.subscriptionId).first("n");
       if (owned === null) {
-        // Held before the cancel, which Stripe can't make conditional: until a Stripe read
-        // after it confirms nothing newer was billed, no new Checkout may open.
         const sessionId = change.sessionId;
         const hold = () => db.prepare(`UPDATE checkout_sessions SET expires_at = ${HELD_SESSION} WHERE id = ? AND completed_at IS NULL`).bind(sessionId).run();
-        const outcome = await endUnpaidSubscription(config, change.subscriptionId, checkout.invoiceId, undefined, async () => void (await hold()));
+        // Reserve the session before voiding so a paid webhook can't link it during cleanup.
+        // A retry can resume cleanup, while a session held for support stays with support.
+        const beginCleanup = async () => {
+          const reserved = await db
+            .prepare(`UPDATE checkout_sessions SET expires_at = ${CLEANUP_SESSION}
+                      WHERE id = ? AND completed_at IS NULL AND (expires_at IS NULL OR expires_at > 0 OR expires_at = ${CLEANUP_SESSION})`)
+            .bind(sessionId)
+            .run();
+          return reserved.meta.changes === 1;
+        };
+        const outcome = await endUnpaidSubscription(config, change.subscriptionId, checkout.invoiceId, undefined, beginCleanup);
         if (outcome === "paid") {
+          checkoutInvoicePaid = true;
+          // A paid invoice cannot be voided. If a previous attempt reserved this session,
+          // allow the paid link to settle it, with the hold intact if the link is refused.
+          await db.prepare(`UPDATE checkout_sessions SET expires_at = ${HELD_SESSION}
+            WHERE id = ? AND completed_at IS NULL AND expires_at = ${CLEANUP_SESSION}`).bind(sessionId).run();
           change = { kind: "link", sessionId, customerId: checkout.customerId, subscriptionId: change.subscriptionId };
         } else if (outcome === "reconcile") {
           // The session blocks a new Checkout until a person settles it (and releases it).
@@ -281,10 +296,10 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
           await claim().run();
           return json({ received: true, applied: false, reason: "needs_reconciliation" });
         } else {
-          // Confirmed ended with nothing newer billed: release the session, held or not.
+          // Confirmed ended with nothing newer billed: release automatic cleanup only.
           const [, released] = await db.batch([
             claim(),
-            db.prepare("UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL").bind(sessionId),
+            db.prepare(`UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL AND expires_at IS NOT ${HELD_SESSION}`).bind(sessionId),
           ]);
           return json({ received: true, applied: released.meta.changes === 1 });
         }
@@ -294,7 +309,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
       // The session no longer blocks a new Checkout, unless it is held for a person.
       const [, released] = await db.batch([
         claim(),
-        db.prepare(`UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL AND expires_at IS NOT ${HELD_SESSION}`).bind(change.sessionId),
+        db.prepare("UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL AND (expires_at IS NULL OR expires_at > 0)").bind(change.sessionId),
       ]);
       return json({ received: true, applied: released.meta.changes === 1 });
     }
@@ -306,9 +321,9 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   const session =
     change.kind === "link"
       ? await db
-          .prepare("SELECT account_id, plan, price_id, completed_at FROM checkout_sessions WHERE id = ?")
+          .prepare("SELECT account_id, plan, price_id, completed_at, expires_at FROM checkout_sessions WHERE id = ?")
           .bind(change.sessionId)
-          .first<{ account_id: string; plan: PlanId; price_id: string; completed_at: string | null }>()
+          .first<{ account_id: string; plan: PlanId; price_id: string; completed_at: string | null; expires_at: number | null }>()
       : null;
   const found =
     change.kind === "link"
@@ -400,13 +415,28 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   if (change.kind === "link" && session) {
     if (!session.completed_at) {
       const { customerId, sessionId } = change;
-      const completeSession = () => db.prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL").bind(now(), sessionId);
+      if (session.expires_at === CLEANUP_SESSION) throw busy();
+      if (session.expires_at === HELD_SESSION && !checkoutInvoicePaid) {
+        // The Checkout's own paid invoice cannot also be voided by a racing cleanup.
+        // Payment on a different invoice leaves this hold for support.
+        const checkout = await fetchCheckoutSession(config, sessionId);
+        checkoutInvoicePaid = checkout.customerId === customerId && checkout.subscriptionId === subscriptionId &&
+          checkout.invoiceId !== null && (await checkoutInvoiceStatus(config, checkout.invoiceId)) === "paid";
+        if (!checkoutInvoicePaid) {
+          console.error({ code: "billing_unlinked_paid_subscription", subscriptionId, sessionId });
+          await claim().run();
+          return json({ received: true, applied: false, reason: "needs_reconciliation" });
+        }
+      }
+      const completeUnheldSession = () => db
+        .prepare("UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL AND (expires_at IS NULL OR expires_at >= 0)")
+        .bind(now(), sessionId);
       let settled = false;
       for (let attempt = 0; attempt < ATTEMPTS && !settled; attempt++) {
         const revision = await revisionOf();
         if (revision === null) {
           // The account is gone: nothing to link; the session is settled.
-          await completeSession().run();
+          await completeUnheldSession().run();
           settled = true;
           break;
         }
@@ -421,7 +451,8 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         // (or the state grants nothing yet), so later subscription events find the account.
         // The plan is the one the current state grants, else unchanged until it grants one.
         const grant = access ? await entitled(session.plan, subscription, access) : null;
-        // The link and the session's completion commit together (one D1 transaction).
+        // The link and the session's completion commit together. changes() checks
+        // that this batch linked the account before it completes the session.
         const [linked] = await db.batch([
           db
             .prepare(
@@ -430,24 +461,26 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
                WHERE id = ? AND plan != 'internal' AND revision = ? AND (stripe_customer_id IS NULL OR stripe_customer_id = ?)
                  AND (stripe_subscription_id IS NULL OR stripe_subscription_id = ?)
                  AND EXISTS (SELECT 1 FROM checkout_sessions WHERE id = ? AND account_id = ? AND completed_at IS NULL
-                   AND (expires_at IS NULL OR expires_at > 0))`,
+                   AND (expires_at IS NULL OR expires_at > 0 OR (expires_at = ${HELD_SESSION} AND ?)))`,
             )
-            .bind(grant, customerId, subscriptionId, event.created, now(), accountId, revision, customerId, subscriptionId, sessionId, accountId),
+            .bind(grant, customerId, subscriptionId, event.created, now(), accountId, revision, customerId, subscriptionId,
+              sessionId, accountId, checkoutInvoicePaid ? 1 : 0),
           db
             .prepare(
-              `UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL
-                 AND EXISTS (SELECT 1 FROM accounts WHERE id = ? AND stripe_subscription_id = ? AND revision = ?)`,
+              "UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL AND changes() = 1",
             )
-            .bind(now(), sessionId, accountId, subscriptionId, revision + 1),
+            .bind(now(), sessionId),
         ]);
         applied = linked.meta.changes === 1;
         settled = applied;
         if (!applied && (await revisionOf()) === revision) {
-          // Refused for good (another subscription or customer, internal): each session
-          // links once. A paid subscription that can't link (the account already holds
-          // another) is logged for reconciliation. Only a lost revision race reads again.
-          if (!access?.ended) console.error({ code: "billing_unlinked_paid_subscription", subscriptionId });
-          await completeSession().run();
+          // Retry a payment delivery while cleanup owns the session. A support hold
+          // stays open if this payment couldn't link to the account.
+          const pending = await db.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ? AND completed_at IS NULL")
+            .bind(sessionId).first<{ expires_at: number | null }>();
+          if (pending?.expires_at === CLEANUP_SESSION || (pending?.expires_at === HELD_SESSION && !checkoutInvoicePaid)) throw busy();
+          if (pending) console.error({ code: "billing_unlinked_paid_subscription", subscriptionId, sessionId });
+          await completeUnheldSession().run();
           settled = true;
         }
       }
@@ -475,10 +508,14 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
 
 /**
  * `checkout_sessions.expires_at` of a session held for a person: its failed payment's
- * subscription may have billed something newer. It blocks new Checkout until released
- * (set to 0) by hand.
+ * subscription may have billed something newer. It remains held until a paid link
+ * completes the session or support releases it (sets it to 0).
  */
 const HELD_SESSION = -1;
+// Blocks Checkout and paid linkage while failed-payment cleanup is in progress.
+const CLEANUP_SESSION = -2;
+
+const checkoutOnHold = () => new HttpError(409, "checkout_on_hold", "An earlier payment for this account needs to be checked before a new checkout can open.");
 
 /** Webhook proofs (deploy attempt, key and secret) this isolate has seen. */
 const provenWebhooks = new Set<string>();
@@ -632,22 +669,29 @@ export const routes: Route[] = [
       // refused, a paid one blocks until its webhook lands unless Stripe shows its
       // subscription ended, and expired ones are set aside. Two sessions never both charge.
       const db = c.env.DB;
-      const UNRESOLVED = `account_id = ? AND completed_at IS NULL AND (expires_at IS NULL OR expires_at > 0 OR expires_at = ${HELD_SESSION})`;
+      const UNRESOLVED = "account_id = ? AND completed_at IS NULL AND expires_at IS NOT 0";
       const unresolved = await db
         .prepare(`SELECT id, plan, price_id, url, success_url, cancel_url, expires_at FROM checkout_sessions WHERE ${UNRESOLVED} ORDER BY created_at DESC LIMIT 5`)
         .bind(account.id)
         .all<{ id: string; plan: PlanId; price_id: string; url: string | null; success_url: string | null; cancel_url: string | null; expires_at: number | null }>();
       for (const pending of unresolved.results) {
-        if (pending.expires_at === HELD_SESSION) {
-          throw new HttpError(409, "checkout_on_hold", "An earlier payment for this account needs a check by support before a new checkout can open.");
-        }
+        if (pending.expires_at !== null && pending.expires_at < 0) throw checkoutOnHold();
         const state = await fetchCheckoutSession(config, pending.id);
         // Paid, but the subscription it made has ended (e.g. an async payment failed): no
         // longer blocks a new purchase.
         const ended =
           state.status === "complete" && state.subscriptionId !== null && TERMINAL_STATUSES.has((await fetchSubscription(config, state.subscriptionId)).status);
         if (state.status === "expired" || ended) {
-          await db.prepare("UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL").bind(pending.id).run();
+          const expired = await db
+            .prepare("UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL AND expires_at IS ?")
+            .bind(pending.id, pending.expires_at)
+            .run();
+          if (expired.meta.changes !== 1) {
+            const current = await db.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ? AND completed_at IS NULL")
+              .bind(pending.id).first<number>("expires_at");
+            if (current !== null && current < 0) throw checkoutOnHold();
+            throw new HttpError(409, "checkout_pending", "An earlier checkout just changed. Try again.", { "Retry-After": "1" });
+          }
           continue;
         }
         if (state.status === "complete") {

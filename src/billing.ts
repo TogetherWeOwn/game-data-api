@@ -359,8 +359,27 @@ export interface SubscriptionState {
   customer: string;
   status: string;
   priceId: string | null;
+  itemId: string | null;
   /** The subscription's most recent invoice, when Stripe reports one. */
   latestInvoice?: string | null;
+}
+
+/** Reads the state of the exact invoice issued for a Checkout. */
+export async function checkoutInvoiceStatus(config: BillingConfig, invoice: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<string> {
+  const mode = requireMode(config);
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
+  if (!/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
+  try {
+    const response = await fetcher(`https://api.stripe.com/v1/invoices/${invoice}`, {
+      headers: { Authorization: `Bearer ${config.secretKey}` },
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+    const body = await response.json() as { id?: unknown; livemode?: unknown; status?: unknown } | null;
+    if (!response.ok || body?.id !== invoice || body.livemode !== (mode === "live") || typeof body.status !== "string") throw upstream();
+    return body.status;
+  } catch {
+    throw upstream();
+  }
 }
 
 /** Reads a subscription's current state from Stripe, in the key's mode. */
@@ -390,27 +409,26 @@ export async function fetchSubscription(
   if (typeof body !== "object" || body === null || body.livemode !== (mode === "live") || typeof body.customer !== "string" || typeof body.status !== "string") {
     throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
   }
-  const items = (body.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
+  const items = (body.items as { data?: { id?: unknown; price?: { id?: string } }[] } | undefined)?.data ?? [];
   const latest = typeof body.latest_invoice === "string" ? body.latest_invoice : (body.latest_invoice as { id?: unknown } | null | undefined)?.id;
   return {
     id: subscriptionId,
     customer: body.customer,
     status: body.status,
     priceId: items[0]?.price?.id ?? null,
+    itemId: typeof items[0]?.id === "string" ? items[0].id : null,
     latestInvoice: typeof latest === "string" ? latest : null,
   };
 }
 
 /**
- * Whether Stripe has collected payment for the subscription's current price: its latest
- * invoice is paid and bills that price. A plan change Stripe hasn't invoiced yet (say a
- * proration deferred to the next renewal) is not settled. Unreadable invoices are a 502,
- * so Stripe retries the event.
+ * The latest invoice must show a positive collection attributable to the current item
+ * and price. An unreadable invoice is a 502 so Stripe retries the event.
  */
 export async function priceSettled(config: BillingConfig, subscription: SubscriptionState, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
   const mode = requireMode(config);
   const invoice = subscription.latestInvoice;
-  if (!invoice || !subscription.priceId || !/^in_[A-Za-z0-9]+$/.test(invoice)) return false;
+  if (!invoice || !subscription.priceId || !subscription.itemId || !/^in_[A-Za-z0-9]+$/.test(invoice)) return false;
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
   const get = async (path: string): Promise<Record<string, unknown>> => {
     let body: Record<string, unknown> | null;
@@ -427,24 +445,58 @@ export async function priceSettled(config: BillingConfig, subscription: Subscrip
     if (typeof body !== "object" || body === null) throw upstream();
     return body;
   };
-  type Line = { id?: unknown; amount?: unknown; price?: { id?: unknown } | string | null; pricing?: { price_details?: { price?: unknown } } | null };
+  type Amount = { amount?: unknown };
+  type Line = {
+    id?: unknown;
+    amount?: unknown;
+    livemode?: boolean;
+    price?: { id?: unknown } | string | null;
+    pricing?: { price_details?: { price?: unknown } } | null;
+    subscription_item?: unknown;
+    parent?: { type?: string; subscription_item_details?: { subscription_item?: unknown; subscription?: unknown } } | null;
+    discount_amounts?: Amount[] | null;
+    pretax_credit_amounts?: Amount[] | null;
+  };
   type Lines = { data?: Line[]; has_more?: boolean };
-  // A charge for the current price; a credit line for it (a downgrade's proration) is not.
-  // Older API versions name the price on the line, newer ones under pricing.price_details.
-  const bills = (lines: Lines | undefined) =>
-    (lines?.data ?? []).some((line) => {
-      const price = typeof line.price === "string" ? line.price : (line.price?.id ?? line.pricing?.price_details?.price);
-      return price === subscription.priceId && typeof line.amount === "number" && line.amount > 0;
-    });
+  const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
+  const sumPositive = (amounts: Amount[]) => {
+    if (!Array.isArray(amounts)) throw upstream();
+    return amounts.reduce((sum, entry) => {
+      if (!integer(entry?.amount)) throw upstream();
+      return sum + Math.max(0, entry.amount);
+    }, 0);
+  };
   const body = await get(`invoices/${invoice}`);
-  // The invoice carries the mode; the line list (fetched below) carries it per line only.
-  if (body.livemode !== (mode === "live")) throw upstream();
-  if (body.status !== "paid") return false;
+  if (body.id !== invoice || body.livemode !== (mode === "live") || body.customer !== subscription.customer) throw upstream();
+  const paid = body.amount_paid;
+  const due = body.amount_due;
+  if (body.status !== "paid" || !integer(paid) || !integer(due) || due <= 0 || paid < due || body.amount_remaining !== 0) return false;
+
+  // Count discounts and credits once. Same-item, same-price credits offset its charge
+  // across all pages. The collected amount, capped at what was due, must exceed the
+  // other charges, taxes, shipping and prior debt to prove some of it covered the upgrade.
+  let net = 0;
+  const balance = body.starting_balance;
+  const shipping = body.amount_shipping;
+  let other = (integer(balance) ? Math.max(0, balance) : 0) + (integer(shipping) ? Math.max(0, shipping) : 0);
+  const taxes = (body.total_taxes ?? body.total_tax_amounts ?? []) as Amount[];
+  other += sumPositive(taxes);
   let lines = body.lines as Lines | undefined;
   for (let page = 0; page < 10; page++) {
-    if (bills(lines)) return true;
-    const last = lines?.data?.at(-1)?.id;
-    if (!lines?.has_more || typeof last !== "string") return false;
+    if (!Array.isArray(lines?.data) || typeof lines.has_more !== "boolean") throw upstream();
+    for (const line of lines.data) {
+      if (!integer(line.amount) || (line.livemode !== undefined && line.livemode !== (mode === "live"))) throw upstream();
+      const price = typeof line.price === "string" ? line.price : (line.price?.id ?? line.pricing?.price_details?.price);
+      const details = line.parent?.subscription_item_details;
+      const item = line.parent ? (line.parent.type === "subscription_item_details" ? details?.subscription_item : null) : line.subscription_item;
+      const credits = sumPositive(line.pretax_credit_amounts ?? line.discount_amounts ?? []);
+      const amount = line.amount > 0 ? Math.max(0, line.amount - credits) : line.amount;
+      if (item === subscription.itemId && price === subscription.priceId && (!details?.subscription || details.subscription === subscription.id)) net += amount;
+      else other += Math.max(0, amount);
+    }
+    if (!lines.has_more) return net > 0 && due > other;
+    const last = lines.data.at(-1)?.id;
+    if (typeof last !== "string") throw upstream();
     lines = (await get(`invoices/${invoice}/lines?limit=100&starting_after=${encodeURIComponent(last)}`)) as Lines;
   }
   return false;
@@ -466,12 +518,12 @@ export async function endUnpaidSubscription(
   subscriptionId: string,
   checkoutInvoice: string | null,
   fetcher: typeof fetch = stripeHttp.fetch,
-  /** Runs just before the cancel (the caller holds the session for a person meanwhile). */
-  beforeCancel: () => Promise<void> = async () => {},
+  /** Reserves the Checkout for cleanup before the first destructive Stripe call. */
+  reserveCleanup: () => Promise<boolean> = async () => true,
 ): Promise<"paid" | "ended" | "reconcile"> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
-  const call = async (path: string, method: "GET" | "POST" | "DELETE") => {
+  const call = async (path: string, method: "POST" | "DELETE") => {
     try {
       const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
         method,
@@ -491,18 +543,17 @@ export async function endUnpaidSubscription(
   const invoice = checkoutInvoice;
   if (!invoice || !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
   const before = await fetchSubscription(config, subscriptionId, fetcher);
+  const status = () => checkoutInvoiceStatus(config, invoice, fetcher);
+  if ((await status()) === "paid") return "paid";
   // Already ended (say by an earlier delivery whose final read failed): safe to release only
   // if nothing newer was billed before it ended.
   if (TERMINAL_STATUSES.has(before.status)) return before.latestInvoice === invoice ? "ended" : "reconcile";
-  const status = async () => {
-    const current = await call(`invoices/${invoice}`, "GET");
-    if (!current.ok) throw upstream();
-    return current.body?.status;
-  };
-  if ((await status()) === "paid") return "paid";
   // Newer billing activity on a subscription no account holds (say a price change made a
   // proration invoice): canceling could undo something else, so leave it for a person.
-  if (before.latestInvoice && before.latestInvoice !== invoice) return "reconcile";
+  if (before.latestInvoice !== invoice || !(await reserveCleanup())) return "reconcile";
+  const preVoid = await fetchSubscription(config, subscriptionId, fetcher);
+  if (preVoid.latestInvoice !== invoice || preVoid.status !== before.status || preVoid.priceId !== before.priceId ||
+      preVoid.itemId !== before.itemId || preVoid.customer !== before.customer) return "reconcile";
   if (!(await call(`invoices/${invoice}/void`, "POST")).ok) {
     const now = await status();
     if (now === "paid") return "paid";
@@ -511,18 +562,19 @@ export async function endUnpaidSubscription(
   // Billing can move while the void runs (say a proration invoice paid meanwhile): cancel
   // only a subscription that still shows exactly what was checked above.
   const after = await fetchSubscription(config, subscriptionId, fetcher);
-  if (TERMINAL_STATUSES.has(after.status)) return after.latestInvoice === invoice ? "ended" : "reconcile";
+  if (after.latestInvoice !== invoice || after.priceId !== before.priceId || after.itemId !== before.itemId ||
+      after.customer !== before.customer) return "reconcile";
+  if (TERMINAL_STATUSES.has(after.status)) return "ended";
   // Voiding a subscription's first invoice can make Stripe mark it active; with the same
   // (now void) invoice still the latest and the same price, nothing else happened.
   const sameStatus = after.status === before.status || after.status === "active";
-  if (after.latestInvoice !== invoice || !sameStatus || after.priceId !== before.priceId) return "reconcile";
-  await beforeCancel();
+  if (!sameStatus) return "reconcile";
   await call(`subscriptions/${subscriptionId}`, "DELETE");
   const ended = await fetchSubscription(config, subscriptionId, fetcher);
   if (!TERMINAL_STATUSES.has(ended.status)) throw upstream();
   // Stripe has no conditional cancel: a newer invoice made between the read above and the
   // cancel (say a paid proration) can only be caught here, and is left for a person.
-  if (ended.latestInvoice !== invoice || ended.priceId !== before.priceId) return "reconcile";
+  if (ended.latestInvoice !== invoice || ended.priceId !== before.priceId || ended.itemId !== before.itemId) return "reconcile";
   return "ended";
 }
 

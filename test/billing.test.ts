@@ -111,7 +111,7 @@ describe("billing changes", () => {
   });
 
   it("derives access from the subscription's current state", () => {
-    const sub = (status: string, priceId: string | null = "price_s") => ({ id: "sub_1", customer: "cus_1", status, priceId });
+    const sub = (status: string, priceId: string | null = "price_s") => ({ id: "sub_1", customer: "cus_1", status, priceId, itemId: "si_1" });
     expect(accessFor(config, sub("active"))).toEqual({ plan: "starter", ended: false });
     expect(accessFor(config, sub("trialing", "price_p"))).toEqual({ plan: "pro", ended: false });
     expect(accessFor(config, sub("past_due"))).toEqual({ plan: "starter", ended: false });
@@ -126,8 +126,8 @@ describe("billing changes", () => {
   });
 
   it("reads subscriptions from Stripe in test mode only", async () => {
-    const ok = (async () => Response.json({ id: "sub_1", customer: "cus_1", status: "active", livemode: false, items: { data: [{ price: { id: "price_s" } }] } })) as unknown as typeof fetch;
-    expect(await fetchSubscription(config, "sub_1", ok)).toEqual({ id: "sub_1", customer: "cus_1", status: "active", priceId: "price_s", latestInvoice: null });
+    const ok = (async () => Response.json({ id: "sub_1", customer: "cus_1", status: "active", livemode: false, items: { data: [{ id: "si_1", price: { id: "price_s" } }] } })) as unknown as typeof fetch;
+    expect(await fetchSubscription(config, "sub_1", ok)).toEqual({ id: "sub_1", customer: "cus_1", status: "active", priceId: "price_s", itemId: "si_1", latestInvoice: null });
     const bare = (async () => Response.json({ customer: "cus_1", status: "active", livemode: false })) as unknown as typeof fetch;
     expect((await fetchSubscription(config, "sub_1", bare)).priceId).toBeNull();
     await expect(fetchSubscription({ ...config, secretKey: undefined }, "sub_1", ok)).rejects.toMatchObject({ code: "billing_unavailable" });
@@ -220,8 +220,26 @@ describe("POST /v1/billing/webhook", () => {
   const subscriptions = new Map<string, { customer: string; status: string; price: string; invoice?: string }>();
   /** Invoices by id: "open", "paid" or "void". */
   const invoices = new Map<string, string>();
+  const invoiceCollections = new Map<string, number>();
   /** Each invoice's lines: price and amount (negative for a credit). Past the first, Stripe pages them. */
-  const invoiceLines = new Map<string, { price: string; amount: number }[]>();
+  const invoiceLines = new Map<string, { price: string; amount: number; item?: string; credit?: number; legacy?: boolean }[]>();
+  const itemFor = (subscription: string) => `si_${subscription.slice(4)}`;
+  const invoiceOwner = (invoice: string) => [...subscriptions].find(([, sub]) => sub.invoice === invoice);
+  const invoiceLineData = (invoice: string) => {
+    const subscription = invoiceOwner(invoice)?.[0] ?? "";
+    return (invoiceLines.get(invoice) ?? []).map(({ price, amount, item = itemFor(subscription), credit = 0, legacy }, i) => ({
+      id: `il_${i}`,
+      amount,
+      livemode: false,
+      ...(legacy
+        ? { price: { id: price }, subscription_item: item, discount_amounts: [{ amount: credit }] }
+        : {
+            pricing: { price_details: { price } },
+            parent: { type: "subscription_item_details", subscription_item_details: { subscription_item: item, subscription } },
+            pretax_credit_amounts: [{ amount: credit }],
+          }),
+    }));
+  };
   /** Stripe's copy of Checkout sessions: the subscription and customer each one made. */
   const stripeSessions = new Map<string, { subscription: string; customer: string; invoice?: string }>();
   const realFetch = stripeHttp.fetch;
@@ -230,7 +248,7 @@ describe("POST /v1/billing/webhook", () => {
       const url = String(input);
       const linePage = /\/invoices\/(in_[A-Za-z0-9]+)\/lines\?limit=100&starting_after=([^&]+)$/.exec(url);
       if (linePage) {
-        const all = (invoiceLines.get(linePage[1]) ?? []).map((line, i) => ({ id: `il_${i}`, object: "line_item", livemode: false, ...line, price: { id: line.price } }));
+        const all = invoiceLineData(linePage[1]);
         const from = all.findIndex((line) => line.id === linePage[2]) + 1;
         return Response.json({ object: "list", has_more: false, data: all.slice(from) });
       }
@@ -242,9 +260,14 @@ describe("POST /v1/billing/webhook", () => {
           if (status !== "open") return Response.json({ error: { message: "Invoice can't be voided" } }, { status: 400 });
           invoices.set(invoice[1], "void");
         }
-        const all = (invoiceLines.get(invoice[1]) ?? []).map((line, i) => ({ id: `il_${i}`, ...line, price: { id: line.price } }));
+        const all = invoiceLineData(invoice[1]);
         const lines = { object: "list", has_more: all.length > 1, data: all.slice(0, 1) };
-        return Response.json({ id: invoice[1], object: "invoice", livemode: false, status: invoices.get(invoice[1]), lines });
+        const collected = invoiceCollections.get(invoice[1]) ?? Math.max(0, all.reduce((sum, line) => sum + line.amount, 0));
+        return Response.json({
+          id: invoice[1], object: "invoice", livemode: false, status: invoices.get(invoice[1]), lines,
+          customer: invoiceOwner(invoice[1])?.[1].customer,
+          amount_due: collected, amount_paid: collected, amount_remaining: 0,
+        });
       }
       const checkout = /\/checkout\/sessions\/([^/]+)$/.exec(url);
       if (checkout) {
@@ -256,7 +279,7 @@ describe("POST /v1/billing/webhook", () => {
       const sub = subscriptions.get(id);
       if (!sub) return Response.json({ error: { message: "No such subscription" } }, { status: 404 });
       if (init?.method === "DELETE") sub.status = "canceled";
-      return Response.json({ id, object: "subscription", livemode: false, customer: sub.customer, status: sub.status, latest_invoice: sub.invoice ?? null, items: { data: [{ price: { id: sub.price } }] } });
+      return Response.json({ id, object: "subscription", livemode: false, customer: sub.customer, status: sub.status, latest_invoice: sub.invoice ?? null, items: { data: [{ id: itemFor(id), price: { id: sub.price } }] } });
     }) as typeof fetch;
   });
   afterAll(() => {
@@ -468,6 +491,76 @@ describe("POST /v1/billing/webhook", () => {
     expect(invoices.get("in_proration1")).toBe("open");
   });
 
+  it("keeps a failed Checkout on hold when a late paid event cannot link it, then completes it with a successful link", async () => {
+    const created = await createAccount();
+    const ids = stripeSub("past_due", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    const failed = paymentFailed(sessionId, ids);
+    payFor(ids.subscription, "price_test_starter");
+    expect(await (await sendEvent(failed)).json()).toMatchObject({ reason: "needs_reconciliation" });
+    invoices.set(stripeSessions.get(sessionId)!.invoice!, "paid");
+    const paid = () => evt("checkout.session.async_payment_succeeded", {
+      id: sessionId, mode: "subscription", payment_status: "paid", ...ids,
+    });
+    await env.DB.prepare("UPDATE accounts SET stripe_customer_id = 'cus_different' WHERE id = ?").bind(created.accountId).run();
+    const sessionState = () => env.DB.prepare("SELECT completed_at, expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first();
+    expect(await (await sendEvent(paid())).json()).toEqual({ received: true, applied: false });
+    expect(await sessionState()).toEqual({ completed_at: null, expires_at: -1 });
+    await proveWebhook();
+    expect(await checkoutError(created.key)).toBe("checkout_on_hold");
+
+    await env.DB.prepare("UPDATE accounts SET stripe_customer_id = ? WHERE id = ?").bind(ids.customer, created.accountId).run();
+    expect(await (await sendEvent(paid())).json()).toEqual({ received: true, applied: true });
+    expect(await sessionState()).toEqual({ completed_at: expect.any(String), expires_at: -1 });
+    expect(await account(created.accountId)).toMatchObject({ plan: "starter", billing: { subscriptionActive: true } });
+  });
+
+  it.each([null, 1_800_000_000])("preserves a concurrent hold when replacing a Checkout with expiry %s", async (expiry) => {
+    const created = await createAccount();
+    const ids = stripeSub("canceled", "price_test_pro");
+    const sessionId = await session(created.accountId);
+    await env.DB.prepare("UPDATE checkout_sessions SET expires_at = ? WHERE id = ?").bind(expiry, sessionId).run();
+    stripeSessions.set(sessionId, ids);
+    await proveWebhook();
+    const realFake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method).not.toBe("POST");
+      if (String(input).endsWith(`/subscriptions/${ids.subscription}`)) {
+        await env.DB.prepare("UPDATE checkout_sessions SET expires_at = -1 WHERE id = ?").bind(sessionId).run();
+      }
+      return realFake(input, init);
+    }) as typeof fetch;
+    try {
+      expect(await checkoutError(created.key)).toBe("checkout_on_hold");
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
+    expect(await env.DB.prepare("SELECT expires_at, completed_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first())
+      .toEqual({ expires_at: -1, completed_at: null });
+  });
+
+  it("reconciles without voiding when the subscription changes during the invoice lookup", async () => {
+    const created = await createAccount();
+    const ids = stripeSub("past_due", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    const failed = paymentFailed(sessionId, ids);
+    const original = stripeSessions.get(sessionId)?.invoice;
+    const realFake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await realFake(input, init);
+      if (String(input).endsWith(`/invoices/${original}`)) payFor(ids.subscription, "price_test_pro");
+      return response;
+    }) as typeof fetch;
+    try {
+      expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
+    expect(invoices.get(original!)).toBe("open");
+    expect(subscriptions.get(ids.subscription)?.status).toBe("active");
+    expect(await env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first("expires_at")).toBe(-1);
+  });
+
   it("still cancels when voiding the failed Checkout's first invoice makes Stripe mark it active", async () => {
     const created = await createAccount();
     const ids = stripeSub("past_due", "price_test_starter");
@@ -493,12 +586,16 @@ describe("POST /v1/billing/webhook", () => {
     const ids = stripeSub("past_due", "price_test_starter");
     const sessionId = await session(created.accountId, "starter");
     const failed = paymentFailed(sessionId, ids);
+    const paid = evt("checkout.session.async_payment_succeeded", {
+      id: sessionId, mode: "subscription", payment_status: "paid", ...ids,
+    });
     const realFake = stripeHttp.fetch;
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/void")) {
         // A proration invoice is created and paid during the void call.
         invoices.set("in_racepaid1", "paid");
         subscriptions.set(ids.subscription, { ...subscriptions.get(ids.subscription)!, status: "active", invoice: "in_racepaid1" });
+        expect((await sendEvent(paid)).status).toBe(503);
       }
       return realFake(input, init);
     }) as typeof fetch;
@@ -508,6 +605,9 @@ describe("POST /v1/billing/webhook", () => {
       stripeHttp.fetch = realFake;
     }
     expect(subscriptions.get(ids.subscription)?.status).toBe("active");
+    expect(await (await sendEvent(paid)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
+    expect(await env.DB.prepare("SELECT expires_at, completed_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first())
+      .toEqual({ expires_at: -1, completed_at: null });
   });
 
   it("leaves a canceled Checkout subscription for a person when a newer invoice landed just before the cancel", async () => {
@@ -702,6 +802,35 @@ describe("POST /v1/billing/webhook", () => {
     expect((await account(created.accountId)).plan).toBe("pro");
   });
 
+  it.each([
+    ["a paid invoice with zero collection", 0, [{ price: "price_test_pro", amount: 4_000 }]],
+    ["the right price on another item", 4_000, [{ price: "price_test_pro", amount: 4_000, item: "si_other" }]],
+    ["a matching credit on a later page", 1_000, [
+      { price: "price_test_pro", amount: 4_000 },
+      { price: "price_test_pro", amount: -4_000, legacy: true },
+      { price: "price_other", amount: 1_000 },
+    ]],
+    ["a fully discounted matching line", 1_000, [
+      { price: "price_test_pro", amount: 4_000, credit: 4_000 },
+      { price: "price_other", amount: 1_000 },
+    ]],
+    ["payment that could all cover an unrelated charge", 1_000, [
+      { price: "price_test_pro", amount: 4_000 },
+      { price: "price_other", amount: 1_000 },
+      { price: "price_other", amount: -4_000 },
+    ]],
+  ] as const)("keeps the previous plan for %s", async (_reason, collected, lines) => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_starter");
+    await sendEvent(completed(await session(created.accountId, "starter"), customer, subscription));
+    payFor(subscription, "price_test_pro");
+    const invoice = subscriptions.get(subscription)!.invoice!;
+    invoiceLines.set(invoice, [...lines]);
+    invoiceCollections.set(invoice, collected);
+    expect((await sendEvent(subEvent("customer.subscription.updated", subscription))).status).toBe(200);
+    expect((await account(created.accountId)).plan).toBe("starter");
+  });
+
   it("refuses an admin plan edit on an account its Stripe subscription bills, but allows other edits", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_test_pro");
@@ -781,8 +910,8 @@ describe("POST /v1/billing/webhook", () => {
     } finally {
       stripeHttp.fetch = realFake;
     }
-    // The cancel may or may not have happened: the session stays held (-1) meanwhile.
-    expect(await env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first("expires_at")).toBe(-1);
+    // The cancel may or may not have happened: cleanup still reserves the session.
+    expect(await env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first("expires_at")).toBe(-2);
     // Held by an account (linked elsewhere): left to its own subscription events, and the
     // held session stays held.
     await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = ? WHERE id = ?").bind(subscription, created.accountId).run();
