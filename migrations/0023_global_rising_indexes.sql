@@ -3,4 +3,4 @@
 CREATE INDEX global_blend_rising_24h ON global_blend (at, (score - score_24h) DESC, rank) WHERE score > score_24h;
 CREATE INDEX global_blend_rising_7d ON global_blend (at, (score - score_7d) DESC, rank) WHERE score > score_7d;
 
-INSERT INTO schema_version (version) VALUES (22);
+INSERT INTO schema_version (version) VALUES (23);
