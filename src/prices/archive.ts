@@ -3,6 +3,7 @@ import { DAY_MS, sha256Hex, utcDay } from "./engine";
 import type { FetchStep, SourceRoute } from "./types";
 
 const PAGE = 5_000;
+const COMPLETED_PREFIX = "history/_complete/";
 
 interface SnapshotRow {
   product_id: string;
@@ -15,9 +16,40 @@ export function archivePrefix(store: string, day: string): string {
   return `history/${store}/${day.replaceAll("-", "/")}/`;
 }
 
-/** Written last: its presence means the day is fully archived. */
-export function archiveMarkerKey(store: string, day: string): string {
+export function legacyArchiveMarkerKey(store: string, day: string): string {
   return `${archivePrefix(store, day)}_complete.json`;
+}
+
+/** Only completion markers live here, ordered by day so one listing covers all stores. */
+export function archiveMarkerKey(store: string, day: string): string {
+  return `${COMPLETED_PREFIX}${day}/${store}.json`;
+}
+
+export async function listArchiveMarkers(bucket: R2Bucket, oldestDay: string): Promise<Set<string>> {
+  const keys = new Set<string>();
+  let page = await bucket.list({ prefix: COMPLETED_PREFIX, startAfter: `${COMPLETED_PREFIX}${oldestDay}/` });
+  for (;;) {
+    for (const { key } of page.objects) keys.add(key);
+    if (!page.truncated) return keys;
+    page = await bucket.list({ prefix: COMPLETED_PREFIX, cursor: page.cursor });
+  }
+}
+
+interface ArchiveTotals {
+  parts: number;
+  rows: number;
+}
+
+const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
+
+/** Reuse durable proof from the old layout, including an export interrupted between marker writes. */
+export async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<ArchiveTotals | null> {
+  const marker = await bucket.get(legacyArchiveMarkerKey(store, day));
+  if (marker === null) return null;
+  const body = await marker.text();
+  const { parts, rows } = JSON.parse(body) as ArchiveTotals;
+  await bucket.put(archiveMarkerKey(store, day), body, JSON_METADATA);
+  return { parts, rows };
 }
 
 interface DailyConfirmation {
@@ -61,11 +93,14 @@ export async function archiveConfirmation(
  * arrive independently of the changes export. D1 is the source of truth for changes. This
  * read-only keyset scan avoids an observed_at index, which would double writes per change.
  */
-export async function archiveDay(env: WorkerEnv, store: string, day: string): Promise<{ parts: number; rows: number }> {
+export async function archiveDay(env: WorkerEnv, store: string, day: string): Promise<ArchiveTotals> {
   const start = Date.parse(`${day}T00:00:00Z`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(start) || utcDay(start) !== day) {
     throw new Error(`Invalid archive day ${day}`);
   }
+  const completed = await promoteArchiveMarker(env.DATA, store, day);
+  if (completed !== null) return completed;
+
   const prefix = archivePrefix(store, day);
   let cursor: [string, string, number] = ["", "", 0];
   let parts = 0;
@@ -95,9 +130,10 @@ export async function archiveDay(env: WorkerEnv, store: string, day: string): Pr
     const last = page.results[page.results.length - 1];
     cursor = [last.product_id, last.region, last.observed_at];
   }
-  await env.DATA.put(archiveMarkerKey(store, day), JSON.stringify({ store, day, parts, rows }), {
-    httpMetadata: { contentType: "application/json" },
-  });
+  const marker = JSON.stringify({ store, day, parts, rows });
+  // Both markers follow the last successful part write. The legacy key also serves older Workers.
+  await env.DATA.put(legacyArchiveMarkerKey(store, day), marker, JSON_METADATA);
+  await env.DATA.put(archiveMarkerKey(store, day), marker, JSON_METADATA);
   console.log({ event: "price_archive_done", store, day, parts, rows });
   return { parts, rows };
 }
