@@ -610,6 +610,64 @@ describe("seed", () => {
 });
 
 describe("applyOffers", () => {
+  it("only checks overlapping confirmations per product when another unit has a newer read", async () => {
+    const offers: PricedOffer[] = Array.from({ length: 100 }, (_, index) => ({
+      productId: String(7_400_000 + index),
+      status: "priced",
+      currency: "USD",
+      initialMinor: 2000,
+      finalMinor: 2000,
+      discountPercent: 0,
+    }));
+    const snapshotReads: number[] = [];
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target);
+        if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
+        return async (statements: D1PreparedStatement[]) => {
+          const results = await target.batch(statements);
+          snapshotReads.push(results[0].meta.rows_read ?? 0);
+          return results;
+        };
+      },
+    });
+    const input = {
+      region: "us",
+      checkKey: "bucket:overlap-test",
+      offers,
+      unconfirmedIds: [],
+      rawResponses: [],
+      bodyHash: "overlap-test",
+      fetchedAt: t0,
+    };
+    const hotKey = "bucket:overlap-hot";
+    await applyOffers(env, steamAdapter, input);
+    await applyOffers(env, steamAdapter, {
+      ...input, checkKey: hotKey, offers: [], confirmedIds: [offers[0].productId], fetchedAt: t0 + 2,
+    });
+    const overlapping = {
+      ...input,
+      offers: offers.map((offer) => ({ ...offer, finalMinor: 1000, discountPercent: 50 })),
+      crossCheckKeys: () => [hotKey],
+    };
+    const late = await applyOffers(env, steamAdapter, { ...overlapping, fetchedAt: t0 + 1 });
+    expect(late.changedProductIds).toEqual(offers.slice(1).map((offer) => offer.productId));
+
+    const later = await applyOffers({ ...env, DB: db }, steamAdapter, {
+      ...overlapping, offers, fetchedAt: t0 + 3,
+    });
+    expect(later.changedProductIds).toEqual(offers.slice(1).map((offer) => offer.productId));
+    // Both groups resolve against the same primary-key rows, but the expired overlap
+    // should add only one check-key lookup across all 100 products.
+    const repeat = await applyOffers({ ...env, DB: db }, steamAdapter, { ...input, fetchedAt: t0 + 4 });
+    expect(repeat.changes).toBe(0);
+    const noOverlap = await applyOffers({ ...env, DB: db }, steamAdapter, {
+      ...input, fetchedAt: t0 + 5, crossCheckKeys: () => [hotKey],
+    });
+    expect(noOverlap.changes).toBe(0);
+    expect(snapshotReads[2] - snapshotReads[1]).toBeLessThan(10);
+  });
+
   it("writes a large read with a bounded statement count and keeps the first change for a repeated ID", async () => {
     const offers: PricedOffer[] = Array.from({ length: 251 }, (_, index) => ({
       productId: String(7_500_000 + index),
