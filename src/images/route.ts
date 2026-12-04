@@ -1,10 +1,8 @@
 import { HttpError } from "../http";
 import type { BaseContext, Route } from "../routes";
-import { igdbImagePath, isIgdbImageId, isIgdbImageSize } from "./model";
+import { IMAGE_CLIENT_CACHE_CONTROL, igdbImagePath, isIgdbImageId, isIgdbImageSize } from "./model";
 import { imageObjectKey, imageResponse } from "./mirror";
 import { verifySignedImageUrl } from "./signing";
-
-export const IMAGE_CLIENT_CACHE_CONTROL = "private, no-store";
 
 const imageNotFound = () => new HttpError(404, "image_not_found", "IGDB image not found");
 

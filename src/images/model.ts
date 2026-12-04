@@ -1,3 +1,5 @@
+export const IMAGE_CLIENT_CACHE_CONTROL = "private, no-store";
+
 export const IGDB_IMAGE_SIZES = [
   "t_thumb", "t_cover_small", "t_cover_big", "t_screenshot_med", "t_720p", "t_1080p",
 ] as const;

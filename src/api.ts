@@ -1,3 +1,4 @@
+import { apiErrorDoc } from "./api-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
 import { version } from "../package.json";
@@ -128,7 +129,7 @@ async function health(c: BaseContext): Promise<Response> {
       .prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")
       .first<number>("version");
     if (schemaVersion === null) {
-      return errorResponse(503, "schema_unavailable", "Database schema is unavailable", {}, c.requestId);
+      return errorResponse(503, "schema_unavailable", "Database schema is unavailable", {}, c.requestId, c.url.origin + apiErrorDoc("schema_unavailable"));
     }
     const [catalog, igdbDump, prices, billing] = await Promise.all([
       catalogHealth(c.env),
@@ -138,7 +139,7 @@ async function health(c: BaseContext): Promise<Response> {
     ]);
     return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing });
   } catch {
-    return errorResponse(503, "database_unavailable", "Database health check failed", {}, c.requestId);
+    return errorResponse(503, "database_unavailable", "Database health check failed", {}, c.requestId, c.url.origin + apiErrorDoc("database_unavailable"));
   }
 }
 

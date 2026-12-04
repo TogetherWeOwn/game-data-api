@@ -1,4 +1,5 @@
 import { Admission, type AdmissionResult } from "./admission";
+import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { billingConfig, checkoutEnabled } from "./billing";
 import type { WorkerEnv } from "./env";
@@ -124,7 +125,7 @@ interface PublicError {
   status: number;
   code: string;
   message: string;
-  help?: string;
+  help: string;
 }
 
 /** Revoked and expired keys, from either the key cache or the limiter. */
@@ -171,7 +172,7 @@ export function denyError(
           (upgrade
             ? `${retry}, or ${dashboardUpgrade ? "upgrade" : "contact us to move"} to ${upgrade.name} for ${count.format(upgrade.requestsPerMinute)} a minute.`
             : `${retry}.`),
-        help: upgrade ? (dashboardUpgrade ? `${origin}/pricing` : `${origin}/contact`) : planKnown ? undefined : `${origin}/pricing`,
+        help: upgrade ? (dashboardUpgrade ? `${origin}/pricing` : `${origin}/contact`) : planKnown ? origin + apiErrorDoc("rate_limited") : `${origin}/pricing`,
       };
     }
     case "quota_exceeded": {
@@ -215,7 +216,7 @@ function publicError(error: HttpError, self: SelfService): PublicError {
     case "entitlement_required":
       return { status, code, message, help: `${self.origin}/docs#data` };
     default:
-      return { status, code, message };
+      return { status, code, message, help: self.origin + apiErrorDoc(code) };
   }
 }
 
@@ -253,13 +254,13 @@ function withHeaders(response: Response, headers: Record<string, string>): Respo
   return mutable;
 }
 
-function toErrorResponse(error: unknown, requestId: string, self?: SelfService): Response {
+function toErrorResponse(error: unknown, requestId: string, origin: string, self?: SelfService): Response {
   if (error instanceof HttpError) {
-    if (!self) return errorResponse(error.status, error.code, error.message, error.headers, requestId);
+    if (!self) return errorResponse(error.status, error.code, error.message, error.headers, requestId, origin + apiErrorDoc(error.code));
     const { message, help } = publicError(error, self);
     return errorResponse(error.status, error.code, message, error.headers, requestId, help);
   }
-  return errorResponse(500, "internal_error", "Something went wrong on our side", {}, requestId);
+  return errorResponse(500, "internal_error", "Something went wrong on our side", {}, requestId, origin + apiErrorDoc("internal_error"));
 }
 
 async function requireAdmin(request: Request, env: WorkerEnv): Promise<void> {
@@ -307,16 +308,16 @@ export class Router {
       try {
         names.forEach((name, i) => (params[name] = decodeURIComponent(match[i + 1])));
       } catch {
-        return errorResponse(400, "invalid_path", "The URL path is not valid percent-encoding", {}, requestId);
+        return errorResponse(400, "invalid_path", "The URL path is not valid percent-encoding", {}, requestId, url.origin + apiErrorDoc("invalid_path"));
       }
       matched = { route, params };
       break;
     }
     if (!matched) {
       if (allowed.length) {
-        return errorResponse(405, "method_not_allowed", `Use ${allowed.join(", ")}`, { Allow: allowed.join(", ") }, requestId);
+        return errorResponse(405, "method_not_allowed", `Use ${allowed.join(", ")}`, { Allow: allowed.join(", ") }, requestId, url.origin + apiErrorDoc("method_not_allowed"));
       }
-      return errorResponse(404, "not_found", "Route not found", {}, requestId);
+      return errorResponse(404, "not_found", "Route not found", {}, requestId, url.origin + apiErrorDoc("not_found"));
     }
 
     const { route, params } = matched;
@@ -326,7 +327,7 @@ export class Router {
         if (route.auth === "admin") await requireAdmin(request, env);
         return await route.handler(base);
       } catch (error) {
-        return toErrorResponse(error, requestId);
+        return toErrorResponse(error, requestId, url.origin);
       }
     }
     return this.handleKeyRoute(route, base);
@@ -340,7 +341,7 @@ export class Router {
       principal = await resolverFor(env).authenticate(request, env.KEY_ENV, () => gateKeyLookup(request, env));
     } catch (error) {
       // Unauthenticated: nothing to meter against.
-      return toErrorResponse(error, requestId, selfServiceFor(env, base.url.origin));
+      return toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }
 
     const colo = String((request as Request & { cf?: { colo?: string } }).cf?.colo ?? "");
@@ -373,7 +374,7 @@ export class Router {
       }
     } catch (error) {
       const overheadMs = performance.now() - started;
-      const response = error instanceof HttpError ? toErrorResponse(error, requestId, selfServiceFor(env, base.url.origin)) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId);
+      const response = error instanceof HttpError ? toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin)) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId, base.url.origin);
       meter(env.METERING, { ...event, outcome: outcomeFor(response.status), status: response.status, overheadMs, billable: false });
       return response;
     }
@@ -394,7 +395,7 @@ export class Router {
     try {
       response = await route.handler({ ...base, principal });
     } catch (error) {
-      response = toErrorResponse(error, requestId, selfServiceFor(env, base.url.origin));
+      response = toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }
     meter(env.METERING, {
       ...event,

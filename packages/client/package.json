@@ -1,0 +1,17 @@
+{
+  "name": "@togetherweown/game-data-client",
+  "version": "0.1.0",
+  "description": "Typed fetch client for the Game Data API",
+  "type": "module",
+  "files": ["dist"],
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "prepack": "npm --prefix ../.. run build:client"
+  }
+}
