@@ -1,5 +1,5 @@
 import { igdbAttribution } from "../catalog/attribution";
-import type { WorkerEnv } from "../env";
+import type { D1Reader } from "../env";
 import { adapterFor } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
 import { currentPricesRead, type ProductPrice } from "../prices/read";
@@ -24,7 +24,7 @@ const BATCH_STATEMENTS = 32;
  * the regions read are `region`, else the listings' own regions, else all the store prices.
  */
 export async function readOffers(
-  env: WorkerEnv,
+  env: { DB: D1Reader },
   listings: readonly Listing[],
   region: string | null,
   now: number,
@@ -151,7 +151,7 @@ const MAX_MERGE_HOPS = 32;
  * game (at any depth) count as its own. Each step is an index lookup: games PK going up the
  * chain, games_merged_into coming down, game_external_ids_game for the mappings.
  */
-export async function resolveGames(db: D1Database, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
+export async function resolveGames(db: D1Reader, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
   // Aliases of one game resolve to the same terminal id, whose mappings are read once.
   const chain = `WITH RECURSIVE chain(requested, id, hops) AS (
        SELECT value, value, 0 FROM json_each(?1)
@@ -218,7 +218,7 @@ export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[
 }
 
 /** Prices for every resolved game in one pass: all their store products read together. */
-export async function pricesForGames(env: WorkerEnv, games: readonly ResolvedGame[], region: string | null, now: number, windows = true) {
+export async function pricesForGames(env: { DB: D1Reader }, games: readonly ResolvedGame[], region: string | null, now: number, windows = true) {
   const offers = await readOffers(env, games.flatMap((game) => game.listings), region, now, windows);
   return games.map((game) => gamePrices(game, offers));
 }

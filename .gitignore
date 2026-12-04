@@ -6,3 +6,5 @@ node_modules/
 dist/
 coverage/
 packages/client/src/generated/
+
+/scripts/dw-codemode/snapshot.json

@@ -104,7 +104,26 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB
     INGEST_KEY_FIREFLOWER, INGEST_KEY_PLAYSUM, INGEST_KEY_ROCKSTAR, INGEST_KEY_ZAPAGAMES}
   | with_entries(select(.value != null and .value != ""))' > "$secrets_file"
 
+sdk_dir="${RUNNER_TEMP:?RUNNER_TEMP is not set}/sdk"
+sdk_filename="togetherweown-game-data-client-$(node -p "require('./packages/client/package.json').version").tgz"
+sdk_revision="$(cd "$sdk_dir" && sha256sum "$sdk_filename" openapi.json | cmp - SHA256SUMS && sha256sum SHA256SUMS | cut -d ' ' -f 1)"
+sdk_bucket="$(jq -er --arg env "$env_name" '.env[$env].r2_buckets[] | select(.binding == "DATA") | .bucket_name' wrangler.jsonc)"
+for file in "$sdk_filename" openapi.json SHA256SUMS; do
+  require_current_main
+  npx --no-install wrangler r2 object put "$sdk_bucket/sdk/$sdk_revision/$file" --env "$env_name" --remote --file "$sdk_dir/$file"
+done
+require_current_main
+for queue in "game-data-api-$env_name-alerts" "game-data-api-$env_name-altdlq"; do
+  if ! info="$(npx --no-install wrangler queues info "$queue" --env "$env_name" 2>&1)"; then
+    if [[ "$info" != *"Queue \"$queue\" does not exist."* ]]; then
+      printf '%s\n' "$info" >&2
+      exit 1
+    fi
+    require_current_main
+    npx --no-install wrangler queues create "$queue" --env "$env_name"
+  fi
+done
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision"

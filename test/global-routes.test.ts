@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
 import { snapshotWrites } from "../src/global/blend";
+import { rankOfApps } from "../src/global/read";
+import { RANK_FRESH_MS } from "../src/global/sampler";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { admin, call, createAccount, migrate } from "./helpers";
 
@@ -41,7 +43,8 @@ beforeAll(async () => {
     env.DB.prepare("INSERT INTO global_rank_day (day, appid, rank) VALUES (?, 730, 5), (?, 730, 1)").bind(dayAgo(1), dayAgo(7)),
     env.DB.prepare(`INSERT INTO global_chart (chart, period, rank, appid, last_week_rank, fetched_at) VALUES
       ('steam-most-played', ?1, 1, 730, 2, ?2), ('steam-most-played', ?1, 2, 570, NULL, ?2),
-      ('steam-most-played', ?3, 1, 570, NULL, ?2)`).bind(today, now, dayAgo(1)),
+      ('steam-most-played', ?3, 1, 570, NULL, ?2),
+      ('steam-top-sellers', ?3, 1, 730, NULL, ?2)`).bind(today, now, dayAgo(1)),
     env.DB.prepare("INSERT INTO global_igdb_popularity VALUES (1942, 2, 0.25, 7, ?)").bind(now),
   ]);
 });
@@ -98,10 +101,16 @@ it("returns a game's rank and reserves attributed IGDB popularity for display", 
       rank: 2, steam_appid: 730, game_id: topGame, rank_change_1d: 3, rank_change_7d: -1,
       trend: { score: 60, label: "rising", change_7d_pct: 99.8 },
     },
-    charts: [{
-      chart: "steam-most-played", period: today, rank: 1, last_week_rank: 2,
-      source: { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" },
-    }],
+    charts: [
+      {
+        chart: "steam-most-played", period: today, rank: 1, last_week_rank: 2,
+        source: { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" },
+      },
+      {
+        chart: "steam-top-sellers", period: dayAgo(1), rank: 1, last_week_rank: null,
+        source: { label: "Steam Weekly Top Sellers (US)", url: "https://store.steampowered.com/charts/topsellers/US" },
+      },
+    ],
   });
   expect(JSON.stringify(body.data)).not.toMatch(/players|popularity|twitch/i);
   expect(body.attribution).toHaveProperty("global.weights.steam_players", 0.55);
@@ -125,18 +134,26 @@ it("returns a game's rank and reserves attributed IGDB popularity for display", 
   expect((await call("/v1/games/00000000-0000-4000-8000-000000000000/rank", { key: freeKey })).status).toBe(404);
 });
 
-it("serves the latest official chart as credited facts", async () => {
-  const body = await (await call("/v1/charts/steam-most-played", { key: freeKey })).json() as { data: Record<string, unknown>; attribution: unknown };
-  expect(body.data).toMatchObject({
-    chart: "steam-most-played",
-    period: today,
-    entries: [
-      { rank: 1, steam_appid: 730, game_id: topGame, last_week_rank: 2, igdb_url: igdbAttribution.game_url },
-      { rank: 2, steam_appid: 570, game_id: null, last_week_rank: null },
-    ],
-  });
-  expect(body.attribution).toMatchObject({ source: { label: "Steam Most Played" } });
-  expect((await call("/v1/charts/steam-top-sellers", { key: freeKey })).status).toBe(404);
+it("returns only migration guidance for official chart lists, including a one-entry chart", async () => {
+  for (const chart of ["steam-most-played", "steam-top-sellers"]) {
+    const path = `/v1/charts/${chart}`;
+    expect((await call(path)).status).toBe(401);
+    for (const key of [freeKey, displayKey]) {
+      for (const query of ["", "?limit=1&offset=0&view=display"]) {
+        const response = await call(path + query, { key });
+        expect(response.status).toBe(410);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(await response.json()).toEqual({
+          error: {
+            code: "chart_list_retired",
+            message: expect.stringContaining("Use GET /v1/games/{id}/rank and read data.charts"),
+            referenceId: response.headers.get("X-Request-Id"),
+            help: expect.stringContaining("/docs#error-chart_list_retired"),
+          },
+        });
+      }
+    }
+  }
   expect((await call("/v1/charts/twitch", { key: freeKey })).status).toBe(404);
 });
 
@@ -152,6 +169,13 @@ it("reports calls and writes per day to the operator and documents the routes", 
   for (const path of ["/v1/ranks", "/v1/games/{id}/rank", "/v1/charts/{chart}", "/v1/charts/global-top", "/v1/charts/global-trending"]) {
     expect(doc.paths[path]).toHaveProperty("get.security", [{ apiKey: [] }]);
   }
+  const retired = doc.paths["/v1/charts/{chart}"];
+  expect(retired).toHaveProperty("get.deprecated", true);
+  expect(retired).toHaveProperty("get.description", expect.stringContaining("/v1/games/{id}/rank"));
+  expect(retired).not.toHaveProperty("get.responses.200");
+  expect(retired).toHaveProperty([
+    "get", "responses", "410", "content", "application/json", "examples", "chart_list_retired", "value", "error", "code",
+  ], "chart_list_retired");
   expect(doc.paths["/v1/ranks/status"]).toHaveProperty("get.security", [{ adminToken: [] }]);
   for (const path of ["/v1/charts/global-top", "/v1/charts/global-trending"]) {
     expect(doc.paths[path]).toHaveProperty(["get", "responses", "404", "description"], expect.stringContaining("chart_not_found"));
@@ -241,4 +265,14 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
     };
     expect(legacy.data).toMatchObject({ compared_to: null, entries: [] });
   }
+});
+
+it("keeps the better app, tie order, and Steam sample cutoff in the per-game rank", async () => {
+  const cutoff = now - RANK_FRESH_MS;
+  await env.DB.prepare(`INSERT INTO global_app (appid, peak_24h, sampled_at) VALUES
+    (100, 5000, ?1), (200, 4000, ?2), (300, 4000, ?2), (350, 4000, ?2), (400, 3900, ?2)
+  `).bind(cutoff - 1, cutoff).run();
+  const ranked = await rankOfApps(env.DB, [400, 300, 350, 100, 900], now);
+  expect(ranked).toMatchObject({ rank: 2, row: { appid: 300 } });
+  expect(await rankOfApps(env.DB, [100, 900], now)).toBeNull();
 });

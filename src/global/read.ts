@@ -1,3 +1,4 @@
+import type { D1Reader } from "../env";
 import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { IGDB_POPULARITY_TYPES, RANK_SNAPSHOT } from "./hourly";
 import { RANK_FRESH_MS } from "./sampler";
@@ -56,7 +57,7 @@ const APP_COLUMNS = "appid, players, peak_24h, day, day_peak, sampled_at";
 /** Ranked apps: a positive 24 h peak from a sample inside RANK_FRESH_MS. */
 const RANKED = "peak_24h > 0 AND sampled_at >= ?";
 
-export async function listRanked(db: D1Database, limit: number, offset: number, now: number): Promise<RankedApp[]> {
+export async function listRanked(db: D1Reader, limit: number, offset: number, now: number): Promise<RankedApp[]> {
   const { results } = await db.prepare(`
     SELECT ${APP_COLUMNS} FROM global_app WHERE ${RANKED} ORDER BY peak_24h DESC, appid LIMIT ? OFFSET ?
   `).bind(now - RANK_FRESH_MS, limit, offset).all<AppRow>();
@@ -64,26 +65,29 @@ export async function listRanked(db: D1Database, limit: number, offset: number, 
 }
 
 /** The best-ranked of the given apps, with its live rank. */
-export async function rankOfApps(db: D1Database, appids: number[], now: number): Promise<RankedApp | null> {
+export async function rankOfApps(db: D1Reader, appids: number[], now: number): Promise<RankedApp | null> {
   const fresh = now - RANK_FRESH_MS;
-  const row = await db.prepare(`
-    SELECT ${APP_COLUMNS} FROM global_app WHERE appid IN (SELECT value FROM json_each(?)) AND ${RANKED}
-    ORDER BY peak_24h DESC, appid LIMIT 1
-  `).bind(JSON.stringify(appids), fresh).first<AppRow>();
-  if (!row) return null;
-  // Walks the rank index up to this app: bounded by the number of tracked apps (tens of thousands).
-  const ahead = await db.prepare(`
-    SELECT (SELECT count(*) FROM global_app WHERE peak_24h > ?1 AND sampled_at >= ?3)
-      + (SELECT count(*) FROM global_app WHERE peak_24h = ?1 AND appid < ?2 AND sampled_at >= ?3) AS ahead
-  `).bind(row.peak_24h, row.appid, fresh).first<number>("ahead");
-  return { rank: (ahead ?? 0) + 1, row };
+  // Find the best app by primary key, then walk only the rank-index ranges ahead of it.
+  const best = await db.prepare(`
+    WITH best AS (
+      SELECT ${APP_COLUMNS} FROM global_app WHERE appid IN (SELECT value FROM json_each(?)) AND ${RANKED}
+      ORDER BY peak_24h DESC, appid LIMIT 1
+    )
+    SELECT best.*,
+      1 + (SELECT count(*) FROM global_app WHERE peak_24h > best.peak_24h AND sampled_at >= ?2)
+        + (SELECT count(*) FROM global_app WHERE peak_24h = best.peak_24h AND appid < best.appid AND sampled_at >= ?2) AS rank
+    FROM best
+  `).bind(JSON.stringify(appids), fresh).first<AppRow & { rank: number }>();
+  if (!best) return null;
+  const { rank, ...row } = best;
+  return { rank, row };
 }
 
 const shiftDay = (day: string, days: number) => utcDay(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS);
 
 /** Adds trend, rank changes, the catalog game and the display numbers to ranked apps. */
 /** The 30-day history feeds only the display peaks; the sellable trend needs the last 7 days. */
-export async function details(db: D1Database, ranked: RankedApp[], now: number, display: boolean): Promise<AppDetail[]> {
+export async function details(db: D1Reader, ranked: RankedApp[], now: number, display: boolean): Promise<AppDetail[]> {
   if (ranked.length === 0) return [];
   const today = utcDay(now);
   const appids = JSON.stringify(ranked.map(({ row }) => row.appid));
@@ -148,7 +152,7 @@ export interface ChartPosition {
 }
 
 /** Each chart's latest position for the apps within the last two weeks. */
-export async function chartPositions(db: D1Database, appids: number[], now: number): Promise<ChartPosition[]> {
+export async function chartPositions(db: D1Reader, appids: number[], now: number): Promise<ChartPosition[]> {
   const { results } = await db.prepare(`
     SELECT chart, period, min(rank) AS rank, last_week_rank FROM global_chart AS c
     WHERE appid IN (SELECT value FROM json_each(?1)) AND period >= ?2
@@ -158,36 +162,13 @@ export async function chartPositions(db: D1Database, appids: number[], now: numb
   return results;
 }
 
-export interface ChartList {
-  period: string;
-  fetched_at: number;
-  entries: { rank: number; steam_appid: number; game_id: string | null; last_week_rank: number | null }[];
-}
-
-export async function latestChart(db: D1Database, chart: Chart): Promise<ChartList | null> {
-  const { results } = await db.prepare(`
-    SELECT c.period, c.fetched_at, c.rank, c.appid, c.last_week_rank, ids.game_id FROM global_chart AS c
-    LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(c.appid AS TEXT)
-    WHERE c.chart = ?1 AND c.period = (SELECT max(period) FROM global_chart WHERE chart = ?1)
-    ORDER BY c.rank
-  `).bind(chart).all<{ period: string; fetched_at: number; rank: number; appid: number; last_week_rank: number | null; game_id: string | null }>();
-  if (results.length === 0) return null;
-  return {
-    period: results[0].period,
-    fetched_at: Math.max(...results.map((row) => row.fetched_at)),
-    entries: results.map((row) => ({
-      rank: row.rank, steam_appid: row.appid, game_id: row.game_id, last_week_rank: row.last_week_rank,
-    })),
-  };
-}
-
 export interface IgdbPopularity {
   type: string;
   rank: number;
   value: number;
 }
 
-export async function igdbPopularity(db: D1Database, igdbIds: number[]): Promise<IgdbPopularity[]> {
+export async function igdbPopularity(db: D1Reader, igdbIds: number[]): Promise<IgdbPopularity[]> {
   const { results } = await db.prepare(`
     SELECT popularity_type, min(rank) AS rank, value FROM global_igdb_popularity
     WHERE igdb_id IN (SELECT value FROM json_each(?)) GROUP BY popularity_type ORDER BY popularity_type
@@ -209,7 +190,7 @@ export interface TwitchViewers {
 /** Live viewers older than this are not shown: the hourly read has failed for a while. */
 export const TWITCH_FRESH_MS = 3 * HOUR_MS;
 
-export async function twitchViewers(db: D1Database, igdbIds: number[], now: number): Promise<TwitchViewers | null> {
+export async function twitchViewers(db: D1Reader, igdbIds: number[], now: number): Promise<TwitchViewers | null> {
   const row = await db.prepare(`
     SELECT rank, viewers, channels, updated_at FROM global_twitch
     WHERE igdb_id IN (SELECT value FROM json_each(?1)) AND updated_at >= ?2 ORDER BY rank LIMIT 1

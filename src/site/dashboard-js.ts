@@ -35,6 +35,8 @@ async function api(method, path, body) {
     error.status = response.status;
     error.code = data.error && data.error.code;
     error.help = data.error && data.error.help;
+    error.openCheckout = data.openCheckout;
+    error.requestId = response.headers.get("X-Request-Id");
     throw error;
   }
   return data;
@@ -42,6 +44,10 @@ async function api(method, path, body) {
 
 function say(text) {
   $("status").textContent = text;
+}
+
+function withRequestId(message, requestId) {
+  return requestId ? message + " (Request ID " + requestId + ")" : message;
 }
 
 function fill(list, rows) {
@@ -89,12 +95,11 @@ async function load() {
     $("limit-upgrade").hidden = !(free && offer);
     // Subscribers change plan through us, so show them the contact line instead.
     $("plan-manage").hidden = free;
-    say(
-      error.code === "quota_exceeded"
-        ? "This month's quota is used up, so keys can't be listed until it resets. " +
-            (free && offer ? "You can still upgrade." : "Contact us to raise it.")
-        : "This key hit its per-minute rate limit. Retry in a minute." + (free && offer ? " Upgrade for a higher per-key limit." : ""),
-    );
+    const message = error.code === "quota_exceeded"
+      ? "This month's quota is used up, so keys can't be listed until it resets. " +
+          (free && offer ? "You can still upgrade." : "Contact us to raise it.")
+      : "This key hit its per-minute rate limit. Retry in a minute." + (free && offer ? " Upgrade for a higher per-key limit." : "");
+    say(withRequestId(message, error.requestId));
     return;
   }
   const [{ account, keyId }, keys] = details;
@@ -137,14 +142,15 @@ async function run(action) {
     await action();
   } catch (error) {
     if (error.stale) return;
+    const message = withRequestId(error.message, error.requestId);
     if (error.status === 401) {
       signOut();
       say("");
       // The API's message and help link say how to recover on this deployment.
-      alert(error.message + (error.help ? "\\n" + error.help : ""));
+      alert(message + (error.help ? "\\n" + error.help : ""));
       return;
     }
-    say(error.message);
+    say(message);
   }
 }
 
@@ -175,23 +181,46 @@ async function revoke(id, isCurrent) {
   });
 }
 
-async function checkout(plan) {
-  await run(async () => {
-    say("Opening Stripe Checkout…");
-    const origin = location.origin;
-    const { checkoutUrl } = await api("POST", "/v1/billing/checkout", {
-      plan,
-      successUrl: origin + "/dashboard?checkout=success",
-      cancelUrl: origin + "/dashboard?checkout=cancel",
+async function checkout(choice, replaceSessionId) {
+  const controls = document.querySelectorAll("[data-checkout], #checkout-switch button");
+  for (const control of controls) control.disabled = true;
+  const offer = $("checkout-switch");
+  try {
+    await run(async () => {
+      say("Opening Stripe Checkout…");
+      const origin = location.origin;
+      const { checkoutUrl } = await api("POST", "/v1/billing/checkout", {
+        plan: choice.dataset.checkout,
+        successUrl: origin + "/dashboard?checkout=success",
+        cancelUrl: origin + "/dashboard?checkout=cancel",
+        replaceSessionId,
+      }).catch((error) => {
+        if (error.stale) throw error;
+        offer.replaceChildren();
+        const earlier = error.openCheckout;
+        if (error.code === "checkout_pending" && earlier) {
+          const previous = document.querySelector('[data-checkout="' + CSS.escape(earlier.plan) + '"]');
+          if (previous && previous !== choice) {
+            const confirmSwitch = button("Close " + previous.textContent + " Checkout and open " + choice.textContent,
+              () => checkout(choice, earlier.sessionId));
+            offer.append(confirmSwitch);
+            confirmSwitch.focus();
+          }
+        }
+        throw error;
+      });
+      if (typeof checkoutUrl !== "string" || !checkoutUrl.startsWith("https://checkout.stripe.com/")) throw new Error("Unexpected checkout address");
+      location.assign(checkoutUrl);
     });
-    if (typeof checkoutUrl !== "string" || !checkoutUrl.startsWith("https://checkout.stripe.com/")) throw new Error("Unexpected checkout address");
-    location.assign(checkoutUrl);
-  });
+  } finally {
+    for (const control of controls) control.disabled = false;
+  }
 }
 
 function signOut() {
   generation++;
   sessionStorage.removeItem(STORE);
+  $("checkout-switch")?.replaceChildren();
   $("new-key-value").textContent = "";
   $("new-key").hidden = true;
   $("limit-upgrade").hidden = true;
@@ -241,7 +270,7 @@ function start() {
     });
   });
   for (const element of document.querySelectorAll("[data-checkout]")) {
-    element.addEventListener("click", () => checkout(element.dataset.checkout));
+    element.addEventListener("click", () => checkout(element));
   }
   if (!currentKey()) return;
   open().then(() => {
@@ -249,7 +278,7 @@ function start() {
       say("Payment received. Your plan updates within a few seconds.");
       setTimeout(() => run(load), 4000);
     }
-    if (params.get("checkout") === "cancel") say("Checkout cancelled. Nothing was charged.");
+    if (params.get("checkout") === "cancel") say("You can resume Checkout or choose a different plan.");
   });
 }
 `;

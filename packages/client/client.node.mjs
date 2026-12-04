@@ -43,3 +43,15 @@ test("preserves API errors and Cloudflare's non-JSON HTTP errors", async () => {
   const blocked = createGameDataClient({ baseUrl, fetch: async () => new Response("error code: 1010", { status: 403 }) });
   await assert.rejects(blocked.request("listPlans"), { name: "GameDataError", code: "http_error", status: 403 });
 });
+
+test("the retired Steam chart operation gives existing callers migration guidance", async () => {
+  const message = "Use GET /v1/games/{id}/rank and read data.charts";
+  const client = createGameDataClient({ baseUrl, apiKey, fetch: async (url, init) => {
+    assert.equal(String(url), `${baseUrl}/v1/charts/steam-most-played`);
+    assert.equal(init.headers.get("Authorization"), `Bearer ${apiKey}`);
+    return Response.json({ error: { code: "chart_list_retired", message } }, { status: 410 });
+  } });
+  await assert.rejects(client.request("getStoreChart", { path: { chart: "steam-most-played" } }), {
+    name: "GameDataError", code: "chart_list_retired", status: 410, message,
+  });
+});

@@ -1,6 +1,9 @@
 import type { AccountLimiter } from "./limiter";
 import type { IgdbImageMirror } from "./images/mirror";
 
+/** Query surface shared by the primary binding and a request's read session. */
+export type D1Reader = Pick<D1Database, "prepare" | "batch">;
+
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
@@ -15,6 +18,7 @@ export interface WorkerEnv {
   MAP_DECISION_MODEL?: string;
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;
+  PRICE_ALERT_QUEUE?: Queue;
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */
@@ -22,6 +26,8 @@ export interface WorkerEnv {
   IMAGE_LIMITER: RateLimit;
   IMAGE_MIRROR: DurableObjectNamespace<IgdbImageMirror>;
   BUILD_COMMIT: string;
+  /** SHA-256 of the public SDK release's checksum file, set by the deploy. */
+  SDK_RELEASE?: string;
   /** Public Cloudflare Web Analytics site token for this environment's hostname. */
   CF_WEB_ANALYTICS_TOKEN?: string;
   /** The deploy attempt (CI run id and attempt); scopes the Stripe webhook proof. */

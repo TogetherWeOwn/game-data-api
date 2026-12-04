@@ -1,10 +1,12 @@
+import { API_ERRORS } from "../api-errors";
+import type { D1Reader } from "../env";
 import { igdbAttribution, igdbGameUrl } from "../catalog/attribution";
 import { getGame, readGameMetadata } from "../catalog/repository";
 import { HttpError, json } from "../http";
 import { requireEntitlement, type BaseContext, type Route, type RouteContext } from "../routes";
 import { BLEND_SIZE, BLEND_WEIGHTS, blendOfGame, blendRising, blendTop, snapshots, type Snapshots } from "./blend";
 import {
-  chartPositions, details, globalStatus, igdbPopularity, latestChart, listRanked, rankOfApps, twitchViewers, type AppDetail,
+  chartPositions, details, globalStatus, igdbPopularity, listRanked, rankOfApps, twitchViewers, type AppDetail,
 } from "./read";
 import { DAILY_CALL_CAP } from "./sampler";
 import { isChart, type Chart } from "./steam";
@@ -65,7 +67,7 @@ function appView(detail: AppDetail, display: boolean) {
 }
 
 /** Fetch only the attribution link, once for each distinct catalog game on this page. */
-async function withIgdbGameUrls<T extends { game_id: string | null }>(db: D1Database, entries: T[]) {
+async function withIgdbGameUrls<T extends { game_id: string | null }>(db: D1Reader, entries: T[]) {
   const ids = [...new Set(entries.flatMap(({ game_id }) => game_id ?? []))];
   if (ids.length === 0) return entries;
   const { results } = await db.prepare(`
@@ -81,9 +83,9 @@ async function list(c: RouteContext): Promise<Response> {
   const limit = integerParam(c, "limit", 50, 1, 100);
   const offset = integerParam(c, "offset", 0, 0, MAX_OFFSET);
   const now = Date.now();
-  const ranked = await details(c.env.DB, await listRanked(c.env.DB, limit, offset, now), now, display);
+  const ranked = await details(c.db, await listRanked(c.db, limit, offset, now), now, display);
   return json({
-    data: await withIgdbGameUrls(c.env.DB, ranked.map((detail) => appView(detail, display))),
+    data: await withIgdbGameUrls(c.db, ranked.map((detail) => appView(detail, display))),
     meta: { limit, offset, as_of: new Date(now).toISOString() },
     attribution: { ranks: attribution.ranks, ...(display ? { display: attribution.steam } : {}) },
   });
@@ -95,27 +97,29 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const display = displayRequested(c);
   const id = c.params.id.toLowerCase();
   if (!UUID.test(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
-  const game = await getGame(c.env.DB, { id });
+  const game = await getGame(c.db, { id });
   if (!game) throw new HttpError(404, "game_not_found", "Game not found");
   const idsOf = (provider: string) => game.mappings.filter((mapping) => mapping.provider === provider)
     .map((mapping) => Number(mapping.external_id)).filter((value) => Number.isSafeInteger(value) && value > 0);
   const appids = idsOf("steam");
-  const now = Date.now();
-  const ranked = appids.length > 0 ? await rankOfApps(c.env.DB, appids, now) : null;
-  const [detail] = ranked ? await details(c.env.DB, [ranked], now, display) : [];
-  const charts = appids.length > 0 ? await chartPositions(c.env.DB, appids, now) : [];
-  const snaps = await snapshots(c.env.DB, now);
-  const blended = snaps ? await blendOfGame(c.env.DB, snaps, game.id) : null;
   const igdbIds = display ? idsOf("igdb") : [];
-  const popularity = igdbIds.length > 0 ? await igdbPopularity(c.env.DB, igdbIds) : [];
-  const twitch = igdbIds.length > 0 ? await twitchViewers(c.env.DB, igdbIds, now) : null;
+  const now = Date.now();
+  const db = c.db;
+  const [rankedDetails, charts, blended, popularity, twitch] = await Promise.all([
+    appids.length > 0 ? rankOfApps(db, appids, now).then((ranked) => ranked ? details(db, [ranked], now, display) : []) : [],
+    appids.length > 0 ? chartPositions(db, appids, now) : [],
+    blendOfGame(db, now, game.id),
+    igdbIds.length > 0 ? igdbPopularity(db, igdbIds) : [],
+    igdbIds.length > 0 ? twitchViewers(db, igdbIds, now) : null,
+  ]);
+  const [detail] = rankedDetails;
   const igdb_url = igdbGameUrl(readGameMetadata(game)?.igdb_game_url);
   const igdb = igdbIds.length > 0 ? igdbAttribution(igdb_url) : undefined;
   return json({
     data: {
       game_id: game.id,
       igdb_url,
-      global: blended && snaps ? { ...blended, as_of: new Date(snaps.at).toISOString() } : null,
+      global: blended,
       ranking: detail ? appView({ ...detail, game_id: game.id }, display) : null,
       charts: charts.map((position) => ({ ...position, source: CHART_SOURCES[position.chart] })),
       ...(igdb ? {
@@ -145,36 +149,26 @@ export async function globalChart(c: RouteContext, name: "global-top" | "global-
   const window = trending ? windowParam(c) : undefined;
   const limit = integerParam(c, "limit", 50, 1, 100);
   const offset = trending ? 0 : integerParam(c, "offset", 0, 0, BLEND_SIZE - 1);
-  const snaps: Snapshots | null = await snapshots(c.env.DB, now);
+  const snaps: Snapshots | null = await snapshots(c.db, now);
   if (!snaps) throw new HttpError(404, "chart_not_found", "No data for this chart yet");
-  const entries = window ? await blendRising(c.env.DB, snaps, window, limit) : await blendTop(c.env.DB, snaps, limit, offset);
+  const entries = window ? await blendRising(c.db, snaps, window, limit) : await blendTop(c.db, snaps, limit, offset);
   const comparedTo = window === "24h" ? snaps.at_24h : window === "7d" ? snaps.at_7d : null;
   return json({
     data: {
       chart: name,
       ...(window ? { window, compared_to: comparedTo === null ? null : new Date(comparedTo).toISOString() } : {}),
       as_of: new Date(snaps.at).toISOString(),
-      entries: await withIgdbGameUrls(c.env.DB, entries),
+      entries: await withIgdbGameUrls(c.db, entries),
     },
     ...(window ? {} : { meta: { limit, offset } }),
     attribution: { global: attribution.global },
   });
 }
 
-async function chart(c: RouteContext): Promise<Response> {
-  const name = c.params.chart;
-  if (!isChart(name)) throw new HttpError(404, "chart_not_found", "Unknown chart");
-  const result = await latestChart(c.env.DB, name);
-  if (!result) throw new HttpError(404, "chart_not_found", "No data for this chart yet");
-  return json({
-    data: {
-      chart: name,
-      period: result.period,
-      fetched_at: new Date(result.fetched_at).toISOString(),
-      entries: await withIgdbGameUrls(c.env.DB, result.entries),
-    },
-    attribution: { source: CHART_SOURCES[name], notice: attribution.ranks.notice },
-  });
+async function retiredChart(c: RouteContext): Promise<Response> {
+  if (!isChart(c.params.chart)) throw new HttpError(404, "chart_not_found", "Unknown chart");
+  const [status, message] = API_ERRORS.chart_list_retired;
+  throw new HttpError(status, "chart_list_retired", message);
 }
 
 async function status(c: BaseContext): Promise<Response> {
@@ -184,10 +178,10 @@ async function status(c: BaseContext): Promise<Response> {
 export const globalRoutes: Route[] = [
   // The operator status route comes first so "status" is never read as a parameter.
   { method: "GET", pattern: "/v1/ranks/status", auth: "admin", handler: status },
-  { method: "GET", pattern: "/v1/ranks", auth: "key", handler: list },
-  { method: "GET", pattern: "/v1/games/:id/rank", auth: "key", handler: gameRank },
+  { method: "GET", pattern: "/v1/ranks", auth: "key", replicaRead: true, handler: list },
+  { method: "GET", pattern: "/v1/games/:id/rank", auth: "key", replicaRead: true, handler: gameRank },
   // Our own charts come before the official-chart parameter route.
-  { method: "GET", pattern: "/v1/charts/global-top", auth: "key", handler: (c) => globalChart(c, "global-top") },
-  { method: "GET", pattern: "/v1/charts/global-trending", auth: "key", handler: (c) => globalChart(c, "global-trending") },
-  { method: "GET", pattern: "/v1/charts/:chart", auth: "key", handler: chart },
+  { method: "GET", pattern: "/v1/charts/global-top", auth: "key", replicaRead: true, handler: (c) => globalChart(c, "global-top") },
+  { method: "GET", pattern: "/v1/charts/global-trending", auth: "key", replicaRead: true, handler: (c) => globalChart(c, "global-trending") },
+  { method: "GET", pattern: "/v1/charts/:chart", auth: "key", handler: retiredChart },
 ];

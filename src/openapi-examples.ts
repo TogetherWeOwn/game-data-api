@@ -1,4 +1,5 @@
 import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
+import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
 
@@ -16,6 +17,12 @@ const storeUrl = `https://store.steampowered.com/app/${productId}/`;
 const price = { currency: "USD", exponent: 2, initialMinor: 5999, finalMinor: 3999, discountPercent: 33 };
 const provenance = { store, storeUrl, route: "store_api", fetchStep: "direct", fetchedAt: at, apiSellable: true, sourceRef: `steam:${productId}` };
 const low = { finalMinor: price.finalMinor, since: at, sinceExact: true };
+const lowStore = { ...product, storeName: "Steam", storeUrl };
+const historicalLow = { ...lowStore, finalMinor: price.finalMinor, observedAt: at };
+const historicalCurrency = { currency: "USD", exponent: 2, allTime: historicalLow, days90: historicalLow };
+const historicalStore = { ...lowStore, ...historicalCurrency, saleEvent: null };
+const paidLows: ErrorExample = ["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"];
+const unknownSale: ErrorExample = ["sale_event_not_found", "No started sale event matches that ID"];
 const priceAge = { fetched_at: at, checked_ago_seconds: 900 };
 const current = { status: "priced", price, changedAt: at, checkedAt: at, ...priceAge };
 const offer = { region, ...current, lows: { currency: "USD", trackedSince: at, allTime: low, months12: low, months3: low }, provenance };
@@ -36,17 +43,23 @@ const blend = { rank: 12, game_id: id, steam_appid: Number(productId), score: 76
 const global = { global: { label: "Global score and ranks: Game Data API, blended from our own Steam player sampling and IGDB popularity ranks", notice: "Not affiliated with or endorsed by Valve or IGDB." } };
 const chart = "steam-most-played";
 const source = { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" };
-const entry = { rank: 20, steam_appid: Number(productId), game_id: id, last_week_rank: null };
 const accountId = `acct_${keyId}`;
 const limits = { requestsPerMinute: PLANS.free.requestsPerMinute, monthlyQuota: PLANS.free.monthlyQuota };
 const key = { id: keyId, prefix: `gda_live_${keyId}`, name: "My integration", last4: "abcd", status: "active", createdAt: at, expiresAt: null, revokedAt: null };
 const issued = { ...key, secret: "shown-once-in-the-real-response" };
+const alertId = "00000000-0000-4000-8000-000000000002";
+const alertRequest = { endpoint: "https://hooks.example.com/price", gameId: id, store, region, currency: price.currency, targetMinor: 4000 };
+const alert = { ...alertRequest, id: alertId, dropPercent: null, createdAt: at, verifiedAt: at };
+const alertEvent = {
+  id: `evt_1_${alertId}`, type: "price.drop", alertId, observedAt: at, gameId: id,
+  store, productId, storeUrl, region, currency: price.currency, previousMinor: price.initialMinor, finalMinor: price.finalMinor,
+};
 
 interface Example {
   operationId: string;
   params?: Record<string, string | number | boolean>;
   body?: object;
-  response: object;
+  response?: object;
   additionalResponses?: Record<string, object>;
   errors?: ErrorExample[];
 }
@@ -68,6 +81,7 @@ const noGame: ErrorExample = ["game_not_found", "Game not found"];
 const noChart: ErrorExample = ["chart_not_found", "No data for this chart yet"];
 const badLimit: ErrorExample = ["invalid_limit", "limit must be an integer from 1 to 100"];
 const noKey: ErrorExample = ["key_not_found", "No key with that id on this account"];
+const noAlert: ErrorExample = ["alert_not_found", "No price alert with that ID on this API key"];
 const keyRevoked: ErrorExample = ["key_revoked", "This key is already revoked"];
 const badJson: ErrorExample = ["invalid_json", "The request body is not valid JSON"];
 const tooLarge: ErrorExample = ["body_too_large", "Request bodies are limited to 16384 bytes"];
@@ -81,7 +95,7 @@ const examples: Record<string, Example> = {
   "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
-  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, bulkExports: entitlements.includes("bulk_exports") })) } },
+  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows") })) } },
   "GET /v1/exports/{dataset}": {
     operationId: "getBulkExport", params: { dataset: "prices" },
     response: {
@@ -92,6 +106,31 @@ const examples: Record<string, Example> = {
     errors: [["entitlement_required", "This route needs the 'bulk_exports' entitlement on your plan", "/docs#data"],
       ["unknown_export", "Unknown export dataset"], ["export_unavailable", "Bulk exports are temporarily unavailable"]],
   },
+  "GET /v1/price-alerts": {
+    operationId: "listPriceAlerts", response: { data: [alert], limits: PRICE_ALERT_LIMITS.starter },
+  },
+  "POST /v1/price-alerts": {
+    operationId: "createPriceAlert", body: alertRequest,
+    response: { data: { ...alert, verifiedAt: null }, signingSecret: "a".repeat(64), challenge: "b".repeat(64) },
+    errors: [["invalid_request", "Supply exactly one of dropPercent or targetMinor"], noGame,
+      ["price_alert_limit", "This key can register up to 5 price alerts"], badJson, tooLarge],
+  },
+  "POST /v1/price-alerts/{id}/verify": {
+    operationId: "verifyPriceAlert", params: { id: alertId }, response: { data: alert },
+    errors: [noAlert, ["price_alert_verification_failed", "The endpoint did not return the expected webhook challenge"]],
+  },
+  "DELETE /v1/price-alerts/{id}": {
+    operationId: "deletePriceAlert", params: { id: alertId }, response: { id: alertId, deleted: true },
+    errors: [noAlert],
+  },
+  "GET /v1/price-alerts/deliveries": {
+    operationId: "listPriceAlertDeliveries", response: {
+      data: [{ id: alertEvent.id, alertId, event: alertEvent, state: "delivered", attempts: 1,
+        lastAttemptAt: Date.parse(at), lastHttpStatus: 204, lastError: null, finishedAt: Date.parse(at) }],
+      nextCursor: null,
+    },
+    errors: [["invalid_request", "cursor must be a positive delivery cursor"]],
+  },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
   "GET /v1/games/external/{provider}/{externalId}": {
@@ -99,6 +138,11 @@ const examples: Record<string, Example> = {
     errors: [["invalid_provider", "Unknown external ID provider"], ["invalid_external_id", "Invalid external ID for this provider"], noGame],
   },
   "GET /v1/games/{id}/prices": { operationId: "getGamePrices", params: { id, region }, response: { data: { ...gamePrices, region } }, errors: [badGame, noGame] },
+  "GET /v1/games/{id}/prices/lows": {
+    operationId: "getGameHistoricalLows", params: { id, region },
+    response: { data: { id, region, stores: [historicalStore], summary: [{ ...historicalCurrency, saleEvents: [] }] } },
+    errors: [badGame, noGame, paidLows, unknownSale],
+  },
   "POST /v1/games/prices": {
     operationId: "batchGamePrices", body: { ids: [id], region }, response: { region, items: [{ id, prices: batchGamePrices }] },
     errors: [["ids_required", "ids must be an array of catalog game IDs"], badJson, tooLarge],
@@ -109,7 +153,10 @@ const examples: Record<string, Example> = {
   },
   "GET /v1/ranks": { operationId: "listRanks", params: { limit: 1 }, response: { data: [{ ...ranked, igdb_url }], meta: { limit: 1, offset: 0, as_of: at }, attribution: ranks }, errors: [badLimit] },
   "GET /v1/games/{id}/rank": { operationId: "getGameRank", params: { id }, response: { data: { game_id: id, igdb_url, global: { ...blend, as_of: at }, ranking: ranked, charts: [{ chart, period: "2026-12-01", rank: 20, last_week_rank: null, source }] }, attribution: { ...ranks, ...global } }, errors: [badGame, noGame] },
-  "GET /v1/charts/{chart}": { operationId: "getStoreChart", params: { chart }, response: { data: { chart, period: "2026-12-01", fetched_at: at, entries: [{ ...entry, igdb_url }] }, attribution: { source, notice: ranks.ranks.notice } }, errors: [noChart] },
+  "GET /v1/charts/{chart}": {
+    operationId: "getStoreChart", params: { chart },
+    errors: [["chart_list_retired", API_ERRORS.chart_list_retired[1]], ["chart_not_found", "Unknown chart"]],
+  },
   "GET /v1/charts/global-top": { operationId: "getGlobalTop", params: { limit: 1 }, response: { data: { chart: "global-top", as_of: at, entries: [{ ...blend, igdb_url }] }, meta: { limit: 1, offset: 0 }, attribution: global }, errors: [badLimit, noChart] },
   "GET /v1/charts/global-trending": { operationId: "getGlobalTrending", params: { window: "24h", limit: 1 }, response: { data: { chart: "global-trending", window: "24h", as_of: at, compared_to: "2026-11-30T12:00:00.000Z", entries: [{ ...blend, igdb_url }] }, attribution: global }, errors: [["invalid_window", "window must be 24h or 7d"], noChart] },
   "GET /v1/account": { operationId: "getAccount", response: { account: { id: accountId, name: "Example Studio", email: "dev@example.com", plan: "free", status: "active", limits, billing: { customerLinked: false, subscriptionActive: false }, createdAt: at }, keyId }, errors: [["account_not_found", "No account with that id"]] },
@@ -126,6 +173,11 @@ const examples: Record<string, Example> = {
   },
   "GET /v1/prices/{store}/{productId}": { operationId: "getPrice", params: { ...product, region }, response: retail, errors: [["invalid_product_id", "Invalid steam product id"], ["not_tracked", "No steam prices are tracked for 123"]] },
   "GET /v1/prices/{store}/{productId}/history": { operationId: "getPriceHistory", params: { ...product, region, limit: 1 }, response: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }], next: Date.parse(at) }, errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]] },
+  "GET /v1/prices/{store}/{productId}/lows": {
+    operationId: "getProductHistoricalLows", params: { ...product, region },
+    response: { ...product, region, currencies: [historicalStore] },
+    errors: [["region_required", "lows needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"], paidLows, unknownSale],
+  },
 };
 
 export interface OpenApiMedia {
@@ -146,8 +198,8 @@ export interface OpenApiOperation {
 
 function errorExamples(operation: OpenApiOperation, example: Example) {
   const keyAuth = operation.security?.some((scheme) => "apiKey" in scheme);
-  const quota = Object.entries(operation.responses ?? {}).some(([status, response]) =>
-    status.startsWith("2") && Object.hasOwn(response.headers ?? {}, "RateLimit-Limit"),
+  const quota = Object.values(operation.responses ?? {}).some((response) =>
+    Object.hasOwn(response.headers ?? {}, "RateLimit-Limit"),
   );
   const errors = [...(keyAuth ? [missing, suspended, authLimit] : []), ...(quota ? metered : []), ...(example.errors ?? []), failure];
   const byStatus: Record<string, Record<string, { value: object }>> = {};
@@ -176,7 +228,7 @@ export function addOpenApiExamples(paths: Record<string, Record<string, unknown>
         operation.requestBody.content["application/json"].example = example.body;
       }
       for (const [status, response] of Object.entries(operation.responses ?? {})) {
-        if (!status.startsWith("2")) continue;
+        if (!status.startsWith("2") || !example.response) continue;
         const media = response.content?.["application/json"];
         if (!media || media.examples) continue;
         media.examples = Object.fromEntries(Object.entries({ default: example.response, ...example.additionalResponses }).map(([name, value]) => [name, { value }]));

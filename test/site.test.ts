@@ -1,6 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { version as clientVersion } from "../packages/client/package.json";
 import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
 import worker from "../src/index";
@@ -65,6 +66,43 @@ describe("public site pages", () => {
     expect(await response.text()).toContain("color-scheme: light dark");
   });
 
+  it("links only the configured SDK release and serves its three public files", async () => {
+    const revision = "ab".repeat(32);
+    const filename = `togetherweown-game-data-client-${clientVersion}.tgz`;
+    const path = `/sdk/${revision}`;
+    const docs = await worker.fetch(new Request(`${origin}/docs`), { ...env, SDK_RELEASE: revision }, createExecutionContext());
+    const body = await docs.text();
+    expect(await (await get("/docs")).text()).not.toContain('id="typescript-client"');
+    expect(body).toContain(`npm install ${origin}${path}/${filename}`);
+    expect(body).toContain("getGameByExternalId");
+
+    for (const [file, type] of [
+      [filename, "application/gzip"], ["openapi.json", "application/json"], ["SHA256SUMS", "text/plain; charset=utf-8"],
+    ]) {
+      expect(body).toContain(`href="${path}/${file}"`);
+      await env.DATA.put(`sdk/${revision}/${file}`, "fixture");
+      const response = await get(`${path}/${file}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Type")).toBe(type);
+      expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(response.headers.get("Cache-Control")).toContain("immutable");
+      if (file === filename) expect(response.headers.get("Content-Disposition")).toBe(`attachment; filename="${filename}"`);
+      expect(new TextDecoder().decode(await response.arrayBuffer())).toBe("fixture");
+    }
+
+    await env.DATA.put(`sdk/${revision}/private.json`, "private fixture");
+    for (const path of [
+      "/sdk/latest/SHA256SUMS",
+      `/sdk/${"cd".repeat(32)}/${filename}`,
+      `/sdk/${revision}/private.json`,
+      `/sdk/${revision}/..%2fprivate.json`,
+    ]) {
+      const response = await get(path);
+      expect(response.status).toBe(404);
+      expect(response.headers.get("Cache-Control")).not.toContain("immutable");
+    }
+  });
+
   it("links the example game to IGDB and sells only our own data", async () => {
     const body = await (await get("/")).text();
     expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
@@ -85,6 +123,7 @@ describe("public site pages", () => {
     expect(body).toContain("Try prices, price history, ranks and store ID lookups with 10,000 requests a month");
     expect(body).toContain("Pro and Business include bulk exports.");
     expect(body).toContain('<a href="/docs/mcp">MCP access for AI agents</a>');
+    expect(body).toContain("Price-drop webhooks</a> with 5 rules per key and 100 events per key per day");
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
     expect(body).toContain("How do I upgrade from Free?");
   });
@@ -139,7 +178,12 @@ describe("docs page", () => {
       expect(section).toContain("curl --fail-with-body");
       expect(section).toContain("await fetch(");
       expect(section).toContain("response = requests.");
-      expect(section).toContain("response example");
+      if (section.startsWith(' id="get-v1-charts-chart">')) {
+        expect(section).toContain("<code>410</code>");
+        expect(section).toContain("Use GET /v1/games/{id}/rank and read data.charts");
+      } else {
+        expect(section).toContain("response example");
+      }
       if (section.includes("&quot;igdb_url&quot;")) {
         expect(section).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
       }
@@ -154,6 +198,7 @@ describe("docs page", () => {
     expect(body).toContain('<a class="skip-link" href="#main">');
     expect(body).toContain('<h3 id="authentication">Authentication</h3>');
     expect(body).toContain('id="error-quota_exceeded"');
+    expect(body).toContain('id="error-chart_list_retired"');
     expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');
     expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
     expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');
