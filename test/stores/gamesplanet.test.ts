@@ -170,25 +170,32 @@ describe("gamesplanet plan and adapter", () => {
 describe("gamesplanet canary", () => {
   const reader = (bodies: Record<string, string>) => async (entry: PlanEntry) => bodies[entry.url];
 
-  it("passes on two full feeds of the same catalog", async () => {
+  it("passes on all four full feeds of the same catalog", async () => {
     const body = syntheticFeed(5_000);
     const result = await gamesplanetCanary(reader({
       [gamesplanetFeedEntry(region("us")).url]: body,
       [gamesplanetFeedEntry(region("gb")).url]: body,
+      [gamesplanetFeedEntry(region("de")).url]: body,
+      [gamesplanetFeedEntry(region("fr")).url]: body,
     }));
-    expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 10_000 });
+    expect(result).toEqual({ failures: [], storeCalls: 4, productsChecked: 20_000 });
   });
 
   it("fails on a cut feed, a broken parse and diverging catalogs", async () => {
     const result = await gamesplanetCanary(reader({
       [gamesplanetFeedEntry(region("us")).url]: syntheticFeed(100, 0, 50),
       [gamesplanetFeedEntry(region("gb")).url]: syntheticFeed(100, 1_000),
+      [gamesplanetFeedEntry(region("de")).url]: syntheticFeed(100),
+      [gamesplanetFeedEntry(region("fr")).url]: syntheticFeed(100, 1_000),
     }));
     expect(result.failures).toEqual([
       "us: 50 of 100 rejected",
       "us: only 50 priced products",
       "gb: only 100 priced products",
-      "only 0 of 50 US products in the UK feed",
+      "uk: only 0 of 50 US products shared",
+      "de: only 100 priced products",
+      "fr: only 100 priced products",
+      "fr: only 0 of 50 US products shared",
     ]);
   });
 });
