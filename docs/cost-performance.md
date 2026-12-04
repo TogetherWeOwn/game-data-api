@@ -73,11 +73,10 @@ price refresh). 34 calls, all in the 2026-12-03 18:00Z hour, read 2,758 M rows: 
 Per-request D1 reads on the API path are small: key lookup 2 rows (then cached), deals candidates
 ~250 rows, current prices ~18 rows and price history ~180 rows per store batch.
 
-**Edge cache:** the Cache API is a no-op on workers.dev, where both environments run, so API
-responses have no edge cache. Deals and per-game offers have a 60 s isolate-memory cache
-(`src/offers/cache.ts`); repeated identical deals requests hit it 2 times in 14 (requests
-spread over isolates). IGDB images: no image traffic in either window (no R2 reads of image
-objects), so there is no hit rate to report yet.
+**Edge cache:** this pass observed no edge hits for keyed API reads. Deals and per-game
+offers had a 60 s isolate-memory cache (`src/offers/cache.ts`). Repeated identical deals
+requests hit it 2 times in 14 across isolates. The pass had no IGDB image sample. See
+[the image probe](#igdb-image-cache-on-staging-2026-12-04) for observed hits on `workers.dev`.
 
 **R2, Queues, Durable Objects:** R2 staging 862 PutObject (raw responses, archives), production
 613 HeadObject (hourly archive-marker checks). Queue consumers ran 4,047 (staging) and 1,181
@@ -168,10 +167,8 @@ D1 query log for the 3 hours after it). The local guard measures 2,511,012 → 5
 
 ### Next candidates
 
-1. **Deals isolate-cache hit rate (2 in 14).** On workers.dev the cache lives per isolate. A
-   custom domain would enable the Cache API (edge cache per colo) for deals and per-game offers,
-   or a small shared cache (KV, or the R2 bucket for the hottest pages) would. Needs a domain or
-   binding decision.
+1. **Deals isolate-cache hit rate (2 in 14).** Measure the per-colo edge hit rate for deals and
+   per-game offers after the keyed read cache in Pass 2.
 2. **Global IGDB popularity join** (`src/global/*`, owned by GDA-GLOBAL-2): `SELECT
    p.popularity_type, p.rank, ids.game_id FROM global_igdb_popularity AS p JOIN game_external_ids`
    reads ~4,000 rows per call at 41 ms p50 on staging; check it for the same loop-order trap.
@@ -269,3 +266,35 @@ allowance, so neither changes this bill estimate at the shown traffic.
 [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) ·
 [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/) ·
 [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+
+## IGDB image cache on staging (2026-12-04)
+
+The R2 mirror and Cloudflare Cache API were already on `main`. The staging probe used build
+`5eff688` on `game-data-api-staging.5150.workers.dev`. It selected one cover and one screenshot
+each for Hollow Knight, Vampire Survivors and Balatro through the internal catalog API. It
+fetched each of the six renditions once, then made five more passes through the same set. The
+requests reached Cloudflare locations AMS, CDG and LHR. [Mirror PR](https://github.com/TogetherWeOwn/game-data-api/pull/22) ·
+[Signed URL PR](https://github.com/TogetherWeOwn/game-data-api/pull/35)
+
+| Staging requests | Before warming (6) | After warming (30) |
+| --- | ---: | ---: |
+| Cloudflare edge hits (`HIT`) | 0 (0%) | 21 (70%) |
+| R2 mirror hits (`R2`) | 0 (0%) | 9 (30%) |
+| IGDB fetch and R2 fill (`MISS`) | 6 (100%) | 0 (0%) |
+| Median time to first byte | 695 ms | 98.5 ms |
+| R2 Class A writes inferred from response paths | 6 | 0 |
+| R2 Class B reads inferred from response paths | 12 | 9 |
+| R2 operation cost at Standard list rates | $0.00003132 | $0.00000324 |
+
+Each `MISS` on this sequential path does two R2 reads and one write. Each `R2` does one read,
+and `HIT` does zero R2 operations. Serving the 30 repeat requests from R2 alone would take 30
+reads ($0.00001080). With the measured edge hit rate, they took nine reads, a 70% reduction
+in R2 read cost. At that ratio, one million repeat requests would cost $0.108 in R2 reads,
+compared with $0.36 from R2 alone. The six first fills stored 155,788 bytes (about $0.00000234
+per month). These are proportional R2 estimates before billing units and account-wide allowances.
+Worker invocations still occur on each request to verify its signature. [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+
+The warm phase served all 30 JPEGs from edge or R2 with byte-for-byte matches to the first
+responses. The catalog supplied IGDB attribution and API-origin signed image URLs. After warming,
+all six unsigned image requests returned 403. The internal mapping view omitted display data
+and a free-plan key could not access the display search. This is a controlled staging sample.
