@@ -10,7 +10,7 @@
 // A check whose prerequisites are missing is skipped unless required. Exit 1 on any failure.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createServer } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
@@ -68,30 +68,60 @@ async function checkEdge(host) {
   report("edge", ok ? "ok" : "FAIL", `${host}: hybrid-only offer -> ${hybrid}; classic-only offer -> ${classic}`);
 }
 
-const freePort = () =>
-  new Promise((resolve, reject) => {
-    const server = createServer().once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-
 const parseTrace = (text) => Object.fromEntries(text.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1).trim()]));
+
+// The detached Wrangler process group, killed on every exit path (including Ctrl-C and a
+// cancelled CI job) so no preview session outlives the check.
+let devGroup;
+const groupAlive = (pid) => {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const signalGroup = (pid, signal) => {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // already gone
+  }
+};
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    if (devGroup) signalGroup(devGroup, "SIGKILL");
+    process.exit(1);
+  });
+}
+process.on("exit", () => {
+  if (devGroup) signalGroup(devGroup, "SIGKILL");
+});
+
+async function stopGroup(pid) {
+  signalGroup(pid, "SIGTERM");
+  for (let waited = 0; waited < 5_000 && groupAlive(pid); waited += 250) await sleep(250);
+  if (groupAlive(pid)) signalGroup(pid, "SIGKILL");
+  for (let waited = 0; waited < 2_000 && groupAlive(pid); waited += 100) await sleep(100);
+  devGroup = undefined;
+}
 
 async function checkWorker() {
   if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
     report("worker", requireWorker ? "FAIL" : "skip", "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set");
     return;
   }
-  const port = await freePort();
   const config = fileURLToPath(new URL("./pqc-probe/wrangler.jsonc", import.meta.url));
   const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
   if (!existsSync(wrangler)) {
     report("worker", "FAIL", "wrangler is not installed: run npm ci");
     return;
   }
-  const dev = spawn(process.execPath, [wrangler, "dev", "--remote", "--config", config, "--ip", "127.0.0.1", "--port", String(port), "--show-interactive-dev-session=false"], {
+  const deadline = Date.now() + 120_000;
+  const remaining = () => Math.max(0, deadline - Date.now());
+  // Port 0: Wrangler binds a free port itself and announces it, so no other listener
+  // on this host can answer in its place.
+  const dev = spawn(process.execPath, [wrangler, "dev", "--remote", "--config", config, "--ip", "127.0.0.1", "--port", "0", "--show-interactive-dev-session=false"], {
     detached: true,
     env: {
       ...baseEnv,
@@ -102,22 +132,52 @@ async function checkWorker() {
       CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
       WRANGLER_SEND_METRICS: "false",
     },
-    stdio: ["ignore", "ignore", "inherit"],
+    stdio: ["ignore", "pipe", "inherit"],
   });
-  try {
-    const deadline = Date.now() + 120_000;
-    let text;
-    while (!text && Date.now() < deadline) {
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(15_000) });
-        if (res.ok) text = await res.text();
-      } catch {
-        // dev session not up yet
+  if (dev.pid) devGroup = dev.pid;
+  const exited = new Promise((resolve) => {
+    dev.once("exit", (code, signal) => resolve({ exited: `exit ${code ?? signal}` }));
+    dev.once("error", (err) => resolve({ exited: `spawn error: ${err.message}` }));
+  });
+  const ready = new Promise((resolve) => {
+    let out = "";
+    dev.stdout.on("data", (chunk) => {
+      if (out === null) return; // keep draining the pipe after the port is known
+      out += chunk;
+      const match = out.replace(/\x1b\[[0-9;]*m/g, "").match(/Ready on http:\/\/127\.0\.0\.1:(\d+)/);
+      if (match) {
+        out = null;
+        resolve({ port: Number(match[1]) });
       }
-      if (!text) await new Promise((r) => setTimeout(r, 2_000));
+    });
+  });
+  const timedOut = (ms) => sleep(ms, { timedOut: true }, { ref: false });
+  try {
+    const started = await Promise.race([ready, exited, timedOut(remaining())]);
+    if (!started.port) {
+      report("worker", "FAIL", started.exited ? `wrangler dev --remote stopped before it was ready (${started.exited})` : "wrangler dev --remote was not ready within 120 s");
+      return;
     }
-    if (!text) {
-      report("worker", "FAIL", "remote dev session never answered within 120 s");
+    let text;
+    let lastError = "no answer";
+    while (text === undefined && remaining() > 0) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${started.port}/`, { signal: AbortSignal.timeout(Math.min(15_000, remaining())) });
+        if (res.ok) text = await res.text();
+        else lastError = `HTTP ${res.status}`;
+      } catch (err) {
+        lastError = err.message;
+      }
+      if (text === undefined) {
+        const early = await Promise.race([exited, timedOut(Math.min(2_000, remaining()))]);
+        if (early.exited) {
+          report("worker", "FAIL", `wrangler dev --remote stopped (${early.exited}); last probe: ${lastError}`);
+          return;
+        }
+      }
+    }
+    if (text === undefined) {
+      report("worker", "FAIL", `probe never answered within 120 s (${lastError})`);
       return;
     }
     const trace = parseTrace(text);
@@ -126,25 +186,31 @@ async function checkWorker() {
       return;
     }
     const kex = trace.kex ?? "(none)";
-    report("worker", /MLKEM/i.test(kex) ? "ok" : "FAIL", `Worker fetch() to pq.cloudflareresearch.com: kex=${kex} tls=${trace.tls ?? "?"} colo=${trace.colo ?? "?"}`);
+    report("worker", kex === HYBRID ? "ok" : "FAIL", `Worker fetch() to pq.cloudflareresearch.com: kex=${kex} tls=${trace.tls ?? "?"} colo=${trace.colo ?? "?"}`);
   } finally {
-    try {
-      process.kill(-dev.pid, "SIGTERM");
-    } catch {
-      // already gone
-    }
+    if (dev.pid) await stopGroup(dev.pid);
   }
 }
 
 function checkGuard() {
-  const guard = GUARD;
-  if (!existsSync(guard)) {
-    report("guard", requireGuard ? "FAIL" : "skip", `${guard} not found (runs on the ops server)`);
+  if (!existsSync(GUARD)) {
+    report("guard", requireGuard ? "FAIL" : "skip", `${GUARD} not found (runs on the ops server)`);
     return;
   }
-  const run = spawnSync("python3", ["-I", guard, "--product", "game-data-api"], { encoding: "utf8", env: baseEnv });
-  const out = `${run.stdout ?? ""}${run.stderr ?? ""}`.trim().replaceAll("\n", " | ");
-  report("guard", run.status === 0 ? "ok" : "FAIL", `t3-pqc-tls-guard exit ${run.status}: ${out}`);
+  const run = spawnSync("python3", ["-I", GUARD, "--json", "--product", "game-data-api"], { encoding: "utf8", env: baseEnv, timeout: 120_000 });
+  let result;
+  try {
+    result = JSON.parse(run.stdout)["game-data-api"];
+  } catch {
+    // reported below
+  }
+  // A pass needs a real scan: status ok with no findings and no coverage gaps
+  // (a missing checkout shows up as a gap, not a finding).
+  const ok = run.status === 0 && result?.status === "ok" && result.findings?.length === 0 && result.gaps?.length === 0;
+  const detail = result
+    ? `status=${result.status} findings=${JSON.stringify(result.findings)} gaps=${JSON.stringify(result.gaps)}`
+    : `${run.error?.message ?? ""} ${run.stderr ?? ""}`.trim() || "no JSON result";
+  report("guard", ok ? "ok" : "FAIL", `t3-pqc-tls-guard exit ${run.status}: ${detail}`);
 }
 
 for (const host of hosts) await checkEdge(host);
