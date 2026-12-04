@@ -38,6 +38,8 @@ cron, queue, and Durable Object handlers. Staging uses the same sampling setting
   Clean first-attempt price refresh, listing, and detail jobs that leave prices
   unchanged emit their routine `queue_done` line 10% of the time. Retries, changed
   prices, skips, rejected products, and abnormal results keep their completion line.
+  Use the D1-backed `/v1/prices/status` refresh-day counters for exact refresh
+  and store-call totals. Counts from `queue_done` are sampled.
 - OBS-ALERTS reads Cloudflare GraphQL analytics for failed requests, latency, queue
   backlog and lag, and failed crons. Its inputs and thresholds are independent of
   Workers Logs and Traces. Customer request IDs, RUM, and query-string redaction
@@ -71,23 +73,56 @@ Workers and observability products too. [Cloudflare pricing](https://developers.
 
 ### Staging baseline and production projection
 
-The shared staging Worker ran the request-ID instrumentation from [#131](https://github.com/TogetherWeOwn/game-data-api/pull/131)
-throughout the measurement window, 2026-12-03 21:15 UTC to 2026-12-04 21:15 UTC.
-Use staging traffic as the production Worker's sizing case. The candidate column
-holds that traffic mix constant, projects spans and trace IDs from 10% to 100%
-head sampling, and subtracts 90% of the 10,005 measured routine price logs.
+On 2026-12-04 from 20:00 to 21:15 UTC, shared staging was serving the dashboard
+request-ID change. It retained 2,632 invocation events, 886 application logs,
+1,731 spans, and approximately 257 traces. Its application logs included 112
+routine price completion lines. The monthly estimate uses a full day to cover
+hourly and daily jobs. The full window ran from 2026-12-03 21:15 UTC to 2026-12-04
+21:15 UTC and spans the dashboard deploy. The server-side request-ID and sampling
+settings were already in place. [Dashboard change #131](https://github.com/TogetherWeOwn/game-data-api/pull/131)
 
-| Per Worker at staging traffic | Measured baseline | Candidate projection |
+The candidate projection holds each Worker's measured traffic mix constant,
+estimates spans and distinct traces from 10% to 100% head sampling, and retains
+10% of the eligible routine completion logs.
+
+| Metric | Staging measured | Staging projected | Production measured | Production projected |
+| --- | ---: | ---: | ---: | ---: |
+| Invocation log events/day | 63,310 | 63,310 | 12,044 | 12,044 |
+| Application log events/day | 72,818 | 63,814 | 69,578 | 60,538 |
+| Trace spans/day | 64,555 | 645,550 | 42,061 | 420,610 |
+| Approximate distinct traces/day | 6,128 | 61,280 | 1,277 | 12,770 |
+| Estimated ingestion GB/30 days | 9.92 | 47.56 | 5.31 | 33.51 |
+| Estimated storage GB-month | 2.31 | 11.10 | 1.24 | 7.82 |
+| Estimated monthly charge at marginal rates | $2.71 | $13.00 | $1.45 | $9.16 |
+
+These two Workers share one account allowance. Together they project **81.07 GB
+of ingestion and 18.92 GB-month of storage** per 30 days, up from 15.23 GB and
+3.55 GB-month. The two Workers alone would incur **$8.66/month** after the included
+allowances, or **$22.16/month** if other workloads already consume those allowances.
+At staging's traffic mix, one production Worker would be sized at 47.56 GB and
+$13.00/month at marginal rates. Check Billable Usage after the first full UTC day
+and remeasure as customer traffic changes.
+
+### Isolated before and after
+
+On 2026-12-04, the workers.dev test site replayed 24 successful HTTP requests,
+24 forced 503 responses from the unconfigured Stripe webhook, and 96 synthetic
+unchanged price refresh messages on both the base build (`e53fa04`) and the
+candidate Worker code (`7ec742f`). Both builds passed the normal test-site smoke.
+Cloudflare settings readback confirmed query-string redaction, and the synthetic
+query marker was absent from returned logs and spans.
+
+| Retained during replay | Before | With 100% trace head sampling |
 | --- | ---: | ---: |
-| Invocation log events/day | 63,310 | 63,310 |
-| Application log events/day | 72,818 | 63,814 |
-| Trace spans/day | 64,555 | 645,550 |
-| Approximate distinct traces/day | 6,128 | 61,280 |
-| Estimated ingestion GB/30 days | 9.92 | 47.56 |
-| Estimated storage GB-month | 2.31 | 11.10 |
-| Estimated monthly charge if this Worker uses the entire allowance | $0.00 | $0.11 |
-| Estimated monthly charge with the shared allowance already consumed | $2.71 | $13.00 |
+| Invocation log events | 51 | 51 |
+| Application log events | 120 | 33 |
+| Routine price completion logs | 96 | 9 |
+| Trace spans | 87 | 531 |
+| Distinct trace IDs | 7 | 51 |
+| Forced 503s with a log and trace | 2/24 | 24/24 |
 
-Review the first full UTC day after deployment against this projection. Trace
-volume dominates the change. The sampled price completion lines save an estimated
-0.21 GB per 30 days at this load, and the platform trace rate covers every outcome.
+The candidate had an invocation log and trace for all 48 HTTP requests. Starting
+with the customer-visible error ID `a64de322aa0398e8`, the support command found
+the 503 log and trace in **20.7 seconds**, including telemetry ingestion.
+After the replay, Cloudflare inventory confirmed removal of the Worker, D1,
+R2, and all three queues. The workers.dev health URL returned HTTP 404.
