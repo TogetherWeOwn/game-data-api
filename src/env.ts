@@ -4,7 +4,7 @@ import type { IgdbImageMirror } from "./images/mirror";
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
-  /** 32 random bytes, hex-encoded. Unset disables signed image delivery. */
+  /** 32 random bytes, hex-encoded. Signs images and derives the distinct bulk export signing key. */
   IGDB_IMAGE_SIGNING_KEY?: string;
   /** Secret, optional: Steam Web API key, sent with Global popularity reads when set. */
   STEAM_WEB_API_KEY?: string;
@@ -36,6 +36,9 @@ export interface WorkerEnv {
   CF_ACCOUNT_ID?: string;
   /** Secret: Cloudflare API token with Account Analytics Read only. */
   CF_ANALYTICS_TOKEN?: string;
+  /** Secret: Workers Observability Read, for aggregate status queries of this Worker. */
+  CF_STATUS_LOGS_TOKEN?: string;
+  PUBLIC_STATUS?: "on" | "off";
   /** Secret: SHA-256 hex of the operator token for /v1/admin. Unset disables admin routes. */
   ADMIN_TOKEN_SHA256?: string;
   /**
@@ -64,4 +67,8 @@ export interface WorkerEnv {
   INGEST_TICKET_SECRET?: string;
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
   [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
+}
+
+export function statusEnabled(env: WorkerEnv): boolean {
+  return env.KEY_ENV !== "live" || env.PUBLIC_STATUS === "on";
 }

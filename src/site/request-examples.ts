@@ -2,6 +2,32 @@ import { EXAMPLE_GAME_ID } from "../public-api";
 import type { DocOperation } from "./docs";
 
 export function requestExamples({ auth, method, path, operation }: DocOperation, origin: string) {
+  if (operation.security?.some((scheme) => "exportSignature" in scheme)) {
+    return {
+      env: "GDA_EXPORT_URL",
+      curl: 'curl --fail-with-body --output export.ndjson -H "Authorization: Bearer $GDA_KEY" "$GDA_EXPORT_URL"',
+      typescript: [
+        'import { createWriteStream } from "node:fs";',
+        'import { pipeline } from "node:stream/promises";',
+        "const response = await fetch(process.env.GDA_EXPORT_URL!, {",
+        '  headers: { Authorization: `Bearer ${process.env.GDA_KEY}` },',
+        "});",
+        'if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}: ${await response.text()}`);',
+        'await pipeline(response.body, createWriteStream("export.ndjson"));',
+      ].join("\n"),
+      python: [
+        "from os import environ",
+        "import requests",
+        'headers = {"Authorization": f"Bearer {environ[\'GDA_KEY\']}"}',
+        'response = requests.get(environ["GDA_EXPORT_URL"], headers=headers, stream=True, timeout=60)',
+        "with response:",
+        "    response.raise_for_status()",
+        '    with open("export.ndjson", "wb") as file:',
+        "        for chunk in response.iter_content(chunk_size=65536):",
+        "            file.write(chunk)",
+      ].join("\n"),
+    };
+  }
   const query = new URLSearchParams();
   const pathParams = new Map<string, string>();
   for (const { name, in: location, example } of operation.parameters ?? []) {

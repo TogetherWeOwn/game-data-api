@@ -57,7 +57,7 @@ const BEACON_SCRIPT = "https://static.cloudflareinsights.com/beacon.min.js";
 const BEACON_ORIGIN = "https://cloudflareinsights.com";
 
 /** Covers all site documents, including portal POST results and error pages. */
-export function observePage(response: Response, requestId: string, token?: string): Response {
+export function observePage(response: Response, requestId: string, token: string | undefined, publicStatus: boolean): Response {
   if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) return response;
   const beacon = token && /^[0-9a-f]{32}$/i.test(token);
   const error = response.status >= 400;
@@ -76,7 +76,7 @@ export function observePage(response: Response, requestId: string, token?: strin
   }
   if (error) {
     response.headers.set("Cache-Control", "no-store");
-    const reference = html`<p>Request ID <code>${requestId}</code></p>`;
+    const reference = html`<p>Request ID <code>${requestId}</code></p>${publicStatus && html`<p><a href="/status">Service status</a></p>`}`;
     rewriter.on("main", {
       element(main) { main.append(reference.value, { html: true }); },
     });

@@ -1,8 +1,9 @@
 import { version } from "../package.json";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
+import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
-import { offerOpenApiPaths } from "./offers/openapi";
+import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
 import { addOpenApiExamples } from "./openapi-examples";
 import { ADAPTERS } from "./prices/engine";
@@ -94,6 +95,10 @@ const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: 
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
 
 const dateTime = { type: "string", format: "date-time" };
+const exportDataset = { type: "string", enum: EXPORT_KINDS };
+const exportParam = { name: "dataset", in: "path", required: true, schema: exportDataset };
+const exportNotFound = { description: "Unknown dataset or unavailable file.", content: jsonContent(ref("Error")) };
+const exportUnavailable = { description: "Bulk exports are temporarily unavailable (`export_unavailable`).", content: jsonContent(ref("Error")) };
 const nullableDateTime = { type: ["string", "null"], format: "date-time" };
 const priceStatus = { type: "string", enum: ["priced", "no_price", "unavailable", "stale"] };
 const low = {
@@ -102,14 +107,19 @@ const low = {
   properties: { finalMinor: { type: "integer" }, since: dateTime, sinceExact: { type: "boolean" } },
 };
 const currentPrice = {
-  status: priceStatus, price: ref("Money"), changedAt: dateTime, checkedAt: dateTime,
+  status: priceStatus, price: ref("Money"), changedAt: dateTime,
+  checkedAt: { ...dateTime, description: "UTC time of the last successful confirmation for this product and region." },
+  ...priceAgeProperties,
 };
+const currentPriceDisplay =
+  "After more than 72 hours without a successful confirmation, offers (including HOT titles) have `status: stale` and `price: null`, with their store links still provided. " +
+  "The next successful confirmation makes an available price visible again. Current prices come from live store observations. History and archives are never used as current prices.";
 const managementLimit = {
   ...errorResponses["429"],
   description: "More than 120 usage or checkout calls per minute for the account (`rate_limited`), or too many key lookups from the same IP (`too_many_auth_attempts`).",
 };
 
-export function openApiDocument() {
+export function openApiDocument(publicStatus = true) {
   const document = {
     openapi: "3.1.0",
     info: {
@@ -128,6 +138,7 @@ export function openApiDocument() {
         apiKey: { type: "http", scheme: "bearer", description: "API key: gda_test_... on staging, gda_live_... on production." },
         adminToken: { type: "http", scheme: "bearer", description: "Operator token for /v1/admin." },
         imageSignature: { type: "apiKey", in: "query", name: "sig", description: "HMAC signature supplied in an entitled catalog image URL." },
+        exportSignature: { type: "apiKey", in: "query", name: "sig", description: "HMAC signature supplied in the signed export URL." },
       },
       schemas: {
         IgdbAttribution: igdbAttributionSchema,
@@ -153,8 +164,8 @@ export function openApiDocument() {
         },
         Price: {
           type: "object",
-          description: "A regional price. Amounts are in currency minor units (10^exponent per unit). Price is null for stale, unavailable or no-price offers.",
-          required: ["region", "status", "price", "changedAt", "checkedAt", "lows", "provenance"],
+          description: `A regional price. Amounts are in currency minor units (10^exponent per unit). Unavailable and no-price offers have a null price. ${currentPriceDisplay}`,
+          required: ["region", ...Object.keys(currentPrice), "lows", "provenance"],
           properties: {
             region: { type: "string" }, ...currentPrice,
             lows: {
@@ -198,13 +209,14 @@ export function openApiDocument() {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
             requestsPerMinute: { type: "integer" },
             monthlyQuota: { type: "integer" },
             purchasable: { type: "boolean" },
+            bulkExports: { type: "boolean", description: "Whether the plan includes bulk exports." },
           },
         },
         Account: {
@@ -272,6 +284,7 @@ export function openApiDocument() {
     },
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
+      "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
       "/pricing": { get: sitePage("Plans and limits") },
       "/about": { get: sitePage("About and data sources") },
@@ -337,8 +350,87 @@ export function openApiDocument() {
         type: "object", required: ["openapi", "info", "paths"], additionalProperties: true,
         properties: { openapi: { type: "string" }, info: { type: "object", additionalProperties: true }, paths: { type: "object", additionalProperties: true } },
       }) } } } },
+      "/v1/status": {
+        get: {
+          summary: "Observed 24-hour endpoint uptime, p95 Worker latency and store price freshness",
+          responses: {
+            "200": { description: "Status snapshot. Unavailable measurements are null.", content: jsonContent({
+              type: "object",
+              properties: {
+                window_start: { type: ["string", "null"], format: "date-time" },
+                window_end: { type: ["string", "null"], format: "date-time" },
+                endpoints: { type: "array", items: { type: "object", properties: {
+                  method: { type: "string" },
+                  path: { type: "string" },
+                  uptime_pct: { type: ["number", "null"] },
+                  p95_latency_ms: { type: ["number", "null"] },
+                } } },
+                stores: { type: ["array", "null"], items: { type: "object", properties: {
+                  store: { type: "string" },
+                  active: { type: "boolean" },
+                  last_success_at: { type: ["string", "null"], format: "date-time" },
+                  canary: { enum: ["pending", "passing", "failing", null] },
+                  canary_checked_at: { type: ["string", "null"], format: "date-time" },
+                } } },
+              },
+            }) },
+            "503": { description: "Both status sources are unavailable." },
+          },
+        },
+      },
       "/v1/plans": {
         get: { summary: "List plans and their limits", responses: { "200": { description: "Plans", content: jsonContent({ type: "object", required: ["data"], properties: { data: { type: "array", items: ref("Plan") } } }) } } },
+      },
+      "/v1/exports/{dataset}": {
+        get: keyOp("Get a signed download link for a bulk dataset", {
+          type: "object",
+          required: ["status", "dataset", "format", "schema_version", "as_of", "rows", "bytes", "expires_at", "download_url"],
+          properties: {
+            status: { const: "ready" }, dataset: exportDataset, format: { const: "ndjson" },
+            schema_version: { const: 1 }, as_of: dateTime, rows: { type: "integer", minimum: 0 },
+            bytes: { type: "integer", minimum: 0 }, expires_at: dateTime,
+            download_url: { type: "string", format: "uri" },
+          },
+        }, {
+          description: "Available on Pro and Business. The datasets are observed Steam storefront price drops over seven days, our Global ranks and trends, and store ID mappings. Files contain one JSON object per line. Use the same key on the returned link within 15 minutes. A link request, a poll and a download each spend one request.",
+          parameters: [exportParam],
+        }, "200", {
+          "202": {
+            description: "The dataset is being prepared. Poll this endpoint after `Retry-After` seconds.",
+            headers: { ...limitHeaders, "Retry-After": { schema: { type: "integer" } } },
+            content: { "application/json": {
+              schema: { type: "object", required: ["status"], properties: { status: { const: "preparing" } } },
+              examples: { default: { value: { status: "preparing" } } },
+            } },
+          },
+          "404": exportNotFound,
+          "503": exportUnavailable,
+        }),
+      },
+      "/v1/exports/{dataset}/{snapshot}": {
+        get: {
+          summary: "Download the signed bulk file",
+          description: "Use the full `download_url` from the bulk export endpoint, including its query string, and the same Pro or Business API key. Stream the response to a file or read one JSON object per line.",
+          security: [{ apiKey: [], exportSignature: [] }],
+          parameters: [
+            exportParam,
+            { name: "snapshot", in: "path", required: true, schema: { type: "string", pattern: SNAPSHOT_ID.source } },
+            { name: "expires", in: "query", required: true, schema: { type: "integer" }, description: "Expiry as UTC epoch seconds, supplied in the signed URL." },
+            { name: "sig", in: "query", required: true, schema: { type: "string", pattern: "^[0-9a-f]{64}$" }, description: "Signature supplied in the download URL." },
+          ],
+          responses: {
+            "200": {
+              description: "NDJSON attachment", headers: limitHeaders,
+              content: { [NDJSON]: { schema: { type: "string" }, examples: {
+                mappings: { value: '{"game_id":"00000000-0000-4000-8000-000000000001","store":"steam","store_product_id":"620"}\n' },
+              } } },
+            },
+            ...errorResponses,
+            "403": { description: "Account or plan denied, or an invalid, expired or wrong-key signature.", content: jsonContent(ref("Error")) },
+            "404": exportNotFound,
+            "503": exportUnavailable,
+          },
+        },
       },
       "/v1/account": { get: keyOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
@@ -422,7 +514,7 @@ export function openApiDocument() {
                 type: "object",
                 required: ["store", "region", "items", "next"],
                 properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: {
-                  type: "object", required: ["productId", "storeUrl", "status", "price", "changedAt", "checkedAt"],
+                  type: "object", required: ["productId", "storeUrl", ...Object.keys(currentPrice)],
                   properties: { productId: { type: "string" }, storeUrl: { type: "string", format: "uri" }, ...currentPrice },
                 } }, next: { type: ["string", "null"] } },
               },
@@ -456,7 +548,8 @@ export function openApiDocument() {
             description:
               "Batch lookup: pass `ids` (comma-separated, or repeated) with up to 100 distinct product ids; duplicates are dropped and `region` is optional (all regions when absent). " +
               "Untracked or malformed ids come back as items with `prices: null` and an `error` code instead of failing the call. `ids` cannot be combined with `after` or `limit`. " +
-              "A batch call is one request: it is rate limited and counted against the monthly quota as one unit, whatever the id count.",
+              "A batch call is one request: it is rate limited and counted against the monthly quota as one unit, whatever the id count. " +
+              currentPriceDisplay,
             parameters: [
               storeParam,
               { ...regionParam(false), description: "Required for the listing; optional with `ids`." },
@@ -492,8 +585,8 @@ export function openApiDocument() {
             properties: {
               store: { type: "string" }, productId: { type: "string" }, region: { type: "string" },
               changes: { type: "array", items: {
-                type: "object", required: ["observedAt", "status", "price", "provenance"],
-                properties: { observedAt: dateTime, status: priceStatus, price: ref("Money"), provenance: ref("Provenance") },
+                type: "object", required: ["observedAt", "status", "price", "provenance", ...Object.keys(priceAgeProperties)],
+                properties: { observedAt: dateTime, status: priceStatus, price: ref("Money"), provenance: ref("Provenance"), ...priceAgeProperties },
               } }, next: { type: ["integer", "null"] },
             },
           },
@@ -593,5 +686,9 @@ export function openApiDocument() {
     },
   };
   addOpenApiExamples(document.paths);
+  if (!publicStatus) {
+    Reflect.deleteProperty(document.paths, "/status");
+    Reflect.deleteProperty(document.paths, "/v1/status");
+  }
   return document;
 }

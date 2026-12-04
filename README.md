@@ -22,6 +22,7 @@ Open `/docs#quick-start` for curl, TypeScript and Python examples. The full cont
 - **Lifecycle:** `POST /v1/keys`, `GET /v1/keys`, `POST /v1/keys/{id}/rotate` (the old key works for `graceSeconds`, 24 h by default) and `DELETE /v1/keys/{id}`. An account can have at most 10 active keys, and a rotated key still in its grace period does not count. A key can be rotated only after its own predecessor's grace has ended. Revoking a replacement also ends its predecessor's grace. Every credential change re-checks the calling key and account in the same D1 statement. A revoked or expired key stops working everywhere within 10 seconds, or 30 seconds if the limiter could not be told.
 - **Unknown keys:** D1 lookups of key ids an isolate has not cached are rate limited per client IP (`429 too_many_auth_attempts`), so random well-formed keys cannot flood D1.
 - **Plans** (`GET /v1/plans`) set a per-key requests-per-minute limit and a per-account monthly quota (UTC calendar month). Admins can set per-account overrides for custom contracts. `internal` is TWO web's plan. It is metered like any other plan and carries the `display` entitlement.
+- **Bulk exports** (`GET /v1/exports/{dataset}`) are included with Pro and Business. Files contain store-attributed price drops, derived Global ranks and trends, or cross-store product ID mappings.
 - **Enforcement:** each account has one `AccountLimiter` Durable Object that holds the exact counters. A Worker isolate leases a few units at a time (slow start from 1, up to 100) and spends them from memory, so a typical request does no network I/O and no D1 write. A grant never exceeds an eighth of what remains, rounded up. However many isolates send at once, the total admitted never passes the limit. Unused units go back once, against the lease that granted them, at lease expiry or on the next refill. Units held by an isolate that crashes stay counted. Account changes carry a revision, so the limiter applies only the newest one, and a lost update is repaired on the next refill.
 - **Errors:** `401` (`missing_api_key`, `invalid_api_key`, `wrong_environment_key`, `api_key_revoked`, `api_key_expired`, `key_revoked`), `403` (`account_suspended`, `entitlement_required`), `429` (`rate_limited`, `quota_exceeded`) with `Retry-After`. Successful responses carry `RateLimit-*`, `X-Quota-*` and `Server-Timing: gateway;dur=<ms>`.
 - **Metering:** every authenticated request writes one Analytics Engine data point. `GET /v1/usage` returns the limiter's exact monthly count and never spends quota. `?breakdown=true` reads per-route counts and p95 gateway overhead back from Analytics Engine. That needs the `CF_ANALYTICS_TOKEN` secret, a Cloudflare token with Account Analytics Read only.
@@ -52,6 +53,14 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 | `GET /v1/prices/status?view=stores` | One operator health record per store with the current price route, last canary pass, last successful refresh, home-line read attempts and refresh success rate for the UTC day, and the 24-hour price freshness state. |
 | `GET /v1/catalog/mappings/status` | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token. |
 | `GET /v1/catalog/mappings/review/:store[?after=]` | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token. |
+
+For cross-store prices, resolve a catalog ID with one of the catalog routes below.
+
+| Route | Returns |
+|---|---|
+| `GET /v1/games/{id}/prices?region=us` | Current offers, historical lows, and the cheapest offer per region and currency. Omit `region` for all regions. |
+| `POST /v1/games/prices` | Batch offers for up to 100 catalog IDs. Send `ids` and one lowercase `region` such as `us` in the JSON body. |
+| `GET /v1/deals?region=us&currency=USD` | Current discounts. Pass `next` as `cursor` to continue. An offer can have `gameId: null` while its store product is unmapped. |
 
 `GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
 
@@ -85,7 +94,7 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | --- | --- |
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
-| `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `epic`, `xbox`, `psn` or `eshop`. Direct `igdb` lookup requires the `display` entitlement. |
+| `GET /v1/games/external/{provider}/{externalId}` | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
 Each provider maps to an array of strings so a game can have several app or product IDs. Stores IGDB has no IDs for link their products from their own listings: an ID the store lists (Steam app ID, IGDB ID) decides; otherwise the title, then the title without marks and store tags, then without its edition (an edition maps to its game; add-ons never do). When several games share the name, only one on the store's platform is taken; anything still ambiguous is left unmapped and listed for review. Each hour, while undecided review rows exist, a queue job asks a Workers AI decision model (Clef, at most 40 rows per run) to pick among a row's candidates; a pick with probability of at least 0.9 is applied, everything else stays on the review list. A decision is dropped when the product's title or candidates change. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
@@ -155,3 +164,25 @@ The trend compares the 24 h peak with the average daily peak of the prior 7 days
 Global scores and ranks, rank and score changes, trend scores and chart positions can be resold. IGDB popularity is available only with the internal `display` entitlement and `?view=display`. Use the linked “Data from IGDB” credit supplied in `attribution.igdb`.
 
 Raw Steam player counts (now, 24 h, 7 d and 30 d peaks) are display-only and require the display entitlement and `?view=display`. Credit them “Data: Steam” with a followed link to the store page. Never imply that Valve endorses the API. When configured, the `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header so calls count against our key.
+
+## Bulk exports
+
+Pro and Business include bulk exports at the listed monthly price. Send `GET /v1/exports/prices`, `/ranks` or `/mappings` with your API key. A `202` response means preparation is in progress. Repeat the request after the number of seconds in `Retry-After`. The `200` response gives you `download_url`, `expires_at`, `as_of`, the row and byte counts, and the schema version.
+
+Download with the same API key within 15 minutes. Each link request, poll and download uses one request from the key's minute limit and account's monthly quota.
+
+```sh
+curl -H "Authorization: Bearer $GDA_KEY" "$GDA_ORIGIN/v1/exports/prices"
+
+# Set GDA_EXPORT_URL to the full download_url from the 200 response.
+curl --fail-with-body --output prices.ndjson \
+  -H "Authorization: Bearer $GDA_KEY" "$GDA_EXPORT_URL"
+```
+
+| Dataset | Rows in the NDJSON file |
+| --- | --- |
+| `prices` | Observed Steam storefront price drops from the last seven days. The two latest observations for a mapped product and region must be sellable direct-store prices in the same currency, with a lower amount at the latest observation. Fields are `game_id`, `store`, `store_name`, `store_product_id`, `store_url`, `region`, `currency`, `exponent`, `previous_minor`, `final_minor`, `drop_minor` and `observed_at`. For current offers, use the per-game prices endpoint. |
+| `ranks` | One row per entry in the Global top 1,000, using the rank, score and 24-hour and 7-day change fields from `/v1/charts/global-top`. `as_of` is the underlying ranks snapshot's time. |
+| `mappings` | One row per mapped store product with `game_id`, `store` and `store_product_id`. Join datasets by our `game_id`. |
+
+Price and mapping files refresh on demand after 20 hours and can be served for up to 24 hours. Rank exports check hourly for a new snapshot and serve data under three hours old. Credit Game Data API and preserve the store name and unmodified link wherever you display a price. The files contain no raw IGDB fields, Steam player counts, Twitch data or affiliate-feed prices. Use is governed by the [API terms](https://game-data-api-production.5150.workers.dev/terms).

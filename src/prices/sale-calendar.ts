@@ -14,8 +14,14 @@ const saleWindows: Readonly<Record<string, readonly SaleWindow[] | undefined>> =
   ],
 };
 
+/** The current or next announced sale. Windows are ordered by start time. */
+export function nextStoreSale(store: string, now: number): SaleWindow | undefined {
+  const windows = Object.hasOwn(saleWindows, store) ? saleWindows[store] : undefined;
+  return windows?.find(({ endsAt }) => now < endsAt);
+}
+
 /** The opening instant is included and the closing instant returns to the regular cadence. */
 export function isStoreSaleActive(store: string, now: number): boolean {
-  const windows = Object.hasOwn(saleWindows, store) ? saleWindows[store] : undefined;
-  return windows?.some(({ startsAt, endsAt }) => startsAt <= now && now < endsAt) ?? false;
+  const sale = nextStoreSale(store, now);
+  return sale !== undefined && sale.startsAt <= now;
 }

@@ -85,11 +85,16 @@ require_current_main() {
 billing=off
 [[ -n "${STRIPE_SECRET_KEY:-}" ]] && billing=on
 echo "Billing: $billing"
+public_status=off
+if [[ "$env_name" != production && -n "${CF_STATUS_LOGS_TOKEN:-}" ]]; then
+  echo '::error::The account-wide status logs credential is production-only'; exit 1
+fi
+[[ -n "${CF_STATUS_LOGS_TOKEN:-}" ]] && public_status=on
 
 umask 077
 secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
 trap 'rm -f -- "$secrets_file"' EXIT
-jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, IGDB_IMAGE_SIGNING_KEY,
+jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, IGDB_IMAGE_SIGNING_KEY,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_STARTER, STRIPE_PRICE_PRO, STRIPE_PRICE_BUSINESS,
     INGEST_TICKET_SECRET, INGEST_KEY_EPIC, INGEST_KEY_GMG,
     INGEST_KEY_BATTLENET, INGEST_KEY_HUMBLE, INGEST_KEY_ALLYOUPLAY, INGEST_KEY_DREAMGAME,
@@ -102,4 +107,4 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIEN
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status"

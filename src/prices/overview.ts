@@ -1,6 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
-import type { CanaryState } from "./listing";
+import { canaryCadenceMs, type CanaryState } from "./listing";
+import { nextStoreSale } from "./sale-calendar";
 
 const iso = (epochMs: number | null | undefined): string | null =>
   epochMs === null || epochMs === undefined ? null : new Date(epochMs).toISOString();
@@ -18,13 +19,13 @@ interface CheckSummary {
  * cannot multiply D1 reads.
  */
 export const PRICE_HEALTH_TTL_MS = 60_000;
-let cached: { at: number; value: Record<string, unknown> } | null = null;
+let cached: { at: number; value: Awaited<ReturnType<typeof priceHealth>> } | null = null;
 
 /**
  * priceHealth reused by every request of this isolate for PRICE_HEALTH_TTL_MS. Only a resolved
  * summary is kept: a Worker must not await another request's I/O, so concurrent misses each read.
  */
-export async function cachedPriceHealth(env: Pick<WorkerEnv, "DB" | "DATA">, now: number): Promise<Record<string, unknown>> {
+export async function cachedPriceHealth(env: Pick<WorkerEnv, "DB" | "DATA">, now: number) {
   if (cached !== null && now >= cached.at && now - cached.at < PRICE_HEALTH_TTL_MS) {
     return cached.value;
   }
@@ -107,6 +108,20 @@ export function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
   return loadPriceHealth(env.DB, now, observeFreshness(env.DB, now));
 }
 
+/** Forecasts the two sale boundaries using the current ship gate and the dispatch cadence. */
+function canarySchedule(store: string, gateOpen: boolean, now: number) {
+  const sale = nextStoreSale(store, now);
+  return {
+    cadence_hours: canaryCadenceMs(store, gateOpen, now) / HOUR_MS,
+    sale_window: sale === undefined ? null : {
+      starts_at: iso(sale.startsAt),
+      ends_at: iso(sale.endsAt),
+      during_hours: canaryCadenceMs(store, gateOpen, sale.startsAt) / HOUR_MS,
+      after_hours: canaryCadenceMs(store, gateOpen, sale.endsAt) / HOUR_MS,
+    },
+  };
+}
+
 /**
  * Public price-route health for GET /v1/health, per store: when a refresh unit last succeeded,
  * the live canary and its ship gate (6 passing runs in a row), and block back-off. Times and states only, no prices
@@ -163,9 +178,10 @@ async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<Fr
                   streak_started_at: iso(canary?.streak_started_at),
                   streak_runs: canary?.streak_runs ?? 0,
                   gate_opened_at: iso(canary?.enabled_at),
+                  ...canarySchedule(adapter.store, canary?.enabled_at != null, now),
                 },
         },
-      ];
+      ] as const;
     }),
   );
 }

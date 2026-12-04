@@ -163,6 +163,29 @@ describe("refreshListingEntry (GOG)", () => {
     expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'gog'")).toBe(101);
   });
 
+  it("revalidates only the matching listing request and still plans its follow-ups", async () => {
+    const { env: queued } = capturingEnv();
+    const entry = { ...firstPage().entry, init: { headers: { "Accept-Language": "en-US" } } };
+    const modified = "Wed, 02 Dec 2026 11:00:00 GMT";
+    const original: EntryFetcher = async (request) => {
+      expect(request.init?.headers?.["If-Modified-Since"]).toBeUndefined();
+      return Response.json(gamePage1, { headers: { "Last-Modified": modified, Vary: "Accept-Language" } });
+    };
+    await refreshListingEntry(queued, gogAdapter, { ...firstPage(), entry }, original, () => t0);
+    const replay: EntryFetcher = async (request) => {
+      expect(request.init?.headers).toEqual({ "Accept-Language": "en-US", "If-Modified-Since": modified });
+      return new Response(null, { status: 304 });
+    };
+    const nextAt = t0 + HOUR_MS;
+    const outcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(nextAt), entry }, replay, () => nextAt);
+    expect(outcome).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0, storeCalls: 1 });
+    expect(outcome.next).toHaveLength(66);
+
+    const french = { ...entry, init: { headers: { "Accept-Language": "fr-FR" } } };
+    const frenchOutcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(nextAt + HOUR_MS), entry: french }, original, () => nextAt + HOUR_MS);
+    expect(frenchOutcome).toMatchObject({ result: "unchanged", changes: 0, storeCalls: 1 });
+  });
+
   it("backs the store off on HTTP 403 and on a page whose prices vanished", async () => {
     const { env: queued } = capturingEnv();
     const forbidden = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": new Response("denied", { status: 403 }) }), () => t0);
