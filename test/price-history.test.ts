@@ -140,24 +140,28 @@ it("looks up rolling and sale carry-in prices and lets unavailable or private st
 it("bootstraps existing snapshots, including ties and private inputs, and maintains candidates in the price transaction", async () => {
   const db = env.UNMIGRATED_DB;
   const migrations = env.TEST_MIGRATIONS;
-  const migration = migrations.find(({ name }) => name === "0026_price_history.sql")!;
-  await applyD1Migrations(db, migrations.filter(({ name }) => name < migration.name));
+  const firstMigration = "0026_price_history.sql";
+  await applyD1Migrations(db, migrations.filter(({ name }) => name < firstMigration));
   await db.batch([
     snapshot("1234811", 400, 50, { db }), snapshot("1234811", 350, 50, { db }),
     snapshot("1234811", 100, 250, { db }), snapshot("1234811", 1, 200, { db }),
     snapshot("1234811", 0, 10, { sellable: 0, db }),
   ]);
-  await applyD1Migrations(db, [migration]);
-  expect(await db.prepare("SELECT MAX(version) AS version FROM schema_version").first("version")).toBe(26);
-  const candidates = () => db.prepare("SELECT observed_at, final_minor FROM price_history_candidate ORDER BY observed_at").all();
+  await applyD1Migrations(db, migrations.filter(({ name }) => name >= firstMigration && name < "0028_price_history_minimums.sql"));
+  // Price writes can continue between migration transactions.
+  await snapshot("1234812", 10, 225, { db }).run();
+  await applyD1Migrations(db, migrations.filter(({ name }) => name === "0028_price_history_minimums.sql"));
+  expect(await db.prepare("SELECT MAX(version) AS version FROM schema_version").first("version")).toBe(28);
+  const candidates = () => db.prepare("SELECT observed_at, final_minor FROM price_history_candidate WHERE product_id = '1234811' ORDER BY observed_at").all();
   expect((await candidates()).results).toEqual([
     { observed_at: daysAgo(350), final_minor: 50 }, { observed_at: daysAgo(1), final_minor: 200 },
   ]);
-  expect(await db.prepare("SELECT observed_at, final_minor FROM price_history_minimum WHERE scope = 'all-time'").first())
+  expect(await db.prepare("SELECT observed_at, final_minor FROM price_history_minimum WHERE product_id = '1234811' AND scope = 'all-time'").first())
     .toEqual({ observed_at: daysAgo(350), final_minor: 50 });
+  expect(await db.prepare("SELECT final_minor FROM price_history_minimum WHERE product_id = '1234812'").first("final_minor")).toBe(225);
 
   // A late historical insert cannot displace a better observation already in its future.
-  await snapshot("1234811", 10, 225, { db }).run();
+  await snapshot("1234811", 9, 225, { db }).run();
   expect((await candidates()).results).toHaveLength(2);
 
   const apply = (after: D1PreparedStatement[] = []) => applyOffers({ ...env, DB: db }, steamAdapter, {
