@@ -10,7 +10,8 @@ const queues = {
 };
 const minute = 60_000;
 const poll = 5 * minute;
-const httpWindow = 15 * minute;
+const metricsWindow = 15 * minute;
+const backlogBuckets = metricsWindow / poll;
 const cronLookback = 3 * 60 * minute;
 const fetchSample = 30;
 const minErrors = 5;
@@ -23,7 +24,7 @@ const deliver = promisify(execFile);
 
 const query = `
 query WorkerAlerts($account: String!, $script: String!, $queue: String!, $start: Time!,
-                   $end: Time!, $backlogStart: Time!, $cronStart: Time!) {
+                   $end: Time!, $cronStart: Time!) {
   viewer { accounts(filter: {accountTag: $account}) {
     fetch: workersInvocationsAdaptive(limit: 1, filter: {
       scriptName: $script, eventType: "fetch", isPreview: 0, datetime_geq: $start, datetime_lt: $end
@@ -33,9 +34,9 @@ query WorkerAlerts($account: String!, $script: String!, $queue: String!, $start:
       OR: [{httpResponseStatus_geq: 500, httpResponseStatus_lt: 600},
            {status_notin: ["success", "clientDisconnected"]}]
     }) { sum { requests } }
-    backlog: queueBacklogAdaptiveGroups(limit: 1, filter: {
-      queueId: $queue, datetime_geq: $backlogStart, datetime_lt: $end
-    }) { avg { messages } }
+    backlog: queueBacklogAdaptiveGroups(limit: ${backlogBuckets}, filter: {
+      queueId: $queue, datetime_geq: $start, datetime_lt: $end
+    }) { dimensions { datetimeFiveMinutes } avg { messages } }
     lag: queueMessageOperationsAdaptiveGroups(limit: 1, filter: {
       queueId: $queue, actionType: "ReadMessage", datetime_geq: $start, datetime_lt: $end
     }) { avg { lagTime } }
@@ -58,6 +59,20 @@ function measured(rows, key, field, empty = null) {
   return value;
 }
 
+function backlogSamples(rows, end) {
+  if (!Array.isArray(rows) || rows.length > backlogBuckets) throw new Error("Missing Cloudflare backlog result");
+  const samples = Array(backlogBuckets).fill(null);
+  for (const row of rows) {
+    const time = Date.parse(row?.dimensions?.datetimeFiveMinutes);
+    const index = (time - (end - metricsWindow)) / poll;
+    if (!Number.isInteger(index) || index < 0 || index >= backlogBuckets || samples[index] !== null) {
+      throw new Error("Invalid Cloudflare backlog bucket");
+    }
+    samples[index] = measured([row], "avg", "messages");
+  }
+  return samples;
+}
+
 export async function readMetrics(environment, end, token, request = fetch) {
   if (!Object.hasOwn(queues, environment) || !token) throw new Error("Cloudflare analytics configuration is missing");
   const iso = (when) => new Date(when).toISOString();
@@ -68,7 +83,7 @@ export async function readMetrics(environment, end, token, request = fetch) {
     signal: AbortSignal.timeout(15_000),
     body: JSON.stringify({ query, variables: {
       account, script: `game-data-api-${environment}`, queue: queues[environment],
-      start: iso(end - httpWindow), end: iso(end), backlogStart: iso(end - poll), cronStart: iso(end - cronLookback),
+      start: iso(end - metricsWindow), end: iso(end), cronStart: iso(end - cronLookback),
     } }),
   });
   if (!response.ok) throw new Error(`Cloudflare analytics returned HTTP ${response.status}`);
@@ -85,7 +100,7 @@ export async function readMetrics(environment, end, token, request = fetch) {
     requests: measured(row.fetch, "sum", "requests", 0),
     errors: measured(row.errors, "sum", "requests", 0),
     p95Us: measured(row.fetch, "quantiles", "requestDurationP95"),
-    backlog: measured(row.backlog, "avg", "messages"),
+    backlog: backlogSamples(row.backlog, end),
     lagMs: measured(row.lag, "avg", "lagTime"),
     cron,
   };
@@ -125,18 +140,22 @@ export function evaluate(state, environment, end, metrics) {
   if (!metrics) return next;
 
   const ratio = metrics.requests ? metrics.errors / metrics.requests : 0;
+  const availableBacklog = metrics.backlog.filter((messages) => messages !== null);
+  const backlogBelowThreshold = availableBacklog.some((messages) => messages < backlogMessages);
+  const fullBacklogWindow = availableBacklog.length === backlogBuckets;
   incident("errors", metrics.requests ? metrics.errors >= minErrors && ratio >= errorRate : null,
     "Worker error rate", `${metrics.errors} failures in ${metrics.requests} HTTP invocations (${(100 * ratio).toFixed(1)}%).`,
-    `${100 * errorRate}% with at least ${minErrors} failures`, workerMetrics, httpWindow);
+    `${100 * errorRate}% with at least ${minErrors} failures`, workerMetrics, metricsWindow);
   incident("latency", metrics.requests >= fetchSample && metrics.p95Us !== null ? metrics.p95Us >= latencyUs : null,
     "Worker p95 latency", `p95 was ${Math.round(metrics.p95Us / 1000)} ms across ${metrics.requests} HTTP invocations.`,
-    `${latencyUs / 1000} ms with at least ${fetchSample} invocations`, workerMetrics, httpWindow);
-  incident("backlog", metrics.backlog === null ? null : metrics.backlog >= backlogMessages,
-    "refresh queue backlog", `The average was ${Math.round(metrics.backlog)} queued messages.`,
-    `${backlogMessages} queued messages on average`, queueMetrics, poll);
+    `${latencyUs / 1000} ms with at least ${fetchSample} invocations`, workerMetrics, metricsWindow);
+  incident("backlog", backlogBelowThreshold ? false : fullBacklogWindow ? true : null,
+    "refresh queue backlog", `Five-minute averages were ${availableBacklog.map(Math.round).join(", ")} queued messages.`,
+    `${backlogMessages} queued messages in each of ${backlogBuckets} consecutive five-minute averages`,
+    queueMetrics, metricsWindow);
   incident("lag", metrics.lagMs === null ? null : metrics.lagMs >= lagMs,
     "refresh queue lag", `Delivered messages waited an average of ${(metrics.lagMs / minute).toFixed(1)} minutes.`,
-    `${lagMs / minute} minutes on average`, queueMetrics, httpWindow);
+    `${lagMs / minute} minutes on average`, queueMetrics, metricsWindow);
 
   for (const time of [...new Set(metrics.cron)].sort((a, b) => a - b)) {
     if (next.cron.includes(time)) continue;
@@ -159,9 +178,15 @@ export async function runCheck(environment, statePath, end, getMetrics, notify, 
   let state = { environment, active: {}, cron: [], failures: 0, pending: [] };
   try {
     state = JSON.parse(await readFile(statePath, "utf8"));
-    if (state.environment !== environment) throw new Error("Worker alert state belongs to another environment");
+    if (state?.environment !== environment || !state.active || !Array.isArray(state.cron) ||
+      !Array.isArray(state.pending) || !Number.isInteger(state.failures) || state.failures < 0) {
+      throw new Error("Invalid Worker alert state");
+    }
   } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+    if (error.code !== "ENOENT") {
+      console.error("Could not read Worker alert state");
+      throw error;
+    }
   }
 
   let metrics;

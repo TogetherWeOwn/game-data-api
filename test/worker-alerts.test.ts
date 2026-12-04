@@ -8,8 +8,10 @@ import { evaluate, evaluationEnd, readMetrics, runCheck } from "../scripts/check
 const end = Date.parse("2026-12-04T15:15:00Z");
 const cron = end - 8 * 60_000;
 const empty = { active: {}, cron: [], failures: 0, pending: [] };
-const healthy = { requests: 250, errors: 4, p95Us: 999_999, backlog: 3499, lagMs: 2_099_999, cron: [] };
-const breached = { requests: 250, errors: 5, p95Us: 1_000_000, backlog: 3500, lagMs: 2_100_000, cron: [cron, cron] };
+const healthy = { requests: 250, errors: 4, p95Us: 999_999, backlog: [3499, 3499, 3499], lagMs: 2_099_999, cron: [] };
+const breached = {
+  requests: 250, errors: 5, p95Us: 1_000_000, backlog: [3500, 3600, 3700], lagMs: 2_100_000, cron: [cron, cron],
+};
 
 describe("Worker alerts", () => {
   it("opens each crossed threshold and deduplicates a cron failure by invocation minute", () => {
@@ -34,8 +36,22 @@ describe("Worker alerts", () => {
     const lowTraffic = { ...healthy, requests: 29, errors: 0, p95Us: 1_500_000 };
     expect(evaluate(empty, "staging", end, lowTraffic).pending).toEqual([]);
     const open = evaluate(empty, "staging", end, breached);
-    const missing = { requests: 0, errors: 0, p95Us: null, backlog: null, lagMs: null, cron: [] };
+    const missing = { requests: 0, errors: 0, p95Us: null, backlog: [null, null, null], lagMs: null, cron: [] };
     expect(evaluate(open, "staging", end, missing).active).toEqual(open.active);
+  });
+
+  it("requires three adjacent high backlog buckets and rearms on a confirmed low bucket", () => {
+    for (const backlog of [[2290, 3647, 1769], [null, 5000, 5000], [5000, null, 5000]]) {
+      expect(evaluate(empty, "production", end, { ...healthy, backlog }).pending).toEqual([]);
+    }
+    const state = evaluate(empty, "production", end, { ...healthy, backlog: [9464, 10779, 11581] });
+    expect(state.pending).toHaveLength(1);
+    const sent = { ...state, pending: [] };
+    const incomplete = evaluate(sent, "production", end, { ...healthy, backlog: [null, 4000, 5000] });
+    expect(incomplete.active.backlog).toBe(true);
+    const recovered = evaluate(incomplete, "production", end, { ...healthy, backlog: [null, 3499, null] });
+    expect(recovered.active.backlog).toBe(false);
+    expect(evaluate(recovered, "production", end, { ...healthy, backlog: [4000, 4000, 4000] }).pending).toHaveLength(1);
   });
 
   it("includes the crossed threshold and the matching production analytics view", () => {
@@ -47,7 +63,7 @@ describe("Worker alerts", () => {
     for (const [index, threshold, page] of [
       [0, "2% with at least 5 failures", worker + "/metrics"],
       [1, "1000 ms with at least 30 invocations", worker + "/metrics"],
-      [2, "3500 queued messages on average", queue],
+      [2, "3500 queued messages in each of 3 consecutive five-minute averages", queue],
       [3, "35 minutes on average", queue],
       [4, "one failed invocation", worker + "/observability"],
     ] as const) {
@@ -56,7 +72,7 @@ describe("Worker alerts", () => {
       expect(alertDetails[index].endsWith(page)).toBe(true);
     }
     expect(alertDetails[0]).toContain("2026-12-04T15:00:00.000Z to 2026-12-04T15:15:00.000Z");
-    expect(alertDetails[2]).toContain("2026-12-04T15:10:00.000Z to 2026-12-04T15:15:00.000Z");
+    expect(alertDetails[2]).toContain("2026-12-04T15:00:00.000Z to 2026-12-04T15:15:00.000Z");
     expect(alertDetails[4]).toContain("UTC event time 2026-12-04T15:07:00.000Z");
   });
 
@@ -76,7 +92,7 @@ describe("Worker alerts", () => {
     const path = join(dir, "state");
     try {
       const notify = vi.fn().mockRejectedValueOnce(new Error("delivery timed out"));
-      const sample = { ...healthy, backlog: 4700 };
+      const sample = { ...healthy, backlog: [4700, 4600, 4500] };
       await expect(runCheck("staging", path, end, async () => sample, notify)).rejects.toThrow("delivery timed out");
       const persisted = JSON.parse(await readFile(path, "utf8"));
       expect(persisted.pending).toHaveLength(1);
@@ -95,7 +111,11 @@ describe("Worker alerts", () => {
     const result = {
       fetch: [{ sum: { requests: 250 }, quantiles: { requestDurationP95: 1_000_000 } }],
       errors: [{ sum: { requests: 5 } }],
-      backlog: [{ avg: { messages: 3500 } }],
+      backlog: [
+        { dimensions: { datetimeFiveMinutes: "2026-12-04T15:10:00Z" }, avg: { messages: 3700 } },
+        { dimensions: { datetimeFiveMinutes: "2026-12-04T15:00:00Z" }, avg: { messages: 3500 } },
+        { dimensions: { datetimeFiveMinutes: "2026-12-04T15:05:00Z" }, avg: { messages: 3600 } },
+      ],
       lag: [{ avg: { lagTime: 2_100_000 } }],
       cron: [{ dimensions: { datetimeMinute: new Date(cron).toISOString() } }],
     };
@@ -111,7 +131,6 @@ describe("Worker alerts", () => {
       queue: "57914cb544d740719f094f6f9ae9d660",
       start: "2026-12-04T15:00:00.000Z",
       end: "2026-12-04T15:15:00.000Z",
-      backlogStart: "2026-12-04T15:10:00.000Z",
       cronStart: "2026-12-04T12:15:00.000Z",
     });
     await expect(readMetrics("staging", end, "test-token", request)).rejects.toThrow("rejected");
