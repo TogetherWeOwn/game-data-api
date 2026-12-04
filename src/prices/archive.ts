@@ -30,6 +30,7 @@ interface DailyConfirmation {
   fetchStep: FetchStep;
   apiSellable: boolean;
   sourceRef: string;
+  notModifiedReads: number;
 }
 
 /** One compact history record per validated product set in a refresh unit each UTC day. */

@@ -433,6 +433,8 @@ export interface ApplyInput {
   rawResponses: readonly { url: string; body: string }[];
   /** The transport that captured this observation, including relayed listings that only confirm. */
   observationFetchStep?: FetchStep;
+  /** Number of upstream 304 responses used to validate this observation. */
+  notModifiedReads?: number;
   /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
   fetchedAt: number;
@@ -577,6 +579,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         fetchStep: input.observationFetchStep ?? adapter.fetchStep,
         apiSellable: adapter.apiSellable,
         sourceRef,
+        notModifiedReads: input.notModifiedReads ?? 0,
       }, groups.length === 0 ? ensureSource : undefined);
     } catch {
       // The next successful read can retry the archive. The price and its check have committed.
@@ -621,6 +624,7 @@ export async function refreshBucket(
   const fetched: { url: string; body: string }[] = [];
   let budget = MAX_BUCKET_BYTES;
   let lastFetchedAt: number | undefined;
+  let notModifiedReads = 0;
   try {
     for (const productIds of chunks) {
       const url = adapter.batchUrl(productIds, region);
@@ -628,7 +632,7 @@ export async function refreshBucket(
       // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
       const limit = Math.min(MAX_BATCH_READ_BYTES, budget);
       const read = isKeyedSteamWebApi(url)
-        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now() }
+        ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now(), notModifiedReads: 0 }
         : await readConditionalGet(
             env.DATA, adapter.store, region.code, url, new Headers(),
             (conditional) => fetchStoreResponse(() => fetcher(url, conditional)),
@@ -639,6 +643,7 @@ export async function refreshBucket(
       budget -= read.body.length;
       fetched.push({ url, body: read.body });
       lastFetchedAt = read.fetchedAt;
+      notModifiedReads += read.notModifiedReads;
     }
   } catch (error) {
     if (!(error instanceof FetchFailure)) {
@@ -702,6 +707,7 @@ export async function refreshBucket(
     offers,
     unconfirmedIds: rejected.map((entry) => entry.productId).filter((id) => id !== "*"),
     rawResponses: fetched,
+    notModifiedReads,
     bodyHash,
     requireOpenGate: options.requireOpenGate,
     fetchedAt,

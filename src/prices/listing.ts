@@ -197,7 +197,7 @@ export async function refreshListingEntry(
     throw error;
   };
 
-  let observed: { body: string | null; fetchedAt: number };
+  let observed: { body: string | null; fetchedAt: number; notModifiedReads: number };
   outcome.storeCalls = 1;
   try {
     const direct = adapter.fetchStep === "direct" || adapter.readsDirectly?.(entry) === true;
@@ -210,7 +210,7 @@ export async function refreshListingEntry(
           (response) => readEntryResponse(adapter, response),
           now,
         )
-      : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now() };
+      : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now(), notModifiedReads: 0 };
   } catch (error) {
     return fail(error, now());
   }
@@ -329,6 +329,7 @@ export async function refreshListingEntry(
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
     observationFetchStep: entryFetchStep(adapter, entry),
+    notModifiedReads: observed.notModifiedReads,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
     fetchedAt,
     requireOpenGate: options.requireOpenGate,

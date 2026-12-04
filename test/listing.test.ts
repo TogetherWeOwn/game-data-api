@@ -180,7 +180,8 @@ describe("refreshListingEntry (GOG)", () => {
     expect(outcome.next).toHaveLength(66);
 
     const french = { ...entry, init: { headers: { "Accept-Language": "fr-FR" } } };
-    await refreshListingEntry(queued, gogAdapter, { ...firstPage(nextAt + HOUR_MS), entry: french }, original, () => nextAt + HOUR_MS);
+    const frenchOutcome = await refreshListingEntry(queued, gogAdapter, { ...firstPage(nextAt + HOUR_MS), entry: french }, original, () => nextAt + HOUR_MS);
+    expect(frenchOutcome).toMatchObject({ result: "unchanged", changes: 0, storeCalls: 1 });
   });
 
   it("backs the store off on HTTP 403 and on a page whose prices vanished", async () => {

@@ -289,6 +289,7 @@ describe("ingest pages (Epic)", () => {
       fetchedAt: t0 + HOUR_MS,
       fetchStep: "home_proxy",
       sourceRoute: "store_api",
+      notModifiedReads: 0,
       productIds: expect.arrayContaining(["0".repeat(32)]),
     });
   });
