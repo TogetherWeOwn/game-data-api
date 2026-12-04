@@ -79,10 +79,11 @@ def provision(cf, key):
     return resources
 
 
-def worker_config(key, commit, bundle, resources):
+def worker_config(key, commit, bundle, resources, *, paid_news=False):
     source = json.loads(Path("wrangler.jsonc").read_text())
     staging = source["env"]["staging"]
     site = PREFIX + key
+    news_webhook_proof = os.environ.get("NEWS_WEBHOOK_PROOF") == "true"
     queue_names = {f"game-data-api-staging-{role}": f"{site}-{role}"
                    for role, path, _, _ in RESOURCES if path == "queues"}
     producers = [{**binding, "queue": queue_names[binding["queue"]]}
@@ -122,7 +123,8 @@ def worker_config(key, commit, bundle, resources):
             "KEY_ENV": "test",
             "BILLING": "off",
             **({"TEST_SITE_PRICE_ALERT_PROOF": "on"} if price_alert_proof else {}),
-            **({"NEWS_WEBHOOKS": "on", "NEWS_PAID_READ": "on"} if news_webhook_proof else {}),
+            "NEWS_PAID_READ": "on" if paid_news or news_webhook_proof else "off",
+            **({"NEWS_WEBHOOKS": "on"} if news_webhook_proof else {}),
             "SIGNUP_DELIVERY": "response",
             "METERING_DATASET": "",
         },
@@ -155,7 +157,8 @@ def main():
         print(f"url=https://{PREFIX}{key}-api.{account_subdomain}.workers.dev", file=out)
     resources = provision(cf, key)
     print(f"D1 analytics database ID for {PREFIX}{key}: {resources['db']}")
-    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources)))
+    paid_news = os.environ.get("TEST_SITE_PAID_NEWS") == "true"
+    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources, paid_news=paid_news)))
 
 
 if __name__ == "__main__":
