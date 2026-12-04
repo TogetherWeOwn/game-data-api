@@ -86,7 +86,7 @@ export const questions = [
   },
   {
     id: "billing", sources: ["health"],
-    prompt: "Which build is live on staging and did its Stripe mode and webhook verification match expectations? Return {commit, mode, webhook}, copying the exact observed values.",
-    expected: ({ health }) => ({ commit: health.commit, mode: health.billing.mode, webhook: health.billing.webhook }),
+    prompt: "Which build is live on staging and did its Stripe mode and webhook verification match expectations? Return {commit, mode, webhook}, copying the exact observed values and using null if webhook is absent.",
+    expected: ({ health }) => ({ commit: health.commit, mode: health.billing.mode, webhook: health.billing.webhook ?? null }),
   },
 ];

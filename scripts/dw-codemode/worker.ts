@@ -13,6 +13,7 @@ type Context = ExecutionContext & {
 
 const MAX_CODE = 8_192;
 const MAX_RESULT = 4_096;
+const MAX_EXECUTION_MS = 3_000;
 const SNAPSHOT: Readonly<Record<string, unknown>> = snapshot;
 
 export class ReadOnlyGda extends WorkerEntrypoint {
@@ -75,9 +76,19 @@ export default {
         globalOutbound: null,
         limits: { cpuMs: 20, subRequests: 4 },
       });
-      const result = await worker.getEntrypoint().fetch("https://sandbox.invalid/");
-      if (!result.ok) throw new Error("Dynamic Worker failed");
-      const answer = await boundedText(result.body, MAX_RESULT);
+      const abort = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          abort.abort();
+          reject(new Error("Execution timed out"));
+        }, MAX_EXECUTION_MS);
+      });
+      const execute = async () => {
+        const result = await worker.getEntrypoint().fetch("https://sandbox.invalid/", { signal: abort.signal });
+        return result.ok ? boundedText(result.body, MAX_RESULT) : null;
+      };
+      const answer = await Promise.race([execute(), deadline]).finally(() => clearTimeout(timer));
       if (answer === null) return new Response(null, { status: 422 });
       return Response.json(JSON.parse(answer), { headers: { "Cache-Control": "no-store" } });
     } catch {

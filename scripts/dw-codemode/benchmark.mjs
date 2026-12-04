@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { datasets, questions } from "./questions.mjs";
 import { runCode } from "./run_code.mjs";
@@ -28,7 +29,7 @@ const candidate = functionTool("run_code", "Run an async JavaScript function bod
   code: { type: "string" },
 });
 
-async function call(input, tool, toolChoice) {
+async function call(input, tool, toolChoice, retries = 2) {
   const response = await fetch(new URL("/v1/responses", base), {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -38,9 +39,14 @@ async function call(input, tool, toolChoice) {
       input, tools: [tool], tool_choice: toolChoice, parallel_tool_calls: false, max_output_tokens: 4_096,
     }),
   });
+  if ([429, 502, 503, 504].includes(response.status) && retries > 0) {
+    await response.body?.cancel();
+    await delay((3 - retries) * 2_000);
+    return call(input, tool, toolChoice, retries - 1);
+  }
   if (!response.ok) throw new Error(`Sol Responses returned HTTP ${response.status}`);
   const result = await response.json();
-  if (result.status !== "completed" || result.model !== model || !result.usage) {
+  if (!["completed", "incomplete"].includes(result.status) || result.model !== model || !result.usage) {
     throw new Error(`Unexpected Sol response (${result.status}, ${result.model})`);
   }
   return result;
@@ -51,29 +57,48 @@ async function run(question, arm) {
   const prompt = [{ role: "user", content: `Answer this Game Data API staging operator question as exact JSON, without prose. Use the tool once.\n\n${question.prompt}\n\nAvailable sources:\n${Object.keys(datasets).map((name) => `${name}: ${datasets[name]}`).join("\n")}` }];
   const started = performance.now();
   const first = await call(prompt, tool, { type: "function", name: tool.name });
+  const usages = [first.usage];
   const actions = first.output.filter((item) => item.type === "function_call");
-  if (actions.length !== 1 || actions[0].name !== tool.name) throw new Error("Expected a single tool call");
-  const action = actions[0];
-  const args = JSON.parse(action.arguments);
-  const toolStarted = performance.now();
-  const toolOutput = arm === "before"
-    ? Object.fromEntries(args.sources.map((name) => [name, snapshot[name]]))
-    : await runCode(args.code);
-  const toolWallMs = Math.round(performance.now() - toolStarted);
-  const second = await call([...prompt, ...first.output, {
-    type: "function_call_output", call_id: action.call_id, output: JSON.stringify(toolOutput),
-  }], tool, "none");
-  const wallMs = Math.round(performance.now() - started);
-  const output = second.output.flatMap((item) => item.content ?? []).find((part) => part.type === "output_text")?.text;
-  let parsed = null;
-  let valid = false;
-  try {
-    parsed = JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ""));
-    valid = true;
-  } catch {
-    // A malformed answer is an incorrect trial result.
+  let failure;
+  let toolWallMs = null;
+  let toolOutput;
+  let sources;
+  let answer = null;
+  if (first.status === "incomplete") failure = "incomplete_tool_request";
+  else if (actions.length !== 1 || actions[0].name !== tool.name) failure = "invalid_tool_request";
+  else {
+    const action = actions[0];
+    const toolStarted = performance.now();
+    try {
+      const args = JSON.parse(action.arguments);
+      if (arm === "before") {
+        sources = args.sources;
+        toolOutput = Object.fromEntries(sources.map((name) => [name, snapshot[name]]));
+      } else {
+        toolOutput = await runCode(args.code);
+      }
+    } catch (error) {
+      failure = error.message;
+    }
+    toolWallMs = Math.round(performance.now() - toolStarted);
+    if (!failure) {
+      const second = await call([...prompt, ...first.output, {
+        type: "function_call_output", call_id: action.call_id, output: JSON.stringify(toolOutput),
+      }], tool, "none");
+      usages.push(second.usage);
+      if (second.status === "incomplete") failure = "incomplete_answer";
+      else {
+        const output = second.output.flatMap((item) => item.content ?? [])
+          .find((part) => part.type === "output_text")?.text;
+        try {
+          answer = JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ""));
+        } catch {
+          failure = "invalid_answer_json";
+        }
+      }
+    }
   }
-  const usages = [first.usage, second.usage];
+  const wallMs = Math.round(performance.now() - started);
   const sum = (get) => usages.reduce((total, usage) => total + get(usage), 0);
   const input = sum((usage) => usage.input_tokens);
   const outputTokens = sum((usage) => usage.output_tokens);
@@ -82,8 +107,8 @@ async function run(question, arm) {
   return {
     input, output: outputTokens, cached, cacheWrite, reasoning: sum((usage) => usage.output_tokens_details?.reasoning_tokens ?? 0),
     costUsd: (input - cached - cacheWrite) * 0.000002 + cached * 0.0000001 + cacheWrite * 0.0000025 + outputTokens * 0.00001,
-    wallMs, toolWallMs, correct: valid && isDeepStrictEqual(parsed, question.expected(snapshot)), answer: parsed,
-    ...(arm === "after" ? { toolAnswer: toolOutput } : { sources: args.sources }),
+    wallMs, toolWallMs, correct: !failure && isDeepStrictEqual(answer, question.expected(snapshot)), answer, failure,
+    ...(arm === "after" ? { toolAnswer: toolOutput } : { sources }),
   };
 }
 
@@ -97,3 +122,17 @@ for (const [index, question] of questions.entries()) {
     await writeFile(resultsFile, JSON.stringify(benchmark, null, 2), { mode: 0o600 });
   }
 }
+
+benchmark.finishedAt = new Date().toISOString();
+benchmark.summary = Object.fromEntries(["before", "after"].map((arm) => {
+  const results = benchmark.rows.map((row) => row[arm]);
+  const total = (key) => results.reduce((sum, result) => sum + result[key], 0);
+  const times = results.map((result) => result.wallMs).sort((a, b) => a - b);
+  const middle = Math.floor(times.length / 2);
+  return [arm, {
+    input: total("input"), output: total("output"), costUsd: total("costUsd"),
+    correct: results.filter((result) => result.correct).length,
+    medianWallMs: (times[Math.ceil(times.length / 2) - 1] + times[middle]) / 2,
+  }];
+}));
+await writeFile(resultsFile, JSON.stringify(benchmark, null, 2), { mode: 0o600 });

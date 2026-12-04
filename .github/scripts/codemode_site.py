@@ -40,7 +40,7 @@ def remove(cf, path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("absent", "verify", "delete"))
+    parser.add_argument("operation", choices=("absent", "verify", "delete", "expire"))
     operation = parser.parse_args().operation
     cf = Cloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     workers, databases, domains = inventory(cf)
@@ -54,7 +54,7 @@ def main():
             return 1
         print(f"https://{NAME}.{response['result']['subdomain']}.workers.dev")
         return 0
-    if args.operation == "expire" and not domains:
+    if operation == "expire" and not domains:
         report = Path("docs/trials/dw-codemode.md")
         if report.is_file() and "\n**Decision** Keep.\n" in report.read_text():
             return 0
