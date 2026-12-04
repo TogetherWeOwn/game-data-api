@@ -10,7 +10,7 @@
 // Optional: PAGE_READ (path), COLLECTOR_CONCURRENCY (1-8, default 4; page-read caps 8 per store).
 // Run hourly from cron; each run takes only the work the Worker hands out for that hour.
 import { execFile } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { allowedHost as hostIn, pageReadMoved, storeAnswer } from "./collector-lib.mjs";
@@ -74,6 +74,8 @@ const CALLER_JOB = {
 };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
+const homeReadsByDay = {};
+const runId = randomUUID();
 
 function fail(message) {
   console.error(message);
@@ -188,6 +190,10 @@ function read(entry) {
   const host = allowedHost(entry?.url);
   if (host === null || entry.init) return Promise.resolve(null);
   const tier = HOME_LINE_HOSTS[store].includes(host) ? "home" : "plain";
+  if (tier === "home") {
+    const day = new Date().toISOString().slice(0, 10);
+    homeReadsByDay[day] = (homeReadsByDay[day] ?? 0) + 1;
+  }
   return new Promise((resolve) => {
     execFile(
       pageRead,
@@ -216,29 +222,31 @@ function read(entry) {
 const summary = { store, reads: 0, pages: 0, changes: 0, blocked: null, canary: null, failures: 0, skipped: 0 };
 const due = await post({ type: "due" });
 
-if (due.canary?.ticket) {
-  const responses = {};
-  for (let round = 0; round < 16; round += 1) {
-    const reply = await post({ type: "canary", ticket: due.canary.ticket, responses });
-    if (reply.need) {
-      summary.reads += 1;
-      let answer = await read(reply.need);
-      if (answer === null) {
-        // One more try: a page-read hiccup is not a failed canary.
+async function collectCanary() {
+  if (due.canary?.ticket) {
+    const responses = {};
+    for (let round = 0; round < 16; round += 1) {
+      const reply = await post({ type: "canary", ticket: due.canary.ticket, responses });
+      if (reply.need) {
         summary.reads += 1;
-        answer = await read(reply.need);
+        let answer = await read(reply.need);
+        if (answer === null) {
+          // One more try: a page-read hiccup is not a failed canary.
+          summary.reads += 1;
+          answer = await read(reply.need);
+        }
+        if (answer === null) {
+          summary.canary = { passed: false, failures: ["no store answer for a canary read"] };
+          summary.failures += 1;
+          break;
+        }
+        responses[reply.need.key] = answer;
+        continue;
       }
-      if (answer === null) {
-        summary.canary = { passed: false, failures: ["no store answer for a canary read"] };
-        summary.failures += 1;
-        break;
-      }
-      responses[reply.need.key] = answer;
-      continue;
+      summary.canary = { passed: reply.passed, failures: reply.failures?.slice(0, 5), enabledAt: reply.enabledAt };
+      if (!reply.passed) summary.failures += 1;
+      break;
     }
-    summary.canary = { passed: reply.passed, failures: reply.failures?.slice(0, 5), enabledAt: reply.enabledAt };
-    if (!reply.passed) summary.failures += 1;
-    break;
   }
 }
 
@@ -312,6 +320,20 @@ async function worker() {
     }
   }
 }
-await Promise.all(Array.from({ length: concurrency }, worker));
-console.log(JSON.stringify({ event: "collector_run", at: new Date().toISOString(), ...summary }));
+try {
+  await collectCanary();
+  const results = await Promise.allSettled(Array.from({ length: concurrency }, worker));
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure !== undefined) throw failure.reason;
+} finally {
+  console.log(JSON.stringify({ event: "collector_run", at: new Date().toISOString(), ...summary, homeReadsByDay }));
+  if (Object.keys(homeReadsByDay).length > 0) {
+    try {
+      await post({ type: "usage", runId, days: homeReadsByDay });
+    } catch (error) {
+      console.error(JSON.stringify({ event: "collector_usage_failed", store, status: error?.status ?? null }));
+      summary.failures += 1;
+    }
+  }
+}
 process.exitCode = summary.failures > 0 || summary.blocked !== null ? 1 : 0;

@@ -1,6 +1,48 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error plain ESM module of the ops-server collector, no type declarations
 import { allowedHost, pageReadAnswer, pageReadMoved, storeAnswer } from "../scripts/collector-lib.mjs";
+// @ts-expect-error plain ESM module of the ops-server monitor, no type declarations
+import { checkStoreHealth } from "../scripts/check-store-health.mjs";
+
+describe("store health monitor", () => {
+  it("alerts once for an outage and again after the store recovers", async () => {
+    const notifyStale = vi.fn();
+    const notifyFailure = vi.fn();
+    const prices = { steam: { price_freshness: "stale" }, epic: { price_freshness: "pending" } };
+    const check = (state: { stale: string[]; failures: number }) =>
+      checkStoreHealth(state, async () => prices, notifyStale, notifyFailure);
+    const first = await check({ stale: [], failures: 0 });
+    const repeat = await check(first.state);
+    expect(notifyStale.mock.calls).toEqual([[["steam"]]]);
+    prices.steam.price_freshness = "fresh";
+    const recovered = await check(repeat.state);
+    expect(recovered.state.stale).toEqual([]);
+    prices.steam.price_freshness = "stale";
+    await check(recovered.state);
+    expect(notifyStale.mock.calls).toEqual([[["steam"]], [["steam"]]]);
+    expect(notifyFailure).not.toHaveBeenCalled();
+  });
+
+  it("retries failed delivery and alerts once when health stays unavailable", async () => {
+    const notifyStale = vi.fn().mockRejectedValueOnce(new Error("delivery down"));
+    const notifyFailure = vi.fn().mockRejectedValueOnce(new Error("delivery down"));
+    const prices = { steam: { price_freshness: "stale" } };
+    const check = (state: { stale: string[]; failures: number }) =>
+      checkStoreHealth(state, async () => prices, notifyStale, notifyFailure);
+    const failed = await check({ stale: [], failures: 0 });
+    expect(failed).toEqual({ state: { stale: [], failures: 1 }, failed: true });
+    const delivered = await check(failed.state);
+    expect(delivered).toEqual({ state: { stale: ["steam"], failures: 0 }, failed: false });
+    prices.steam.price_freshness = "unknown";
+    let result = delivered;
+    for (let attempt = 0; attempt < 6; attempt += 1) result = await check(result.state);
+    expect(result).toEqual({ state: { stale: ["steam"], failures: 4 }, failed: true });
+    expect(notifyFailure).toHaveBeenCalledTimes(2);
+    expect(notifyStale).toHaveBeenCalledTimes(2);
+    prices.steam.price_freshness = "fresh";
+    expect(await check(result.state)).toEqual({ state: { stale: [], failures: 0 }, failed: false });
+  });
+});
 
 describe("collector: page-read answers", () => {
   it("unwraps the JSON viewer page and keeps the store status", () => {

@@ -3,7 +3,11 @@ import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { version } from "../package.json";
 import worker from "../src/index";
-import { cachedPriceHealth, priceHealth, PRICE_HEALTH_TTL_MS } from "../src/prices/overview";
+import { ADAPTERS, DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
+import { cachedPriceHealth, priceHealth, PRICE_HEALTH_TTL_MS, snapshotPriceFreshness } from "../src/prices/overview";
+import { addRefreshDay, applyOffers } from "../src/prices/refresh";
+import { steamAdapter } from "../src/prices/steam";
+import { operatorStoreStatus } from "../src/prices/store-status";
 
 const healthUrl = "https://game-data-api.test/v1/health";
 
@@ -24,6 +28,7 @@ describe("GET /v1/health", () => {
       state: "ok",
       last_checked_at: null,
       last_success_at: null,
+      price_freshness: "pending",
       canary: { status: "pending", last_run_at: null, last_pass_at: null, streak_started_at: null, streak_runs: 0, gate_opened_at: null },
     });
     expect(rest).toEqual({
@@ -54,7 +59,7 @@ describe("GET /v1/health", () => {
         .bind(Date.now() + 900_000, t),
     ]);
     try {
-      const body = { prices: (await priceHealth(env, Date.now())) as Record<string, Record<string, unknown>> };
+      const body = { prices: await priceHealth(env, t + 60_000) };
       expect(body.prices.steam).toEqual({
         route: "store_api",
         fetch_step: "direct",
@@ -62,6 +67,7 @@ describe("GET /v1/health", () => {
         blocked_until: expect.any(String),
         last_checked_at: new Date(t + 60_000).toISOString(),
         last_success_at: new Date(t).toISOString(),
+        price_freshness: "warming",
         canary: {
           status: "failing",
           last_run_at: new Date(t).toISOString(),
@@ -81,6 +87,50 @@ describe("GET /v1/health", () => {
     }
   });
 
+  it("uses a 24-hour price window, including unchanged prices and excluding empty or unpriced refreshes", async () => {
+    const now = Date.UTC(2026, 11, 4, 12);
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, last_pass_at, enabled_at) VALUES ('steam', ?1, ?1, ?2)",
+    ).bind(now - HOUR_MS, now - 2 * DAY_MS).run();
+    const offer = { productId: "620", status: "priced", currency: "USD", initialMinor: 999, finalMinor: 999, discountPercent: 0 } as const;
+    const observe = (fetchedAt: number, offers = [offer], checkKey = "bucket:1") => applyOffers(env, steamAdapter, {
+      region: "us", checkKey, offers, unconfirmedIds: [], rawResponses: [], bodyHash: "same-body", fetchedAt,
+    });
+    await observe(now - DAY_MS);
+    await observe(now - HOUR_MS, [], "bucket:2");
+    const expired = await priceHealth(env, now);
+    expect(expired.steam).toMatchObject({ price_freshness: "stale", last_success_at: new Date(now - HOUR_MS).toISOString() });
+    const unchanged = await observe(now - HOUR_MS);
+    expect(unchanged.changes).toBe(0);
+    await snapshotPriceFreshness(env, now);
+    expect((await cachedPriceHealth(env, now)).steam).toMatchObject({ price_freshness: "fresh" });
+    expect((await cachedPriceHealth(env, now + 2 * HOUR_MS)).steam).toMatchObject({ price_freshness: "unknown" });
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM price_check WHERE store = 'steam'"),
+      env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'"),
+    ]);
+  });
+
+  it("lists every adapter for operators and computes today's refresh success rate without seed work", async () => {
+    const now = Date.UTC(2026, 11, 4, 12);
+    const counters = {
+      storeCalls: 2, productsChecked: 0, unchangedBodies: 0, changes: 0, rejected: 0,
+      failures: 1, priceRowsWritten: 0, checkRowsWritten: 0, bookkeepingBatches: 4,
+    };
+    await addRefreshDay(env.DB, utcDay(now), "steam", "us", counters);
+    await addRefreshDay(env.DB, utcDay(now), "steam", "seed", { ...counters, failures: 4 });
+    await addRefreshDay(env.DB, utcDay(now - DAY_MS), "steam", "us", { ...counters, failures: 4 });
+    const status = await operatorStoreStatus(env, now);
+    expect(status.stores.map(({ store }) => store).sort()).toEqual(Object.keys(ADAPTERS).sort());
+    expect(status.stores.find(({ store }) => store === "steam")).toMatchObject({
+      current_route: "direct", home_line_reads_today: 0, refresh_attempts_today: 4, refresh_success_rate_today: 0.75,
+    });
+    expect(status.stores.find(({ store }) => store === "epic")).toMatchObject({
+      current_route: "home_line", last_canary_pass_at: null, refresh_success_rate_today: null,
+    });
+    expect(status.stores.find(({ store }) => store === "fireflower")).toMatchObject({ current_route: "direct" });
+  });
+
   it("reads the price summary at most once per isolate per TTL", async () => {
     let batches = 0;
     const db = {
@@ -91,10 +141,10 @@ describe("GET /v1/health", () => {
       },
     } as unknown as D1Database;
     const t = 1_000_000_000_000;
-    await cachedPriceHealth({ DB: db }, t);
-    await cachedPriceHealth({ DB: db }, t + PRICE_HEALTH_TTL_MS - 1);
+    await cachedPriceHealth({ DB: db, DATA: env.DATA }, t);
+    await cachedPriceHealth({ DB: db, DATA: env.DATA }, t + PRICE_HEALTH_TTL_MS - 1);
     expect(batches).toBe(1);
-    await cachedPriceHealth({ DB: db }, t + PRICE_HEALTH_TTL_MS);
+    await cachedPriceHealth({ DB: db, DATA: env.DATA }, t + PRICE_HEALTH_TTL_MS);
     expect(batches).toBe(2);
   });
 
@@ -109,10 +159,10 @@ describe("GET /v1/health", () => {
       },
     } as unknown as D1Database;
     const t = 2_000_000_000_000;
-    const [failed, ok] = await Promise.allSettled([cachedPriceHealth({ DB: db }, t), cachedPriceHealth({ DB: db }, t)]);
+    const [failed, ok] = await Promise.allSettled([cachedPriceHealth({ DB: db, DATA: env.DATA }, t), cachedPriceHealth({ DB: db, DATA: env.DATA }, t)]);
     expect(failed.status).toBe("rejected");
     expect(ok.status).toBe("fulfilled");
-    await expect(cachedPriceHealth({ DB: db }, t + 1)).resolves.toBeDefined();
+    await expect(cachedPriceHealth({ DB: db, DATA: env.DATA }, t + 1)).resolves.toBeDefined();
     expect(calls).toBe(2);
   });
 

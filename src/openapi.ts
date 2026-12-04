@@ -504,9 +504,12 @@ export function openApiDocument() {
       },
       "/v1/prices/status": {
         get: adminOp(
-          "Refresh volume, D1 rows written (estimate), route health and freshness per store and region, and each store's canary with its last failure",
+          "Refresh volume, D1 writes, route health and canaries. Use view=stores for one health record per store.",
           { type: "object" },
-          { parameters: [{ name: "days", in: "query", schema: { type: "integer", minimum: 1, maximum: 90 } }] },
+          { parameters: [
+            { name: "days", in: "query", schema: { type: "integer", minimum: 1, maximum: 90 } },
+            { name: "view", in: "query", schema: { type: "string", enum: ["stores"] } },
+          ] },
         ),
       },
       "/v1/catalog/mappings/status": {
