@@ -3,11 +3,7 @@
  * public API with the customer's own key, kept in sessionStorage for this tab only. All
  * output goes through textContent; nothing is parsed as HTML.
  */
-import { PLANS } from "../plans";
-
 export const DASHBOARD_JS = `const STORE = "gda.key";
-// The free quota, to tell a free account from one whose upgrade hasn't reached the key cache yet.
-const FREE_QUOTA = ${PLANS.free.monthlyQuota};
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
 // Bumped on sign-out and key change; responses for an older key are dropped.
@@ -33,7 +29,6 @@ async function api(method, path, body) {
   if (!response.ok) {
     const error = new Error((data.error && data.error.message) || "Request failed (" + response.status + ")");
     error.status = response.status;
-    error.code = data.error && data.error.code;
     error.help = data.error && data.error.help;
     error.requestId = response.headers.get("X-Request-Id");
     throw error;
@@ -74,40 +69,19 @@ function button(label, onClick) {
 }
 
 async function load() {
-  // Usage never spends quota; account and key reads do. Show usage and the upgrade offer
-  // even when the month's quota is used up.
   const usage = await api("GET", "/v1/usage");
   fill($("usage"), [
     ["Used", number.format(usage.quota.used) + " of " + number.format(usage.quota.limit)],
     ["Remaining", number.format(usage.quota.remaining)],
     ["Resets", new Date(usage.quota.resetsAt).toLocaleString()],
   ]);
-  let details;
-  try {
-    details = await Promise.all([api("GET", "/v1/account"), api("GET", "/v1/keys")]);
-  } catch (error) {
-    if (error.status !== 429) throw error;
-    const offer = $("upgrade-offer");
-    // The plan label can lag an upgrade by up to a minute; the limits come from the limiter.
-    const free = usage.plan === "free" && usage.quota.limit === FREE_QUOTA;
-    if (offer) offer.hidden = !free;
-    $("limit-upgrade").hidden = !(free && offer);
-    // Subscribers change plan through us, so show them the contact line instead.
-    $("plan-manage").hidden = free;
-    const message = error.code === "quota_exceeded"
-      ? "This month's quota is used up, so keys can't be listed until it resets. " +
-          (free && offer ? "You can still upgrade." : "Contact us to raise it.")
-      : "This key hit its per-minute rate limit. Retry in a minute." + (free && offer ? " Upgrade for a higher per-key limit." : "");
-    say(withRequestId(message, error.requestId));
-    return;
-  }
-  const [{ account, keyId }, keys] = details;
+  const [{ account, keyId }, keys] = await Promise.all([api("GET", "/v1/account"), api("GET", "/v1/keys")]);
   fill($("account"), [
     ["Account ID", account.id],
     ["Email", account.email || "—"],
     ["Plan", account.plan.charAt(0).toUpperCase() + account.plan.slice(1)],
     ["Status", account.status],
-    ["Rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
+    ["Data rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
   ]);
   const subscribed = account.billing.subscriptionActive || account.plan !== "free";
   const offer = $("upgrade-offer");

@@ -56,6 +56,7 @@ import { funnelRoute } from "./funnel";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId } from "./keys";
+import type { UsageSnapshot } from "./limiter";
 import { analyticsConfigured, readUsage } from "./metering";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, type PlanId } from "./plans";
@@ -66,7 +67,7 @@ import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
 import { mcpRoutes } from "./mcp/route";
-import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
+import { forgetKey, limiterStub, type BaseContext, type Method, type Route, type RouteContext } from "./routes";
 
 
 /**
@@ -164,9 +165,8 @@ async function billingHealth(env: WorkerEnv): Promise<{ mode: string; deploy: st
 }
 
 /**
- * Throttle for routes that skip the quota lease (usage, checkout): the limiter's
- * per-account read budget, then a direct D1 check of the key. A customer who used up the
- * month's quota can still see usage and upgrade.
+ * Management routes share the limiter's per-account throttle and check the key against
+ * D1 before running. Credential changes recheck the caller in the write itself.
  */
 async function managementGate(c: RouteContext) {
   const { principal, env } = c;
@@ -182,7 +182,7 @@ async function managementGate(c: RouteContext) {
   }
   if (snapshot.limited) {
     const retryAfter = String(Math.max(1, Math.ceil(snapshot.limited.retryAfterMs / 1000)));
-    throw new HttpError(429, "rate_limited", "Too many usage or checkout requests; try again shortly", { "Retry-After": retryAfter });
+    throw new HttpError(429, "rate_limited", `Too many account management requests. Retry after ${retryAfter} seconds.`, { "Retry-After": retryAfter });
   }
   // After the read throttle, check D1 directly: a cached principal may predate a revoke or
   // suspension whose limiter update failed.
@@ -192,9 +192,12 @@ async function managementGate(c: RouteContext) {
   return snapshot;
 }
 
-async function getUsage(c: RouteContext): Promise<Response> {
+function managementRoute(method: Method, pattern: string, handler: (c: RouteContext, snapshot: UsageSnapshot) => Promise<Response>): Route {
+  return { method, pattern, auth: "key", quota: false, handler: async (c) => handler(c, await managementGate(c)) };
+}
+
+async function getUsage(c: RouteContext, snapshot: UsageSnapshot): Promise<Response> {
   const { principal, env } = c;
-  const snapshot = await managementGate(c);
   const analyticsConfig = { accountId: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET };
   let breakdown: unknown = { available: analyticsConfigured(analyticsConfig) };
   if (c.url.searchParams.get("breakdown") === "true") {
@@ -619,48 +622,29 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: productHistoricalLows },
   { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: gameHistoricalLows },
 
-  {
-    method: "GET",
-    pattern: "/v1/account",
-    auth: "key",
-    handler: async (c) => json({ account: accountView(await requireAccount(c.env.DB, c.principal.accountId)), keyId: c.principal.keyId }),
-  },
-  { method: "GET", pattern: "/v1/usage", auth: "key", quota: false, handler: getUsage },
-  {
-    method: "GET",
-    pattern: "/v1/keys",
-    auth: "key",
-    handler: async (c) => json({ data: (await listKeys(c.env.DB, c.principal.accountId)).map((row) => keyView(row, c.env.KEY_ENV)) }),
-  },
-  {
-    method: "POST",
-    pattern: "/v1/keys",
-    auth: "key",
-    handler: async (c) => {
-      const name = optionalString(await readJsonObject(c.request), "name", 100) ?? null;
-      const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, name, customer(c));
-      return json({ key: issuedKeyView(key, name, createdAt) }, 201);
-    },
-  },
-  {
-    method: "POST",
-    pattern: "/v1/keys/:keyId/rotate",
-    auth: "key",
-    handler: async (c) => {
-      const keyId = keyIdParam(c);
-      const graceSeconds = parseGrace(await readJsonObject(c.request));
-      const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds, customer(c));
-      await endKeyInLimiter(c.env, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
-      forgetKey(c.env, keyId, (work) => c.ctx.waitUntil(work));
-      return json({ key: issuedKeyView(key, name, createdAt), previousKey: { id: keyId, expiresAt: oldExpiresAt } }, 201);
-    },
-  },
-  {
-    method: "DELETE",
-    pattern: "/v1/keys/:keyId",
-    auth: "key",
-    handler: async (c) => json({ key: keyView(await revokeAndPropagate(c, c.principal.accountId, keyIdParam(c), customer(c)), c.env.KEY_ENV) }),
-  },
+  managementRoute("GET", "/v1/account", async (c) =>
+    json({ account: accountView(await requireAccount(c.env.DB, c.principal.accountId)), keyId: c.principal.keyId }),
+  ),
+  managementRoute("GET", "/v1/usage", getUsage),
+  managementRoute("GET", "/v1/keys", async (c) =>
+    json({ data: (await listKeys(c.env.DB, c.principal.accountId)).map((row) => keyView(row, c.env.KEY_ENV)) }),
+  ),
+  managementRoute("POST", "/v1/keys", async (c) => {
+    const name = optionalString(await readJsonObject(c.request), "name", 100) ?? null;
+    const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, name, customer(c));
+    return json({ key: issuedKeyView(key, name, createdAt) }, 201);
+  }),
+  managementRoute("POST", "/v1/keys/:keyId/rotate", async (c) => {
+    const keyId = keyIdParam(c);
+    const graceSeconds = parseGrace(await readJsonObject(c.request));
+    const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds, customer(c));
+    await endKeyInLimiter(c.env, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
+    forgetKey(c.env, keyId, (work) => c.ctx.waitUntil(work));
+    return json({ key: issuedKeyView(key, name, createdAt), previousKey: { id: keyId, expiresAt: oldExpiresAt } }, 201);
+  }),
+  managementRoute("DELETE", "/v1/keys/:keyId", async (c) =>
+    json({ key: keyView(await revokeAndPropagate(c, c.principal.accountId, keyIdParam(c), customer(c)), c.env.KEY_ENV) }),
+  ),
   {
     method: "POST",
     pattern: "/v1/billing/checkout",

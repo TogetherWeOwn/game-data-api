@@ -92,7 +92,7 @@ export function landingPage(origin: string, options: PricingOptions): Response {
 
     <h2 id="pricing">Pricing</h2>
     ${planCards(options)}
-    <p class="muted">Every request counts once against your key's per-minute limit and your account's monthly quota. Check both at any time with <code>GET /v1/usage</code>, which is free.</p>`,
+    <p class="muted">Data requests count against your key's per-minute limit and your account's monthly quota. Check both with <code>GET /v1/usage</code>, which is free and uses the separate account management limit.</p>`,
   );
 }
 
