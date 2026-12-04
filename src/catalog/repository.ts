@@ -298,7 +298,7 @@ export async function getGame(db: D1Database, selector: Selector): Promise<Catal
   return game ? decodeGame(game) : null;
 }
 
-/** First possible name after all strings beginning with this prefix, in SQLite's UTF-8 order. */
+/** Upper bound for normalized prefixes in SQLite NOCASE order. */
 function afterPrefix(prefix: string): string | null {
   const characters = Array.from(prefix);
   while (characters.length > 0) {
@@ -311,7 +311,7 @@ function afterPrefix(prefix: string): string | null {
 export async function searchGames(db: D1Database, query: string, limit: number): Promise<CatalogGame[]> {
   const name = searchName(query);
   const prefix = name.replace(/[\\_%]/g, "\\$&") + "%";
-  // Writers store normalized lowercase names. Explicit bounds seek the existing binary index
+  // Writers store normalized lowercase names. Explicit bounds seek the existing NOCASE index
   // even when D1 plans a bound LIKE as a scan. LIKE stops at NUL, so bound only its literal prefix.
   const lower = name.split("\0", 1)[0];
   const upper = afterPrefix(lower);

@@ -1,6 +1,7 @@
 import { HttpError } from "../http";
 import { isIgdbImageId } from "../images/model";
 import { createImageUrlSigner, type ImageUrlSigner } from "../images/signing";
+import { sha256Hex } from "../keys";
 import { cachedRead } from "../read-cache";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution } from "./attribution";
@@ -58,6 +59,14 @@ function imageSigner(c: RouteContext): Promise<ImageUrlSigner | null> {
   return createImageUrlSigner(c.env.IGDB_IMAGE_SIGNING_KEY, c.url.origin);
 }
 
+let imageKeyVersion: { key: string; fingerprint: string } | undefined;
+
+async function imageVersion(key: string | undefined): Promise<string | null> {
+  if (!key) return null;
+  if (imageKeyVersion?.key !== key) imageKeyVersion = { key, fingerprint: await sha256Hex(key) };
+  return imageKeyVersion.fingerprint;
+}
+
 function displayRequested(c: RouteContext): boolean {
   const view = c.url.searchParams.get("view");
   if (view === null || view === "mapping") return false;
@@ -68,7 +77,8 @@ function displayRequested(c: RouteContext): boolean {
 
 async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
   const display = displayRequested(c);
-  return cachedRead(c, ["game", selector, display, display && Boolean(c.env.IGDB_IMAGE_SIGNING_KEY)], Date.now(), async () => {
+  const image = display ? await imageVersion(c.env.IGDB_IMAGE_SIGNING_KEY) : null;
+  return cachedRead(c, ["game", selector, display, image], Date.now(), async () => {
     const game = await getGame(c.env.DB, selector);
     if (!game) throw new HttpError(404, "game_not_found", "Game not found");
     if ("slug" in selector && selector.slug !== game.slug) {
@@ -90,7 +100,8 @@ async function search(c: RouteContext): Promise<Response> {
   if (!/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) {
     throw new HttpError(400, "invalid_limit", "limit must be an integer from 1 to 50");
   }
-  return cachedRead(c, ["games", searchName(q), limit, Boolean(c.env.IGDB_IMAGE_SIGNING_KEY)], Date.now(), async () => {
+  const image = await imageVersion(c.env.IGDB_IMAGE_SIGNING_KEY);
+  return cachedRead(c, ["games", searchName(q), limit, image], Date.now(), async () => {
     const games = await searchGames(c.env.DB, q, Number(limit));
     const signImage = await imageSigner(c);
     return { body: { data: await Promise.all(games.map((game) => gameView(game, true, signImage))) } };

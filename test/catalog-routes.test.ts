@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
 import { imageObjectKey } from "../src/images/mirror";
+import { verifySignedImageUrl } from "../src/images/signing";
 import { router } from "../src/index";
 import { BASE, call, createAccount, migrate } from "./helpers";
 
@@ -159,6 +160,19 @@ it("keeps otherwise identical mapping entries separate by plan", async () => {
   expect(free.get("X-Read-Cache")).toBe("miss");
   expect(paid.get("X-Read-Cache")).toBe("miss");
   expect(repeat.get("X-Read-Cache")).toBe("isolate");
+});
+
+it("refreshes cached display URLs when the signing key changes within a build", async () => {
+  const path = `https://${crypto.randomUUID()}.test/v1/games/${gameId}?view=display`;
+  const request = () => new Request(path, { headers: { Authorization: `Bearer ${internalKey}` } });
+  const first = await router.handle(request(), env, createExecutionContext());
+  expect(first.headers.get("X-Read-Cache")).toBe("miss");
+  const rotatedKey = "cd".repeat(32);
+  const rotated = await router.handle(request(), { ...env, IGDB_IMAGE_SIGNING_KEY: rotatedKey }, createExecutionContext());
+  expect(rotated.headers.get("X-Read-Cache")).toBe("miss");
+  const { data } = await rotated.json<{ data: { display: { metadata: { cover_url: string } } } }>();
+  const cover = new URL(data.display.metadata.cover_url);
+  expect(await verifySignedImageUrl(rotatedKey, cover.pathname, cover.searchParams)).toBe(true);
 });
 
 it("keeps display attribution when the image signing key is absent", async () => {

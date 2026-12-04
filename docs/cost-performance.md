@@ -229,7 +229,7 @@ deal end. The longest cache lifetime is well inside the lifetime of a newly sign
 | Catalog prefix, 20 results near the end of 10,000 names | Index scan, 9,970 rows | Index range, 20 rows |
 | Steam confirmation, one bucket out of 64 | Store and region seek, 65 rows | Store, region and bucket seek, 3 rows |
 
-The catalog prefix uses explicit binary bounds on the existing `games_name_search` index.
+The catalog prefix uses explicit bounds on the existing NOCASE `games_name_search` index.
 The confirmation query includes the third primary-key column when the store has no HOT
 listing pages. Deal candidates still seek their partial indexes, and bounded price-history
 reads use the snapshot primary key. Both fixes use existing indexes.
