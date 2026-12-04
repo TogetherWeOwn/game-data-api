@@ -18,10 +18,10 @@ export const TIER_INTERVAL_MS: Readonly<Record<number, number>> = { 1: SLOT_MS, 
 /** Leftover budget per slot spent sweeping the catalog for Steam apps with players. */
 export const MAX_DISCOVERY_PER_SLOT = 1_500;
 /**
- * Apps per queue message. A consumer batch is at most 10 messages, so one invocation stays well
- * under 1,000 subrequests even when every message is a sample chunk (at most 7 D1 queries each).
+ * Apps per queue message. A full 40-message batch makes at most 6,400 Steam fetches and 160 D1
+ * binding calls for samples, below the paid Worker and D1 limits. Steam fetches use manual redirects.
  */
-export const SAMPLE_CHUNK = 80;
+export const SAMPLE_CHUNK = 160;
 /** A sample message older than this (from its slot) is dropped unread. */
 export const SAMPLE_EXPIRY_MS = 2 * HOUR_MS;
 const CONCURRENCY = 6;

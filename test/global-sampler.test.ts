@@ -216,6 +216,23 @@ describe("slot planning", () => {
 });
 
 describe("sampling", () => {
+  it("samples a full chunk once across concurrent deliveries and rejects an oversized payload", async () => {
+    const appids = Array.from({ length: SAMPLE_CHUNK }, (_, i) => i + 1);
+    const body: SampleMessage = { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids, discover: true };
+    let calls = 0;
+    const fetcher: Fetch = async () => { calls++; return players(10); };
+
+    await expect(sampleChunk(env, { ...body, appids: [...appids, SAMPLE_CHUNK + 1] }, deps(fetcher)))
+      .rejects.toThrow("invalid_sample_message");
+    const outcomes = await Promise.all([sampleChunk(env, body, deps(fetcher)), sampleChunk(env, body, deps(fetcher))]);
+    expect(outcomes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ calls: SAMPLE_CHUNK, sampled: SAMPLE_CHUNK }),
+      expect.objectContaining({ calls: 0, skipped: "duplicate" }),
+    ]));
+    expect(calls).toBe(SAMPLE_CHUNK);
+    expect(await day("2026-12-03")).toMatchObject({ planned: 0, steam_calls: SAMPLE_CHUNK, sampled: SAMPLE_CHUNK });
+  });
+
   it("updates tracked apps, adds discovered apps with players and counts calls and writes", async () => {
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO global_app (appid, tier, players, sampled_at, due_at, recent, peak_24h, day, day_peak)
