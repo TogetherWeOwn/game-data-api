@@ -515,7 +515,11 @@ describe("POST /v1/billing/webhook", () => {
     expect(await account(created.accountId)).toMatchObject({ plan: "starter", billing: { subscriptionActive: true } });
   });
 
-  it.each([null, 1_800_000_000])("preserves a concurrent hold when replacing a Checkout with expiry %s", async (expiry) => {
+  it.each([
+    { expiry: null, updated: -1, code: "checkout_on_hold" },
+    { expiry: 1_800_000_000, updated: -1, code: "checkout_on_hold" },
+    { expiry: 1_800_000_000, updated: 0, code: "checkout_pending" },
+  ])("returns $code when replacing a Checkout whose expiry changes from $expiry to $updated", async ({ expiry, updated, code }) => {
     const created = await createAccount();
     const ids = stripeSub("canceled", "price_test_pro");
     const sessionId = await session(created.accountId);
@@ -526,17 +530,17 @@ describe("POST /v1/billing/webhook", () => {
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(init?.method).not.toBe("POST");
       if (String(input).endsWith(`/subscriptions/${ids.subscription}`)) {
-        await env.DB.prepare("UPDATE checkout_sessions SET expires_at = -1 WHERE id = ?").bind(sessionId).run();
+        await env.DB.prepare("UPDATE checkout_sessions SET expires_at = ? WHERE id = ?").bind(updated, sessionId).run();
       }
       return realFake(input, init);
     }) as typeof fetch;
     try {
-      expect(await checkoutError(created.key)).toBe("checkout_on_hold");
+      expect(await checkoutError(created.key)).toBe(code);
     } finally {
       stripeHttp.fetch = realFake;
     }
     expect(await env.DB.prepare("SELECT expires_at, completed_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first())
-      .toEqual({ expires_at: -1, completed_at: null });
+      .toEqual({ expires_at: updated, completed_at: null });
   });
 
   it("reconciles without voiding when the subscription changes during the invoice lookup", async () => {
@@ -774,6 +778,36 @@ describe("POST /v1/billing/webhook", () => {
     // Collected later, with no subscription change: invoice.paid settles it.
     invoices.set(renewal, "paid");
     const paid = evt("invoice.paid", { id: renewal, object: "invoice", subscription });
+    expect(await (await sendEvent(paid)).json()).toEqual({ received: true, applied: true });
+    expect((await account(created.accountId)).plan).toBe("pro");
+  });
+
+  it.each([
+    ["an unavailable page", () => Response.json({}, { status: 503 })],
+    ["a null page", () => Response.json(null)],
+    ["a truncated page without a cursor", () => Response.json({ data: [], has_more: true })],
+  ] as const)("retries the paid invoice event after %s", async (_reason, failure) => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_starter");
+    await sendEvent(completed(await session(created.accountId, "starter"), customer, subscription));
+    payFor(subscription, "price_test_pro");
+    const invoice = subscriptions.get(subscription)!.invoice!;
+    // The first page alone looks sufficient. The second page has to be read before granting access.
+    invoiceLines.set(invoice, [
+      { price: "price_test_pro", amount: 4_000 },
+      { price: "price_test_starter", amount: -1_000 },
+    ]);
+    const paid = evt("invoice.paid", { id: invoice, subscription });
+    const realFake = stripeHttp.fetch;
+    stripeHttp.fetch = (input, init) => String(input).includes(`/invoices/${invoice}/lines?`)
+      ? Promise.resolve(failure())
+      : realFake(input, init);
+    try {
+      expect((await sendEvent(paid)).status).toBe(502);
+      expect((await account(created.accountId)).plan).toBe("starter");
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
     expect(await (await sendEvent(paid)).json()).toEqual({ received: true, applied: true });
     expect((await account(created.accountId)).plan).toBe("pro");
   });
