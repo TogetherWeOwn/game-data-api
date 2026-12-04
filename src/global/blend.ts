@@ -100,6 +100,18 @@ export function blend(steam: SteamInput[], igdb: IgdbInput[]): BlendEntry[] {
 
 export const hourOf = (now: number) => Math.floor(now / HOUR_MS) * HOUR_MS;
 
+export function igdbBlendInputsStatement(db: D1Database, now: number): D1PreparedStatement {
+  return db.prepare(`
+    SELECT p.popularity_type, p.rank, ids.game_id FROM global_igdb_popularity AS p
+    -- Scan the bounded popularity pool and seek each mapping by its primary key.
+    CROSS JOIN game_external_ids AS ids ON ids.provider = 'igdb' AND ids.external_id = CAST(p.igdb_id AS TEXT)
+    -- The uncorrelated freshness lookup runs once. Keep legacy row timestamps during cutover.
+    WHERE (p.updated_at >= ?1 OR p.popularity_type IN (
+      SELECT popularity_type FROM global_igdb_popularity_freshness WHERE fetched_at >= ?1
+    )) AND p.rank <= ?2
+  `).bind(now - IGDB_FRESH_MS, IGDB_POOL);
+}
+
 /**
  * Writes the snapshot of the hour it runs in, once. A short claim keeps concurrent deliveries apart;
  * completion is a marker committed in the same transaction as the rows, so a run that dies before
@@ -124,12 +136,7 @@ export async function snapshotBlend(db: D1Database, clock: () => number, at: num
         LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(a.appid AS TEXT)
         WHERE a.peak_24h > 0 AND a.sampled_at >= ?1 ORDER BY a.peak_24h DESC, a.appid LIMIT ?2
       `).bind(now - RANK_FRESH_MS, STEAM_POOL),
-      db.prepare(`
-        SELECT p.popularity_type, p.rank, ids.game_id FROM global_igdb_popularity AS p
-        -- Scan the bounded popularity pool and seek each mapping by its primary key.
-        CROSS JOIN game_external_ids AS ids ON ids.provider = 'igdb' AND ids.external_id = CAST(p.igdb_id AS TEXT)
-        WHERE p.updated_at >= ?1 AND p.rank <= ?2
-      `).bind(now - IGDB_FRESH_MS, IGDB_POOL),
+      igdbBlendInputsStatement(db, now),
     ]);
     if (hourOf(clock()) !== at) {
       await db.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();

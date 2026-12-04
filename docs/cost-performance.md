@@ -40,6 +40,28 @@ one JSON value and drives primary-key seeks from at most 100 unique submitted ID
 hits by canonical game and uses the existing indexes for merged aliases and their mapping
 rows. Work grows with the submitted IDs and the mappings attached to their games.
 
+## Global popularity refresh writes
+
+Migration 0031 is additive. The new Worker reads the existing per-row timestamps at cutover.
+After a type is successfully fetched, its freshness timestamp and any input changes commit in
+one D1 transaction. An empty fetch removes that type's inputs and advances its timestamp.
+
+If reverting to a Worker that reads only per-row timestamps, stop the new popularity writer
+and rehydrate the legacy timestamps before resuming the old Worker. Rehearse this on the restore
+copy and apply the update through the protected rollback path.
+
+```sql
+UPDATE global_igdb_popularity AS p SET updated_at = f.fetched_at
+FROM global_igdb_popularity_freshness AS f
+WHERE f.popularity_type = p.popularity_type AND f.fetched_at > p.updated_at;
+```
+
+For rollout measurement, use `d1QueriesAdaptiveGroups` on production D1. Compare the first
+complete UTC window on the new build with a baseline with matching popularity upsert and
+blend query counts. Sum reads and writes across the popularity delete, input upsert, type
+freshness upsert and blend input lookup, and report refresh and blend counts with the totals.
+Use synthetic replay for exact parity of ranks and internal display values.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)
@@ -283,6 +305,93 @@ allowance, so neither changes this bill estimate at the shown traffic.
 [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) ·
 [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/) ·
 [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+
+## Price refresh write queries (Release 7)
+
+The Pass 2 production sample (02:29–14:19 UTC on December 4) recorded 7,009,379
+rows read for 1,619,339 per-offer snapshot statements and 9,609,504 rows for
+1,649,843 per-offer current-price statements. The confirmation upsert read 4,344,965
+rows across 16,846 calls. [The batched write change](https://github.com/TogetherWeOwn/game-data-api/pull/105)
+shipped both replacements before this pass. Production on `ff2ba99` showed no legacy
+`WITH resolved` statements in the 17:34–18:35 UTC sample. Its batched snapshot and
+current-price statements read 694,716 and 165,837 rows respectively. Production had
+yet to ship the Steam heat schedule and its overlapping confirmation keys.
+
+The snapshot statement now rejects a replay before expanding the offers. For checks
+that overlap, it uses one set of check-key probes per group to decide whether it needs
+to inspect confirmations per product. The confirmation upsert reuses the new map when
+all entries validated and counts retained confirmations in the merge when some entries
+were rejected. The batched current-price statement keeps its primary-key probes. Two
+alternative input shapes saved reads there but increased hosted SQL time.
+
+### Isolated D1 comparison
+
+On December 4, an isolated `*.workers.dev` Worker ran the same synthetic inputs through
+`applyOffers` from `f6109bb` and the candidate using separate D1 databases with all
+repository migrations applied. Both runs compared every ordered column of
+`game_price_snapshot`, `price_current` and `price_check` after each operation, including
+the serialized confirmation maps. All 8,139 row comparisons matched per pass, as did
+the returned changes, D1 write counts and archive inputs. Fixtures included fresh
+inserts, unchanged prices, replay, a newer overlapping unit that only confirmed some
+products, six older checks, rejected and duplicate confirmation IDs, a newer recorded
+failure, inherited sale and member prices, listing order, and a group boundary.
+The comparison produced Cloudflare rays `a64cf8f9cca8fffb-AMS` and
+`a64cfd33ada54f72-AMS` with the before/after bindings swapped.
+
+| Refresh run | Snapshot reads, before → after | Current reads, before → after | Confirmation reads, before → after |
+|---|---:|---:|---:|
+| Insert 250 offers | 1,250 → 1,250 | 1,000 → 1,000 | 250 → 250 |
+| Confirm 250 unchanged offers | 503 → 503 | 250 → 250 | 500 → 250 |
+| Replay 250 offers | 253 → 3 | 250 → 250 | 250 → 250 |
+| Resolve 250 offers across six older check rows | 3,601 → 613 | 375 → 375 | 500 → 250 |
+| Merge a partial confirmation | 383 → 383 | 190 → 190 | 442 → 411 |
+| **All 14 runs** | **9,058 → 5,822** | **4,168 → 4,168** | **3,069 → 1,995** |
+
+The 36% reduction in snapshot reads added about 2 ms of total snapshot SQL time across
+each database's 14-run pass (41.0 → 42.9 ms and 82.0 → 83.7 ms). Confirmation SQL time
+fell from 3.4 to 2.4 ms and from 6.6 to 5.3 ms.
+
+### 30-day D1 estimate
+
+Repeating the 61-minute production sample would yield **6.37 B reads and 49.41 M
+writes per month**. Applying the isolated before/after read ratios to that window's
+snapshot and confirmation traffic, with the other queries and all writes held fixed,
+gives **6.15 B reads and 49.41 M writes**. That is about **222 M fewer reads** in this
+scenario. D1 usage overage is **$0/month before and after** with the full Workers Paid
+account allowances (25 B reads and 50 M writes). If the account has already exhausted
+its read allowance, the same reduction is worth about **$0.22/month** at list price.
+The fixture mix includes overlapping Steam checks and replays, so the estimate depends
+on their actual frequency after Release 7. [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
+
+## Archive scheduling (2026-12-04)
+
+The hourly cron now lists R2 completion markers by date across all stores. Each existing
+per-store marker proves a complete archive and is copied into the listable prefix on first
+encounter. New exports write both marker keys after the final part, so a rollback can still
+find completed days and retries can finish publishing a marker without rereading D1.
+
+Matched local Workers replay, 24 hourly cron invocations per build, 34 stores and seven
+completed days per store. Both builds used the same seeded R2 and migrated synthetic D1.
+Queue sends were counted at the producer boundary. The replay covers the completed-day
+path. Each newly archived store-day also adds one marker PUT and two legacy GETs (one
+scheduler miss and one consumer check) on a first successful attempt. On the first tick
+after upgrading, copying up to 238 legacy markers costs one GET and PUT per marker.
+
+| Per replayed day | Before | After |
+|---|---:|---:|
+| R2 completion probes | 5,712 HEAD | 24 LIST |
+| Other cron R2 operations | 48 GET, 48 LIST, 24 PUT | 48 GET, 48 LIST, 24 PUT |
+| D1 statements / batches | 3,432 / 24 | 3,432 / 24 |
+| Refresh Queue messages / producer sends | 528 / 456 | 528 / 456 |
+| Cron wall p95 | 89 ms | 46 ms |
+
+Production baseline, Cloudflare Analytics, Dec 3 19:00 UTC to Dec 4 19:00 UTC. The 22
+successful cron invocations had 94.86 s wall p95 and 422 ms CPU p95. The production bucket
+recorded 24,285 object HEADs, 286 GETs, 41 LISTs and 15,117 PUTs. Production D1 recorded
+71,566,859 rows read and 11,421,196 written. The refresh queue recorded 55,122 writes,
+62,766 reads and 54,644 deletes. These resource totals include all workloads. The matched
+replay above isolates the archive scheduling change. Repeat the production comparison
+after the first complete daily archive cycle of the release.
 
 ## IGDB image cache on staging (2026-12-04)
 

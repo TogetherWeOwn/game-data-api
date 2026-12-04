@@ -173,6 +173,8 @@ const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELEC
 
 // A page's offers share their observation and provenance. Resolve each offer against the current
 // row inside the transaction, so an older observation or a concurrent sale extension is preserved.
+// Reject a superseded group before reading its offers. Probe the overlapping keys once per group
+// and check individual confirmations only if any of those keys has a newer successful read.
 const SNAPSHOT_SQL = `WITH incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
@@ -181,7 +183,9 @@ const SNAPSHOT_SQL = `WITH incoming AS (
     value->>'memberProgram' AS member_program, value->>'memberMinor' AS member_minor,
     value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member,
     value->'otherCheckKeys' AS other_check_keys
-  FROM json_each(?1)
+  FROM json_each(CASE WHEN EXISTS (
+    SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?4
+  ) THEN '[]' ELSE ?1 END)
 ), eligible AS (
   SELECT i.*, c.state_key AS previous_key, c.sale_ends_at AS previous_sale_end,
     c.member_program AS previous_member_program, c.member_price_minor AS previous_member_minor,
@@ -195,8 +199,12 @@ const SNAPSHOT_SQL = `WITH incoming AS (
       AND c.member_price_minor < i.final_minor AS inherit_member
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
   WHERE (c.changed_at IS NULL OR c.changed_at < ?4)
-    AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?4)
     AND (i.other_check_keys IS NULL OR NOT EXISTS (
+      SELECT 1 FROM json_each(?11) AS key
+      CROSS JOIN price_check AS checks
+      WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
+        AND checks.last_success_at >= ?4
+    ) OR NOT EXISTS (
       SELECT 1 FROM json_each(i.other_check_keys) AS key
       CROSS JOIN price_check AS checks
       WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
@@ -266,26 +274,24 @@ WHERE price_current.state_key != excluded.state_key AND price_current.changed_at
 // The confirmation map is merged at commit time against the committed row: products this read
 // validated (?6) get its time; products it covered but rejected (?7) keep whatever confirmation is
 // committed at that moment, even one a concurrent read wrote; products outside both drop out.
-const CHECK_SUCCESS_SQL = `
-INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
-  confirmed_count, last_error)
-VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(value, CAST(?4 AS INTEGER)) FROM json_each(?6)),
-  json_array_length(?6), NULL)
-ON CONFLICT (store, region, check_key) DO UPDATE SET
-  checked_at = MAX(price_check.checked_at, ?4), last_success_at = ?4, body_hash = ?5,
-  confirmed = (
-    SELECT json_group_object(id, at) FROM (
+const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
+    SELECT json_group_object(id, at), COUNT(*) FROM (
       SELECT value AS id, CAST(?4 AS INTEGER) AS at FROM json_each(?6)
       UNION ALL
       SELECT rejected.value, json_extract(price_check.confirmed, '$."' || rejected.value || '"')
       FROM json_each(?7) AS rejected
       WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') IS NOT NULL
     )
-  ),
-  confirmed_count = json_array_length(?6) + (
-    SELECT COUNT(*) FROM json_each(?7) AS rejected
-    WHERE json_extract(price_check.confirmed, '$."' || rejected.value || '"') IS NOT NULL
-  ),
+  )`;
+
+const checkSuccessSql = (hasRejections: boolean) => `
+INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
+  confirmed_count, last_error)
+VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(value, CAST(?4 AS INTEGER)) FROM json_each(?6)),
+  json_array_length(?6), NULL)
+ON CONFLICT (store, region, check_key) DO UPDATE SET
+  checked_at = MAX(price_check.checked_at, ?4), last_success_at = ?4, body_hash = ?5,
+  ${hasRejections ? MERGE_REJECTED_CONFIRMATIONS : "confirmed = excluded.confirmed, confirmed_count = excluded.confirmed_count"},
   last_error = CASE WHEN price_check.checked_at > ?4 THEN price_check.last_error ELSE NULL END
 WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?4`;
 
@@ -519,9 +525,11 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
     for (const group of groups) {
+      const incoming = group.map((offer) => snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)));
+      const otherCheckKeys = [...new Set(incoming.flatMap((offer) => offer.otherCheckKeys ?? []))];
       statements.push(
         snapshot.bind(
-          JSON.stringify(group.map((offer) => snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)))),
+          JSON.stringify(incoming),
           adapter.store,
           input.region,
           input.fetchedAt,
@@ -531,6 +539,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
           sourceRef,
           input.checkKey,
           input.pageReadAt ?? null,
+          JSON.stringify(otherCheckKeys),
         ),
         upsert.bind(JSON.stringify(group.map((offer) => offer.productId)), adapter.store, input.region, input.fetchedAt, sourceRef),
       );
@@ -538,9 +547,10 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   }
   const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
   const recordCheck = input.recordCheck !== false;
+  const rejectedBindings = input.unconfirmedIds.length > 0 ? [JSON.stringify(input.unconfirmedIds)] : [];
   if (recordCheck) statements.push(
     db
-      .prepare(CHECK_SUCCESS_SQL)
+      .prepare(checkSuccessSql(rejectedBindings.length > 0))
       .bind(
         adapter.store,
         input.region,
@@ -548,7 +558,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         input.fetchedAt,
         input.bodyHash,
         JSON.stringify(confirmedIds),
-        JSON.stringify(input.unconfirmedIds),
+        ...rejectedBindings,
       ),
   );
   const checkIndex = recordCheck ? statements.length - 1 : -1;

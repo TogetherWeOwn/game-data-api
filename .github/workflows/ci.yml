@@ -24,6 +24,17 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - name: Pack and verify the downloadable SDK
+        run: |
+          bash scripts/package-sdk.sh "$RUNNER_TEMP/sdk"
+          node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: sdk-release
+          path: ${{ runner.temp }}/sdk
+          if-no-files-found: error
+          overwrite: true
       - name: Apply migrations in local D1
         run: npm run db:migrate:local -- --persist-to "$RUNNER_TEMP/game-data-api-d1"
 
@@ -60,6 +71,11 @@ jobs:
           else
             echo '::notice::A newer main commit superseded this staging deploy'
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.current.outputs.deploy == 'true'
+        with: &sdk-artifact
+          name: sdk-release
+          path: ${{ runner.temp }}/sdk
       - name: Apply staging migrations and deploy
         if: steps.current.outputs.deploy == 'true'
         env: &worker-env
@@ -74,6 +90,7 @@ jobs:
           IGDB_IMAGE_SIGNING_KEY: ${{ secrets.IGDB_IMAGE_SIGNING_KEY }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_PORTAL_CONFIGURATION: ${{ vars.STRIPE_PORTAL_CONFIGURATION }}
           STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
           STRIPE_PRICE_PRO: ${{ secrets.STRIPE_PRICE_PRO }}
           STRIPE_PRICE_BUSINESS: ${{ secrets.STRIPE_PRICE_BUSINESS }}
@@ -121,6 +138,11 @@ jobs:
         run: &set-replica-mode |
           database_id="$(jq -er --arg env "$D1_ENV" '.env[$env].d1_databases[] | select(.binding == "DB") | .database_id' wrangler.jsonc)"
           node scripts/ci-d1-read-replication.mjs "$database_id" "${D1_READ_REPLICATION:-auto}"
+      - name: Verify the SDK published to staging
+        if: steps.current.outputs.deploy == 'true'
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+        run: node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
 
   # Release gate (T3-WORKING-MODEL §2 step 8): this job waits for approval in the
   # `production` GitHub environment (required reviewer, main branch only). Approve
@@ -145,6 +167,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: *sdk-artifact
       - name: Apply production migrations and deploy
         env: *worker-env
         run: scripts/ci-deploy.sh production
@@ -162,3 +186,7 @@ jobs:
       - name: Set production D1 read-replica mode
         env: *replica-env
         run: *set-replica-mode
+      - name: Verify the SDK published to production
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"

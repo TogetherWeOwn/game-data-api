@@ -115,6 +115,163 @@ const bearer = (key: string) => ({ headers: { Authorization: `Bearer ${key}` } }
 const tokenRow = async (token: string) =>
   env.DB.prepare("SELECT used_at, redemption FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ used_at: number | null }>();
 
+describe("Stripe customer portal", () => {
+  const path = "/dashboard/billing";
+  const verify = `${path}/verify`;
+  const configuration = "bpc_testportal";
+  const portalEnv = { ...emailDelivery, STRIPE_PORTAL_CONFIGURATION: configuration };
+  const stripeConfiguration = { id: configuration, active: true, livemode: false, login_page: { enabled: false } };
+  const features = {
+    customer_update: { enabled: false },
+    payment_method_update: { enabled: true },
+    subscription_cancel: { enabled: true, mode: "at_period_end", proration_behavior: "none" },
+    subscription_update: { enabled: false },
+  };
+
+  async function subscriber() {
+    const email = uniqueEmail();
+    const issued = await redeem(await requestLink(email));
+    const accountId = /Account <code>(acct_[a-z2-7]{16})/.exec(issued.body)![1];
+    const customer = `cus_${accountId.slice(5)}`;
+    const subscription = `sub_${accountId.slice(5)}`;
+    await env.DB.prepare("UPDATE accounts SET plan = 'pro', stripe_customer_id = ?, stripe_subscription_id = ? WHERE id = ?")
+      .bind(customer, subscription, accountId).run();
+    return { email, key: issued.key!, accountId, customer, subscription };
+  }
+
+  async function billingLink(email: string) {
+    const previous = sent.length;
+    const response = await call(path, post({ email }, await formSession(path, portalEnv)), portalEnv);
+    expect(response.status).toBe(200);
+    const browser = /__Host-gda_browser=[A-Za-z0-9_-]{43}/.exec(response.headers.get("Set-Cookie") ?? "")?.[0];
+    const match = sent.length > previous && /\/dashboard\/billing\/verify#token=([^\s]+)/.exec(sent.at(-1)!.text);
+    const body = await response.text();
+    expect(body).toContain("a billing link is on its way");
+    expect(body).not.toContain("#token=");
+    return { token: match ? match[1] : null, browser };
+  }
+
+  it("binds a single-use emailed link to the current account and browser, then keeps paid access until Stripe ends it", async () => {
+    const { email, key, accountId, customer, subscription } = await subscriber();
+    expect(await (await call("/dashboard", undefined, portalEnv)).text()).toContain(`href="${path}">Manage billing</a>`);
+    const { token, browser } = await billingLink(email);
+    expect(token).toMatch(new RegExp(`^${accountId}\\.[A-Za-z0-9_-]{43}$`));
+    const session = await formSession(verify, portalEnv);
+    const redeemInBrowser = (value: string, browserCookie = browser, requestOrigin = origin) =>
+      call(verify, post({ token: value, customer: "cus_other", return_url: "https://example.net" }, session, {
+        Cookie: `${session.cookie}; ${browserCookie}`, Origin: requestOrigin,
+      }), portalEnv);
+
+    let status = "active";
+    let portalRequests = 0;
+    stripeHttp.fetch = (async (input, init) => {
+      if (String(input).endsWith(`/subscriptions/${subscription}`)) {
+        return Response.json({ customer, status, livemode: false, cancel_at_period_end: true, items: { data: [{ price: { id: "price_test_pro" } }] } });
+      }
+      if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({ ...stripeConfiguration, features });
+      expect(String(input)).toBe("https://api.stripe.com/v1/billing_portal/sessions");
+      expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual({ customer, configuration, return_url: `${origin}/dashboard` });
+      portalRequests++;
+      return Response.json({ customer, configuration, livemode: false, url: "https://billing.stripe.com/p/session?secret=testexample" });
+    }) as typeof fetch;
+    expect((await redeemInBrowser(token!, "__Host-gda_browser=" + "a".repeat(43))).status).toBe(400);
+    expect((await redeemInBrowser(token!, browser, "https://example.net")).status).toBe(403);
+    expect((await redeemInBrowser(await emailLink(email))).status).toBe(400);
+    const signupSession = await formSession("/signup/verify", portalEnv);
+    expect((await call("/signup/verify", post({ token: token!.split(".")[1] }, signupSession, { Cookie: `${signupSession.cookie}; ${browser}` }), portalEnv)).status).toBe(400);
+    expect(portalRequests).toBe(0);
+
+    const confirm = await formSession(verify, portalEnv);
+    const redeemOnce = () => call(verify, post({ token: token!, customer: "cus_other", return_url: "https://example.net" },
+      confirm, { Cookie: `${confirm.cookie}; ${browser}` }), portalEnv);
+    const replies = await Promise.all([redeemOnce(), redeemOnce()]);
+    expect(replies.map((reply) => reply.status).sort()).toEqual([200, 400]);
+    const opened = replies.find((reply) => reply.ok)!;
+    expect(opened.headers.get("Cache-Control")).toBe("no-store");
+    expect(await opened.text()).toContain('href="https://billing.stripe.com/p/session?secret=testexample"');
+    expect(portalRequests).toBe(1);
+
+    const deliver = async (type: string) => {
+      const body = JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type, livemode: false, created: Math.floor(Date.now() / 1000),
+        data: { object: { id: subscription, customer, status, cancel_at_period_end: true } } });
+      return call("/v1/billing/webhook", { method: "POST", body, headers: { "Stripe-Signature": await sign(body) } });
+    };
+    const plan = async () => (await (await call("/v1/usage", bearer(key))).json()) as unknown;
+    expect((await deliver("customer.subscription.updated")).status).toBe(200);
+    expect(await plan()).toMatchObject({ plan: "pro", quota: { limit: 2_000_000 } });
+    status = "canceled";
+    expect((await deliver("customer.subscription.deleted")).status).toBe(200);
+    expect(await plan()).toMatchObject({ quota: { limit: 10_000 } });
+    expect(await (await call("/v1/account", bearer(key))).json()).toMatchObject({ account: { plan: "free", billing: { subscriptionActive: false } } });
+  });
+
+  it("refuses a stale account binding and a portal configuration that allows immediate cancellation", async () => {
+    const { email, accountId, customer, subscription } = await subscriber();
+    let portalRequests = 0;
+    stripeHttp.fetch = (async (input) => {
+      if (String(input).endsWith(`/subscriptions/${subscription}`)) return Response.json({ customer, status: "active", livemode: false });
+      if (String(input).endsWith(`/configurations/${configuration}`)) return Response.json({
+        ...stripeConfiguration, features: { ...features, subscription_cancel: { enabled: true, mode: "immediately", proration_behavior: "none" } },
+      });
+      portalRequests++;
+      return Response.json({});
+    }) as typeof fetch;
+    const { token, browser } = await billingLink(email);
+    const redeemWith = async (overrides: Partial<WorkerEnv> = portalEnv) => {
+      const session = await formSession(verify, overrides);
+      return call(verify, post({ token: token! }, session, { Cookie: `${session.cookie}; ${browser}` }), overrides);
+    };
+    expect((await redeemWith({ ...portalEnv, STRIPE_WEBHOOK_SECRET: "whsec_unverified_billing" })).status).toBe(503);
+    await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = 'sub_new' WHERE id = ?").bind(accountId).run();
+    expect((await redeemWith()).status).toBe(400);
+    await env.DB.prepare("UPDATE accounts SET stripe_subscription_id = ? WHERE id = ?").bind(subscription, accountId).run();
+    expect((await redeemWith()).status).toBe(503);
+    expect(portalRequests).toBe(0);
+    expect((await call(path)).status).toBe(503);
+    expect((await call(path, undefined, { ...portalEnv, BILLING: "off" })).status).toBe(503);
+  });
+
+  it.each([
+    ["terminal subscription", { status: "canceled" }, {}, {}, 409, 0],
+    ["different Stripe customer", { customer: "cus_other" }, {}, {}, 409, 0],
+    ["separate Stripe login", {}, { login_page: { enabled: true } }, {}, 503, 0],
+    ["subscription pausing", {}, { features: { ...features, subscription_pause: { enabled: true } } }, {}, 503, 0],
+    ["unexpected session host", {}, {}, { url: "https://billing.stripe.com.example.net/p/session" }, 502, 1],
+  ] as const)("refuses %s", async (_case, subscriptionPatch, configPatch, sessionPatch, status, expectedRequests) => {
+    const { email, customer, subscription } = await subscriber();
+    const { token, browser } = await billingLink(email);
+    let portalRequests = 0;
+    stripeHttp.fetch = (async (input) => {
+      if (String(input).endsWith(`/subscriptions/${subscription}`)) {
+        return Response.json({ customer, status: "active", livemode: false, ...subscriptionPatch });
+      }
+      if (String(input).endsWith(`/configurations/${configuration}`)) {
+        return Response.json({ ...stripeConfiguration, features, ...configPatch });
+      }
+      portalRequests++;
+      return Response.json({ customer, configuration, livemode: false, ...sessionPatch });
+    }) as typeof fetch;
+    const session = await formSession(verify, portalEnv);
+    const reply = await call(verify, post({ token: token! }, session, { Cookie: `${session.cookie}; ${browser}` }), portalEnv);
+    expect(reply.status).toBe(status);
+    expect(portalRequests).toBe(expectedRequests);
+    expect(await reply.text()).not.toContain("Continue to Stripe");
+  });
+
+  it("answers generically for a free or unknown address and never sends it a billing link", async () => {
+    const email = uniqueEmail();
+    await redeem(await requestLink(email));
+    expect((await billingLink(email)).token).toBeNull();
+    expect((await billingLink(uniqueEmail())).token).toBeNull();
+  });
+
+  it("explains the available billing flow on pricing and keeps cancellation by email in the terms", async () => {
+    expect(await (await call("/pricing")).text()).toContain("to update your payment method, change plans, or cancel your renewal");
+    expect(await (await call("/pricing", undefined, portalEnv)).text()).toContain("choose Manage billing and verify your account email");
+    expect(await (await call("/terms", undefined, portalEnv)).text()).toContain("You may cancel at any time by emailing");
+  });
+});
+
 describe("signup pages", () => {
   it("keeps the beacon and its request ID on a sign-in error page", async () => {
     const ray = "1234567890abcdef-DFW";
@@ -809,27 +966,38 @@ describe("Stripe live switch and display prices", () => {
 });
 
 describe("one open Checkout per account", () => {
-  const body = (plan: string) => JSON.stringify({ plan, successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard` });
-  const startCheckout = (key: string, plan = "starter") => call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: body(plan) });
+  const body = (plan: string, replaceSessionId?: string) =>
+    JSON.stringify({ plan, successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard`, replaceSessionId });
+  const startCheckout = (key: string, plan = "starter", replaceSessionId?: string) =>
+    call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: body(plan, replaceSessionId) });
 
   /** A fake Stripe: creates sessions, reports each one's status from `states`, records expiries. */
   function fakeStripe(states: Map<string, string>) {
     const log = { created: [] as string[], expired: [] as string[], read: [] as string[], expiresAt: [] as number[] };
+    const attempts = new Map<string, Record<string, unknown>>();
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/customers")) return Response.json({ id: `cus_${crypto.randomUUID().slice(0, 8)}`, livemode: false });
       if (url.endsWith("/expire")) {
-        log.expired.push(url.split("/").at(-2)!);
-        return Response.json({ id: "x", livemode: false });
+        const id = url.split("/").at(-2)!;
+        if (states.get(id) !== "open") return Response.json({ error: {} }, { status: 400 });
+        log.expired.push(id);
+        states.set(id, "expired");
+        return Response.json({ id, status: "expired", livemode: false });
       }
       if (url.endsWith("/checkout/sessions")) {
+        const attempt = new Headers(init?.headers).get("Idempotency-Key")!;
+        const prior = attempts.get(attempt);
+        if (prior) return Response.json(prior);
         const id = `cs_test_${crypto.randomUUID().slice(0, 8)}`;
         const expiresAt = Number(new URLSearchParams(String(init?.body)).get("expires_at"));
         log.created.push(id);
         log.expiresAt.push(expiresAt);
         states.set(id, "open");
         // Stripe's own expiry (a little different from the one asked for) is what gets stored.
-        return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt + 7 });
+        const session = { id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt + 7 };
+        attempts.set(attempt, session);
+        return Response.json(session);
       }
       const id = decodeURIComponent(url.split("/").at(-1)!);
       if (url.includes("/subscriptions/")) {
@@ -872,8 +1040,90 @@ describe("one open Checkout per account", () => {
     expect(otherReturn.status).toBe(409);
     const other = await startCheckout(key, "pro");
     expect(other.status).toBe(409);
-    expect(await other.json()).toMatchObject({ error: { code: "checkout_pending", message: expect.stringContaining("Starter") } });
+    expect(await other.json()).toMatchObject({
+      error: { code: "checkout_pending", message: expect.stringContaining("Starter") },
+      openCheckout: { plan: "starter", sessionId: id },
+    });
     expect(log.created).toHaveLength(1);
+  });
+
+  it("only replaces the confirmed session and leaves one Stripe session open after concurrent switches", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const states = new Map<string, string>();
+    const log = fakeStripe(states);
+    expect((await startCheckout(key)).status).toBe(201);
+    const [old] = log.created;
+    expect((await startCheckout(key, "pro", "cs_test_not_the_open_session")).status).toBe(409);
+    expect(log.expired).toEqual([]);
+    // Both requests see the same old session, but send different Stripe create payloads.
+    const [a, b] = await Promise.all([
+      startCheckout(key, "pro", old),
+      call("/v1/billing/checkout", {
+        ...bearer(key), method: "POST",
+        body: JSON.stringify({ ...JSON.parse(body("pro", old)), cancelUrl: `${origin}/dashboard?source=other-tab` }),
+      }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+    expect(log.expired).toEqual([old]);
+    expect(log.created).toHaveLength(2);
+    expect([...states.values()]).toEqual(["expired", "open"]);
+    expect((await sessionRow(old))?.expires_at).toBe(0);
+    expect((await startCheckout(key, "starter", old)).status).toBe(409);
+    expect(log.expired).toEqual([old]);
+  });
+
+  it.each([["complete:sub_paid_during_switch", 409], ["open", 502]])(
+    "keeps the previous session when expiration fails and Stripe reads %s", async (status, expected) => {
+      const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+      const states = new Map<string, string>();
+      const log = fakeStripe(states);
+      expect((await startCheckout(key)).status).toBe(201);
+      const [old] = log.created;
+      const fake = stripeHttp.fetch;
+      stripeHttp.fetch = (async (input, init) => {
+        if (String(input).endsWith("/expire")) {
+          states.set(old, status);
+          return Response.json({ error: {} }, { status: 400 });
+        }
+        return fake(input, init);
+      }) as typeof fetch;
+      const response = await startCheckout(key, "pro", old);
+      expect(response.status).toBe(expected);
+      if (expected === 409) expect(await response.json()).toMatchObject({ error: { code: "checkout_processing" } });
+      expect(log.created).toEqual([old]);
+      expect((await sessionRow(old))?.expires_at).toBeGreaterThan(0);
+    },
+  );
+
+  it("replays the same Stripe attempt after losing its response", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    const fake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input, init) => {
+      const response = await fake(input, init);
+      return String(input).endsWith("/checkout/sessions") ? Response.json({}, { status: 500 }) : response;
+    }) as typeof fetch;
+    expect((await startCheckout(key)).status).toBe(502);
+    expect((await startCheckout(key, "pro")).status).toBe(409);
+    stripeHttp.fetch = fake;
+    const retried = await startCheckout(key);
+    expect(retried.status).toBe(201);
+    expect(await retried.json()).toMatchObject({ sessionId: log.created[0] });
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("preserves a held session even with explicit switch confirmation", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    expect((await startCheckout(key)).status).toBe(201);
+    const [old] = log.created;
+    await env.DB.prepare("UPDATE checkout_sessions SET expires_at = -1 WHERE id = ?").bind(old).run();
+    const response = await startCheckout(key, "pro", old);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "checkout_on_hold" } });
+    expect(log.expired).toEqual([]);
+    expect(log.created).toEqual([old]);
+    expect((await sessionRow(old))?.expires_at).toBe(-1);
   });
 
   it("waits for the webhook when Stripe says a session was paid, however old and even without a stored expiry", async () => {

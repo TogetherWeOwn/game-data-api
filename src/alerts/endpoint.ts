@@ -50,7 +50,7 @@ async function lookup(host: string, type: "A" | "AAAA", fetcher: typeof fetch): 
   url.search = new URLSearchParams({ name: host, type }).toString();
   const response = await fetcher(url, {
     headers: { Accept: "application/dns-json" },
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
   });
   if (!response.ok) {
@@ -75,7 +75,7 @@ export async function verifyAlertEndpoint(
   try {
     if (!await resolvesPublicly(endpoint.hostname, fetcher)) return false;
     const url = new URL(`/.well-known/gda-price-alerts/${id}`, endpoint.origin);
-    const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+    const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
     const echoed = response.headers.get("X-GDA-Webhook-Challenge");
     await response.body?.cancel();
     return response.ok && echoed !== null && timingSafeEqualText(echoed, challenge);
