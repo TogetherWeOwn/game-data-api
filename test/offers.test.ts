@@ -216,6 +216,28 @@ describe("review regressions", () => {
 
 
 describe("POST /v1/games/prices", () => {
+  it("reuses normalized batches after charging quota and preserves request order", async () => {
+    const paid = await createAccount({ plan: "pro", monthlyQuota: 3 });
+    const batch = (ids: string[]) => call("/v1/games/prices", {
+      origin,
+      key: paid.key,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, region: "us" }),
+    });
+    const first = await batch([GAME, BARE]);
+    expect(first.headers.get("X-Read-Cache")).toBe("miss");
+    const repeat = await batch([` ${GAME.toUpperCase()} `, BARE, GAME]);
+    expect(repeat.headers.get("X-Read-Cache")).toBe("isolate");
+    expect(repeat.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(repeat.headers.get("X-Request-Id")).not.toBe(first.headers.get("X-Request-Id"));
+    expect(await repeat.json()).toEqual(await first.json());
+    const reversed = await batch([BARE, GAME]);
+    expect(reversed.headers.get("X-Read-Cache")).toBe("miss");
+    expect(await reversed.json()).toMatchObject({ items: [{ id: BARE }, { id: GAME }] });
+    expect((await batch([GAME, BARE])).status).toBe(429);
+  });
+
   it("answers each distinct id in request order", async () => {
     const response = await post("/v1/games/prices", { ids: [BARE, GAME, "bad", GAME, "00000000-0000-4000-8000-00000000ffff"], region: "us" });
     expect(response.status).toBe(200);

@@ -1,5 +1,5 @@
 import { isGameId } from "../catalog/routes";
-import { HttpError, json, readJsonObject } from "../http";
+import { HttpError, readJsonObject } from "../http";
 import { BATCH_IDS_MAX, earliestPriceExpiry } from "../prices/read";
 import { cachedRead, readParams } from "../read-cache";
 import type { Route, RouteContext } from "../routes";
@@ -52,6 +52,11 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
   // One region per call bounds the fan-out: 100 games x their stores, never x every region.
   const region = parseRegion(body.region);
   if (region === null) throw new HttpError(400, "region_required", "region is required for a batch lookup");
+  const now = Date.now();
+  return cachedRead(c, ["game-price-batch", region, requested], now, () => readGamePriceBatch(c, requested, region, now));
+}
+
+async function readGamePriceBatch(c: RouteContext, requested: string[], region: string, now: number) {
   const valid = requested.filter(isGameId);
   const games = valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(c.env.DB, valid);
   // Aliases of one game (merged ids) are read once.
@@ -63,20 +68,23 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
     throw new HttpError(400, "too_many_offers", `These games have more than ${BATCH_OFFERS_MAX} store offers in ${region}; split the lookup`);
   }
   // No history reads: a batch costs its current-price rows, whatever the offers' history length.
-  const prices = await pricesForGames(c.env, unique, region, Date.now(), false);
+  const prices = await pricesForGames(c.env, unique, region, now, false);
   const byGame = new Map(unique.map((game, index) => [game.id, prices[index]]));
   const byId = new Map(valid.flatMap((id) => {
     const game = games.get(id);
     return game === undefined ? [] : [[id, byGame.get(game.id)!] as const];
   }));
-  return json({
-    region,
-    items: requested.map((id) => {
-      const game = byId.get(id);
-      if (game !== undefined) return { id, prices: game };
-      return { id, prices: null, error: isGameId(id) ? "game_not_found" : "invalid_game_id" };
-    }),
-  });
+  return {
+    body: {
+      region,
+      items: requested.map((id) => {
+        const game = byId.get(id);
+        if (game !== undefined) return { id, prices: game };
+        return { id, prices: null, error: isGameId(id) ? "game_not_found" : "invalid_game_id" };
+      }),
+    },
+    expiresAt: earliestPriceExpiry(prices.flatMap((game) => game.offers)),
+  };
 }
 
 const DEAL_PARAMS = ["store", "region", "currency", "min_discount", "max_price", "sort", "limit", "cursor"] as const;
