@@ -13,7 +13,7 @@
     "test": "npm run test:client && vitest run --coverage",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "build:client": "node scripts/build-client.mjs && tsc -p packages/client/tsconfig.json",
-    "test:client": "npm run build:client && node --test packages/client/client.test.mjs"
+    "test:client": "npm run build:client && node --test packages/client/client.node.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.2",
