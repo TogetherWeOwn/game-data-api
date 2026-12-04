@@ -198,6 +198,7 @@ export function contactPage(): Response {
     { title: "Contact · Game Data API", path: "/contact" },
     html`<h1>Contact</h1>
     <p>Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for sales, custom limits, billing or support. Include your account ID (from the dashboard or <code>GET /v1/account</code>), never your API key.</p>
+    <p>Publishers can request removal of a news summary at the same address. Use the subject “Publisher takedown” and include the official post URL, any alternate links, and your role with the publisher. We remove the content within two business days of receipt once we verify the request.</p>
     <p>${COMPANY}, Texas, USA.</p>
     <p>Game ID references are credited to <a href="${IGDB_URL}">IGDB.com</a>. See <a href="/about">About</a> for our data sources.</p>`,
   );
