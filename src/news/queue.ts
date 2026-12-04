@@ -2,11 +2,15 @@ import type { WorkerEnv } from "../env";
 import type { Classify, NewsKind } from "./content";
 import { steamNewsFetch } from "./fetch";
 import { pollSteam } from "./ingest";
+import { publisherSourceIds } from "./publisher-sources";
+import { pollPublisherNews } from "./publisher-store";
 import { validApp } from "./steam";
 import { DAY_MS, SLOT_MS } from "./storage";
 
 export const NEWS_CRON = "*/5 * * * *";
 const MESSAGE = "steam.news";
+const PUBLISHERS = "publisher.news";
+const HOUR_MS = 60 * 60_000;
 const COHORT = 25;
 const KIND: Record<string, NewsKind> = { patch: "patch", hotfix: "hotfix", event: "event", news: "news" };
 
@@ -41,6 +45,15 @@ export async function scheduleSteamNews(env: WorkerEnv, scheduledTime: number): 
         .bind(`model:${new Date(slot).toISOString().slice(0, 10)}`, `api:${new Date(slot).toISOString().slice(0, 10)}`),
     ]);
   }
+}
+
+export async function scheduleNews(env: WorkerEnv, scheduledTime: number): Promise<void> {
+  const slot = Math.floor(scheduledTime / SLOT_MS) * SLOT_MS;
+  await Promise.all([
+    scheduleSteamNews(env, scheduledTime),
+    env.PUBLISHER_NEWS === "canary" && slot % HOUR_MS === 0
+      ? env.STEAM_NEWS_QUEUE?.send({ kind: PUBLISHERS, slot }) : undefined,
+  ]);
 }
 
 function classifier(env: WorkerEnv, now: () => number): Classify | undefined {
@@ -82,9 +95,29 @@ function work(value: unknown, now: number): { slot: number; apps: number[] } | n
   return { slot: row.slot, apps: [...new Set(row.apps as number[])] };
 }
 
-export async function handleSteamNewsQueue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {
+export async function handleNewsQueue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {
   const classify = classifier(env, Date.now);
   for (const message of batch.messages) {
+    const publisher = message.body as { kind?: unknown; slot?: unknown } | null;
+    if (publisher?.kind === PUBLISHERS) {
+      const { slot } = publisher;
+      if (env.PUBLISHER_NEWS !== "canary" || typeof slot !== "number" || !Number.isSafeInteger(slot) ||
+          slot % HOUR_MS !== 0 || slot > Date.now() || slot <= Date.now() - 2 * SLOT_MS) {
+        message.ack();
+        continue;
+      }
+      let failed = false;
+      for (const source of publisherSourceIds) {
+        try {
+          await pollPublisherNews(env.DB, source, { fetch: steamNewsFetch, now: Date.now });
+        } catch {
+          failed = true;
+        }
+      }
+      if (failed) message.retry({ delaySeconds: 125 });
+      else message.ack();
+      continue;
+    }
     const job = enabled(env) ? work(message.body, Date.now()) : null;
     if (!job) {
       message.ack();

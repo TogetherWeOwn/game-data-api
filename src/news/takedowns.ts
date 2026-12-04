@@ -4,6 +4,7 @@ import { invalidateNews } from "./invalidation";
 import { readSteamNewsItem } from "./projection";
 import { OFFICIAL_FEED, permalink, STOREFRONT, validApp } from "./steam";
 import { businessDaysAfter } from "./takedown-clock";
+import { receivedAt, requiredReference } from "./takedown-request";
 
 interface Takedown {
   id: string;
@@ -22,16 +23,8 @@ interface Takedown {
   verification_ref: string | null;
 }
 
-const reference = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const path = "/v1/admin/news/takedowns";
 const aliasPath = new RegExp(`^/news/externalpost/${OFFICIAL_FEED}/([1-9]\\d{0,24})/?$`);
-
-function requiredReference(value: unknown, field: string): string {
-  if (typeof value !== "string" || !reference.test(value)) {
-    throw new HttpError(400, "invalid_request", `${field} must be a short operator or ticket reference`);
-  }
-  return value;
-}
 
 function parseTarget(value: unknown, appid: unknown) {
   let url: URL | undefined;
@@ -94,10 +87,7 @@ async function intake(db: D1Database, body: Record<string, unknown>, now: number
   const id = requiredReference(body.id, "id");
   const assignedTo = requiredReference(body.assigned_to, "assigned_to");
   const target = parseTarget(body.source_url, body.appid);
-  const received = body.received_at;
-  if (typeof received !== "number" || !Number.isSafeInteger(received) || received <= 0 || received > now) {
-    throw new HttpError(400, "invalid_request", "received_at must be the support receipt time in UTC epoch milliseconds");
-  }
+  const received = receivedAt(body.received_at, now);
   const [insert, escalation] = await db.batch<Pick<Takedown, "id">>([
     db.prepare(`INSERT INTO steam_news_takedowns
         (id, appid, requested_url, requested_gid, event_id, assigned_to, received_at, recorded_at, escalate_at, deadline_at)

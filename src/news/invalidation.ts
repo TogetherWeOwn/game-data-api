@@ -1,5 +1,7 @@
 import { STOREFRONT, type Rights } from "./steam";
 
+export const clearDerivedNews = "summary = NULL, body_hash = NULL, changed_value = NULL, model_kind = NULL, kind = facts_kind";
+
 type Invalidation =
   | { caseId: string }
   | { appid: number; lease: string; rights: Rights; items: readonly { event: string; rights: Rights }[] };
@@ -19,16 +21,15 @@ export function invalidateNews(db: D1Database, action: Invalidation): D1Prepared
 
   const { appid, lease, rights, items } = action;
   const active = `EXISTS (SELECT 1 FROM steam_news_sources WHERE appid = ?1 AND lease = ?2)`;
-  const clearDerived = "summary = NULL, body_hash = NULL, changed_value = NULL, model_kind = NULL, kind = facts_kind";
   const statements: D1PreparedStatement[] = [];
   if (rights !== "clear") {
-    statements.push(db.prepare(`UPDATE steam_news_items SET rights = ?3, ${clearDerived}
+    statements.push(db.prepare(`UPDATE steam_news_items SET rights = ?3, ${clearDerivedNews}
       WHERE appid = ?1 AND ${active} AND (rights = 'clear' OR rights = 'unresolved' AND ?3 = 'reserved')`)
       .bind(appid, lease, rights));
   }
   if (items.length) {
     statements.push(db.prepare(`UPDATE steam_news_items AS item
-      SET rights = json_extract(r.value, '$.rights'), ${clearDerived}
+      SET rights = json_extract(r.value, '$.rights'), ${clearDerivedNews}
       FROM json_each(?3) AS r
       WHERE appid = ?1 AND ${active} AND event_id = json_extract(r.value, '$.event')
         AND (rights = 'clear' OR rights = 'unresolved' AND json_extract(r.value, '$.rights') = 'reserved')`)

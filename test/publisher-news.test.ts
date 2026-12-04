@@ -1,0 +1,257 @@
+import { env } from "cloudflare:workers";
+import { describe, expect, it, vi } from "vitest";
+import { checkedRewrite, titleKey } from "../src/news/content";
+import { parsePublisherFeed, readPublisherFeed } from "../src/news/publisher-feed";
+import { qualifyPublisherPublication, resolvePublisherGame } from "../src/news/publisher-publication";
+import { PUBLISHER_SOURCES, publisherSourceForFeed, type PublisherSourceId } from "../src/news/publisher-sources";
+import { pollPublisherNews } from "../src/news/publisher-store";
+import { readPublisherNewsItem, readSteamNewsItem } from "../src/news/projection";
+import type { Fetch } from "../src/news/steam";
+import { admin, call, migrate } from "./helpers";
+
+const date = Date.UTC(2026, 11, 4, 16);
+const now = date + 60_000;
+const etag = 'W/"revision-one"';
+const modified = new Date(date).toUTCString();
+const reddit = "https://www.reddit.com/r/Guildwars2/comments/example/.json";
+const original = "These twelve ordinary words in sequence should never appear together in our summary";
+const body = `<p>Fixes. Damage: 30 &rarr; 27.</p><p>${original}</p><a href="${reddit}">Community forum</a>
+<figure><img src="https://cdn.example/cover.png"><figcaption>Health: 11 to 19.</figcaption></figure>`;
+const cases = {
+  arenanet: {
+    title: "Guild Wars 2 patch 2.4 fixes balance", author: "The Guild Wars 2 Team", tags: ["Launcher", "News"],
+    url: "https://www.guildwars2.com/en/news/balance-patch/?utm_source=rss&amp;utm_medium=news",
+  },
+  "xbox-wire": {
+    title: "State of Decay 3 patch 2.4 fixes balance", author: "Mike Nelson, XBOX Wire Editor", tags: ["Great Games", "State of Decay 3"],
+    url: "https://news.xbox.com/en-us/2026/12/04/state-of-decay-3-balance-patch/",
+  },
+  "playstation-blog": {
+    title: "Marvel’s Wolverine patch 2.4 fixes balance", author: "Aaron Jason Espinoza", tags: ["Insomniac Games", "Marvel’s Wolverine"],
+    url: "https://blog.playstation.com/2026/12/04/marvels-wolverine-balance-patch/",
+  },
+} satisfies Record<PublisherSourceId, unknown>;
+
+function item(source: PublisherSourceId, changes: Partial<(typeof cases)[PublisherSourceId]> & { html?: string; extra?: string } = {}) {
+  const row = { ...cases[source], html: body, ...changes };
+  return `<item><title>${row.title}</title><link>${row.url}</link><pubDate>${modified}</pubDate>
+  <dc:creator>${row.author}</dc:creator>${row.tags.map(tag => `<category>${tag}</category>`).join("")}
+  <content:encoded><![CDATA[${row.html}]]></content:encoded>${changes.extra ?? ""}</item>`;
+}
+
+function rss(source: PublisherSourceId, items = item(source), extra = "") {
+  const pin = PUBLISHER_SOURCES[source];
+  return `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:tdm="https://www.w3.org/ns/tdmrep/">
+    <channel><link>${pin.channel}</link><language>${pin.locale}</language><atom:link rel="self" href="${pin.feed}"/>
+    ${extra}${items}</channel></rss>`;
+}
+
+const clear = { gameId: "g-publisher", tombstoned: false, steamReleases: [], feedRights: "clear", articleRights: "clear" } as const;
+const allSources = Object.keys(cases) as PublisherSourceId[];
+
+for (const source of allSources) {
+  describe(source, () => {
+    it("proves feed, publisher, locale and per-game provenance before a body is read", () => {
+      const row = cases[source];
+      const xml = rss(source, [
+        item(source, { title: `Roundup Featuring ${row.title}`, url: row.url.replace("patch/", "roundup/") }),
+        item(source, { author: "Other Author", url: row.url.replace("patch/", "guest/") }),
+        item(source, { url: reddit }),
+        item(source, { extra: '<source url="https://press.example/feed/">External press</source>', url: row.url.replace("patch/", "reprint/") }),
+        item(source, { extra: "<language>ja-jp</language>", url: row.url.replace("patch/", "japanese/") }),
+        item(source),
+      ].join(""));
+      const feed = parsePublisherFeed(source, xml);
+      expect(feed?.rejected).toBe(5);
+      expect(feed?.items.map(post => [post.source, post.title, post.url])).toEqual([[source, row.title, row.url.split("?")[0]]]);
+      expect(parsePublisherFeed(source, xml.replace('rel="self"', 'rel="related"'))).toBeNull();
+      expect(parsePublisherFeed(source, xml.replace("en-US", "es-ES"))).toBeNull();
+      expect(parsePublisherFeed(source, rss(source, item(source) + item(source)))).toMatchObject({ rejected: 2, items: [] });
+    });
+
+    it("shares the checked rewrite, press and media exclusion, and hash-only output", async () => {
+      const feedItem = parsePublisherFeed(source, rss(source))!.items[0];
+      const digest = vi.fn(async () => "a".repeat(64));
+      const outcome = await qualifyPublisherPublication(feedItem, clear, digest);
+      expect(digest).toHaveBeenCalledExactlyOnceWith(body);
+      expect(outcome).toMatchObject({ status: "accepted", publication: {
+        title: cases[source].title, content: { rights: "clear", kind: "patch", bodyHash: "a".repeat(64),
+          change: { metric: "damage", before: "30", after: "27" },
+          summary: "Version 2.4. The patch reports a damage change from 30 to 27." },
+      } });
+      expect(JSON.stringify(outcome)).not.toMatch(/cover\.png|Community forum|twelve ordinary words|Health: 11|reddit/);
+      expect(checkedRewrite([original, "A verified factual rewrite."], body)).toBe("A verified factual rewrite.");
+      expect(checkedRewrite([original], body)).toBeNull();
+      const repost = parsePublisherFeed(source, rss(source, item(source, { html: `<p>Reprinted with permission from an external outlet.</p>${body}` })))!.items[0];
+      digest.mockClear();
+      expect(await qualifyPublisherPublication(repost, clear, digest)).toEqual({ status: "reprint" });
+      const syndicated = parsePublisherFeed(source, rss(source, item(source, {
+        html: `<link rel="canonical" href="https://press.example/reprint">${body}`,
+      })))!.items[0];
+      expect(await qualifyPublisherPublication(syndicated, clear, digest)).toEqual({ status: "reprint" });
+      expect(digest).not.toHaveBeenCalled();
+    });
+
+    it("short-circuits takedowns, eligible Steam aliases and reserved bodies", async () => {
+      const post = parsePublisherFeed(source, rss(source))!.items[0];
+      const unreadable = { ...post, body: vi.fn(() => { throw new Error("body accessed"); }) };
+      const digest = vi.fn(async () => "a".repeat(64));
+      const release = { gameId: clear.gameId, eventId: "42", titleKey: titleKey(post.title), publishedAt: date, version: "2.4" };
+      expect(await qualifyPublisherPublication(unreadable, { ...clear, tombstoned: true }, digest)).toEqual({ status: "removed" });
+      expect(await qualifyPublisherPublication(unreadable, { ...clear, steamReleases: [release] }, digest))
+        .toEqual({ status: "duplicate", eventId: "42" });
+      expect(await qualifyPublisherPublication(unreadable, { ...clear, steamReleases: [release, { ...release, eventId: "43" }] }, digest))
+        .toEqual({ status: "ambiguous" });
+      for (const articleRights of ["unresolved", "reserved"] as const) {
+        expect(await qualifyPublisherPublication(unreadable, { ...clear, articleRights }, digest)).toMatchObject({ status: "accepted",
+          publication: { title: post.title, content: { rights: articleRights, bodyHash: null, summary: null, change: null } },
+        });
+      }
+      expect(unreadable.body).not.toHaveBeenCalled();
+      expect(digest).not.toHaveBeenCalled();
+    });
+  });
+}
+
+it("uses both feed validators and detects rights on 304 and in feed/item metadata", async () => {
+  const source = "xbox-wire";
+  const pin = PUBLISHER_SOURCES[source];
+  const fetcher = vi.fn<Fetch>(async (_url, init) => {
+    const headers = new Headers(init.headers);
+    expect(init.redirect).toBe("manual");
+    if (headers.has("If-None-Match")) {
+      expect(headers.get("If-None-Match")).toBe(etag);
+      expect(headers.get("If-Modified-Since")).toBe(modified);
+      return new Response(null, { status: 304, headers: { "TDM-Reservation": "1" } });
+    }
+    return new Response(rss(source, item(source, { extra: "<tdm:reservation>1</tdm:reservation>" })), {
+      headers: { "Content-Type": "application/rss+xml", ETag: etag, "Last-Modified": modified },
+    });
+  });
+  const first = (await readPublisherFeed(fetcher, pin.feed, now))!;
+  expect(first).toMatchObject({ status: 200, etag, last_modified: modified, rights: "clear", feed: { items: [{ rights: "reserved" }] } });
+  expect(await readPublisherFeed(fetcher, pin.feed, now, first)).toMatchObject({ status: 304, rights: "reserved", unchanged: true });
+  expect(parsePublisherFeed(source, rss(source, item(source), "<tdm:reservation>1</tdm:reservation>"))?.rights).toBe("reserved");
+});
+
+it("checks body meta and machine-readable AI reservations before computing a digest", async () => {
+  const digest = vi.fn(async () => "a".repeat(64));
+  const source = "playstation-blog";
+  const post = parsePublisherFeed(source, rss(source, item(source, {
+    html: `<meta name="tdm-reservation" content="1">${body}`,
+  })))!.items[0];
+  expect(await qualifyPublisherPublication(post, clear, digest)).toMatchObject({ status: "accepted", publication: {
+    content: { rights: "reserved", summary: null, bodyHash: null, change: null },
+  } });
+  expect(digest).not.toHaveBeenCalled();
+});
+
+it("treats a Reddit link as plain data and never requests it by feed, discovery, embedded link or redirect", async () => {
+  const source = "arenanet";
+  const pin = PUBLISHER_SOURCES[source];
+  const fetcher = vi.fn<Fetch>(async (url, init) => {
+    expect(url).toBe(pin.feed);
+    expect(init.redirect).toBe("manual");
+    return new Response(null, { status: 302, headers: { Location: reddit } });
+  });
+  expect(publisherSourceForFeed(reddit)).toBeUndefined();
+  expect(readPublisherFeed(fetcher, reddit, now)).toBeNull();
+  expect(readPublisherFeed(fetcher, `${pin.feed}?next=${encodeURIComponent(reddit)}`, now)).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(await readPublisherFeed(fetcher, pin.feed, now)).toMatchObject({ status: 302, feed: null });
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("uses the pinned product mapping and follows catalog merges without matching by title", async () => {
+  await migrate();
+  const source = "playstation-blog";
+  const pin = PUBLISHER_SOURCES[source];
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES
+      ('g-news-keeper','news-keeper', 'Other display title', 'other', 'steam'),
+      ('g-news-alias','news-alias', ?, ?, 'steam')`).bind(pin.game.title, pin.game.title),
+    env.DB.prepare("UPDATE games SET merged_into = 'g-news-keeper' WHERE id = 'g-news-alias'"),
+  ]);
+  expect(await resolvePublisherGame(env.DB, source)).toBeNull();
+  await env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?, ?, 'g-news-alias')")
+    .bind(pin.game.provider, pin.game.externalId).run();
+  expect(await resolvePublisherGame(env.DB, source)).toBe("g-news-keeper");
+});
+
+async function seedGame(source: PublisherSourceId, gameId: string) {
+  await migrate();
+  const { provider, externalId, title } = PUBLISHER_SOURCES[source].game;
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO games (id,slug,display_name,search_name,display_source) VALUES (?,?,?,?,'steam')")
+      .bind(gameId, gameId, title, title),
+    env.DB.prepare("INSERT INTO game_external_ids (provider,external_id,game_id) VALUES (?,?,?)").bind(provider, externalId, gameId),
+  ]);
+}
+
+function upstream(source: PublisherSourceId, conditional?: () => Response) {
+  return vi.fn<Fetch>(async (url, init) => {
+    expect(url).toBe(PUBLISHER_SOURCES[source].feed);
+    expect(init.redirect).toBe("manual");
+    if (new Headers(init.headers).get("If-None-Match") === etag && conditional) return conditional();
+    return new Response(rss(source), { headers: { "content-type": "application/rss+xml", etag } });
+  });
+}
+
+it("only retains facts with unresolved article rights and removes derived data when a 304 adds a reservation", async () => {
+  const source = "arenanet";
+  const url = cases[source].url.split("?")[0];
+  const fetch = upstream(source, () => new Response(null, { status: 304, headers: { "X-Robots-Tag": "noai" } }));
+  let time = now;
+  const poll = () => pollPublisherNews(env.DB, source, { fetch, now: () => time });
+  await migrate();
+  expect(await poll()).toBe("unmapped");
+  expect(fetch).not.toHaveBeenCalled();
+  await seedGame(source, "g-arena-news");
+  expect(await poll()).toBe("ok");
+  expect(await poll()).toBe("skipped");
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(await readPublisherNewsItem(env.DB, source, url)).toEqual({ source: "ArenaNet", source_url: url,
+    title: cases[source].title, kind: "patch", published_at: date, version: "2.4", build: null });
+  await env.DB.prepare("UPDATE publisher_news_items SET rights = 'clear', summary = 'An earlier rewrite', body_hash = ? WHERE source = ?")
+    .bind("a".repeat(64), source).run();
+  time += 60 * 60_000;
+  expect(await poll()).toBe("ok");
+  expect(await env.DB.prepare("SELECT rights, summary, body_hash FROM publisher_news_items WHERE source = ?").bind(source).first())
+    .toEqual({ rights: "reserved", summary: null, body_hash: null });
+});
+
+it("coalesces a later Steam match and preserves both URL tombstones across replay", async () => {
+  const source = "xbox-wire";
+  const game = "g-xbox-news";
+  await seedGame(source, game);
+  const fetch = upstream(source);
+  let time = now;
+  const poll = () => pollPublisherNews(env.DB, source, { fetch, now: () => time });
+  expect(await poll()).toBe("ok");
+  expect(await readPublisherNewsItem(env.DB, source, cases[source].url)).toMatchObject({ source: "Xbox Wire" });
+  const steamUrl = "https://store.steampowered.com/news/app/123/view/42";
+  const insertSteam = () => env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,
+    natural,title,title_key,source_url,kind,facts_kind,api_patch,rights) VALUES (123,'42',?,?,?,0,?,?,?,'patch','patch',0,'clear')`)
+    .bind(game, date, now, cases[source].title, titleKey(cases[source].title), steamUrl).run();
+  await insertSteam();
+  expect(await readPublisherNewsItem(env.DB, source, cases[source].url)).toBeNull();
+  expect(await readSteamNewsItem(env.DB, 123, "42")).toMatchObject({ source: "Steam", title: cases[source].title });
+
+  const path = "/v1/admin/news/takedowns/publishers";
+  const intake = { id: "xbox-verified", assigned_to: "support", received_at: date, source_url: cases[source].url };
+  expect((await call(path, { method: "POST", body: JSON.stringify(intake) })).status).toBe(401);
+  expect((await admin(path, "POST", { ...intake, source_url: reddit })).status).toBe(400);
+  const opened = await admin(path, "POST", intake);
+  expect(opened.status).toBe(201);
+  expect(await opened.json()).toMatchObject({ data: { deadline_at: Date.UTC(2026, 11, 8, 16), removal: null } });
+  const response = await admin(`${path}/${intake.id}/complete`, "POST", { completed_by: "support", verification_ref: "legal-42" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ data: { removal: { source_url: cases[source].url } } });
+  expect(await readSteamNewsItem(env.DB, 123, "42")).toEqual({ source_url: steamUrl });
+  await insertSteam();
+  time += 60 * 60_000;
+  expect(await poll()).toBe("ok");
+  expect(await readPublisherNewsItem(env.DB, source, cases[source].url)).toEqual({ source_url: cases[source].url });
+  expect(await readSteamNewsItem(env.DB, 123, "42")).toEqual({ source_url: steamUrl });
+});

@@ -59,6 +59,7 @@ import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId, sha256Hex } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
 import { newsTakedownRoutes } from "./news/takedowns";
+import { publisherTakedownRoutes } from "./news/publisher-takedowns";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
@@ -634,6 +635,7 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   funnelRoute,
+  ...publisherTakedownRoutes,
   ...newsTakedownRoutes,
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
   // Home-line collectors: HMAC-signed per store, Worker-issued single-use tickets (src/ingest.ts).

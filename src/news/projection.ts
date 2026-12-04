@@ -1,8 +1,9 @@
 import type { NewsKind } from "./content";
+import { PUBLISHER_SOURCES, type PublisherSourceId } from "./publisher-sources";
 import { SOURCE_NAME } from "./steam";
 
 interface NewsFacts {
-  source: typeof SOURCE_NAME;
+  source: string;
   source_url: string;
   title: string;
   published_at: number;
@@ -22,9 +23,9 @@ type NewsRow = Omit<NewsFacts, "source"> & {
   changed_value: string | null;
 };
 
-function project(row: NewsRow): NewsContent {
+export function projectNews(row: NewsRow, source = SOURCE_NAME): NewsContent {
   return {
-    source: SOURCE_NAME,
+    source,
     source_url: row.source_url,
     title: row.title,
     published_at: row.published_at,
@@ -47,7 +48,7 @@ export async function readSteamNewsItem(db: D1Database, appid: number, event: st
     UNION ALL SELECT source_url, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
       FROM steam_news_tombstones WHERE appid = ?1 AND event_id = ?2
   `).bind(appid, event).first<NewsRow | { source_url: string; title: null }>();
-  return row === null ? null : row.title === null ? { source_url: row.source_url } : project(row);
+  return row === null ? null : row.title === null ? { source_url: row.source_url } : projectNews(row);
 }
 
 /** Resolve a queued publication immediately before sending, including every retry. */
@@ -56,5 +57,14 @@ export async function readSteamNewsDelivery(db: D1Database, appid: number, event
     SELECT ${fields} FROM steam_news_items JOIN steam_news_publications USING (appid, event_id)
     WHERE appid = ?1 AND event_id = ?2 AND NOT EXISTS (${removed})
   `).bind(appid, event).first<NewsRow>();
-  return row === null ? null : project(row);
+  return row === null ? null : projectNews(row);
+}
+
+export async function readPublisherNewsItem(db: D1Database, source: PublisherSourceId, url: string) {
+  const row = await db.withSession("first-primary").prepare(`
+    SELECT ${fields} FROM publisher_news_items WHERE source = ?1 AND source_url = ?2
+    UNION ALL SELECT source_url, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+      FROM publisher_news_tombstones WHERE source = ?1 AND source_url = ?2
+  `).bind(source, url).first<NewsRow | { source_url: string; title: null }>();
+  return row === null ? null : row.title === null ? { source_url: row.source_url } : projectNews(row, PUBLISHER_SOURCES[source].name);
 }
