@@ -411,7 +411,7 @@ describe("rate limits and quotas", () => {
     expect(denyError(quota, "free", free, open).help).toBe(`${BASE}/dashboard?plan=starter`);
     const freeRate = denyError({ code: "rate_limited", retryAfterMs: 1500 }, "free", free, open);
     expect(freeRate.message).toBe("Rate limit reached: the Free plan allows 60 requests a minute per key. Retry after 2 seconds, or upgrade to Starter for 300 a minute.");
-    expect(freeRate.help).toBe(`${BASE}/pricing`);
+    expect(freeRate.help).toBe(`${BASE}/dashboard?plan=starter`);
     expect(denyError({ code: "account_suspended", retryAfterMs: 0 }, "free", free, open)).toMatchObject({ status: 403, code: "account_suspended", help: `${BASE}/contact` });
     // Without Checkout a free account can't upgrade itself, so it goes to contact.
     const freeClosed = denyError(quota, "free", free, closed);

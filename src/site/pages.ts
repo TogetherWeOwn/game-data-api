@@ -30,9 +30,9 @@ function planCards(options: PricingOptions): SafeHtml {
   return html`<div class="grid">${publicPlans().map(
     (plan) => html`<section class="card plan" aria-labelledby="plan-${plan.id}">
       <h3 id="plan-${plan.id}">${plan.name}</h3>
-      <p class="price">${plan.id === "free" ? "$0" : options.amounts[plan.id] ?? (options.selfServe && options.checkout ? "Price shown at checkout" : "Contact us for pricing")}</p>
+      <p class="price">${plan.id === "free" ? "$0 / month" : options.amounts[plan.id] ?? (options.selfServe && options.checkout ? "Monthly price shown at checkout" : "Contact us for pricing")}</p>
       <ul>
-        <li>${number.format(plan.monthlyQuota)} requests a month</li>
+        <li>${number.format(plan.monthlyQuota)} requests a month per account</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
         <li>Prices, price history, ranks and cross-store ID mappings</li>
       </ul>
@@ -93,7 +93,7 @@ export function pricingPage(options: PricingOptions): Response {
   return page(
     { title: "Pricing · Game Data API", description: "Game Data API plans and limits.", path: "/pricing" },
     html`<h1>Pricing</h1>
-    <p class="lead">Start free. Upgrade when you need more requests. Plans renew monthly and you can cancel at any time.</p>
+    <p class="lead">Start free with an email address. Every plan includes the same data. Paid plans raise your monthly quota and per-key rate limit, renew monthly, and can be cancelled at any time.</p>
     ${planCards(options)}
     <h2>Questions</h2>
     <p><strong>Is the free plan enough to evaluate?</strong> Yes. It has every endpoint a paid plan has and ${number.format(PLANS.free.monthlyQuota)} requests a month, with no card. Upgrade when you need more requests, not more features.</p>
@@ -127,16 +127,16 @@ export function contactPage(): Response {
   );
 }
 
-/** The day the current /terms and /privacy took effect. Change it with the text. */
-export const LEGAL_EFFECTIVE = "2026-12-03";
-const effective = html`<p class="muted">Effective ${LEGAL_EFFECTIVE}.</p>`;
+/** Update each effective date when its document changes. */
+export const TERMS_EFFECTIVE = "2026-12-03";
+export const PRIVACY_EFFECTIVE = "2026-12-04";
 const contactLink = html`<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>`;
 
 export function termsPage(): Response {
   return page(
     { title: "API Terms · Game Data API", path: "/terms" },
     html`<h1>Game Data API Terms</h1>
-    ${effective}
+    <p class="muted">Effective ${TERMS_EFFECTIVE}.</p>
     <p>These terms are between you and ${COMPANY}, a Texas limited liability company (“we”). By creating an account, using an API key or paying for a plan, you accept them on your own behalf or for the organisation you represent, and you confirm you are at least 18 and may bind it. The service is for businesses and developers, not for personal, family or household use. Our <a href="/privacy">Privacy Notice</a> explains how we handle account data.</p>
     <ol>
       <li><strong>Accounts and keys.</strong> Give a working email address. Your API keys are secret: do not share, publish or resell them. You are responsible for all use of your keys. We may rotate or revoke a key that is exposed or misused.</li>
@@ -158,7 +158,7 @@ export function privacyPage(): Response {
   return page(
     { title: "Privacy Notice · Game Data API", path: "/privacy" },
     html`<h1>Game Data API Privacy Notice</h1>
-    ${effective}
+    <p class="muted">Effective ${PRIVACY_EFFECTIVE}.</p>
     <p>${COMPANY} (Texas, USA) runs the Game Data API and decides how this data is used. This notice covers developer accounts and visits to this site. The API data itself (prices, ranks, game ID mappings) contains no personal data.</p>
     <h2>What we keep and why</h2>
     <ul>
@@ -167,6 +167,7 @@ export function privacyPage(): Response {
       <li><strong>Sign-in links</strong>: the address, and one-way hashes of the link, of a random browser ID and (keyed, so they can't be reversed from a database copy) of your IP address and its network, used to cap sign-ups per network. Links expire after 30 minutes; records are deleted from our database by the first hourly cleanup after they are 2 days old (database backups keep them up to 30 days longer).</li>
       <li><strong>Usage counters</strong>: requests per key in the current minute, per account in the current month, and per account per minute for usage and checkout requests, to enforce your plan's limits and prevent abuse. They reset each minute and each month.</li>
       <li><strong>Usage records</strong> for each request made with an API key: account and key ID, time, method, route, result and HTTP status, request ID, our gateway's processing time, whether it counted toward your quota, and the Cloudflare location that served it, to show your usage and detect abuse. Kept up to 3 months.</li>
+      <li><strong>Signup analytics</strong>: your account records the signup day and whether you made a successful data request or started a paid plan. These details are kept while your account exists. We also keep an anonymous daily count of signup attempts.</li>
       <li><strong>IP address</strong>: used to rate-limit sign-up and requests. We do not store the address itself in our database, only the keyed hashes on sign-in link records described above; Cloudflare's logs, including our Worker request logs, may hold it for up to 7 days.</li>
       <li><strong>Site performance</strong>: Cloudflare Web Analytics measures page visits and browser performance using a cookie-free beacon.</li>
       <li><strong>Billing</strong>: Stripe handles payment. When you start a checkout we send Stripe your email address and account ID to set up your Stripe customer. We keep the Stripe customer and subscription IDs and a record of each checkout and billing event, never card details. Stripe uses your payment details under its own privacy policy (<a href="https://stripe.com/privacy">stripe.com/privacy</a>). We keep billing records while your account exists. When you ask us to close your account, we delete them except what tax law requires us to keep.</li>

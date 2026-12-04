@@ -3,6 +3,7 @@ import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { billingConfig, checkoutEnabled } from "./billing";
 import type { WorkerEnv } from "./env";
+import { trackFirstCall } from "./funnel";
 import { errorResponse, HttpError, requestIdFor } from "./http";
 import { sha256Hex, timingSafeEqualText } from "./keys";
 import { meter, type Outcome } from "./metering";
@@ -160,6 +161,7 @@ export function denyError(
   const next = planKnown ? NEXT_PLAN[plan] : undefined;
   const upgrade = next ? PLANS[next] : undefined;
   const dashboardUpgrade = plan === "free" && self.checkout;
+  const upgradeHelp = dashboardUpgrade && upgrade ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`;
   const ownLimits = planKnown ? `the ${current.name} plan allows` : "this key allows";
   switch (deny.code) {
     case "rate_limited": {
@@ -172,7 +174,7 @@ export function denyError(
           (upgrade
             ? `${retry}, or ${dashboardUpgrade ? "upgrade" : "contact us to move"} to ${upgrade.name} for ${count.format(upgrade.requestsPerMinute)} a minute.`
             : `${retry}.`),
-        help: upgrade ? (dashboardUpgrade ? `${origin}/pricing` : `${origin}/contact`) : planKnown ? origin + apiErrorDoc("rate_limited") : `${origin}/pricing`,
+        help: upgrade ? upgradeHelp : planKnown ? origin + apiErrorDoc("rate_limited") : `${origin}/pricing`,
       };
     }
     case "quota_exceeded": {
@@ -188,7 +190,7 @@ export function denyError(
         status: 429,
         code: "quota_exceeded",
         message: `${used}; the quota resets at ${new Date(limits.quotaResetsAt).toISOString()}. ${nextStep}`,
-        help: upgrade && dashboardUpgrade ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`,
+        help: upgradeHelp,
       };
     }
     case "key_revoked":
@@ -397,6 +399,7 @@ export class Router {
     } catch (error) {
       response = toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }
+    trackFirstCall(base, principal, route.pattern, response);
     meter(env.METERING, {
       ...event,
       outcome: outcomeFor(response.status),

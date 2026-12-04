@@ -6,7 +6,7 @@ import { routes } from "../src/api";
 import worker from "../src/index";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
-import { LEGAL_EFFECTIVE, landingPage, pricingPage, publicPlans } from "../src/site/pages";
+import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
 
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
@@ -74,9 +74,10 @@ describe("public site pages", () => {
     expect(publicPlans().map((plan) => plan.id)).toEqual(["free", "starter", "pro", "business"]);
     for (const name of ["Free", "Starter", "Pro", "Business"]) expect(body).toContain(`>${name}</h3>`);
     expect(body).not.toContain("Internal");
-    expect(body).toContain("250,000 requests a month");
+    expect(body).toContain("250,000 requests a month per account");
+    expect(body).toContain("$0 / month");
     // Tests run with a Stripe test key and signup open, so paid plans offer Checkout.
-    expect(body).toContain("Price shown at checkout");
+    expect(body).toContain("Monthly price shown at checkout");
     expect(body).toContain('href="/signup">Get a free key');
     expect(body).toContain("Is the free plan enough to evaluate?</strong> Yes. It has every endpoint a paid plan has and 10,000 requests a month");
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
@@ -93,17 +94,17 @@ describe("public site pages", () => {
     const options = { amounts: { starter: "$49 / month" }, selfServe: true, checkout: true };
     const pricing = await pricingPage(options).text();
     expect(pricing).toContain("$49 / month");
-    expect(pricing).toContain("Price shown at checkout");
+    expect(pricing).toContain("Monthly price shown at checkout");
     expect(pricing).toContain('href="/signup">Get a free key');
     expect(pricing).toContain('href="/signup?plan=pro">Choose Pro');
     expect(await landingPage(origin, options).text()).toContain('href="/signup">Get a free API key');
   });
 
   it("publishes final terms and privacy pages with an effective date, naming TWO Gaming LLC in Texas", async () => {
-    for (const path of ["/terms", "/privacy"]) {
+    for (const [path, effective] of [["/terms", TERMS_EFFECTIVE], ["/privacy", PRIVACY_EFFECTIVE]]) {
       const body = await (await get(path)).text();
       expect(body).not.toMatch(/draft/i);
-      expect(body).toContain(`Effective ${LEGAL_EFFECTIVE}.`);
+      expect(body).toContain(`Effective ${effective}.`);
       expect(body).toMatch(/TWO Gaming LLC/);
       expect(body).toMatch(/Texas/);
     }
