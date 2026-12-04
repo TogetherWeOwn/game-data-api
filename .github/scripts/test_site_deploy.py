@@ -79,7 +79,7 @@ def provision(cf, key):
     return resources
 
 
-def worker_config(key, commit, bundle, resources):
+def worker_config(key, commit, bundle, resources, *, paid_news=False):
     source = json.loads(Path("wrangler.jsonc").read_text())
     staging = source["env"]["staging"]
     site = PREFIX + key
@@ -115,6 +115,7 @@ def worker_config(key, commit, bundle, resources):
             "BUILD_COMMIT": commit,
             "KEY_ENV": "test",
             "BILLING": "off",
+            "NEWS_PAID_READ": "on" if paid_news else "off",
             "SIGNUP_DELIVERY": "response",
             "METERING_DATASET": "",
         },
@@ -146,7 +147,8 @@ def main():
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"url=https://{PREFIX}{key}-api.{account_subdomain}.workers.dev", file=out)
     resources = provision(cf, key)
-    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources)))
+    paid_news = os.environ.get("TEST_SITE_PAID_NEWS") == "true"
+    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources, paid_news=paid_news)))
 
 
 if __name__ == "__main__":

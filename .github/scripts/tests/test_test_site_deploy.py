@@ -68,6 +68,8 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(config["d1_databases"][0]["database_id"], "private-db")
         self.assertEqual(config["kv_namespaces"][0]["id"], "private-kv")
         self.assertEqual(config["vars"]["KEY_ENV"], "test")
+        self.assertEqual(config["vars"]["NEWS_PAID_READ"], "off")
+        self.assertEqual(worker_config("pr42", "a" * 40, bundle, resources, paid_news=True)["vars"]["NEWS_PAID_READ"], "on")
         self.assertIn({"binding": "STEAM_NEWS_QUEUE", "queue": "ts-game-data-api-pr42-news"},
                       config["queues"]["producers"])
         self.assertIn({"binding": "PRICE_ALERT_QUEUE", "queue": "ts-game-data-api-pr42-alerts"},
