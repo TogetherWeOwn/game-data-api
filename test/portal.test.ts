@@ -228,6 +228,8 @@ describe("signup pages", () => {
     expect(source).toContain("sessionStorage");
     expect(source).toContain("generation++");
     expect(source).not.toContain("innerHTML");
+    // The plan-switch prompt needs the machine-readable checkout_pending error.
+    expect(source).toContain("error.code = data.error && data.error.code;");
     // A rejected key shows its request ID and the API's deployment-specific recovery advice.
     expect(source).toContain('error.requestId = response.headers.get("X-Request-Id");');
     expect(source).toContain("const message = withRequestId(error.message, error.requestId);");

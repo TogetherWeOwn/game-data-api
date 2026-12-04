@@ -29,6 +29,7 @@ async function api(method, path, body) {
   if (!response.ok) {
     const error = new Error((data.error && data.error.message) || "Request failed (" + response.status + ")");
     error.status = response.status;
+    error.code = data.error && data.error.code;
     error.help = data.error && data.error.help;
     error.openCheckout = data.openCheckout;
     error.requestId = response.headers.get("X-Request-Id");
