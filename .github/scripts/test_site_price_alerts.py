@@ -15,6 +15,8 @@ from urllib.request import urlopen
 from test_site_deploy import PREFIX, existing_resource, request
 from test_site_sweep import Cloudflare, SITE_KEY, http
 
+SMOKE_USER_AGENT = "game-data-api-test-site-smoke/1.0"
+
 
 def d1(cf, database, sql, *params):
     results = request(cf, "POST", f"d1/database/{database}/query", {"sql": sql, "params": list(params)})
@@ -107,7 +109,7 @@ def main(key, url):
     admin = hmac.new(seed.encode(), f"game-data-api/test-site/v1/{key}/admin-token".encode(), hashlib.sha256).hexdigest()
 
     def api(method, path, token, body=None, expected=200):
-        status, response = http(method, url + path, token, body)
+        status, response = http(method, url + path, token, body, user_agent=SMOKE_USER_AGENT)
         if status != expected:
             code = response.get("error", {}).get("code") if isinstance(response, dict) else None
             raise RuntimeError(f"{method} {path}: HTTP {status} ({code})")
@@ -131,7 +133,7 @@ def main(key, url):
         subprocess.run(["npx", "--no-install", "wrangler", "deploy", "--config", str(config)], check=True)
 
     def activate():
-        status, _ = http("POST", f"{url}/v1/price-alerts/{alert_id}/verify", customer_key)
+        status, _ = http("POST", f"{url}/v1/price-alerts/{alert_id}/verify", customer_key, user_agent=SMOKE_USER_AGENT)
         return status == 200
 
     wait_for(activate, "receiver verification")
