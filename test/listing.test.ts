@@ -869,6 +869,7 @@ describe("queued sweep pages", () => {
     const retried: string[] = [];
     let reads = 0;
     const data = {
+      get: async () => null,
       head: async () => null,
       put: async () => {
         writeStarted.resolve();
