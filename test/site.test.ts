@@ -38,7 +38,7 @@ describe("public site pages", () => {
     },
   );
 
-  it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy"])("serves %s as locked-down HTML", async (path) => {
+  it.each(["/", "/pricing", "/docs", "/docs/coverage", "/about", "/contact", "/terms", "/privacy"])("serves %s as locked-down HTML", async (path) => {
     const response = await get(path);
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
@@ -165,6 +165,20 @@ describe("public site pages", () => {
 });
 
 describe("docs page", () => {
+  it("links the Free coverage recipe from the quick start and back to the live reference", async () => {
+    const docs = await (await get("/docs")).text();
+    const quickStart = docs.slice(docs.indexOf('id="quick-start"'), docs.indexOf('id="reference"'));
+    expect(quickStart).toContain('href="/docs/coverage"');
+
+    const guide = await (await get("/docs/coverage")).text();
+    expect(guide).toContain(`const origin = &quot;${origin}&quot;`);
+    for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store"]) {
+      expect(guide).toContain(`href="/docs#${id}"`);
+      expect(docs).toContain(`id="${id}"`);
+    }
+    expect(guide).toContain('href="/pricing"');
+  });
+
   it("renders quickstarts in all three languages for every customer OpenAPI operation", async () => {
     const response = await get("/docs");
     const body = await response.text();
