@@ -1,10 +1,11 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@hey-api/openapi-ts";
 import { build } from "esbuild";
 import { validateOpenApiExamples } from "./validate-openapi-examples.mjs";
 
 const output = fileURLToPath(new URL("../packages/client/src/generated", import.meta.url));
+const dist = new URL("../packages/client/dist/", import.meta.url);
 const source = process.argv[2];
 let document;
 if (source) {
@@ -36,25 +37,31 @@ function withoutInternal(value) {
 
 const paths = {};
 const routes = {};
+const operationTypes = [];
 for (const [path, methods] of Object.entries(document.paths)) {
   for (const [method, operation] of Object.entries(methods)) {
     if (!operation.operationId) continue;
     const { operationId } = operation;
     (paths[path] ??= {})[method] = withoutInternal(operation);
     routes[operationId] = { path, method: method.toUpperCase(), auth: operation.security?.some((scheme) => "apiKey" in scheme) ?? false };
+    const name = operationId[0].toUpperCase() + operationId.slice(1);
+    const hasSuccess = Object.keys(operation.responses).some((status) => status.startsWith("2"));
+    operationTypes.push({ operationId, data: `${name}Data`, result: hasSuccess ? `${name}Response` : "never" });
   }
 }
 if (!Object.keys(routes).length) throw new Error("This OpenAPI document has no customer operation IDs");
 
 validateOpenApiExamples(document, paths);
 
+const contract = { ...document, paths };
 await createClient({
-  input: { ...document, paths },
+  input: contract,
   output: { path: output, indexFile: false, importFileExtension: ".js" },
   plugins: ["@hey-api/typescript"],
 });
 
-const names = Object.keys(routes).map((name) => name[0].toUpperCase() + name.slice(1));
-const imports = names.flatMap((name) => [`${name}Data`, `${name}Response`]).join(", ");
-const operations = Object.keys(routes).map((name, i) => `  ${name}: { data: ${names[i]}Data; result: ${names[i]}Response };`).join("\n");
+const imports = operationTypes.flatMap(({ data, result }) => result === "never" ? [data] : [data, result]).join(", ");
+const operations = operationTypes.map(({ operationId, data, result }) => `  ${operationId}: { data: ${data}; result: ${result} };`).join("\n");
 await writeFile(`${output}/operations.ts`, `// Generated from the Game Data API OpenAPI document.\nimport type { ${imports} } from "./types.gen.js";\n\nexport interface Operations {\n${operations}\n}\n\nexport const routes = ${JSON.stringify(routes, null, 2)} as const;\n`);
+await mkdir(dist, { recursive: true });
+await writeFile(new URL("openapi.json", dist), JSON.stringify(contract, null, 2) + "\n");

@@ -10,6 +10,7 @@ import { addOpenApiExamples } from "./openapi-examples";
 import { ADAPTERS } from "./prices/engine";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
+import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
 
@@ -328,6 +329,24 @@ export function openApiDocument(publicStatus = true) {
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
+      "/sdk/{revision}/{file}": {
+        get: {
+          summary: "Download a versioned TypeScript SDK artifact linked from the docs",
+          tags: ["site"],
+          parameters: [
+            { name: "revision", in: "path", required: true, description: "SHA-256 of SHA256SUMS.", schema: { type: "string", pattern: SDK_REVISION.source } },
+            { name: "file", in: "path", required: true, schema: { type: "string", oneOf: [{ pattern: SDK_TARBALL.source }, { enum: ["openapi.json", "SHA256SUMS"] }] } },
+          ],
+          responses: {
+            "200": { description: "Client tarball, matching OpenAPI snapshot, or checksums", content: {
+              "application/gzip": {},
+              "application/json": { schema: { type: "object" } },
+              "text/plain": { schema: { type: "string" } },
+            } },
+            "404": { description: "SDK release file not found", content: jsonContent(ref("Error")) },
+          },
+        },
+      },
       "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
       "/pricing": { get: sitePage("Plans and limits") },
@@ -528,10 +547,31 @@ export function openApiDocument(publicStatus = true) {
           body({
             type: "object",
             required: ["plan", "successUrl", "cancelUrl"],
-            properties: { plan: { type: "string", enum: ["starter", "pro", "business"] }, successUrl: { type: "string", format: "uri" }, cancelUrl: { type: "string", format: "uri" } },
+            properties: {
+              plan: { type: "string", enum: ["starter", "pro", "business"] },
+              successUrl: { type: "string", format: "uri" },
+              cancelUrl: { type: "string", format: "uri" },
+              replaceSessionId: {
+                type: "string", minLength: 1, maxLength: 255,
+                description: "After explicit confirmation, send the session ID from openCheckout to close that unpaid session and start a different plan.",
+              },
+            },
           }),
           "201",
-          { "429": managementLimit, ...conflict("`subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`") },
+          {
+            "429": managementLimit,
+            "409": {
+              description: "Conflict: `subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`.",
+              content: jsonContent({ allOf: [ref("Error"), { type: "object", properties: {
+                openCheckout: {
+                  type: "object",
+                  description: "Open session eligible to be replaced when a different plan was requested.",
+                  required: ["sessionId", "plan"],
+                  properties: { sessionId: { type: "string" }, plan: { type: "string", enum: ["starter", "pro", "business"] } },
+                },
+              } }] }),
+            },
+          },
           false,
         ),
       },

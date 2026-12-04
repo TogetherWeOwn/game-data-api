@@ -26,7 +26,8 @@ async function activeAlert(key: string, fields?: Record<string, unknown>): Promi
   const created = await register(key, fields);
   expect(created.status).toBe(201);
   const result = await created.json<CreatedAlert>();
-  const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    expect(init?.redirect).toBe("manual");
     const url = new URL(String(input));
     if (url.hostname === "cloudflare-dns.com") return dns(url);
     expect(url.href).toBe(`https://hooks.example.com/.well-known/gda-price-alerts/${result.data.id}`);
@@ -241,4 +242,21 @@ it("does not contact the receiver before verification when its DNS includes a no
   expect(verified.status).toBe(422);
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(fetcher.mock.calls.every(([input]) => new URL(String(input)).hostname === "cloudflare-dns.com")).toBe(true);
+});
+
+it.each(["dns", "receiver"])("rejects a redirect from the %s during verification", async (source) => {
+  const { key } = await createAccount({ plan: "starter" });
+  const result = await (await register(key)).json<CreatedAlert>();
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname === "cloudflare-dns.com" && source === "receiver") return dns(url);
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "https://redirect.example.com/", "X-GDA-Webhook-Challenge": result.challenge },
+    });
+  });
+  const verified = await call(`${root}/${result.data.id}/verify`, { method: "POST", key });
+  expect(verified.status).toBe(422);
+  expect(fetcher).toHaveBeenCalledTimes(source === "dns" ? 2 : 3);
+  expect(fetcher.mock.calls.every(([, options]) => options?.redirect === "manual")).toBe(true);
 });

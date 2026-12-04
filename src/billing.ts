@@ -126,6 +126,7 @@ export interface CheckoutInput {
   cancelUrl: unknown;
   /** Unix seconds when Stripe expires the session (at least 30 minutes ahead). */
   expiresAt?: number;
+  attemptId?: string;
 }
 
 export async function createCheckoutSession(
@@ -172,7 +173,7 @@ export async function createCheckoutSession(
       "subscription_data[metadata][account_id]": input.accountId,
       "subscription_data[metadata][plan]": input.plan,
     },
-    crypto.randomUUID(),
+    input.attemptId ?? crypto.randomUUID(),
     fetcher,
   );
   const expiresAt = Number.isSafeInteger(session.expires_at) ? (session.expires_at as number) : input.expiresAt ?? null;
@@ -249,13 +250,18 @@ export async function proofSessionExpired(config: BillingConfig, sessionId: stri
   }
 }
 
-/** Expires an open Checkout session we no longer offer. Best effort: it expires anyway. */
-export async function expireCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<void> {
+/** Stripe arbitrates expiration against payment. Read back the state if the POST loses or times out. */
+export async function expireCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<"expired" | "complete"> {
+  const unexpected = () => new HttpError(502, "billing_upstream_error", "The payment provider could not confirm the checkout closed");
   try {
-    await stripeRequest(config, `checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {}, `expire-${sessionId}`, fetcher);
-  } catch {
-    console.error({ code: "checkout_expire_failed" });
+    const result = await stripeRequest(config, `checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {}, `expire-${sessionId}`, fetcher);
+    if (result.id === sessionId && result.status === "expired") return "expired";
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status !== 502) throw error;
   }
+  const state = await fetchCheckoutSession(config, sessionId, fetcher);
+  if (state.status === "open") throw unexpected();
+  return state.status;
 }
 
 const SIGNATURE_TOLERANCE_SECONDS = 300;

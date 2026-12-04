@@ -2,13 +2,7 @@
 
 `@togetherweown/game-data-client` uses native `fetch` on Node.js 24 and other server runtimes with the same API. It covers the customer endpoints in the Game Data API OpenAPI document.
 
-From the repository root, build a tarball and install it in your application:
-
-```sh
-npm ci
-npm pack ./packages/client
-npm install /path/to/togetherweown-game-data-client-0.1.0.tgz
-```
+Copy the `npm install` command from the [TypeScript client docs](https://game-data-api-production.5150.workers.dev/docs#typescript-client) into your project. The docs also link to SHA-256 checksums for the tarball and its matching OpenAPI snapshot.
 
 ```ts
 import { createGameDataClient, GameDataError } from "@togetherweown/game-data-client";
@@ -34,4 +28,4 @@ try {
 
 Use a production `gda_live_` key with the default base URL. For staging, set `baseUrl` to the staging Worker origin and use a `gda_test_` key. Keep API keys on your server. `getHealth`, `listPlans` and `getOpenApi` also work without a key.
 
-`npm run build:client` validates the examples and builds the client against the contract the current checkout serves. To build against a deployed version of the contract, run `node scripts/build-client.mjs https://YOUR-WORKER` from the repository root and then `npx tsc -p packages/client/tsconfig.json`. The deployed contract must include customer operation IDs.
+From a repository checkout, run `npm ci` and `npm pack ./packages/client` to build a local tarball. The build validates examples and includes the customer OpenAPI snapshot used to generate the types. To build against a deployed version of the contract, run `node scripts/build-client.mjs https://YOUR-WORKER` from the repository root and then `npx tsc -p packages/client/tsconfig.json`. The deployed contract must include customer operation IDs.
