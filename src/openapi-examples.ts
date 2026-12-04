@@ -81,7 +81,17 @@ const examples: Record<string, Example> = {
   "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
-  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable })) } },
+  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, bulkExports: entitlements.includes("bulk_exports") })) } },
+  "GET /v1/exports/{dataset}": {
+    operationId: "getBulkExport", params: { dataset: "prices" },
+    response: {
+      status: "ready", dataset: "prices", format: "ndjson", schema_version: 1, as_of: at,
+      rows: 1000, bytes: 390000, expires_at: "2026-12-01T12:15:00.000Z",
+      download_url: `${PUBLIC_API_ORIGIN}/v1/exports/prices/${id}?expires=1796127300&sig=${"0".repeat(64)}`,
+    },
+    errors: [["entitlement_required", "This route needs the 'bulk_exports' entitlement on your plan", "/docs#data"],
+      ["unknown_export", "Unknown export dataset"], ["export_unavailable", "Bulk exports are temporarily unavailable"]],
+  },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
   "GET /v1/games/external/{provider}/{externalId}": {
@@ -168,7 +178,7 @@ export function addOpenApiExamples(paths: Record<string, Record<string, unknown>
       for (const [status, response] of Object.entries(operation.responses ?? {})) {
         if (!status.startsWith("2")) continue;
         const media = response.content?.["application/json"];
-        if (!media) continue;
+        if (!media || media.examples) continue;
         media.examples = Object.fromEntries(Object.entries({ default: example.response, ...example.additionalResponses }).map(([name, value]) => [name, { value }]));
       }
       for (const [status, values] of Object.entries(errorExamples(operation, example))) {

@@ -1,6 +1,7 @@
 import { version } from "../package.json";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
+import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
 import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
@@ -94,6 +95,10 @@ const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: 
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
 
 const dateTime = { type: "string", format: "date-time" };
+const exportDataset = { type: "string", enum: EXPORT_KINDS };
+const exportParam = { name: "dataset", in: "path", required: true, schema: exportDataset };
+const exportNotFound = { description: "Unknown dataset or unavailable file.", content: jsonContent(ref("Error")) };
+const exportUnavailable = { description: "Bulk exports are temporarily unavailable (`export_unavailable`).", content: jsonContent(ref("Error")) };
 const nullableDateTime = { type: ["string", "null"], format: "date-time" };
 const priceStatus = { type: "string", enum: ["priced", "no_price", "unavailable", "stale"] };
 const low = {
@@ -133,6 +138,7 @@ export function openApiDocument(publicStatus = true) {
         apiKey: { type: "http", scheme: "bearer", description: "API key: gda_test_... on staging, gda_live_... on production." },
         adminToken: { type: "http", scheme: "bearer", description: "Operator token for /v1/admin." },
         imageSignature: { type: "apiKey", in: "query", name: "sig", description: "HMAC signature supplied in an entitled catalog image URL." },
+        exportSignature: { type: "apiKey", in: "query", name: "sig", description: "HMAC signature supplied in the signed export URL." },
       },
       schemas: {
         IgdbAttribution: igdbAttributionSchema,
@@ -203,13 +209,14 @@ export function openApiDocument(publicStatus = true) {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
             requestsPerMinute: { type: "integer" },
             monthlyQuota: { type: "integer" },
             purchasable: { type: "boolean" },
+            bulkExports: { type: "boolean", description: "Whether the plan includes bulk exports." },
           },
         },
         Account: {
@@ -373,6 +380,57 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/plans": {
         get: { summary: "List plans and their limits", responses: { "200": { description: "Plans", content: jsonContent({ type: "object", required: ["data"], properties: { data: { type: "array", items: ref("Plan") } } }) } } },
+      },
+      "/v1/exports/{dataset}": {
+        get: keyOp("Get a signed download link for a bulk dataset", {
+          type: "object",
+          required: ["status", "dataset", "format", "schema_version", "as_of", "rows", "bytes", "expires_at", "download_url"],
+          properties: {
+            status: { const: "ready" }, dataset: exportDataset, format: { const: "ndjson" },
+            schema_version: { const: 1 }, as_of: dateTime, rows: { type: "integer", minimum: 0 },
+            bytes: { type: "integer", minimum: 0 }, expires_at: dateTime,
+            download_url: { type: "string", format: "uri" },
+          },
+        }, {
+          description: "Available on Pro and Business. Files contain one JSON object per line. Use the same key on the returned link within 15 minutes. A link request, a poll and a download each spend one request.",
+          parameters: [exportParam],
+        }, "200", {
+          "202": {
+            description: "The dataset is being prepared. Poll this endpoint after `Retry-After` seconds.",
+            headers: { ...limitHeaders, "Retry-After": { schema: { type: "integer" } } },
+            content: { "application/json": {
+              schema: { type: "object", required: ["status"], properties: { status: { const: "preparing" } } },
+              examples: { default: { value: { status: "preparing" } } },
+            } },
+          },
+          "404": exportNotFound,
+          "503": exportUnavailable,
+        }),
+      },
+      "/v1/exports/{dataset}/{snapshot}": {
+        get: {
+          summary: "Download the signed bulk file",
+          description: "Use the full `download_url` from the bulk export endpoint, including its query string, and the same Pro or Business API key. Stream the response to a file or read one JSON object per line.",
+          security: [{ apiKey: [], exportSignature: [] }],
+          parameters: [
+            exportParam,
+            { name: "snapshot", in: "path", required: true, schema: { type: "string", pattern: SNAPSHOT_ID.source } },
+            { name: "expires", in: "query", required: true, schema: { type: "integer" }, description: "Expiry as UTC epoch seconds, supplied in the signed URL." },
+            { name: "sig", in: "query", required: true, schema: { type: "string", pattern: "^[0-9a-f]{64}$" }, description: "Signature supplied in the download URL." },
+          ],
+          responses: {
+            "200": {
+              description: "NDJSON attachment", headers: limitHeaders,
+              content: { [NDJSON]: { schema: { type: "string" }, examples: {
+                mappings: { value: '{"game_id":"00000000-0000-4000-8000-000000000001","store":"steam","store_product_id":"620"}\n' },
+              } } },
+            },
+            ...errorResponses,
+            "403": { description: "Account or plan denied, or an invalid, expired or wrong-key signature.", content: jsonContent(ref("Error")) },
+            "404": exportNotFound,
+            "503": exportUnavailable,
+          },
+        },
       },
       "/v1/account": { get: keyOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {

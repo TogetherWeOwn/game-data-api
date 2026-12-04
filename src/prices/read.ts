@@ -58,7 +58,7 @@ const iso = (epochMs: number | null): string | null => (epochMs === null ? null 
  * of the price after the sale) or a store whose sale ends are firm (Nuuvem: an ended sale drops
  * the product from the promo listing, and only the next full sweep reads its price again).
  */
-function staleAt(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number): number {
+export function staleAt(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number): number {
   const freshnessEnd = confirmedAt + STALE_AFTER_MS + 1;
   const firmEnd = adapter.mode === "listing" && (adapter.listingIsSignalOnly === true || adapter.saleEndsAreFirm === true);
   return firmEnd ? Math.min(freshnessEnd, row.sale_ends_at ?? Infinity) : freshnessEnd;

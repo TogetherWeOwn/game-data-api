@@ -2,6 +2,7 @@ import { MAP_DECIDE, runMapDecisions } from "./catalog/mapdecide";
 import { IGDB_DUMP, runIgdbDump } from "./catalog/dump";
 import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import type { WorkerEnv } from "./env";
+import { buildExport, EXPORT_JOB } from "./exports/storage";
 import { GLOBAL_HOURLY, runHourly, type HourlyMessage } from "./global/hourly";
 import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, type SlotMessage } from "./global/sampler";
 import { steamFetch, type Fetch } from "./global/steam";
@@ -78,6 +79,7 @@ const HANDLERS: Record<string, Handler> = {
   [CATALOG_REFRESH]: (_body, env) => runCatalogRefresh(env),
   [IGDB_DUMP]: (_body, env) => runIgdbDump(env),
   [MAP_DECIDE]: (_body, env, deps) => runMapDecisions(env, deps.now()),
+  [EXPORT_JOB]: (body: { dataset?: unknown }, env, deps) => buildExport(env, body.dataset, deps.now()),
   "price.refresh": async (body: PriceRefreshMessage, env, deps) => {
     const adapter = adapterFor(body.store);
     if (adapter?.mode !== "batch") {

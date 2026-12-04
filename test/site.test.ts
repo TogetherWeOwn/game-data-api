@@ -82,7 +82,8 @@ describe("public site pages", () => {
     // Tests run with a Stripe test key and signup open, so paid plans offer Checkout.
     expect(body).toContain("Monthly price shown at checkout");
     expect(body).toContain('href="/signup">Get a free key');
-    expect(body).toContain("Is the free plan enough to evaluate?</strong> Yes. It has every endpoint a paid plan has and 10,000 requests a month");
+    expect(body).toContain("Try prices, price history, ranks and store ID lookups with 10,000 requests a month");
+    expect(body).toContain("Pro and Business include bulk exports.");
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
     expect(body).toContain("How do I upgrade from Free?");
   });
@@ -146,6 +147,8 @@ describe("docs page", () => {
     expect(body).toContain("/v1/games/${GDA_GAME_ID}/prices?region=us");
     expect(body).toContain("process.env.GDA_GAME_ID!");
     expect(body).toContain("GDA_TARGET_KEY_ID");
+    expect(body).toContain("GDA_EXPORT_URL");
+    expect(body).toContain('id="bulk-exports"');
     expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
     expect(body).toContain('<a class="skip-link" href="#main">');
     expect(body).toContain('<h3 id="authentication">Authentication</h3>');
@@ -163,7 +166,7 @@ describe("docs page", () => {
   it("leaves out every route that needs the internal display entitlement", () => {
     const documented = new Set(customerOperations().map((op) => `${op.method} ${op.path}`));
     const internal = routes
-      .filter((route) => route.auth === "key" && route.entitlement)
+      .filter((route) => route.auth === "key" && route.entitlement === "display")
       .map((route) => `${route.method} ${route.pattern.replace(/:(\w+)/g, "{$1}")}`);
     expect(internal.length).toBeGreaterThan(0);
     expect(internal.sort()).toEqual([...INTERNAL_OPERATIONS].sort());
@@ -177,7 +180,7 @@ describe("docs page", () => {
     expect(ops.some((op) => op.path === "/v1/img/{size}/{image_id}")).toBe(false);
     expect(ops.some((op) => op.path === "/docs")).toBe(false);
     const routeId = (method: string, path: string) => `${method} ${path}`;
-    const customerRoutes = routes.filter((route) => route.auth === "key" && !route.entitlement);
+    const customerRoutes = routes.filter((route) => route.auth === "key" && route.entitlement !== "display");
     const documentedKeyRoutes = ops.filter((op) => op.auth === "key").map((op) => routeId(op.method, op.path));
     expect(documentedKeyRoutes.sort()).toEqual(customerRoutes.map((route) =>
       routeId(route.method, route.pattern.replace(/:(\w+)/g, "{$1}")),

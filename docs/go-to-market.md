@@ -36,7 +36,7 @@ Links used below (production):
 > - **Ranks and trends.** Our own Global popularity ranks with 24-hour and 7-day changes and trend scores.
 > - **Cross-store IDs.** Look a game up by any store's ID and get its IDs on every other store we match (Steam, GOG, Epic, PlayStation, Xbox and more).
 >
-> Free plan: 10,000 requests a month and 60 a minute, every endpoint, no card. Paid plans from Starter (250,000 a month) to Business (10 million a month) through Stripe; upgrades apply in seconds and keep your key. OpenAPI 3.1 spec, copy-paste curl, JavaScript and Python examples, `RateLimit-*` and quota headers on every call, and JSON errors with a link to the fix.
+> Free plan: 10,000 requests a month and 60 a minute for price, rank and store ID lookups, no card. Paid plans from Starter (250,000 a month) to Business (10 million a month) through Stripe. Pro and Business include bulk exports. OpenAPI 3.1 spec, copy-paste curl, JavaScript and Python examples, `RateLimit-*` and quota headers on metered calls, and JSON errors with a link to the fix.
 >
 > Run by TWO Gaming LLC.
 
