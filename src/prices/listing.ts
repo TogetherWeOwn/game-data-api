@@ -328,8 +328,9 @@ export async function refreshListingEntry(
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
+  const fullListing = message.kind === "price.listing" && message.sweep === "full";
   // Stores IGDB has no ids for link their games to the catalog from full sweeps (#10).
-  if (message.kind === "price.listing" && message.sweep === "full" && isStoreLinkedProvider(adapter.store)) {
+  if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
       await linkStoreProducts(db, adapter.store, storeProductsFromOffers(parsed.offers), fetchedAt);
     } catch (error) {
@@ -338,8 +339,10 @@ export async function refreshListingEntry(
     }
   }
   // EA's edition SKUs come from detail reads, both after a price change and in the daily recheck.
-  // Other title-linked stores use their full listings. A superseded page links nothing.
-  const linksFromPage = adapter.store === "ea" || (message.kind === "price.listing" && message.sweep === "full");
+  // Battle.net shares product IDs across locales. Use the US listing for catalog titles so a
+  // localized price read cannot erase or replace a link for the same product.
+  const catalogLocale = adapter.store !== "battlenet" || region.code === "us";
+  const linksFromPage = catalogLocale && (adapter.store === "ea" || fullListing);
   if (linksFromPage && isResellerLinkedProvider(adapter.store)) {
     try {
       const superseded = signals?.superseded ?? (await checkSuperseded(db, adapter.store, region.code, entry.key, fetchedAt));
