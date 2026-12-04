@@ -224,4 +224,14 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
     expect((await call(`/v1/charts/global-trending?${query}`, { key: freeKey })).status).toBe(400);
   }
   expect((await call("/v1/charts/global-top?offset=1000", { key: freeKey })).status).toBe(400);
+
+  // A snapshot written before changes were stored (the migration cutover) claims no comparison.
+  await env.DB.prepare("UPDATE global_blend SET rank_24h = NULL, score_24h = NULL, rank_7d = NULL, score_7d = NULL WHERE at = ?")
+    .bind(hour).run();
+  for (const window of ["24h", "7d"]) {
+    const legacy = await (await call(`/v1/charts/global-trending?window=${window}`, { key: freeKey })).json() as {
+      data: { compared_to: string | null; entries: unknown[] };
+    };
+    expect(legacy.data).toMatchObject({ compared_to: null, entries: [] });
+  }
 });

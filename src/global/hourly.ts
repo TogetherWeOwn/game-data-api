@@ -25,6 +25,11 @@ const CHART_CALL_CAP = 95_000;
 const CHART_ATTEMPTS_PER_DAY = 2;
 /** The catalog refresh's lease length; the popularity read holds the same lock for far less. */
 const IGDB_LOCK_MS = 180_000;
+/** job_lease row holding the start time of the last committed Twitch read (never pruned). */
+const TWITCH_LAST_READ = "global.twitch-last-read";
+
+class TwitchHourPassed extends Error {}
+
 /** Twitch rows not refreshed for this long are dropped, so the site never shows stale live viewers. */
 const TWITCH_KEEP_MS = DAY_MS;
 const KEEP_DAYS = { appDay: 35, rankDay: 35, chart: 400, counters: 90 };
@@ -74,7 +79,8 @@ export function retierStatement(db: D1Database, now: number, gate = ""): D1Prepa
         ELSE 3 END AS tier
       FROM (
         SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app
-        WHERE NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?5)
+        -- With the hour's gate recorded, LIMIT 0 ends the scan before any app row is read.
+        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?5) THEN 0 ELSE -1 END
       )
     ) AS ranked
     WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
@@ -185,9 +191,13 @@ async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, co
  */
 async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, counters: Counters): Promise<void> {
   let calls = 0;
-  // Counts the requests that actually reach Helix, retries included.
+  // Counts the requests that actually reach Helix, retries included, and stops before the first one
+  // if this delivery's hour has ended meanwhile (token and pacing waits come first).
   const counted = ((input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).startsWith("https://api.twitch.tv/")) calls++;
+    if (String(input).startsWith("https://api.twitch.tv/")) {
+      if (calls === 0 && hourOf(deps.now()) !== hour) throw new TwitchHourPassed();
+      calls++;
+    }
     return deps.igdbFetch(input, init);
   }) as typeof fetch;
   const client = IgdbClient.fromEnv(env, counted);
@@ -196,14 +206,19 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
   // At most one Twitch read per clock hour, failed reads included; a failure waits for the next hour.
   if (!(await acquireLease(env.DB, `global.twitch:${hour}`, now, 2 * HOUR_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
-  // Checked again right before the first Helix call: a delivery that reaches it after its hour has
-  // ended leaves the read to the next hour's own message.
-  if (hourOf(deps.now()) !== hour) return;
   try {
-    const result = await readTwitch(client);
+    let result;
+    try {
+      result = await readTwitch(client);
+    } catch (error) {
+      // The next hour's own message reads Twitch instead.
+      if (error instanceof TwitchHourPassed) return;
+      throw error;
+    }
     const rows = JSON.stringify(result);
-    // A read never replaces one that started later, so an older run finishing last can't win.
-    const newer = "EXISTS (SELECT 1 FROM global_twitch WHERE updated_at > ?2)";
+    // A read never replaces one that started later, empty reads included: the start of the last
+    // committed read is kept in the same transaction and fences both writes.
+    const newer = `EXISTS (SELECT 1 FROM job_lease WHERE name = '${TWITCH_LAST_READ}' AND leased_until > ?2)`;
     const results = await env.DB.batch([
       env.DB.prepare(`
         DELETE FROM global_twitch WHERE twitch_game_id NOT IN (SELECT value->>'twitch_game_id' FROM json_each(?1)) AND NOT ${newer}
@@ -215,6 +230,10 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
         ON CONFLICT (twitch_game_id) DO UPDATE SET igdb_id = excluded.igdb_id, rank = excluded.rank,
           viewers = excluded.viewers, channels = excluded.channels, updated_at = excluded.updated_at
       `).bind(rows, now),
+      env.DB.prepare(`
+        INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
+        ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until WHERE leased_until < excluded.leased_until
+      `).bind(TWITCH_LAST_READ, now),
     ]);
     counters.rows_written += written(results);
   } finally {

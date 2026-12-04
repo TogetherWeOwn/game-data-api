@@ -177,11 +177,23 @@ async function comparisonAts(db: D1Database, at: number): Promise<{ at_24h: numb
   return { at_24h: day.results[0]?.at ?? null, at_7d: week.results[0]?.at ?? null };
 }
 
-/** The latest fresh snapshot and the ones its changes were measured against. */
+/**
+ * The latest fresh snapshot and the ones its changes were measured against. A snapshot written
+ * before changes were stored (migration 0021) has none, so it reports no comparison rather than an
+ * empty rising list that claims one; the next hourly snapshot carries them.
+ */
 export async function snapshots(db: D1Database, now: number): Promise<Snapshots | null> {
-  const at = await db.prepare("SELECT max(at) AS at FROM global_blend").first<number | null>("at");
-  if (at === null || at < now - BLEND_FRESH_MS) return null;
-  return { at, ...await comparisonAts(db, at) };
+  const latest = await db.prepare(`
+    SELECT at, score_24h, score_7d FROM global_blend WHERE at = (SELECT max(at) FROM global_blend) AND rank = 1
+  `).first<{ at: number; score_24h: number | null; score_7d: number | null }>();
+  if (!latest || latest.at < now - BLEND_FRESH_MS) return null;
+  const { at_24h, at_7d } = await comparisonAts(db, latest.at);
+  // Whenever a comparison snapshot existed at write time, every row's earlier score is set.
+  return {
+    at: latest.at,
+    at_24h: latest.score_24h === null ? null : at_24h,
+    at_7d: latest.score_7d === null ? null : at_7d,
+  };
 }
 
 interface PriorChange { rank_24h: number | null; score_24h: number | null; rank_7d: number | null; score_7d: number | null }
@@ -203,7 +215,7 @@ export async function priorChanges(db: D1Database, at: number, entries: BlendEnt
     snapshotRows(at_24h),
     snapshotRows(at_7d),
     db.prepare(`
-      SELECT game_id, external_id, store_game_id FROM game_external_ids
+      SELECT game_id, external_id, store_game_id FROM game_external_ids INDEXED BY game_external_ids_game
       WHERE game_id IN (SELECT value FROM json_each(?1)) AND provider = 'steam'
     `).bind(JSON.stringify(gameIds)),
   ]);

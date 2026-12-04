@@ -652,6 +652,8 @@ describe("Global blend and Twitch", () => {
     const games = await env.DB.prepare("SELECT external_id, game_id FROM game_external_ids WHERE provider = 'steam' AND external_id >= '90001' AND external_id <= '91000'")
       .all<{ external_id: string; game_id: string }>().then((result) => result.results);
     expect(games).toHaveLength(1000);
+    // Steam mappings of other games must not be read: the lookup goes through the per-game index.
+    await importStoreGames(env.DB, "steam", Array.from({ length: 4000 }, (_, i) => ({ external_id: String(50_001 + i), name: `Other ${i}` })));
     const hour = Math.floor(t0 / HOUR_MS) * HOUR_MS;
     for (const [at, step] of [[hour - DAY_MS, 13], [hour - 7 * DAY_MS, 17]] as const) {
       await env.DB.prepare(`
@@ -683,8 +685,9 @@ describe("Global blend and Twitch", () => {
       rank: i + 1, subject: `game:${game.game_id}`, game_id: game.game_id, steam_appid: Number(game.external_id), score: 99 - i / 20,
     }));
     let changes: Awaited<ReturnType<typeof priorChanges>> = [];
-    // Once an hour, at write time: measured 4,004 rows.
-    expect(await budget(async () => { changes = await priorChanges(batchCounted, hour, entries); })).toBeLessThan(6_000);
+    // Once an hour, at write time: measured 6,003 rows, of which the 1,000 games' own Steam mappings are
+    // 3,999 whatever the catalog size. Scanning every Steam mapping instead read 8,004.
+    expect(await budget(async () => { changes = await priorChanges(batchCounted, hour, entries); })).toBeLessThan(7_000);
     expect(changes.every((change) => change.rank_24h !== null && change.rank_7d !== null)).toBe(true);
     await env.DB.batch(entries.map((entry, i) => env.DB.prepare(`
       INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h, rank_7d, score_7d)
@@ -828,8 +831,9 @@ describe("Global blend and Twitch", () => {
     expect(await app(9)).toMatchObject({ tier: 1 });
   });
 
-  it("never lets an older Twitch read replace a newer one", async () => {
-    await env.DB.prepare("INSERT INTO global_twitch VALUES ('1', 77, 1, 999, 9, ?)").bind(t0 + 20 * 60_000).run();
+  it("never lets an older Twitch read replace a newer one, even an empty one", async () => {
+    // A read that started at 10:20 committed an empty list (Twitch had no top games).
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES ('global.twitch-last-read', ?)").bind(t0 + 20 * 60_000).run();
     const twitch = (async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       if (url.host === "id.twitch.tv") return token.clone();
@@ -839,8 +843,9 @@ describe("Global blend and Twitch", () => {
     }) as typeof fetch;
     // This read started at 10:05, before the committed 10:20 one: it changes nothing.
     await runHourly(igdbEnv(), { ...deps(steam({}), t0 + 5 * 60_000), igdbFetch: twitch });
-    expect(await env.DB.prepare("SELECT twitch_game_id, viewers, updated_at FROM global_twitch").all().then((result) => result.results))
-      .toEqual([{ twitch_game_id: "1", viewers: 999, updated_at: t0 + 20 * 60_000 }]);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_twitch").first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT leased_until FROM job_lease WHERE name = 'global.twitch-last-read'").first("leased_until"))
+      .toBe(t0 + 20 * 60_000);
   }, 20_000);
 
   it("writes one blended snapshot an hour from Steam and IGDB ranks and prunes after 8 days", async () => {
