@@ -1,6 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
+import { earliestPriceExpiry } from "../prices/read";
 import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 import { offersFor, offerView, readOffers } from "./game";
 import { ALL_REGIONS } from "./stores";
@@ -147,8 +148,8 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
       items,
       next: last === undefined ? null : encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]),
     },
-    /** A cached page must not outlive the first sale it lists. */
-    expiresAt: saleEnds.length === 0 ? null : Math.min(...saleEnds),
+    /** A cached page must not outlive the first sale or price confirmation it lists. */
+    expiresAt: Math.min(earliestPriceExpiry(items), ...saleEnds),
   };
 }
 

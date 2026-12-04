@@ -2,7 +2,6 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { call, createAccount, migrate } from "./helpers";
 import { HOUR_MS } from "../src/prices/engine";
-import { clearOfferCache } from "../src/offers/cache";
 import { dealsQuery, listDeals } from "../src/offers/deals";
 import { readCurrentPrices } from "../src/prices/read";
 import { resolveGames } from "../src/offers/game";
@@ -70,9 +69,10 @@ beforeAll(async () => {
   ]);
 });
 
-beforeEach(() => clearOfferCache());
+let origin: string;
+beforeEach(() => { origin = `https://${crypto.randomUUID()}.test`; });
 
-const get = (path: string) => call(path, { key });
+const get = (path: string) => call(path, { key, origin });
 const post = (path: string, body: unknown) =>
   call(path, { key, method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
 

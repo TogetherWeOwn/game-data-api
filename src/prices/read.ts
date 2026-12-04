@@ -1,5 +1,6 @@
 import type { WorkerEnv } from "../env";
 import { errorResponse, HttpError, json } from "../http";
+import { cachedRead, readParams } from "../read-cache";
 import type { BaseContext } from "../routes";
 import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
@@ -56,10 +57,10 @@ const iso = (epochMs: number | null): string | null => (epochMs === null ? null 
  * of the price after the sale) or a store whose sale ends are firm (Nuuvem: an ended sale drops
  * the product from the promo listing, and only the next full sweep reads its price again).
  */
-function isStale(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number, now: number): boolean {
-  if (now - confirmedAt > STALE_AFTER_MS) return true;
-  if (adapter.mode !== "listing" || (adapter.listingIsSignalOnly !== true && adapter.saleEndsAreFirm !== true)) return false;
-  return row.sale_ends_at !== null && row.sale_ends_at <= now;
+function staleAt(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number): number {
+  const freshnessEnd = confirmedAt + STALE_AFTER_MS + 1;
+  const firmEnd = adapter.mode === "listing" && (adapter.listingIsSignalOnly === true || adapter.saleEndsAreFirm === true);
+  return firmEnd ? Math.min(freshnessEnd, row.sale_ends_at ?? Infinity) : freshnessEnd;
 }
 
 function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor" | "discount_percent">) {
@@ -106,6 +107,14 @@ function parseRegion(adapter: StoreAdapter, url: URL, requestId: string): string
 export const BATCH_IDS_MAX = 100;
 
 export type ProductPrice = ReturnType<typeof productPrice>;
+const priceExpiry = Symbol("priceExpiry");
+
+/** The next time a price becomes stale. Symbols stay out of JSON, including spread offer views. */
+export function earliestPriceExpiry(prices: Iterable<ProductPrice>): number {
+  let expiresAt = Infinity;
+  for (const price of prices) expiresAt = Math.min(expiresAt, price[priceExpiry]);
+  return expiresAt;
+}
 
 function productPrice(
   adapter: StoreAdapter,
@@ -118,7 +127,8 @@ function productPrice(
 ) {
   // Checked by the last read that validated this product, or at least by its own change.
   const confirmedAt = Math.max(confirmed, row.changed_at);
-  const stale = isStale(adapter, row, confirmedAt, now);
+  const expiresAt = staleAt(adapter, row, confirmedAt);
+  const stale = expiresAt <= now;
   // The slice is the whole history when it starts at the product's first observation.
   // Sellable-only reads (src/offers) keep an unavailable product's lows in the currency they were
   // recorded in; the per-store routes report none for it, as before.
@@ -133,6 +143,7 @@ function productPrice(
         // Without history reads (batch game lookups) only the stored all-time low is known.
         : { months12: null, months3: null };
   return {
+    [priceExpiry]: stale ? Infinity : expiresAt,
     region: row.region,
     status: stale ? "stale" : row.status,
     price: stale ? null : money(row),
@@ -158,6 +169,12 @@ function productPrice(
 }
 
 const pairKey = (productId: string, region: string) => `${region}\u0000${productId}`;
+
+/** Keep the third primary-key column seekable for batch stores without HOT pages. */
+function bucketChecks(adapter: StoreAdapter): string {
+  const buckets = "check_key IN (SELECT value FROM json_each(?3))";
+  return adapter.hotListingPlan === undefined ? buckets : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
+}
 
 /** Product ids per history statement, so one statement's result stays far below D1's size limit. */
 const HISTORY_IDS_PER_STATEMENT = 10;
@@ -270,13 +287,12 @@ export function currentPricesRead(
           .prepare(
             `SELECT region, check_key, confirmed FROM price_check
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))
-             AND (check_key IN (SELECT value FROM json_each(?3)) OR (?4 = 1 AND check_key NOT LIKE 'bucket:%'))`,
+             AND ${bucketChecks(adapter)}`,
           )
           .bind(
             adapter.store,
             regionList,
             JSON.stringify([...new Set(productIds.map((id) => bucketCheckKey(bucketOf(id))))]),
-            adapter.hotListingPlan === undefined ? 0 : 1,
           )
       : env.DB
           .prepare(
@@ -337,16 +353,18 @@ function regionsFor(adapter: StoreAdapter, region: string | null): string[] {
 }
 
 /** GET /v1/prices/{store}/{productId}[?region=] — current price, freshness, lows, provenance. */
-async function getProductPrices({ env, url, requestId }: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
-  const region = parseRegion(adapter, url, requestId);
+async function getProductPrices(c: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
+  const region = parseRegion(adapter, c.url, c.requestId);
   if (region instanceof Response) {
     return region;
   }
-  const prices = (await readCurrentPrices(env, adapter, [productId], regionsFor(adapter, region), now)).get(productId);
-  if (prices === undefined) {
-    return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId}`, {}, requestId);
-  }
-  return json({ store: adapter.store, productId, prices });
+  return cachedRead(c, ["product-prices", adapter.store, productId, region], now, async () => {
+    const prices = (await readCurrentPrices(c.env, adapter, [productId], regionsFor(adapter, region), now)).get(productId);
+    if (prices === undefined) {
+      return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId}`, {}, c.requestId);
+    }
+    return { body: { store: adapter.store, productId, prices }, expiresAt: earliestPriceExpiry(prices) };
+  });
 }
 
 /**
@@ -355,7 +373,8 @@ async function getProductPrices({ env, url, requestId }: BaseContext, adapter: S
  * with `prices: null` and `error: "not_tracked"`; a malformed one `error: "invalid_product_id"`.
  * Neither fails the call. One request, one metered unit, whatever the id count.
  */
-async function getBatchPrices({ env, url, requestId }: BaseContext, adapter: StoreAdapter, now: number) {
+async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number) {
+  const { env, url, requestId } = c;
   for (const name of ["after", "limit"]) {
     if (url.searchParams.has(name)) {
       return errorResponse(400, "invalid_query", `ids cannot be combined with ${name}`, {}, requestId);
@@ -374,19 +393,16 @@ async function getBatchPrices({ env, url, requestId }: BaseContext, adapter: Sto
   if (requested.length > BATCH_IDS_MAX) {
     return errorResponse(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct product ids`, {}, requestId);
   }
-  const valid = requested.filter((id) => adapter.productIdPattern.test(id));
-  const pricesById = valid.length === 0 ? new Map<string, ProductPrice[]>() : await readCurrentPrices(env, adapter, valid, regionsFor(adapter, region), now);
-  return json({
-    store: adapter.store,
-    region,
-    items: requested.map((productId) => {
+  return cachedRead(c, ["batch-prices", adapter.store, region, requested], now, async () => {
+    const valid = requested.filter((id) => adapter.productIdPattern.test(id));
+    const pricesById = valid.length === 0 ? new Map<string, ProductPrice[]>() : await readCurrentPrices(env, adapter, valid, regionsFor(adapter, region), now);
+    const items = requested.map((productId) => {
       const prices = pricesById.get(productId);
-      if (prices !== undefined) {
-        return { store: adapter.store, productId, prices };
-      }
+      if (prices !== undefined) return { store: adapter.store, productId, prices };
       const error = adapter.productIdPattern.test(productId) ? "not_tracked" : "invalid_product_id";
       return { store: adapter.store, productId, prices: null, error };
-    }),
+    });
+    return { body: { store: adapter.store, region, items }, expiresAt: earliestPriceExpiry([...pricesById.values()].flat()) };
   });
 }
 
@@ -423,18 +439,20 @@ async function getProductHistory({ env, url, requestId }: BaseContext, adapter: 
   if (result.results.length === 0 && beforeParam === null) {
     return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId} in ${region}`, {}, requestId);
   }
-  return json({
-    store: adapter.store,
-    productId,
-    region,
-    changes: result.results.map((row) => ({
-      observedAt: iso(row.observed_at),
-      status: row.status,
-      price: money(row),
-      provenance: provenance(adapter, row, row.observed_at),
-    })),
-    next: result.results.length === limit ? result.results[result.results.length - 1].observed_at : null,
-  });
+  return {
+    body: {
+      store: adapter.store,
+      productId,
+      region,
+      changes: result.results.map((row) => ({
+        observedAt: iso(row.observed_at),
+        status: row.status,
+        price: money(row),
+        provenance: provenance(adapter, row, row.observed_at),
+      })),
+      next: result.results.length === limit ? result.results[result.results.length - 1].observed_at : null,
+    },
+  };
 }
 
 /** GET /v1/prices/{store}?region=&after=&limit= — current prices in product-id order (keyset paged). */
@@ -480,12 +498,11 @@ async function listPrices({ env, url, requestId }: BaseContext, adapter: StoreAd
     adapter.mode === "batch"
       ? env.DB
           .prepare(
-            // A batch store with HOT sweeps also confirms products on its HOT listing pages.
             `SELECT check_key, confirmed FROM price_check
              WHERE store = ?1 AND region = ?2
-             AND (check_key IN (SELECT value FROM json_each(?3)) OR (?4 = 1 AND check_key NOT LIKE 'bucket:%'))`,
+             AND ${bucketChecks(adapter)}`,
           )
-          .bind(adapter.store, region, JSON.stringify(pageBuckets), adapter.hotListingPlan === undefined ? 0 : 1)
+          .bind(adapter.store, region, JSON.stringify(pageBuckets))
       : env.DB.prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2").bind(
           adapter.store,
           region,
@@ -498,10 +515,13 @@ async function listPrices({ env, url, requestId }: BaseContext, adapter: StoreAd
       confirmedById.set(id, Math.max(confirmedById.get(id) ?? 0, at));
     }
   }
+  let expiresAt = Infinity;
   const items = (rows.results as unknown as CurrentRow[]).map((row) => {
     const confirmed = confirmedById.get(row.product_id) ?? 0;
     const confirmedAt = Math.max(confirmed, row.changed_at);
-    const stale = isStale(adapter, row, confirmedAt, now);
+    const freshnessEnd = staleAt(adapter, row, confirmedAt);
+    const stale = freshnessEnd <= now;
+    if (!stale) expiresAt = Math.min(expiresAt, freshnessEnd);
     return {
       productId: row.product_id,
       storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
@@ -511,12 +531,10 @@ async function listPrices({ env, url, requestId }: BaseContext, adapter: StoreAd
       checkedAt: iso(confirmedAt),
     };
   });
-  return json({
-    store: adapter.store,
-    region,
-    items,
-    next: items.length === limit ? items[items.length - 1].productId : null,
-  });
+  return {
+    body: { store: adapter.store, region, items, next: items.length === limit ? items[items.length - 1].productId : null },
+    expiresAt,
+  };
 }
 
 /**
@@ -593,9 +611,11 @@ export const priceHandlers = {
   /** GET /v1/prices/:store (keyset listing, or a batch lookup with `ids`) */
   list: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
+    const now = Date.now();
     return c.url.searchParams.has("ids")
-      ? getBatchPrices(c, adapter, Date.now())
-      : listPrices(c, adapter, Date.now());
+      ? getBatchPrices(c, adapter, now)
+      : cachedRead(c, ["price-list", adapter.store, ...readParams(c.url, ["region", "after", "limit"])], now,
+        () => listPrices(c, adapter, now));
   },
   /** GET /v1/prices/:store/:productId */
   product: (c: BaseContext) => {
@@ -605,7 +625,9 @@ export const priceHandlers = {
   /** GET /v1/prices/:store/:productId/history */
   history: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
-    return getProductHistory(c, adapter, productIdFor(adapter, c.params.productId));
+    const productId = productIdFor(adapter, c.params.productId);
+    return cachedRead(c, ["price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
+      Date.now(), () => getProductHistory(c, adapter, productId));
   },
   /** GET /v1/prices/status (operator) */
   status: (c: BaseContext) => getStatus(c, Date.now()),

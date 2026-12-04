@@ -105,6 +105,62 @@ it("serves attributed metadata and name search to the display entitlement", asyn
   expect((await call("/v1/games/external/steam/111111111", { key: freeKey })).status).toBe(404);
 });
 
+it("reuses a catalog cache entry across isolates after enforcing plan and quota", async () => {
+  const { key } = await createAccount({ plan: "internal", monthlyQuota: 2 });
+  const origin = `https://${crypto.randomUUID()}.test`;
+  const path = `/v1/games/${gameId}?view=display`;
+  const request = () => new Request(origin + path, { headers: { Authorization: `Bearer ${key}` } });
+  const background: Promise<unknown>[] = [];
+  const ctx = createExecutionContext();
+  const waitUntil = ctx.waitUntil.bind(ctx);
+  ctx.waitUntil = (work) => {
+    background.push(work);
+    waitUntil(work);
+  };
+  const first = await router.handle(request(), env, ctx);
+  expect(first.headers.get("X-Read-Cache")).toBe("miss");
+  await background.at(-1); // The cache write is scheduled after admission's lease expiry.
+
+  // A separate DB wrapper gives the router and read cache fresh isolate-local state.
+  const DB = new Proxy(env.DB, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const second = await router.handle(request(), { ...env, DB }, createExecutionContext());
+  expect(second.headers.get("X-Read-Cache")).toBe("edge");
+  expect(second.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(second.headers.get("X-Request-Id")).not.toBe(first.headers.get("X-Request-Id"));
+  expect(await second.json()).toEqual(await first.json());
+  expect((await call(path, { origin })).status).toBe(401);
+  expect((await call(path, { origin, key: freeKey })).status).toBe(403);
+  expect((await call(path, { origin, key })).status).toBe(429);
+});
+
+it("searches literal wildcard characters in normalized names", async () => {
+  await importStoreGames(env.DB, "steam", [
+    { external_id: "532334", name: "Literal [*?%_ \\]" },
+    { external_id: "532335", name: "Literal a matching title" },
+  ]);
+  const response = await call("/v1/games?" + new URLSearchParams({ q: "LITERAL [*?%_ \\]" }), { key: internalKey });
+  const { data } = await response.json<{ data: { display: { name: string } }[] }>();
+  expect(data.map((game) => game.display.name)).toEqual(["Literal [*?%_ \\]"]);
+  const maximum = await call("/v1/games?" + new URLSearchParams({ q: "\u{10ffff}" }), { key: internalKey });
+  expect(await maximum.json()).toEqual({ data: [] });
+});
+
+it("keeps otherwise identical mapping entries separate by plan", async () => {
+  const origin = `https://${crypto.randomUUID()}.test`;
+  const path = `/v1/games/${gameId}`;
+  const free = (await call(path, { origin, key: freeKey })).headers;
+  const paid = (await call(path, { origin, key: starterKey })).headers;
+  const repeat = (await call(path, { origin, key: starterKey })).headers;
+  expect(free.get("X-Read-Cache")).toBe("miss");
+  expect(paid.get("X-Read-Cache")).toBe("miss");
+  expect(repeat.get("X-Read-Cache")).toBe("isolate");
+});
+
 it("keeps display attribution when the image signing key is absent", async () => {
   const request = new Request(`${BASE}/v1/games/${gameId}?view=display`, {
     headers: { Authorization: `Bearer ${internalKey}` },

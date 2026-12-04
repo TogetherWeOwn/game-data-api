@@ -10,10 +10,10 @@ export function migrate(): Promise<void> {
   return migrated;
 }
 
-export function call(path: string, init: RequestInit & { key?: string } = {}): Promise<Response> {
+export function call(path: string, init: RequestInit & { key?: string; origin?: string } = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (init.key) headers.set("Authorization", `Bearer ${init.key}`);
-  return exports.default.fetch(`${BASE}${path}`, { ...init, headers });
+  return exports.default.fetch(`${init.origin ?? BASE}${path}`, { ...init, headers });
 }
 
 export function admin(path: string, method = "GET", body?: unknown): Promise<Response> {
