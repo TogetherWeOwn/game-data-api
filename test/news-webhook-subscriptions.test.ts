@@ -2,8 +2,11 @@ import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import worker, { type WorkerEnv } from "../src/index";
+import { newsWebhookRoutes } from "../src/news-webhooks/routes";
+import { Router } from "../src/routes";
 import { BASE, createAccount, migrate } from "./helpers";
 
+const router = new Router(newsWebhookRoutes);
 const root = "/v1/news-webhooks";
 const gameId = "00000000-0000-4000-8000-000000000730";
 const endpoint = "https://hooks.example.com/updates";
@@ -16,7 +19,7 @@ beforeAll(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 function request(key: string, method: string, path = root, body?: unknown, enabled = true) {
-  return worker.fetch(new Request(BASE + path, {
+  return router.handle(new Request(BASE + path, {
     method,
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -28,6 +31,16 @@ interface Created {
   signingSecret: string;
   challenge: string;
 }
+
+it("keeps subscriptions off the public Worker until delivery is wired", async () => {
+  const { key } = await createAccount({ plan: "pro" });
+  const result = await worker.fetch(new Request(BASE + root, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint, gameId }),
+  }), { ...env, NEWS_WEBHOOKS: "on" } as WorkerEnv, createExecutionContext());
+  expect(result.status).toBe(404);
+});
 
 it("keeps registration disabled by default and enforces the current paid plan", async () => {
   for (const plan of ["free", "starter", "internal"]) {
