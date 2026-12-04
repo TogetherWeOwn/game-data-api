@@ -28,7 +28,7 @@ type Cursor = [sort: Sort, value: number, store: string, productId: string, regi
  * Longest `cursor` accepted: a cursor field of CURSOR_FIELD_MAX UTF-16 units is at most 3 KB of
  * UTF-8, so every cursor the route emits (store, product id, region) encodes well under this.
  */
-const CURSOR_MAX_LENGTH = 8_192;
+export const CURSOR_MAX_LENGTH = 8_192;
 /** Longest product id a deal can carry: candidates past it are never read, so never a cursor. */
 const CURSOR_FIELD_MAX = 1_024;
 

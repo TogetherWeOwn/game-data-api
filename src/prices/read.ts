@@ -427,7 +427,7 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
  * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — recorded changes, newest
  * first, keyset paged: pass the returned `next` (epoch ms) as `before` for older changes.
  */
-async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
+async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string, now: number, sellableOnly: boolean) {
   const region = parseRegion(adapter, url);
   if (region === null) {
     throw new HttpError(400, "region_required", "history needs a region");
@@ -446,6 +446,7 @@ async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapte
       `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g
        LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
        WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at < ?4
+       ${sellableOnly ? "AND g.api_sellable = 1" : ""}
        ORDER BY g.observed_at DESC LIMIT ?5`,
     )
     .bind(adapter.store, productId, region, before, limit)
@@ -469,6 +470,16 @@ async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapte
     },
   };
 }
+
+export function priceHistory(c: BaseContext, sellableOnly = false) {
+  const adapter = storeAdapter(c.params.store);
+  const productId = productIdFor(adapter, c.params.productId);
+  const now = Date.now();
+  return cachedRead(c, [sellableOnly ? "sellable-price-history" : "price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
+    now, () => getProductHistory(c, adapter, productId, now, sellableOnly));
+}
+
+export type PriceHistory = Awaited<ReturnType<typeof getProductHistory>>["body"];
 
 /** GET /v1/prices/{store}?region=&after=&limit= — current prices in product-id order (keyset paged). */
 async function listPrices({ env, url }: BaseContext, adapter: StoreAdapter, now: number) {
@@ -633,13 +644,7 @@ export const priceHandlers = {
     return getProductPrices(c, adapter, productIdFor(adapter, c.params.productId), Date.now());
   },
   /** GET /v1/prices/:store/:productId/history */
-  history: (c: BaseContext) => {
-    const adapter = storeAdapter(c.params.store);
-    const productId = productIdFor(adapter, c.params.productId);
-    const now = Date.now();
-    return cachedRead(c, ["price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
-      now, () => getProductHistory(c, adapter, productId, now));
-  },
+  history: priceHistory,
   /** GET /v1/prices/status (operator) */
   status: (c: BaseContext) => getStatus(c, Date.now()),
 };

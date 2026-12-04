@@ -98,6 +98,7 @@ export function pricingPage(options: PricingOptions): Response {
     html`<h1>Pricing</h1>
     <p class="lead">Start free with an email address. Paid plans raise your monthly quota and per-key rate limit. Pro and Business include bulk exports. Paid plans renew monthly and can be cancelled at any time.</p>
     ${planCards(options)}
+    <p>Starter, Pro and Business include <a href="/docs/mcp">MCP access for AI agents</a>. REST and MCP share your plan's request limits.</p>
     <h2>Questions</h2>
     <p><strong>Is the free plan enough to evaluate?</strong> Yes. Try prices, price history, ranks and store ID lookups with ${number.format(PLANS.free.monthlyQuota)} requests a month and no card.</p>
     <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
