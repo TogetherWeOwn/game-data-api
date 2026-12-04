@@ -124,8 +124,9 @@ traffic stay inside the $5 base plan.
    `readOffers` sent one D1 batch per store in parallel, and D1 runs a database's requests one at
    a time, so they queued. `readCurrentPrices` is now built from `currentPricesRead` (statements
    plus a parser), and `readOffers` packs the stores' statements into batches of up to 32 (a
-   store's read is never split), so a deals page is one batch and a game with many listings
-   across every region still splits into batches that stay well inside D1's time limit. Serves
+   store's read is never split, so one store with 301+ ids is a single larger batch), so a
+   deals page of up to ~10 stores is one batch and a game with many listings across every region
+   still splits into batches that stay well inside D1's time limit. Serves
    `/v1/deals`, `GET /v1/games/{id}/prices` and `POST /v1/games/prices`.
    - Before → after: D1 requests for prices on a deals page = number of stores (7 on staging's
      `limit=50` page) → 1.
@@ -133,7 +134,8 @@ traffic stay inside the $5 base plan.
    merge-chain walk (`terminals`) were two sequential round trips; they are one recursive
    statement now, also with `CROSS JOIN` order, walking each distinct mapped game's chain once.
    - Before → after (fixes 2 and 3 together): D1 requests per deals page 1 + stores + 2 → 3, and
-     sequential round trips 3 → 2. Test: `test/offers.test.ts` "reads a page across stores in
+     sequential round trips 3 → 2 (pages spanning more than ~10 stores use a second, parallel
+     price batch). Test: `test/offers.test.ts` "reads a page across stores in
      three D1 requests" (5 before on its two-store page).
    - Staging latency after deploy: recorded below.
 

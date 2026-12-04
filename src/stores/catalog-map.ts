@@ -27,9 +27,9 @@ async function rows(db: D1Database, sql: string, keys: string[]): Promise<Row[]>
   return found;
 }
 
-// CROSS JOIN keeps the keys as the outer loop, so each key is one primary-key seek. D1 keeps no
-// ANALYZE statistics, and with a plain JOIN SQLite walks every row of the provider (the literal
-// PK prefix) and rescans the keys for each: ~76M rows read per 500-key batch on staging.
+// CROSS JOIN keeps the keys as the outer loop, so each key is one primary-key seek. Without table
+// statistics, a plain JOIN let SQLite walk every row of the provider (the literal PK prefix) and
+// rescan the keys for each: ~76M rows read per 500-key batch on staging.
 const idSql = (provider: "steam" | "igdb") => `SELECT ids.external_id AS key, ids.game_id AS game_id
   FROM json_each(?) AS keys
   CROSS JOIN game_external_ids AS ids ON ids.provider = '${provider}' AND ids.external_id = keys.value`;

@@ -60,16 +60,20 @@ export async function readOffers(
     groups.at(-1)!.push(entry);
     size += entry[1].statements.length;
   }
-  const offers = new Map<string, ProductPrice[]>();
-  await Promise.all(groups.map(async (group) => {
+  const parsed = await Promise.all(groups.map(async (group) => {
     const results = await env.DB.batch(group.flatMap(([, read]) => read.statements));
     let offset = 0;
-    for (const [store, read] of group) {
+    return group.map(([store, read]) => {
       const prices = read.parse(results.slice(offset, offset + read.statements.length));
       offset += read.statements.length;
-      for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
-    }
+      return [store, prices] as const;
+    });
   }));
+  // Filled in store order, whichever batch finished first.
+  const offers = new Map<string, ProductPrice[]>();
+  for (const [store, prices] of parsed.flat()) {
+    for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
+  }
   return offers;
 }
 
