@@ -3,7 +3,11 @@
  * public API with the customer's own key, kept in sessionStorage for this tab only. All
  * output goes through textContent; nothing is parsed as HTML.
  */
+import { PLANS } from "../plans";
+
 export const DASHBOARD_JS = `const STORE = "gda.key";
+// The free quota, to tell a free account from one whose upgrade hasn't reached the key cache yet.
+const FREE_QUOTA = ${PLANS.free.monthlyQuota};
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
 // Bumped on sign-out and key change; responses for an older key are dropped.
@@ -30,6 +34,7 @@ async function api(method, path, body) {
     const error = new Error((data.error && data.error.message) || "Request failed (" + response.status + ")");
     error.status = response.status;
     error.code = data.error && data.error.code;
+    error.help = data.error && data.error.help;
     throw error;
   }
   return data;
@@ -78,13 +83,15 @@ async function load() {
   } catch (error) {
     if (error.status !== 429) throw error;
     const offer = $("upgrade-offer");
-    if (offer) offer.hidden = usage.plan !== "free";
+    // The plan label can lag an upgrade by up to a minute; the limits come from the limiter.
+    const free = usage.plan === "free" && usage.quota.limit === FREE_QUOTA;
+    if (offer) offer.hidden = !free;
     // Subscribers change plan through us, so show them the contact line instead.
-    $("plan-manage").hidden = usage.plan === "free";
+    $("plan-manage").hidden = free;
     say(
       error.code === "quota_exceeded"
         ? "This month's quota is used up, so keys can't be listed until it resets. " +
-            (usage.plan === "free" && offer ? "You can still upgrade." : "Contact us to raise it.")
+            (free && offer ? "You can still upgrade." : "Contact us to raise it.")
         : "This key hit its per-minute rate limit, so keys can't be listed right now. Reload in a minute.",
     );
     return;
@@ -131,7 +138,8 @@ async function run(action) {
     if (error.status === 401) {
       signOut();
       say("");
-      alert("That key is not active. Use another key or get a sign-in link.");
+      // The API's message and help link say how to recover on this deployment.
+      alert(error.message + (error.help ? "\\n" + error.help : ""));
       return;
     }
     say(error.message);
