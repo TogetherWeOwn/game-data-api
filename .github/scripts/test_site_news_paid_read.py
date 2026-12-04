@@ -172,7 +172,7 @@ def verify_publishers(execute, api, news, admin, starter):
     require(result["game_id"] == game_id and result["coverage"]["status"] == "fresh", "Missing publisher-only coverage")
     require(result["data"] == [{"source": "PlayStation Blog", "source_url": url, "title": title, "kind": "news",
                                "published_at": stamp, "version": None, "build": None}], "Publisher must use the shared public fields")
-    path = f"{TAKEDOWNS}/publishers"
+    path = "/v1/admin/news/publisher-takedowns"
     case = "test-site-publisher-news"
     api(path, admin, status=201, body={"id": case, "source_url": url, "assigned_to": "fixture-operator",
                                      "received_at": int(time.time() * 1000) - 1000})

@@ -15,7 +15,7 @@ interface Case {
   completed_at: number | null;
 }
 
-const path = "/v1/admin/news/takedowns/publishers";
+const path = "/v1/admin/news/publisher-takedowns";
 const escalation = `UPDATE publisher_news_takedowns SET escalated_at = ?1
   WHERE completed_at IS NULL AND escalated_at IS NULL AND escalate_at <= ?1`;
 

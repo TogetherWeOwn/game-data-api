@@ -820,7 +820,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = true) {
         }),
       },
       ...takedownPaths("/v1/admin/news/takedowns", true),
-      ...takedownPaths("/v1/admin/news/takedowns/publishers", false),
+      ...takedownPaths("/v1/admin/news/publisher-takedowns", false),
       "/v1/admin/accounts": {
         post: adminOp(
           "Create an account and its first key",

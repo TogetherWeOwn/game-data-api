@@ -55,6 +55,8 @@ function bbcode(value: string): string {
     .replace(/\[(?:\/)?(?:b|i|u|strike|url|spoiler)(?:=[^\]]*)?\]/gi, "");
 }
 
+const reprintNotice = /\b(?:(?:reprinted|republished) (?:with permission|from|by)|originally (?:published|posted|appeared) (?:on|at|in)|syndicated (?:from|by)|courtesy of (?:ign|pc gamer|rock paper shotgun))\b/i;
+
 /** Read machine-readable directives before returning any text for body-derived work. */
 export async function inspectBody(raw: string, rights: Rights, canonicalUrl?: string): Promise<{ text: string; rights: Rights; reprint?: true }> {
   if (rights !== "clear") return { text: "", rights };
@@ -93,6 +95,7 @@ export async function inspectBody(raw: string, rights: Rights, canonicalUrl?: st
   text = decodeHTML(text);
   rights = combineRights(rights, textRights(text));
   if (/<meta\b[^>]*(?:reservation|noai|notdm)/i.test(text)) rights = combineRights(rights, "unresolved");
+  reprint ||= canonicalUrl !== undefined && reprintNotice.test(text);
   return { text: rights === "clear" ? text : "", rights, ...(reprint ? { reprint: true } : {}) };
 }
 

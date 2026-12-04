@@ -10,7 +10,9 @@ The publisher feed admission check ran against the live English feeds in a local
 
 ArenaNet uses its game-specific channel and the Guild Wars 2 Team byline. Xbox Wire uses its own editorial byline, a State of Decay 3 topic tag and a game-led release headline. PlayStation Blog uses a game-led update headline, the matching game and Insomniac Games tags, and the verified author. Coverage expands one verified game and byline at a time. Feed polls use the pinned URLs directly. Embedded links, unpinned feed candidates and redirect targets are never collected.
 
-The same paid news endpoint serves publisher and Steam items. Publisher collection starts only when the protected deploy sets `PUBLISHER_NEWS=canary`. Isolated workers.dev proof and production activation are pending. Publisher removals use the operator workflow under `/v1/admin/news/takedowns/publishers` and preserve link-only records through replays.
+Qualification checks canonical and reprint markers in the received RSS before applying the article-rights gate. A feed or item reservation known before body inspection limits qualification to source metadata. A Steam post in the same catalog family with an exact title and timestamp can replace a publisher post and share its takedown. A match on title or version within one day suppresses the publisher copy through replays while keeping ambiguous Steam posts outside the takedown.
+
+The same paid news endpoint serves publisher and Steam items. Publisher collection starts when the protected deploy sets `PUBLISHER_NEWS=canary`. The canary check reads `publisher_news_sources` for all three pins and confirms a successful poll and its per-source counts. A checked source with a null HTTP status and no successful poll requires mapping or upstream investigation. Isolated workers.dev proof and production activation are pending. Publisher removals use `/v1/admin/news/publisher-takedowns`. URLs from previously visible publisher posts remain link-only through replays.
 
 ## Nintendo and Epic home-line qualification
 

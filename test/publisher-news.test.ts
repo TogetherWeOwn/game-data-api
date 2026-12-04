@@ -85,11 +85,16 @@ for (const source of allSources) {
       expect(checkedRewrite([original], body)).toBeNull();
       const repost = parsePublisherFeed(source, rss(source, item(source, { html: `<p>Reprinted with permission from an external outlet.</p>${body}` })))!.items[0];
       digest.mockClear();
-      expect(await qualifyPublisherPublication(repost, clear, digest)).toEqual({ status: "reprint" });
+      const live = { ...clear, articleRights: "unresolved" } as const;
+      expect(await qualifyPublisherPublication(repost, live, digest)).toEqual({ status: "reprint" });
       const syndicated = parsePublisherFeed(source, rss(source, item(source, {
         html: `<link rel="canonical" href="https://press.example/reprint">${body}`,
       })))!.items[0];
-      expect(await qualifyPublisherPublication(syndicated, clear, digest)).toEqual({ status: "reprint" });
+      expect(await qualifyPublisherPublication(syndicated, live, digest)).toEqual({ status: "reprint" });
+      const excerpt = parsePublisherFeed(source, rss(source, item(source, {
+        extra: "<description><![CDATA[<p>Originally published at PC Gamer.</p>]]></description>",
+      })))!.items[0];
+      expect(await qualifyPublisherPublication(excerpt, live, digest)).toEqual({ status: "reprint" });
       expect(digest).not.toHaveBeenCalled();
     });
 
@@ -99,15 +104,13 @@ for (const source of allSources) {
       const digest = vi.fn(async () => "a".repeat(64));
       const release = { gameId: clear.gameId, eventId: "42", titleKey: titleKey(post.title), publishedAt: date, version: "2.4" };
       expect(await qualifyPublisherPublication(unreadable, { ...clear, tombstoned: true }, digest)).toEqual({ status: "removed" });
-      expect(await qualifyPublisherPublication(unreadable, { ...clear, steamReleases: [release] }, digest))
-        .toEqual({ status: "duplicate", eventId: "42" });
-      expect(await qualifyPublisherPublication(unreadable, { ...clear, steamReleases: [release, { ...release, eventId: "43" }] }, digest))
-        .toEqual({ status: "ambiguous" });
-      for (const articleRights of ["unresolved", "reserved"] as const) {
-        expect(await qualifyPublisherPublication(unreadable, { ...clear, articleRights }, digest)).toMatchObject({ status: "accepted",
-          publication: { title: post.title, content: { rights: articleRights, bodyHash: null, summary: null, change: null } },
-        });
-      }
+      expect(await qualifyPublisherPublication(post, { ...clear, steamReleases: [release] }, digest))
+        .toEqual({ status: "duplicate", eventId: "42", rights: "clear" });
+      expect(await qualifyPublisherPublication(post, { ...clear, steamReleases: [release, { ...release, eventId: "43" }] }, digest))
+        .toEqual({ status: "held" });
+      expect(await qualifyPublisherPublication(unreadable, { ...clear, feedRights: "reserved" }, digest)).toMatchObject({ status: "accepted",
+        publication: { title: post.title, content: { rights: "reserved", bodyHash: null, summary: null, change: null } },
+      });
       expect(unreadable.body).not.toHaveBeenCalled();
       expect(digest).not.toHaveBeenCalled();
     });
@@ -207,6 +210,8 @@ it("only retains facts with unresolved article rights and removes derived data w
   await migrate();
   expect(await poll()).toBe("unmapped");
   expect(fetch).not.toHaveBeenCalled();
+  expect(await env.DB.prepare("SELECT last_checked_at, status FROM publisher_news_sources WHERE source = ?").bind(source).first())
+    .toEqual({ last_checked_at: time, status: null });
   await seedGame(source, "g-arena-news");
   expect(await poll()).toBe("ok");
   expect(await poll()).toBe("skipped");
@@ -224,21 +229,29 @@ it("only retains facts with unresolved article rights and removes derived data w
 it("coalesces a later Steam match and preserves both URL tombstones across replay", async () => {
   const source = "xbox-wire";
   const game = "g-xbox-news";
+  const keeper = "g-xbox-keeper";
   await seedGame(source, game);
   const fetch = upstream(source);
   let time = now;
   const poll = () => pollPublisherNews(env.DB, source, { fetch, now: () => time });
   expect(await poll()).toBe("ok");
   expect(await readPublisherNewsItem(env.DB, source, cases[source].url)).toMatchObject({ source: "Xbox Wire" });
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO games (id,slug,display_name,search_name,display_source)
+      VALUES ('g-xbox-intermediate','xbox-intermediate','Intermediate','intermediate','steam'),(?,'xbox-keeper','Keeper','keeper','steam')`)
+      .bind(keeper),
+    env.DB.prepare(`UPDATE games SET merged_into = 'g-xbox-intermediate' WHERE id = ?`).bind(game),
+    env.DB.prepare(`UPDATE games SET merged_into = ? WHERE id = 'g-xbox-intermediate'`).bind(keeper),
+  ]);
   const steamUrl = "https://store.steampowered.com/news/app/123/view/42";
   const insertSteam = () => env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,
     natural,title,title_key,source_url,kind,facts_kind,api_patch,rights) VALUES (123,'42',?,?,?,0,?,?,?,'patch','patch',0,'clear')`)
-    .bind(game, date, now, cases[source].title, titleKey(cases[source].title), steamUrl).run();
+    .bind(keeper, date, now, cases[source].title, titleKey(cases[source].title), steamUrl).run();
   await insertSteam();
   expect(await readPublisherNewsItem(env.DB, source, cases[source].url)).toBeNull();
   expect(await readSteamNewsItem(env.DB, 123, "42")).toMatchObject({ source: "Steam", title: cases[source].title });
 
-  const path = "/v1/admin/news/takedowns/publishers";
+  const path = "/v1/admin/news/publisher-takedowns";
   const intake = { id: "xbox-verified", assigned_to: "support", received_at: date, source_url: cases[source].url };
   expect((await call(path, { method: "POST", body: JSON.stringify(intake) })).status).toBe(401);
   expect((await admin(path, "POST", { ...intake, source_url: reddit })).status).toBe(400);
@@ -254,4 +267,35 @@ it("coalesces a later Steam match and preserves both URL tombstones across repla
   expect(await poll()).toBe("ok");
   expect(await readPublisherNewsItem(env.DB, source, cases[source].url)).toEqual({ source_url: cases[source].url });
   expect(await readSteamNewsItem(env.DB, 123, "42")).toEqual({ source_url: steamUrl });
+});
+
+it.each([true, false])("holds a timestamp-offset release through Steam takedown and replay (publisher first = %s)", async publisherFirst => {
+  const source = "arenanet";
+  const game = "g-arena-news";
+  const event = publisherFirst ? "43" : "44";
+  const title = `Guild Wars 2 patch 2.${event} fixes balance`;
+  const url = `https://www.guildwars2.com/en/news/test-patch-${event}/`;
+  const steamUrl = `https://store.steampowered.com/news/app/1284210/view/${event}`;
+  await env.DB.prepare("DELETE FROM publisher_news_sources WHERE source = ?").bind(source).run();
+  let time = now;
+  const fetch: Fetch = async () => new Response(rss(source, item(source, { title, url })), {
+    headers: { "content-type": "application/rss+xml" },
+  });
+  const poll = () => pollPublisherNews(env.DB, source, { fetch, now: () => time });
+  if (publisherFirst) {
+    expect(await poll()).toBe("ok");
+    expect(await readPublisherNewsItem(env.DB, source, url)).toMatchObject({ source: "ArenaNet" });
+    time += 60 * 60_000;
+  }
+  await env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,
+    natural,title,title_key,source_url,kind,facts_kind,api_patch,rights) VALUES (1284210,?,?,?,?,0,?,?,?,'patch','patch',0,'clear')`)
+    .bind(event, game, date + 30_000, now, title, titleKey(title), steamUrl).run();
+  expect(await poll()).toBe("ok");
+  expect(await readPublisherNewsItem(env.DB, source, url)).toBeNull();
+  expect(await readSteamNewsItem(env.DB, 1284210, event)).toMatchObject({ title });
+  await env.DB.prepare("INSERT INTO steam_news_tombstones (appid,event_id,source_url) VALUES (1284210,?,?)").bind(event, steamUrl).run();
+  time += 60 * 60_000;
+  expect(await poll()).toBe("ok");
+  expect(await readPublisherNewsItem(env.DB, source, url)).toBeNull();
+  expect(await readSteamNewsItem(env.DB, 1284210, event)).toEqual({ source_url: steamUrl });
 });

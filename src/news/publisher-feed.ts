@@ -12,6 +12,7 @@ const fields = new Set(["title", "link", "language", "pubDate", "category", "sou
 
 export interface PublisherItem extends FeedItem {
   source: PublisherSourceId;
+  description: () => string;
 }
 
 interface PublisherFeed extends Feed {
@@ -41,7 +42,7 @@ function itemFrom(source: PublisherSourceId, row: Fields): PublisherItem | null 
       !(date > 0 && date < 4_102_444_800_000) || (locale && locale !== PUBLISHER_SOURCES[source].locale.toLowerCase()) ||
       !isPublisherUpdate(source, title, author, categories)) return null;
   return { id: url, url, title, publishedAt: date, source, rights: row.rights, tags: [], official: true,
-    body: () => values.get("body") ?? "" };
+    body: () => values.get("body") ?? "", description: () => values.get("description") ?? "" };
 }
 
 /** Only RSS 2.0 and the namespaces observed on the pinned WordPress feeds. */

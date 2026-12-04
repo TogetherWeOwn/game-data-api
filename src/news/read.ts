@@ -2,7 +2,7 @@ import { HttpError } from "../http";
 import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 import type { NewsKind } from "./content";
 import { projectPublisherNews, projectSteamNews, type NewsItem, type NewsRow } from "./projection";
-import { PUBLISHER_SOURCES, publisherPostUrl, publisherSourceIds, type PublisherSourceId } from "./publisher-sources";
+import { PUBLISHER_RELEASE_WINDOW_MS, PUBLISHER_SOURCES, publisherPostUrl, publisherSourceIds, type PublisherSourceId } from "./publisher-sources";
 import { STOREFRONT, validApp } from "./steam";
 import { SLOT_MS } from "./storage";
 
@@ -108,8 +108,11 @@ const publisherItems = (filtered: boolean, paged: boolean) => `
   WHERE item.game_id IN (SELECT id FROM members)
     AND NOT EXISTS (SELECT 1 FROM publisher_news_tombstones removed WHERE removed.source = item.source AND removed.source_url = item.source_url)
     AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_aliases alias WHERE alias.source = item.source AND alias.source_url = item.source_url)
+    AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_holds hold WHERE hold.source = item.source AND hold.source_url = item.source_url)
     AND NOT EXISTS (SELECT 1 FROM steam_news_items steam JOIN apps ON apps.appid = steam.appid
-      WHERE steam.game_id IN (SELECT id FROM members) AND steam.published_at = item.published_at AND steam.title_key = item.title_key
+      WHERE steam.game_id IN (SELECT id FROM members)
+        AND steam.published_at BETWEEN item.published_at - ${PUBLISHER_RELEASE_WINDOW_MS} AND item.published_at + ${PUBLISHER_RELEASE_WINDOW_MS}
+        AND (steam.title_key = item.title_key OR steam.version = item.version)
         AND steam.source_url = ?7 || '/news/app/' || steam.appid || '/view/' || steam.event_id)
     ${filtered ? `AND ${publishedKind} = ?3` : ""}
     ${paged ? "AND (item.published_at, item.source_url, 0) < (?4, ?5, ?6)" : ""}
@@ -121,7 +124,7 @@ const removedPublishers = (paged: boolean) => `
          NULL AS title, NULL AS published_at, NULL AS kind, NULL AS version, NULL AS build,
          NULL AS rights, NULL AS summary, NULL AS changed_value
   FROM publisher_news_tombstones removed JOIN publishers ON publishers.source = removed.source
-  WHERE NOT EXISTS (SELECT 1 FROM publisher_news_steam_aliases alias JOIN apps ON apps.appid = alias.appid
+  WHERE removed.visible = 1 AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_aliases alias JOIN apps ON apps.appid = alias.appid
     WHERE alias.source = removed.source AND alias.source_url = removed.source_url)
     ${paged ? "AND (-1, removed.source_url, 0) < (?4, ?5, ?6)" : ""}
   ORDER BY removed.source_url DESC LIMIT ?2

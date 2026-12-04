@@ -1,8 +1,8 @@
 import { resolveExternalGameId } from "../catalog/repository";
 import { terminals } from "../stores/catalog-map";
-import { normalizePreparedItem, prepareItemBody, titleKey, type Content } from "./content";
+import { inspectBody, normalizePreparedItem, prepareItemBody, titleKey, type Content } from "./content";
 import type { PublisherItem } from "./publisher-feed";
-import { PUBLISHER_SOURCES } from "./publisher-sources";
+import { PUBLISHER_RELEASE_WINDOW_MS, PUBLISHER_SOURCES } from "./publisher-sources";
 import { combineRights, type Rights } from "./steam";
 
 export interface ReleaseIdentity {
@@ -31,28 +31,31 @@ export interface PublisherPublication {
   content: Content;
 }
 
-const DAY_MS = 86_400_000;
-const reprint = /\b(?:(?:reprinted|republished) (?:with permission|from|by)|originally (?:published|posted|appeared) (?:on|at|in)|syndicated (?:from|by)|courtesy of (?:ign|pc gamer|rock paper shotgun))\b/i;
-
 export async function qualifyPublisherPublication(item: PublisherItem, scope: PublicationScope, digest?: (body: string) => Promise<string>) {
   if (scope.tombstoned) return { status: "removed" } as const;
+  // The already-fetched RSS text can establish provenance. Unverified article
+  // rights still prevent digesting the body or deriving any public content from it.
+  const body = await prepareItemBody(item, scope.feedRights, item.url);
+  const excerpt = body.rights === "reserved" ? { rights: body.rights, reprint: false }
+    : await inspectBody(item.description(), body.rights, item.url);
+  if (body.reprint || excerpt.reprint) return { status: "reprint" } as const;
+  const rights = combineRights(body.rights, excerpt.rights, scope.articleRights);
   const sameGame = scope.steamReleases.filter(release => release.gameId === scope.gameId);
   const exact = sameGame.filter(release => release.titleKey === titleKey(item.title) && release.publishedAt === item.publishedAt);
-  if (exact.length === 1) return { status: "duplicate", eventId: exact[0].eventId } as const;
-  if (exact.length > 1) return { status: "ambiguous" } as const;
+  if (exact.length === 1) return { status: "duplicate", eventId: exact[0].eventId, rights } as const;
+  if (exact.length > 1) return { status: "held" } as const;
 
   const facts = await normalizePreparedItem(item, { rights: "unresolved", text: "", raw: "" }, item.tags);
   // The releases may use different posting clocks. Hold near matches for an
   // explicit identity check instead of joining or emitting a second release.
-  if (sameGame.some(release => Math.abs(release.publishedAt - item.publishedAt) <= DAY_MS &&
+  if (sameGame.some(release => Math.abs(release.publishedAt - item.publishedAt) <= PUBLISHER_RELEASE_WINDOW_MS &&
       (release.titleKey === titleKey(item.title) || facts.version !== null && release.version === facts.version))) {
-    return { status: "ambiguous" } as const;
+    return { status: "held" } as const;
   }
-  const body = await prepareItemBody(item, combineRights(scope.feedRights, scope.articleRights), item.url);
-  if (body.reprint || reprint.test(body.text)) return { status: "reprint" } as const;
   const publication: PublisherPublication = {
     gameId: scope.gameId, source: item.source, eventId: item.id, sourceUrl: item.url, title: item.title,
-    publishedAt: item.publishedAt, content: await normalizePreparedItem(item, body, item.tags, digest),
+    publishedAt: item.publishedAt,
+    content: await normalizePreparedItem(item, rights === "clear" ? body : { rights, text: "", raw: "" }, item.tags, digest),
   };
   return { status: "accepted", publication } as const;
 }

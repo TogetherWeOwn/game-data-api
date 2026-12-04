@@ -47,9 +47,23 @@ CREATE TABLE publisher_news_steam_aliases (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX publisher_news_aliases_by_steam ON publisher_news_steam_aliases(appid, event_id);
 
+-- A likely match stays suppressed through either source's later removal. A
+-- hold carries only the publisher URL and cannot cascade a takedown to Steam.
+CREATE TABLE publisher_news_steam_holds (
+  source TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  PRIMARY KEY (source, source_url)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER publisher_news_hold_content AFTER INSERT ON publisher_news_steam_holds
+BEGIN
+  DELETE FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url;
+END;
+
 CREATE TABLE publisher_news_tombstones (
   source TEXT NOT NULL,
   source_url TEXT NOT NULL,
+  visible INTEGER NOT NULL DEFAULT 0 CHECK (visible IN (0, 1)),
   PRIMARY KEY (source, source_url)
 ) STRICT, WITHOUT ROWID;
 
@@ -77,7 +91,9 @@ CREATE INDEX publisher_news_takedowns_open ON publisher_news_takedowns(deadline_
 CREATE TRIGGER publisher_news_complete_takedown AFTER UPDATE OF completed_at ON publisher_news_takedowns
 WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL
 BEGIN
-  INSERT INTO publisher_news_tombstones (source, source_url) VALUES (NEW.source, NEW.source_url)
+  INSERT INTO publisher_news_tombstones (source, source_url, visible)
+    VALUES (NEW.source, NEW.source_url, EXISTS (SELECT 1 FROM publisher_news_items
+      WHERE source = NEW.source AND source_url = NEW.source_url))
     ON CONFLICT(source, source_url) DO NOTHING;
 END;
 
@@ -114,15 +130,38 @@ BEGIN
   DELETE FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url;
 END;
 
--- Steam can publish after a publisher was already observed. The alias transition
--- runs in the same D1 write as the Steam item and survives either source's takedown.
+-- Limit the walk to the new Steam row's catalog family. Main history reads
+-- apply the same bound of 32 catalog merges in either direction.
 CREATE TRIGGER publisher_news_match_new_steam AFTER INSERT ON steam_news_items
 WHEN NEW.source_url = 'https://store.steampowered.com/news/app/' || NEW.appid || '/view/' || NEW.event_id
+  AND EXISTS (SELECT 1 FROM publisher_news_items)
 BEGIN
   INSERT INTO publisher_news_steam_aliases (source, source_url, appid, event_id)
-    SELECT p.source, p.source_url, NEW.appid, NEW.event_id
-    FROM publisher_news_items p JOIN games g ON g.id = p.game_id
-    WHERE coalesce(g.merged_into, g.id) = NEW.game_id AND p.published_at = NEW.published_at AND p.title_key = NEW.title_key
+    SELECT source, source_url, NEW.appid, NEW.event_id FROM publisher_news_items
+    WHERE published_at = NEW.published_at AND title_key = NEW.title_key AND game_id IN (
+      WITH RECURSIVE chain(id, hops) AS (
+        SELECT NEW.game_id, 0
+        UNION ALL SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+        WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+      ), members(id, hops) AS (
+        SELECT chain.id, 0 FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
+        UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+      ) SELECT id FROM members
+    )
+    ON CONFLICT(source, source_url) DO NOTHING;
+  INSERT INTO publisher_news_steam_holds (source, source_url)
+    SELECT source, source_url FROM publisher_news_items
+    WHERE published_at BETWEEN NEW.published_at - 86400000 AND NEW.published_at + 86400000
+      AND (title_key = NEW.title_key OR version = NEW.version) AND game_id IN (
+        WITH RECURSIVE chain(id, hops) AS (
+          SELECT NEW.game_id, 0
+          UNION ALL SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+          WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+        ), members(id, hops) AS (
+          SELECT chain.id, 0 FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
+          UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+        ) SELECT id FROM members
+      )
     ON CONFLICT(source, source_url) DO NOTHING;
 END;
 
@@ -131,10 +170,28 @@ CREATE TRIGGER publisher_news_match_existing_steam AFTER INSERT ON publisher_new
 BEGIN
   INSERT INTO publisher_news_steam_aliases (source, source_url, appid, event_id)
     SELECT NEW.source, NEW.source_url, min(s.appid), min(s.event_id)
-    FROM steam_news_items s JOIN games g ON g.id = s.game_id
-    WHERE coalesce(g.merged_into, g.id) = NEW.game_id AND s.published_at = NEW.published_at AND s.title_key = NEW.title_key
+    FROM steam_news_items s
+    WHERE s.published_at = NEW.published_at AND s.title_key = NEW.title_key AND s.game_id IN (
+      WITH RECURSIVE members(id, hops) AS (
+        SELECT NEW.game_id, 0
+        UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+      ) SELECT id FROM members
+    )
       AND s.source_url = 'https://store.steampowered.com/news/app/' || s.appid || '/view/' || s.event_id
     HAVING count(*) = 1
+    ON CONFLICT(source, source_url) DO NOTHING;
+  INSERT INTO publisher_news_steam_holds (source, source_url)
+    SELECT NEW.source, NEW.source_url
+    WHERE NOT EXISTS (SELECT 1 FROM publisher_news_steam_aliases WHERE source = NEW.source AND source_url = NEW.source_url)
+      AND EXISTS (
+        WITH RECURSIVE members(id, hops) AS (
+          SELECT NEW.game_id, 0
+          UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+        ) SELECT 1 FROM members JOIN steam_news_items s ON s.game_id = members.id
+          WHERE s.published_at BETWEEN NEW.published_at - 86400000 AND NEW.published_at + 86400000
+            AND (s.title_key = NEW.title_key OR s.version = NEW.version)
+            AND s.source_url = 'https://store.steampowered.com/news/app/' || s.appid || '/view/' || s.event_id
+      )
     ON CONFLICT(source, source_url) DO NOTHING;
 END;
 
