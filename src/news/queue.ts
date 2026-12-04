@@ -17,11 +17,18 @@ function enabled(env: WorkerEnv): boolean {
 export async function scheduleSteamNews(env: WorkerEnv, scheduledTime: number): Promise<void> {
   if (!enabled(env) || !env.STEAM_NEWS_QUEUE) return;
   const slot = Math.floor(scheduledTime / SLOT_MS) * SLOT_MS;
-  const { results } = await env.DB.prepare(`
-    SELECT a.appid FROM global_app a
-    JOIN game_external_ids e ON e.provider = 'steam' AND e.external_id = CAST(a.appid AS TEXT)
-    ORDER BY a.peak_24h DESC, a.appid LIMIT ?
-  `).bind(COHORT).all<{ appid: number }>();
+  const readCohort = () => env.DB.prepare("SELECT appid FROM steam_news_cohort ORDER BY appid").all<{ appid: number }>();
+  let { results } = await readCohort();
+  if (!results.length) {
+    await env.DB.prepare(`
+      INSERT INTO steam_news_cohort (appid)
+      SELECT a.appid FROM global_app a
+      JOIN game_external_ids e ON e.provider = 'steam' AND e.external_id = CAST(a.appid AS TEXT)
+      WHERE NOT EXISTS (SELECT 1 FROM steam_news_cohort)
+      ORDER BY a.peak_24h DESC, a.appid LIMIT ?
+    `).bind(COHORT).run();
+    ({ results } = await readCohort());
+  }
   if (results.length) {
     await env.STEAM_NEWS_QUEUE.send({ kind: MESSAGE, slot, apps: results.map(row => row.appid) },
       { delaySeconds: Math.floor(Math.random() * 20) });

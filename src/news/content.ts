@@ -15,6 +15,7 @@ interface Facts {
 export interface Content extends Facts {
   rights: Rights;
   factsKind: NewsKind;
+  modelKind: NewsKind | null;
   summary: string | null;
   bodyHash: string | null;
 }
@@ -105,13 +106,17 @@ export function checkedRewrite(candidates: readonly string[], body: string): str
 /** Reserved and unresolved content never reaches the digest or rewrite functions. */
 export async function normalizeItem(
   item: FeedItem, sourceRights: Rights, tags: readonly string[], digest = sha256Hex, classify?: Classify,
+  previous?: { body_hash: string | null; model_kind: NewsKind | null },
 ): Promise<Content> {
   const initial = combineRights(item.rights, sourceRights);
   const raw = initial === "clear" ? item.body() : "";
   const { rights, text } = await inspectBody(raw, initial);
   const factsKind = extractFacts(item.title, "", tags).kind;
   const facts = extractFacts(item.title, text, tags);
-  if (rights !== "clear" || !raw.trim()) return { ...facts, rights, factsKind, summary: null, bodyHash: null };
-  if (classify && facts.kind === "news") facts.kind = await classify(item.title, text) ?? facts.kind;
-  return { ...facts, rights, factsKind, summary: checkedRewrite(rewrites(facts), text), bodyHash: await digest(raw) };
+  if (rights !== "clear" || !raw.trim()) return { ...facts, rights, factsKind, modelKind: null, summary: null, bodyHash: null };
+  const bodyHash = await digest(raw);
+  const modelKind = facts.kind !== "news" ? null
+    : previous?.body_hash === bodyHash ? previous.model_kind : await classify?.(item.title, text) ?? null;
+  facts.kind = modelKind ?? facts.kind;
+  return { ...facts, rights, factsKind, modelKind, summary: checkedRewrite(rewrites(facts), text), bodyHash };
 }

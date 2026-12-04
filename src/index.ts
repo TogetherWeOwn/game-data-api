@@ -54,7 +54,7 @@ export default {
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {
-    if (batch.queue.endsWith("-news")) await handleSteamNewsQueue(batch, env);
+    if (batch.queue?.endsWith("-news")) await handleSteamNewsQueue(batch, env);
     else await handleQueue(batch, env);
   },
 } satisfies ExportedHandler<WorkerEnv>;

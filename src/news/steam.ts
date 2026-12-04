@@ -17,6 +17,7 @@ export interface FeedItem {
   publishedAt: number;
   rights: Rights;
   tags: readonly string[];
+  official: boolean;
   body: () => string;
 }
 
@@ -36,7 +37,7 @@ export function validApp(value: unknown): value is number {
 }
 
 const english = (value: string) => /^(?:english|en(?:[-_][a-z]{2})?)$/i.test(value.trim());
-const validTitle = (value: string) => value.trim().length > 0 && value.length <= 1_000 && !/[\u0000-\u0008]/u.test(value);
+const validTitle = (value: string) => value.trim().length > 0 && value.length <= 1_000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value);
 
 function firstPartyUrl(value: string): URL | null {
   try {
@@ -75,7 +76,7 @@ export function directive(name: string, value: string): Rights {
   if ((key === "tdm-policy" || key === "ai-policy") && value.trim()) return "unresolved";
   if (key === "link" && /rel\s*=\s*["']?(?:tdm|ai)-policy\b/i.test(value)) return "unresolved";
   if (/^(?:robots(?:-tag)?|tdm|ai|ai-training)$/.test(key) &&
-      /\b(?:noai|no-ai|no-?tdm|no-?train(?:ing)?|no-?aitraining)\b/i.test(value)) return "reserved";
+      /\b(?:noai|no-ai|no-?image-?ai|no-?tdm|no-?train(?:ing)?|no-?aitraining)\b/i.test(value)) return "reserved";
   return "clear";
 }
 
@@ -113,7 +114,7 @@ export function parseApi(input: unknown, app: number): Feed | null {
         typeof url !== "string" || !apiLink(url, app, gid) || typeof date !== "number" || !validTime(date) ||
         (language !== undefined && (typeof language !== "string" || !english(language)))) continue;
     items.push({
-      id: gid, url, title, publishedAt: date * 1000, rights: objectRights(row),
+      id: gid, url, title, publishedAt: date * 1000, rights: objectRights(row), official: true,
       tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string").slice(0, 30) : [],
       body: () => typeof row.contents === "string" ? row.contents : "",
     });
@@ -147,7 +148,11 @@ function readRssItem(record: XmlFields, app: number): FeedItem | null {
       (language !== undefined && !english(language)) ||
       (source !== undefined && source.trim() !== "Steam") ||
       (feedName !== undefined && feedName !== OFFICIAL_FEED) || (explicitApp !== undefined && explicitApp !== String(app))) return null;
-  return { ...link, title, publishedAt, rights: record.rights, tags: [], body: () => fields.get("description") ?? "" };
+  return {
+    ...link, title, publishedAt, rights: record.rights, tags: [],
+    official: feedName === OFFICIAL_FEED && explicitApp === String(app),
+    body: () => fields.get("description") ?? "",
+  };
 }
 
 /** RSS is accepted only from the fixed app feed, with app-bound channel and item links. */

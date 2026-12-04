@@ -1,4 +1,8 @@
 -- Official Steam news admission and poll health. All times are UTC epoch ms.
+CREATE TABLE steam_news_cohort (
+  appid INTEGER PRIMARY KEY CHECK (appid > 0)
+) STRICT;
+
 CREATE TABLE steam_news_sources (
   appid INTEGER PRIMARY KEY CHECK (appid > 0),
   slot INTEGER NOT NULL DEFAULT 0,
@@ -27,6 +31,7 @@ CREATE TABLE steam_news_items (
   source_url TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('patch', 'hotfix', 'event', 'news')),
   facts_kind TEXT NOT NULL CHECK (facts_kind IN ('patch', 'hotfix', 'event', 'news')),
+  model_kind TEXT CHECK (model_kind IN ('patch', 'hotfix', 'event', 'news')),
   api_patch INTEGER NOT NULL CHECK (api_patch IN (0, 1)),
   version TEXT,
   build TEXT,
@@ -34,7 +39,7 @@ CREATE TABLE steam_news_items (
   summary TEXT CHECK (summary IS NULL OR length(summary) <= 300),
   body_hash TEXT CHECK (body_hash IS NULL OR length(body_hash) = 64),
   rights TEXT NOT NULL CHECK (rights IN ('clear', 'reserved', 'unresolved')),
-  CHECK (rights = 'clear' OR (body_hash IS NULL AND summary IS NULL AND changed_value IS NULL)),
+  CHECK (rights = 'clear' OR (body_hash IS NULL AND summary IS NULL AND changed_value IS NULL AND model_kind IS NULL)),
   PRIMARY KEY (appid, event_id)
 ) STRICT, WITHOUT ROWID;
 
@@ -57,6 +62,8 @@ CREATE TABLE steam_news_polls (
   rss_status INTEGER,
   api_status INTEGER,
   rejected INTEGER NOT NULL,
+  unconfirmed INTEGER NOT NULL,
+  rights TEXT NOT NULL CHECK (rights IN ('clear', 'reserved', 'unresolved')),
   accepted INTEGER NOT NULL,
   item_writes INTEGER NOT NULL,
   PRIMARY KEY (slot, appid)

@@ -4,7 +4,7 @@ import worker from "../src/index";
 import type { WorkerEnv } from "../src/env";
 import { checkedRewrite, inspectBody, normalizeItem, overlaps } from "../src/news/content";
 import { pollSteam } from "../src/news/ingest";
-import { handleSteamNewsQueue, NEWS_CRON, scheduleSteamNews } from "../src/news/queue";
+import { NEWS_CRON, scheduleSteamNews } from "../src/news/queue";
 import { OFFICIAL_FEED, parseApi, parseRss, rssUrl, type Fetch } from "../src/news/steam";
 import { SLOT_MS } from "../src/news/storage";
 import { migrate } from "./helpers";
@@ -54,9 +54,9 @@ function json(body = api(), headers: HeadersInit = {}) {
 async function setup() {
   await migrate();
   await env.DB.batch([
-    ...["steam_news_polls", "steam_news_items", "steam_news_sources", "steam_news_controls", "global_app"].map(table =>
+    ...["steam_news_cohort", "steam_news_polls", "steam_news_items", "steam_news_sources", "steam_news_controls", "global_app"].map(table =>
       env.DB.prepare(`DELETE FROM ${table}`)),
-    env.DB.prepare("DELETE FROM game_external_ids WHERE provider = 'steam' AND external_id = ?").bind(String(APP)),
+    env.DB.prepare("DELETE FROM game_external_ids WHERE provider = 'steam' AND (external_id = ? OR game_id = 'g1')").bind(String(APP)),
     env.DB.prepare("DELETE FROM games WHERE id = 'g1'"),
   ]);
   await env.DB.prepare("INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES ('g1', 'helldivers', 'Helldivers 2', 'helldivers 2', 'steam')").run();
@@ -201,6 +201,44 @@ describe("Steam news poll replay", () => {
     expect(JSON.stringify(results)).not.toContain("Original publisher prose");
   });
 
+  it("rejects unconfirmed press at a first-party permalink before digest or persistence", async () => {
+    await setup();
+    const press = URL.replace("715666559007196081", "715666559007196089");
+    const h = harness(() => response(rss(item() + item("Press content", "", press, "Press at a Steam permalink"))),
+      () => json(api([jsonRow(), jsonRow({ gid: "999", feedname: "pcgamer", title: "Press at a Steam permalink", url: press })])));
+    expect(await h.run()).toBe("ok");
+    expect(h.digest.mock.calls).toEqual([[BODY]]);
+    expect((await getItems()).results.map(row => row.source_url)).toEqual([URL]);
+    expect(await env.DB.prepare("SELECT rejected, unconfirmed FROM steam_news_polls").first())
+      .toEqual({ rejected: 1, unconfirmed: 1 });
+  });
+
+  it("verifies new RSS arrivals immediately and retries a delayed API alias without writing provisional content", async () => {
+    await setup();
+    const next = URL.replace("715666559007196081", "715666559007196084");
+    let phase = 0;
+    let apiCalls = 0;
+    const h = harness(() => response(rss(item() + (phase ? item("Independent news", "", next, "Publisher announcement", NOW + 60_000) : ""))),
+      () => {
+        apiCalls++;
+        return json(api([jsonRow(), ...(phase === 2 ? [
+          jsonRow({ gid: "113", url: next, title: "Publisher announcement", date: (NOW + 60_000) / 1000 }),
+        ] : [])]));
+      });
+    expect(await h.run()).toBe("ok");
+    phase = 1;
+    h.at(NOW + SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    expect((await getItems()).results).toHaveLength(1);
+    phase = 2;
+    h.at(NOW + 2 * SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    expect(apiCalls).toBe(3);
+    expect((await getItems()).results.filter(row => row.natural)).toEqual([
+      expect.objectContaining({ source_url: next, first_seen_at: NOW + 2 * SLOT_MS }),
+    ]);
+  });
+
   it("backfills a directly app-bound API post once and leaves unmatched external aliases out", async () => {
     await setup();
     const canonical = URL.replace("715666559007196081", "715666559007196088");
@@ -247,9 +285,10 @@ describe("Steam news poll replay", () => {
     const latest = URL.replace("715666559007196081", "715666559007196083");
     let followup = false;
     const h = harness(() => response(rss(item() + item(BODY, "", other) +
-      (followup ? item("Independent publisher information", "", latest, "Community championship", NOW + 60_000) : ""))));
+      (followup ? item("Independent publisher information", `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`, latest, "Community championship", NOW + 60_000) : ""))));
     expect(await h.run()).toBe("ok");
     expect((await getAliases()).results).toEqual([]);
+    expect((await getItems()).results).toEqual([]);
     followup = true;
     h.at(NOW + SLOT_MS);
     expect(await h.run()).toBe("ok");
@@ -281,6 +320,31 @@ describe("Steam news poll replay", () => {
     expect((await getItems()).results).toHaveLength(1);
   });
 
+  it("reuses classification for the same body and does not send a replay to the model", async () => {
+    const entry = parseRss(rss(item("Tournament details for players", "", URL, "A new season")), APP)!.items[0];
+    const classifier = vi.fn(async () => "event" as const);
+    const digest = vi.fn(async () => "1".repeat(64));
+    const first = await normalizeItem(entry, "clear", [], digest, classifier);
+    const replay = await normalizeItem(entry, "clear", [], digest, classifier, {
+      body_hash: first.bodyHash, model_kind: first.modelKind,
+    });
+    expect(replay).toEqual(first);
+    expect(replay.kind).toBe("event");
+    expect(classifier).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks unresolved source policy on a complete later read", async () => {
+    await setup();
+    let pending = true;
+    const h = harness(() => response(rss(), pending ? { "TDM-Policy": "https://example.test/rights" } : {}));
+    expect(await h.run()).toBe("ok");
+    expect((await getItems()).results[0]).toMatchObject({ rights: "unresolved", body_hash: null });
+    pending = false;
+    h.at(NOW + 86_400_000);
+    expect(await h.run()).toBe("ok");
+    expect((await getItems()).results[0]).toMatchObject({ rights: "clear", body_hash: "a".repeat(64) });
+  });
+
   it("does not feed a reserved body getter or the classifier, and uses facts only when no rewrite is supported", async () => {
     const parsed = parseRss(rss(item("Routine community announcement", "", URL, "  A new community announcement  ")), APP)!;
     const entry = parsed.items[0];
@@ -306,10 +370,14 @@ describe("canary dispatch", () => {
     expect(send).toHaveBeenCalledWith({ kind: "steam.news", slot: NOW, apps: [APP] }, expect.anything());
     await scheduleSteamNews({ ...withNews, STEAM_NEWS: "off" }, NOW);
     expect(send).toHaveBeenCalledTimes(1);
-    await worker.scheduled({ cron: NEWS_CRON, scheduledTime: NOW } as ScheduledController, withNews);
+    await env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', '1', 'g1')").run();
+    await worker.scheduled({ cron: NEWS_CRON, scheduledTime: NOW + SLOT_MS } as ScheduledController, withNews);
+    expect(send.mock.calls[1]).toEqual([
+      { kind: "steam.news", slot: NOW + SLOT_MS, apps: [APP] }, expect.anything(),
+    ]);
     const ack = vi.fn();
     const message = { body: { kind: "wrong" }, ack };
-    await handleSteamNewsQueue({ queue: "test-news", messages: [message] } as unknown as MessageBatch<unknown>, withNews);
+    await worker.queue({ queue: "test-news", messages: [message] } as unknown as MessageBatch<unknown>, withNews);
     expect(ack).toHaveBeenCalledTimes(1);
   });
 });

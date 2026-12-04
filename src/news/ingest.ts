@@ -104,12 +104,19 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   const rss = await readFeed(deps.fetch, rssUrl(app), app, "rss", startedAt, conditional);
   const jitter = Math.floor(deps.jitter() * MINUTE);
   await observeHost(db, "rss", rss, startedAt, jitter);
-  const rightsAtRss = combineRights(source.rights, rss.rights);
-  const api = apiDue && rss.feed && await hostReady(db, "api", startedAt) && await reserveApiRead(db, startedAt)
+  const rssItems = (rss.feed?.items ?? []).filter(item => item.publishedAt <= startedAt);
+  const knownRss = await readMatches(db, app, rssItems, [], []);
+  const knownEvents = new Set(knownRss.items.map(row => row.event_id));
+  const recent = (item: FeedItem) => item.publishedAt > startedAt - 30 * MINUTE;
+  const needsVerification = rssItems.some(item => recent(item) && !item.official && !knownEvents.has(item.id));
+  const api = (apiDue || needsVerification) && rss.feed && await hostReady(db, "api", startedAt) &&
+      await reserveApiRead(db, startedAt)
     ? await readFeed(deps.fetch, apiUrl(app), app, "api", startedAt) : null;
   if (api) await observeHost(db, "api", api, startedAt, jitter);
-  let rights = combineRights(rightsAtRss, api?.rights ?? "clear");
-  const rssItems = (rss.feed?.items ?? []).filter(item => item.publishedAt <= startedAt);
+  // A transient policy signal can recover after a complete read of both
+  // sources. An affirmative reservation stays recorded for operator review.
+  const priorRights = source.rights === "unresolved" && rss.feed && api?.feed ? "clear" : source.rights;
+  const rights = combineRights(priorRights, rss.rights, api?.rights ?? "clear");
   const apiItems = (api?.feed?.items ?? []).filter(item => item.publishedAt <= startedAt);
   const links = new Map<string, FeedItem>();
   const direct = new Map<string, number>();
@@ -120,35 +127,38 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
     links.set(item.id, { ...item, ...link });
   }
   const canonicalApi = [...links.values()];
-  const existing = await readMatches(db, app, rssItems, apiItems, canonicalApi);
+  const existing = apiItems.length ? await readMatches(db, app, rssItems, apiItems, canonicalApi) : knownRss;
   const current = new Map(existing.items.map(row => [row.event_id, row]));
   const byEvent = matchAliases(app, rssItems, apiItems, existing);
   const aliases: Alias[] = [];
   const restrictions: Restriction[] = [];
   const apiRights = new Map<string, Rights>();
-  const matched = new Set(byEvent.values());
-  // An affirmative or unresolved rights signal on a verified but unjoined API
-  // post could apply to an RSS item. Hold the app to facts until disambiguated.
-  for (const item of apiItems) {
-    if (rights !== "clear" || matched.has(item)) continue;
-    const unjoined = item.rights === "clear" ? (await inspectBody(item.body(), item.rights)).rights : item.rights;
-    if (unjoined !== "clear") rights = combineRights(rights, "unresolved");
-  }
   for (const [event, item] of byEvent) {
-    const prior = current.get(event)?.rights ?? "clear";
-    const combined = combineRights(rights, prior, item.rights);
+    const prior = current.get(event)?.rights;
+    const combined = combineRights(rights, prior === "reserved" ? prior : "clear", item.rights);
     const itemRights = combined === "clear" ? (await inspectBody(item.body(), combined)).rights : combined;
     aliases.push({ gid: item.id, event });
     if (itemRights !== "clear") restrictions.push({ event, rights: itemRights });
     apiRights.set(event, itemRights);
   }
   const items: ItemWrite[] = [];
+  let unconfirmed = 0;
+  let verifyAgain = false;
   for (const item of rssItems) {
     const apiItem = byEvent.get(item.id);
     const prior = current.get(item.id);
-    const itemRights = combineRights(rights, prior?.rights ?? "clear", apiRights.get(item.id) ?? "clear");
+    // A storefront permalink alone is insufficient. Neither the title nor
+    // the body of an unconfirmed candidate passes this boundary.
+    if (!item.official && !apiItem && !prior) {
+      unconfirmed++;
+      verifyAgain ||= recent(item);
+      continue;
+    }
+    const previousRights = prior?.rights === "unresolved" && (apiItem || item.official) ? "clear" : prior?.rights ?? "clear";
+    const itemRights = combineRights(rights, previousRights, apiRights.get(item.id) ?? "clear");
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
-    const content = await normalizeItem(item, itemRights, apiPatch ? ["patchnotes"] : [], deps.digest, deps.classify);
+    const classify = prior || source.first_success !== null && item.publishedAt > source.first_success ? deps.classify : undefined;
+    const content = await normalizeItem(item, itemRights, apiPatch ? ["patchnotes"] : [], deps.digest, classify, prior);
     items.push({ item, content, apiPatch });
   }
   // A directly app-bound API item can fill gaps beyond the RSS history.
@@ -160,7 +170,7 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
     if (!item || direct.get(item.id) !== 1 || current.has(item.id) || rssIds.has(item.id) ||
         knownAliases.has(original.id) || apiItems.filter(row => row.id === original.id).length !== 1) continue;
     const apiPatch = original.tags.includes("patchnotes");
-    const content = await normalizeItem(item, rights, original.tags, deps.digest, deps.classify);
+    const content = await normalizeItem(item, rights, original.tags, deps.digest);
     items.push({ item, content, apiPatch, backfill: true });
     aliases.push({ gid: original.id, event: item.id });
   }
@@ -169,8 +179,8 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   const now = deps.now();
   const apiDelay = api?.feed ? DAY_MS : 60 * MINUTE;
   await save(db, {
-    source, gameId, now, startedAt, status, successful, full: rss.feed !== null, rights, items, aliases, restrictions,
-    rssStatus: rss.status, apiStatus: api?.status ?? null,
+    source, gameId, now, startedAt, status, successful, full: rss.feed !== null, rights, items, aliases, restrictions, unconfirmed, verifyAgain,
+    rssStatus: rss.status, apiStatus: api ? api.status ?? 0 : null,
     rejected: (rss.feed?.rejected ?? 0) + (api?.feed?.rejected ?? 0),
     retryAt: successful ? 0 : Math.max(rss.retryAfter, now + Math.min(60, 2 ** Math.min(source.failures, 6)) * MINUTE + jitter),
     apiDueAt: api ? Math.max(api.retryAfter, now + apiDelay + jitter) : source.api_due_at,
