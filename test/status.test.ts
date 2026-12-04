@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { routes } from "../src/api";
 import worker from "../src/index";
+import { snapshotPriceFreshness } from "../src/prices/overview";
 import { refreshEndpointStatus } from "../src/status/metrics";
 import { call, migrate } from "./helpers";
 
@@ -38,6 +39,7 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
     env.DB.prepare("INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('steam', 'us', 'bucket:1', ?, ?)").bind(now, now),
     env.DB.prepare("INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?, ?, ?, 6, 6, ?)").bind(now, now, now, now),
   ]);
+  await snapshotPriceFreshness(env, now);
   const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
     const request = JSON.parse(String(init?.body));
     const { filters, calculations } = request.parameters;
