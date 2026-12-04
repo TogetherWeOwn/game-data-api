@@ -38,6 +38,7 @@ export const API_ERRORS = {
   invalid_export_signature: [403, "Request a fresh download link and use it with the same API key."],
   not_found: [404, "Check the path against the endpoint reference."],
   not_tracked: [404, "Check the store, product ID and region. That price may be outside our coverage."],
+  sale_event_not_found: [404, "Use a started sale event ID or omit `event` for the latest event."],
   unknown_store: [404, "Choose a store from the endpoint's supported stores."],
   game_not_found: [404, "Resolve the catalog ID again by store product ID or slug."],
   chart_not_found: [404, "Check the chart name. A supported chart may be waiting for its next snapshot."],

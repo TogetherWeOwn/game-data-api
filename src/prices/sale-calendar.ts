@@ -3,7 +3,10 @@ interface SaleWindow {
   endsAt: number;
 }
 
-/** Use official announcements for store-wide sales and record their bounds in UTC. */
+/**
+ * Use official announcements and register the same UTC bounds in price_sale_event before each sale.
+ * If an event has started, backfill its recorded lows as migration 0028 does.
+ */
 const saleWindows: Readonly<Record<string, readonly SaleWindow[] | undefined>> = {
   // https://partner.steamgames.com/doc/marketing/upcoming_events
   // Steam's 10 a.m. Pacific changeover is 18:00 UTC in winter and 17:00 UTC in daylight time.

@@ -80,9 +80,8 @@ describe("refreshBucket", () => {
     const at = t0 + 3 * HOUR_MS;
     const outcome = await refreshBucket(env, steamAdapter, message(ids), fetcherFor(changed), () => at);
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
-    // One snapshot row and one current row (both WITHOUT ROWID tables), plus the discounted row's entries in the four deals
-    // partial indexes (migration 0017): D1 counts index entries as rows written.
-    expect(outcome.priceRowsWritten).toBe(6);
+    // D1 counts the snapshot/current rows, deal and history indexes, and history trigger writes.
+    expect(outcome.priceRowsWritten).toBe(11);
 
     const current = await env.DB.prepare("SELECT * FROM price_current WHERE product_id = '620' AND region = 'us'").first();
     expect(current).toMatchObject({
@@ -401,8 +400,8 @@ describe("refreshBucket", () => {
       "SELECT * FROM price_refresh_day WHERE day = '2026-12-02' AND store = 'steam' AND region = 'us'",
     ).first();
     expect(day).toMatchObject({ store_calls: 5, products_checked: 25, changes: 6, unchanged_bodies: 1 });
-    // Includes the deals partial-index entries of discounted rows (migration 0017).
-    expect(day?.price_rows_written).toBe(20);
+    // Includes the deal indexes and the history index and rollups.
+    expect(day?.price_rows_written).toBe(39);
   });
 
   it("revalidates an exact batch and writes one heartbeat on the next UTC day", async () => {
