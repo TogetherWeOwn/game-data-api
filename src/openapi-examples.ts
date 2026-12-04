@@ -88,7 +88,7 @@ const tooLarge: ErrorExample = ["body_too_large", "Request bodies are limited to
 
 const examples: Record<string, Example> = {
   "GET /v1/health": {
-    operationId: "getHealth", response: { version: "0.1.0", commit: "example-build", d1Reachable: true, catalog: { steam: { status: "ready", last_completed_at: at, mapped_count: 100 } }, igdbDump: { status: "disabled: no credentials" }, prices: {}, billing: { mode: "off" } },
+    operationId: "getHealth", response: { version: "0.1.0", commit: "example-build", d1Reachable: true, catalog: { steam: { status: "ready", last_completed_at: at, mapped_count: 100 } }, igdbDump: { status: "disabled: no credentials" }, prices: {}, billing: { mode: "off" }, battlenetIngestEnabled: false },
     errors: [["database_unavailable", "Database health check failed"], ["schema_unavailable", "Database schema is unavailable"]],
   },
   "GET /v1/openapi.json": { operationId: "getOpenApi", response: { openapi: "3.1.0", info: { title: "Game Data API", version: "0.1.0" }, paths: {} } },
@@ -132,6 +132,40 @@ const examples: Record<string, Example> = {
     errors: [["invalid_request", "cursor must be a positive delivery cursor"]],
   },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
+  "GET /v1/games/{id}/news": {
+    operationId: "getGameNews",
+    params: { id, kind: "patch", limit: 20 },
+    response: {
+      game_id: id,
+      coverage: { status: "fresh", last_success_at: Date.parse(at) },
+      data: [{
+        source: "Steam", source_url: "https://store.steampowered.com/news/app/730/view/123456789",
+        title: "Game Update 1.4", kind: "patch", published_at: Date.parse(at), version: "1.4", build: null,
+        summary: "Update 1.4 reduces the damage value from 30 to 27.",
+        changed_value: { metric: "damage", before: "30", after: "27" },
+      }],
+      next: null,
+    },
+    additionalResponses: {
+      reserved: {
+        game_id: id, coverage: { status: "fresh", last_success_at: Date.parse(at) },
+        data: [{
+          source: "Steam", source_url: "https://store.steampowered.com/news/app/730/view/123456788",
+          title: "Hotfix 1.4.1", kind: "hotfix", published_at: Date.parse(at), version: "1.4.1", build: null,
+        }],
+        next: null,
+      },
+      removed: {
+        game_id: id, coverage: { status: "stale", last_success_at: Date.parse(at) },
+        data: [{ source_url: "https://store.steampowered.com/news/app/730/view/123456787" }],
+        next: null,
+      },
+    },
+    errors: [badGame, noGame, ["invalid_news_kind", "kind must be patch, hotfix, event or news"],
+      ["invalid_news_cursor", "cursor must be a next cursor for this game and kind"],
+      ["invalid_limit", "limit must be an integer from 1 to 100"],
+      ["entitlement_required", "This route needs the 'news_read' entitlement on your plan"]],
+  },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
   "GET /v1/games/external/{provider}/{externalId}": {
     operationId: "getGameByExternalId", params: { provider: store, externalId: productId }, response: game,

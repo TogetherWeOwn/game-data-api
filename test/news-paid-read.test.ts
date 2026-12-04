@@ -1,0 +1,188 @@
+import { createExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, expect, it } from "vitest";
+import worker from "../src/index";
+import { projectSteamNews } from "../src/news/projection";
+import type { PlanId } from "../src/plans";
+import { admin, BASE, createAccount, migrate, type CreatedAccount } from "./helpers";
+import seedNews from "./fixtures/news-paid-read.sql?raw";
+
+const game = (suffix: number) => `e6761b29-0000-4000-8000-00000000000${suffix}`;
+const route = (suffix = 1) => `/v1/games/${game(suffix)}/news`;
+const source = (app: number, event: number) => `https://store.steampowered.com/news/app/${app}/view/${event}`;
+const plans = new Map<PlanId, CreatedAccount>();
+const newsPath = "/v1/games/:id/news";
+const at = 1700000000000;
+
+const clear = {
+  source: "Steam", source_url: source(90101, 808), title: "  Patch 1.4 — damage  ", published_at: at,
+  kind: "patch", version: "1.4", build: "112", summary: "Update 1.4 reduces the damage value from 30 to 27.",
+  changed_value: { metric: "damage", before: "30", after: "27" },
+};
+const reserved = {
+  source: "Steam", source_url: source(90102, 807), title: "Reserved hotfix", published_at: at,
+  kind: "hotfix", version: "1.4.1", build: null,
+};
+const unresolved = {
+  source: "Steam", source_url: source(90101, 805), title: "Event with pending rights", published_at: at - 1000,
+  kind: "event", version: null, build: null,
+};
+
+type NewsPage = {
+  game_id: string;
+  coverage: { status: string; last_success_at: number | null };
+  data: { source_url: string }[];
+  next: string | null;
+};
+
+function key(plan: PlanId = "starter"): string {
+  return plans.get(plan)!.key;
+}
+
+function client(enabled?: "on" | "off") {
+  const events: AnalyticsEngineDataPoint[] = [];
+  const bindings = {
+    ...env, NEWS_PAID_READ: enabled,
+    METERING: { writeDataPoint: (event: AnalyticsEngineDataPoint) => events.push(event) } as AnalyticsEngineDataset,
+  };
+  return {
+    events,
+    fetch(path: string, token?: string) {
+      const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+      return worker.fetch(new Request(BASE + path, { headers }), bindings, createExecutionContext());
+    },
+    async page(path: string) {
+      const response = await this.fetch(path, key());
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      return response.json<NewsPage>();
+    },
+  };
+}
+
+beforeAll(async () => {
+  await migrate();
+  await env.DB.batch(seedNews.split(";").map((sql) => sql.trim()).filter(Boolean).map((sql) => env.DB.prepare(sql)));
+  for (const plan of ["free", "starter", "pro", "business"] as const) {
+    plans.set(plan, await createAccount({ plan, name: `News ${plan}` }));
+  }
+});
+
+it("keeps the route and OpenAPI dormant behind the explicit switch", async () => {
+  for (const http of [client(), client("off")]) {
+    expect((await http.fetch(route(), key())).status).toBe(404);
+    expect(await (await http.fetch("/v1/openapi.json")).json()).not.toHaveProperty(["paths", "/v1/games/{id}/news"]);
+    expect(await (await http.fetch("/docs")).text()).not.toContain('id="get-v1-games-id-news"');
+    expect(await (await http.fetch("/v1/status")).json<{ endpoints: { path: string }[] }>()).not.toHaveProperty(
+      "endpoints", expect.arrayContaining([expect.objectContaining({ path: "/v1/games/{id}/news" })]),
+    );
+    expect(http.events).toEqual([]);
+  }
+  const http = client("on");
+  const doc = await (await http.fetch("/v1/openapi.json")).json();
+  expect(doc).toHaveProperty(["paths", "/v1/games/{id}/news", "get", "security"], [{ apiKey: [] }]);
+  expect(doc).toHaveProperty(["paths", "/v1/games/{id}/news", "get", "operationId"], "getGameNews");
+  expect(await (await http.fetch("/docs")).text()).toContain('id="get-v1-games-id-news"');
+  expect(await (await http.fetch("/v1/status")).json()).toHaveProperty(
+    "endpoints", expect.arrayContaining([expect.objectContaining({ path: "/v1/games/{id}/news" })]),
+  );
+});
+
+it("denies Free without spending quota and meters each admitted paid request once", async () => {
+  const http = client("on");
+  expect((await http.fetch(route())).status).toBe(401);
+  for (const plan of ["free", "starter", "pro", "business"] as const) {
+    const token = key(plan);
+    const usage = async () => (await (await http.fetch("/v1/usage", token)).json<{ quota: { used: number } }>()).quota.used;
+    const before = await usage();
+    const response = await http.fetch(route(), token);
+    const paid = plan !== "free";
+    expect(response.status).toBe(paid ? 200 : 403);
+    if (paid) expect(response.headers.get("X-Quota-Remaining")).toMatch(/^\d+$/);
+    else expect(await response.json()).toHaveProperty("error.code", "entitlement_required");
+    expect(await usage()).toBe(before + Number(paid));
+    const event = http.events.filter((point) => point.indexes?.[0] === plans.get(plan)!.accountId && point.blobs?.[2] === newsPath);
+    expect(event).toHaveLength(1);
+    expect(event[0].blobs?.slice(0, 5)).toEqual([
+      plans.get(plan)!.keyId, "GET", newsPath, paid ? "ok" : "forbidden", response.headers.get("X-Request-Id"),
+    ]);
+    expect(event[0].doubles?.[1]).toBe(response.status);
+    expect(event[0].doubles?.[3]).toBe(Number(paid));
+  }
+});
+
+it("resolves merged IDs, follows tied event IDs across apps and scopes cursors to their filter", async () => {
+  const http = client("on");
+  const first = await http.page(`${route(3)}?kind=patch&limit=1`);
+  expect(first).toMatchObject({ game_id: game(1), data: [{ source_url: source(90102, 808) }], next: expect.any(String) });
+  const second = await http.page(`${route(3)}?kind=patch&limit=1&cursor=${first.next}`);
+  expect(second.data).toEqual([clear]);
+  expect(second.next).toEqual(expect.any(String));
+  const last = await http.page(`${route(3)}?kind=patch&limit=1&cursor=${second.next}`);
+  expect(last).toMatchObject({ game_id: game(1), data: [{ source_url: source(90102, 806) }], next: null });
+  const canonical = await http.page(`${route()}?kind=patch`);
+  expect(canonical.data.map((item) => item.source_url)).toEqual([source(90102, 808), source(90101, 808), source(90102, 806)]);
+  expect((await http.fetch(`${route()}?kind=patch&cursor=${first.next}`, key())).status).toBe(400);
+  expect((await http.fetch(`${route(3)}?kind=event&cursor=${first.next}`, key())).status).toBe(400);
+});
+
+it("reports untracked, pending, verified empty and stale coverage independently of the filter", async () => {
+  const http = client("on");
+  for (const [suffix, status] of [[4, "untracked"], [5, "fresh"], [6, "stale"], [7, "pending"]] as const) {
+    const result = await http.page(`${route(suffix)}?kind=patch`);
+    expect(result).toEqual({ game_id: game(suffix), data: [], next: null, coverage: {
+      status, last_success_at: suffix === 5 || suffix === 6 ? expect.any(Number) : null,
+    } });
+  }
+  const a = await http.page(route());
+  const b = await http.page(`${route()}?kind=hotfix`);
+  expect(a.coverage).toEqual(b.coverage);
+  expect(b.data).toEqual([reserved]);
+});
+
+it("serves the allowlist and reflects a completed takedown on the very next read", async () => {
+  const http = client("on");
+  const before = await http.page(route());
+  expect(before.data).toContainEqual(clear);
+  expect(before.data).toContainEqual(reserved);
+  expect(before.data).toContainEqual(unresolved);
+  expect(before.data).toContainEqual(expect.objectContaining({ title: "This title will be removed" }));
+  expect(before.data).toHaveLength(6);
+
+  const request = "/v1/admin/news/takedowns";
+  const removed = source(90101, 804);
+  const intake = await admin(request, "POST", {
+    id: "fixture-paid-news", source_url: removed, appid: 90101, assigned_to: "fixture-operator", received_at: Date.now() - 1_000,
+  });
+  expect(intake.status).toBe(201);
+  const completion = await admin(`${request}/fixture-paid-news/complete`, "POST", {
+    completed_by: "fixture-operator", verification_ref: "fixture-reference",
+  });
+  expect(completion.status).toBe(200);
+  const after = await http.page(route());
+  expect(after.data.at(-1)).toEqual({ source_url: removed });
+  expect(after.data).toHaveLength(6);
+  expect(await http.page(`${route()}?kind=news`)).toMatchObject({ data: [], next: null });
+  const dated = await http.page(`${route()}?limit=5`);
+  expect(dated.next).toEqual(expect.any(String));
+  expect(await http.page(`${route()}?limit=5&cursor=${dated.next}`)).toMatchObject({ data: [{ source_url: removed }], next: null });
+  expect(JSON.stringify(after)).not.toMatch(/igdb|body_hash|embed|media|excerpt|press|first_paragraph|This title will be removed|This summary will be removed/i);
+});
+
+it("omits a rewrite above the 300-character cap and validates the official URL", () => {
+  const row = { ...clear, kind: "patch" as const, rights: "clear" as const, changed_value: null };
+  const capped = "🕹".repeat(300);
+  expect(projectSteamNews(90101, "808", { ...row, summary: capped })).toHaveProperty("summary", capped);
+  expect(projectSteamNews(90101, "808", { ...row, summary: capped + "x" })).not.toHaveProperty("summary");
+  expect(projectSteamNews(90101, "808", { ...row, source_url: source(90101, 809) })).toBeNull();
+});
+
+it("validates malformed inputs and distinguishes unknown catalog IDs", async () => {
+  const http = client("on");
+  for (const query of ["kind=PATCH", "kind=", "limit=0", "limit=101", "limit=1.5", "limit=01",
+    "cursor=", "cursor=malformed", "cursor=e30", "cursor=%2B", `cursor=${"c".repeat(161)}`]) {
+    expect((await http.fetch(`${route()}?${query}`, key())).status, query).toBe(400);
+  }
+  expect((await http.fetch("/v1/games/not-a-game/news", key())).status).toBe(400);
+  expect((await http.fetch(route(8), key())).status).toBe(404);
+});

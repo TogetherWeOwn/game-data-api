@@ -1,6 +1,6 @@
 import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
 import { billingManagementAvailable } from "../billing-portal";
-import { statusEnabled } from "../env";
+import { newsPaidReadEnabled, statusEnabled } from "../env";
 import { HttpError } from "../http";
 import { openApiDocument } from "../openapi";
 import type { BaseContext, Route } from "../routes";
@@ -36,7 +36,7 @@ const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Respo
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
   get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env))),
-  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
+  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
   get("/sdk/:revision/:file", sdkDownload),

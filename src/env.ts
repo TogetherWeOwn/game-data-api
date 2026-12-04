@@ -22,6 +22,8 @@ export interface WorkerEnv {
   STEAM_NEWS_QUEUE?: Queue;
   /** "canary" admits at most 25 mapped Steam apps. Anything else disables collection. */
   STEAM_NEWS?: string;
+  /** Paid official news history is exposed only when this switch is on. */
+  NEWS_PAID_READ?: "on" | "off";
   /** Optional classification of eligible official posts only. */
   STEAM_NEWS_AI?: string;
   PUBLISHER_NEWS?: string;
@@ -79,10 +81,20 @@ export interface WorkerEnv {
   SIGNUP_DELIVERY?: "email" | "response";
   /** Secret: signs ingest work tickets. Worker only; collectors never hold it. */
   INGEST_TICKET_SECRET?: string;
+  /** Battle.net collector runs only with the explicit opt-in and both ingest credentials. */
+  BATTLENET_INGEST?: "on" | "off";
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
   [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
 }
 
 export function statusEnabled(env: WorkerEnv): boolean {
   return env.KEY_ENV !== "live" || env.PUBLIC_STATUS === "on";
+}
+
+export function newsPaidReadEnabled(env: WorkerEnv): boolean {
+  return env.NEWS_PAID_READ === "on";
+}
+
+export function battleNetIngestEnabled(env: WorkerEnv): boolean {
+  return env.BATTLENET_INGEST === "on" && Boolean(env.INGEST_KEY_BATTLENET && env.INGEST_TICKET_SECRET);
 }

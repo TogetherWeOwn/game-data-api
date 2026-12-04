@@ -2,6 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
+import type { WorkerEnv } from "../src/env";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingMessages } from "../src/prices/listing";
@@ -12,7 +13,7 @@ import homeUs from "./fixtures/battlenet/home.us.rsc?raw";
 
 const t0 = Date.parse("2026-12-03T12:00:00Z");
 const collectorKey = "test-collector-key";
-const ingestEnv = { ...env, INGEST_KEY_BATTLENET: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
+const ingestEnv: WorkerEnv = { ...env, BATTLENET_INGEST: "on", INGEST_KEY_BATTLENET: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
@@ -28,12 +29,12 @@ beforeEach(async () => {
 });
 
 let clock = 0;
-async function ingest(body: unknown, at = t0) {
+async function ingest(body: unknown, at = t0, bindings = ingestEnv) {
   const text = JSON.stringify(body);
   const signedAt = at + (clock += 1);
   const headers = { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": await signIngest(collectorKey, signedAt, "battlenet", text) };
   const request = new Request("https://game-data-api.test/v1/ingest/battlenet", { method: "POST", headers, body: text });
-  const response = await handleIngest(request, ingestEnv as typeof ingestEnv, "battlenet", at);
+  const response = await handleIngest(request, bindings, "battlenet", at);
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
@@ -41,6 +42,13 @@ type Ticketed = { ticket: string; entry: { key: string; url: string } };
 type Work = { canary: { ticket: string } | null; pages: Ticketed[] };
 
 describe("Battle.net through the signed home-line ingest", () => {
+  it.each([undefined, "off"] as const)("refuses signed collector work with activation %s", async (flag) => {
+    const reply = await ingest({ type: "due" }, t0, { ...ingestEnv, BATTLENET_INGEST: flag });
+    expect(reply.status).toBe(503);
+    expect(reply.body).toMatchObject({ error: { code: "ingest_disabled" } });
+    expect(await env.DATA.head("ingest/outstanding-canary/battlenet.json")).toBeNull();
+  });
+
   it("is a home-line store the Worker never fetches itself", async () => {
     expect((await dueListingMessages(env, bnetAdapter, t0)).messages).toEqual([]);
   });

@@ -51,13 +51,14 @@ import {
   type BillingConfig,
   type StripeEvent,
 } from "./billing";
-import { statusEnabled, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, newsPaidReadEnabled, statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId, sha256Hex } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
+import { gameNewsRoute } from "./news/routes";
 import { newsTakedownRoutes } from "./news/takedowns";
 import { publisherTakedownRoutes } from "./news/publisher-takedowns";
 import { openApiDocument } from "./openapi";
@@ -148,7 +149,10 @@ async function health(c: BaseContext): Promise<Response> {
       cachedPriceHealth(c.env, Date.now()),
       billingHealth(c.env),
     ]);
-    return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing });
+    return json({
+      version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing,
+      battlenetIngestEnabled: battleNetIngestEnabled(c.env),
+    });
   } catch (error) {
     if (isD1BusyError(error)) throw error;
     return errorResponse(503, "database_unavailable", "Database health check failed", {}, c.requestId, c.url.origin + apiErrorDoc("database_unavailable"));
@@ -629,10 +633,11 @@ export const routes: Route[] = [
   ...priceAlertRoutes,
   ...mappingRoutes,
   ...globalRoutes,
+  gameNewsRoute,
   ...exportRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
-  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
+  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env))) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   funnelRoute,
   ...publisherTakedownRoutes,

@@ -90,6 +90,12 @@ if [[ "$env_name" != production && -n "${CF_STATUS_LOGS_TOKEN:-}" ]]; then
   echo '::error::The account-wide status logs credential is production-only'; exit 1
 fi
 [[ -n "${CF_STATUS_LOGS_TOKEN:-}" ]] && public_status=on
+battlenet_ingest=off
+if [[ "${BATTLENET_INGEST:-}" == on ]]; then
+  : "${INGEST_KEY_BATTLENET:?Battle.net ingest requires its collector key}"
+  : "${INGEST_TICKET_SECRET:?Battle.net ingest requires the ingest ticket secret}"
+  battlenet_ingest=on
+fi
 
 umask 077
 secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
@@ -126,4 +132,4 @@ done
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "STEAM_NEWS:${STEAM_NEWS:-off}"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "STEAM_NEWS:${STEAM_NEWS:-off}" --var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}"
