@@ -2,7 +2,7 @@ import { igdbAttribution } from "../catalog/attribution";
 import type { WorkerEnv } from "../env";
 import { adapterFor } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
-import { readCurrentPrices, type ProductPrice } from "../prices/read";
+import { currentPricesRead, type ProductPrice } from "../prices/read";
 import { storeName } from "./stores";
 
 export interface Listing {
@@ -14,9 +14,12 @@ export interface Listing {
 
 const listingKey = (store: string, productId: string) => `${store}\u0000${productId}`;
 
+/** Statements per readOffers batch (a store's read is never split, so one may exceed it). */
+const BATCH_STATEMENTS = 32;
+
 /**
- * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: one
- * readCurrentPrices batch per store, run in parallel. Products of stores without a price adapter,
+ * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: the
+ * stores' readCurrentPrices statements packed into as few D1 batches as BATCH_STATEMENTS allows. Products of stores without a price adapter,
  * ids the adapter would reject and stores that do not price the region are skipped. Per store,
  * the regions read are `region`, else the listings' own regions, else all the store prices.
  */
@@ -42,14 +45,33 @@ export async function readOffers(
     if (region === null && listing.region !== undefined) entry.pairs?.push([listing.productId, listing.region]);
     else entry.pairs = null;
   }
-  const perStore = await Promise.all(
-    [...byStore].map(async ([store, { ids, regions, pairs }]) => {
-      const adapter = adapterFor(store)!;
-      return [store, await readCurrentPrices(env, adapter, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const;
-    }),
-  );
+  const reads = [...byStore].map(([store, { ids, regions, pairs }]) =>
+    [store, currentPricesRead(env, adapterFor(store)!, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const);
+  // Stores share a batch up to BATCH_STATEMENTS statements: one D1 round trip for a usual page
+  // instead of one queued request per store, while a game with many listings (history across
+  // every region) still splits into batches that each stay well inside D1's time limit.
+  const groups: (typeof reads)[] = [];
+  let size = Infinity;
+  for (const entry of reads) {
+    if (size + entry[1].statements.length > BATCH_STATEMENTS) {
+      groups.push([]);
+      size = 0;
+    }
+    groups.at(-1)!.push(entry);
+    size += entry[1].statements.length;
+  }
+  const parsed = await Promise.all(groups.map(async (group) => {
+    const results = await env.DB.batch(group.flatMap(([, read]) => read.statements));
+    let offset = 0;
+    return group.map(([store, read]) => {
+      const prices = read.parse(results.slice(offset, offset + read.statements.length));
+      offset += read.statements.length;
+      return [store, prices] as const;
+    });
+  }));
+  // Filled in store order, whichever batch finished first.
   const offers = new Map<string, ProductPrice[]>();
-  for (const [store, prices] of perStore) {
+  for (const [store, prices] of parsed.flat()) {
     for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
   }
   return offers;

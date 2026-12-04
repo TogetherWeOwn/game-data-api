@@ -164,6 +164,12 @@ const HISTORY_IDS_PER_STATEMENT = 10;
 /** Per (product, region), the earliest changes from the lookback start that a read keeps. */
 const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
 
+/** The statements of one store's current-price read, and how to turn their results into prices. */
+export interface CurrentPricesRead {
+  statements: D1PreparedStatement[];
+  parse(results: readonly D1Result[]): Map<string, ProductPrice[]>;
+}
+
 /**
  * Current prices with freshness, lows and provenance for up to BATCH_IDS_MAX products, keyed by
  * product id (absent when nothing is tracked in the requested regions). One D1 batch (one round
@@ -173,7 +179,16 @@ const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
  * how long its price had run), capped at PAIR_HISTORY_LIMIT rows in SQL. All-time low and
  * first-seen live on the current row.
  */
-export async function readCurrentPrices(
+export async function readCurrentPrices(...args: Parameters<typeof currentPricesRead>): Promise<Map<string, ProductPrice[]>> {
+  const read = currentPricesRead(...args);
+  return read.parse(await args[0].DB.batch(read.statements));
+}
+
+/**
+ * readCurrentPrices as statements, so reads of several stores can share one D1 batch: D1 runs a
+ * database's requests one at a time, so parallel per-store batches queue behind each other.
+ */
+export function currentPricesRead(
   env: WorkerEnv,
   adapter: StoreAdapter,
   productIds: string[],
@@ -184,7 +199,7 @@ export async function readCurrentPrices(
   pairs?: readonly (readonly [string, string])[],
   /** False: no history reads, so 12- and 3-month lows are null (bounded cost for batch lookups). */
   windows = true,
-): Promise<Map<string, ProductPrice[]>> {
+): CurrentPricesRead {
   const regionList = JSON.stringify(regions);
   // With exact pairs the rows are looked up by (product_id, region) from the pair list itself, so
   // a page of deals never walks the ids x regions cross product.
@@ -239,7 +254,7 @@ export async function readCurrentPrices(
   for (let index = 0; index < productIds.length; index += HISTORY_IDS_PER_STATEMENT) {
     historyChunks.push(productIds.slice(index, index + HISTORY_IDS_PER_STATEMENT));
   }
-  const [current, checks, ...histories] = await env.DB.batch([
+  const statements = [
     env.DB
       .prepare(
         `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable FROM price_current c
@@ -269,7 +284,20 @@ export async function readCurrentPrices(
           )
           .bind(adapter.store, regionList),
     ...(windows ? historyChunks : []).map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart, ...pairsFor(chunk))),
-  ]);
+  ];
+  return { statements, parse: ([current, checks, ...histories]) => parseCurrentPrices(adapter, productIds, now, sellableOnly, windows, current, checks, histories) };
+}
+
+function parseCurrentPrices(
+  adapter: StoreAdapter,
+  productIds: readonly string[],
+  now: number,
+  sellableOnly: boolean,
+  windows: boolean,
+  current: D1Result,
+  checks: D1Result,
+  histories: readonly D1Result[],
+): Map<string, ProductPrice[]> {
   const historyByPair = new Map<string, HistoryPoint[]>();
   for (const result of histories) {
     for (const point of result.results as unknown as (HistoryPoint & { product_id: string; region: string })[]) {

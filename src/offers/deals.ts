@@ -1,7 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
-import { terminals } from "../stores/catalog-map";
+import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 import { offersFor, offerView, readOffers } from "./game";
 import { ALL_REGIONS } from "./stores";
 
@@ -154,19 +154,29 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
 
 /**
  * The catalog game of each chosen store product, keyed `store\0productId`: its mapping, then the
- * game its merge chain ends at (as GET /v1/games/{id}/prices resolves it). Unmapped: absent.
+ * game its merge chain ends at (as GET /v1/games/{id}/prices resolves it). Unmapped: absent. One
+ * statement (one D1 round trip): each distinct mapped game's merge chain is walked once, as in
+ * terminals().
  */
 async function catalogGames(db: D1Database, rows: readonly DealRow[]): Promise<Map<string, string>> {
   if (rows.length === 0) return new Map();
   const { results } = await db.prepare(
-    `SELECT x.provider, x.external_id, x.game_id FROM json_each(?1) AS k
-     JOIN game_external_ids AS x ON x.provider = k.value ->> 0 AND x.external_id = k.value ->> 1`,
+    `WITH RECURSIVE
+       mapped AS MATERIALIZED (
+         SELECT DISTINCT x.provider, x.external_id, x.game_id FROM json_each(?1) AS k
+         CROSS JOIN game_external_ids AS x ON x.provider = k.value ->> 0 AND x.external_id = k.value ->> 1),
+       chain(start, id, hops) AS (
+         SELECT DISTINCT game_id, game_id, 0 FROM mapped
+         UNION ALL
+         SELECT chain.start, games.merged_into, chain.hops + 1
+           FROM chain JOIN games ON games.id = chain.id
+           WHERE games.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}),
+       ends AS MATERIALIZED (
+         SELECT chain.start, chain.id FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL)
+     SELECT mapped.provider, mapped.external_id, ends.id AS game_id
+       FROM mapped JOIN ends ON ends.start = mapped.game_id`,
   ).bind(JSON.stringify(rows.map((row) => [row.store, row.product_id]))).all<{ provider: string; external_id: string; game_id: string }>();
-  const ends = results.length === 0 ? new Map<string, string>() : await terminals(db, results.map((row) => row.game_id));
-  return new Map(results.flatMap((row) => {
-    const game = ends.get(row.game_id);
-    return game === undefined ? [] : [[`${row.provider}\u0000${row.external_id}`, game] as const];
-  }));
+  return new Map(results.map((row) => [`${row.provider}\u0000${row.external_id}`, row.game_id] as const));
 }
 
 export interface DealsFilter {

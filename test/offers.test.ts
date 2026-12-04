@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { call, createAccount, migrate } from "./helpers";
 import { HOUR_MS } from "../src/prices/engine";
 import { clearOfferCache } from "../src/offers/cache";
-import { dealsQuery } from "../src/offers/deals";
+import { dealsQuery, listDeals } from "../src/offers/deals";
 import { readCurrentPrices } from "../src/prices/read";
 import { resolveGames } from "../src/offers/game";
 import { STORE_NAMES } from "../src/offers/stores";
@@ -278,6 +278,29 @@ describe("GET /v1/deals", () => {
     expect(second.items.map((item) => [item.store, item.productId])).toEqual([["steam", "4100"]]);
     const last = await (await get(`/v1/deals?limit=1&cursor=${second.next}`)).json<{ items: Offer[]; next: string | null }>();
     expect(last).toMatchObject({ items: [], next: null });
+  });
+
+  it("reads a page across stores in three D1 requests: candidates, then one price batch and one mapping read", async () => {
+    let requests = 0;
+    const counted = <T extends object>(target: T): T => new Proxy(target, {
+      get(object, name) {
+        const value = Reflect.get(object, name) as unknown;
+        if (typeof value !== "function") return value;
+        if (name === "batch" || name === "all" || name === "first" || name === "run" || name === "raw") {
+          return (...args: unknown[]) => {
+            requests += 1;
+            return (value as (...a: unknown[]) => unknown).apply(object, args);
+          };
+        }
+        if (name === "prepare" || name === "bind") {
+          return (...args: unknown[]) => counted((value as (...a: unknown[]) => object).apply(object, args));
+        }
+        return (value as (...a: unknown[]) => unknown).bind(object);
+      },
+    });
+    const page = await listDeals({ ...env, DB: counted(env.DB) }, new URL("https://api.test/v1/deals"), Date.now());
+    expect(page.body.items.map((item) => [item.store, item.gameId])).toEqual([["gog", GAME], ["steam", GAME]]);
+    expect(requests).toBe(3);
   });
 
   it("filters by store, region, discount and price", async () => {
