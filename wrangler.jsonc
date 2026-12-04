@@ -13,7 +13,7 @@
     "traces": { "enabled": true, "head_sampling_rate": 0.1 }
   },
   "vars": { "BUILD_COMMIT": "local", "BILLING": "on", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_local_metering", "SIGNUP_DELIVERY": "response" },
-  "triggers": { "crons": ["7 * * * *"] },
+  "triggers": { "crons": ["7 * * * *", "*/5 * * * *"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "game-data-api-local" }
   ],
@@ -23,12 +23,14 @@
   "queues": {
     "producers": [
       { "binding": "REFRESH_QUEUE", "queue": "game-data-api-local-refresh" },
-      { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-local-alerts" }
+      { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-local-alerts" },
+      { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-local-news" }
     ],
     "consumers": [
       { "queue": "game-data-api-local-refresh", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
       { "queue": "game-data-api-local-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-local-altdlq" },
-      { "queue": "game-data-api-local-altdlq", "max_retries": 3 }
+      { "queue": "game-data-api-local-altdlq", "max_retries": 3 },
+      { "queue": "game-data-api-local-news", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2, "max_concurrency": 1 }
     ]
   },
   "analytics_engine_datasets": [
@@ -67,12 +69,14 @@
       "queues": {
         "producers": [
           { "binding": "REFRESH_QUEUE", "queue": "game-data-api-staging-refresh" },
-          { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-staging-alerts" }
+          { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-staging-alerts" },
+          { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-staging-news" }
         ],
         "consumers": [
           { "queue": "game-data-api-staging-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
           { "queue": "game-data-api-staging-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-staging-altdlq" },
-          { "queue": "game-data-api-staging-altdlq", "max_retries": 3 }
+          { "queue": "game-data-api-staging-altdlq", "max_retries": 3 },
+          { "queue": "game-data-api-staging-news", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2, "max_concurrency": 1 }
         ]
       },
       "analytics_engine_datasets": [
@@ -112,12 +116,14 @@
       "queues": {
         "producers": [
           { "binding": "REFRESH_QUEUE", "queue": "game-data-api-production-refresh" },
-          { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-production-alerts" }
+          { "binding": "PRICE_ALERT_QUEUE", "queue": "game-data-api-production-alerts" },
+          { "binding": "STEAM_NEWS_QUEUE", "queue": "game-data-api-production-news" }
         ],
         "consumers": [
           { "queue": "game-data-api-production-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 },
           { "queue": "game-data-api-production-alerts", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 3, "max_concurrency": 2, "dead_letter_queue": "game-data-api-production-altdlq" },
-          { "queue": "game-data-api-production-altdlq", "max_retries": 3 }
+          { "queue": "game-data-api-production-altdlq", "max_retries": 3 },
+          { "queue": "game-data-api-production-news", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2, "max_concurrency": 1 }
         ]
       },
       "analytics_engine_datasets": [

@@ -5,11 +5,13 @@ import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import { snapshotMappingStatus } from "./catalog/mapstatus";
 import type { WorkerEnv } from "./env";
+import { escalateTakedowns } from "./news/takedowns";
 import { pruneExports } from "./exports/storage";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
+import { handleSteamNewsQueue, NEWS_CRON, scheduleSteamNews } from "./news/queue";
 import { Router } from "./routes";
 import { pruneSignupTokens } from "./signup";
 import { refreshEndpointStatus } from "./status/metrics";
@@ -30,6 +32,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["prices", () => runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
+    ["news_takedowns", () => escalateTakedowns(env.DB, scheduledTime)],
     ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
     ["global", () => scheduleGlobal(env, scheduledTime)],
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
@@ -67,10 +70,12 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
-    await runScheduled(env, controller.scheduledTime);
+    if (controller.cron === NEWS_CRON) await scheduleSteamNews(env, controller.scheduledTime);
+    else await runScheduled(env, controller.scheduledTime);
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {
-    await handleQueue(batch, env);
+    if (batch.queue?.endsWith("-news")) await handleSteamNewsQueue(batch, env);
+    else await handleQueue(batch, env);
   },
 } satisfies ExportedHandler<WorkerEnv>;
