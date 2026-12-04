@@ -151,7 +151,7 @@ export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean):
       <section aria-labelledby="plan-title" id="upgrade">
         <h2 id="plan-title">Plan</h2>
         ${checkoutOpen
-          ? html`<p id="upgrade-offer" hidden>Choose a monthly plan to continue to Stripe Checkout. ${planButtons()}</p>`
+          ? html`<p id="upgrade-offer" hidden>Choose a monthly plan to continue to Stripe Checkout. ${planButtons()} <span id="checkout-switch"></span></p>`
           : html`<p>Paid plans are not open for checkout here. <a href="/contact">Contact us</a>.</p>`}
         <p id="plan-manage" hidden>${billingAvailable
           ? html`<a class="button secondary" href="/dashboard/billing">Manage billing</a> Update your payment method or cancel at period end.`

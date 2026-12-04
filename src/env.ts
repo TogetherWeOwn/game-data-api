@@ -26,6 +26,8 @@ export interface WorkerEnv {
   IMAGE_LIMITER: RateLimit;
   IMAGE_MIRROR: DurableObjectNamespace<IgdbImageMirror>;
   BUILD_COMMIT: string;
+  /** SHA-256 of the public SDK release's checksum file, set by the deploy. */
+  SDK_RELEASE?: string;
   /** Public Cloudflare Web Analytics site token for this environment's hostname. */
   CF_WEB_ANALYTICS_TOKEN?: string;
   /** The deploy attempt (CI run id and attempt); scopes the Stripe webhook proof. */
