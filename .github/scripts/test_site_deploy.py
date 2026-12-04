@@ -16,6 +16,7 @@ RESOURCES = (
     ("refresh", "queues", "queue_name", "queue_id"),
     ("alerts", "queues", "queue_name", "queue_id"),
     ("altdlq", "queues", "queue_name", "queue_id"),
+    ("news", "queues", "queue_name", "queue_id"),
     ("kv", "storage/kv/namespaces", "title", "id"),
 )
 

@@ -9,6 +9,7 @@ import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
+import { handleSteamNewsQueue, NEWS_CRON, scheduleSteamNews } from "./news/queue";
 import { Router } from "./routes";
 import { pruneSignupTokens } from "./signup";
 import { refreshEndpointStatus } from "./status/metrics";
@@ -48,10 +49,12 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
-    await runScheduled(env, controller.scheduledTime);
+    if (controller.cron === NEWS_CRON) await scheduleSteamNews(env, controller.scheduledTime);
+    else await runScheduled(env, controller.scheduledTime);
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {
-    await handleQueue(batch, env);
+    if (batch.queue.endsWith("-news")) await handleSteamNewsQueue(batch, env);
+    else await handleQueue(batch, env);
   },
 } satisfies ExportedHandler<WorkerEnv>;
