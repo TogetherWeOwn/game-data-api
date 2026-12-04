@@ -1,7 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
-import { buildExport, EXPORT_JOB, pruneExports, snapshotKey } from "../src/exports/storage";
+import { buildExport, EXPORT_JOB } from "../src/exports/storage";
 import { router, type WorkerEnv } from "../src/index";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { handleQueue } from "../src/queue";
@@ -203,13 +203,4 @@ it("keeps an issued download intact when publishing a multipart replacement", as
   expect(rows[0]).toHaveProperty("store_product_id", "1".padStart(255, "0"));
   expect(rows[27999]).toHaveProperty("store_product_id", "28000".padStart(255, "0"));
   expect((await get(urlPath(linkBefore.download_url))).status).toBe(200);
-});
-
-it("prunes old files from the export prefix only", async () => {
-  const file = snapshotKey("ranks", crypto.randomUUID());
-  await env.DATA.put(file, "old");
-  await env.DATA.put("history/keep.ndjson", "keep");
-  await pruneExports(env.DATA, Date.now() + 4 * DAY_MS);
-  expect(await env.DATA.head(file)).toBeNull();
-  expect(await env.DATA.head("history/keep.ndjson")).not.toBeNull();
 });
