@@ -37,7 +37,7 @@ Inference dollars are estimates at the published Sol rates per million tokens of
 
 The snapshot contains staging health, read-only D1 counts for refresh and mapping, and grouped Cloudflare queue and Worker-error metrics. The Worker has no database connection. The Dynamic Worker receives only a read-only RPC binding over the frozen snapshot, with `globalOutbound: null`, 20 ms CPU, four subrequests, and a three-second wait deadline. Live smoke returned HTTP 401 unauthenticated, returned a staging data value when authorized, and rejected outbound `fetch` to the live staging health URL. [Setup PR](https://github.com/TogetherWeOwn/game-data-api/pull/146) · [Capture, deploy, and inventory](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47412475335)
 
-The snapshot was captured at 19:51:19 UTC on 2026-12-04 from staging build `87265dc2cf0095df30bb2d2ae00c52497c06b9cc`. The scored run ran from 19:54:28 to 19:56:15 UTC. Snapshot SHA-256 was `ed3d525d81a0519c4308bd52aee0c5903a5cdd7bb97849796cf3ce8e58156a29`.
+The snapshot was captured at 19:51:19 UTC on 2026-12-04 from staging build `87265dc2cf0095df30bb2d2ae00c52497c06b9cc`. Scoring started at 19:54:28 UTC and ended around 19:56:15 UTC based on the recorded task durations. Snapshot SHA-256 was `ed3d525d81a0519c4308bd52aee0c5903a5cdd7bb97849796cf3ce8e58156a29`.
 
 ## Cloudflare usage
 
@@ -49,14 +49,15 @@ The trial created **11 unique Dynamic Workers**, one for each of the ten measure
 | RPC | 12 | 37.937 ms | 2.230 ms |
 | Total attributed to trial script | 25 | 48.856 ms | 23.185 ms |
 
-Cloudflare's script-scoped `startupCpuTimeUs` is reported separately from `cpuTimeUs`. The script totals include the loader and its RPC entrypoint. The API does not expose a sandbox-only startup subtotal by owner script. At published overage rates, the trial's 11 Worker creations cost **$0.022** and the 11 sandbox requests add **$0.0000033**. The attributed startup and execution CPU corresponds to about **$0.00000144** at Standard rates. The estimate excludes any effect of the account's included allowances. [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)
+The metrics came from a local `capture.mjs metrics` run with explicit start and end times and the staging read-only analytics credential. Cloudflare reports script-scoped `startupCpuTimeUs` separately from `cpuTimeUs`. The script totals include the loader and its RPC entrypoint. The API does not expose a sandbox-only startup subtotal by owner script. At published overage rates, the trial's 11 Worker creations cost **$0.022** and the 11 sandbox requests add **$0.0000033**. The attributed startup and execution CPU corresponds to about **$0.00000144** at Standard rates. The estimate excludes any effect of the account's included allowances. [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)
 
 ## Cleanup proof
 
-Cloudflare deleted the trial Worker at 19:59:00 UTC on 2026-12-04. The workflow re-listed resources with the trial prefix, and the workers.dev route returned HTTP 404 afterward. The local bearer token was deleted. [Cleanup run and Cloudflare inventory](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47413475390)
+Cloudflare deleted the trial Worker at 19:59:00 UTC on 2026-12-04. The workflow re-listed resources with the trial prefix. [Cleanup run and Cloudflare inventory](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47413475390)
 
 ```text
 DELETE workers/scripts/ts-gda-codemode: HTTP 200
 {"workers": [], "d1": [], "secrets": {}, "custom_domains": []}
-workers.dev after cleanup: HTTP 404
 ```
+
+A separate local check received HTTP 404 from the workers.dev route after deletion. The local bearer token was deleted.
