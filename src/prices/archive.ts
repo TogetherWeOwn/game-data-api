@@ -43,7 +43,7 @@ interface ArchiveTotals {
 const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
 
 /** Reuse durable proof from the old layout, including an export interrupted between marker writes. */
-async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<string | null> {
+export async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<string | null> {
   const marker = await bucket.get(legacyArchiveMarkerKey(store, day));
   if (marker === null) return null;
   const body = await marker.text();
@@ -51,20 +51,14 @@ async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string
   return body;
 }
 
-export async function archiveComplete(
+export async function checkArchiveMarker(
   bucket: R2Bucket, store: string, day: string, markers: ReadonlySet<string> | null,
-): Promise<boolean> {
+): Promise<"indexed" | "legacy" | "missing"> {
   const key = archiveMarkerKey(store, day);
-  if (markers !== null) {
-    if (markers.has(key)) return true;
-    try {
-      return (await promoteArchiveMarker(bucket, store, day)) !== null;
-    } catch {
-      console.error({ event: "price_archive_promotion_failed", store, day });
-    }
-  }
-  // The individual markers still prove completion when LIST or promotion is unavailable.
-  return (await bucket.head(legacyArchiveMarkerKey(store, day))) !== null || (await bucket.head(key)) !== null;
+  if (markers?.has(key)) return "indexed";
+  if (await bucket.head(legacyArchiveMarkerKey(store, day))) return "legacy";
+  // Without a LIST, the individual markers still prove completion.
+  return markers === null && await bucket.head(key) ? "indexed" : "missing";
 }
 
 interface DailyConfirmation {
