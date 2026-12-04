@@ -24,6 +24,7 @@ export const router = new Router(routes);
  * others' queue sends short; the failures are reported together once all have settled.
  */
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
+  const started = performance.now();
   const jobs = [
     ["prices", () => runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
@@ -36,9 +37,24 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
     ["export_prune", () => pruneExports(env.DATA, scheduledTime)],
   ] as const;
-  const outcomes = await Promise.allSettled(jobs.map(([, run]) => run()));
-  // Only job names leave this handler: exception text can carry fragments of stored or upstream data.
-  const failed = outcomes.flatMap((outcome, index) => outcome.status === "rejected" ? [jobs[index][0]] : []);
+  const timings = await Promise.all(jobs.map(async ([name, run]) => {
+    const jobStarted = performance.now();
+    let outcome: "fulfilled" | "rejected" = "fulfilled";
+    try {
+      await run();
+    } catch {
+      // Exception text can carry stored or upstream data. Report only the outcome.
+      outcome = "rejected";
+    }
+    return [name, { elapsed_ms: performance.now() - jobStarted, outcome }] as const;
+  }));
+  console.info({
+    event: "cron_jobs_timing",
+    scheduled_time_ms: scheduledTime,
+    elapsed_ms: performance.now() - started,
+    jobs: Object.fromEntries(timings),
+  });
+  const failed = timings.flatMap(([name, timing]) => timing.outcome === "rejected" ? [name] : []);
   if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
 }
 

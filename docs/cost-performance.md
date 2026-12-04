@@ -22,6 +22,36 @@ what was measured, what changed (with before and after numbers) and the next can
   by database. Pin join order (`CROSS JOIN`, `INDEXED BY`) where it matters and assert the plan in
   a test.
 
+### Scheduled job wall time
+
+Each cron that reaches the end of the handler emits one `cron_jobs_timing` event after all
+jobs settle. It includes the scheduled UTC timestamp and each job's elapsed milliseconds
+and outcome. Use the existing Workers Logs and Analytics read credentials to report a
+half-open UTC interval. For the first production readout, use midnight to midnight on the
+first UTC day wholly covered by the deployment. Allow time for data ingestion and run
+within the Workers Logs retention window.
+
+```sh
+node --env-file=/home/ubuntu/secure-drop/t3-trace-workers-observability-read.env \
+  --env-file=/home/ubuntu/secure-drop/cf-game-data-api-production-analytics-ro.env \
+  scripts/cron-timings.mjs game-data-api-production FROM_UTC TO_UTC
+```
+
+Supply both bound timestamps as `YYYY-MM-DDTHH:mm:ssZ`. The output gives nearest-rank
+p50/p95 and retained sample counts per job, including rejections. Compare the highest p95
+with the count of invocations in which the job took the longest or tied, since jobs run
+concurrently. Workers' JavaScript timers advance on I/O, so the per-job clock captures
+elapsed time observed at I/O boundaries. Use the Analytics wall p50/p95 and invocation
+count for the whole Worker. Its CPU percentiles describe the full invocation. If the
+retained summary count differs from the invocation count, report the gap. A runtime stop
+can prevent the summary from being emitted.
+
+Logging overhead is one extra Workers Logs event per summary, with no added binding
+operations. The report counts those events and measures their JSON payload bytes before
+Cloudflare's metadata and storage encoding. For a full day, record coverage against the
+24 expected hourly ticks, each job's p50/p95 and sample count, whole-invocation wall
+p50/p95, and the name and p95 of the slowest job in this document.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)
