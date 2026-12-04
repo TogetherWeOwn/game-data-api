@@ -16,8 +16,11 @@ what was measured, what changed (with before and after numbers) and the next can
 - **Latency:** sequential `curl` from the ops server (Cloudflare colo CDG), 1 request a second,
   time to first byte. Staging keyed routes use a free-plan `gda_test_` key made through the
   staging self-serve page for this purpose; production is measured on public routes only.
-- **Rows read by a query, locally:** Miniflare's D1 reports `meta.rows_read` and, like D1, has no
-  ANALYZE statistics, so it reproduces D1's query plans. See the tests named below.
+- **Rows read by a query, locally:** Miniflare's D1 reports `meta.rows_read`. A freshly migrated
+  test database has no ANALYZE statistics (`sqlite_stat1`), which reproduced the plans seen on
+  staging; D1 can gather statistics (`PRAGMA optimize`), so a plan that depends on them can differ
+  by database. Pin join order (`CROSS JOIN`, `INDEXED BY`) where it matters and assert the plan in
+  a test.
 
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
@@ -98,7 +101,7 @@ background jobs as they are (they scale with catalog and store count, not traffi
 | Worker CPU | ~5 M ms | ~14 M ms | included |
 | D1 rows read, steady | ~50 M | ~60 M | included |
 | D1 rows written, steady | ~3.4 M | ~3.5 M | included |
-| D1 rows read, reseller linking (before fix) | 2.9 B per run | same | **~$63/month per environment if it runs daily** (88 B rows) |
+| D1 rows read, reseller linking (before fix) | 2.9 B per run | same | **~$151/month for both environments if it runs daily** (2 × 88 B rows against the account's one 25 B allowance; ~$63 for one environment alone) |
 | Queue operations, R2, Durable Objects | < 0.2 M each | < 0.5 M each | included |
 
 Before this pass the only line that leaves the included amounts is the reseller linking scan, and
@@ -108,8 +111,8 @@ traffic stay inside the $5 base plan.
 
 ### Fixes
 
-1. **Reseller id lookup: one primary-key seek per id** (`src/stores/catalog-map.ts`). D1 keeps no
-   ANALYZE statistics, so for `json_each(?) JOIN game_external_ids ON provider = 'steam' AND
+1. **Reseller id lookup: one primary-key seek per id** (`src/stores/catalog-map.ts`). Without
+   statistics for the table (the staging rows read show the plan in use), for `json_each(?) JOIN game_external_ids ON provider = 'steam' AND
    external_id = keys.value` SQLite chose to walk every row of the provider (the literal prefix of
    the primary key) and rescan the key list for each. `CROSS JOIN` fixes the loop order.
    - Before → after, local D1 (5,010 Steam ids, 500 keys): **2,511,012 → 500 rows read**, 91 ms →
@@ -117,16 +120,18 @@ traffic stay inside the $5 base plan.
      batch.
    - Guard: `test/stores/catalog-map.test.ts` asserts the plan (`SEARCH ids USING PRIMARY KEY
      (provider=? AND external_id=?)`) and that rows read stay ≤ 2 per key.
-2. **Per-game offers: one D1 batch for every store** (`src/offers/game.ts`, `src/prices/read.ts`).
+2. **Per-game offers: stores share D1 batches** (`src/offers/game.ts`, `src/prices/read.ts`).
    `readOffers` sent one D1 batch per store in parallel, and D1 runs a database's requests one at
    a time, so they queued. `readCurrentPrices` is now built from `currentPricesRead` (statements
-   plus a parser), and `readOffers` sends every store's statements as one batch. Serves
+   plus a parser), and `readOffers` packs the stores' statements into batches of up to 32 (a
+   store's read is never split), so a deals page is one batch and a game with many listings
+   across every region still splits into batches that stay well inside D1's time limit. Serves
    `/v1/deals`, `GET /v1/games/{id}/prices` and `POST /v1/games/prices`.
    - Before → after: D1 requests for prices on a deals page = number of stores (7 on staging's
      `limit=50` page) → 1.
 3. **Deals catalog mapping in one statement** (`src/offers/deals.ts`). The mapping read and the
    merge-chain walk (`terminals`) were two sequential round trips; they are one recursive
-   statement now, also with `CROSS JOIN` order.
+   statement now, also with `CROSS JOIN` order, walking each distinct mapped game's chain once.
    - Before → after (fixes 2 and 3 together): D1 requests per deals page 1 + stores + 2 → 3, and
      sequential round trips 3 → 2. Test: `test/offers.test.ts` "reads a page across stores in
      three D1 requests" (5 before on its two-store page).

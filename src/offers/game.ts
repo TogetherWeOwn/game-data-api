@@ -14,9 +14,12 @@ export interface Listing {
 
 const listingKey = (store: string, productId: string) => `${store}\u0000${productId}`;
 
+/** Statements per readOffers batch (a store's read is never split, so one may exceed it). */
+const BATCH_STATEMENTS = 32;
+
 /**
- * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: every
- * store's readCurrentPrices statements in one D1 batch. Products of stores without a price adapter,
+ * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: the
+ * stores' readCurrentPrices statements packed into as few D1 batches as BATCH_STATEMENTS allows. Products of stores without a price adapter,
  * ids the adapter would reject and stores that do not price the region are skipped. Per store,
  * the regions read are `region`, else the listings' own regions, else all the store prices.
  */
@@ -44,16 +47,29 @@ export async function readOffers(
   }
   const reads = [...byStore].map(([store, { ids, regions, pairs }]) =>
     [store, currentPricesRead(env, adapterFor(store)!, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const);
-  const offers = new Map<string, ProductPrice[]>();
-  if (reads.length === 0) return offers;
-  // One batch for every store: one D1 round trip instead of one queued request per store.
-  const results = await env.DB.batch(reads.flatMap(([, read]) => read.statements));
-  let offset = 0;
-  for (const [store, read] of reads) {
-    const prices = read.parse(results.slice(offset, offset + read.statements.length));
-    offset += read.statements.length;
-    for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
+  // Stores share a batch up to BATCH_STATEMENTS statements: one D1 round trip for a usual page
+  // instead of one queued request per store, while a game with many listings (history across
+  // every region) still splits into batches that each stay well inside D1's time limit.
+  const groups: (typeof reads)[] = [];
+  let size = Infinity;
+  for (const entry of reads) {
+    if (size + entry[1].statements.length > BATCH_STATEMENTS) {
+      groups.push([]);
+      size = 0;
+    }
+    groups.at(-1)!.push(entry);
+    size += entry[1].statements.length;
   }
+  const offers = new Map<string, ProductPrice[]>();
+  await Promise.all(groups.map(async (group) => {
+    const results = await env.DB.batch(group.flatMap(([, read]) => read.statements));
+    let offset = 0;
+    for (const [store, read] of group) {
+      const prices = read.parse(results.slice(offset, offset + read.statements.length));
+      offset += read.statements.length;
+      for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
+    }
+  }));
   return offers;
 }
 
