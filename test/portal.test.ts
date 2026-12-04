@@ -672,6 +672,9 @@ describe("Stripe live switch and display prices", () => {
     const response = await call("/v1/billing/webhook", { method: "POST", body: expired, headers: { "Stripe-Signature": signed } }, fresh);
     expect(await response.json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
     expect(await health()).toEqual({ mode: "test", webhook: "verified" });
+    // The proof is per deployed commit: a new deploy starts closed again.
+    const next = { ...fresh, BUILD_COMMIT: "next-commit" };
+    expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toEqual({ mode: "test", webhook: "unverified" });
     expect(((await (await call("/v1/health", undefined, { STRIPE_SECRET_KEY: undefined })).json()) as { billing: unknown }).billing).toEqual({ mode: "off" });
   });
 

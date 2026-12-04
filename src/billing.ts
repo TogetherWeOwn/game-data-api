@@ -339,8 +339,8 @@ export async function fetchSubscription(
 }
 
 /**
- * Cancels a subscription at once, so it never charges. Done when Stripe shows it ended,
- * including when it already had; anything else is a 502 so Stripe retries the event.
+ * Cancels a subscription at once, so it never charges. Done when Stripe shows it canceled
+ * or expired, including when it already was; anything else is a 502 so Stripe retries.
  */
 export async function cancelSubscription(config: BillingConfig, subscriptionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<void> {
   if (!/^sub_[A-Za-z0-9]+$/.test(subscriptionId)) {
@@ -356,8 +356,9 @@ export async function cancelSubscription(config: BillingConfig, subscriptionId: 
   } catch {
     // Settled by the read below either way.
   }
+  // Only states Stripe never leaves count: `unpaid` can still be paid and reactivate.
   const subscription = await fetchSubscription(config, subscriptionId, fetcher);
-  if (!ENDED_STATUSES.has(subscription.status)) {
+  if (subscription.status !== "canceled" && subscription.status !== "incomplete_expired") {
     throw new HttpError(502, "billing_upstream_error", "The payment provider did not cancel the subscription");
   }
 }
@@ -365,11 +366,12 @@ export async function cancelSubscription(config: BillingConfig, subscriptionId: 
 /**
  * The `billing_events` row recording that a Stripe event verified under this webhook secret
  * (and this environment's mode). Checkout opens only once it exists: a webhook secret that
- * is not the endpoint's signing secret would take payments it can never fulfil. CI makes
- * Stripe send one event after each deploy (scripts/ci-stripe-proof.sh).
+ * is not the endpoint's signing secret would take payments it can never fulfil. The proof
+ * is per deployed commit, so every deploy proves delivery afresh: CI makes Stripe send one
+ * event after each deploy (scripts/ci-stripe-proof.sh).
  */
-export async function webhookProofId(webhookSecret: string): Promise<string> {
-  return `webhook-proof:${(await sha256Hex(`game-data-api webhook proof ${webhookSecret}`)).slice(0, 32)}`;
+export async function webhookProofId(webhookSecret: string, commit = "local"): Promise<string> {
+  return `webhook-proof:${(await sha256Hex(`game-data-api webhook proof ${commit} ${webhookSecret}`)).slice(0, 32)}`;
 }
 
 /**

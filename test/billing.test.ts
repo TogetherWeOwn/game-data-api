@@ -364,32 +364,60 @@ describe("POST /v1/billing/webhook", () => {
     expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: false, reason: "not_current_subscription" });
     expect(await (await sendEvent(completed(sessionId, customer, subscription))).json()).toEqual({ received: true, applied: true });
     expect(await account(created.accountId)).toMatchObject({ plan: "starter", billing: { customerLinked: true, subscriptionActive: true } });
-    // An unknown price still grants the plan this session sold, and later events find the account.
+    // A price that maps to no plan changes nothing; later events still find the account.
     subscriptions.set(subscription, { customer, status: "active", price: "price_unknown" });
-    expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toMatchObject({ received: true });
+    expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: false, reason: "no_access_change" });
+    expect((await account(created.accountId)).plan).toBe("starter");
     subscriptions.set(subscription, { customer, status: "canceled", price: "price_unknown" });
     expect(await (await sendEvent(subEvent("customer.subscription.deleted", subscription))).json()).toEqual({ received: true, applied: true });
     expect(await account(created.accountId)).toMatchObject({ plan: "free", billing: { subscriptionActive: false } });
   });
 
-  it("an older Stripe read that commits after a newer one never restores the stale plan", async () => {
+  it("a write that raced a parallel event reads Stripe again, so the stale plan never lands", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_test_starter");
     await sendEvent(completed(await session(created.accountId, "starter"), customer, subscription));
-    // A parallel event's read of Starter started later than the one below and committed
-    // first (its stamp is in the future relative to this test's read).
-    const newer = Date.now() + 60_000;
-    await env.DB.prepare("UPDATE accounts SET billing_event_at = ? WHERE id = ?").bind(newer, created.accountId).run();
-    // This event's read sees Pro (now stale) and must not overwrite the newer state.
     subscriptions.set(subscription, { customer, status: "active", price: "price_test_pro" });
-    expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: false });
+    // This event reads Pro; before it writes, a parallel event reads the newer Starter and
+    // commits (the revision moves on).
+    const realFake = stripeHttp.fetch;
+    let reads = 0;
+    stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = await (await realFake(input, init)).text();
+      if (++reads === 1) {
+        subscriptions.set(subscription, { customer, status: "active", price: "price_test_starter" });
+        await env.DB.prepare("UPDATE accounts SET plan = 'starter', revision = revision + 1 WHERE id = ?").bind(created.accountId).run();
+      }
+      return new Response(body, { headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: true });
+    } finally {
+      stripeHttp.fetch = realFake;
+    }
+    expect(reads).toBe(2);
     expect((await account(created.accountId)).plan).toBe("starter");
-    // Reads that start after the last applied one go through.
-    await env.DB.prepare("UPDATE accounts SET billing_event_at = ? WHERE id = ?").bind(Date.now() - 1, created.accountId).run();
+  });
+
+  it("links a paid Checkout whose current price maps to no plan, without granting a paid plan", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_unrelated");
+    expect(await (await sendEvent(completed(await session(created.accountId, "business"), customer, subscription))).json()).toEqual({ received: true, applied: true });
+    expect(await account(created.accountId)).toMatchObject({ plan: "free", billing: { customerLinked: true, subscriptionActive: true } });
+    // Once the price maps, the plan follows; later events find the account.
+    subscriptions.set(subscription, { customer, status: "active", price: "price_test_pro" });
     expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: true });
     expect((await account(created.accountId)).plan).toBe("pro");
-    const stamp = await env.DB.prepare("SELECT billing_event_at FROM accounts WHERE id = ?").bind(created.accountId).first<number>("billing_event_at");
-    expect(stamp).toBeGreaterThan(1_000_000_000_000);
+  });
+
+  it("a failed delayed payment that Stripe already collected on retry fulfils the session instead of canceling", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    const failed = evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", customer, subscription });
+    expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: true });
+    expect(subscriptions.get(subscription)?.status).toBe("active");
+    expect(await account(created.accountId)).toMatchObject({ plan: "starter", billing: { subscriptionActive: true } });
   });
 
   it("links each session once, and never to a different Stripe customer", async () => {

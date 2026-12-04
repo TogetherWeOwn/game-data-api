@@ -2,11 +2,11 @@
 # CI only, after a deploy: prove the Worker's STRIPE_WEBHOOK_SECRET is the signing secret of
 # this environment's Stripe webhook endpoint. A `whsec_` carries no endpoint or mode, so a
 # wrong one would let Checkout take payments whose webhooks the Worker then rejects. The
-# Worker keeps Checkout closed (503) until a Stripe event verifies under its secret
-# (`billing.webhook` in /v1/health); this makes Stripe send one, with no charge: it opens a
+# Worker keeps Checkout closed (503) after each deploy until a Stripe event verifies under
+# its secret (`billing.webhook` in /v1/health); this makes Stripe send one, with no charge: it opens a
 # Starter Checkout session and expires it at once, and Stripe delivers
-# `checkout.session.expired`. It also makes sure the endpoint is enabled and subscribed to
-# every event the Worker handles.
+# `checkout.session.expired`. On every deploy it also checks the endpoint is enabled and
+# subscribed to every event the Worker handles, and fails (never edits it) if not.
 #
 # Usage: scripts/ci-stripe-proof.sh <base-url>   (needs STRIPE_SECRET_KEY, STRIPE_PRICE_STARTER)
 set -euo pipefail
@@ -20,25 +20,18 @@ if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
 fi
 : "${STRIPE_PRICE_STARTER:?STRIPE_PRICE_STARTER is required with STRIPE_SECRET_KEY}"
 
-billing_state() { curl -sS --max-time 15 "$base/v1/health" | jq -r '.billing.webhook // .billing.mode // "missing"'; }
+billing_state() { curl -q -sS --max-time 15 "$base/v1/health" | jq -r '.billing.webhook // .billing.mode // "missing"'; }
 
-state="$(billing_state)"
-if [[ "$state" == verified ]]; then
-  echo "Stripe webhook secret already verified for this deployment's secret."
-  exit 0
-fi
-if [[ "$state" != unverified ]]; then
-  echo "::error::/v1/health reports billing '$state'; expected a Stripe mode with an unverified or verified webhook"
-  exit 1
-fi
-
-# The key goes to curl through a config file descriptor, never on the command line.
-stripe() { curl -sS --max-time 20 --fail-with-body --config <(printf 'user = "%s:"\n' "$STRIPE_SECRET_KEY") "$@"; }
+# The key goes to curl through a config file descriptor, never on the command line; -q
+# first so no runner-wide curl config (e.g. tracing) applies.
+stripe() { curl -q -sS --max-time 20 --fail-with-body --config <(printf 'user = "%s:"\n' "$STRIPE_SECRET_KEY") "$@"; }
 api=https://api.stripe.com/v1
 hook_url="$base/v1/billing/webhook"
 required=(checkout.session.completed checkout.session.async_payment_succeeded checkout.session.async_payment_failed
   checkout.session.expired customer.subscription.created customer.subscription.updated customer.subscription.deleted)
 
+# Checked on every deploy, even one already proven: a disabled endpoint or a dropped event
+# would leave Checkout taking payments that are never fulfilled. Never changed from here.
 endpoints="$(stripe "$api/webhook_endpoints?limit=100")"
 matches="$(jq --arg url "$hook_url" '[.data[] | select(.url == $url)]' <<<"$endpoints")"
 if [[ "$(jq length <<<"$matches")" -ne 1 ]]; then
@@ -55,11 +48,21 @@ if ! grep -qx '\*' <<<"$enabled"; then
   missing=()
   for event in "${required[@]}"; do grep -qxF "$event" <<<"$enabled" || missing+=("$event"); done
   if ((${#missing[@]})); then
-    form=()
-    while IFS= read -r event; do [[ -n "$event" ]] && form+=(--data-urlencode "enabled_events[]=$event"); done < <(printf '%s\n' "$enabled" "${missing[@]}" | sort -u)
-    stripe "$api/webhook_endpoints/$endpoint_id" "${form[@]}" > /dev/null
-    echo "::notice::Subscribed Stripe webhook endpoint $endpoint_id to ${missing[*]}"
+    echo "::error::Stripe webhook endpoint $endpoint_id is not subscribed to: ${missing[*]}. Add them in the Stripe dashboard and re-run this job."
+    exit 1
   fi
+fi
+
+# The proof is per deployed commit (see webhookProofId), so a re-run of the same deploy
+# may already be proven.
+state="$(billing_state)"
+if [[ "$state" == verified ]]; then
+  echo "Endpoint $endpoint_id checked; this deployment's webhook secret is already verified."
+  exit 0
+fi
+if [[ "$state" != unverified ]]; then
+  echo "::error::/v1/health reports billing '$state'; expected a Stripe mode with an unverified or verified webhook"
+  exit 1
 fi
 
 session="$(stripe "$api/checkout/sessions" \
