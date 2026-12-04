@@ -1,3 +1,4 @@
+import type { D1Reader } from "../env";
 import { isIgdbImageId } from "../images/model";
 import {
   externalKey, LISTING_LINKED_PROVIDERS, normalizeExternalId, searchName, titleSlug,
@@ -273,7 +274,7 @@ function decodeGame({ external_ids_json, ...game }: GameResult): CatalogGame {
   return { ...game, mappings: JSON.parse(external_ids_json) as ExternalId[] };
 }
 
-export async function getGame(db: D1Database, selector: Selector): Promise<CatalogGame | null> {
+export async function getGame(db: D1Reader, selector: Selector): Promise<CatalogGame | null> {
   let statement: D1PreparedStatement;
   if ("id" in selector) {
     statement = db.prepare(`
@@ -308,7 +309,7 @@ function afterPrefix(prefix: string): string | null {
   return null;
 }
 
-export async function searchGames(db: D1Database, query: string, limit: number): Promise<CatalogGame[]> {
+export async function searchGames(db: D1Reader, query: string, limit: number): Promise<CatalogGame[]> {
   const name = searchName(query);
   const prefix = name.replace(/[\\_%]/g, "\\$&") + "%";
   // Writers store normalized lowercase names. Explicit bounds seek the existing NOCASE index

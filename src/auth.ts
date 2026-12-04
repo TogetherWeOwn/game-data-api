@@ -178,8 +178,8 @@ export class KeyResolver {
 
 export function d1KeyLoader(db: D1Database): (keyId: string) => Promise<KeyRecord | null> {
   return async (keyId) => {
-    // Read-only and replica-friendly: the hot path never writes to D1.
-    const row = await db.withSession("first-unconstrained").prepare(KEY_LOOKUP_SQL).bind(keyId).first<KeyRow>();
+    // Load the latest key and account state whenever the isolate cache misses.
+    const row = await db.withSession("first-primary").prepare(KEY_LOOKUP_SQL).bind(keyId).first<KeyRow>();
     return row ? keyRecordFromRow(row) : null;
   };
 }
