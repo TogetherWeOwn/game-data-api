@@ -8,10 +8,9 @@ const PATH = "$workers.event.path";
 const STATUS = "$workers.event.response.status";
 const OUTCOME = "$workers.outcome";
 
-export interface EndpointMetrics {
+interface EndpointMetrics {
   method: string;
   path: string;
-  requests: number;
   uptime_pct: number | null;
   p95_latency_ms: number | null;
 }
@@ -21,6 +20,7 @@ interface Snapshot {
   end: number;
   endpoints: EndpointMetrics[];
 }
+const snapshots = new WeakMap<R2Bucket, { at: number; value: Snapshot | null }>();
 
 const filter = (key: string, operation: string, value: string | number) => ({
   key, operation, value, type: typeof value,
@@ -60,23 +60,27 @@ interface Calculation {
 }
 
 async function query(config: { account: string; token: string }, timeframe: { from: number; to: number },
-  filters: object[], latency: boolean, fetcher: typeof fetch) {
+  filters: object[], latency: boolean, deadline: number, fetcher: typeof fetch) {
   const calculations = [
     { operator: "count", alias: "requests" },
     ...(latency ? [{ operator: "p95", alias: "latency", key: "$workers.wallTimeMs", keyType: "number" }] : []),
   ];
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.account)}/workers/observability/telemetry/query`;
-  const request = () => fetcher(url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ queryId: "gda-public-status", dry: true, view: "calculations", chartType: "aggregate",
-      limit: 1, timeframe, parameters: { filters, calculations } }),
-    signal: AbortSignal.timeout(10_000),
-  });
+  const request = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("Status refresh exceeded its time budget");
+    return fetcher(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ queryId: "gda-public-status", dry: true, view: "calculations", chartType: "aggregate",
+        limit: 1, timeframe, parameters: { filters, calculations } }),
+      signal: AbortSignal.timeout(Math.min(10_000, remaining)),
+    });
+  };
   let response = await request();
   for (let retry = 0; response.status === 429 && retry < 2; retry += 1) {
     const seconds = Number(response.headers.get("Retry-After"));
-    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) break;
+    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60 || Date.now() + seconds * 1000 >= deadline) break;
     await response.body?.cancel();
     await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
     response = await request();
@@ -102,25 +106,30 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
   if (Number(previous?.customMetadata?.end ?? 0) >= end) return;
   const start = end - 24 * HOUR;
   const timeframe = { from: start, to: end };
+  const deadline = Date.now() + 5 * 60_000;
   const base = [
     filter("$metadata.service", "eq", `game-data-api-${match[1]}`),
     filter("$metadata.type", "eq", "cf-worker-event"),
     filter("$workers.eventType", "eq", "fetch"),
   ];
   const successful = [filter(STATUS, "gte", 200), filter(STATUS, "lt", 400), filter(OUTCOME, "eq", "ok")];
-  const failed = { kind: "group", filterCombination: "or", filters: [filter(STATUS, "gte", 500), filter(OUTCOME, "neq", "ok")] };
+  const failed = [
+    { kind: "group", filterCombination: "or", filters: [filter(STATUS, "gte", 500), filter(OUTCOME, "neq", "ok")] },
+    filter(OUTCOME, "neq", "canceled"),
+    filter(OUTCOME, "neq", "responseStreamDisconnected"),
+  ];
   const operations = statusOperations();
   const endpoints: EndpointMetrics[] = [];
   for (let i = 0; i < operations.length; i += 2) {
     const batch = await Promise.all(operations.slice(i, i + 2).map(async (operation) => {
       const filters = [...base, ...routeFilters(operation, routes)];
       const [[ok, latency], [errors]] = await Promise.all([
-        query(config, timeframe, [...filters, ...successful], true, fetcher),
-        query(config, timeframe, [...filters, failed], false, fetcher),
+        query(config, timeframe, [...filters, ...successful], true, deadline, fetcher),
+        query(config, timeframe, [...filters, ...failed], false, deadline, fetcher),
       ]);
       const requests = ok.value + errors.value;
       return {
-        ...operation, requests,
+        ...operation,
         uptime_pct: requests > 0 ? 100 * ok.value / requests : null,
         p95_latency_ms: latency.count > 0 ? latency.value : null,
       };
@@ -140,7 +149,12 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
 }
 
 export async function readEndpointStatus(bucket: R2Bucket, now: number): Promise<Snapshot | null> {
-  const object = await bucket.get(KEY);
-  const snapshot = await object?.json<Snapshot>();
+  let cached = snapshots.get(bucket);
+  if (!cached || now < cached.at || now - cached.at >= 60_000) {
+    const object = await bucket.get(KEY);
+    cached = { at: now, value: object ? await object.json<Snapshot>() : null };
+    snapshots.set(bucket, cached);
+  }
+  const snapshot = cached.value;
   return snapshot && snapshot.end <= now && now - snapshot.end < 3 * HOUR ? snapshot : null;
 }

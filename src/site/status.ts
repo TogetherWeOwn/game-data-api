@@ -10,10 +10,10 @@ async function statusData({ env }: BaseContext) {
     readEndpointStatus(env.DATA, now).catch(() => null),
     cachedPriceHealth(env, now).catch(() => null),
   ]);
-  const endpoints = statusOperations().map((operation) =>
-    snapshot?.endpoints.find(({ method, path }) => method === operation.method && path === operation.path)
-    ?? { ...operation, requests: null, uptime_pct: null, p95_latency_ms: null },
-  );
+  const endpoints = statusOperations().map((operation) => {
+    const result = snapshot?.endpoints.find(({ method, path }) => method === operation.method && path === operation.path);
+    return { ...operation, uptime_pct: result?.uptime_pct ?? null, p95_latency_ms: result?.p95_latency_ms ?? null };
+  });
   const stores = freshness && Object.entries(freshness).map(([store, row]) => ({
     store,
     active: row.canary === null || row.canary.gate_opened_at !== null,
@@ -54,12 +54,11 @@ export async function statusPage(c: BaseContext): Promise<Response> {
     <p><a href="/v1/status">Status JSON</a></p>
     <h2>API endpoints</h2>
     ${window_end
-      ? html`<p>${time(window_start)} to ${time(window_end)}. Uptime is the share of observed requests that succeeded, excluding client errors. P95 measures Worker wall time for successful requests.</p>
-        ${statusTable("Endpoint uptime and latency", ["Endpoint", "Uptime", "P95 latency", "Requests"], endpoints.map((endpoint) => html`
+      ? html`<p>${time(window_start)} to ${time(window_end)}. Uptime is the share of observed requests that succeeded, excluding client errors and disconnects. P95 measures Worker wall time for successful requests.</p>
+        ${statusTable("Endpoint uptime and latency", ["Endpoint", "Uptime", "P95 latency"], endpoints.map((endpoint) => html`
           <tr><th scope="row"><code>${endpoint.method} ${endpoint.path}</code></th>
           <td>${endpoint.uptime_pct === null ? "—" : `${endpoint.uptime_pct.toFixed(2)}%`}</td>
-          <td>${endpoint.p95_latency_ms === null ? "—" : `${Math.round(endpoint.p95_latency_ms)} ms`}</td>
-          <td>${endpoint.requests ?? "—"}</td></tr>`))}`
+          <td>${endpoint.p95_latency_ms === null ? "—" : `${Math.round(endpoint.p95_latency_ms)} ms`}</td></tr>`))}`
       : html`<p>Endpoint measurements are currently unavailable.</p>`}
     <h2>Store prices</h2>
     <p>Each time shows the most recent successful price collect for the store. Stores awaiting launch are still in canary testing.</p>

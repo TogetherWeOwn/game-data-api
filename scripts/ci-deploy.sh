@@ -86,6 +86,9 @@ billing=off
 [[ -n "${STRIPE_SECRET_KEY:-}" ]] && billing=on
 echo "Billing: $billing"
 public_status=off
+if [[ "$env_name" != production && -n "${CF_STATUS_LOGS_TOKEN:-}" ]]; then
+  echo '::error::The account-wide status logs credential is production-only'; exit 1
+fi
 [[ -n "${CF_STATUS_LOGS_TOKEN:-}" ]] && public_status=on
 
 umask 077

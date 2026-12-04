@@ -45,8 +45,8 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
   const body = await result.json();
   expect(body).toMatchObject({
     endpoints: expect.arrayContaining([
-      { method: "GET", path: "/v1/health", uptime_pct: 95, p95_latency_ms: 123, requests: 20 },
-      { method: "GET", path: "/v1/plans", uptime_pct: null, p95_latency_ms: null, requests: 0 },
+      { method: "GET", path: "/v1/health", uptime_pct: 95, p95_latency_ms: 123 },
+      { method: "GET", path: "/v1/plans", uptime_pct: null, p95_latency_ms: null },
     ]),
     stores: expect.arrayContaining([
       { store: "steam", active: true, last_success_at: new Date(now).toISOString(), canary: "passing", canary_checked_at: new Date(now).toISOString() },
@@ -57,6 +57,7 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
   expect(await (await call("/docs")).text()).toContain('href="/status"');
   expect(await (await call("/signup", { method: "POST" })).text()).toContain('href="/status"');
   expect(JSON.stringify(body)).not.toContain("test-token");
+  expect(JSON.stringify(body)).not.toContain('"requests"');
 
   fetcher.mockImplementation(async () => new Response(null, { status: 429 }));
   await expect(refreshEndpointStatus(statusEnv, now + 3_600_000, routes, fetcher)).rejects.toThrow("HTTP 429");

@@ -77,7 +77,7 @@ const examples: Record<string, Example> = {
   },
   "GET /v1/openapi.json": { operationId: "getOpenApi", response: { openapi: "3.1.0", info: { title: "Game Data API", version: "0.1.0" }, paths: {} } },
   "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
-    endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42, requests: 100 }],
+    endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
   "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable })) } },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },

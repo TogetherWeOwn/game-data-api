@@ -68,7 +68,7 @@ jobs:
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
           CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
-          CF_STATUS_LOGS_TOKEN: ${{ secrets.CF_STATUS_LOGS_TOKEN }}
+          CF_STATUS_LOGS_TOKEN: ${{ github.job == 'production' && secrets.CF_STATUS_LOGS_TOKEN || '' }}
           IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
           IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}
           IGDB_IMAGE_SIGNING_KEY: ${{ secrets.IGDB_IMAGE_SIGNING_KEY }}

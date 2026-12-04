@@ -350,7 +350,6 @@ export function openApiDocument(publicStatus = true) {
                 endpoints: { type: "array", items: { type: "object", properties: {
                   method: { type: "string" },
                   path: { type: "string" },
-                  requests: { type: ["number", "null"] },
                   uptime_pct: { type: ["number", "null"] },
                   p95_latency_ms: { type: ["number", "null"] },
                 } } },
