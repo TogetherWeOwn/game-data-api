@@ -180,21 +180,32 @@ describe("Steam news poll replay", () => {
     ]);
   });
 
-  it.each([
+  it.each<{ name: string; rssRead: () => Response; apiRead?: () => Response; expectedTitle?: string }>([
     { name: "affirmative feed header", rssRead: () => response(rss(), { "TdM-ReSeRvAtIoN": "1" }), apiRead: undefined },
     { name: "feed meta", rssRead: () => response(rss(item(), description('<meta name="tdm-reservation" content="1">'))), apiRead: undefined },
     { name: "item meta", rssRead: () => response(rss(item('<meta content="1" HTTP-EQUIV="TDM-Reservation">' + BODY))), apiRead: undefined },
     { name: "AI opt-out", rssRead: () => response(rss(item(), ""), { "X-Robots-Tag": "noindex, noai" }), apiRead: undefined },
     { name: "explicit AI reservation", rssRead: () => response(rss(item("AI training is prohibited. " + BODY))), apiRead: undefined },
+    { name: "AI opt-out in the title", rssRead: () => response(rss(item(BODY, `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`, URL,
+        "This content may not be used to train AI models."))), apiRead: undefined, expectedTitle: "This content may not be used to train AI models." },
+    ...[
+      "TDM rights reserved under Art. 4(3) DSM Directive.",
+      "Use for AI training is strictly prohibited.",
+      "This content may not be used to train AI models.",
+      "AI training: prohibited.",
+      "We reserve the right to opt out of text and data mining.",
+    ].map(notice => ({ name: notice, rssRead: () => response(rss(item(notice + " " + BODY))), apiRead: undefined })),
+    { name: "camel-case API opt-out", rssRead: () => response(), apiRead: () => json(api([jsonRow({ tdmReservation: 1 })])) },
+    { name: "unresolved reservation namespace", rssRead: () => response(rss(item(BODY, '<x:reservation xmlns:x="https://example.test/rights">1</x:reservation>'))), apiRead: undefined },
     { name: "API item opt-out", rssRead: () => response(), apiRead: () => json(api([jsonRow({ ai_reservation: true })])) },
     { name: "API meta opt-out", rssRead: () => response(), apiRead: () => json(api([jsonRow({ contents: '<meta name="tdm-reservation" content="1">' })])) },
     { name: "unresolved directive", rssRead: () => response(rss(), { "TDM-Reservation": "ask-publisher" }), apiRead: undefined },
-  ])("holds $name to title, link and independent facts", async ({ rssRead, apiRead }) => {
+  ])("holds $name to title, link and independent facts", async ({ rssRead, apiRead, expectedTitle }) => {
     await setup();
     const h = harness(rssRead, apiRead);
     expect(await h.run()).toBe("ok");
     const { results } = await getItems();
-    expect(results[0]).toMatchObject({ title: TITLE, source_url: URL, body_hash: null, summary: null, changed_value: null });
+    expect(results[0]).toMatchObject({ title: expectedTitle ?? TITLE, source_url: URL, body_hash: null, summary: null, changed_value: null });
     expect(results[0].rights).not.toBe("clear");
     expect(h.digest).not.toHaveBeenCalled();
     expect(h.classify).not.toHaveBeenCalled();

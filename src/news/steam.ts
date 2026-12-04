@@ -68,14 +68,14 @@ export function combineRights(...rights: Rights[]): Rights {
 }
 
 export function directive(name: string, value: string): Rights {
-  const key = name.toLowerCase().replace(/^x-/, "").replace(/_/g, "-");
-  if (/^(?:tdm|ai|ai-training)-reservation$/.test(key)) {
+  const key = name.toLowerCase().replace(/^x-/, "").replace(/[-_]/g, "");
+  if (/^(?:tdm|ai|aitraining)reservation$/.test(key)) {
     if (/^(?:1|true|yes|reserved)$/i.test(value.trim())) return "reserved";
     return /^(?:0|false|no)$/i.test(value.trim()) ? "clear" : "unresolved";
   }
-  if ((key === "tdm-policy" || key === "ai-policy") && value.trim()) return "unresolved";
+  if (/reservation$|^(?:tdm|ai)policy$/.test(key) && value.trim()) return "unresolved";
   if (key === "link" && /rel\s*=\s*["']?(?:tdm|ai)-policy\b/i.test(value)) return "unresolved";
-  if (/^(?:robots(?:-tag)?|tdm|ai|ai-training)$/.test(key) &&
+  if (/^(?:robots(?:tag)?|tdm|ai|aitraining)$/.test(key) &&
       /\b(?:noai|no-ai|no-?image-?ai|no-?tdm|no-?train(?:ing)?|no-?aitraining)\b/i.test(value)) return "reserved";
   return "clear";
 }

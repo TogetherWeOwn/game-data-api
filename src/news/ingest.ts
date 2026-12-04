@@ -1,5 +1,5 @@
 import type { WorkerEnv } from "../env";
-import { inspectBody, normalizeItem, titleKey, type Classify } from "./content";
+import { inspectBody, normalizeItem, textRights, titleKey, type Classify } from "./content";
 import { readFeed, type FeedRead } from "./fetch";
 import { apiUrl, combineRights, permalink, rssUrl, type FeedItem, type Fetch, type Rights } from "./steam";
 import { claim, DAY_MS, readMatches, save, type Alias, type ItemWrite, type Restriction } from "./storage";
@@ -135,7 +135,7 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   const apiRights = new Map<string, Rights>();
   for (const [event, item] of byEvent) {
     const prior = current.get(event)?.rights;
-    const combined = combineRights(rights, prior === "reserved" ? prior : "clear", item.rights);
+    const combined = combineRights(rights, prior === "reserved" ? prior : "clear", item.rights, textRights(item.title));
     const itemRights = combined === "clear" ? (await inspectBody(item.body(), combined)).rights : combined;
     aliases.push({ gid: item.id, event });
     if (itemRights !== "clear") restrictions.push({ event, rights: itemRights });

@@ -35,6 +35,20 @@ export function overlaps(summary: string, text: string): boolean {
 
 const explicitReservation = /\b(?:text and data mining|(?:ai|model) training|tdm)\s+(?:is\s+|are\s+)?(?:expressly\s+)?(?:prohibited|forbidden|reserved|not (?:allowed|permitted))\b|\breserv(?:e|es|ed)\s+(?:all\s+)?(?:rights|permission)\s+(?:for|to|over)\s+(?:text and data mining|tdm|(?:ai|model) training)\b/i;
 
+const rightsTopic = /\b(?:tdm|text (?:and )?data mining|(?:ai|artificial intelligence|machine learning|model) training|train(?:ing)? (?:ai|artificial intelligence|machine learning|(?:the |any )?models?))\b/g;
+const restriction = /\b(?:reserv(?:e|es|ed|ation)|opt(?:ed|s)? out|prohibit(?:s|ed|ion)?|forbid(?:s|den)?|no permission|without permission|not (?:allowed|permitted|authori[sz]ed)|may not|must not|shall not|cannot|can t|do not)\b/;
+
+export function textRights(value: string): Rights {
+  const normalized = words(value).join(" ");
+  if (explicitReservation.test(normalized)) return "reserved";
+  for (const match of normalized.matchAll(rightsTopic)) {
+    const start = Math.max(0, match.index - 100);
+    const end = match.index + match[0].length + 100;
+    if (restriction.test(normalized.slice(start, end))) return "unresolved";
+  }
+  return "clear";
+}
+
 function bbcode(value: string): string {
   return value
     .replace(/\[(?:\/)?(?:h[1-6]|p|list|olist|\*|quote|table|tr|td|br)(?:=[^\]]*)?\]/gi, " ")
@@ -62,7 +76,7 @@ export async function inspectBody(raw: string, rights: Rights): Promise<{ text: 
   // extraction and overlap analysis, never for the retained source digest.
   await rewriter.transform(new Response(bbcode(raw), { headers: { "content-type": "text/html;charset=utf-8" } })).arrayBuffer();
   text = decodeHTML(text);
-  if (explicitReservation.test(text)) rights = "reserved";
+  rights = combineRights(rights, textRights(text));
   if (/<meta\b[^>]*(?:reservation|noai|notdm)/i.test(text)) rights = combineRights(rights, "unresolved");
   return { text: rights === "clear" ? text : "", rights };
 }
@@ -108,7 +122,7 @@ export async function normalizeItem(
   item: FeedItem, sourceRights: Rights, tags: readonly string[], digest = sha256Hex, classify?: Classify,
   previous?: { body_hash: string | null; model_kind: NewsKind | null },
 ): Promise<Content> {
-  const initial = combineRights(item.rights, sourceRights);
+  const initial = combineRights(item.rights, sourceRights, textRights(item.title));
   const raw = initial === "clear" ? item.body() : "";
   const { rights, text } = await inspectBody(raw, initial);
   const factsKind = extractFacts(item.title, "", tags).kind;
