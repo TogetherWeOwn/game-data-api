@@ -6,7 +6,7 @@ import { checkedRewrite, inspectBody, normalizeItem, overlaps } from "../src/new
 import { pollSteam } from "../src/news/ingest";
 import { NEWS_CRON, scheduleSteamNews } from "../src/news/queue";
 import { OFFICIAL_FEED, parseApi, parseRss, rssUrl, type Fetch } from "../src/news/steam";
-import { SLOT_MS } from "../src/news/storage";
+import { DAY_MS, SLOT_MS } from "../src/news/storage";
 import { migrate } from "./helpers";
 
 const NOW = Date.UTC(2026, 11, 4, 21);
@@ -194,6 +194,7 @@ describe("Steam news poll replay", () => {
       "This content may not be used to train AI models.",
       "AI training: prohibited.",
       "We reserve the right to opt out of text and data mining.",
+      "Please don’t use this for AI training.",
     ].map(notice => ({ name: notice, rssRead: () => response(rss(item(notice + " " + BODY))), apiRead: undefined })),
     { name: "camel-case API opt-out", rssRead: () => response(), apiRead: () => json(api([jsonRow({ tdmReservation: 1 })])) },
     { name: "unresolved reservation namespace", rssRead: () => response(rss(item(BODY, '<x:reservation xmlns:x="https://example.test/rights">1</x:reservation>'))), apiRead: undefined },
@@ -210,6 +211,33 @@ describe("Steam news poll replay", () => {
     expect(h.digest).not.toHaveBeenCalled();
     expect(h.classify).not.toHaveBeenCalled();
     expect(JSON.stringify(results)).not.toContain("Original publisher prose");
+  });
+
+  it("keeps an API-only reservation through RSS polls until both copies can be checked", async () => {
+    await setup();
+    const title = "Publisher announcement";
+    const body = "Damage: 30 to 27.";
+    const official = `<appid>${APP}</appid><feedname>${OFFICIAL_FEED}</feedname>`;
+    const apiRead = vi.fn()
+      .mockImplementationOnce(() => json(api([jsonRow({ title, contents: "Use for AI training is strictly prohibited." })])))
+      .mockImplementationOnce(() => json(api([jsonRow({ title })])));
+    const h = harness(() => response(rss(item(body, official, URL, title))), apiRead);
+    const held = { rights: "unresolved", title, body_hash: null, summary: null, changed_value: null, model_kind: null };
+
+    expect(await h.run()).toBe("ok");
+    expect((await getItems()).results[0]).toMatchObject(held);
+    h.at(NOW + SLOT_MS);
+    expect(await h.run()).toBe("ok");
+    expect(apiRead).toHaveBeenCalledTimes(1);
+    expect((await getItems()).results[0]).toMatchObject(held);
+    expect(h.digest).not.toHaveBeenCalled();
+    expect(h.classify).not.toHaveBeenCalled();
+
+    h.at(NOW + DAY_MS);
+    expect(await h.run()).toBe("ok");
+    expect(apiRead).toHaveBeenCalledTimes(2);
+    expect((await getItems()).results[0]).toMatchObject({ rights: "clear", body_hash: "a".repeat(64) });
+    expect(h.digest.mock.calls).toEqual([[body]]);
   });
 
   it("rejects unconfirmed press at a first-party permalink before digest or persistence", async () => {

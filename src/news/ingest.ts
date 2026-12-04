@@ -154,7 +154,8 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
       verifyAgain ||= recent(item);
       continue;
     }
-    const previousRights = prior?.rights === "unresolved" && (apiItem || item.official) ? "clear" : prior?.rights ?? "clear";
+    // Either copy can set unresolved rights. Recheck both before clearing them.
+    const previousRights = prior?.rights === "unresolved" && apiItem ? "clear" : prior?.rights ?? "clear";
     const itemRights = combineRights(rights, previousRights, apiRights.get(item.id) ?? "clear");
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
     const classify = prior || source.first_success !== null && item.publishedAt > source.first_success ? deps.classify : undefined;
