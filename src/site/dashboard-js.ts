@@ -93,7 +93,6 @@ async function load() {
     const free = usage.plan === "free" && usage.quota.limit === FREE_QUOTA;
     if (offer) offer.hidden = !free;
     $("limit-upgrade").hidden = !(free && offer);
-    // Subscribers change plan through us, so show them the contact line instead.
     $("plan-manage").hidden = free;
     const message = error.code === "quota_exceeded"
       ? "This month's quota is used up, so keys can't be listed until it resets. " +
@@ -284,7 +283,7 @@ function start() {
 `;
 
 /** Confirm-page script: copies the link's token from the URL fragment into the form. */
-export const SIGNUP_JS = `const match = /^#token=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+export const SIGNUP_JS = `const match = /^#token=((?:acct_[a-z2-7]{16}\\.)?[A-Za-z0-9_-]{43})$/.exec(location.hash);
 history.replaceState(null, "", location.pathname);
 if (match) {
   document.getElementById("token").value = match[1];
