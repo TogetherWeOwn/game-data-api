@@ -1,17 +1,21 @@
+import { ALL_REGIONS } from "../offers/stores";
 import { html, page } from "./html";
 
 function recipe(origin: string): string {
   return `const origin = ${JSON.stringify(origin)};
+const supportedMarkets = ${JSON.stringify([...ALL_REGIONS].sort())};
 const key = process.env.GDA_KEY;
 const [marketList = "", ...inputs] = process.argv.slice(2);
 const markets = [...new Set(marketList.toLowerCase().split(","))];
 const products = [...new Set(inputs)];
 
 if (!key) throw new Error("Set GDA_KEY in your shell first.");
-if (markets.length > 5 || markets.some((market) => !/^[a-z]{2}$/.test(market)) ||
-    products.length < 1 || products.length > 5 ||
-    products.some((product) => !/^[a-z0-9]+:[^,]+$/.test(product))) {
-  throw new Error("Pass 1–5 comma-separated market codes and 1–5 store:productId arguments.");
+if (markets.length > 5 || markets.some((market) => !supportedMarkets.includes(market))) {
+  throw new Error("Choose 1–5 comma-separated markets from: " + supportedMarkets.join(", "));
+}
+if (products.length < 1 || products.length > 5 ||
+    products.some((product) => !/^[a-z0-9]+:[^,\\s]+$/.test(product))) {
+  throw new Error("Pass 1–5 store:productId arguments without spaces or commas.");
 }
 
 let requests = 0;
@@ -22,10 +26,10 @@ async function get(path, missingCode) {
     redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
-  const body = await response.json();
-  if (response.status === 404 && body.error?.code === missingCode) return null;
-  if (!response.ok) {
-    throw new Error("HTTP " + response.status + " " + (body.error?.message ?? path) +
+  const body = await response.json().catch(() => null);
+  if (missingCode && response.status === 404 && body?.error?.code === missingCode) return null;
+  if (!response.ok || body === null) {
+    throw new Error("HTTP " + response.status + " " + (body?.error?.message ?? path) +
       " (request " + response.headers.get("X-Request-Id") + ")");
   }
   return body;
