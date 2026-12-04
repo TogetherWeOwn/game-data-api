@@ -186,3 +186,35 @@ it("validates malformed inputs and distinguishes unknown catalog IDs", async () 
   expect((await http.fetch("/v1/games/not-a-game/news", key())).status).toBe(400);
   expect((await http.fetch(route(8), key())).status).toBe(404);
 });
+
+it("merges publisher and Steam history on the paid endpoint and pages publisher tombstones", async () => {
+  const id = game(8);
+  const path = route(8);
+  const published = at + 1_000;
+  const firstUrl = "https://blog.playstation.com/2026/12/04/marvels-wolverine-patch-2/";
+  const secondUrl = "https://blog.playstation.com/2026/12/04/marvels-wolverine-patch-1/";
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO games (id,slug,display_name,search_name,display_source) VALUES (?, 'paid-publisher','Wolverine','wolverine','steam')").bind(id),
+    env.DB.prepare("INSERT INTO game_external_ids (provider,external_id,game_id) VALUES ('psn','UP9000-PPSA03671_00-MARVELSWOLVERINE',?), ('steam','90108',?)").bind(id, id),
+    env.DB.prepare("INSERT INTO publisher_news_sources (source, last_success) VALUES ('playstation-blog', ?)").bind(Date.now()),
+    env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,natural,title,title_key,
+      source_url,kind,facts_kind,api_patch,rights) VALUES (90108,'123',?,?,?,0,'Steam fixture','steam fixture',?,'patch','patch',0,'clear')`)
+      .bind(id, published, published, source(90108, 123)),
+    ...[firstUrl, secondUrl].map((url, i) => env.DB.prepare(`INSERT INTO publisher_news_items
+      (source, source_url, game_id, title, title_key, published_at, first_seen_at, kind, facts_kind, rights)
+      VALUES ('playstation-blog', ?, ?, ?, ?, ?, ?, 'patch', 'patch', 'reserved')`)
+      .bind(url, id, `Wolverine publisher patch ${i}`, `wolverine publisher patch ${i}`, published, published)),
+  ]);
+  const http = client("on");
+  const page = await http.page(`${path}?limit=1&kind=patch`);
+  expect(page.coverage.status).toBe("fresh");
+  expect(page.data).toEqual([{ source: "PlayStation Blog", source_url: firstUrl, title: "Wolverine publisher patch 0",
+    published_at: published, kind: "patch", version: null, build: null }]);
+  const rest = await http.page(`${path}?limit=2&kind=patch&cursor=${page.next}`);
+  expect(rest.data.map(item => item.source_url)).toEqual([secondUrl, source(90108, 123)]);
+  expect(rest.next).toBeNull();
+  await env.DB.prepare("INSERT INTO publisher_news_tombstones (source,source_url) VALUES ('playstation-blog',?)").bind(firstUrl).run();
+  const after = await http.page(path);
+  expect(after.data.at(-1)).toEqual({ source_url: firstUrl });
+  expect((await http.page(`${path}?kind=patch`)).data.map(item => item.source_url)).toEqual([secondUrl, source(90108, 123)]);
+});

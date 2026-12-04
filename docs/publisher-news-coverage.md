@@ -10,7 +10,7 @@ The publisher feed admission check ran against the live English feeds in a local
 
 ArenaNet uses its game-specific channel and the Guild Wars 2 Team byline. Xbox Wire uses its own editorial byline, a State of Decay 3 topic tag and a game-led release headline. PlayStation Blog uses a game-led update headline, the matching game and Insomniac Games tags, and the verified author. Coverage expands one verified game and byline at a time. Feed polls use the pinned URLs directly. Embedded links, unpinned feed candidates and redirect targets are never collected.
 
-This is source qualification. Paid API publication, isolated workers.dev proof and production activation are pending the shared news integration.
+The same paid news endpoint serves publisher and Steam items. Publisher collection starts only when the protected deploy sets `PUBLISHER_NEWS=canary`. Isolated workers.dev proof and production activation are pending. Publisher removals use the operator workflow under `/v1/admin/news/takedowns/publishers` and preserve link-only records through replays.
 
 ## Nintendo and Epic home-line qualification
 
@@ -18,7 +18,7 @@ Fresh Camoufox reads on the home line returned HTTP 200 on 2026-12-04 UTC for th
 
 | Source | Eligible evidence | Route decision |
 | --- | --- | --- |
-| Nintendo of America support · Splatoon 3 | Version 12.0.1, 2026-11-26; version 12.0.0, 2026-11-17 | Pin the US per-game update page. Preserve date-only precision and platform qualifiers. Use the canonical support URL until a version anchor is verified to survive reloads. [Update history](https://en-americas-support.nintendo.com/app/answers/detail/a_id/59461/~/how-to-update-splatoon-3) |
+| Nintendo of America support · Splatoon 3 | Version 12.0.1 on 2026-11-26 and version 12.0.0 on 2026-11-17 | Pin the US per-game update page. Preserve date-only precision and platform qualifiers. Use the canonical support URL until a version anchor is verified to survive reloads. [Update history](https://en-americas-support.nintendo.com/app/answers/detail/a_id/59461/~/how-to-update-splatoon-3) |
 | Psyonix · Rocket League, on Epic Games Store | Patch 2.79, 2026-11-05 | Pin the dedicated publisher patch notes and link to the Epic product for game provenance. [Patch notes](https://www.rocketleague.com/news/rocket-league-patch-notes-v279?lang=en) · [Epic product](https://store.epicgames.com/p/rocket-league?lang=en-US) |
 | Epic Games Store news hub | Multi-title editorial roundup and storefront promotions | Leave the hub out of admission. The qualified Rocket League route is the publisher's per-game page. [Epic news hub](https://store.epicgames.com/news?lang=en-US) |
 

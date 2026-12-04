@@ -82,6 +82,35 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
   },
 });
 
+const takedownCase = { type: "object", required: ["data"], properties: { data: { type: "object" } } };
+const takedownList = { type: "object", required: ["data"], properties: { data: { type: "array", items: { type: "object" } } } };
+const takedownRef = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" };
+const takedownUrl = { type: "string", format: "uri" };
+const takedownCaseId = { name: "caseId", in: "path", required: true, schema: takedownRef };
+const steamAppId = { type: "integer", minimum: 1, maximum: 0xffffffff };
+
+function takedownPaths(path: string, steam: boolean) {
+  const label = steam ? "Steam" : "pinned publisher";
+  const intake = adminOp(`Record a ${label} news takedown request`, takedownCase, body({
+    type: "object", required: ["id", "source_url", "assigned_to", "received_at"], properties: {
+      id: takedownRef, source_url: takedownUrl, assigned_to: takedownRef, received_at: { type: "integer", minimum: 1 },
+      ...(steam ? { appid: steamAppId } : {}),
+    },
+  }), "201");
+  return {
+    [path]: {
+      get: adminOp(`List open ${label} news takedown requests`, takedownList),
+      post: { ...intake, responses: { "200": { description: "Previously recorded request", content: jsonContent(takedownCase) }, ...intake.responses } },
+    },
+    [`${path}/{caseId}`]: { get: adminOp(`Read a ${label} news takedown case`, takedownCase, { parameters: [takedownCaseId] }) },
+    [`${path}/{caseId}/complete`]: { post: adminOp(`Complete a verified ${label} news takedown`, takedownCase, {
+      parameters: [takedownCaseId], ...body({ type: "object", required: ["completed_by", "verification_ref"], properties: {
+        completed_by: takedownRef, verification_ref: takedownRef, ...(steam ? { verified_source_url: takedownUrl } : {}),
+      } }),
+    }) },
+  };
+}
+
 const storeParam = { name: "store", in: "path", required: true, schema: { type: "string", enum: Object.keys(ADAPTERS) } };
 const productIdParam = { description: "Product identifier in the selected store’s format.", name: "productId", in: "path", required: true, schema: { type: "string", minLength: 1 } };
 const regionParam = (required: boolean) => ({
@@ -790,6 +819,8 @@ export function openApiDocument(publicStatus = true, newsPaidRead = true) {
           },
         }),
       },
+      ...takedownPaths("/v1/admin/news/takedowns", true),
+      ...takedownPaths("/v1/admin/news/takedowns/publishers", false),
       "/v1/admin/accounts": {
         post: adminOp(
           "Create an account and its first key",

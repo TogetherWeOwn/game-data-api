@@ -149,7 +149,36 @@ def main(key, url):
     cursor = news(1, starter, limit=5)["next"]
     require(cursor and news(1, starter, limit=5, cursor=cursor)["data"] == [{"source_url": removed["source_url"]}],
             "The link-only entry must keep a deterministic position after the dated posts")
+    publisher_schema = d1(cf, database, "SELECT name FROM sqlite_schema WHERE name='publisher_news_items'")
+    if publisher_schema:
+        verify_publishers(lambda sql, *params: d1(cf, database, sql, *params), api, news, admin, starter)
     print("Paid news passed on workers.dev. Verified entitlement, exact quota use, pagination, merges, coverage and publication rights.")
+
+
+def verify_publishers(execute, api, news, admin, starter):
+    game_id = game(8)
+    url = ("https://blog.playstation.com/2026/12/04/"
+           "marvels-wolverine-december-update-out-today-brings-expanded-combat-options-permadeath-mode-and-more/")
+    title = "Marvel’s Wolverine December update out today, brings expanded combat options, Permadeath mode, and more"
+    stamp = 1_796_400_045_000
+    execute("""INSERT INTO games (id,slug,display_name,search_name,display_source)
+      VALUES (?,'publisher-proof','Marvel’s Wolverine','marvels wolverine','steam')""", game_id)
+    execute("INSERT INTO game_external_ids (provider,external_id,game_id) VALUES ('psn','UP9000-PPSA03671_00-MARVELSWOLVERINE',?)", game_id)
+    execute("INSERT INTO publisher_news_sources (source, last_success) VALUES ('playstation-blog',unixepoch()*1000)")
+    execute("""INSERT INTO publisher_news_items
+      (source,source_url,game_id,title,title_key,published_at,first_seen_at,kind,facts_kind,rights)
+      VALUES ('playstation-blog',?,?,?,?,?,?,'news','news','unresolved')""", url, game_id, title, title.lower(), stamp, stamp)
+    result = news(8, starter)
+    require(result["game_id"] == game_id and result["coverage"]["status"] == "fresh", "Missing publisher-only coverage")
+    require(result["data"] == [{"source": "PlayStation Blog", "source_url": url, "title": title, "kind": "news",
+                               "published_at": stamp, "version": None, "build": None}], "Publisher must use the shared public fields")
+    path = f"{TAKEDOWNS}/publishers"
+    case = "test-site-publisher-news"
+    api(path, admin, status=201, body={"id": case, "source_url": url, "assigned_to": "fixture-operator",
+                                     "received_at": int(time.time() * 1000) - 1000})
+    api(f"{path}/{case}/complete", admin, body={"completed_by": "fixture-operator", "verification_ref": "fixture-reference"})
+    require(news(8, starter)["data"] == [{"source_url": url}], "Publisher removal must leave only its official link")
+    print("PlayStation Blog passed on the same paid endpoint with source coverage, facts-only output and link-only takedown.")
 
 
 if __name__ == "__main__":

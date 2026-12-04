@@ -106,12 +106,18 @@ BEGIN
     SELECT NEW.appid, NEW.event_id, 'https://store.steampowered.com/news/app/' || NEW.appid || '/view/' || NEW.event_id
     FROM publisher_news_tombstones WHERE source = NEW.source AND source_url = NEW.source_url
     ON CONFLICT(appid, event_id) DO NOTHING;
+  UPDATE steam_news_items SET rights = 'reserved', summary = NULL, body_hash = NULL,
+    changed_value = NULL, model_kind = NULL, kind = facts_kind
+    WHERE appid = NEW.appid AND event_id = NEW.event_id AND rights <> 'reserved'
+      AND EXISTS (SELECT 1 FROM publisher_news_items
+        WHERE source = NEW.source AND source_url = NEW.source_url AND rights = 'reserved');
   DELETE FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url;
 END;
 
 -- Steam can publish after a publisher was already observed. The alias transition
 -- runs in the same D1 write as the Steam item and survives either source's takedown.
 CREATE TRIGGER publisher_news_match_new_steam AFTER INSERT ON steam_news_items
+WHEN NEW.source_url = 'https://store.steampowered.com/news/app/' || NEW.appid || '/view/' || NEW.event_id
 BEGIN
   INSERT INTO publisher_news_steam_aliases (source, source_url, appid, event_id)
     SELECT p.source, p.source_url, NEW.appid, NEW.event_id
@@ -127,6 +133,7 @@ BEGIN
     SELECT NEW.source, NEW.source_url, min(s.appid), min(s.event_id)
     FROM steam_news_items s JOIN games g ON g.id = s.game_id
     WHERE coalesce(g.merged_into, g.id) = NEW.game_id AND s.published_at = NEW.published_at AND s.title_key = NEW.title_key
+      AND s.source_url = 'https://store.steampowered.com/news/app/' || s.appid || '/view/' || s.event_id
     HAVING count(*) = 1
     ON CONFLICT(source, source_url) DO NOTHING;
 END;

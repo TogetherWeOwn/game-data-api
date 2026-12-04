@@ -22,6 +22,8 @@
 
 - **Paid news activation:** the protected deploy sets `NEWS_PAID_READ` off by default. `GET /v1/games/{id}/news` requires a Starter, Pro or Business key once enabled. [`scripts/ci-deploy.sh:135`] `--var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}"` [`src/news/routes.ts`] `entitlement: "news_read"`
 
+- **Publisher feeds:** the protected deploy sets `PUBLISHER_NEWS` off by default. In canary mode, the existing news queue checks each mapped publisher feed at most once per hour. [`scripts/ci-deploy.sh:135`] `--var "PUBLISHER_NEWS:${PUBLISHER_NEWS:-off}"` [`src/news/queue.ts`] `slot % HOUR_MS === 0`
+
 ## What this project is
 A standalone, sellable Game Data API run by TWO Gaming LLC: official-store prices and price history, an IGDB-backed game catalog with cross-store ID mappings, and Global popularity, rank and trend scores. Every client uses an API key on an account with a plan. TWO web (`two-web-next`) is an ordinary customer with its own internal account and key.
 

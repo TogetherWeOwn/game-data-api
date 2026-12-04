@@ -1,3 +1,5 @@
+import { resolveExternalGameId } from "../catalog/repository";
+import { terminals } from "../stores/catalog-map";
 import { normalizePreparedItem, prepareItemBody, titleKey, type Content } from "./content";
 import type { PublisherItem } from "./publisher-feed";
 import { PUBLISHER_SOURCES } from "./publisher-sources";
@@ -58,7 +60,6 @@ export async function qualifyPublisherPublication(item: PublisherItem, scope: Pu
 /** Resolve only the pinned, official storefront identity through the GDA catalog. */
 export async function resolvePublisherGame(db: D1Database, source: PublisherItem["source"]): Promise<string | null> {
   const { provider, externalId } = PUBLISHER_SOURCES[source].game;
-  return db.prepare(`SELECT coalesce(g.merged_into, g.id) AS id FROM game_external_ids e
-    JOIN games g ON g.id = e.game_id WHERE e.provider = ? AND e.external_id = ?`)
-    .bind(provider, externalId).first<string>("id");
+  const gameId = await resolveExternalGameId(db, provider, externalId);
+  return gameId === null ? null : (await terminals(db, [gameId])).get(gameId) ?? null;
 }

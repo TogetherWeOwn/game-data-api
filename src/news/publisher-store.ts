@@ -1,9 +1,10 @@
+import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 import { titleKey } from "./content";
 import { clearDerivedNews } from "./invalidation";
 import { readPublisherFeed, type PublisherItem } from "./publisher-feed";
 import { qualifyPublisherPublication, resolvePublisherGame, type PublisherPublication, type ReleaseIdentity } from "./publisher-publication";
 import { PUBLISHER_SOURCES, type PublisherSourceId } from "./publisher-sources";
-import { combineRights, type Fetch, type Rights } from "./steam";
+import { combineRights, STOREFRONT, type Fetch, type Rights } from "./steam";
 import type { Validators } from "./fetch";
 
 const DAY = 86_400_000;
@@ -25,10 +26,13 @@ async function lookup(db: D1Database, source: PublisherSourceId, gameId: string,
   const dates = posts.map(post => post.publishedAt);
   const urls = JSON.stringify(posts.map(post => post.url));
   const [steam, removed, aliased] = await db.batch<(ReleaseIdentity & { appid: number }) | { source_url: string }>([
-    db.prepare(`SELECT s.appid, s.event_id AS eventId, ?1 AS gameId, s.title_key AS titleKey, s.published_at AS publishedAt, s.version
-      FROM steam_news_items s WHERE (s.game_id = ?1 OR s.game_id IN (SELECT id FROM games WHERE merged_into = ?1))
-      AND s.published_at BETWEEN ?2 AND ?3`)
-      .bind(gameId, Math.min(...dates) - DAY, Math.max(...dates) + DAY),
+    db.prepare(`WITH RECURSIVE members(id, hops) AS (
+        SELECT ?1, 0 UNION ALL SELECT g.id, m.hops + 1 FROM members m JOIN games g ON g.merged_into = m.id
+        WHERE m.hops < ${MAX_MERGE_HOPS}
+      ) SELECT s.appid, s.event_id AS eventId, ?1 AS gameId, s.title_key AS titleKey, s.published_at AS publishedAt, s.version
+      FROM steam_news_items s JOIN members m ON m.id = s.game_id
+      WHERE s.published_at BETWEEN ?2 AND ?3 AND s.source_url = ?4 || '/news/app/' || s.appid || '/view/' || s.event_id`)
+      .bind(gameId, Math.min(...dates) - DAY, Math.max(...dates) + DAY, STOREFRONT),
     db.prepare("SELECT source_url FROM publisher_news_tombstones WHERE source = ? AND source_url IN (SELECT value FROM json_each(?))").bind(source, urls),
     db.prepare("SELECT source_url FROM publisher_news_steam_aliases WHERE source = ? AND source_url IN (SELECT value FROM json_each(?))").bind(source, urls),
   ]);
@@ -42,12 +46,15 @@ async function lookup(db: D1Database, source: PublisherSourceId, gameId: string,
 function writePost(db: D1Database, lease: string, post: PublisherPublication, now: number): D1PreparedStatement {
   const { source, sourceUrl, gameId, title, publishedAt, content } = post;
   const { provider, externalId } = PUBLISHER_SOURCES[source].game;
-  return db.prepare(`INSERT INTO publisher_news_items (source, source_url, game_id, title, title_key, published_at,
+  return db.prepare(`WITH RECURSIVE chain(id, hops) AS (
+      SELECT game_id, 0 FROM game_external_ids WHERE provider = ?17 AND external_id = ?18
+      UNION ALL SELECT g.merged_into, c.hops + 1 FROM chain c JOIN games g ON g.id = c.id
+      WHERE c.hops < ${MAX_MERGE_HOPS} AND g.merged_into IS NOT NULL
+    ) INSERT INTO publisher_news_items (source, source_url, game_id, title, title_key, published_at,
       first_seen_at, kind, facts_kind, version, build, changed_value, summary, body_hash, rights)
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
     WHERE EXISTS (SELECT 1 FROM publisher_news_sources WHERE source = ?1 AND lease = ?16)
-      AND EXISTS (SELECT 1 FROM game_external_ids e JOIN games g ON g.id = e.game_id
-        WHERE e.provider = ?17 AND e.external_id = ?18 AND coalesce(g.merged_into, g.id) = ?3)
+      AND EXISTS (SELECT 1 FROM chain JOIN games g ON g.id = chain.id WHERE chain.id = ?3 AND g.merged_into IS NULL)
       AND NOT EXISTS (SELECT 1 FROM publisher_news_tombstones WHERE source = ?1 AND source_url = ?2)
       AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_aliases WHERE source = ?1 AND source_url = ?2)
     ON CONFLICT(source, source_url) DO UPDATE SET
@@ -113,6 +120,15 @@ export async function pollPublisherNews(db: D1Database, source: PublisherSourceI
         states.push(writePost(db, lease, outcome.publication, started));
       } else rejected++;
     }
+  }
+  const reservedUrls = posts.filter(post => post.rights === "reserved").map(post => post.url);
+  if (sourceRights === "reserved" || reservedUrls.length) {
+    states.push(db.prepare(`UPDATE steam_news_items AS item SET rights = 'reserved', ${clearDerivedNews}
+      WHERE rights <> 'reserved' AND EXISTS (SELECT 1 FROM publisher_news_sources WHERE source = ?1 AND lease = ?2)
+        AND EXISTS (SELECT 1 FROM publisher_news_steam_aliases alias
+          WHERE alias.source = ?1 AND alias.appid = item.appid AND alias.event_id = item.event_id
+            AND (?3 OR alias.source_url IN (SELECT value FROM json_each(?4))))`)
+      .bind(source, lease, +(sourceRights === "reserved"), JSON.stringify(reservedUrls)));
   }
   const finished = deps.now();
   const due = success ? Math.floor(started / INTERVAL) * INTERVAL + INTERVAL
