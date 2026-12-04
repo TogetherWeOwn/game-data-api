@@ -1,4 +1,4 @@
-import { igdbAttribution } from "../catalog/attribution";
+import { igdbAttribution, igdbGameUrl } from "../catalog/attribution";
 import { getGame, readGameMetadata } from "../catalog/repository";
 import { HttpError, json } from "../http";
 import { requireEntitlement, type BaseContext, type Route, type RouteContext } from "../routes";
@@ -64,6 +64,18 @@ function appView(detail: AppDetail, display: boolean) {
   };
 }
 
+/** Fetch only the attribution link, once for each distinct catalog game on this page. */
+async function withIgdbGameUrls<T extends { game_id: string | null }>(db: D1Database, entries: T[]) {
+  const ids = [...new Set(entries.flatMap(({ game_id }) => game_id ?? []))];
+  if (ids.length === 0) return entries;
+  const { results } = await db.prepare(`
+    SELECT id, display_metadata ->> '$.igdb_game_url' AS game_url
+    FROM games WHERE id IN (SELECT value FROM json_each(?))
+  `).bind(JSON.stringify(ids)).all<{ id: string; game_url: string | null }>();
+  const urls = new Map(results.map(({ id, game_url }) => [id, igdbGameUrl(game_url)]));
+  return entries.map((entry) => ({ ...entry, igdb_url: entry.game_id ? urls.get(entry.game_id) : undefined }));
+}
+
 async function list(c: RouteContext): Promise<Response> {
   const display = displayRequested(c);
   const limit = integerParam(c, "limit", 50, 1, 100);
@@ -71,7 +83,7 @@ async function list(c: RouteContext): Promise<Response> {
   const now = Date.now();
   const ranked = await details(c.env.DB, await listRanked(c.env.DB, limit, offset, now), now, display);
   return json({
-    data: ranked.map((detail) => appView(detail, display)),
+    data: await withIgdbGameUrls(c.env.DB, ranked.map((detail) => appView(detail, display))),
     meta: { limit, offset, as_of: new Date(now).toISOString() },
     attribution: { ranks: attribution.ranks, ...(display ? { display: attribution.steam } : {}) },
   });
@@ -97,10 +109,12 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const igdbIds = display ? idsOf("igdb") : [];
   const popularity = igdbIds.length > 0 ? await igdbPopularity(c.env.DB, igdbIds) : [];
   const twitch = igdbIds.length > 0 ? await twitchViewers(c.env.DB, igdbIds, now) : null;
-  const igdb = igdbIds.length > 0 ? igdbAttribution(readGameMetadata(game)?.igdb_game_url) : undefined;
+  const igdb_url = igdbGameUrl(readGameMetadata(game)?.igdb_game_url);
+  const igdb = igdbIds.length > 0 ? igdbAttribution(igdb_url) : undefined;
   return json({
     data: {
       game_id: game.id,
+      igdb_url,
       global: blended && snaps ? { ...blended, as_of: new Date(snaps.at).toISOString() } : null,
       ranking: detail ? appView({ ...detail, game_id: game.id }, display) : null,
       charts: charts.map((position) => ({ ...position, source: CHART_SOURCES[position.chart] })),
@@ -140,7 +154,7 @@ async function globalChart(c: RouteContext, name: "global-top" | "global-trendin
       chart: name,
       ...(window ? { window, compared_to: comparedTo === null ? null : new Date(comparedTo).toISOString() } : {}),
       as_of: new Date(snaps.at).toISOString(),
-      entries,
+      entries: await withIgdbGameUrls(c.env.DB, entries),
     },
     ...(window ? {} : { meta: { limit, offset } }),
     attribution: { global: attribution.global },
@@ -157,7 +171,7 @@ async function chart(c: RouteContext): Promise<Response> {
       chart: name,
       period: result.period,
       fetched_at: new Date(result.fetched_at).toISOString(),
-      entries: result.entries,
+      entries: await withIgdbGameUrls(c.env.DB, result.entries),
     },
     attribution: { source: CHART_SOURCES[name], notice: attribution.ranks.notice },
   });

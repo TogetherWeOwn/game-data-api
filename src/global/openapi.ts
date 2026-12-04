@@ -1,4 +1,4 @@
-import { igdbAttributionRef } from "../catalog/openapi";
+import { igdbAttributionRef, igdbUrlSchema } from "../catalog/openapi";
 import { BLEND_SIZE, BLEND_WEIGHTS } from "./blend";
 import { IGDB_POPULARITY_TYPES } from "./hourly";
 import { CHARTS } from "./steam";
@@ -29,6 +29,7 @@ const ranked = {
     rank: { type: "integer", minimum: 1, description: "Our rank by 24 h peak sampled Steam players." },
     steam_appid: int,
     game_id: { type: ["string", "null"], format: "uuid" },
+    igdb_url: igdbUrlSchema,
     rank_change_1d: { ...nullableInt, description: "Positions gained since yesterday's snapshot (top 2,000 only)." },
     rank_change_7d: { ...nullableInt, description: "Positions gained since the snapshot 7 days ago (top 2,000 only)." },
     trend,
@@ -57,6 +58,7 @@ const blendEntry = {
   properties: {
     rank: { type: "integer", minimum: 1, maximum: BLEND_SIZE, description: "Our Global rank by score." },
     game_id: { type: ["string", "null"], format: "uuid", description: "Null for a Steam app with no catalog game yet." },
+    igdb_url: igdbUrlSchema,
     steam_appid: { ...nullableInt, description: "The game's best-ranked Steam app, if any." },
     score: { type: "number", minimum: 0, maximum: 100 },
     rank_change_24h: { ...nullableInt, description: "Positions gained since the snapshot 24 h earlier." },
@@ -136,6 +138,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
             required: ["game_id", "global", "ranking", "charts"],
             properties: {
               game_id: { type: "string", format: "uuid" },
+              igdb_url: igdbUrlSchema,
               global: {
                 oneOf: [
                   { ...blendEntry, required: [...blendEntry.required, "as_of"], properties: { ...blendEntry.properties, as_of: { type: "string", format: "date-time" } } },
@@ -201,7 +204,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
                 items: {
                   type: "object",
                   required: ["rank", "steam_appid", "game_id", "last_week_rank"],
-                  properties: { rank: int, steam_appid: int, game_id: { type: ["string", "null"] }, last_week_rank: nullableInt },
+                  properties: { rank: int, steam_appid: int, game_id: { type: ["string", "null"] }, igdb_url: igdbUrlSchema, last_week_rank: nullableInt },
                 },
               },
             },

@@ -1,6 +1,7 @@
 import { IGDB_URL } from "../catalog/attribution";
 import { PLANS, type Plan, type PlanId } from "../plans";
-import { COMPANY, CONTACT_EMAIL, EXAMPLE_GAME, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { EXAMPLE_GAME } from "../public-api";
+import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
 
 /** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
@@ -51,6 +52,7 @@ function sampleMapping(origin: string): SafeHtml {
   "data": {
     "id": "…",
     "slug": "…",
+    "igdb_url": "${EXAMPLE_GAME.igdbUrl}",
     "external_ids": { "steam": ["${EXAMPLE_GAME.steamAppId}"], "psn": ["…"], "xbox": ["…"], "igdb": ["…"] }
   }
 }</code></pre>
@@ -123,7 +125,8 @@ export function contactPage(): Response {
     { title: "Contact · Game Data API", path: "/contact" },
     html`<h1>Contact</h1>
     <p>Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for sales, custom limits, billing or support. Include your account ID (from the dashboard or <code>GET /v1/account</code>), never your API key.</p>
-    <p>${COMPANY}, Texas, USA.</p>`,
+    <p>${COMPANY}, Texas, USA.</p>
+    <p>Game ID references are credited to <a href="${IGDB_URL}">IGDB.com</a>. See <a href="/about">About</a> for our data sources.</p>`,
   );
 }
 
