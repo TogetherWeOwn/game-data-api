@@ -91,13 +91,13 @@ function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
 const lowJson = (low: Low | null) =>
   low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at), sinceExact: low.exact };
 
-function parseRegion(adapter: StoreAdapter, url: URL): string | null | Response {
+function parseRegion(adapter: StoreAdapter, url: URL, requestId: string): string | null | Response {
   const region = url.searchParams.get("region");
   if (region === null) {
     return null;
   }
   if (!adapter.regions.some((candidate) => candidate.code === region)) {
-    return errorResponse(400, "invalid_region", `region must be one of ${adapter.regions.map((r) => r.code).join(", ")}`);
+    return errorResponse(400, "invalid_region", `region must be one of ${adapter.regions.map((r) => r.code).join(", ")}`, {}, requestId);
   }
   return region;
 }
@@ -337,14 +337,14 @@ function regionsFor(adapter: StoreAdapter, region: string | null): string[] {
 }
 
 /** GET /v1/prices/{store}/{productId}[?region=] — current price, freshness, lows, provenance. */
-async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId: string, url: URL, now: number) {
-  const region = parseRegion(adapter, url);
+async function getProductPrices({ env, url, requestId }: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
+  const region = parseRegion(adapter, url, requestId);
   if (region instanceof Response) {
     return region;
   }
   const prices = (await readCurrentPrices(env, adapter, [productId], regionsFor(adapter, region), now)).get(productId);
   if (prices === undefined) {
-    return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId}`);
+    return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId}`, {}, requestId);
   }
   return json({ store: adapter.store, productId, prices });
 }
@@ -355,13 +355,13 @@ async function getProductPrices(env: WorkerEnv, adapter: StoreAdapter, productId
  * with `prices: null` and `error: "not_tracked"`; a malformed one `error: "invalid_product_id"`.
  * Neither fails the call. One request, one metered unit, whatever the id count.
  */
-async function getBatchPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: number) {
+async function getBatchPrices({ env, url, requestId }: BaseContext, adapter: StoreAdapter, now: number) {
   for (const name of ["after", "limit"]) {
     if (url.searchParams.has(name)) {
-      return errorResponse(400, "invalid_query", `ids cannot be combined with ${name}`);
+      return errorResponse(400, "invalid_query", `ids cannot be combined with ${name}`, {}, requestId);
     }
   }
-  const region = parseRegion(adapter, url);
+  const region = parseRegion(adapter, url, requestId);
   if (region instanceof Response) {
     return region;
   }
@@ -369,10 +369,10 @@ async function getBatchPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, n
     ...new Set(url.searchParams.getAll("ids").flatMap((value) => value.split(",")).map((id) => id.trim()).filter((id) => id !== "")),
   ];
   if (requested.length === 0) {
-    return errorResponse(400, "ids_required", "ids must list at least one product id");
+    return errorResponse(400, "ids_required", "ids must list at least one product id", {}, requestId);
   }
   if (requested.length > BATCH_IDS_MAX) {
-    return errorResponse(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct product ids`);
+    return errorResponse(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct product ids`, {}, requestId);
   }
   const valid = requested.filter((id) => adapter.productIdPattern.test(id));
   const pricesById = valid.length === 0 ? new Map<string, ProductPrice[]>() : await readCurrentPrices(env, adapter, valid, regionsFor(adapter, region), now);
@@ -394,22 +394,22 @@ async function getBatchPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, n
  * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — recorded changes, newest
  * first, keyset paged: pass the returned `next` (epoch ms) as `before` for older changes.
  */
-async function getProductHistory(env: WorkerEnv, adapter: StoreAdapter, productId: string, url: URL) {
-  const region = parseRegion(adapter, url);
+async function getProductHistory({ env, url, requestId }: BaseContext, adapter: StoreAdapter, productId: string) {
+  const region = parseRegion(adapter, url, requestId);
   if (region instanceof Response) {
     return region;
   }
   if (region === null) {
-    return errorResponse(400, "region_required", "history needs a region");
+    return errorResponse(400, "region_required", "history needs a region", {}, requestId);
   }
   const limit = Number(url.searchParams.get("limit") ?? String(HISTORY_LIMIT));
   if (!Number.isInteger(limit) || limit < 1 || limit > HISTORY_LIMIT) {
-    return errorResponse(400, "invalid_limit", `limit must be an integer from 1 to ${HISTORY_LIMIT}`);
+    return errorResponse(400, "invalid_limit", `limit must be an integer from 1 to ${HISTORY_LIMIT}`, {}, requestId);
   }
   const beforeParam = url.searchParams.get("before");
   const before = beforeParam === null ? Number.MAX_SAFE_INTEGER : Number(beforeParam);
   if (!Number.isSafeInteger(before) || before < 0) {
-    return errorResponse(400, "invalid_before", "before must be an epoch-millisecond integer");
+    return errorResponse(400, "invalid_before", "before must be an epoch-millisecond integer", {}, requestId);
   }
   const result = await env.DB
     .prepare(
@@ -421,7 +421,7 @@ async function getProductHistory(env: WorkerEnv, adapter: StoreAdapter, productI
     .bind(adapter.store, productId, region, before, limit)
     .all<SnapshotRow>();
   if (result.results.length === 0 && beforeParam === null) {
-    return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId} in ${region}`);
+    return errorResponse(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId} in ${region}`, {}, requestId);
   }
   return json({
     store: adapter.store,
@@ -438,22 +438,22 @@ async function getProductHistory(env: WorkerEnv, adapter: StoreAdapter, productI
 }
 
 /** GET /v1/prices/{store}?region=&after=&limit= — current prices in product-id order (keyset paged). */
-async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: number) {
-  const region = parseRegion(adapter, url);
+async function listPrices({ env, url, requestId }: BaseContext, adapter: StoreAdapter, now: number) {
+  const region = parseRegion(adapter, url, requestId);
   if (region instanceof Response) {
     return region;
   }
   if (region === null) {
-    return errorResponse(400, "region_required", "listing needs a region");
+    return errorResponse(400, "region_required", "listing needs a region", {}, requestId);
   }
   const limitParam = url.searchParams.get("limit") ?? "100";
   const limit = Number(limitParam);
   if (!Number.isInteger(limit) || limit < 1 || limit > LIST_LIMIT_MAX) {
-    return errorResponse(400, "invalid_limit", `limit must be an integer from 1 to ${LIST_LIMIT_MAX}`);
+    return errorResponse(400, "invalid_limit", `limit must be an integer from 1 to ${LIST_LIMIT_MAX}`, {}, requestId);
   }
   const after = url.searchParams.get("after") ?? "";
   if (after !== "" && !adapter.productIdPattern.test(after)) {
-    return errorResponse(400, "invalid_after", `after must be a ${adapter.store} product id`);
+    return errorResponse(400, "invalid_after", `after must be a ${adapter.store} product id`, {}, requestId);
   }
   // Page ids first; then the page's current rows and the check rows that confirm them are read
   // in one D1 batch (one snapshot), so a refresh committing in between cannot pair an old price
@@ -523,10 +523,10 @@ async function listPrices(env: WorkerEnv, adapter: StoreAdapter, url: URL, now: 
  * GET /v1/prices/status?days= — refresh volume, D1 writes and route health per store and day, and
  * each store's canary with its last failure text (operator only: /v1/health shows states only).
  */
-async function getStatus(env: WorkerEnv, url: URL, now: number) {
+async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   const days = Number(url.searchParams.get("days") ?? "7");
   if (!Number.isInteger(days) || days < 1 || days > 90) {
-    return errorResponse(400, "invalid_days", "days must be an integer from 1 to 90");
+    return errorResponse(400, "invalid_days", "days must be an integer from 1 to 90", {}, requestId);
   }
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
   const [daily, health, freshness, canaries] = await env.DB.batch([
@@ -594,19 +594,19 @@ export const priceHandlers = {
   list: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
     return c.url.searchParams.has("ids")
-      ? getBatchPrices(c.env, adapter, c.url, Date.now())
-      : listPrices(c.env, adapter, c.url, Date.now());
+      ? getBatchPrices(c, adapter, Date.now())
+      : listPrices(c, adapter, Date.now());
   },
   /** GET /v1/prices/:store/:productId */
   product: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
-    return getProductPrices(c.env, adapter, productIdFor(adapter, c.params.productId), c.url, Date.now());
+    return getProductPrices(c, adapter, productIdFor(adapter, c.params.productId), Date.now());
   },
   /** GET /v1/prices/:store/:productId/history */
   history: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
-    return getProductHistory(c.env, adapter, productIdFor(adapter, c.params.productId), c.url);
+    return getProductHistory(c, adapter, productIdFor(adapter, c.params.productId));
   },
   /** GET /v1/prices/status (operator) */
-  status: (c: BaseContext) => getStatus(c.env, c.url, Date.now()),
+  status: (c: BaseContext) => getStatus(c, Date.now()),
 };

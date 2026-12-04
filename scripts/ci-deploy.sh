@@ -16,6 +16,10 @@ case "$env_name" in
 esac
 : "${CLOUDFLARE_ACCOUNT_ID:?Configure CLOUDFLARE_ACCOUNT_ID in the GitHub environment}"
 : "${CLOUDFLARE_API_TOKEN:?Configure CLOUDFLARE_API_TOKEN in the GitHub environment}"
+if [[ ! "${CF_WEB_ANALYTICS_TOKEN:-}" =~ ^[0-9a-f]{32}$ ]]; then
+  echo '::error::Configure the Web Analytics site token as CF_WEB_ANALYTICS_TOKEN in this GitHub environment'
+  exit 1
+fi
 : "${GITHUB_SHA:?GITHUB_SHA is not set}"
 : "${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}" "${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}"
 
@@ -97,4 +101,4 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIEN
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN"

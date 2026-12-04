@@ -115,6 +115,28 @@ const tokenRow = async (token: string) =>
   env.DB.prepare("SELECT used_at, redemption FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ used_at: number | null }>();
 
 describe("signup pages", () => {
+  it("keeps the beacon and its request ID on a sign-in error page", async () => {
+    const ray = "1234567890abcdef-DFW";
+    const response = await call("/signup/verify", { method: "POST", headers: { "CF-Ray": ray } }, { CF_WEB_ANALYTICS_TOKEN: "ab".repeat(16) });
+    expect(response.status).toBe(415);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("X-Request-Id")).toBe(ray);
+    const body = await response.text();
+    expect(body).toContain(`<p>Request ID <code>${ray}</code></p>`);
+    expect(body).toContain("data-cf-beacon=");
+  });
+
+  it("keeps the beacon on the uncached page that issues a key", async () => {
+    const token = await requestLink(uniqueEmail());
+    const session = await formSession("/signup/verify");
+    const response = await call("/signup/verify", post({ token }, session, { Cookie: `${session.cookie}; ${browsers.get(token)}` }), { CF_WEB_ANALYTICS_TOKEN: "ab".repeat(16) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const body = await response.text();
+    expect(body).toContain('data-key="gda_test_');
+    expect(body).toContain("data-cf-beacon=");
+  });
+
   it("serves the signup form with a bound nonce, keeps a chosen paid plan and ignores an unknown one", async () => {
     const response = await call("/signup?plan=pro");
     expect(response.status).toBe(200);

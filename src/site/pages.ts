@@ -168,12 +168,13 @@ export function privacyPage(): Response {
       <li><strong>Usage counters</strong>: requests per key in the current minute, per account in the current month, and per account per minute for usage and checkout requests, to enforce your plan's limits and prevent abuse. They reset each minute and each month.</li>
       <li><strong>Usage records</strong> for each request made with an API key: account and key ID, time, method, route, result and HTTP status, request ID, our gateway's processing time, whether it counted toward your quota, and the Cloudflare location that served it, to show your usage and detect abuse. Kept up to 3 months.</li>
       <li><strong>IP address</strong>: used to rate-limit sign-up and requests. We do not store the address itself in our database, only the keyed hashes on sign-in link records described above; Cloudflare's logs, including our Worker request logs, may hold it for up to 7 days.</li>
+      <li><strong>Site performance</strong>: Cloudflare Web Analytics measures page visits and browser performance using a cookie-free beacon.</li>
       <li><strong>Billing</strong>: Stripe handles payment. When you start a checkout we send Stripe your email address and account ID to set up your Stripe customer. We keep the Stripe customer and subscription IDs and a record of each checkout and billing event, never card details. Stripe uses your payment details under its own privacy policy (<a href="https://stripe.com/privacy">stripe.com/privacy</a>). We keep billing records while your account exists. When you ask us to close your account, we delete them except what tax law requires us to keep.</li>
     </ul>
     <h2>Cookies</h2>
     <p>Two strictly necessary cookies, set only during sign-up and sign-in: one protects the form against forged requests, one ties a sign-in link to the browser that asked for it. Both expire after 1 hour. No analytics or advertising cookies.</p>
     <h2>Who processes it</h2>
-    <p>Cloudflare (hosting, database, email delivery) and Stripe (payments). We do not sell or share your personal information for advertising, and we disclose it otherwise only when the law requires.</p>
+    <p>Cloudflare (hosting, database, email delivery, site performance) and Stripe (payments). We do not sell or share your personal information for advertising, and we disclose it otherwise only when the law requires.</p>
     <h2>Where it is stored</h2>
     <p>In the United States and on Cloudflare's global network. If you are outside the US, your data is transferred there to provide the service you signed up for.</p>
     <h2>Your rights</h2>

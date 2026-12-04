@@ -1,5 +1,5 @@
 import type { WorkerEnv } from "./env";
-import { errorResponse, json } from "./http";
+import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
 import { acquireLease } from "./prices/lease";
@@ -335,6 +335,8 @@ async function outstandingCanary(env: WorkerEnv, secret: string, store: string, 
   return open !== null && !(await ticketUsed(env.DB, open, now)) ? { ticket } : null;
 }
 
+type IngestError = (status: number, code: string, message: string) => Response;
+
 async function handleCanary(
   env: WorkerEnv,
   adapter: StoreAdapter,
@@ -342,9 +344,10 @@ async function handleCanary(
   responses: Record<string, StoreResponse>,
   now: number,
   direct: EntryFetcher,
+  fail: IngestError,
 ): Promise<Response> {
-  if (adapter.canary === undefined) return errorResponse(404, "not_found", "This store has no canary");
-  if (await ticketUsed(env.DB, ticket, now)) return errorResponse(409, "ticket_used", "This canary run is already complete");
+  if (adapter.canary === undefined) return fail(404, "not_found", "This store has no canary");
+  if (await ticketUsed(env.DB, ticket, now)) return fail(409, "ticket_used", "This canary run is already complete");
   // The Worker's own reads are taken once per canary run and kept, so every negotiation round and
   // the final run see the same bytes, and concurrent submissions cannot multiply store fetches.
   const snapshot = snapshotDirect(env, ticket, direct);
@@ -362,7 +365,7 @@ async function handleCanary(
     if (error instanceof MissingRelayBody && asked.entry) return json({ need: asked.entry });
     // Any other failure is the canary's verdict, recorded by the real run below.
   }
-  if (!(await consumeTicket(env.DB, ticket, now))) return errorResponse(409, "ticket_used", "This canary run is already complete");
+  if (!(await consumeTicket(env.DB, ticket, now))) return fail(409, "ticket_used", "This canary run is already complete");
   const message = { kind: "price.canary" as const, store: adapter.store, scheduledAt: ticket.a };
   return json(await runCanary(env, adapter, message, relayFetcher(adapter, responses, {}, snapshot), () => now));
 }
@@ -395,8 +398,6 @@ function unclaimDispatch(db: D1Database, store: string, ticket: PageTicket): Pro
   return db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatch).run();
 }
 
-const gateClosed = () => errorResponse(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
-
 async function handlePage(
   env: WorkerEnv,
   adapter: StoreAdapter,
@@ -405,7 +406,9 @@ async function handlePage(
   response: StoreResponse | null,
   now: number,
   direct: EntryFetcher,
+  fail: IngestError,
 ): Promise<Response> {
+  const gateClosed = () => fail(409, "canary_gate_closed", "This store's canary has not passed 6 runs in a row yet");
   if (!(await canaryGateOpen(env.DB, adapter))) {
     return gateClosed();
   }
@@ -413,7 +416,7 @@ async function handlePage(
   if (!(await consumeTicket(env.DB, ticket, now))) {
     // A retry after a lost reply gets the same answer (with the same follow-up tickets).
     const stored = await env.DATA.get(replyKey);
-    return stored === null ? errorResponse(409, "ticket_used", "This read was already relayed") : json(await stored.json());
+    return stored === null ? fail(409, "ticket_used", "This read was already relayed") : json(await stored.json());
   }
   const message: PriceListingMessage | PriceDetailMessage =
     ticket.t === "detail"
@@ -465,53 +468,55 @@ export async function handleIngest(
   store: string,
   clock: number | (() => number),
   direct: EntryFetcher = defaultEntryFetcher,
+  requestId: string = requestIdFor(request),
 ): Promise<Response> {
+  const fail: IngestError = (status, code, message) => errorResponse(status, code, message, {}, requestId);
   const time = typeof clock === "number" ? () => clock : clock;
   const adapter = adapterFor(store);
   if (adapter === null || adapter.fetchStep !== "home_proxy") {
-    return errorResponse(404, "not_found", "No collector ingest for this store");
+    return fail(404, "not_found", "No collector ingest for this store");
   }
   const key = env[`INGEST_KEY_${store.toUpperCase()}`];
   const ticketSecret = env.INGEST_TICKET_SECRET;
-  if (!key || !ticketSecret) return errorResponse(503, "ingest_disabled", "Ingest is not configured");
+  if (!key || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
   const signature = request.headers.get("X-GDA-Signature") ?? "";
   if (!Number.isSafeInteger(timestamp) || Math.abs(time() - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
-    return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
+    return fail(401, "bad_signature", "Missing, stale or malformed signature");
   }
   // Per-IP limit before any body is read or hashed.
   if (env.AUTH_LIMITER) {
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
     if (!(await env.AUTH_LIMITER.limit({ key: `ingest:${ip}` })).success) {
-      return errorResponse(429, "rate_limited", "Too many ingest requests");
+      return fail(429, "rate_limited", "Too many ingest requests");
     }
   }
   let text: string;
   try {
     text = await readBounded(new Response(request.body), MAX_REQUEST_BYTES);
   } catch {
-    return errorResponse(413, "too_large", "Body too large");
+    return fail(413, "too_large", "Body too large");
   }
   // Every later check (ticket expiry, leases, the observation time) uses the time the body finished
   // arriving, so a slow upload cannot stretch a ticket's lifetime.
   const now = time();
-  if (Math.abs(now - timestamp) > MAX_SKEW_MS) return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
+  if (Math.abs(now - timestamp) > MAX_SKEW_MS) return fail(401, "bad_signature", "Missing, stale or malformed signature");
   // crypto.subtle.verify compares in constant time.
   const valid = await crypto.subtle.verify("HMAC", await hmacKey(key), fromHex(signature), encoder.encode(`${timestamp}.${store}.${text}`));
-  if (!valid) return errorResponse(401, "bad_signature", "Missing, stale or malformed signature");
+  if (!valid) return fail(401, "bad_signature", "Missing, stale or malformed signature");
   if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
-    return errorResponse(409, "replayed", "This signed request was already received");
+    return fail(409, "replayed", "This signed request was already received");
   }
 
   let body: Record<string, unknown>;
   try {
     body = JSON.parse(text) as Record<string, unknown>;
   } catch {
-    return errorResponse(400, "bad_body", "Body is not JSON");
+    return fail(400, "bad_body", "Body is not JSON");
   }
   if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now);
   const ticket = await openTicket(ticketSecret, store, body?.ticket, now).catch(() => null);
-  if (ticket === null) return errorResponse(400, "bad_ticket", "Unknown, expired or foreign ticket");
+  if (ticket === null) return fail(400, "bad_ticket", "Unknown, expired or foreign ticket");
   if (body.type === "canary" && ticket.t === "canary") {
     const responses = body.responses as Record<string, unknown> | undefined;
     if (
@@ -520,14 +525,14 @@ export async function handleIngest(
       Object.keys(responses).length > MAX_CANARY_RESPONSES ||
       !Object.values(responses).every(isStoreResponse)
     ) {
-      return errorResponse(400, "bad_body", "Bad canary responses");
+      return fail(400, "bad_body", "Bad canary responses");
     }
-    return handleCanary(env, adapter, ticket, responses as Record<string, StoreResponse>, now, direct);
+    return handleCanary(env, adapter, ticket, responses as Record<string, StoreResponse>, now, direct, fail);
   }
   if (body.type === "page" && ticket.t !== "canary") {
     // A page the Worker reads itself needs no relayed copy (one sent anyway is never used).
-    if (adapter.readsDirectly?.(ticket.e)) return handlePage(env, adapter, ticketSecret, ticket, null, now, direct);
-    if (isStoreResponse(body)) return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body }, now, direct);
+    if (adapter.readsDirectly?.(ticket.e)) return handlePage(env, adapter, ticketSecret, ticket, null, now, direct, fail);
+    if (isStoreResponse(body)) return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body }, now, direct, fail);
   }
-  return errorResponse(400, "bad_body", "Unrecognised ingest body");
+  return fail(400, "bad_body", "Unrecognised ingest body");
 }

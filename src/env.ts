@@ -22,6 +22,8 @@ export interface WorkerEnv {
   IMAGE_LIMITER: RateLimit;
   IMAGE_MIRROR: DurableObjectNamespace<IgdbImageMirror>;
   BUILD_COMMIT: string;
+  /** Public Cloudflare Web Analytics site token for this environment's hostname. */
+  CF_WEB_ANALYTICS_TOKEN?: string;
   /** The deploy attempt (CI run id and attempt); scopes the Stripe webhook proof. */
   DEPLOY_ID?: string;
   /** "on" only when the deploy carries Stripe secrets; anything else closes new Checkout. */

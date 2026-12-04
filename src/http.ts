@@ -1,3 +1,9 @@
+/** Cloudflare's edge correlation ID, or a fresh ID outside Cloudflare. */
+export function requestIdFor(request: Request): string {
+  const ray = request.headers.get("CF-Ray");
+  return ray && /^[0-9a-f]{16}(?:-[a-z]{3})?$/i.test(ray) ? ray : crypto.randomUUID();
+}
+
 export function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   const responseHeaders = new Headers(headers);
   responseHeaders.set("Cache-Control", "no-store");
@@ -8,13 +14,13 @@ export function errorResponse(
   status: number,
   code: string,
   message: string,
-  headers: Record<string, string> = {},
-  referenceId: string = crypto.randomUUID(),
+  headers: Record<string, string>,
+  referenceId: string,
   help?: string,
 ): Response {
   if (status >= 500) {
     // Only the code and reference go to logs: never request bodies, keys or tokens.
-    console.error({ code, referenceId });
+    console.error({ code, requestId: referenceId });
   }
   return json({ error: { code, message, referenceId, ...(help ? { help } : {}) } }, status, {
     ...headers,
