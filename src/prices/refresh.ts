@@ -3,6 +3,7 @@ import { archiveConfirmation } from "./archive";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
+import { steamCheckKeys } from "./heat";
 import { FetchFailure, MissingRelayBody, type BatchAdapter, type FetchStep, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
 
 export type Fetcher = (url: string, conditional?: Validators) => Promise<Response>;
@@ -173,7 +174,8 @@ const SNAPSHOT_SQL = `WITH incoming AS (
     value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
     value->>'stateKey' AS base_key, value->>'keepSaleEnd' AS keep_sale_end,
     value->>'memberProgram' AS member_program, value->>'memberMinor' AS member_minor,
-    value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member
+    value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member,
+    value->'otherCheckKeys' AS other_check_keys
   FROM json_each(?1)
 ), eligible AS (
   SELECT i.*, c.state_key AS previous_key, c.sale_ends_at AS previous_sale_end,
@@ -189,6 +191,13 @@ const SNAPSHOT_SQL = `WITH incoming AS (
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
   WHERE (c.changed_at IS NULL OR c.changed_at < ?4)
     AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?4)
+    AND (i.other_check_keys IS NULL OR NOT EXISTS (
+      SELECT 1 FROM json_each(i.other_check_keys) AS key
+      CROSS JOIN price_check AS checks
+      WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
+        AND checks.last_success_at >= ?4
+        AND json_extract(checks.confirmed, '$."' || i.product_id || '"') >= ?4
+    ))
     AND (?10 IS NULL OR NOT EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id AND read_at > ?10
     ))
@@ -355,7 +364,7 @@ export class KeyedSteamWebApiRead extends Error {
   }
 }
 
-function snapshotOffer(offer: Offer) {
+function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
   const priced = offer.status === "priced" ? offer : null;
   return {
     productId: offer.productId,
@@ -371,6 +380,7 @@ function snapshotOffer(offer: Offer) {
     memberMinor: priced?.member?.priceMinor,
     memberEnds: priced?.member?.endsAt,
     keepMember: priced !== null && priced.member === undefined,
+    otherCheckKeys,
   };
 }
 
@@ -430,6 +440,8 @@ export interface ApplyInput {
    * transaction. Set by every production entry point (queue consumers, collector ingest).
    */
   requireOpenGate?: boolean;
+  /** Other refresh units that can confirm this product, such as Steam's daily and heat batches. */
+  crossCheckKeys?: (productId: string) => string[];
   rawResponses: readonly { url: string; body: string }[];
   /** The transport that captured this observation, including relayed listings that only confirm. */
   observationFetchStep?: FetchStep;
@@ -502,7 +514,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     for (const group of groups) {
       statements.push(
         snapshot.bind(
-          JSON.stringify(group.map(snapshotOffer)),
+          JSON.stringify(group.map((offer) => snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)))),
           adapter.store,
           input.region,
           input.fetchedAt,
@@ -711,6 +723,7 @@ export async function refreshBucket(
     bodyHash,
     requireOpenGate: options.requireOpenGate,
     fetchedAt,
+    ...(adapter.store === "steam" && { crossCheckKeys: (id: string) => steamCheckKeys(id).filter((key) => key !== checkKey) }),
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;

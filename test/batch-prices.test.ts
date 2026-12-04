@@ -201,10 +201,11 @@ describe("batch current prices", () => {
     expect(history).toBeLessThan(20);
   });
 
-  it("seeks the applicable Steam check bucket without reading the whole region", async () => {
+  it("seeks the applicable Steam daily and heat buckets without reading the whole region", async () => {
     await Promise.all(Array.from({ length: 64 }, (_, index) => check("steam", "us", `unrelated:${index}`, {})));
     const { batches } = await handled("/v1/prices/steam?ids=9100002&region=us");
-    expect(batches[0].rowsRead[1]).toBeLessThan(10);
+    // At most six candidate keys, with one JSON expansion and an indexed seek per key.
+    expect(batches[0].rowsRead[1]).toBeLessThan(24);
   });
 
   it("hides cached HOT prices after 72 hours and restores them on the next successful check", async () => {

@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 import { admin, call, createAccount, migrate } from "./helpers";
 import worker from "../src/index";
 import { beforeAll, describe, expect, it } from "vitest";
-import { bucketCheckKey, bucketOf, BUCKETS, CYCLE_HOURS, DAY_MS, HOUR_MS, sha256Hex } from "../src/prices/engine";
+import { bucketCheckKey, bucketOf, BUCKETS, DAY_MS, HOUR_MS, sha256Hex } from "../src/prices/engine";
+import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
 import { priceHandlers } from "../src/prices/read";
 import { applyOffers, KeyedSteamWebApiRead, MAX_BATCH_READ_BYTES, refreshBucket, type Fetcher } from "../src/prices/refresh";
@@ -895,7 +896,7 @@ describe("scheduler", () => {
   it("covers every product in every region exactly once per cycle", () => {
     const seen = new Map<string, number>();
     let messages = 0;
-    for (let hour = 0; hour < CYCLE_HOURS; hour += 1) {
+    for (let hour = 0; hour < STEAM_DAILY_HOURS; hour += 1) {
       for (const msg of dueBucketMessages(manifest, ["us", "jp"], t0 + hour * HOUR_MS)) {
         messages += 1;
         // About 78 per bucket; a rare bucket over maxBatch costs one extra request, never a gap.

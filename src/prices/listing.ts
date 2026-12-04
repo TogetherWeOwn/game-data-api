@@ -482,10 +482,9 @@ async function changedCandidates(db: D1Database, store: string, region: string, 
 /** A page read older than this no longer lets an unchanged listing confirm its price. */
 export const SIGNAL_CONFIRM_MAX_AGE_MS = 35 * DAY_MS;
 /**
- * A product whose page was last read this long ago is read again, before confirmation lapses. With
- * 12 reads per slice and sweep (48 a day), a dense 1,000-product slice spends ~36 a day on this.
+ * Revalidate a stable product page weekly, within the store's existing page-read budget.
  */
-export const SIGNAL_REVALIDATE_AFTER_MS = 28 * DAY_MS;
+export const SIGNAL_REVALIDATE_AFTER_MS = 7 * DAY_MS;
 /** After a page read is asked for, the product waits a day per attempt (at most a week). */
 const SIGNAL_ATTEMPT_BACKOFF_MS = DAY_MS;
 const SIGNAL_ATTEMPT_BACKOFF_MAX = 7;
@@ -525,8 +524,8 @@ interface SignalRow {
  * Due: a new or changed entry, an ended stored sale, a read getting old, and anything never
  * validated. A product whose page was asked for waits a day per attempt in a row, whatever became
  * of the read (gone, rejected, or never relayed), so no product holds a slot forever. Order:
- * changes and ended sales, aging reads, retries; a third of the budget is kept for never-read
- * products (Steam-linked first, the catalog bridge) while any are left.
+ * changes and ended sales, pending changes, then the oldest validated reads. A third of the
+ * budget is kept for never-read products (Steam-linked first) while any are left.
  *
  * A product is confirmed only while its page read is no older than SIGNAL_CONFIRM_MAX_AGE_MS and
  * its stored sale has not ended, so an unchanged index cannot keep an old page price fresh forever.
@@ -563,8 +562,8 @@ async function listingSignals(
     .all<SignalRow>();
   const known = new Map(stored.results.map((row) => [row.product_id, row]));
   const confirmed: string[] = [];
-  const urgent: { id: string; rank: number }[] = [];
-  const firstReads: { id: string; rank: number }[] = [];
+  const urgent: { id: string; rank: number; readAt?: number }[] = [];
+  const firstReads: { id: string; rank: number; readAt?: number }[] = [];
   for (const offer of offers) {
     const row = known.get(offer.productId);
     const changed = row === undefined || row.signal_key !== stateKey(offer);
@@ -578,13 +577,13 @@ async function listingSignals(
     if (waiting) continue;
     const everRead = row?.read_at != null;
     if ((changed && everRead) || (validated && saleEnded)) urgent.push({ id: offer.productId, rank: 0 });
-    else if (validated && at - row.read_at! >= revalidateAfterMs) urgent.push({ id: offer.productId, rank: 1 });
-    else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 2 });
+    else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 1 });
+    else if (validated && at - row.read_at! >= revalidateAfterMs) urgent.push({ id: offer.productId, rank: 2, readAt: row.read_at! });
     else if (!validated && (row?.attempts ?? 0) === 0) firstReads.push({ id: offer.productId, rank: offer.meta?.steamAppId ? 0 : 1 });
     else if (!validated) firstReads.push({ id: offer.productId, rank: 2 });
   }
-  const order = (items: { id: string; rank: number }[]) =>
-    items.sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((item) => item.id);
+  const order = (items: { id: string; rank: number; readAt?: number }[]) =>
+    items.sort((a, b) => a.rank - b.rank || (a.readAt ?? 0) - (b.readAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((item) => item.id);
   const first = order(firstReads);
   const rest = order(urgent);
   const kept = Number.isFinite(budget) ? Math.min(first.length, Math.ceil(budget * FIRST_READ_SHARE)) : 0;

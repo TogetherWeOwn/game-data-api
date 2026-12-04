@@ -262,7 +262,7 @@ export interface ListingAdapter extends AdapterBase {
   detailsPerPage?: number;
   /**
    * Signal-only stores: how long after a product page read an unchanged listing entry has its page
-   * read again (default SIGNAL_REVALIDATE_AFTER_MS, 28 days). Shorter where the signal cannot see a
+   * read again (default SIGNAL_REVALIDATE_AFTER_MS, 7 days). Shorter where the signal cannot see a
    * regular-price change (Discover's signal is only the discount and its end).
    */
   signalRevalidateAfterMs?: number;
