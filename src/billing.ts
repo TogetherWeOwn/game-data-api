@@ -326,6 +326,14 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
     if (typeof object.id !== "string") return { kind: "ignore" };
     return { kind: "plan", subscriptionId: object.id };
   }
+  if (event.type === "invoice.paid") {
+    // A paid invoice can settle a plan change without changing the subscription itself (a
+    // renewal that bills a deferred upgrade), so it re-reads its subscription too. Older API
+    // versions name the subscription on the invoice, newer ones under parent.
+    const parent = object.parent as { subscription_details?: { subscription?: unknown } } | null | undefined;
+    const subscription = typeof object.subscription === "string" ? object.subscription : parent?.subscription_details?.subscription;
+    return typeof subscription === "string" ? { kind: "plan", subscriptionId: subscription } : { kind: "ignore" };
+  }
   return { kind: "ignore" };
 }
 
@@ -413,23 +421,30 @@ export async function priceSettled(config: BillingConfig, subscription: Subscrip
     } catch {
       throw upstream();
     }
-    if (typeof body !== "object" || body === null || body.livemode !== (mode === "live")) throw upstream();
+    if (typeof body !== "object" || body === null) throw upstream();
     return body;
   };
-  type Line = { price?: { id?: unknown } | string | null; pricing?: { price_details?: { price?: unknown } } | null };
+  type Line = { id?: unknown; amount?: unknown; price?: { id?: unknown } | string | null; pricing?: { price_details?: { price?: unknown } } | null };
   type Lines = { data?: Line[]; has_more?: boolean };
+  // A charge for the current price; a credit line for it (a downgrade's proration) is not.
   // Older API versions name the price on the line, newer ones under pricing.price_details.
   const bills = (lines: Lines | undefined) =>
     (lines?.data ?? []).some((line) => {
       const price = typeof line.price === "string" ? line.price : (line.price?.id ?? line.pricing?.price_details?.price);
-      return price === subscription.priceId;
+      return price === subscription.priceId && typeof line.amount === "number" && line.amount > 0;
     });
   const body = await get(`invoices/${invoice}`);
+  // The invoice carries the mode; the line list (fetched below) carries it per line only.
+  if (body.livemode !== (mode === "live")) throw upstream();
   if (body.status !== "paid") return false;
-  const lines = body.lines as Lines | undefined;
-  if (bills(lines)) return true;
-  if (!lines?.has_more) return false;
-  return bills((await get(`invoices/${invoice}/lines?limit=100`)) as Lines);
+  let lines = body.lines as Lines | undefined;
+  for (let page = 0; page < 10; page++) {
+    if (bills(lines)) return true;
+    const last = lines?.data?.at(-1)?.id;
+    if (!lines?.has_more || typeof last !== "string") return false;
+    lines = (await get(`invoices/${invoice}/lines?limit=100&starting_after=${encodeURIComponent(last)}`)) as Lines;
+  }
+  return false;
 }
 
 /** Subscription states Stripe never leaves: `unpaid` and `past_due` can still be paid. */
@@ -490,7 +505,10 @@ export async function endUnpaidSubscription(
   // only a subscription that still shows exactly what was checked above.
   const after = await fetchSubscription(config, subscriptionId, fetcher);
   if (TERMINAL_STATUSES.has(after.status)) return "ended";
-  if (after.latestInvoice !== invoice || after.status !== before.status || after.priceId !== before.priceId) return "reconcile";
+  // Voiding a subscription's first invoice can make Stripe mark it active; with the same
+  // (now void) invoice still the latest and the same price, nothing else happened.
+  const sameStatus = after.status === before.status || after.status === "active";
+  if (after.latestInvoice !== invoice || !sameStatus || after.priceId !== before.priceId) return "reconcile";
   await call(`subscriptions/${subscriptionId}`, "DELETE");
   if (!TERMINAL_STATUSES.has((await fetchSubscription(config, subscriptionId, fetcher)).status)) throw upstream();
   return "ended";
