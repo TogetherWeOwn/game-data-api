@@ -49,7 +49,7 @@ import {
   type BillingConfig,
   type StripeEvent,
 } from "./billing";
-import type { WorkerEnv } from "./env";
+import { statusEnabled, type WorkerEnv } from "./env";
 import { funnelRoute } from "./funnel";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
@@ -590,7 +590,7 @@ export const routes: Route[] = [
   ...globalRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
-  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async () => json(openApiDocument(), 200, { "Cache-Control": "public, max-age=300" }) },
+  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   funnelRoute,
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },

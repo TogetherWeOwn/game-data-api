@@ -109,7 +109,7 @@ const managementLimit = {
   description: "More than 120 usage or checkout calls per minute for the account (`rate_limited`), or too many key lookups from the same IP (`too_many_auth_attempts`).",
 };
 
-export function openApiDocument() {
+export function openApiDocument(publicStatus = true) {
   const document = {
     openapi: "3.1.0",
     info: {
@@ -272,6 +272,7 @@ export function openApiDocument() {
     },
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
+      "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
       "/pricing": { get: sitePage("Plans and limits") },
       "/about": { get: sitePage("About and data sources") },
@@ -337,6 +338,34 @@ export function openApiDocument() {
         type: "object", required: ["openapi", "info", "paths"], additionalProperties: true,
         properties: { openapi: { type: "string" }, info: { type: "object", additionalProperties: true }, paths: { type: "object", additionalProperties: true } },
       }) } } } },
+      "/v1/status": {
+        get: {
+          summary: "Observed 24-hour endpoint uptime, p95 Worker latency and store price freshness",
+          responses: {
+            "200": { description: "Status snapshot. Unavailable measurements are null.", content: jsonContent({
+              type: "object",
+              properties: {
+                window_start: { type: ["string", "null"], format: "date-time" },
+                window_end: { type: ["string", "null"], format: "date-time" },
+                endpoints: { type: "array", items: { type: "object", properties: {
+                  method: { type: "string" },
+                  path: { type: "string" },
+                  uptime_pct: { type: ["number", "null"] },
+                  p95_latency_ms: { type: ["number", "null"] },
+                } } },
+                stores: { type: ["array", "null"], items: { type: "object", properties: {
+                  store: { type: "string" },
+                  active: { type: "boolean" },
+                  last_success_at: { type: ["string", "null"], format: "date-time" },
+                  canary: { enum: ["pending", "passing", "failing", null] },
+                  canary_checked_at: { type: ["string", "null"], format: "date-time" },
+                } } },
+              },
+            }) },
+            "503": { description: "Both status sources are unavailable." },
+          },
+        },
+      },
       "/v1/plans": {
         get: { summary: "List plans and their limits", responses: { "200": { description: "Plans", content: jsonContent({ type: "object", required: ["data"], properties: { data: { type: "array", items: ref("Plan") } } }) } } },
       },
@@ -593,5 +622,9 @@ export function openApiDocument() {
     },
   };
   addOpenApiExamples(document.paths);
+  if (!publicStatus) {
+    Reflect.deleteProperty(document.paths, "/status");
+    Reflect.deleteProperty(document.paths, "/v1/status");
+  }
   return document;
 }

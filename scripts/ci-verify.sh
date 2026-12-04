@@ -78,7 +78,14 @@ if [[ "$status" != 403 ]] || ! jq -e '.error.code == "invalid_image_signature"' 
 fi
 echo 'Gateway smoke passed: OpenAPI served, unauthenticated account and unsigned image GETs denied'
 
-for path in / /pricing /docs /about /contact /terms /privacy /signup /signup/verify /dashboard; do
+pages=(/ /pricing /docs /about /contact /terms /privacy /signup /signup/verify /dashboard)
+if [[ "${EXPECT_PUBLIC_STATUS:-true}" == true ]]; then
+  pages+=(/status)
+  if [[ "$(get /v1/status)" != 200 ]] || ! jq -e '(.stores | length > 0) and (.endpoints | length > 0)' "$body" > /dev/null; then
+    echo '::error::GET /v1/status did not return store and endpoint status'; exit 1
+  fi
+fi
+for path in "${pages[@]}"; do
   if [[ "$(get "$path")" != 200 ]]; then
     echo "::error::GET $path did not return HTTP 200"; exit 1
   fi
