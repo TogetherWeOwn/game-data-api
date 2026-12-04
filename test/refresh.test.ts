@@ -981,7 +981,10 @@ describe("scheduler", () => {
     const failingList = new Proxy(env.DATA, {
       get(target, property) {
         const value = Reflect.get(target, property, target);
-        if (property === "list") return async () => Promise.reject(new Error("R2 list unavailable"));
+        if (property === "list") return async (options?: R2ListOptions) => {
+          if (options?.prefix === "manifests/steam/") throw new Error("R2 list unavailable");
+          return target.list(options);
+        };
         return typeof value === "function" ? value.bind(target) : value;
       },
     });

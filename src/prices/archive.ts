@@ -16,7 +16,7 @@ export function archivePrefix(store: string, day: string): string {
   return `history/${store}/${day.replaceAll("-", "/")}/`;
 }
 
-export function legacyArchiveMarkerKey(store: string, day: string): string {
+function legacyArchiveMarkerKey(store: string, day: string): string {
   return `${archivePrefix(store, day)}_complete.json`;
 }
 
@@ -43,13 +43,28 @@ interface ArchiveTotals {
 const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
 
 /** Reuse durable proof from the old layout, including an export interrupted between marker writes. */
-export async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<ArchiveTotals | null> {
+async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<string | null> {
   const marker = await bucket.get(legacyArchiveMarkerKey(store, day));
   if (marker === null) return null;
   const body = await marker.text();
-  const { parts, rows } = JSON.parse(body) as ArchiveTotals;
   await bucket.put(archiveMarkerKey(store, day), body, JSON_METADATA);
-  return { parts, rows };
+  return body;
+}
+
+export async function archiveComplete(
+  bucket: R2Bucket, store: string, day: string, markers: ReadonlySet<string> | null,
+): Promise<boolean> {
+  const key = archiveMarkerKey(store, day);
+  if (markers !== null) {
+    if (markers.has(key)) return true;
+    try {
+      return (await promoteArchiveMarker(bucket, store, day)) !== null;
+    } catch {
+      console.error({ event: "price_archive_promotion_failed", store, day });
+    }
+  }
+  // The individual markers still prove completion when LIST or promotion is unavailable.
+  return (await bucket.head(legacyArchiveMarkerKey(store, day))) !== null || (await bucket.head(key)) !== null;
 }
 
 interface DailyConfirmation {
@@ -99,7 +114,10 @@ export async function archiveDay(env: WorkerEnv, store: string, day: string): Pr
     throw new Error(`Invalid archive day ${day}`);
   }
   const completed = await promoteArchiveMarker(env.DATA, store, day);
-  if (completed !== null) return completed;
+  if (completed !== null) {
+    const { parts, rows } = JSON.parse(completed) as ArchiveTotals;
+    return { parts, rows };
+  }
 
   const prefix = archivePrefix(store, day);
   let cursor: [string, string, number] = ["", "", 0];

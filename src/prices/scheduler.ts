@@ -10,7 +10,7 @@ import {
   utcDay,
   type ProductManifest,
 } from "./engine";
-import { archiveMarkerKey, legacyArchiveMarkerKey, listArchiveMarkers, promoteArchiveMarker } from "./archive";
+import { archiveComplete, listArchiveMarkers } from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
 import { dueSteamHeatMessages, STEAM_DAILY_HOURS } from "./heat";
 import { acquireLease } from "./lease";
@@ -151,13 +151,10 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
 
     // Missing days are requeued when the short in-flight lease expires.
     for (const day of archiveDays) {
-      // The legacy key is also written on every export and remains available if LIST fails.
-      const completed = archiveMarkers === null
-        ? (await env.DATA.head(legacyArchiveMarkerKey(adapter.store, day))) !== null ||
-          (await env.DATA.head(archiveMarkerKey(adapter.store, day))) !== null
-        : archiveMarkers.has(archiveMarkerKey(adapter.store, day)) ||
-          (await promoteArchiveMarker(env.DATA, adapter.store, day)) !== null;
-      if (!completed && await acquireLease(env.DB, `archive:${adapter.store}:${day}`, now, ARCHIVE_LEASE_MS)) {
+      if (
+        !(await archiveComplete(env.DATA, adapter.store, day, archiveMarkers)) &&
+        (await acquireLease(env.DB, `archive:${adapter.store}:${day}`, now, ARCHIVE_LEASE_MS))
+      ) {
         outgoing.push({ kind: "price.archive", store: adapter.store, day });
         summary.archiveQueued += 1;
       }

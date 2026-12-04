@@ -40,10 +40,18 @@ it("checks seven completed days for every store with one LIST and queues a day w
   expect(head.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(0);
   expect(archives).toEqual([]);
 
+  list.mockImplementationOnce((options) => {
+    expect(options?.prefix).toBe("ingest/");
+    return env.DATA.list(options);
+  }).mockRejectedValueOnce(new Error("LIST unavailable"));
+  await runScheduler(scheduledEnv, now);
+  expect(head).toHaveBeenCalledWith(archiveMarkerKey("steam", days[0]));
+  expect(archives).toEqual([]);
+
   const [day, legacyDay] = days;
   await env.DATA.delete([archiveMarkerKey("steam", day), archiveMarkerKey("steam", legacyDay)]);
   await env.DATA.put(`${archivePrefix("steam", day)}part-00000.ndjson`, "partial\n");
-  const marker = JSON.stringify({ store: "steam", day: legacyDay, parts: 2, rows: 9_000 });
+  const marker = "legacy marker with unreadable metadata";
   await env.DATA.put(`${archivePrefix("steam", legacyDay)}_complete.json`, marker);
 
   const archive = { kind: "price.archive", store: "steam", day };

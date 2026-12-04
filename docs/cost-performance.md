@@ -278,7 +278,8 @@ Matched local Workers replay, 24 hourly cron invocations per build, 34 stores an
 completed days per store. Both builds used the same seeded R2 and migrated synthetic D1.
 Queue sends were counted at the producer boundary. The replay covers the completed-day
 path. Each newly archived store-day also adds one marker PUT and two legacy GETs (one
-scheduler miss and one consumer check) on a first successful attempt.
+scheduler miss and one consumer check) on a first successful attempt. On the first tick
+after upgrading, copying up to 238 legacy markers costs one GET and PUT per marker.
 
 | Per replayed day | Before | After |
 |---|---:|---:|
