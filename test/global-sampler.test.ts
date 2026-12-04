@@ -10,7 +10,7 @@ import {
 } from "../src/global/sampler";
 import { scheduleGlobal } from "../src/global/schedule";
 import { parseChart, readChart, readPlayers, type Fetch } from "../src/global/steam";
-import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { handleQueue } from "../src/queue";
 import { migrate } from "./helpers";
 
@@ -414,16 +414,16 @@ describe("hourly upkeep", () => {
   });
 
   it("never calls a chart on a different day than its attempt and reservation", async () => {
-    let clock = Date.parse("2026-12-03T23:59:59.998Z");
+    let clock = Date.parse("2026-12-03T23:59:59.997Z");
     const calls: string[] = [];
     const ticking = { ...deps(steam({}, calls)), now: () => (clock += 1) - 1 };
     await expect(runHourly(env, ticking)).rejects.toThrow("steam-most-played: day_rollover");
-    // The chart that straddled midnight made no call; the next one ran wholly on the new day.
+    // The chart that straddled midnight made no call, and the rest of the hour's steps are left to
+    // the next hour's message.
     expect(calls.some((url) => url.includes("GetMostPlayedGames"))).toBe(false);
     expect(await env.DB.prepare("SELECT name FROM job_lease WHERE name LIKE 'global.chart-attempt:%' ORDER BY name").all()
       .then((result) => result.results.map((row) => row.name))).toEqual([
       "global.chart-attempt:steam-most-played:2026-12-03:1",
-      "global.chart-attempt:steam-top-sellers:2026-12-04:1",
     ]);
   });
 
@@ -728,12 +728,16 @@ describe("Global blend and Twitch", () => {
     }) as D1Database;
     const snaps = (await snapshots(env.DB, t0))!;
     expect(snaps).toEqual({ at: hour, at_24h: hour - DAY_MS, at_7d: hour - 7 * DAY_MS });
-    // Per request, no history is joined. Measured: page 50, deepest page 1, rising 1,740 (one pass over
-    // the snapshot; it was 12,447 when changes were joined at read time), one game 1.
+    // Per request, no history is joined. Measured: page 50, deepest page 1, one game 1. Rising reads
+    // one row per entry from its window's partial index (1 for limit 1, 50 for 50); it was 1,740 when
+    // it scanned and sorted the snapshot, and 12,447 when changes were joined at read time.
     expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(80);
     expect(await budget(() => blendTop(counted, snaps, 1, 999))).toBeLessThan(10);
-    expect(await budget(() => blendRising(counted, snaps, "24h", 50))).toBeLessThan(2_500);
-    expect(await budget(() => blendRising(counted, snaps, "7d", 50))).toBeLessThan(2_500);
+    for (const window of ["24h", "7d"] as const) {
+      expect(await budget(() => blendRising(counted, snaps, window, 1))).toBeLessThan(5);
+      expect(await budget(() => blendRising(counted, snaps, window, 50))).toBeLessThan(60);
+      expect(await blendRising(env.DB, snaps, window, 50)).toHaveLength(50);
+    }
     expect(await budget(() => blendOfGame(counted, snaps, games[0].game_id))).toBeLessThan(5);
   }, 30_000);
 
@@ -830,23 +834,94 @@ describe("Global blend and Twitch", () => {
     await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1").run();
   }, 20_000);
 
-  it("never scans for tiers twice in an hour, even across overlapping deliveries", async () => {
+  it("never scans for tiers twice in an hour, nor over a newer hour's tiers", async () => {
     await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
-    // Another delivery already committed this hour's retier gate; this one's step marker read was stale.
-    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${t0}`, t0 + HOUR_MS).run();
+    const retierLast = () => env.DB.prepare("SELECT leased_until FROM job_lease WHERE name = 'global.retier-last'").first("leased_until");
+    // Another delivery already retiered this hour; this one's step marker read was stale.
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES ('global.retier-last', ?)").bind(t0).run();
     await runHourly(env, deps(steam({}), t0 + 10 * 60_000));
     expect(await app(9)).toMatchObject({ tier: 3 });
     await runHourly(env, deps(steam({}), t0 + HOUR_MS + 7 * 60_000));
     expect(await app(9)).toMatchObject({ tier: 1 });
+    expect(await retierLast()).toBe(t0 + HOUR_MS);
 
-    // With the gate recorded, the statement reads no app rows at all (it read every one before).
+    // A delivery for an earlier hour that reaches its retier after a newer hour's pass changes nothing.
+    await env.DB.prepare("UPDATE global_app SET tier = 3 WHERE appid = 9").run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'global.hourly-done:%'").run();
+    await runHourly(env, deps(steam({}), t0 + 50 * 60_000));
+    expect(await app(9)).toMatchObject({ tier: 3 });
+    expect(await retierLast()).toBe(t0 + HOUR_MS);
+
+    // Once fenced, the statement reads no app rows at all (it read every one before).
     await env.DB.prepare(`
       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
       INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) SELECT 100000 + i, 3, ?1, 0, i FROM n
     `).bind(t0).run();
-    const gated = await retierStatement(env.DB, t0 + HOUR_MS + 8 * 60_000, `global.retier:${t0}`).run();
+    const gated = await retierStatement(env.DB, t0 + HOUR_MS + 8 * 60_000, t0 + HOUR_MS).run();
     expect(gated.meta.changes).toBe(0);
     expect(gated.meta.rows_read).toBeLessThan(20);
+  });
+
+  it("leaves the rest of the hour's upkeep to the next message once the hour ends", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
+    let late = false;
+    const steamFetch = steam({});
+    // The clock crosses into the next hour during the chart reads.
+    const crossing: typeof steamFetch = (...args) => {
+      late = true;
+      return steamFetch(...args);
+    };
+    await runHourlyMessage(env, { ...deps(crossing), now: () => (late ? t0 + HOUR_MS + 1_000 : t0 + 59 * 60_000) }, { kind: "global.hourly", hour: t0 });
+    expect(await app(9)).toMatchObject({ tier: 3 });
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name IN ('global.retier-last', ?, ?)")
+      .bind(`global.ranks:${utcDay(t0)}`, `global.prune:${utcDay(t0)}`).first("n")).toBe(0);
+  });
+
+  it("keeps the day's rank snapshot open when its write fails", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 1, ?, 0, 40)").bind(t0).run();
+    let fail = true;
+    const sqlOf = new WeakMap<object, string>();
+    const flaky = new Proxy(env.DB, {
+      get(target, key) {
+        if (key === "prepare") {
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            sqlOf.set(statement, sql);
+            return new Proxy(statement, {
+              get(inner, name) {
+                if (name === "bind") {
+                  return (...values: unknown[]) => {
+                    const bound = inner.bind(...values);
+                    sqlOf.set(bound, sql);
+                    return bound;
+                  };
+                }
+                const value = Reflect.get(inner, name, inner);
+                return typeof value === "function" ? value.bind(inner) : value;
+              },
+            });
+          };
+        }
+        if (key === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (fail && statements.some((statement) => sqlOf.get(statement)?.includes("INTO global_rank_day"))) {
+              fail = false;
+              throw new Error("D1_ERROR: simulated");
+            }
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await expect(runHourly({ ...env, DB: flaky }, deps(steam({}), t0 + 10 * 60_000))).rejects.toThrow("ranks: D1_ERROR: simulated");
+    const claim = `global.ranks:${utcDay(t0)}`;
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(0);
+    // The same hour's retry writes the snapshot.
+    await runHourly({ ...env, DB: flaky }, deps(steam({}), t0 + 20 * 60_000));
+    expect(await env.DB.prepare("SELECT rank FROM global_rank_day WHERE day = ? AND appid = 9").bind(utcDay(t0)).first("rank")).toBe(1);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(1);
   });
 
   it("never lets an older Twitch read replace a newer one, even an empty one", async () => {
