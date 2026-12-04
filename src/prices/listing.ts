@@ -34,8 +34,9 @@ import {
 /** Below this share of parseable entries a page is treated as a block, not as price data. */
 const MIN_PARSE_RATE = 0.8;
 const QUEUE_SEND_BATCH = 100;
-/** Spread a large PSN detail fan-out across a Global sampling interval. */
-const PSN_DETAIL_SPREAD_SECONDS = 30 * 60;
+/** Give jobs already queued a head start, then spread the PSN details across the rest of the slot. */
+const PSN_DETAIL_DELAY_SECONDS = 15 * 60;
+const PSN_DETAIL_SPREAD_SECONDS = 15 * 60;
 /** More follow-ups than this from one page is a runaway continuation, not a listing. */
 const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -136,7 +137,9 @@ async function sendAll(queue: Queue, bodies: readonly (PriceListingMessage | Pri
     await queue.sendBatch(batch.map((body) => ({
       body,
       contentType: "json",
-      delaySeconds: paceDetails && body.kind === "price.detail" ? Math.floor(Math.random() * PSN_DETAIL_SPREAD_SECONDS) : undefined,
+      delaySeconds: paceDetails && body.kind === "price.detail"
+        ? PSN_DETAIL_DELAY_SECONDS + Math.floor(Math.random() * PSN_DETAIL_SPREAD_SECONDS)
+        : undefined,
     })));
   }
 }
