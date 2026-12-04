@@ -13,4 +13,4 @@ ALTER TABLE catalog_map_review ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
 
 CREATE INDEX catalog_map_review_undecided ON catalog_map_review(attempts, observed_at) WHERE decision IS NULL;
 
-INSERT INTO schema_version (version) VALUES (23);
+INSERT INTO schema_version (version) VALUES (24);
