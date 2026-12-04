@@ -14,26 +14,31 @@ const MIN_SHARED = 0.9;
 const MAX_FEED_BYTES = 32 * 1024 * 1024;
 
 /**
- * Two store calls: the US and UK feeds. Passes when each parses at the canary rate with enough
- * priced products and the two storefronts list the same catalog: two views of one store.
+ * The four storefronts share one gate. Each feed must parse at the canary rate, price enough
+ * products, and list at least 90% of the US feed's catalog.
  */
 export async function gamesplanetCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const failures: string[] = [];
-  const ids: Set<string>[] = [];
+  let usIds: string[] = [];
   let productsChecked = 0;
-  for (const region of GAMESPLANET_REGIONS.slice(0, 2)) {
+  for (const region of GAMESPLANET_REGIONS) {
     const parsed = parseGamesplanetFeed(await read(gamesplanetFeedEntry(region)), region);
     const entries = parsed.offers.length + parsed.rejected.length;
     const priced = parsed.offers.filter((offer) => offer.status === "priced").length;
     productsChecked += entries;
     if (parsed.offers.length < MIN_PARSE_RATE * entries) failures.push(`${region.code}: ${parsed.rejected.length} of ${entries} rejected`);
     if (priced < MIN_PRICED) failures.push(`${region.code}: only ${priced} priced products`);
-    ids.push(new Set(parsed.offers.map((offer) => offer.productId)));
+    const ids = new Set(parsed.offers.map((offer) => offer.productId));
+    if (region.code === "us") {
+      usIds = [...ids];
+    } else {
+      const shared = usIds.filter((id) => ids.has(id)).length;
+      if (shared < MIN_SHARED * Math.max(usIds.length, 1)) {
+        failures.push(`${region.host}: only ${shared} of ${usIds.length} US products shared`);
+      }
+    }
   }
-  const [us, gb] = ids;
-  const shared = [...us].filter((id) => gb.has(id)).length;
-  if (shared < MIN_SHARED * Math.max(us.size, 1)) failures.push(`only ${shared} of ${us.size} US products in the UK feed`);
-  return { failures, storeCalls: 2, productsChecked };
+  return { failures, storeCalls: GAMESPLANET_REGIONS.length, productsChecked };
 }
 
 /**

@@ -545,6 +545,42 @@ describe("seed", () => {
 });
 
 describe("applyOffers", () => {
+  it("writes a large read with a bounded statement count and keeps the first change for a repeated ID", async () => {
+    const offers: PricedOffer[] = Array.from({ length: 251 }, (_, index) => ({
+      productId: String(7_500_000 + index),
+      status: "priced",
+      currency: "USD",
+      initialMinor: 2000,
+      finalMinor: 1000,
+      discountPercent: 50,
+    }));
+    const statementsPerBatch: number[] = [];
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target);
+        if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
+        return (statements: D1PreparedStatement[]) => {
+          statementsPerBatch.push(statements.length);
+          return target.batch(statements);
+        };
+      },
+    });
+    const input = {
+      region: "us",
+      checkKey: "listing:bulk-test",
+      offers: [...offers, { ...offers[0], finalMinor: 2000, discountPercent: 0 }],
+      rawResponses: [],
+      bodyHash: "bulk-test",
+      fetchedAt: t0,
+      unconfirmedIds: [],
+    };
+    const result = await applyOffers({ ...env, DB: db }, steamAdapter, input);
+    expect(result.changedProductIds).toEqual(offers.map((offer) => offer.productId));
+    expect(statementsPerBatch).toEqual([5]);
+    expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = ?1").bind(offers[0].productId).first("final_minor")).toBe(1000);
+    expect((await applyOffers(env, steamAdapter, input)).changes).toBe(0);
+  });
+
   it("keeps a stored sale end when the source does not report one, and clears it on null", async () => {
     const base: PricedOffer = {
       productId: "7000001",

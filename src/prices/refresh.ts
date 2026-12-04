@@ -145,50 +145,6 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-// A newer successful read of the same check unit (?16) wins, even if it changed nothing.
-// ?22 is the read time of a signal-only store's product read (a product page, or a listing's exact
-// offer; NULL for every other read): it writes nothing once a newer read of the product is
-// recorded in listing_signal, checked in the same statement, so an older read committing late (a
-// page relayed after the listing showed the sale ended, or an overtaken listing) changes nothing.
-const NO_NEWER_CHECK = `NOT EXISTS (
-  SELECT 1 FROM price_check
-  WHERE store = ?1 AND region = ?3 AND check_key = ?16 AND last_success_at >= ?4
-) AND (?22 IS NULL OR NOT EXISTS (
-  SELECT 1 FROM listing_signal WHERE store = ?1 AND region = ?3 AND product_id = ?2 AND read_at > ?22
-))`;
-
-// `saleEndsAt: undefined` means the source does not report a sale end (a listing that only the
-// product page dates). Then the stored end is kept only for the identical sale (same currency,
-// amounts and discount) while it is still ahead; otherwise there is no end. It is resolved here,
-// against the row this transaction commits over, so a concurrent extension is never lost.
-// ?17 = 1 asks for that inheritance; ?11 is the state key without the sale end.
-//
-// The members-only price (PS Plus) follows the same rule: `member: undefined` (?21 = 1, a listing
-// that does not show it) keeps the stored member price in the same currency while it has not
-// ended and is still below the incoming public price; otherwise ?18-?20 are written as given (all
-// NULL for "no member price"). Adapters validate the amounts; they are bound as is, never cast.
-const STORED_MEMBER = `FROM price_current c
-    WHERE c.store = ?1 AND c.product_id = ?2 AND c.region = ?3 AND c.status = 'priced' AND c.currency = ?6
-      AND c.member_program IS NOT NULL AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
-      AND c.member_price_minor < ?8`;
-const RESOLVED_SALE_END = `WITH resolved (sale_end, member_program, member_minor, member_ends) AS (
-  SELECT CASE WHEN ?17 = 1 THEN (
-    SELECT c.sale_ends_at FROM price_current c
-    WHERE c.store = ?1 AND c.product_id = ?2 AND c.region = ?3 AND c.status = 'priced' AND c.currency = ?6
-      AND c.initial_minor = ?7 AND c.final_minor = ?8 AND c.discount_percent = ?9 AND c.final_minor < c.initial_minor
-      AND c.sale_ends_at > ?4
-  ) ELSE CAST(?10 AS INTEGER) END,
-  CASE WHEN ?21 = 1 THEN (SELECT c.member_program ${STORED_MEMBER}) ELSE ?18 END,
-  CASE WHEN ?21 = 1 THEN (SELECT c.member_price_minor ${STORED_MEMBER}) ELSE ?19 END,
-  CASE WHEN ?21 = 1 THEN (SELECT c.member_price_ends_at ${STORED_MEMBER}) ELSE ?20 END
-)`;
-
-// The full state key, built exactly like stateKey(): ?11 (the key without sale end or member
-// price), the resolved sale end, then the member suffix when there is a member price.
-const RESOLVED_KEY = `(?11 || COALESCE(CAST(resolved.sale_end AS INTEGER), '')
-  || CASE WHEN resolved.member_program IS NULL THEN '' ELSE '|member:' || resolved.member_program || ':'
-    || CAST(resolved.member_minor AS INTEGER) || ':' || COALESCE(CAST(resolved.member_ends AS INTEGER), '') END)`;
-
 /**
  * Aborts the transaction it runs in unless the store's ship gate is open: json() of a non-JSON
  * value raises an error, and it is evaluated only for the row the WHERE clause keeps.
@@ -204,18 +160,53 @@ export class CanaryGateClosed extends Error {
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
-const SNAPSHOT_SQL = `${RESOLVED_SALE_END}
+// A page's offers share their observation and provenance. Resolve each offer against the current
+// row inside the transaction, so an older observation or a concurrent sale extension is preserved.
+const SNAPSHOT_SQL = `WITH incoming AS (
+  SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
+    value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
+    value->>'discountPercent' AS discount_percent, CAST(value->>'saleEndsAt' AS INTEGER) AS sale_end,
+    value->>'stateKey' AS base_key, value->>'keepSaleEnd' AS keep_sale_end,
+    value->>'memberProgram' AS member_program, value->>'memberMinor' AS member_minor,
+    value->>'memberEnds' AS member_ends, value->>'keepMember' AS keep_member
+  FROM json_each(?1)
+), eligible AS (
+  SELECT i.*, c.state_key AS previous_key, c.sale_ends_at AS previous_sale_end,
+    c.member_program AS previous_member_program, c.member_price_minor AS previous_member_minor,
+    c.member_price_ends_at AS previous_member_ends,
+    i.keep_sale_end AND c.status = 'priced' AND c.currency = i.currency
+      AND c.initial_minor = i.initial_minor AND c.final_minor = i.final_minor
+      AND c.discount_percent = i.discount_percent AND c.final_minor < c.initial_minor
+      AND c.sale_ends_at > ?4 AS inherit_sale_end,
+    i.keep_member AND c.status = 'priced' AND c.currency = i.currency AND c.member_program IS NOT NULL
+      AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
+      AND c.member_price_minor < i.final_minor AS inherit_member
+  FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
+  WHERE (c.changed_at IS NULL OR c.changed_at < ?4)
+    AND NOT EXISTS (SELECT 1 FROM price_check WHERE store = ?2 AND region = ?3 AND check_key = ?9 AND last_success_at >= ?4)
+    AND (?10 IS NULL OR NOT EXISTS (
+      SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id AND read_at > ?10
+    ))
+), resolved AS (
+  SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
+    CASE WHEN inherit_sale_end THEN previous_sale_end ELSE sale_end END AS sale_ends_at,
+    CASE WHEN inherit_member THEN previous_member_program ELSE member_program END AS member_program,
+    CASE WHEN inherit_member THEN previous_member_minor ELSE member_minor END AS member_price_minor,
+    CASE WHEN inherit_member THEN previous_member_ends ELSE member_ends END AS member_price_ends_at
+  FROM eligible
+), keyed AS (
+  SELECT *, base_key || COALESCE(sale_ends_at, '') || CASE WHEN member_program IS NULL THEN '' ELSE
+    '|member:' || member_program || ':' || member_price_minor || ':' || COALESCE(member_price_ends_at, '') END AS state_key
+  FROM resolved
+)
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
   member_program, member_price_minor, member_price_ends_at)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, resolved.sale_end, ${RESOLVED_KEY}, ?12, ?13, ?14, ?15,
-  resolved.member_program, resolved.member_minor, resolved.member_ends
-FROM resolved
-WHERE NOT EXISTS (
-  SELECT 1 FROM price_current
-  WHERE store = ?1 AND product_id = ?2 AND region = ?3
-    AND (state_key = ${RESOLVED_KEY} OR changed_at >= ?4)
-) AND ${NO_NEWER_CHECK}`;
+SELECT ?2, product_id, ?3, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
+  state_key, ?5, ?6, ?7, ?8, member_program, member_price_minor, member_price_ends_at
+FROM keyed
+WHERE previous_key IS NULL OR previous_key <> state_key
+RETURNING product_id`;
 
 // The all-time low restarts when the currency changes; its `since` is the start of the latest
 // period at that final price (a discount-only change at the same final price is not a new period).
@@ -224,17 +215,18 @@ const LOW_RESET = "(price_current.low_currency IS NULL OR price_current.low_curr
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
   AND price_current.final_minor = excluded.final_minor)`;
 
-// Same guards as SNAPSHOT_SQL, so a snapshot and its current row are written together or not at
-// all, and a replayed, out-of-order or superseded read changes nothing.
-const CURRENT_SQL = `${RESOLVED_SALE_END}
-INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
+// Use the just-inserted snapshots to update current prices. This reuses the resolved fields
+// and ordering checks above and avoids making D1 process unchanged offers a second time.
+const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
   first_seen_at, low_currency, low_minor, low_since, member_program, member_price_minor, member_price_ends_at)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, resolved.sale_end, ${RESOLVED_KEY}, ?12, ?13, ?14, ?15, ?4,
-  CASE WHEN ?5 = 'priced' THEN ?6 END, CASE WHEN ?5 = 'priced' THEN ?8 END, CASE WHEN ?5 = 'priced' THEN ?4 END,
-  resolved.member_program, resolved.member_minor, resolved.member_ends
-FROM resolved
-WHERE ${NO_NEWER_CHECK}
+SELECT s.store, s.product_id, s.region, s.observed_at, s.status, s.currency, s.initial_minor, s.final_minor,
+  s.discount_percent, s.sale_ends_at, s.state_key, s.source_route, s.fetch_step, s.api_sellable, s.source_ref,
+  s.observed_at, CASE WHEN s.status = 'priced' THEN s.currency END, CASE WHEN s.status = 'priced' THEN s.final_minor END,
+  CASE WHEN s.status = 'priced' THEN s.observed_at END, s.member_program, s.member_price_minor, s.member_price_ends_at
+FROM json_each(?1) AS ids
+CROSS JOIN game_price_snapshot s ON s.store = ?2 AND s.region = ?3 AND s.product_id = ids.value AND s.observed_at = ?4
+WHERE s.source_ref = ?5
 ON CONFLICT (store, product_id, region) DO UPDATE SET
   changed_at = excluded.changed_at, status = excluded.status, currency = excluded.currency,
   initial_minor = excluded.initial_minor, final_minor = excluded.final_minor,
@@ -358,42 +350,40 @@ export class KeyedSteamWebApiRead extends Error {
   }
 }
 
-function offerBindings(
-  adapter: StoreAdapter,
-  region: string,
-  checkKey: string,
-  offer: Offer,
-  observedAt: number,
-  sourceRef: string,
-  pageReadAt: number | undefined,
-): unknown[] {
-  const priced = offer.status === "priced";
-  const member = priced ? offer.member : null;
-  return [
-    adapter.store,
-    offer.productId,
-    region,
-    observedAt,
-    offer.status,
-    priced ? offer.currency : null,
-    priced ? offer.initialMinor : null,
-    priced ? offer.finalMinor : null,
-    priced ? offer.discountPercent : null,
-    priced ? (offer.saleEndsAt ?? null) : null,
-    // The key without sale end or member price; SQL appends both once resolved (RESOLVED_KEY).
-    priced ? stateKey({ ...offer, saleEndsAt: null, member: null }) : stateKey(offer),
-    adapter.route,
-    adapter.priceFetchStep ?? adapter.fetchStep,
-    adapter.apiSellable ? 1 : 0,
-    sourceRef,
-    checkKey,
-    priced && offer.saleEndsAt === undefined ? 1 : 0,
-    member?.program ?? null,
-    member?.priceMinor ?? null,
-    member?.endsAt ?? null,
-    priced && offer.member === undefined ? 1 : 0,
-    pageReadAt ?? null,
-  ];
+function snapshotOffer(offer: Offer) {
+  const priced = offer.status === "priced" ? offer : null;
+  return {
+    productId: offer.productId,
+    status: offer.status,
+    currency: priced?.currency,
+    initialMinor: priced?.initialMinor,
+    finalMinor: priced?.finalMinor,
+    discountPercent: priced?.discountPercent,
+    saleEndsAt: priced?.saleEndsAt,
+    stateKey: priced === null ? stateKey(offer) : stateKey({ ...priced, saleEndsAt: null, member: null }),
+    keepSaleEnd: priced !== null && priced.saleEndsAt === undefined,
+    memberProgram: priced?.member?.program,
+    memberMinor: priced?.member?.priceMinor,
+    memberEnds: priced?.member?.endsAt,
+    keepMember: priced !== null && priced.member === undefined,
+  };
+}
+
+/** Bound the D1 bindings and RETURNING result. A repeated ID stays in input order across groups. */
+const PRICE_GROUP_SIZE = 250;
+
+function priceGroups(offers: readonly Offer[]): Offer[][] {
+  const groups: Offer[][] = [];
+  let group = new Map<string, Offer>();
+  for (const offer of offers) {
+    if (group.size === PRICE_GROUP_SIZE || group.has(offer.productId)) {
+      groups.push([...group.values()]);
+      group = new Map();
+    }
+    group.set(offer.productId, offer);
+  }
+  if (group.size > 0) groups.push([...group.values()]);
+  return groups;
 }
 
 export interface ApplyInput {
@@ -470,8 +460,8 @@ export function parseConfirmed(text: string | null | undefined): ConfirmedMap {
 }
 
 /**
- * Writes one validated read: the raw response to R2, then for every offer a guarded snapshot
- * insert and current-row upsert, then the check row, all in one D1 transaction. The SQL guards,
+ * Writes one validated read: the raw response to R2, then grouped snapshot inserts and current-row
+ * upserts, then the check row, all in one D1 transaction. The SQL guards,
  * not an earlier read, decide what changes, so concurrent or replayed reads cannot leave a price
  * and its confirmation out of step; unchanged offers write no rows. Batch adapters, listing
  * adapters and the collector ingest all end here.
@@ -485,7 +475,8 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const before = input.before ?? [];
   const after = input.after ?? [];
   const statements: D1PreparedStatement[] = [...before];
-  if (offers.length > 0) {
+  const groups = priceGroups(offers);
+  if (groups.length > 0) {
     // Content-addressed raw archive: the key is the digest of exactly the stored bytes, so a key
     // never changes content and an identical response is stored once.
     const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
@@ -497,9 +488,22 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     }
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
-    for (const offer of offers) {
-      const bindings = offerBindings(adapter, input.region, input.checkKey, offer, input.fetchedAt, sourceRef, input.pageReadAt);
-      statements.push(snapshot.bind(...bindings), upsert.bind(...bindings));
+    for (const group of groups) {
+      statements.push(
+        snapshot.bind(
+          JSON.stringify(group.map(snapshotOffer)),
+          adapter.store,
+          input.region,
+          input.fetchedAt,
+          adapter.route,
+          adapter.priceFetchStep ?? adapter.fetchStep,
+          adapter.apiSellable ? 1 : 0,
+          sourceRef,
+          input.checkKey,
+          input.pageReadAt ?? null,
+        ),
+        upsert.bind(JSON.stringify(group.map((offer) => offer.productId)), adapter.store, input.region, input.fetchedAt, sourceRef),
+      );
     }
   }
   const recordCheck = input.recordCheck !== false;
@@ -523,7 +527,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   // a read already in flight when a late canary failure closes the gate commits nothing.
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
-  let results: D1Result[];
+  let results: D1Result<{ product_id: string }>[];
   try {
     results = await db.batch(statements);
   } catch (error) {
@@ -540,13 +544,14 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     changedProductIds: [],
   };
   const priceStart = before.length + (gated ? 1 : 0);
-  for (let index = 0; index < offers.length * 2; index += 1) {
-    const priced = results[priceStart + index];
-    result.priceRowsWritten += priced.meta.rows_written ?? 0;
-    // Even indexes are snapshot inserts: each one that wrote a row is one real change.
-    if (index % 2 === 0 && priced.meta.changes > 0) {
-      result.changes += 1;
-      result.changedProductIds.push(offers[index / 2].productId);
+  for (let index = 0; index < groups.length; index += 1) {
+    const snapshot = results[priceStart + index * 2];
+    const current = results[priceStart + index * 2 + 1];
+    result.priceRowsWritten += (snapshot.meta.rows_written ?? 0) + (current.meta.rows_written ?? 0);
+    const changed = new Set(snapshot.results.map((row) => row.product_id));
+    result.changes += changed.size;
+    for (const offer of groups[index]) {
+      if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
     }
   }
   return result;
