@@ -1,3 +1,9 @@
+ALTER TABLE steam_news_items ADD COLUMN title_hash TEXT CHECK (length(title_hash) = 64);
+ALTER TABLE steam_news_tombstones ADD COLUMN game_id TEXT;
+ALTER TABLE steam_news_tombstones ADD COLUMN published_at INTEGER;
+ALTER TABLE steam_news_tombstones ADD COLUMN title_hash TEXT CHECK (length(title_hash) = 64);
+CREATE INDEX steam_removed_releases ON steam_news_tombstones(game_id, published_at) WHERE title_hash IS NOT NULL;
+
 -- One poll state per pinned feed. No raw feed or article data is retained.
 CREATE TABLE publisher_news_sources (
   source TEXT PRIMARY KEY,
@@ -22,6 +28,7 @@ CREATE TABLE publisher_news_items (
   game_id TEXT NOT NULL REFERENCES games(id) ON UPDATE CASCADE ON DELETE CASCADE,
   title TEXT NOT NULL,
   title_key TEXT NOT NULL,
+  title_hash TEXT CHECK (length(title_hash) = 64),
   published_at INTEGER NOT NULL,
   first_seen_at INTEGER NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('patch','hotfix','event','news')),
@@ -64,8 +71,21 @@ CREATE TABLE publisher_news_tombstones (
   source TEXT NOT NULL,
   source_url TEXT NOT NULL,
   visible INTEGER NOT NULL DEFAULT 0 CHECK (visible IN (0, 1)),
+  game_id TEXT,
+  published_at INTEGER,
+  title_hash TEXT CHECK (length(title_hash) = 64),
   PRIMARY KEY (source, source_url)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX publisher_removed_releases ON publisher_news_tombstones(game_id, published_at) WHERE title_hash IS NOT NULL;
+
+-- A takedown destroys the content but preserves a digest of its normalized
+-- title, time and catalog identity for matching the opposite source.
+CREATE TRIGGER publisher_news_capture_steam_removal BEFORE DELETE ON steam_news_items
+WHEN OLD.title_hash IS NOT NULL
+BEGIN
+  UPDATE steam_news_tombstones SET game_id = OLD.game_id, published_at = OLD.published_at, title_hash = OLD.title_hash
+    WHERE appid = OLD.appid AND event_id = OLD.event_id AND title_hash IS NULL;
+END;
 
 CREATE TABLE publisher_news_takedowns (
   id TEXT PRIMARY KEY,
@@ -99,11 +119,38 @@ END;
 
 CREATE TRIGGER publisher_news_remove_content AFTER INSERT ON publisher_news_tombstones
 BEGIN
+  UPDATE publisher_news_tombstones SET (game_id, published_at, title_hash) = (
+    SELECT game_id, published_at, title_hash FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url
+  ) WHERE source = NEW.source AND source_url = NEW.source_url;
   DELETE FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url;
   INSERT INTO steam_news_tombstones (appid, event_id, source_url)
     SELECT appid, event_id, 'https://store.steampowered.com/news/app/' || appid || '/view/' || event_id
     FROM publisher_news_steam_aliases WHERE source = NEW.source AND source_url = NEW.source_url
     ON CONFLICT(appid, event_id) DO NOTHING;
+END;
+
+-- A verified duplicate of an already-removed publisher post never enters
+-- Steam history or its publication outbox.
+CREATE TRIGGER publisher_news_block_removed_release BEFORE INSERT ON steam_news_items
+WHEN NEW.title_hash IS NOT NULL
+  AND NEW.source_url = 'https://store.steampowered.com/news/app/' || NEW.appid || '/view/' || NEW.event_id
+  AND EXISTS (SELECT 1 FROM publisher_news_tombstones WHERE title_hash IS NOT NULL)
+  AND EXISTS (
+    WITH RECURSIVE chain(id, hops) AS (
+      SELECT NEW.game_id, 0
+      UNION ALL SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+      WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+    ), members(id, hops) AS (
+      SELECT chain.id, 0 FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
+      UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+    ) SELECT 1 FROM members JOIN publisher_news_tombstones t ON t.game_id = members.id
+      WHERE t.published_at = NEW.published_at AND t.title_hash = NEW.title_hash AND t.title_hash IS NOT NULL
+  )
+BEGIN
+  INSERT INTO steam_news_tombstones (appid, event_id, source_url, game_id, published_at, title_hash)
+    VALUES (NEW.appid, NEW.event_id, NEW.source_url, NEW.game_id, NEW.published_at, NEW.title_hash)
+    ON CONFLICT(appid, event_id) DO NOTHING;
+  SELECT RAISE(IGNORE);
 END;
 
 CREATE TRIGGER publisher_news_follow_steam_tombstone AFTER INSERT ON steam_news_tombstones
@@ -169,15 +216,19 @@ END;
 CREATE TRIGGER publisher_news_match_existing_steam AFTER INSERT ON publisher_news_items
 BEGIN
   INSERT INTO publisher_news_steam_aliases (source, source_url, appid, event_id)
-    SELECT NEW.source, NEW.source_url, min(s.appid), min(s.event_id)
-    FROM steam_news_items s
-    WHERE s.published_at = NEW.published_at AND s.title_key = NEW.title_key AND s.game_id IN (
+    SELECT NEW.source, NEW.source_url, min(appid), min(event_id)
+    FROM (
       WITH RECURSIVE members(id, hops) AS (
-        SELECT NEW.game_id, 0
-        UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
-      ) SELECT id FROM members
+          SELECT NEW.game_id, 0
+          UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+        )
+      SELECT s.appid, s.event_id FROM members JOIN steam_news_items s ON s.game_id = members.id
+      WHERE s.published_at = NEW.published_at AND s.title_key = NEW.title_key
+        AND s.source_url = 'https://store.steampowered.com/news/app/' || s.appid || '/view/' || s.event_id
+      UNION ALL
+      SELECT t.appid, t.event_id FROM members JOIN steam_news_tombstones t ON t.game_id = members.id
+      WHERE t.published_at = NEW.published_at AND t.title_hash = NEW.title_hash AND t.title_hash IS NOT NULL
     )
-      AND s.source_url = 'https://store.steampowered.com/news/app/' || s.appid || '/view/' || s.event_id
     HAVING count(*) = 1
     ON CONFLICT(source, source_url) DO NOTHING;
   INSERT INTO publisher_news_steam_holds (source, source_url)
@@ -191,6 +242,9 @@ BEGIN
           WHERE s.published_at BETWEEN NEW.published_at - 86400000 AND NEW.published_at + 86400000
             AND (s.title_key = NEW.title_key OR s.version = NEW.version)
             AND s.source_url = 'https://store.steampowered.com/news/app/' || s.appid || '/view/' || s.event_id
+        UNION ALL SELECT 1 FROM members JOIN steam_news_tombstones t ON t.game_id = members.id
+          WHERE t.published_at BETWEEN NEW.published_at - 86400000 AND NEW.published_at + 86400000
+            AND t.title_hash = NEW.title_hash AND t.title_hash IS NOT NULL
       )
     ON CONFLICT(source, source_url) DO NOTHING;
 END;

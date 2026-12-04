@@ -22,6 +22,7 @@ export interface Content extends Facts {
 
 const words = (value: string) => value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 export const titleKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+export const releaseTitleHash = (key: string) => sha256Hex(`gda/news/release-title/v1\0${key}`);
 
 export function overlaps(summary: string, text: string): boolean {
   const output = words(summary);

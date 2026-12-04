@@ -12,6 +12,8 @@ ArenaNet uses its game-specific channel and the Guild Wars 2 Team byline. Xbox W
 
 Qualification checks canonical and reprint markers in the received RSS before applying the article-rights gate. A feed or item reservation known before body inspection limits qualification to source metadata. A Steam post in the same catalog family with an exact title and timestamp can replace a publisher post and share its takedown. A match on title or version within one day suppresses the publisher copy through replays while keeping ambiguous Steam posts outside the takedown.
 
+When a stored release is taken down before its other copy arrives, the tombstone retains its game, publication time and normalized-title digest for duplicate matching. The public removal contains only the source URL. Steam tombstones from before the migration lack this digest. Before enabling the canary, reconcile earlier removals for the pinned games against the qualified feeds and register any confirmed publisher URL through the takedown workflow.
+
 The same paid news endpoint serves publisher and Steam items. Publisher collection starts when the protected deploy sets `PUBLISHER_NEWS=canary`. The canary check reads `publisher_news_sources` for all three pins and confirms a successful poll and its per-source counts. A checked source with a null HTTP status and no successful poll requires mapping or upstream investigation. Isolated workers.dev proof and production activation are pending. Publisher removals use `/v1/admin/news/publisher-takedowns`. URLs from previously visible publisher posts remain link-only through replays.
 
 ## Nintendo and Epic home-line qualification

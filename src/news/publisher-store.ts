@@ -1,5 +1,5 @@
 import { MAX_MERGE_HOPS } from "../stores/catalog-map";
-import { titleKey } from "./content";
+import { releaseTitleHash, titleKey } from "./content";
 import { clearDerivedNews } from "./invalidation";
 import { readPublisherFeed, type PublisherItem } from "./publisher-feed";
 import { qualifyPublisherPublication, resolvePublisherGame, type PublisherPublication, type ReleaseIdentity } from "./publisher-publication";
@@ -46,32 +46,33 @@ async function lookup(db: D1Database, source: PublisherSourceId, gameId: string,
   };
 }
 
-function writePost(db: D1Database, lease: string, post: PublisherPublication, now: number): D1PreparedStatement {
+async function writePost(db: D1Database, lease: string, post: PublisherPublication, now: number): Promise<D1PreparedStatement> {
   const { source, sourceUrl, gameId, title, publishedAt, content } = post;
   const { provider, externalId } = PUBLISHER_SOURCES[source].game;
+  const key = titleKey(title);
   return db.prepare(`WITH RECURSIVE chain(id, hops) AS (
       SELECT game_id, 0 FROM game_external_ids WHERE provider = ?17 AND external_id = ?18
       UNION ALL SELECT g.merged_into, c.hops + 1 FROM chain c JOIN games g ON g.id = c.id
       WHERE c.hops < ${MAX_MERGE_HOPS} AND g.merged_into IS NOT NULL
     ) INSERT INTO publisher_news_items (source, source_url, game_id, title, title_key, published_at,
-      first_seen_at, kind, facts_kind, version, build, changed_value, summary, body_hash, rights)
-    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+      first_seen_at, kind, facts_kind, version, build, changed_value, summary, body_hash, rights, title_hash)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?19
     WHERE EXISTS (SELECT 1 FROM publisher_news_sources WHERE source = ?1 AND lease = ?16)
       AND EXISTS (SELECT 1 FROM chain JOIN games g ON g.id = chain.id WHERE chain.id = ?3 AND g.merged_into IS NULL)
       AND NOT EXISTS (SELECT 1 FROM publisher_news_tombstones WHERE source = ?1 AND source_url = ?2)
       AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_aliases WHERE source = ?1 AND source_url = ?2)
       AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_holds WHERE source = ?1 AND source_url = ?2)
     ON CONFLICT(source, source_url) DO UPDATE SET
-      game_id = excluded.game_id, title = excluded.title, title_key = excluded.title_key,
+      game_id = excluded.game_id, title = excluded.title, title_key = excluded.title_key, title_hash = excluded.title_hash,
       kind = excluded.kind, facts_kind = excluded.facts_kind, version = excluded.version, build = excluded.build,
       changed_value = excluded.changed_value, summary = excluded.summary, body_hash = excluded.body_hash, rights = excluded.rights
     WHERE (publisher_news_items.rights <> 'reserved' OR excluded.rights = 'reserved')
       AND (publisher_news_items.game_id IS NOT excluded.game_id OR publisher_news_items.title IS NOT excluded.title
         OR publisher_news_items.kind IS NOT excluded.kind OR publisher_news_items.rights IS NOT excluded.rights
         OR publisher_news_items.body_hash IS NOT excluded.body_hash OR publisher_news_items.summary IS NOT excluded.summary)`)
-    .bind(source, sourceUrl, gameId, title, titleKey(title), publishedAt, now, content.kind, content.factsKind, content.version,
+    .bind(source, sourceUrl, gameId, title, key, publishedAt, now, content.kind, content.factsKind, content.version,
       content.build, content.change && JSON.stringify(content.change), content.summary, content.bodyHash, content.rights,
-      lease, provider, externalId);
+      lease, provider, externalId, await releaseTitleHash(key));
 }
 
 /** Poll each shared feed once per due claim. Article rights are unresolved until independently verified. */
@@ -96,8 +97,7 @@ export async function pollPublisherNews(db: D1Database, source: PublisherSourceI
   const success = result.feed !== null || result.unchanged;
   const sourceRights = combineRights(result.rights, previous.rights === "reserved" || !result.feed ? previous.rights : "clear");
   const states: D1PreparedStatement[] = [];
-  let duplicates = 0;
-  let accepted = 0;
+  const accepted: string[] = [];
   let rejected = result.feed?.rejected ?? 0;
   if (sourceRights !== "clear") {
     states.push(db.prepare(`UPDATE publisher_news_items SET rights = ?3, ${clearDerivedNews}
@@ -109,36 +109,28 @@ export async function pollPublisherNews(db: D1Database, source: PublisherSourceI
   if (posts.length) {
     const scope = await lookup(db, source, gameId, posts);
     for (const post of posts) {
-      if (scope.held.has(post.url)) {
-        duplicates++;
-        continue;
-      }
+      if (scope.held.has(post.url)) continue;
       const outcome = await qualifyPublisherPublication(post, {
         gameId, tombstoned: scope.removed.has(post.url), steamReleases: scope.steam,
         feedRights: sourceRights, articleRights: "unresolved",
       });
       if (outcome.status === "duplicate" && outcome.rights === "reserved" ||
           outcome.status === "accepted" && outcome.publication.content.rights === "reserved") reservedUrls.add(post.url);
-      if (scope.aliased.has(post.url)) {
-        duplicates++;
-        continue;
-      }
+      if (scope.aliased.has(post.url)) continue;
       if (outcome.status === "duplicate") {
         const match = scope.steam.find(row => row.eventId === outcome.eventId && row.publishedAt === post.publishedAt &&
           row.titleKey === titleKey(post.title));
         if (!match) continue;
-        duplicates++;
         states.push(db.prepare(`INSERT INTO publisher_news_steam_aliases (source, source_url, appid, event_id)
           SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM publisher_news_sources WHERE source = ?1 AND lease = ?5)
           ON CONFLICT(source, source_url) DO NOTHING`).bind(source, post.url, match.appid, match.eventId, lease));
       } else if (outcome.status === "held") {
-        duplicates++;
         states.push(db.prepare(`INSERT INTO publisher_news_steam_holds (source, source_url)
           SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM publisher_news_sources WHERE source = ?1 AND lease = ?3)
           ON CONFLICT(source, source_url) DO NOTHING`).bind(source, post.url, lease));
       } else if (outcome.status === "accepted") {
-        accepted++;
-        states.push(writePost(db, lease, outcome.publication, started));
+        accepted.push(post.url);
+        states.push(await writePost(db, lease, outcome.publication, started));
       } else {
         rejected++;
         if (outcome.status === "reprint") states.push(db.prepare(`DELETE FROM publisher_news_items
@@ -158,15 +150,20 @@ export async function pollPublisherNews(db: D1Database, source: PublisherSourceI
   const finished = deps.now();
   const due = success ? Math.floor(started / INTERVAL) * INTERVAL + INTERVAL
     : finished + Math.min(DAY, MINUTE * 5 * 2 ** Math.min(previous.failures, 8));
-  const retry = Math.max(result.retryAfter, due);
+  const retry = Math.max(Math.min(result.retryAfter, finished + DAY), due);
   states.push(db.prepare(`UPDATE publisher_news_sources SET lease = NULL, lease_until = 0, last_checked_at = ?3,
       last_success = CASE WHEN ?4 THEN ?3 ELSE last_success END, next_at = ?5, status = ?6,
       failures = CASE WHEN ?4 THEN 0 ELSE failures + 1 END,
-      accepted = CASE WHEN ?7 THEN ?8 ELSE accepted END, rejected = CASE WHEN ?7 THEN ?9 ELSE rejected END,
-      duplicates = CASE WHEN ?7 THEN ?10 ELSE duplicates END,
+      accepted = CASE WHEN ?7 THEN (SELECT count(*) FROM publisher_news_items
+        WHERE source = ?1 AND source_url IN (SELECT value FROM json_each(?8))) ELSE accepted END,
+      rejected = CASE WHEN ?7 THEN ?9 ELSE rejected END,
+      duplicates = CASE WHEN ?7 THEN (SELECT count(*) FROM json_each(?10) AS post
+        WHERE EXISTS (SELECT 1 FROM publisher_news_steam_aliases WHERE source = ?1 AND source_url = post.value)
+           OR EXISTS (SELECT 1 FROM publisher_news_steam_holds WHERE source = ?1 AND source_url = post.value)) ELSE duplicates END,
       etag = CASE WHEN ?7 THEN ?11 ELSE etag END, last_modified = CASE WHEN ?7 THEN ?12 ELSE last_modified END,
       rights = ?13 WHERE source = ?1 AND lease = ?2`)
-    .bind(source, lease, finished, +success, retry, result.status, +(result.feed !== null), accepted, rejected, duplicates,
+    .bind(source, lease, finished, +success, retry, result.status, +(result.feed !== null), JSON.stringify(accepted), rejected,
+      JSON.stringify(posts.map(post => post.url)),
       result.etag, result.last_modified, sourceRights));
   await db.batch(states);
   return success ? "ok" : "upstream";
