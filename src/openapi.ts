@@ -539,6 +539,26 @@ export function openApiDocument() {
           { parameters: [{ name: "store", in: "path", required: true, schema: { type: "string" } }, { name: "after", in: "query", schema: { type: "string" } }] },
         ),
       },
+      "/v1/admin/funnel": {
+        get: adminOp("Read aggregate signup milestones by UTC signup day for the last 90 days", {
+          type: "object",
+          properties: {
+            windowDays: { type: "integer" },
+            cohort: { type: "string" },
+            data: {
+              type: "array",
+              items: { type: "object", properties: {
+                day: { type: "string", format: "date" },
+                signupAttempts: { type: "integer" },
+                keysIssued: { type: "integer" },
+                firstCalls: { type: "integer" },
+                paidPlans: { type: "integer" },
+                activatedAndPaid: { type: "integer" },
+              } },
+            },
+          },
+        }),
+      },
       "/v1/admin/accounts": {
         post: adminOp(
           "Create an account and its first key",

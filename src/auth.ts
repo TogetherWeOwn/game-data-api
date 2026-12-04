@@ -14,6 +14,7 @@ export interface KeyRecord {
   accountStatus: AccountStatus;
   limits: Limits;
   revision: number;
+  activationPending: boolean;
 }
 
 const INVALID_KEY_MESSAGE =
@@ -30,6 +31,7 @@ export interface Principal {
   revision: number;
   /** When this (rotated) key stops working, or null. */
   keyExpiresAt: number | null;
+  activationPending: boolean;
 }
 
 /** How long an isolate trusts a key row read from D1. Revocation also goes through the limiter. */
@@ -54,10 +56,12 @@ export interface KeyRow {
   rpm_override: number | null;
   quota_override: number | null;
   revision: number;
+  activation_pending: number;
 }
 
 export const KEY_LOOKUP_SQL = `SELECT k.id, k.account_id, k.key_hash, k.status, k.expires_at,
-  a.plan, a.status AS account_status, a.rpm_override, a.quota_override, a.revision
+  a.plan, a.status AS account_status, a.rpm_override, a.quota_override, a.revision,
+  (a.funnel_day IS NOT NULL AND a.funnel_activated = 0) AS activation_pending
 FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = ?`;
 
 export function limitsFromRow(row: { plan: string; rpm_override: number | null; quota_override: number | null }): Limits {
@@ -79,6 +83,7 @@ export function keyRecordFromRow(row: KeyRow): KeyRecord {
     accountStatus: row.account_status,
     limits: limitsFromRow(row),
     revision: row.revision,
+    activationPending: row.activation_pending === 1,
   };
 }
 
@@ -152,6 +157,7 @@ export class KeyResolver {
       accountStatus: record.accountStatus,
       revision: record.revision,
       keyExpiresAt: record.expiresAt,
+      activationPending: record.activationPending,
     };
   }
 

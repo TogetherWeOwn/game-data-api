@@ -86,13 +86,14 @@ async function load() {
     // The plan label can lag an upgrade by up to a minute; the limits come from the limiter.
     const free = usage.plan === "free" && usage.quota.limit === FREE_QUOTA;
     if (offer) offer.hidden = !free;
+    $("limit-upgrade").hidden = !(free && offer);
     // Subscribers change plan through us, so show them the contact line instead.
     $("plan-manage").hidden = free;
     say(
       error.code === "quota_exceeded"
         ? "This month's quota is used up, so keys can't be listed until it resets. " +
             (free && offer ? "You can still upgrade." : "Contact us to raise it.")
-        : "This key hit its per-minute rate limit, so keys can't be listed right now. Reload in a minute.",
+        : "This key hit its per-minute rate limit. Retry in a minute." + (free && offer ? " Upgrade for a higher per-key limit." : ""),
     );
     return;
   }
@@ -107,6 +108,7 @@ async function load() {
   const subscribed = account.billing.subscriptionActive || account.plan !== "free";
   const offer = $("upgrade-offer");
   if (offer) offer.hidden = subscribed;
+  $("limit-upgrade").hidden = subscribed || !offer || usage.plan !== "free" || usage.quota.remaining > 0;
   $("plan-manage").hidden = !subscribed;
   const rows = keys.data.map((key) => {
     const row = document.createElement("tr");
@@ -192,6 +194,9 @@ function signOut() {
   sessionStorage.removeItem(STORE);
   $("new-key-value").textContent = "";
   $("new-key").hidden = true;
+  $("limit-upgrade").hidden = true;
+  const offer = $("upgrade-offer");
+  if (offer) offer.hidden = true;
   for (const id of ["account", "usage", "keys"]) $(id).replaceChildren();
   say("");
   $("app").hidden = true;
@@ -201,7 +206,15 @@ function signOut() {
 function open() {
   $("signin").hidden = true;
   $("app").hidden = false;
-  return run(load);
+  return run(load).then(() => {
+    const plan = new URLSearchParams(location.search).get("plan");
+    const chosen = plan && document.querySelector('[data-checkout="' + CSS.escape(plan) + '"]');
+    const offer = $("upgrade-offer");
+    if (chosen && offer && !offer.hidden) {
+      chosen.className = "button";
+      if (!$("status").textContent) say("Selected the " + chosen.textContent + " plan. Choose it to continue to Stripe Checkout.");
+    }
+  });
 }
 
 function start() {
@@ -232,14 +245,6 @@ function start() {
   }
   if (!currentKey()) return;
   open().then(() => {
-    const plan = params.get("plan");
-    const chosen = plan && document.querySelector('[data-checkout="' + CSS.escape(plan) + '"]');
-    const offer = $("upgrade-offer");
-    if (chosen && offer && !offer.hidden) {
-      chosen.className = "button";
-      // Keep a load error (such as a rate limit) visible; the highlight still marks the plan.
-      if (!$("status").textContent) say("Selected the " + chosen.textContent + " plan. Press it to pay with Stripe Checkout.");
-    }
     if (params.get("checkout") === "success") {
       say("Payment received. Your plan updates within a few seconds.");
       setTimeout(() => run(load), 4000);

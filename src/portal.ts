@@ -105,6 +105,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       const redeemed = await redeemSignupToken(c.env, token, requestBrowserId(c.request), Date.now());
       if (redeemed.created) await deps.syncLimiter(c.env, redeemed.account);
       return keyIssuedPage({
+        origin: c.url.origin,
         secret: redeemed.key.plaintext,
         accountId: redeemed.account.id,
         created: redeemed.created,
