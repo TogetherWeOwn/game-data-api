@@ -68,7 +68,7 @@ th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var
 .muted { color: var(--muted); }
 form.stack { display: grid; gap: 0.75rem; max-width: 28rem; }
 label { font-weight: 600; }
-input[type="email"], input[type="text"], input[type="password"] {
+input[type="email"], input[type="text"], input[type="password"], select {
   font: inherit; padding: 0.55rem 0.7rem; border-radius: 0.4rem; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%;
 }
 input:user-invalid { border-color: #d33; }
