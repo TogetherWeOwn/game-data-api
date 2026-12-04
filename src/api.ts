@@ -50,6 +50,7 @@ import {
   type StripeEvent,
 } from "./billing";
 import { statusEnabled, type WorkerEnv } from "./env";
+import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
@@ -121,6 +122,7 @@ function plansView() {
     requestsPerMinute: plan.requestsPerMinute,
     monthlyQuota: plan.monthlyQuota,
     purchasable: plan.purchasable,
+    bulkExports: plan.entitlements.includes("bulk_exports"),
   }));
 }
 
@@ -588,6 +590,7 @@ export const routes: Route[] = [
   ...offerRoutes,
   ...mappingRoutes,
   ...globalRoutes,
+  ...exportRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },

@@ -8,39 +8,65 @@ describe("store health monitor", () => {
   it("alerts once for an outage and again after the store recovers", async () => {
     const notifyStale = vi.fn();
     const notifyFailure = vi.fn();
-    const prices = { steam: { price_freshness: "stale" }, epic: { price_freshness: "pending" } };
+    const prices = { steam: { price_freshness: "stale", canary: null }, epic: { price_freshness: "pending", canary: null } };
     const check = (state: { stale: string[]; failures: number }) =>
       checkStoreHealth(state, async () => prices, notifyStale, notifyFailure);
     const first = await check({ stale: [], failures: 0 });
     const repeat = await check(first.state);
-    expect(notifyStale.mock.calls).toEqual([[["steam"]]]);
+    const incident = { stale: ["steam"], failingCanaries: [] };
+    expect(notifyStale.mock.calls).toEqual([[incident]]);
     prices.steam.price_freshness = "fresh";
     const recovered = await check(repeat.state);
     expect(recovered.state.stale).toEqual([]);
     prices.steam.price_freshness = "stale";
     await check(recovered.state);
-    expect(notifyStale.mock.calls).toEqual([[["steam"]], [["steam"]]]);
+    expect(notifyStale.mock.calls).toEqual([[incident], [incident]]);
     expect(notifyFailure).not.toHaveBeenCalled();
   });
 
   it("retries failed delivery and alerts once when health stays unavailable", async () => {
     const notifyStale = vi.fn().mockRejectedValueOnce(new Error("delivery down"));
     const notifyFailure = vi.fn().mockRejectedValueOnce(new Error("delivery down"));
-    const prices = { steam: { price_freshness: "stale" } };
+    const prices = { steam: { price_freshness: "stale", canary: null } };
     const check = (state: { stale: string[]; failures: number }) =>
       checkStoreHealth(state, async () => prices, notifyStale, notifyFailure);
     const failed = await check({ stale: [], failures: 0 });
     expect(failed).toEqual({ state: { stale: [], failures: 1 }, failed: true });
     const delivered = await check(failed.state);
-    expect(delivered).toEqual({ state: { stale: ["steam"], failures: 0 }, failed: false });
+    expect(delivered).toEqual({ state: { stale: ["steam"], failingCanaries: [], failures: 0 }, failed: false });
     prices.steam.price_freshness = "unknown";
     let result = delivered;
     for (let attempt = 0; attempt < 6; attempt += 1) result = await check(result.state);
-    expect(result).toEqual({ state: { stale: ["steam"], failures: 4 }, failed: true });
+    expect(result).toEqual({ state: { stale: ["steam"], failingCanaries: [], failures: 4 }, failed: true });
     expect(notifyFailure).toHaveBeenCalledTimes(2);
     expect(notifyStale).toHaveBeenCalledTimes(2);
     prices.steam.price_freshness = "fresh";
-    expect(await check(result.state)).toEqual({ state: { stale: [], failures: 0 }, failed: false });
+    expect(await check(result.state)).toEqual({ state: { stale: [], failingCanaries: [], failures: 0 }, failed: false });
+  });
+
+  it("alerts on canary failure even without a freshness snapshot and re-arms on recovery", async () => {
+    const notify = vi.fn().mockRejectedValueOnce(new Error("delivery down"));
+    const notifyFailure = vi.fn();
+    const prices = {
+      steam: { price_freshness: "unknown", canary: { status: "failing" } },
+      gog: { price_freshness: "pending", canary: { status: "pending" } },
+    };
+    const check = (state: { stale: string[]; failures: number; failingCanaries?: string[] }) =>
+      checkStoreHealth(state, async () => prices, notify, notifyFailure);
+    const first = await check({ stale: [], failures: 0 });
+    expect(first.state.failingCanaries).toBeUndefined();
+    const delivered = await check(first.state);
+    const repeat = await check(delivered.state);
+    expect(repeat.state.failingCanaries).toEqual(["steam"]);
+    const incident = { stale: [], failingCanaries: ["steam"] };
+    expect(notify.mock.calls).toEqual([[incident], [incident]]);
+    prices.steam.price_freshness = "fresh";
+    prices.steam.canary.status = "passing";
+    const recovered = await check(repeat.state);
+    expect(recovered.state.failingCanaries).toEqual([]);
+    prices.steam.canary.status = "failing";
+    await check(recovered.state);
+    expect(notify.mock.calls).toEqual([[incident], [incident], [incident]]);
   });
 });
 

@@ -404,6 +404,70 @@ describe("refreshBucket", () => {
     // Includes the deals partial-index entries of discounted rows (migration 0017).
     expect(day?.price_rows_written).toBe(20);
   });
+
+  it("revalidates an exact batch and writes one heartbeat on the next UTC day", async () => {
+    const productId = "181234567";
+    const body = structuredClone(us["620"]);
+    body.data.price_overview.currency = "GBP";
+    const work = message([productId], "gb", 940);
+    const beforeMidnight = Date.parse("2026-12-10T23:59:00Z");
+    const midnight = beforeMidnight + 60_000;
+    const tag = 'W/"store-batch"';
+    const modified = "Thu, 10 Dec 2026 23:00:00 GMT";
+    const first = await refreshBucket(env, steamAdapter, work, async (_url, headers) => {
+      expect(headers).toBeUndefined();
+      return Response.json({ [productId]: body }, { headers: { ETag: tag, "Last-Modified": modified } });
+    }, () => beforeMidnight);
+    expect(first).toMatchObject({ result: "written", changes: 1 });
+    const unchanged: Fetcher = async (_url, headers) => {
+      expect(headers).toEqual({ "If-None-Match": tag, "If-Modified-Since": modified });
+      return new Response(null, { status: 304 });
+    };
+    const heartbeat = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight);
+    expect(heartbeat).toMatchObject({ result: "unchanged", storeCalls: 1, changes: 0, priceRowsWritten: 0 });
+    const replay = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight + HOUR_MS);
+    expect(replay).toMatchObject({ changes: 0, priceRowsWritten: 0 });
+
+    const snapshots = await env.DB.prepare(
+      "SELECT observed_at, state_key, source_ref FROM game_price_snapshot WHERE store = 'steam' AND region = 'gb' AND product_id = ? ORDER BY observed_at",
+    ).bind(productId).all();
+    expect(snapshots.results).toHaveLength(1);
+    const archived = (day: string) => env.DATA.list({ prefix: `history/steam/2026/12/${day}/confirmations/gb/` });
+    for (const [day, fetchedAt] of [["10", beforeMidnight], ["11", midnight]] as const) {
+      const { objects } = await archived(day);
+      expect(objects).toHaveLength(1);
+      const row = await (await env.DATA.get(objects[0].key))!.json();
+      expect(row).toMatchObject({
+        productIds: [productId],
+        fetchedAt,
+        sourceRef: snapshots.results[0].source_ref,
+        sourceRoute: "store_api",
+        fetchStep: "direct",
+        notModifiedReads: day === "10" ? 0 : 1,
+      });
+    }
+    expect(await env.DB.prepare("SELECT changed_at, low_since FROM price_current WHERE store = 'steam' AND region = 'gb' AND product_id = ?").bind(productId).first())
+      .toMatchObject({ changed_at: beforeMidnight, low_since: beforeMidnight });
+    expect(await env.DB.prepare("SELECT store_calls, changes, price_rows_written FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-11'").first())
+      .toMatchObject({ store_calls: 2, changes: 0, price_rows_written: 0 });
+
+    const expiresAt = beforeMidnight + DAY_MS;
+    const fullRead = await refreshBucket(env, steamAdapter, work, async (_url, headers) => {
+      expect(headers).toBeUndefined();
+      return Response.json({ [productId]: body }, { headers: { ETag: tag, "Last-Modified": modified } });
+    }, () => expiresAt);
+    expect(fullRead).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
+    const restored = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight + DAY_MS);
+    expect(restored).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
+
+    const blockedAt = midnight + 2 * DAY_MS;
+    const blocked = await refreshBucket(env, steamAdapter, work, async () => new Response(null, { status: 429 }), () => blockedAt);
+    expect(blocked).toMatchObject({ result: "blocked", priceRowsWritten: 0 });
+    expect((await archived("13")).objects).toHaveLength(0);
+    expect(await env.DB.prepare("SELECT last_success_at, checked_at FROM price_check WHERE region = 'gb' AND check_key = ?")
+      .bind(bucketCheckKey(940)).first()).toEqual({ last_success_at: midnight + DAY_MS, checked_at: blockedAt });
+    await env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'").run();
+  });
 });
 
 describe("store health", () => {

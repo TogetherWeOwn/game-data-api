@@ -83,6 +83,7 @@ function renderOperation(op: DocOperation, origin: string, first: boolean): Safe
   const statuses = Object.entries(op.operation.responses ?? {});
   const examples = requestExamples(op, origin);
   const success = statuses.find(([status]) => status.startsWith("2"));
+  const media = success?.[1].content;
   return html`<section class="endpoint" id="${anchorFor(op)}">
     <h3><span class="method">${op.method}</span> ${op.path}</h3>
     <p>${inlineCode(op.operation.summary ?? "")} ${op.auth === "key" ? html`<span class="badge">API key</span>` : html`<span class="badge">No auth</span>`}</p>
@@ -98,14 +99,15 @@ function renderOperation(op: DocOperation, origin: string, first: boolean): Safe
     ${requestDisclosure(first, html`<summary>Request examples</summary>
       ${examples.env === "GDA_GAME_ID" ? html`<p>Set <code>GDA_GAME_ID</code> to the <code>data.id</code> from the <a href="#get-v1-games-external-provider-externalid">external-ID lookup</a>.</p>` : ""}
       ${examples.env === "GDA_TARGET_KEY_ID" ? html`<p>Use a spare key when trying this request. Set <code>GDA_TARGET_KEY_ID</code> to its <code>id</code> from <a href="#get-v1-keys">the key list</a>.</p>` : ""}
+      ${examples.env === "GDA_EXPORT_URL" ? html`<p>Set <code>GDA_EXPORT_URL</code> to the full <code>download_url</code> from <a href="#get-v1-exports-dataset">the link request</a>. Use the same key for both calls.</p>` : ""}
       <h4>curl</h4>${codeBlock("curl request", examples.curl)}
       <h4>TypeScript (fetch)</h4>${codeBlock("TypeScript fetch request", examples.typescript)}
       <h4>Python (requests)</h4>${codeBlock("Python requests example", examples.python)}
     `)}
-    ${Object.entries(success?.[1].content?.["application/json"]?.examples ?? {}).map(([name, { value }]) => {
+    ${Object.entries(Object.values(media ?? {})[0]?.examples ?? {}).map(([name, { value }]) => {
       const label = `${success?.[0]} response example${name === "default" ? "" : ` (${name})`}`;
       const links = [...new Set(exampleGameUrls(value))];
-      return html`<details><summary>${label}</summary>${codeBlock(label, JSON.stringify(value, null, 2))}
+      return html`<details><summary>${label}</summary>${codeBlock(label, typeof value === "string" ? value : JSON.stringify(value, null, 2))}
         ${links.map((url) => html`<p>${igdbGameLink(url)}</p>`)}
       </details>`;
     })}
@@ -140,6 +142,14 @@ function errorsAndData(): SafeHtml {
   <p><code>GET /v1/games/{id}/prices</code> returns every resellable store offer for a game with its checked time, lows and store link, and per region and currency the cheapest offer and lowest recorded price. <code>POST /v1/games/prices</code> looks up to 100 games in one region in one request. <code>GET /v1/deals</code> lists current discounts, filtered by store, region, currency, minimum discount or maximum price and paged with <code>cursor</code>. These responses carry no IGDB data beyond the credit.</p>
   <h3>Rank and popularity</h3>
   <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
+  <h3 id="bulk-exports">Bulk exports on Pro and Business</h3>
+  <p>Request a link from <a href="#get-v1-exports-dataset"><code>GET /v1/exports/{dataset}</code></a>. If you get <code>202</code>, poll after <code>Retry-After</code> seconds. Download the file within 15 minutes using the same API key. Link requests, polls and downloads each count once against your request limits.</p>
+  <ul>
+    <li><code>prices</code> gives observed Steam storefront price drops from the last seven days. Each row gives the store name, product URL, region, observation time, previous and latest amounts, and the difference in currency minor units. Use per-game prices to check current offers.</li>
+    <li><code>ranks</code> gives our Global top chart with 24-hour and 7-day rank and score changes where available. <code>as_of</code> is the ranking snapshot time.</li>
+    <li><code>mappings</code> gives store product IDs joined by our <code>game_id</code>. The file contains store and Game Data API identifiers only.</li>
+  </ul>
+  <p>Files contain one JSON object per line. Price and mapping exports refresh on demand after 20 hours and can be served for up to 24 hours. Rank exports check for a new snapshot hourly. Credit “Game data: Together We Own” and keep each store name and link when displaying prices.</p>
   <h3>Attribution</h3>
   <p>Name the store on every price you show and keep our store links as they are.</p>
   <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>
@@ -156,7 +166,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
   return page(
     { title: "API documentation · Game Data API", description: "Endpoints, authentication and quick-start examples for the Game Data API.", path: "/docs" },
     html`<h1>API documentation</h1>
-    <p class="lead">Version ${document.info.version}. REST over HTTPS, JSON responses. This page is generated from the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>, which has every schema.</p>
+    <p class="lead">Version ${document.info.version}. REST over HTTPS with JSON responses and NDJSON file downloads. This page uses the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>.</p>
     ${"/v1/status" in document.paths && html`<p><a href="/status">Service status</a></p>`}
     ${quickStart()}
     <h2 id="reference">Reference</h2>

@@ -4,7 +4,7 @@ import type { IgdbImageMirror } from "./images/mirror";
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
-  /** 32 random bytes, hex-encoded. Unset disables signed image delivery. */
+  /** 32 random bytes, hex-encoded. Signs images and derives the distinct bulk export signing key. */
   IGDB_IMAGE_SIGNING_KEY?: string;
   /** Secret, optional: Steam Web API key, sent with Global popularity reads when set. */
   STEAM_WEB_API_KEY?: string;

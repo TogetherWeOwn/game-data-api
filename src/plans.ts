@@ -5,7 +5,7 @@
  */
 
 export type PlanId = "free" | "starter" | "pro" | "business" | "internal";
-export type Entitlement = "display";
+export type Entitlement = "display" | "bulk_exports";
 
 export interface Plan {
   id: PlanId;
@@ -22,8 +22,8 @@ export interface Plan {
 export const PLANS: Readonly<Record<PlanId, Plan>> = {
   free: { id: "free", name: "Free", requestsPerMinute: 60, monthlyQuota: 10_000, purchasable: false, entitlements: [] },
   starter: { id: "starter", name: "Starter", requestsPerMinute: 300, monthlyQuota: 250_000, purchasable: true, entitlements: [] },
-  pro: { id: "pro", name: "Pro", requestsPerMinute: 1_200, monthlyQuota: 2_000_000, purchasable: true, entitlements: [] },
-  business: { id: "business", name: "Business", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: true, entitlements: [] },
+  pro: { id: "pro", name: "Pro", requestsPerMinute: 1_200, monthlyQuota: 2_000_000, purchasable: true, entitlements: ["bulk_exports"] },
+  business: { id: "business", name: "Business", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: true, entitlements: ["bulk_exports"] },
   // TWO web's own account. Metered like any client.
   internal: { id: "internal", name: "Internal", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: false, entitlements: ["display"] },
 };
