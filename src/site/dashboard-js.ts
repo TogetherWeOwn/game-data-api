@@ -35,6 +35,7 @@ async function api(method, path, body) {
     error.status = response.status;
     error.code = data.error && data.error.code;
     error.help = data.error && data.error.help;
+    error.requestId = response.headers.get("X-Request-Id");
     throw error;
   }
   return data;
@@ -42,6 +43,10 @@ async function api(method, path, body) {
 
 function say(text) {
   $("status").textContent = text;
+}
+
+function withRequestId(message, requestId) {
+  return requestId ? message + " (Request ID " + requestId + ")" : message;
 }
 
 function fill(list, rows) {
@@ -89,12 +94,11 @@ async function load() {
     $("limit-upgrade").hidden = !(free && offer);
     // Subscribers change plan through us, so show them the contact line instead.
     $("plan-manage").hidden = free;
-    say(
-      error.code === "quota_exceeded"
-        ? "This month's quota is used up, so keys can't be listed until it resets. " +
-            (free && offer ? "You can still upgrade." : "Contact us to raise it.")
-        : "This key hit its per-minute rate limit. Retry in a minute." + (free && offer ? " Upgrade for a higher per-key limit." : ""),
-    );
+    const message = error.code === "quota_exceeded"
+      ? "This month's quota is used up, so keys can't be listed until it resets. " +
+          (free && offer ? "You can still upgrade." : "Contact us to raise it.")
+      : "This key hit its per-minute rate limit. Retry in a minute." + (free && offer ? " Upgrade for a higher per-key limit." : "");
+    say(withRequestId(message, error.requestId));
     return;
   }
   const [{ account, keyId }, keys] = details;
@@ -137,14 +141,15 @@ async function run(action) {
     await action();
   } catch (error) {
     if (error.stale) return;
+    const message = withRequestId(error.message, error.requestId);
     if (error.status === 401) {
       signOut();
       say("");
       // The API's message and help link say how to recover on this deployment.
-      alert(error.message + (error.help ? "\\n" + error.help : ""));
+      alert(message + (error.help ? "\\n" + error.help : ""));
       return;
     }
-    say(error.message);
+    say(message);
   }
 }
 
