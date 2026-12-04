@@ -138,6 +138,30 @@ describe("ingest due work (Epic)", () => {
     expect(later.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
     expect(later.pages.map((page) => page.entry.key).sort()).toEqual(due.pages.map((page) => page.entry.key).sort());
   });
+
+  it("keeps the slot's leases and saved tickets when follow-up reissue fails", async () => {
+    await openGate();
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("SELECT name, job FROM ingest_followup")) throw new Error("D1 reissue unavailable");
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const at = t0 + HOUR_MS;
+    const due = await ingest({ type: "due" }, { at, target: { ...ingestEnv, DB: db } });
+    expect(due.status).toBe(200);
+    expect((due.body as Work).pages).toHaveLength(36);
+    const leases = await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name LIKE 'hot:epic:%' OR name LIKE 'full:epic:%'").first("n");
+    expect(leases).toBe(epicAdapter.regions.length * 2);
+    const next = await ingest({ type: "due" }, { at: at + 60_000 });
+    expect((next.body as Work).pages).toEqual((due.body as Work).pages);
+  });
 });
 
 describe("ingest canary (Epic)", () => {
@@ -418,6 +442,18 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const due = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
     expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:")).map((page) => page.entry.key)).not.toContain(followKey);
     expect(due.pages.filter((page) => page.entry.key === "epic:us:on_sale:editions:0")).toHaveLength(1);
+  });
+
+  it("drops an expired follow-up row if a newer sweep is already running", async () => {
+    await openGate();
+    const at = t0 + 3 * HOUR_MS;
+    await ingest({ type: "due" }, { at });
+    const old = { region: "us", sweep: "hot", sweepAt: at - HOUR_MS, entry: { key: followKey, url: "https://store.epicgames.com/graphql" } };
+    const name = "older-epic-followup";
+    await env.DB.prepare("INSERT INTO ingest_followup (name, store, region, sweep, sweep_at, job, expires_at, issues) VALUES (?, 'epic', ?, ?, ?, ?, ?, 1)")
+      .bind(name, old.region, old.sweep, old.sweepAt, JSON.stringify(old), at - 60_000).run();
+    expect(await pagesAt(at + 60_000)).toEqual([]);
+    expect(await env.DB.prepare("SELECT name FROM ingest_followup WHERE name = ?").bind(name).first()).toBeNull();
   });
 });
 

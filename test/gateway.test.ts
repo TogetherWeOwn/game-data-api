@@ -379,6 +379,29 @@ describe("credential changes check the caller in the same write", () => {
     expect(await errorCode(await call("/v1/keys/aaaaaaaaaaaaaaaa", { key: account.key, method: "DELETE" }))).toBe("key_not_found");
     expect(await errorCode(await call("/v1/keys/aaaaaaaaaaaaaaaa/rotate", { key: account.key, method: "POST" }))).toBe("key_not_found");
   });
+
+  it("does not report or propagate a revoke when the update matches no rows", async () => {
+    const account = await createAccount();
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => target.prepare(sql.includes("UPDATE api_keys SET") && sql.includes("RETURNING id")
+            ? sql.replace("WHERE account_id = ?", "WHERE 0 AND account_id = ?")
+            : sql);
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const response = await worker.fetch(new Request(`${BASE}/v1/keys/${account.keyId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${account.key}` },
+    }), { ...env, DB: db }, createExecutionContext());
+    expect(response.status).toBe(409);
+    expect(response.headers.get("Retry-After")).toBe("1");
+    expect(await response.json()).toMatchObject({ error: { code: "key_revoke_conflict", help: `${BASE}/docs#error-key_revoke_conflict` } });
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+  });
 });
 
 describe("unauthenticated lookup gate", () => {

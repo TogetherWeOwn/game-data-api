@@ -186,6 +186,21 @@ describe("checkout", () => {
     expect(new URLSearchParams(requests[0].body).get("customer")).toBe("cus_9");
   });
 
+  it("sets a deadline on Stripe POSTs and reports upstream failures as 502", async () => {
+    const checkout = { ...input, stripeCustomerId: "cus_9" };
+    let signal: AbortSignal | null | undefined;
+    const unavailable: typeof fetch = async (_url, init) => {
+      signal = init?.signal;
+      throw new DOMException("request timed out", "TimeoutError");
+    };
+    const htmlError: typeof fetch = async () => new Response("Bad gateway", { status: 503 });
+    const malformed: typeof fetch = async () => new Response("Not JSON");
+    for (const fetcher of [unavailable, htmlError, malformed]) {
+      await expect(createCheckoutSession(config, checkout, fetcher)).rejects.toMatchObject({ status: 502, code: "billing_upstream_error" });
+    }
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
   it("refuses live keys, unknown or unpriced plans, non-https URLs, upstream errors and live objects", async () => {
     const { fetcher } = fakeStripe();
     await expect(createCheckoutSession({ ...config, secretKey: "sk_live_x" }, input, fetcher)).rejects.toMatchObject({ code: "billing_unavailable" });

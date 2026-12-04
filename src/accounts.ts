@@ -233,6 +233,7 @@ export async function revokeKey(
     const row = await ownedKey(db, accountId, keyId);
     if (row.status !== "active") throw new HttpError(409, "key_revoked", "This key is already revoked");
     await explainCallerFailure(db, actor, now);
+    throw new HttpError(409, "key_revoke_conflict", "The key could not be revoked. Try again.", { "Retry-After": "1" });
   }
   return {
     key: await ownedKey(db, accountId, keyId),

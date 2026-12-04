@@ -95,14 +95,22 @@ load_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 create_account '{"name":"proof-load","plan":"business"}'
 load_key="$(jq -r .key.secret "$work/account.json")"; load_acct="$(jq -r .account.id "$work/account.json")"
 load_auth="$(auth_file "$load_key" load)"
-# One line per response: "<status> <gateway ms>" (curl writes the header value via %header{}).
+# One line per response: HTTP status followed by the full Server-Timing header value.
 seq "$LOAD" | xargs -P 8 -I{} curl --silent --max-time 20 -o /dev/null \
   -w '%{http_code} %header{server-timing}\n' -H "@$load_auth" -- "$GDA_URL/v1/account" > "$work/load.txt"
 ok_count="$(awk '$1 == 200' "$work/load.txt" | wc -l)"
 if (( ok_count != LOAD )); then echo "FAIL: only $ok_count of $LOAD load requests returned 200" >&2; exit 1; fi
-awk '$1 == 200 { sub(/.*gateway;dur=/, "", $2); print $2 }' "$work/load.txt" | sort -n > "$work/timings.txt"
+awk '$1 == 200 {
+  sub(/^200[[:space:]]+/, "")
+  if (match($0, /(^|,)[[:space:]]*gateway;dur=[0-9]+([.][0-9]+)?[[:space:]]*(,|$)/)) {
+    duration = substr($0, RSTART, RLENGTH)
+    sub(/^.*gateway;dur=/, "", duration)
+    sub(/[[:space:],]+$/, "", duration)
+    print duration
+  }
+}' "$work/load.txt" | sort -n > "$work/timings.txt"
 count="$(wc -l < "$work/timings.txt")"
-if (( count != LOAD )); then echo "FAIL: $count of $LOAD responses carried Server-Timing" >&2; exit 1; fi
+if (( count != LOAD )); then echo "FAIL: $count of $LOAD responses carried a valid gateway duration" >&2; exit 1; fi
 p50="$(awk -v n="$count" 'NR==int(n*0.50)+1' "$work/timings.txt")"
 p95="$(awk -v n="$count" 'NR==int(n*0.95)+1' "$work/timings.txt")"
 p99="$(awk -v n="$count" 'NR==int(n*0.99)+1' "$work/timings.txt")"

@@ -22,6 +22,7 @@ export function pageReadAnswer(failed, stdout, stderr) {
   }
   // `<tier>: <verdict>` (the collector reads one tier).
   const note = verdict.replace(/^\w+:\s*/, "");
+  if (note.startsWith("error:")) return null;
   const http = Number(/HTTP (\d{3})/.exec(note)?.[1] ?? 0);
   if (/challenge|blocked/.test(note)) return { status: [403, 429, 503].includes(http) ? http : 403, body: "" };
   if (http >= 400) return { status: http, body: "" };
