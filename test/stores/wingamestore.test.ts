@@ -64,7 +64,7 @@ describe("wingamestore listing", () => {
     // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
     expect(() => parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
     // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
-    expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 88))).toEqual({ offers: [], rejected: [], next: [] });
+    expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 88))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
     // A listing that shrank mid-sweep: an empty later page ends the chain.
     const empty = all.replace(/<li id="searchpage[\s\S]*<\/ul>/, "</ul>");
     expect(parseWingamestoreListing(empty, us, wingamestorePageEntry(us, "full", 5))).toMatchObject({ offers: [], next: [] });

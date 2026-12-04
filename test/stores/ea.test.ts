@@ -58,7 +58,7 @@ describe("EA plans", () => {
   });
 
   it("treats a page past the total as the end of the list, not an empty page", () => {
-    expect(parseEaListing(body({ items: [], totalItems: 204 }), US, eaListingPage(US, 220))).toEqual({ offers: [], rejected: [] });
+    expect(parseEaListing(body({ items: [], totalItems: 204 }), US, eaListingPage(US, 220))).toEqual({ offers: [], rejected: [], confirmedEmpty: true });
     expect(parseEaListing(body({ items: [], totalItems: 204 }), US, eaListingPage(US, 40)).total).toBe(204);
   });
 

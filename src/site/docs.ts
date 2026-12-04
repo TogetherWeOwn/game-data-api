@@ -167,6 +167,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     { title: "API documentation · Game Data API", description: "Endpoints, authentication and quick-start examples for the Game Data API.", path: "/docs" },
     html`<h1>API documentation</h1>
     <p class="lead">Version ${document.info.version}. REST over HTTPS with JSON responses and NDJSON file downloads. This page uses the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>.</p>
+    <p><a href="/docs/mcp">Connect an MCP client</a></p>
     ${"/v1/status" in document.paths && html`<p><a href="/status">Service status</a></p>`}
     ${quickStart()}
     <h2 id="reference">Reference</h2>

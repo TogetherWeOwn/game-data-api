@@ -146,9 +146,8 @@ function listingParse(body: string, region: Region, entry: PlanEntry, withMember
     throw new FetchFailure("broken_psn_page_info", false);
   }
   if (count === 0 && info.offset > 0 && info.offset >= info.totalCount) {
-    // A later page past a listing that shrank since page 1 was read: nothing to
-    // write, and no total, so it is not taken for a page whose prices vanished.
-    return { offers: [], rejected: [] };
+    // The returned total places this page past the end of a listing that shrank since page 1.
+    return { offers: [], rejected: [], confirmedEmpty: true };
   }
   const { memberCheckIds, ...result } = toCore(parseGrid(entry.key, json), region, false);
   return {

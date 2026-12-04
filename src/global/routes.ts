@@ -139,7 +139,7 @@ function windowParam(c: RouteContext): "24h" | "7d" {
   return raw;
 }
 
-async function globalChart(c: RouteContext, name: "global-top" | "global-trending"): Promise<Response> {
+export async function globalChart(c: RouteContext, name: "global-top" | "global-trending"): Promise<Response> {
   const now = Date.now();
   const trending = name === "global-trending";
   const window = trending ? windowParam(c) : undefined;

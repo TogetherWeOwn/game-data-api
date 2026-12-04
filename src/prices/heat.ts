@@ -1,0 +1,86 @@
+import { RANK_FRESH_MS } from "../global/sampler";
+import { BUCKETS, HOUR_MS, bucketCheckKey, bucketOf } from "./engine";
+import type { PriceRefreshMessage } from "./types";
+
+export const STEAM_DAILY_HOURS = 24;
+const HOT_HOURS = 4;
+const WARM_HOURS = 12;
+const HOT_PRODUCTS = 500;
+const WARM_PRODUCTS = 5_000;
+const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
+// Spread the extra reads over two independent queue jobs per region and hour. These bucket IDs
+// follow the legacy range, so old messages and confirmations still use their original keys.
+const EXTRA_SHARDS = 2;
+
+function extraBucket(productId: string, hour: number): number {
+  return BUCKETS + hour * EXTRA_SHARDS + Math.floor(bucketOf(productId) / STEAM_DAILY_HOURS) % EXTRA_SHARDS;
+}
+
+/** Stable across promotions and demotions: old confirmations can age out in the normal way. */
+export function steamCheckKeys(productId: string): string[] {
+  const bucket = bucketOf(productId);
+  const keys = [bucketCheckKey(bucket)];
+  for (let offset = HOT_HOURS; offset < STEAM_DAILY_HOURS; offset += HOT_HOURS) {
+    keys.push(bucketCheckKey(extraBucket(productId, (bucket + offset) % STEAM_DAILY_HOURS)));
+  }
+  return keys;
+}
+
+/** Popularity within the tracked catalog. Fill gaps in recent player data with Steam's own order. */
+function steamPopularity(productIds: readonly string[], ranked: readonly string[]): Map<string, number> {
+  const tracked = new Set(productIds);
+  const order = new Set([...ranked.filter((id) => tracked.has(id)), ...productIds]);
+  return new Map([...order].map((id, rank) => [id, rank + 1]));
+}
+
+export async function dueSteamHeatMessages(
+  db: D1Database,
+  productIds: readonly string[],
+  regions: readonly string[],
+  now: number,
+): Promise<{ messages: PriceRefreshMessage[]; hotDue: number; warmDue: number; rowsRead: number }> {
+  const hour = Math.floor(now / HOUR_MS) % STEAM_DAILY_HOURS;
+  const candidates = productIds.filter((id) => {
+    const offset = (hour - bucketOf(id) % STEAM_DAILY_HOURS + STEAM_DAILY_HOURS) % STEAM_DAILY_HOURS;
+    return offset > 0 && offset % HOT_HOURS === 0;
+  });
+  if (candidates.length === 0) return { messages: [], hotDue: 0, warmDue: 0, rowsRead: 0 };
+
+  const [ranked, discounted] = await db.batch<{ product_id: string }>([
+    db.prepare(
+      `SELECT CAST(appid AS TEXT) AS product_id FROM global_app
+       WHERE peak_24h > 0 AND sampled_at > ?1 ORDER BY peak_24h DESC, appid LIMIT ?2`,
+    ).bind(now - RANK_FRESH_MS, WARM_PRODUCTS),
+    db.prepare(
+      `SELECT id.value AS product_id FROM json_each(?1) AS id
+       WHERE EXISTS (
+         SELECT 1 FROM price_current AS price
+         WHERE price.store = 'steam' AND price.product_id = id.value AND price.status = 'priced'
+           AND (price.discount_percent > 0 OR price.sale_ends_at > ?2 AND price.sale_ends_at <= ?3)
+       )`,
+    ).bind(JSON.stringify(candidates), now, now + SALE_LOOKAHEAD_MS),
+  ]);
+  const popularity = steamPopularity(productIds, ranked.results.map((row) => row.product_id));
+  const sales = new Set(discounted.results.map((row) => row.product_id));
+  const buckets = new Map<number, string[]>();
+  let hotDue = 0;
+  let warmDue = 0;
+  for (const id of candidates) {
+    const rank = popularity.get(id) ?? Infinity;
+    if (rank <= HOT_PRODUCTS || sales.has(id)) {
+      hotDue += 1;
+    } else if (rank <= WARM_PRODUCTS && (hour - bucketOf(id)) % WARM_HOURS === 0) {
+      warmDue += 1;
+    } else {
+      continue;
+    }
+    const bucket = extraBucket(id, hour);
+    const group = buckets.get(bucket) ?? [];
+    group.push(id);
+    buckets.set(bucket, group);
+  }
+  const messages = [...buckets].flatMap(([bucket, ids]) => regions.map((region): PriceRefreshMessage => ({
+    kind: "price.refresh", store: "steam", region, bucket, productIds: ids, scheduledAt: now,
+  })));
+  return { messages, hotDue, warmDue, rowsRead: (ranked.meta.rows_read ?? 0) + (discounted.meta.rows_read ?? 0) };
+}

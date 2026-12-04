@@ -1,4 +1,4 @@
-import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
+import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
 import { balancedObject, editionFromTitle, isRecord, parseJson, pricedOffer } from "../shared";
 import { DREAMGAME_PRODUCT_ID, pageEntry, type SweepKind } from "./plan";
 
@@ -55,7 +55,7 @@ function parseProduct(product: Record<string, unknown>, region: Region): Offer |
  * Reads one listing page. Page 1 reports the listing's page count, and its `next` is every
  * further page. A page without its model is an error, not an empty listing.
  */
-export function parseListingPage(html: string, region: Region, sweep: SweepKind, page: number): ParseResult & { total?: number; next: PlanEntry[] } {
+export function parseListingPage(html: string, region: Region, sweep: SweepKind, page: number): ListingParse & { next: PlanEntry[] } {
   const model = pageModel(html);
   const paging = model !== null && isRecord(model.PagingFilteringContext) ? model.PagingFilteringContext : null;
   if (model === null || paging === null || !Array.isArray(model.Products)) throw new FetchFailure("dreamgame page without its catalog model", true);
@@ -83,8 +83,7 @@ export function parseListingPage(html: string, region: Region, sweep: SweepKind,
     else if (!offers.has(parsed.productId)) offers.set(parsed.productId, parsed);
   }
   const next = page === 1 ? Array.from({ length: Math.max(0, totalPages - 1) }, (_, index) => pageEntry(region, sweep, index + 2)) : [];
-  // A page past the listing's end (it shrank during the sweep) is empty by right: without a total,
-  // so the runner does not read it as a page emptied by a block.
-  if (model.Products.length === 0) return { offers: [], rejected: [], next: [] };
+  // The validated pager places this empty page past the end of the listing.
+  if (model.Products.length === 0) return { offers: [], rejected: [], next: [], confirmedEmpty: true };
   return { offers: [...offers.values()], rejected, total: totalItems, next };
 }

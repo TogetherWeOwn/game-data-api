@@ -84,11 +84,13 @@ export function parseGamersgateListing(body: string, region: Region, entry: Plan
   const { region: code, sweep, page } = gamersgatePageOf(entry.key);
   if (code !== region.code) throw new Error(`gamersgate entry ${entry.key} read for region ${region.code}`);
   const { page: served, pages, ...parsed } = parseGamersgatePage(body, region);
+  const entries = parsed.offers.length + parsed.rejected.length;
   // An API that ignored the page number would serve page 1 under every later page's key.
   // Past the last page (the listing shrank mid-sweep) a store may serve its last page: the chain ends.
-  if (served !== page && page > pages) return { offers: [], rejected: [], next: [] };
+  if (page > pages && (served !== page || (page > 1 && entries === 0))) {
+    return { offers: [], rejected: [], next: [], confirmedEmpty: true };
+  }
   if (served !== page) throw new FetchFailure(`gamersgate: asked for page ${page}, got ${served}`, false);
-  const entries = parsed.offers.length + parsed.rejected.length;
   const next = page < pages && entries > 0 ? [gamersgatePageEntry(region, sweep, page + 1)] : [];
   // Page 1 reports a total, so an empty first page of a non-empty catalog is a block signal. A later
   // page reports none: the catalog can shrink by a page while a sweep reads it.

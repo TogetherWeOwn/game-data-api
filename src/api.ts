@@ -63,6 +63,7 @@ import { priceHandlers } from "./prices/read";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
+import { mcpRoutes } from "./mcp/route";
 import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
 
 
@@ -585,6 +586,7 @@ function parseGrace(body: Record<string, unknown>): number {
 
 export const routes: Route[] = [
   ...siteRoutes,
+  ...mcpRoutes,
   ...portalRoutes({ syncLimiter }),
   ...catalogRoutes,
   ...offerRoutes,

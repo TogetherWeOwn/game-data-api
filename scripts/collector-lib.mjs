@@ -1,6 +1,8 @@
 // Pure helpers of the home-line collector (scripts/collect-home-line.mjs), kept apart so they are
 // unit-tested (test/collector.test.ts).
 
+import { isLoginUrl } from "../src/prices/block-signals.ts";
+
 const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
 
 /**
@@ -77,6 +79,7 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
   // No document reached (or none reported): no store answer, whatever the verdict text says (an
   // error's diagnostics can contain "HTTP 404"); the read is retried or reported, never settled.
   if (final === undefined || final === "-") return { answer: null, problem: failed ? "no_answer" : "final_url_missing" };
+  if (isLoginUrl(final)) return { answer: { status: 403, body: "" }, problem: "login_redirect" };
   const answer = pageReadAnswer(failed, stdout, stderr);
   if (answer === null) return { answer, problem: "no_answer" };
   // page-read can hand back a document that ends after its <head> (DreamGame, 1 of 2 reads of one

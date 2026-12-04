@@ -86,7 +86,7 @@ export function adapterFor(store: string): StoreAdapter | null {
  */
 export const BUCKETS = 128;
 
-/** Every bucket is refreshed once per cycle; the hourly scheduler takes 1/CYCLE_HOURS of them. */
+/** Default batch refresh cycle. Steam schedules its full sweep separately. */
 export const CYCLE_HOURS = 6;
 
 export const HOUR_MS = 3_600_000;

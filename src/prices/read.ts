@@ -3,6 +3,7 @@ import { errorResponse, HttpError, json } from "../http";
 import { cachedRead, readParams } from "../read-cache";
 import type { BaseContext } from "../routes";
 import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
+import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
 import { currencyExponent } from "./money";
@@ -191,9 +192,13 @@ function bucketChecks(adapter: StoreAdapter): string {
   return adapter.hotListingPlan === undefined ? buckets : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
 }
 
+function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
+  return adapter.store === "steam" ? steamCheckKeys(productId) : [bucketCheckKey(bucketOf(productId))];
+}
+
 function canConfirmProduct(adapter: StoreAdapter, checkKey: string, productId: string): boolean {
   // A stale entry in another bucket's map (an older assignment) never confirms a product.
-  return adapter.mode !== "batch" || !checkKey.startsWith("bucket:") || checkKey === bucketCheckKey(bucketOf(productId));
+  return adapter.mode !== "batch" || !checkKey.startsWith("bucket:") || productCheckKeys(adapter, productId).includes(checkKey);
 }
 
 /** Product ids per history statement, so one statement's result stays far below D1's size limit. */
@@ -312,7 +317,7 @@ export function currentPricesRead(
           .bind(
             adapter.store,
             regionList,
-            JSON.stringify([...new Set(productIds.map((id) => bucketCheckKey(bucketOf(id))))]),
+            JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
           )
       : env.DB
           .prepare(
@@ -422,7 +427,7 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
  * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — recorded changes, newest
  * first, keyset paged: pass the returned `next` (epoch ms) as `before` for older changes.
  */
-async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
+async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string, now: number, sellableOnly: boolean) {
   const region = parseRegion(adapter, url);
   if (region === null) {
     throw new HttpError(400, "region_required", "history needs a region");
@@ -441,6 +446,7 @@ async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapte
       `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g
        LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
        WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at < ?4
+       ${sellableOnly ? "AND g.api_sellable = 1" : ""}
        ORDER BY g.observed_at DESC LIMIT ?5`,
     )
     .bind(adapter.store, productId, region, before, limit)
@@ -464,6 +470,16 @@ async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapte
     },
   };
 }
+
+export function priceHistory(c: BaseContext, sellableOnly = false) {
+  const adapter = storeAdapter(c.params.store);
+  const productId = productIdFor(adapter, c.params.productId);
+  const now = Date.now();
+  return cachedRead(c, [sellableOnly ? "sellable-price-history" : "price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
+    now, () => getProductHistory(c, adapter, productId, now, sellableOnly));
+}
+
+export type PriceHistory = Awaited<ReturnType<typeof getProductHistory>>["body"];
 
 /** GET /v1/prices/{store}?region=&after=&limit= — current prices in product-id order (keyset paged). */
 async function listPrices({ env, url }: BaseContext, adapter: StoreAdapter, now: number) {
@@ -492,7 +508,7 @@ async function listPrices({ env, url }: BaseContext, adapter: StoreAdapter, now:
     .bind(adapter.store, region, after, limit)
     .all<{ product_id: string }>();
   const pageIds = page.results.map((row) => row.product_id);
-  const pageBuckets = [...new Set(pageIds.map((id) => bucketCheckKey(bucketOf(id))))];
+  const pageBuckets = [...new Set(pageIds.flatMap((id) => productCheckKeys(adapter, id)))];
   const [rows, checks] = await env.DB.batch([
     env.DB
       .prepare(
@@ -517,9 +533,10 @@ async function listPrices({ env, url }: BaseContext, adapter: StoreAdapter, now:
   ]);
   // Latest confirmation per product across the region's check rows (bucket or listing page).
   const confirmedById = new Map<string, number>();
+  const wanted = new Set(pageIds);
   for (const row of checks.results as unknown as { check_key: string; confirmed: string }[]) {
     for (const [id, at] of Object.entries(parseConfirmed(row.confirmed))) {
-      if (canConfirmProduct(adapter, row.check_key, id)) {
+      if (wanted.has(id) && canConfirmProduct(adapter, row.check_key, id)) {
         confirmedById.set(id, Math.max(confirmedById.get(id) ?? 0, at));
       }
     }
@@ -627,13 +644,7 @@ export const priceHandlers = {
     return getProductPrices(c, adapter, productIdFor(adapter, c.params.productId), Date.now());
   },
   /** GET /v1/prices/:store/:productId/history */
-  history: (c: BaseContext) => {
-    const adapter = storeAdapter(c.params.store);
-    const productId = productIdFor(adapter, c.params.productId);
-    const now = Date.now();
-    return cachedRead(c, ["price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
-      now, () => getProductHistory(c, adapter, productId, now));
-  },
+  history: priceHistory,
   /** GET /v1/prices/status (operator) */
   status: (c: BaseContext) => getStatus(c, Date.now()),
 };

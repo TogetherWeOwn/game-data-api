@@ -338,6 +338,7 @@ describe("eShop adapter", () => {
     const result = eshopAdapter.parseListing(JSON.stringify(groups), GB, solrRequest(GB, "all", 0));
     expect(result.offers).toEqual([]);
     expect(result.total).toBeUndefined();
+    expect(result.confirmedEmpty).toBe(true);
   });
 
   it("links to Nintendo's own product pages", () => {
@@ -418,6 +419,7 @@ describe("eShop adapter", () => {
     const result = eshopAdapter.parseListing(solrPage(9999, 10000, 0), GB, solrRequest(GB, "all", 2));
     expect(result.offers).toEqual([]);
     expect(result.total).toBeUndefined();
+    expect(result.confirmedEmpty).toBe(true);
   });
 
   it("reads further US deals requests until one holds a discounted game", async () => {

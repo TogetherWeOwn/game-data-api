@@ -12,6 +12,7 @@ import {
 } from "./engine";
 import { archiveMarkerKey } from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
+import { dueSteamHeatMessages, STEAM_DAILY_HOURS } from "./heat";
 import { acquireLease } from "./lease";
 import { resumeStalledSeed } from "./seed";
 import { canaryGateOpen, dueListingMessages, queueBatches, releaseLeases } from "./listing";
@@ -61,11 +62,12 @@ export async function newestManifestBefore(env: WorkerEnv, store: string, cutoff
 
 /** The buckets due in the hour containing `now`: every bucket comes up once per cycle. */
 export function dueBucketMessages(manifest: ProductManifest, regions: readonly string[], now: number): PriceRefreshMessage[] {
-  const slot = Math.floor(now / HOUR_MS) % CYCLE_HOURS;
+  const cycleHours = manifest.store === "steam" ? STEAM_DAILY_HOURS : CYCLE_HOURS;
+  const slot = Math.floor(now / HOUR_MS) % cycleHours;
   const byBucket = new Map<number, string[]>();
   for (const productId of manifest.productIds) {
     const bucket = bucketOf(productId);
-    if (bucket % CYCLE_HOURS === slot) {
+    if (bucket % cycleHours === slot) {
       const ids = byBucket.get(bucket);
       if (ids === undefined) {
         byBucket.set(bucket, [productId]);
@@ -180,11 +182,23 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
       }
       // A store with a canary refreshes only once its canary has passed 6 runs in a row.
       if (manifest !== null && (await canaryGateOpen(env.DB, adapter))) {
-        const refresh = dueBucketMessages(
-          manifest,
-          adapter.regions.map((region) => region.code),
-          now,
-        );
+        const regions = adapter.regions.map((region) => region.code);
+        const refresh = dueBucketMessages(manifest, regions, now);
+        if (adapter.store === "steam") {
+          try {
+            const { messages, ...counts } = await dueSteamHeatMessages(env.DB, manifest.productIds, regions, now);
+            console.log({
+              event: "price_heat_schedule", store: adapter.store, hour: Math.floor(now / HOUR_MS), ...counts,
+              dailyDue: refresh.reduce((total, message) => total + message.productIds.length, 0) / regions.length,
+              storeCallsPlanned: [...refresh, ...messages].reduce(
+                (total, message) => total + Math.ceil(message.productIds.length / adapter.maxBatch), 0,
+              ),
+            });
+            refresh.push(...messages);
+          } catch (error) {
+            console.error({ event: "price_heat_schedule_failed", store: adapter.store, error: String(error) });
+          }
+        }
         outgoing.push(...refresh);
         summary.refreshQueued += refresh.length;
       }

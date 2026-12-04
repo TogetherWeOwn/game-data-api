@@ -3,6 +3,7 @@ import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelink
 import { linkResellerPage } from "./slugs";
 import { recordSlugs } from "./slugstore";
 import type { WorkerEnv } from "../env";
+import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet } from "./conditional";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { followupClaimStatements } from "./followups";
@@ -69,22 +70,29 @@ export const defaultEntryFetcher: EntryFetcher = (entry) =>
  * without it, core's fetchStoreBody rules apply (any non-200, redirect or non-JSON body is a block).
  */
 export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher, entry: PlanEntry): Promise<string | null> {
-  return readEntryResponse(adapter, await fetchStoreResponse(() => fetchEntry(entry)));
+  return readEntryResponse(adapter, await fetchStoreResponse(() => fetchEntry(entry)), entry.url);
 }
 
-async function readEntryResponse(adapter: StoreAdapter, response: Response): Promise<string | null> {
-  if (adapter.classify === undefined) return readStoreJson(response);
+async function readEntryResponse(adapter: StoreAdapter, response: Response, url: string): Promise<string | null> {
+  if (adapter.classify === undefined) return readStoreJson(response, MAX_BODY_BYTES, url);
+  if (isBlockStatus(response.status)) {
+    await response.body?.cancel();
+    throw new FetchFailure(`classified_blocked_${response.status}`, true);
+  }
   let body: string;
   try {
     body = await readBounded(response, adapter.maxBodyBytes ?? MAX_BODY_BYTES);
   } catch (error) {
-    // A block page too large to read is still a block: judge it by status.
-    if (response.status === 403 || response.status === 429 || response.status === 503) {
-      throw new FetchFailure(`classified_blocked_${response.status}`, true);
-    }
     throw error instanceof FetchFailure ? error : new FetchFailure("body_read_error", true);
   }
-  const verdict = adapter.classify({ status: response.status, location: response.headers.get("Location"), body });
+  const challenge = challengeSignal(response.headers, body);
+  if (challenge !== null) throw new FetchFailure(challenge, true);
+  const location = response.headers.get("Location");
+  const verdict = adapter.classify({ status: response.status, location, body });
+  // An adapter may recognize a redirect that carries no data (e.g. Battle.net's anonymous SSO probe).
+  if (verdict !== "empty" && response.status >= 300 && response.status < 400 && isLoginUrl(location, url)) {
+    throw new FetchFailure("login_redirect", true);
+  }
   if (verdict === "blocked") throw new FetchFailure(`classified_blocked_${response.status}`, true);
   if (verdict === "broken") throw new FetchFailure(`${BROKEN}_${response.status}`, false);
   return verdict === "empty" ? null : body;
@@ -193,7 +201,7 @@ export async function refreshListingEntry(
 
   const fail = async (error: unknown, at: number): Promise<ListingOutcome> => {
     if (!(error instanceof FetchFailure)) throw error;
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked);
     if (error.blocked) {
       await recordBlock(db, adapter.store, error.signal, at, entryFetchStep(adapter, entry));
       return { ...outcome, result: "blocked" };
@@ -216,7 +224,7 @@ export async function refreshListingEntry(
           (conditional) => fetchStoreResponse(() => fetchEntry(conditional
             ? { ...entry, init: { ...entry.init, headers: { ...entry.init?.headers, ...conditional } } }
             : entry)),
-          (response) => readEntryResponse(adapter, response),
+          (response) => readEntryResponse(adapter, response, entry.url),
           now,
         )
       : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now(), notModifiedReads: 0 };
@@ -242,10 +250,15 @@ export async function refreshListingEntry(
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
     return fail(new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true), fetchedAt);
   }
-  if (body !== null && entries === 0 && (parsed.total ?? 0) > 0) {
-    // The store says the listing has entries but sent none on this page. (An empty partition
-    // reports 0; a page past the end is never planned, because pages come from the total.)
-    return fail(new FetchFailure("empty_page_with_total", true), fetchedAt);
+  if (body !== null && entries === 0 && !parsed.confirmedEmpty) {
+    // The store says this page should have entries but sent none.
+    if ((parsed.total ?? 0) > 0) return fail(new FetchFailure("empty_page_with_total", true), fetchedAt);
+    if (
+      parsed.total === undefined && !parsed.next?.length &&
+      await pageHadPrice(db, adapter.store, region.code, checkKey, entry, readStart(message, fetchedAt))
+    ) {
+      return fail(new FetchFailure("empty_previously_priced_page", true), fetchedAt);
+    }
   }
   if (parsed.rejected.length > 0) {
     console.warn({
@@ -495,10 +508,9 @@ async function changedCandidates(db: D1Database, store: string, region: string, 
 /** A page read older than this no longer lets an unchanged listing confirm its price. */
 export const SIGNAL_CONFIRM_MAX_AGE_MS = 35 * DAY_MS;
 /**
- * A product whose page was last read this long ago is read again, before confirmation lapses. With
- * 12 reads per slice and sweep (48 a day), a dense 1,000-product slice spends ~36 a day on this.
+ * Revalidate a stable product page weekly, within the store's existing page-read budget.
  */
-export const SIGNAL_REVALIDATE_AFTER_MS = 28 * DAY_MS;
+export const SIGNAL_REVALIDATE_AFTER_MS = 7 * DAY_MS;
 /** After a page read is asked for, the product waits a day per attempt (at most a week). */
 const SIGNAL_ATTEMPT_BACKOFF_MS = DAY_MS;
 const SIGNAL_ATTEMPT_BACKOFF_MAX = 7;
@@ -512,6 +524,26 @@ function readStart(message: PriceListingMessage | PriceDetailMessage, fetchedAt:
 
 function productOfPage(entry: PlanEntry): string | undefined {
   return /:product:(.+)$/.exec(entry.key)?.[1];
+}
+
+/** Look up price evidence only when the parser returned no evidence of what happened. */
+async function pageHadPrice(
+  db: D1Database, store: string, region: string, checkKey: string | null, entry: PlanEntry, at: number,
+): Promise<boolean> {
+  if (checkKey === null) {
+    const productId = productOfPage(entry);
+    if (productId === undefined) return false;
+    return (await db.prepare(
+      `SELECT 1 FROM price_current
+       WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND status = 'priced' AND changed_at < ?4`,
+    ).bind(store, region, productId, at).first()) !== null;
+  }
+  return (await db.prepare(
+    `SELECT 1 FROM price_check c, json_each(c.confirmed) p
+     JOIN price_current o ON o.store = c.store AND o.region = c.region AND o.product_id = p.key
+     WHERE c.store = ?1 AND c.region = ?2 AND c.check_key = ?3 AND c.last_success_at < ?4
+       AND o.status = 'priced' AND o.changed_at < ?4 LIMIT 1`,
+  ).bind(store, region, checkKey, at).first()) !== null;
 }
 
 interface ListingSignals {
@@ -538,8 +570,8 @@ interface SignalRow {
  * Due: a new or changed entry, an ended stored sale, a read getting old, and anything never
  * validated. A product whose page was asked for waits a day per attempt in a row, whatever became
  * of the read (gone, rejected, or never relayed), so no product holds a slot forever. Order:
- * changes and ended sales, aging reads, retries; a third of the budget is kept for never-read
- * products (Steam-linked first, the catalog bridge) while any are left.
+ * changes and ended sales, pending changes, then the oldest validated reads. A third of the
+ * budget is kept for never-read products (Steam-linked first) while any are left.
  *
  * A product is confirmed only while its page read is no older than SIGNAL_CONFIRM_MAX_AGE_MS and
  * its stored sale has not ended, so an unchanged index cannot keep an old page price fresh forever.
@@ -576,8 +608,8 @@ async function listingSignals(
     .all<SignalRow>();
   const known = new Map(stored.results.map((row) => [row.product_id, row]));
   const confirmed: string[] = [];
-  const urgent: { id: string; rank: number }[] = [];
-  const firstReads: { id: string; rank: number }[] = [];
+  const urgent: { id: string; rank: number; readAt?: number }[] = [];
+  const firstReads: { id: string; rank: number; readAt?: number }[] = [];
   for (const offer of offers) {
     const row = known.get(offer.productId);
     const changed = row === undefined || row.signal_key !== stateKey(offer);
@@ -591,13 +623,13 @@ async function listingSignals(
     if (waiting) continue;
     const everRead = row?.read_at != null;
     if ((changed && everRead) || (validated && saleEnded)) urgent.push({ id: offer.productId, rank: 0 });
-    else if (validated && at - row.read_at! >= revalidateAfterMs) urgent.push({ id: offer.productId, rank: 1 });
-    else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 2 });
+    else if (!validated && everRead) urgent.push({ id: offer.productId, rank: 1 });
+    else if (validated && at - row.read_at! >= revalidateAfterMs) urgent.push({ id: offer.productId, rank: 2, readAt: row.read_at! });
     else if (!validated && (row?.attempts ?? 0) === 0) firstReads.push({ id: offer.productId, rank: offer.meta?.steamAppId ? 0 : 1 });
     else if (!validated) firstReads.push({ id: offer.productId, rank: 2 });
   }
-  const order = (items: { id: string; rank: number }[]) =>
-    items.sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((item) => item.id);
+  const order = (items: { id: string; rank: number; readAt?: number }[]) =>
+    items.sort((a, b) => a.rank - b.rank || (a.readAt ?? 0) - (b.readAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((item) => item.id);
   const first = order(firstReads);
   const rest = order(urgent);
   const kept = Number.isFinite(budget) ? Math.min(first.length, Math.ceil(budget * FIRST_READ_SHARE)) : 0;

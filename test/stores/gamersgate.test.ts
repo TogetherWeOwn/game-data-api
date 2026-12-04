@@ -62,7 +62,7 @@ describe("gamersgate parse", () => {
     expect(page2.total).toBeUndefined();
     // An API that ignores the page number: page 1 served for page 2 is never taken for page 2.
     expect(() => parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
-    expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 120))).toEqual({ offers: [], rejected: [], next: [] });
+    expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 120))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });
 
   it("records unavailable products and rejects other currencies or mismatched prices", () => {
