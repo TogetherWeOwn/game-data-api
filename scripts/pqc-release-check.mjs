@@ -207,7 +207,12 @@ function checkGuard() {
     report("guard", requireGuard ? "FAIL" : "skip", `${GUARD} not found (runs on the ops server)`);
     return;
   }
-  const run = spawnSync("python3", ["-I", GUARD, "--json", "--product", "game-data-api"], { encoding: "utf8", env: baseEnv, timeout: 120_000 });
+  // System interpreter and PATH: a shadowed python3 or git on the caller's PATH could fake a pass.
+  const run = spawnSync("/usr/bin/python3", ["-I", GUARD, "--json", "--product", "game-data-api"], {
+    encoding: "utf8",
+    env: { ...baseEnv, PATH: "/usr/bin:/bin" },
+    timeout: 120_000,
+  });
   let result;
   try {
     result = JSON.parse(run.stdout)["game-data-api"];
