@@ -170,11 +170,16 @@ async function billingHealth(env: WorkerEnv): Promise<{ mode: string; deploy: st
  */
 async function managementGate(c: RouteContext) {
   const { principal, env } = c;
-  const snapshot = await limiterStub(env, principal.accountId).usage(
-    principal.keyId,
-    { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
-    { revoked: false, expiresAt: principal.keyExpiresAt },
-  );
+  let snapshot: UsageSnapshot;
+  try {
+    snapshot = await limiterStub(env, principal.accountId).usage(
+      principal.keyId,
+      { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
+      { revoked: false, expiresAt: principal.keyExpiresAt },
+    );
+  } catch {
+    throw new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" });
+  }
   if (snapshot.denied === "account_suspended") throw new HttpError(403, "account_suspended", "This account is suspended. Contact support.");
   if (snapshot.denied) {
     const code = snapshot.denied === "key_expired" ? "api_key_expired" : "api_key_revoked";

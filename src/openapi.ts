@@ -147,8 +147,13 @@ const managementLimit = {
   ...errorResponses["429"],
   description: "The account's shared limit of 120 account management requests per minute was reached (`rate_limited`), or too many key lookups came from the same IP (`too_many_auth_attempts`).",
 };
+const managementUnavailable = {
+  description: "Account management is temporarily unavailable (`limiter_unavailable`).",
+  headers: errorResponses["429"].headers,
+  content: jsonContent(ref("Error")),
+};
 const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "200", more = {}) =>
-  keyOp(summary, schema, extra, okStatus, { ...more, "429": managementLimit }, false);
+  keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
 export function openApiDocument(publicStatus = true) {
   const document = {
@@ -158,7 +163,7 @@ export function openApiDocument(publicStatus = true) {
       version,
       description:
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
-        "Authenticate with `Authorization: Bearer gda_<env>_...`. Data requests count against the key's per-minute rate limit and the account's monthly quota. " +
+        "Authenticate with `Authorization: Bearer gda_<env>_...`. Authenticated requests normally count against the key's per-minute rate limit and the account's monthly quota. " +
         "`/v1/account`, `/v1/usage`, all `/v1/keys` operations and `/v1/billing/checkout` use a separate limit of 120 requests per minute shared by all keys on the account. These management requests are nonbillable and work at zero remaining data quota. " +
         `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings. Use a game's \`igdb_url\`, when supplied, for its "View on IGDB.com" link.`,
     },
@@ -483,7 +488,7 @@ export function openApiDocument(publicStatus = true) {
             "403": errorResponses["403"],
             "429": managementLimit,
             "502": { description: "Analytics Engine readback failed (`analytics_upstream_error`).", content: jsonContent(ref("Error")) },
-            "503": { description: "Analytics readback is not configured (`analytics_unavailable`).", content: jsonContent(ref("Error")) },
+            "503": { ...managementUnavailable, description: "Account management is temporarily unavailable (`limiter_unavailable`), or analytics readback is not configured (`analytics_unavailable`)." },
           },
         },
       },
@@ -525,7 +530,10 @@ export function openApiDocument(publicStatus = true) {
             properties: { plan: { type: "string", enum: ["starter", "pro", "business"] }, successUrl: { type: "string", format: "uri" }, cancelUrl: { type: "string", format: "uri" } },
           }),
           "201",
-          conflict("`subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`"),
+          {
+            ...conflict("`subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`"),
+            "503": { ...managementUnavailable, description: "Account management is temporarily unavailable (`limiter_unavailable`), or checkout is unavailable (`billing_unavailable`, `billing_busy`)." },
+          },
         ),
       },
       "/v1/billing/webhook": {

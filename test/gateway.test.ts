@@ -542,14 +542,18 @@ describe("rate limits and quotas", () => {
 
   it("fails closed with 503 when the limiter is unreachable", async () => {
     const account = await createAccount();
+    const unavailable = () => Promise.reject(new Error("down"));
     const broken = {
       ...env,
-      LIMITER: { idFromName: () => ({}), get: () => ({ acquire: () => Promise.reject(new Error("down")) }) } as unknown as typeof env.LIMITER,
+      LIMITER: { idFromName: () => ({}), get: () => ({ acquire: unavailable, usage: unavailable }) } as unknown as typeof env.LIMITER,
     };
-    const response = await worker.fetch(new Request(`${BASE}${DATA_PATH}`, { headers: { Authorization: `Bearer ${account.key}` } }), broken, createExecutionContext());
-    expect(response.status).toBe(503);
-    expect(response.headers.get("Retry-After")).toBe("1");
-    expect(await errorCode(response)).toBe("limiter_unavailable");
+    for (const [path, method] of [[DATA_PATH, "GET"], ["/v1/account", "GET"], ["/v1/keys", "POST"]]) {
+      const request = new Request(`${BASE}${path}`, { method, headers: { Authorization: `Bearer ${account.key}` } });
+      const response = await worker.fetch(request, broken, createExecutionContext());
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("1");
+      expect(await errorCode(response)).toBe("limiter_unavailable");
+    }
   });
 });
 
