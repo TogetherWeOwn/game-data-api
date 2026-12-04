@@ -7,6 +7,7 @@ import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
 import { catalogRoutes } from "./catalog/routes";
+import { subscriptionRoutes } from "./subscriptions/routes";
 import { globalRoutes } from "./global/routes";
 import {
   accountView,
@@ -628,6 +629,7 @@ export const routes: Route[] = [
   ...mcpRoutes,
   ...portalRoutes({ syncLimiter, webhookProven, propagateKeyEnd }),
   ...catalogRoutes,
+  ...subscriptionRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,

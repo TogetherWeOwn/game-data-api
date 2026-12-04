@@ -1,6 +1,6 @@
 import { isIgdbImageId } from "../images/model";
 import { igdbGameUrl } from "./attribution";
-import { externalKey, normalizeExternalId, type ExternalId, type IgdbGame, type Provider } from "./model";
+import { appStoreIdFromUrl, externalKey, normalizeExternalId, type ExternalId, type IgdbGame, type Provider } from "./model";
 import { CatalogSourceError, displayName, object, sourceJson } from "./stores";
 
 const TWITCH_TOKEN = "https://id.twitch.tv/oauth2/token";
@@ -53,7 +53,9 @@ function sourceProvider(row: Record<string, unknown>): Provider | undefined {
     if (/^epic games?( store)?$/.test(name)) return "epic";
     if (/^playstation store(?:\b|$)/.test(name)) return "psn";
     if (/^(nintendo )?eshop(?:\b|$)/.test(name)) return "eshop";
+    if (/^(?:apple )?(?:app store|itunes)(?: \((?:ios|mac)\))?$/.test(name)) return "appstore";
   }
+  if (appStoreIdFromUrl(row.url)) return "appstore";
   const legacy = typeof row.category === "number" ? LEGACY_STORES.get(row.category) : undefined;
   if (legacy) return legacy;
 
@@ -96,7 +98,10 @@ export function readIgdbGame(raw: unknown): IgdbGame {
       screenshot_image_ids: [...new Set(screenshots.map((shot) => object(shot).image_id).filter(isIgdbImageId))],
       ...(gameUrl ? { igdb_game_url: gameUrl } : {}),
     },
-    external_ids: [],
+    external_ids: (Array.isArray(row.websites) ? row.websites : []).flatMap((website): ExternalId[] => {
+      const external_id = appStoreIdFromUrl(object(website).url);
+      return external_id ? [{ provider: "appstore", external_id }] : [];
+    }),
   };
 }
 
@@ -207,12 +212,12 @@ export class IgdbClient {
   async page(cursor: number): Promise<{ games: IgdbGame[]; nextCursor: number | null }> {
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new CatalogSourceError("invalid_igdb_cursor");
     const rows = await this.query("games",
-      `fields id,name,first_release_date,genres.name,platforms.name,cover.image_id,screenshots.image_id,url; where id > ${cursor}; sort id asc; limit ${GAME_PAGE_SIZE};`);
+      `fields id,name,first_release_date,genres.name,platforms.name,cover.image_id,screenshots.image_id,url,websites.url; where id > ${cursor}; sort id asc; limit ${GAME_PAGE_SIZE};`);
     const games = rows.map(readIgdbGame);
     assertPageOrder(games.map((game) => Number(game.external_id)), cursor, GAME_PAGE_SIZE);
     if (games.length === 0) return { games, nextCursor: null };
 
-    const byId = new Map(games.map((game) => [game.external_id, new Map<string, ExternalId>()]));
+    const byId = new Map(games.map((game) => [game.external_id, new Map(game.external_ids.map((id) => [externalKey(id), id]))]));
     const targets = games.map((game) => game.external_id).join(",");
     let externalCursor = 0;
     for (let page = 0; page < 8; page++) {
@@ -226,7 +231,9 @@ export class IgdbClient {
         const mappings = byId.get(String(idNumber(row.game)));
         if (!mappings) throw new CatalogSourceError("invalid_igdb_external_game");
         const provider = sourceProvider(row);
-        const external_id = provider && normalizeExternalId(provider, row.uid);
+        const external_id = provider === "appstore"
+          ? appStoreIdFromUrl(row.url) ?? normalizeExternalId(provider, row.uid)
+          : provider && normalizeExternalId(provider, row.uid);
         if (provider && external_id) {
           const mapping = { provider, external_id };
           mappings.set(externalKey(mapping), mapping);

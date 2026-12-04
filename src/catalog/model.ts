@@ -1,4 +1,4 @@
-export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve", "gamesporium", "zoom", "fireflower", "playsum", "rockstar", "zapagames", "ubisoft", "ea", "battlenet"] as const;
+export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve", "gamesporium", "zoom", "fireflower", "playsum", "rockstar", "zapagames", "ubisoft", "ea", "battlenet", "appstore"] as const;
 /** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
 export const STORE_LINKED_PROVIDERS = ["humble", "fanatical", "allyouplay", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg"] as const;
 export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
@@ -56,13 +56,21 @@ export function normalizeExternalId(provider: Provider, value: unknown): string 
   const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
   if (typeof id !== "string") return null;
   const trimmed = id.trim();
-  if (provider === "igdb" || provider === "steam" || provider === "gog") {
+  if (provider === "igdb" || provider === "steam" || provider === "gog" || provider === "appstore") {
     return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
   }
   // Shopify handles keep the title's symbols ("darkest-dungeon®-the-crimson-court") and run to
   // 255 characters: the same rule as GAMESPORIUM_PRODUCT_ID, so every priced product can link.
   if (provider === "gamesporium") return /^[^\s/?#%]{1,255}$/u.test(trimmed) ? trimmed : null;
   return /^[\w][\w.:/-]{0,199}$/.test(trimmed) ? trimmed : null;
+}
+
+/** App Store pages identify the exact app, including separate Arcade and Mac editions. */
+export function appStoreIdFromUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const url = URL.parse(value);
+  if (url?.protocol !== "https:" || !["apps.apple.com", "itunes.apple.com"].includes(url.hostname)) return null;
+  return /^\/(?:[a-z]{2}\/)?app\/(?:[^/]+\/)?id([1-9][0-9]{0,20})\/?$/.exec(url.pathname)?.[1] ?? null;
 }
 
 export function externalKey(id: ExternalId): string {

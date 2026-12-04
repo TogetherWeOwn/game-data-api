@@ -1,0 +1,200 @@
+import { normalizeExternalId } from "../catalog/model";
+import { cappedText, CatalogSourceError, object, sourceJson } from "../catalog/stores";
+import type { PlanEntry } from "../prices/types";
+import { eaSubscriptionProductIds } from "../stores/ea/parse";
+import { EA_PAGE_SIZE, EA_SUBSCRIPTION_CAP, eaSubscriptionPlan, type EaSubscriptionLevel } from "../stores/ea/plan";
+import { PSN_PRODUCT_ID } from "../stores/psn/plan";
+import { extractUbisoftSearchConfig, ubisoftIndexEntries, UBISOFT_CONFIG_ENTRY } from "../stores/ubisoft/plan";
+import { UBISOFT_ALGOLIA_APP_ID, UBISOFT_PRODUCT_ID } from "../stores/ubisoft/sites";
+import {
+  EMERALD_MAX_PAGES, EMERALD_PAGE_SIZE, emeraldSubscriptionEntry, entrySkip, nextContinuation, PRODUCT_ID,
+  xboxMarket, type EmeraldContinuation,
+} from "../stores/xbox/plan";
+import type { Membership, Service } from "./model";
+
+const US = { code: "us", currency: "USD" };
+const MAX_BYTES = 4 * 1024 * 1024;
+
+function insist(condition: unknown, code: string): asserts condition {
+  if (!condition) throw new CatalogSourceError(code);
+}
+
+const read = (fetcher: typeof fetch, entry: PlanEntry) => sourceJson(fetcher, entry.url, entry.init, MAX_BYTES);
+
+const XBOX_CATALOGS = [
+  { plan: "pc", platform: "pc", filter: "PC", availableOn: "PC" },
+  { plan: "ultimate", platform: "xbox-one", filter: "XboxOne", availableOn: "XboxOne" },
+  { plan: "ultimate", platform: "xbox-series", filter: "XboxSeriesX|S", availableOn: "XboxSeriesX" },
+] as const;
+
+async function gamePassCatalog(fetcher: typeof fetch, { plan, platform, filter, availableOn: device }: (typeof XBOX_CATALOGS)[number]): Promise<Membership[]> {
+  const market = xboxMarket(US);
+  const seen = new Set<string>();
+  const memberships: Membership[] = [];
+  let continuation: EmeraldContinuation | undefined;
+  let total: number | undefined;
+  do {
+    const entry = emeraldSubscriptionEntry(plan, filter, market, continuation);
+    const body = object(await read(fetcher, entry));
+    const channel = object(object(body.channels).BROWSE);
+    const skip = entrySkip(entry);
+    const { totalItems, products, encodedCT } = channel;
+    const { productSummaries } = body;
+    insist(skip !== null && typeof totalItems === "number" && Number.isSafeInteger(totalItems) && totalItems > 0 &&
+      totalItems <= EMERALD_PAGE_SIZE * EMERALD_MAX_PAGES && (total === undefined || total === totalItems) &&
+      Array.isArray(products) && Array.isArray(productSummaries) && products.length === productSummaries.length &&
+      products.length > 0 && products.length <= EMERALD_PAGE_SIZE && skip + products.length <= totalItems, "xbox_subscription_page");
+    total = totalItems;
+
+    const pageIds = new Set(products.map((product) => object(product).productId));
+    for (const raw of productSummaries) {
+      const { productId, productKind, availableOn } = object(raw);
+      insist(typeof productId === "string" && PRODUCT_ID.test(productId) && pageIds.delete(productId) &&
+        !seen.has(productId) && typeof productKind === "string" && Array.isArray(availableOn) &&
+        availableOn.every((platform) => typeof platform === "string"), "xbox_subscription_product");
+      seen.add(productId);
+      if (productKind !== "Game") continue;
+      insist(availableOn.includes(device), "xbox_subscription_platform_mismatch");
+      memberships.push({ plan, platform, storeId: productId,
+        sourceUrl: "https://www.xbox.com/en-US/xbox-game-pass/games",
+        ...(plan === "ultimate" ? { streamingSupported: availableOn.includes("XCloud") } : {}) });
+    }
+    const next = nextContinuation(encodedCT, continuation?.page ?? 0, skip, { returned: products.length, total });
+    insist(next !== "invalid" && next !== "page_cap", "xbox_subscription_continuation");
+    if (next === null) {
+      // The channel total includes hidden rows even on the final page. Require explicit end
+      // within one page of that total and reject a short result with a larger unexplained gap.
+      insist(total - skip <= EMERALD_PAGE_SIZE && total - skip - products.length <= 2, "xbox_subscription_truncated");
+    } else {
+      const nextSkip = entrySkip(emeraldSubscriptionEntry(plan, filter, market, next));
+      insist(nextSkip !== null && nextSkip >= skip + products.length && nextSkip <= skip + EMERALD_PAGE_SIZE * 2,
+        "xbox_subscription_skip");
+    }
+    continuation = next ?? undefined;
+  } while (continuation);
+  insist(memberships.length > 0, "xbox_subscription_empty");
+  return memberships;
+}
+
+async function eaPlayPlan(fetcher: typeof fetch, plan: EaSubscriptionLevel): Promise<Membership[]> {
+  const seen = new Set<string>();
+  const memberships: Membership[] = [];
+  let total: number | undefined;
+  const pages = eaSubscriptionPlan(plan, US);
+  for (const [page, entry] of pages.entries()) {
+    const { items, totalItems } = object(await read(fetcher, entry));
+    const offset = page * EA_PAGE_SIZE;
+    insist(typeof totalItems === "number" && Number.isSafeInteger(totalItems) && totalItems > 0 &&
+      totalItems <= EA_SUBSCRIPTION_CAP[plan] && (total === undefined || total === totalItems) &&
+      Array.isArray(items) && items.length === Math.min(EA_PAGE_SIZE, totalItems - offset), "ea_subscription_page");
+    total = totalItems;
+    for (const item of items) {
+      const ids = eaSubscriptionProductIds(item);
+      const row = object(item);
+      const primary = `${String(row.franchiseSlug)}/${String(row.slug)}`;
+      insist(ids[0] === primary && primary.length <= 200 && !seen.has(primary), "ea_subscription_product");
+      seen.add(primary);
+      const sourceUrl = "https://www.ea.com/ea-play/games";
+      for (const storeId of ids) {
+        insist(storeId.length <= 200, "ea_subscription_product");
+        memberships.push({ plan, platform: "pc", storeId, sourceUrl });
+      }
+    }
+    if (seen.size === total) return memberships;
+  }
+  throw new CatalogSourceError("ea_subscription_truncated");
+}
+
+async function ubisoftPlus(fetcher: typeof fetch): Promise<Membership[]> {
+  // The storefront ships its Algolia search config in HTML. Membership comes from index JSON.
+  const response = await fetcher(UBISOFT_CONFIG_ENTRY.url, {
+    ...UBISOFT_CONFIG_ENTRY.init, redirect: "manual", signal: AbortSignal.timeout(10_000),
+  }).catch(() => { throw new CatalogSourceError("ubisoft_subscription_config"); });
+  if (!response.ok) await response.body?.cancel().catch(() => undefined);
+  insist(response.ok, "ubisoft_subscription_config");
+  const config = extractUbisoftSearchConfig(await cappedText(response, MAX_BYTES));
+  insist(config?.appId === UBISOFT_ALGOLIA_APP_ID, "ubisoft_subscription_config");
+  const [entry] = ubisoftIndexEntries(US, config.searchKey);
+  const url = new URL(entry.url);
+  url.searchParams.set("attributesToRetrieve", "id,Platform,partofSubscriptionOffer");
+  const { hits, nbHits, nbPages, exhaustiveNbHits } = object(await read(fetcher, { ...entry, url: url.href }));
+  insist(Array.isArray(hits) && hits.length > 0 && hits.length === nbHits && nbPages === 1 &&
+    exhaustiveNbHits === true, "ubisoft_subscription_page");
+  const memberships: Membership[] = [];
+  for (const raw of hits) {
+    const { id, Platform, partofSubscriptionOffer } = object(raw);
+    if (partofSubscriptionOffer === undefined || partofSubscriptionOffer === null) continue;
+    insist(Array.isArray(partofSubscriptionOffer) && partofSubscriptionOffer.every((offer) => typeof offer === "string"),
+      "ubisoft_subscription_offer");
+    for (const [offer, plan] of [["Ubisoft+ Premium", "premium"], ["Ubisoft+ Classics", "classics"]] as const) {
+      if (!partofSubscriptionOffer.includes(offer)) continue;
+      insist(typeof id === "string" && UBISOFT_PRODUCT_ID.test(id) && Platform === "PC (Digital)", "ubisoft_subscription_product");
+      memberships.push({ plan, platform: "pc", storeId: id, sourceUrl: `https://store.ubisoft.com/us/ubisoftplus/games?offer=${plan}` });
+    }
+  }
+  insist(memberships.some(({ plan }) => plan === "premium") && memberships.some(({ plan }) => plan === "classics"), "ubisoft_subscription_empty");
+  return memberships;
+}
+
+const PSN_GROUPS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0-9"];
+
+async function psPlusCatalog(fetcher: typeof fetch, catalog: string): Promise<Membership[]> {
+  const sourceUrl = `https://www.playstation.com/bin/imagic/gameslist?locale=en-us&categoryList=${catalog}`;
+  const body = await sourceJson(fetcher, sourceUrl, undefined, MAX_BYTES);
+  insist(Array.isArray(body) && body.length === PSN_GROUPS.length, "psn_subscription_groups");
+  const groups = new Set(PSN_GROUPS);
+  const memberships: Membership[] = [];
+  for (const raw of body) {
+    const { catalogKey, count, games } = object(raw);
+    insist(typeof catalogKey === "string" && groups.delete(catalogKey) && Array.isArray(games) && games.length === count,
+      "psn_subscription_group");
+    for (const game of games) {
+      const { productId, conceptId, device, streamingSupported } = object(game);
+      insist(typeof productId === "string" && PSN_PRODUCT_ID.test(productId) && typeof conceptId === "number" &&
+        Number.isSafeInteger(conceptId) && conceptId > 0 && Array.isArray(device) && device.length > 0 &&
+        device.every((platform) => platform === "PS4" || platform === "PS5") && typeof streamingSupported === "boolean", "psn_subscription_product");
+      for (const platform of device) {
+        const fact = { platform: platform === "PS4" ? "ps4" as const : "ps5" as const, storeId: productId,
+          conceptId: String(conceptId), streamingSupported, sourceUrl };
+        if (catalog !== "plus-classics-list") memberships.push({ ...fact, plan: "extra" });
+        memberships.push({ ...fact, plan: "premium" });
+      }
+    }
+  }
+  insist(memberships.length > 0, "psn_subscription_empty");
+  return memberships;
+}
+
+async function appleArcade(fetcher: typeof fetch): Promise<Membership[]> {
+  const devices = [["iphone", "iphone", "iphone"], ["ipad", "ipad", "ipad"], ["mac", "mac", "mac"], ["appletv", "tvos", "apple-tv"]] as const;
+  const catalogs = await Promise.all(devices.map(async ([device, family, platform]) => {
+    const url = `https://apps.apple.com/api/apps/v1/catalog/us/arcade-apps?platform=${device}&sparseLimit=1000`;
+    const body = object(await sourceJson(fetcher, url, undefined, MAX_BYTES));
+    const { contents, next } = object(body.results);
+    // Apple sends all IDs in one response. sparseLimit controls hydration, not the number of IDs.
+    insist(Array.isArray(contents) && contents.length >= 50 && contents.length <= 1000 && !next && !body.next,
+      "apple_subscription_page");
+    const seen = new Set<string>();
+    return contents.map((raw): Membership => {
+      const { id, type, attributes } = object(raw);
+      const { supportsArcade, deviceFamilies } = object(attributes);
+      const storeId = normalizeExternalId("appstore", id);
+      insist(storeId && !seen.has(storeId) && type === "apps" && supportsArcade === true &&
+        Array.isArray(deviceFamilies) && deviceFamilies.includes(family), "apple_subscription_product");
+      seen.add(storeId);
+      return { plan: "arcade", platform, storeId, sourceUrl: `https://apps.apple.com/us/app/id${storeId}` };
+    });
+  }));
+  return catalogs.flat();
+}
+
+export async function collectMemberships(service: Service, fetcher: typeof fetch): Promise<Membership[]> {
+  switch (service) {
+    case "game-pass": return (await Promise.all(XBOX_CATALOGS.map((catalog) => gamePassCatalog(fetcher, catalog)))).flat();
+    case "ea-play": return (await Promise.all([eaPlayPlan(fetcher, "ea-play"), eaPlayPlan(fetcher, "ea-play-pro")])).flat();
+    case "ubisoft-plus": return ubisoftPlus(fetcher);
+    case "ps-plus": return (await Promise.all(["plus-games-list", "ubisoft-classics-list", "plus-classics-list"]
+      .map((catalog) => psPlusCatalog(fetcher, catalog)))).flat();
+    case "apple-arcade": return appleArcade(fetcher);
+  }
+}

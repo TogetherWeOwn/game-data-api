@@ -1,0 +1,183 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { readIgdbGame } from "../src/catalog/igdb";
+import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
+import { handleQueue } from "../src/queue";
+import { refreshSubscriptions, scheduleSubscriptions, SUBSCRIPTION_REFRESH } from "../src/subscriptions/refresh";
+import { collectMemberships } from "../src/subscriptions/sources";
+import { call, createAccount, migrate } from "./helpers";
+
+const DAY = 86_400_000;
+const START = Date.parse("2026-12-03T00:00:00Z");
+const eaId = (id: number) => `fixture/game-${String(id).padStart(3, "0")}`;
+const eaItem = (id: number) => ({ franchiseSlug: "fixture", slug: eaId(id).split("/")[1] });
+const eaPath = "/v1/subscriptions/ea-play/games?region=US&platform=pc";
+const eaMessage = (slot: number) => ({ kind: SUBSCRIPTION_REFRESH, service: "ea-play", slot }) as const;
+
+let key: string;
+let paidKey: string;
+let gameId: string;
+
+beforeAll(async () => {
+  await migrate();
+  key = (await createAccount({ plan: "internal" })).key;
+  paidKey = (await createAccount({ plan: "business" })).key;
+  await importIgdbGames(env.DB, [{
+    external_id: "1933", name: "Fixture IGDB Name",
+    metadata: { first_release_date: null, genres: ["Fixture Genre"], platforms: [], cover_image_id: "co2fk7" },
+    external_ids: Array.from({ length: 102 }, (_, index) => ({ provider: "ea", external_id: eaId(index) })),
+  }]);
+  gameId = (await resolveExternalGameId(env.DB, "igdb", 1933))!;
+});
+
+beforeEach(async () => {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM subscription_memberships"),
+    env.DB.prepare("DELETE FROM subscription_refreshes"),
+  ]);
+});
+
+function eaFeed(ids: number[], respond?: (offset: number) => Response | undefined): typeof fetch {
+  return async (input) => {
+    const url = new URL(String(input));
+    const offset = Number(url.searchParams.get("offset"));
+    expect(url.hostname).toBe("drop-api.ea.com");
+    expect(url.searchParams.get("override-country-code")).toBe("US");
+    const products = url.searchParams.get("subscriptionLevel") === "ea-play" ? ids : [0];
+    return respond?.(offset) ?? Response.json({ totalItems: products.length, items: products.slice(offset, offset + 20).map(eaItem) });
+  };
+}
+
+it("publishes a complete snapshot and projects verified membership facts through both keyed routes", async () => {
+  const ids = Array.from({ length: 103 }, (_, i) => i);
+  const ack = vi.fn();
+  const retry = vi.fn();
+  await handleQueue({ queue: "refresh", messages: [{ body: eaMessage(START), id: "ea", attempts: 1, ack, retry }] } as unknown as MessageBatch, env, {
+    fetcher: vi.fn(), subscriptionFetch: eaFeed(ids), now: () => START + 10,
+  });
+  expect(ack).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  expect((await call(eaPath)).status).toBe(401);
+  expect((await call(eaPath, { key: paidKey })).status).toBe(403);
+  const firstSeen = new Date(START + 10).toISOString();
+  const first = await (await call(eaPath, { key })).json<{ data: { store_id: string; plan: string }[]; next: string }>();
+  expect(first.data).toHaveLength(100);
+  expect(first.data[0]).toEqual({ game_id: gameId, igdb_id: "1933", service: "ea-play", plan: "ea-play", platform: "pc",
+    store: "ea", store_id: eaId(0), region: "US", source_url: "https://www.ea.com/ea-play/games", first_seen: firstSeen, last_verified: firstSeen });
+  const cursorPath = `${eaPath}&cursor=${first.next}`;
+  const second = await (await call(cursorPath, { key })).json<{ data: { store_id: string; plan: string }[]; next: null }>();
+  expect(second.data.map(({ plan, store_id }) => [plan, store_id])).toEqual([["ea-play", eaId(100)], ["ea-play", eaId(101)], ["ea-play-pro", eaId(0)]]);
+  expect(second.next).toBeNull();
+  const perGame = `/v1/games/${gameId}/subscriptions?region=US`;
+  expect(await (await call(perGame, { key })).json()).toEqual({ data: [...first.data, ...second.data] });
+  expect((await call(perGame, { key: paidKey })).status).toBe(403);
+  expect((await call(eaPath.replace("platform=pc", "platform=ps5") + `&cursor=${first.next}`, { key })).status).toBe(400);
+  expect((await call(eaPath.replace("region=US", "region=GB"), { key })).status).toBe(400);
+  expect(await env.DB.prepare("SELECT store_id FROM unmatched_subscription_memberships WHERE service = 'ea-play'").first("store_id")).toBe(eaId(102));
+
+  await env.DB.prepare("DELETE FROM game_external_ids WHERE provider = 'ea' AND external_id = ?").bind(eaId(0)).run();
+  const corrected = await (await call(perGame, { key })).json<{ data: { store_id: string }[] }>();
+  expect(corrected.data.some(({ store_id }) => store_id === eaId(0))).toBe(false);
+});
+
+it("keeps a newer published slot when an older refresh finishes later", async () => {
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const feed = eaFeed([0, 1]);
+  const clock = () => START + DAY + 1;
+  const old = refreshSubscriptions(env, eaMessage(START), async (url, init) => {
+    started.resolve();
+    await pending.promise;
+    return feed(url, init);
+  }, clock);
+  await started.promise;
+  try {
+    expect(await refreshSubscriptions(env, eaMessage(START + DAY), eaFeed([0, 2]), clock)).toMatchObject({ result: "published" });
+  } finally {
+    pending.resolve();
+  }
+  expect(await old).toMatchObject({ result: "already_current" });
+  const active = await env.DB.prepare("SELECT store_id FROM subscription_memberships WHERE plan = 'ea-play' ORDER BY store_id").all();
+  expect(active.results).toEqual([{ store_id: eaId(0) }, { store_id: eaId(2) }]);
+});
+
+it("keeps the previous service snapshot when a later page fails or is truncated and removes rows after a complete refresh", async () => {
+  const ids = Array.from({ length: 25 }, (_, i) => i);
+  const slot = START + DAY;
+  await refreshSubscriptions(env, eaMessage(slot), eaFeed(ids), () => slot + 10);
+  const before = await (await call(eaPath, { key })).json();
+  const next = slot + DAY;
+  for (const failed of [() => new Response(null, { status: 503 }), () => Response.json({ totalItems: 25, items: [] })]) {
+    await expect(refreshSubscriptions(env, eaMessage(next), eaFeed(ids, (offset) => offset > 0 ? failed() : undefined), () => next + 20))
+      .rejects.toThrow(/upstream_http_503|ea_subscription_page/);
+    expect(await (await call(eaPath, { key })).json()).toEqual(before);
+  }
+  await expect(refreshSubscriptions(env, eaMessage(next), eaFeed([1]), () => next + 30)).rejects.toThrow("subscription_unexpected_catalog_drop");
+  expect(await (await call(eaPath, { key })).json()).toEqual(before);
+
+  await refreshSubscriptions(env, eaMessage(next), eaFeed(ids.filter((id) => id !== 5)), () => next + 40);
+  const after = await (await call(eaPath, { key })).json<{ data: { store_id: string; first_seen: string; last_verified: string }[] }>();
+  expect(after.data.find(({ store_id }) => store_id === eaId(5))).toBeUndefined();
+  const prior = (before as typeof after).data.find(({ store_id }) => store_id === eaId(6));
+  expect(after.data.find(({ store_id }) => store_id === eaId(6))).toMatchObject({ first_seen: prior?.first_seen, last_verified: new Date(next + 40).toISOString() });
+  const neverFetched = vi.fn();
+  expect(await refreshSubscriptions(env, eaMessage(slot), neverFetched, () => next + 50)).toMatchObject({ result: "already_current" });
+  expect(neverFetched).not.toHaveBeenCalled();
+});
+
+it("queues Game Pass on a six-hour boundary and the other catalogs on a daily boundary", async () => {
+  const sendBatch = vi.fn().mockResolvedValue(undefined);
+  const queue = { sendBatch } as unknown as Queue;
+  const now = START + 4 * DAY + 7 * 3_600_000;
+  await scheduleSubscriptions({ DB: env.DB, REFRESH_QUEUE: queue }, now);
+  const [{ body: xbox }, ...other] = sendBatch.mock.calls[0][0];
+  expect(xbox).toEqual({ kind: SUBSCRIPTION_REFRESH, service: "game-pass", slot: START + 4 * DAY + 6 * 3_600_000 });
+  expect(other).toHaveLength(4);
+  expect(other.every(({ body }: { body: { slot: number } }) => body.slot === START + 4 * DAY)).toBe(true);
+});
+
+it("reads Xbox continuation tokens and preserves the filtered console and PC platforms", async () => {
+  const ids = Array.from({ length: 26 }, (_, i) => String(i).padStart(12, "0"));
+  const next = btoa(JSON.stringify({ HasMore: true, SkipCount: 25, TotalCount: 26 }));
+  const pages = vi.fn<typeof fetch>(async (_url, init) => {
+    const request = JSON.parse(String(init?.body));
+    const { PlayWith, IncludedInSubscription } = JSON.parse(atob(request.Filters));
+    const filter = PlayWith.choices[0].id;
+    const platform = filter === "XboxSeriesX|S" ? "XboxSeriesX" : filter;
+    expect(IncludedInSubscription.choices[0].id).toBe(platform === "PC" ? "CFQ7TTC0KGQ8" : "CFQ7TTC0KHS0");
+    if (request.EncodedCT) expect(request.EncodedCT).toBe(next);
+    const products = (request.EncodedCT ? ids.slice(25) : ids.slice(0, 25)).map((productId) => ({ productId }));
+    return Response.json({
+      channels: { BROWSE: { products, totalItems: 26, encodedCT: request.EncodedCT ? undefined : next } },
+      productSummaries: products.map((product) => ({ ...product, productKind: "Game", availableOn: [platform, "XCloud"] })),
+    });
+  });
+  const rows = await collectMemberships("game-pass", pages);
+  expect(pages).toHaveBeenCalledTimes(6);
+  expect(rows).toHaveLength(78);
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ storeId: ids[25], plan: "pc", platform: "pc" }),
+    expect.objectContaining({ storeId: ids[25], plan: "ultimate", platform: "xbox-one", streamingSupported: true }),
+    expect.objectContaining({ storeId: ids[25], plan: "ultimate", platform: "xbox-series", streamingSupported: true }),
+  ]));
+});
+
+it("accepts exact App Store links and tracks unmatched Arcade editions without title matching", async () => {
+  const app = readIgdbGame({ id: 67210, name: "Arcade fixture+", websites: [
+    { url: "https://apps.apple.com/us/app/arcade-fixture/id90001" },
+    { url: "https://example.com/us/app/arcade-fixture/id90003" },
+  ] });
+  expect(app.external_ids).toEqual([{ provider: "appstore", external_id: "90001" }]);
+  await importIgdbGames(env.DB, [app]);
+  const slot = START + 7 * DAY;
+  await refreshSubscriptions(env, { kind: SUBSCRIPTION_REFRESH, service: "apple-arcade", slot }, async (input) => {
+    const platform = new URL(String(input)).searchParams.get("platform");
+    const family = platform === "appletv" ? "tvos" : platform;
+    return Response.json({ results: { contents: Array.from({ length: 50 }, (_, index) => ({
+      id: String(90001 + index), type: "apps", attributes: { supportsArcade: true, deviceFamilies: [family], name: "Arcade fixture+" },
+    })) } });
+  }, () => slot + 1);
+  const response = await (await call("/v1/subscriptions/apple-arcade/games?platform=mac", { key })).json();
+  expect(response).toMatchObject({ data: [{ store: "appstore", store_id: "90001", igdb_id: "67210", platform: "mac" }], next: null });
+  expect(await env.DB.prepare("SELECT count(*) AS n FROM unmatched_subscription_memberships WHERE service = 'apple-arcade'").first("n")).toBe(196);
+});
