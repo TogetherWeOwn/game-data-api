@@ -43,7 +43,6 @@ const blend = { rank: 12, game_id: id, steam_appid: Number(productId), score: 76
 const global = { global: { label: "Global score and ranks: Game Data API, blended from our own Steam player sampling and IGDB popularity ranks", notice: "Not affiliated with or endorsed by Valve or IGDB." } };
 const chart = "steam-most-played";
 const source = { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" };
-const entry = { rank: 20, steam_appid: Number(productId), game_id: id, last_week_rank: null };
 const accountId = `acct_${keyId}`;
 const limits = { requestsPerMinute: PLANS.free.requestsPerMinute, monthlyQuota: PLANS.free.monthlyQuota };
 const key = { id: keyId, prefix: `gda_live_${keyId}`, name: "My integration", last4: "abcd", status: "active", createdAt: at, expiresAt: null, revokedAt: null };
@@ -60,7 +59,7 @@ interface Example {
   operationId: string;
   params?: Record<string, string | number | boolean>;
   body?: object;
-  response: object;
+  response?: object;
   additionalResponses?: Record<string, object>;
   errors?: ErrorExample[];
 }
@@ -154,7 +153,10 @@ const examples: Record<string, Example> = {
   },
   "GET /v1/ranks": { operationId: "listRanks", params: { limit: 1 }, response: { data: [{ ...ranked, igdb_url }], meta: { limit: 1, offset: 0, as_of: at }, attribution: ranks }, errors: [badLimit] },
   "GET /v1/games/{id}/rank": { operationId: "getGameRank", params: { id }, response: { data: { game_id: id, igdb_url, global: { ...blend, as_of: at }, ranking: ranked, charts: [{ chart, period: "2026-12-01", rank: 20, last_week_rank: null, source }] }, attribution: { ...ranks, ...global } }, errors: [badGame, noGame] },
-  "GET /v1/charts/{chart}": { operationId: "getStoreChart", params: { chart }, response: { data: { chart, period: "2026-12-01", fetched_at: at, entries: [{ ...entry, igdb_url }] }, attribution: { source, notice: ranks.ranks.notice } }, errors: [noChart] },
+  "GET /v1/charts/{chart}": {
+    operationId: "getStoreChart", params: { chart },
+    errors: [["chart_list_retired", API_ERRORS.chart_list_retired[1]], ["chart_not_found", "Unknown chart"]],
+  },
   "GET /v1/charts/global-top": { operationId: "getGlobalTop", params: { limit: 1 }, response: { data: { chart: "global-top", as_of: at, entries: [{ ...blend, igdb_url }] }, meta: { limit: 1, offset: 0 }, attribution: global }, errors: [badLimit, noChart] },
   "GET /v1/charts/global-trending": { operationId: "getGlobalTrending", params: { window: "24h", limit: 1 }, response: { data: { chart: "global-trending", window: "24h", as_of: at, compared_to: "2026-11-30T12:00:00.000Z", entries: [{ ...blend, igdb_url }] }, attribution: global }, errors: [["invalid_window", "window must be 24h or 7d"], noChart] },
   "GET /v1/account": { operationId: "getAccount", response: { account: { id: accountId, name: "Example Studio", email: "dev@example.com", plan: "free", status: "active", limits, billing: { customerLinked: false, subscriptionActive: false }, createdAt: at }, keyId }, errors: [managementRate, limiter, ["account_not_found", "No account with that id"]] },
@@ -196,8 +198,8 @@ export interface OpenApiOperation {
 
 function errorExamples(operation: OpenApiOperation, example: Example) {
   const keyAuth = operation.security?.some((scheme) => "apiKey" in scheme);
-  const quota = Object.entries(operation.responses ?? {}).some(([status, response]) =>
-    status.startsWith("2") && Object.hasOwn(response.headers ?? {}, "RateLimit-Limit"),
+  const quota = Object.values(operation.responses ?? {}).some((response) =>
+    Object.hasOwn(response.headers ?? {}, "RateLimit-Limit"),
   );
   const errors = [...(keyAuth ? [missing, suspended, authLimit] : []), ...(quota ? metered : []), ...(example.errors ?? []), failure];
   const byStatus: Record<string, Record<string, { value: object }>> = {};
@@ -226,7 +228,7 @@ export function addOpenApiExamples(paths: Record<string, Record<string, unknown>
         operation.requestBody.content["application/json"].example = example.body;
       }
       for (const [status, response] of Object.entries(operation.responses ?? {})) {
-        if (!status.startsWith("2")) continue;
+        if (!status.startsWith("2") || !example.response) continue;
         const media = response.content?.["application/json"];
         if (!media || media.examples) continue;
         media.examples = Object.fromEntries(Object.entries({ default: example.response, ...example.additionalResponses }).map(([name, value]) => [name, { value }]));

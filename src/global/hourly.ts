@@ -2,6 +2,7 @@ import { IgdbClient, type IgdbCredentials } from "../catalog/igdb";
 import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { acquireLease } from "../prices/scheduler";
 import { BLEND_KEEP_MS, hourOf, snapshotBlend } from "./blend";
+import { storePopularity } from "./popularity";
 import { addCounters, RANK_FRESH_MS, reserveCalls, TIER_SIZE, written, type Counters, type GlobalDeps, type GlobalEnv } from "./sampler";
 import { CHARTS, readChart, type Chart } from "./steam";
 import { readTwitch } from "./twitch";
@@ -172,21 +173,7 @@ async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, co
     for (const type of Object.keys(IGDB_POPULARITY_TYPES).map(Number)) {
       counters.igdb_calls = (counters.igdb_calls ?? 0) + 1;
       const entries = await client.popularity(type, IGDB_TOP);
-      const rows = JSON.stringify(entries.map((entry, index) => ({ ...entry, rank: index + 1 })));
-      const results = await env.DB.batch([
-        env.DB.prepare(`
-          DELETE FROM global_igdb_popularity WHERE popularity_type = ?1
-            AND igdb_id NOT IN (SELECT value->>'igdb_id' FROM json_each(?2))
-        `).bind(type, rows),
-        env.DB.prepare(`
-          -- Every row of a successful read is stamped, so the blend's freshness check sees the read.
-          INSERT INTO global_igdb_popularity (igdb_id, popularity_type, value, rank, updated_at)
-          SELECT value->>'igdb_id', ?1, value->>'value', value->>'rank', ?2 FROM json_each(?3) WHERE true
-          ON CONFLICT (igdb_id, popularity_type) DO UPDATE SET value = excluded.value, rank = excluded.rank,
-            updated_at = excluded.updated_at
-        `).bind(type, now, rows),
-      ]);
-      counters.rows_written += written(results);
+      counters.rows_written += written(await storePopularity(env.DB, type, now, entries));
     }
   } catch (error) {
     await retryLater(env.DB, "global.igdb", now);

@@ -259,7 +259,7 @@ function start() {
 `;
 
 /** Confirm-page script: copies the link's token from the URL fragment into the form. */
-export const SIGNUP_JS = `const match = /^#token=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+export const SIGNUP_JS = `const match = /^#token=((?:acct_[a-z2-7]{16}\\.)?[A-Za-z0-9_-]{43})$/.exec(location.hash);
 history.replaceState(null, "", location.pathname);
 if (match) {
   document.getElementById("token").value = match[1];

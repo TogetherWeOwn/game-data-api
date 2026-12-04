@@ -6,6 +6,8 @@ import { PLANS } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
 import { html, igdbGameLink, page, type SafeHtml } from "./html";
 import { requestExamples } from "./request-examples";
+import type { sdkRelease } from "./sdk";
+import { sdkQuickstart } from "./sdk-quickstart";
 
 interface ParameterSchema {
   type?: string | string[];
@@ -169,7 +171,19 @@ function errorsAndData(): SafeHtml {
   <p>Credit cross-store references as “IDs: IGDB.com”. When a game has <code>igdb_url</code>, use it for the “View on IGDB.com” link. For internal display, also show the returned <code>attribution</code> with a link to its <code>url</code>.</p>`;
 }
 
-export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument()): Response {
+function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdkRelease>>): SafeHtml {
+  const tarball = `${sdk.path}/${sdk.filename}`;
+  return html`<h2 id="typescript-client">TypeScript client</h2>
+    <p><a href="${tarball}">Download the TypeScript client ${sdk.version} (.tgz)</a> ·
+      <a href="${sdk.path}/openapi.json">Matching OpenAPI snapshot</a> ·
+      <a href="${sdk.path}/SHA256SUMS">SHA-256 checksums</a></p>
+    <p>In a Node.js 24 project, install the package from its release URL.</p>
+    ${codeBlock("Install the TypeScript client", `npm install ${origin}${tarball}`)}
+    <p>Set <code>GDA_KEY</code> as above. Save this example as <code>lookup.mts</code> and run <code>node lookup.mts</code>. For staging, set <code>GDA_URL</code> to the staging origin and use a test key.</p>
+    ${codeBlock("Look up a Steam game with the TypeScript client", sdkQuickstart(EXAMPLE_GAME.steamAppId))}`;
+}
+
+export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument(), sdk?: ReturnType<typeof sdkRelease>): Response {
   const operations = customerOperations(document);
   const groups = new Map<string, DocOperation[]>();
   for (const op of operations) {
@@ -183,6 +197,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     <p><a href="/docs/mcp">Connect an MCP client</a></p>
     ${"/v1/status" in document.paths && html`<p><a href="/status">Service status</a></p>`}
     ${quickStart()}
+    ${sdk && typescriptClient(origin, sdk)}
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>
     ${[...groups.entries()].map(

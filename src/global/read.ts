@@ -162,29 +162,6 @@ export async function chartPositions(db: D1Reader, appids: number[], now: number
   return results;
 }
 
-export interface ChartList {
-  period: string;
-  fetched_at: number;
-  entries: { rank: number; steam_appid: number; game_id: string | null; last_week_rank: number | null }[];
-}
-
-export async function latestChart(db: D1Reader, chart: Chart): Promise<ChartList | null> {
-  const { results } = await db.prepare(`
-    SELECT c.period, c.fetched_at, c.rank, c.appid, c.last_week_rank, ids.game_id FROM global_chart AS c
-    LEFT JOIN game_external_ids AS ids ON ids.provider = 'steam' AND ids.external_id = CAST(c.appid AS TEXT)
-    WHERE c.chart = ?1 AND c.period = (SELECT max(period) FROM global_chart WHERE chart = ?1)
-    ORDER BY c.rank
-  `).bind(chart).all<{ period: string; fetched_at: number; rank: number; appid: number; last_week_rank: number | null; game_id: string | null }>();
-  if (results.length === 0) return null;
-  return {
-    period: results[0].period,
-    fetched_at: Math.max(...results.map((row) => row.fetched_at)),
-    entries: results.map((row) => ({
-      rank: row.rank, steam_appid: row.appid, game_id: row.game_id, last_week_rank: row.last_week_rank,
-    })),
-  };
-}
-
 export interface IgdbPopularity {
   type: string;
   rank: number;

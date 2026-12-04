@@ -1,4 +1,5 @@
 import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
+import { billingManagementAvailable } from "../billing-portal";
 import { statusEnabled } from "../env";
 import { HttpError } from "../http";
 import { openApiDocument } from "../openapi";
@@ -8,6 +9,7 @@ import { assetResponse, SITE_CSS } from "./assets";
 import { docsPage } from "./docs";
 import { mcpDocsPage } from "./mcp";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
+import { sdkDownload, sdkRelease } from "./sdk";
 import { statusJson, statusPage } from "./status";
 
 /** Signup and Checkout availability, and display prices read from Stripe (cached). */
@@ -32,9 +34,10 @@ const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Respo
 /** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
-  get("/pricing", async (c) => pricingPage(await pricing(c))),
-  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)))),
+  get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env))),
+  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
+  get("/sdk/:revision/:file", sdkDownload),
   statusRoute("/status", statusPage),
   statusRoute("/v1/status", statusJson),
   get("/about", () => aboutPage()),

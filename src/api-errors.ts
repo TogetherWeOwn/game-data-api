@@ -59,6 +59,7 @@ export const API_ERRORS = {
   checkout_pending: [409, "Resume the open Checkout or confirm that it should close before opening another plan. Honor `Retry-After` when supplied."],
   checkout_processing: [409, "Wait for your plan to update, then check your account."],
   checkout_on_hold: [409, "Contact support with the request reference to check your earlier payment."],
+  chart_list_retired: [410, "Official Steam chart lists have been retired. Use GET /v1/games/{id}/rank and read data.charts for the game's positions."],
   body_too_large: [413, "Reduce your JSON request body or split the request into batches."],
   price_alert_verification_failed: [422, "Check the HTTPS verification path and its X-GDA-Webhook-Challenge response header."],
   rate_limited: [429, "Wait the number of seconds in `Retry-After` before calling again."],
