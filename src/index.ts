@@ -3,6 +3,7 @@ import { schedulePriceAlerts } from "./alerts/outbox";
 import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
+import { snapshotMappingStatus } from "./catalog/mapstatus";
 import type { WorkerEnv } from "./env";
 import { pruneExports } from "./exports/storage";
 import { scheduleGlobal } from "./global/schedule";
@@ -34,6 +35,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
     ["map_decisions", () => scheduleMapDecisions(env)],
+    ["mapping_status", () => snapshotMappingStatus(env, scheduledTime)],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
     ["export_prune", () => pruneExports(env.DATA, scheduledTime)],
   ] as const;

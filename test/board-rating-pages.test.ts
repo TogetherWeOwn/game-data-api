@@ -40,7 +40,8 @@ it("extracts only ESRB facts from a unique exact title and platform match", () =
     source_url: "https://www.esrb.org/ratings/36949/cyberpunk-2077/",
   });
   expect(readBoardRating("ESRB", title, page(other))).toBeNull();
-  expect(readBoardRating("ESRB", title, page(correct + correct))).toBeNull();
+  expect(readBoardRating("ESRB", title, page(correct + correct))).toBeUndefined();
+  expect(readBoardRating("ESRB", title, page(correct + '<div class="paginate"><a>Next</a></div>'))).toBeUndefined();
   expect(readBoardRating("ESRB", title, "<title>Challenge</title>")).toBeUndefined();
 });
 
@@ -55,7 +56,7 @@ it("matches the PEGI PC record without borrowing the edition, console or release
     source_url: "https://pegi.info/search-pegi?q=Cyberpunk%202077",
   });
   expect(readBoardRating("PEGI", title, page(other, 2))).toBeNull();
-  expect(readBoardRating("PEGI", title, page(other + correct, 8))).toBeNull();
+  expect(readBoardRating("PEGI", title, page(other + correct, 8))).toBeUndefined();
 });
 
 it("uses the USK PC title's assigned rating and content terms", () => {
@@ -78,6 +79,11 @@ it("uses the USK PC title's assigned rating and content terms", () => {
     rating: "USK 18", descriptors: ["Gewalt"], source_url: "https://usk.de/usktitle/48018/",
   });
   expect(readUskRating(title, others, 2)).toBeNull();
+  expect(readUskRating(title, [row], 2)).toBeUndefined();
+  expect(readUskRating(title, [row, row], 2)).toBeUndefined();
+  expect(readUskRating("Game & Story", [{ ...row, title: { rendered: "Game &amp; Story" } }], 1)).toMatchObject({
+    rating: "USK 18",
+  });
   expect(readUskRating(title, [{ ...row, descriptor: [101] }], 1)).toBeUndefined();
   expect(readUskRating(title, [{ ...row, _embedded: {} }], 1)).toBeUndefined();
 });

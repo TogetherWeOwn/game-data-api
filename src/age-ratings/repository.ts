@@ -5,6 +5,7 @@ import { TARGETS } from "./targets";
 const DAY = 86_400_000;
 const INTEREST = 120 * DAY;
 const REFRESH = 90 * DAY;
+const RETRY = 7 * DAY;
 const LEASE = 10 * 60_000;
 const PACE = 2 * 60_000;
 
@@ -81,7 +82,8 @@ const currentGame = `EXISTS (
 export async function claimRating(db: D1Database, board: Board, now: number) {
   const lease = crypto.randomUUID();
   const [, claim] = await db.batch<Job>([
-    db.prepare(`DELETE FROM board_rating_jobs WHERE interest_until <= ? AND (started_at IS NULL OR started_at <= ?)`)
+    db.prepare(`DELETE FROM board_rating_jobs
+      WHERE interest_until <= ?1 AND due_at <= ?1 AND (started_at IS NULL OR started_at <= ?2)`)
       .bind(now, now - PACE),
     db.prepare(`
       UPDATE board_rating_jobs SET lease = ?1, lease_until = ?2, started_at = ?3,
@@ -94,7 +96,7 @@ export async function claimRating(db: D1Database, board: Board, now: number) {
         ORDER BY due_at, game_id LIMIT 1
       )
       RETURNING game_id, board, title, checked_at, release_at
-    `).bind(lease, now + LEASE, now, now + DAY, board, now - PACE),
+    `).bind(lease, now + LEASE, now, now + RETRY, board, now - PACE),
   ]);
   const job = claim.results[0];
   if (!job) return null;

@@ -15,7 +15,7 @@ when the board identifies the date of its rating decision.
 
 ## Collection
 
-On the home-line ops host, run `node scripts/collect-board-ratings.mjs`
+On the home-line ops host, install dependencies with `npm ci`, then run `node scripts/collect-board-ratings.mjs`
 under Node 24 every 15 minutes using the Game Data API environment's
 `GDA_INGEST_URL` and `GDA_INGEST_KEY_AGE_RATINGS`. Provision the matching
 Worker secret through the environment deploy using
@@ -27,9 +27,11 @@ The Worker issues one due game per board per collector run and spaces claims
 for the same board by at least two minutes. A supported game's explicit
 request creates or renews 120 days of interest. Collection checks initially,
 at release if requested beforehand, and every 90 days after a completed
-check while interest is active. Failed reads leave the previous coverage in
-place and are eligible for another attempt after a day. Expired work is
-removed on the next collector poll.
+check while interest is active. Incomplete or ambiguous reads leave the previous
+coverage in place and are eligible for another attempt after seven days,
+or at release if it comes sooner. Work becomes
+ineligible when interest expires. The next eligible check keeps its scheduled
+date if a customer renews interest before that date.
 
 The collector makes one title-specific request per lease. USK supplies
 structured JSON. ESRB and PEGI HTML reads use `page-read --tier home --fresh`.

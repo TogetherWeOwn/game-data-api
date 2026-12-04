@@ -28,7 +28,7 @@ export function ageRatingOpenApiPaths(keyOp: KeyOperation) {
                 rating: { type: "string", description: "Board rating as text, present for verified coverage." },
                 descriptors: { type: "array", items: { type: "string" }, description: "Short official labels, present for verified coverage." },
                 rating_date: { type: "string", format: "date", description: "The board's rating date when published." },
-                source_url: { type: "string", format: "uri", description: "Official per-game board lookup used for verification." },
+                source_url: { type: "string", format: "uri", description: "Official rating record or title-specific board search used for verification." },
                 checked_at: { type: "string", format: "date-time", description: "When the board lookup last completed, if available." },
               },
             },

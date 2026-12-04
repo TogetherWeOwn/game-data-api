@@ -1,5 +1,5 @@
-import type { WorkerEnv } from "./env";
 import { claimRating, collectionRequest, saveRating } from "./age-ratings/repository";
+import { battleNetIngestEnabled, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
@@ -482,6 +482,9 @@ export async function handleIngest(
   const adapter = adapterFor(store);
   if (!ratings && (adapter === null || adapter.fetchStep !== "home_proxy")) {
     return fail(404, "not_found", "No collector ingest for this store");
+  }
+  if (store === "battlenet" && !battleNetIngestEnabled(env)) {
+    return fail(503, "ingest_disabled", "Battle.net ingest is disabled");
   }
   const key = ratings ? env.INGEST_KEY_AGE_RATINGS : env[`INGEST_KEY_${store.toUpperCase()}`];
   const ticketSecret = env.INGEST_TICKET_SECRET;

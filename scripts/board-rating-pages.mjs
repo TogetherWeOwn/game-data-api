@@ -7,7 +7,7 @@ function esrb($, title) {
   const results = $("#results[aria-busy=false]");
   const cards = results.find(".game").toArray();
   if (text($("h1 .key").text()) !== title || !results.length || !cards.length) return undefined;
-  if (results.find(".paginate a").length) return [];
+  if (results.find(".paginate a").length) return undefined;
   const matches = [];
   for (const card of cards) {
     const heading = $(card).find(".heading-content");
@@ -32,7 +32,7 @@ function pegi($, title) {
   const cards = results.find("article.game").toArray();
   if (text($("#input-search-game").attr("value")) !== title || !count || Number(count[1]) < cards.length) return undefined;
   // A truncated or paginated result cannot establish an unambiguous platform match.
-  if (Number(count[1]) !== cards.length) return [];
+  if (Number(count[1]) !== cards.length) return undefined;
   const matches = [];
   for (const card of cards) {
     const row = $(card);
@@ -47,8 +47,8 @@ function pegi($, title) {
 }
 
 function exactMatch(board, title, matches) {
-  if (!matches) return undefined;
-  if (matches.length !== 1) return null;
+  if (!matches || matches.length > 1) return undefined;
+  if (!matches.length) return null;
   const [facts] = matches;
   if (!RATINGS[board].includes(facts.rating) ||
     !facts.descriptors.every((label) => DESCRIPTORS[board].includes(label)) ||
@@ -75,10 +75,11 @@ function uskRating(name) {
 
 export function readUskRating(title, rows, total) {
   if (!Array.isArray(rows) || !Number.isSafeInteger(total) || total < rows.length) return undefined;
-  if (rows.length !== total) return null;
+  if (rows.length !== total) return undefined;
   const matches = [];
   for (const row of rows) {
-    if (text(row?.title?.rendered) !== title) continue;
+    const rendered = row?.title?.rendered;
+    if (typeof rendered !== "string" || text(load(rendered, {}, false).root().text()) !== title) continue;
     if (!Array.isArray(row.platform)) return undefined;
     if (!row.platform.includes(673)) continue;
     const groups = row._embedded?.["wp:term"];

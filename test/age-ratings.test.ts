@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
 import { ATTRIBUTION, BOARDS, boardLookupUrl } from "../src/age-ratings/boards";
-import { claimRating, ratingTarget, requestRatings, saveRating } from "../src/age-ratings/repository";
+import { claimRating, ratingTarget, ratingView, requestRatings, saveRating } from "../src/age-ratings/repository";
 import { handleIngest, signIngest } from "../src/ingest";
 import { call, createAccount, migrate } from "./helpers";
 
@@ -136,4 +136,40 @@ it("spaces concurrent claims across different requested games for one board", as
   expect(await claimRating(env.DB, "ESRB", now + 119_999)).toBeNull();
   expect(await claimRating(env.DB, "ESRB", now + 120_000)).toMatchObject({ game_id: unrequested });
   expect(await claimRating(env.DB, "PEGI", now)).toMatchObject({ game_id: game });
+});
+
+it("keeps the refresh date when a request renews expired interest", async () => {
+  const target = await ratingTarget(env.DB, game);
+  if (!target) throw new Error("Missing test target");
+  const now = Date.now();
+  await requestRatings(env.DB, game, target, now);
+  const initial = await claimRating(env.DB, "PEGI", now);
+  expect(await saveRating(env.DB, initial!.lease, pegi, now)).toBe("saved");
+
+  const checkedAt = now + 90 * day;
+  const refresh = await claimRating(env.DB, "PEGI", checkedAt);
+  expect(await saveRating(env.DB, refresh!.lease, pegi, checkedAt)).toBe("saved");
+  const renewedAt = now + 121 * day;
+  expect(await claimRating(env.DB, "PEGI", renewedAt)).toBeNull();
+  await requestRatings(env.DB, game, target, renewedAt);
+  expect(await claimRating(env.DB, "PEGI", renewedAt)).toBeNull();
+  expect(await claimRating(env.DB, "PEGI", checkedAt + 90 * day)).toMatchObject({ reason: "refresh" });
+});
+
+it("preserves verified facts when a refresh fails and retries after a week", async () => {
+  const target = await ratingTarget(env.DB, game);
+  if (!target) throw new Error("Missing test target");
+  const now = Date.now();
+  await requestRatings(env.DB, game, target, now);
+  const initial = await claimRating(env.DB, "PEGI", now);
+  expect(await saveRating(env.DB, initial!.lease, pegi, now)).toBe("saved");
+
+  const refreshAt = now + 90 * day;
+  expect(await claimRating(env.DB, "PEGI", refreshAt)).toMatchObject({ reason: "refresh" });
+  const retryAt = refreshAt + 7 * day;
+  expect(await claimRating(env.DB, "PEGI", retryAt - 1)).toBeNull();
+  expect((await ratingView(env.DB, game, target, retryAt)).data.coverage).toContainEqual(
+    expect.objectContaining({ ...pegi, status: "verified", checked_at: new Date(now).toISOString() }),
+  );
+  expect(await claimRating(env.DB, "PEGI", retryAt)).toMatchObject({ reason: "refresh" });
 });

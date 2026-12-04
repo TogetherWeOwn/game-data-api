@@ -1,5 +1,6 @@
 import { apiErrorDoc } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
+import { isD1BusyError } from "./d1-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
 import { version } from "../package.json";
@@ -51,7 +52,7 @@ import {
   type BillingConfig,
   type StripeEvent,
 } from "./billing";
-import { statusEnabled, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
@@ -133,8 +134,12 @@ async function health(c: BaseContext): Promise<Response> {
       cachedPriceHealth(c.env, Date.now()),
       billingHealth(c.env),
     ]);
-    return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing });
-  } catch {
+    return json({
+      version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing,
+      battlenetIngestEnabled: battleNetIngestEnabled(c.env),
+    });
+  } catch (error) {
+    if (isD1BusyError(error)) throw error;
     return errorResponse(503, "database_unavailable", "Database health check failed", {}, c.requestId, c.url.origin + apiErrorDoc("database_unavailable"));
   }
 }
