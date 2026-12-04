@@ -204,9 +204,11 @@ export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[
           || (a.price?.currency ?? "").localeCompare(b.price?.currency ?? "")
           || (a.price?.finalMinor ?? Number.MAX_SAFE_INTEGER) - (b.price?.finalMinor ?? Number.MAX_SAFE_INTEGER)
           || (a.store < b.store ? -1 : a.store > b.store ? 1 : 0));
+  const attribution = game.igdb ? igdbAttribution(game.igdbGameUrl) : undefined;
   return {
     id: game.id,
-    ...(game.igdb ? { attribution: igdbAttribution(game.igdbGameUrl) } : {}),
+    igdb_url: attribution?.game_url,
+    attribution,
     offers: list,
     summary: summarize(list),
   };

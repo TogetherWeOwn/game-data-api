@@ -3,6 +3,10 @@ import { PROVIDERS } from "./model";
 
 const text = { type: "string" };
 const names = { type: "array", items: text };
+export const igdbUrlSchema = {
+  type: "string", format: "uri",
+  description: 'Attribution link to the game when known. Show it as "View on IGDB.com".',
+};
 export const igdbAttributionRef = { $ref: "#/components/schemas/IgdbAttribution" };
 export const igdbAttributionSchema = {
   type: "object",
@@ -25,6 +29,7 @@ const game = {
   properties: {
     id: { type: "string", format: "uuid" },
     slug: text,
+    igdb_url: igdbUrlSchema,
     external_ids: {
       type: "object", propertyNames: { enum: PROVIDERS }, additionalProperties: names,
       description: "Cross-store identifier mapping. The optional igdb key is an identifier reference only.",

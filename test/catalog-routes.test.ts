@@ -43,7 +43,7 @@ beforeAll(async () => {
   gameId = (await resolveExternalGameId(env.DB, "igdb", 1933))!;
 });
 
-it("keeps all IGDB data except mapping IDs out of free and paid catalog responses", async () => {
+it("includes only cross-reference IDs and the attribution link on free and paid plans", async () => {
   const path = "/v1/games/external/epic/namespace%2Foffer";
   expect((await call(path)).status).toBe(401);
   const response = await call(path, { key: freeKey });
@@ -52,6 +52,7 @@ it("keeps all IGDB data except mapping IDs out of free and paid catalog response
   const data = {
     id: gameId,
     slug: `game-${gameId}`,
+    igdb_url: gameAttribution.game_url,
     external_ids: { epic: ["namespace/offer"], gog: ["1951020810"], igdb: ["1933"] },
   };
   expect(await response.json()).toEqual({ data });
@@ -82,6 +83,7 @@ it("serves attributed metadata and name search to the display entitlement", asyn
   const body = await response.json<{ data: { display: { metadata: { cover_url: string } } } }>();
   const expected = {
     id: gameId,
+    igdb_url: gameAttribution.game_url,
     attribution: gameAttribution,
     display: {
       name: "Fixture IGDB Display Name", source: "igdb", usage: "attribution-display-only", attribution: gameAttribution,
@@ -190,9 +192,14 @@ it("keeps display attribution when the image signing key is absent", async () =>
 it("credits older IGDB records that have no stored game URL", async () => {
   const response = await call("/v1/games/external/igdb/1934?view=display", { key: internalKey });
   expect(response.status).toBe(200);
-  const { data } = await response.json<{ data: unknown }>();
+  const { data } = await response.json<{ data: { id: string } }>();
   expect(data).toHaveProperty("attribution", igdbCredit);
   expect(data).toHaveProperty("display.attribution", igdbCredit);
+  expect(data).not.toHaveProperty("igdb_url");
+  const publicLookup = await call(`/v1/games/${data.id}`, { key: starterKey });
+  expect(await publicLookup.json()).toEqual({ data: { id: data.id, slug: `game-${data.id}`, external_ids: {} } });
+  const internalLookup = await call("/v1/games/external/igdb/1934", { key: internalKey });
+  expect(await internalLookup.json()).toHaveProperty("data.external_ids.igdb", ["1934"]);
 });
 
 it("keeps Steam and GOG titles behind the display entitlement", async () => {

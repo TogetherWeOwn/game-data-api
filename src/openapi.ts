@@ -119,7 +119,7 @@ export function openApiDocument() {
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
         "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
         "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage` and `POST /v1/billing/checkout`, which share a separate per-account limit of 120 a minute. " +
-        `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.`,
+        `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings. Use a game's \`igdb_url\`, when supplied, for its "View on IGDB.com" link.`,
     },
     externalDocs: { description: "Game Data API documentation and attribution", url: "/docs" },
     servers: [{ url: "/" }],

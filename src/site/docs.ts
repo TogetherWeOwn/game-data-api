@@ -2,7 +2,8 @@ import { API_ERRORS } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
 import type { OpenApiOperation } from "../openapi-examples";
-import { EXAMPLE_GAME, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { EXAMPLE_GAME } from "../public-api";
+import { html, igdbGameLink, page, type SafeHtml } from "./html";
 import { requestExamples } from "./request-examples";
 
 interface ParameterSchema {
@@ -70,6 +71,13 @@ function requestDisclosure(open: boolean, content: SafeHtml): SafeHtml {
   return open ? html`<details open>${content}</details>` : html`<details>${content}</details>`;
 }
 
+function exampleGameUrls(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(exampleGameUrls);
+  if (typeof value !== "object" || value === null) return [];
+  const { igdb_url, ...fields } = value as Record<string, unknown>;
+  return [...(typeof igdb_url === "string" ? [igdb_url] : []), ...Object.values(fields).flatMap(exampleGameUrls)];
+}
+
 function renderOperation(op: DocOperation, origin: string, first: boolean): SafeHtml {
   const params = op.operation.parameters ?? [];
   const statuses = Object.entries(op.operation.responses ?? {});
@@ -96,7 +104,10 @@ function renderOperation(op: DocOperation, origin: string, first: boolean): Safe
     `)}
     ${Object.entries(success?.[1].content?.["application/json"]?.examples ?? {}).map(([name, { value }]) => {
       const label = `${success?.[0]} response example${name === "default" ? "" : ` (${name})`}`;
-      return html`<details><summary>${label}</summary>${codeBlock(label, JSON.stringify(value, null, 2))}</details>`;
+      const links = [...new Set(exampleGameUrls(value))];
+      return html`<details><summary>${label}</summary>${codeBlock(label, JSON.stringify(value, null, 2))}
+        ${links.map((url) => html`<p>${igdbGameLink(url)}</p>`)}
+      </details>`;
     })}
   </section>`;
 }
@@ -132,7 +143,7 @@ function errorsAndData(): SafeHtml {
   <h3>Attribution</h3>
   <p>Name the store on every price you show and keep our store links as they are.</p>
   <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>
-  <p>Credit cross-store references as “IDs: IGDB.com”. For internal display, use the returned IGDB <code>attribution</code>. Link the credit to <code>url</code> and include the game's page when <code>game_url</code> is present.</p>`;
+  <p>Credit cross-store references as “IDs: IGDB.com”. When a game has <code>igdb_url</code>, use it for the “View on IGDB.com” link. For internal display, also show the returned <code>attribution</code> with a link to its <code>url</code>.</p>`;
 }
 
 export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument()): Response {

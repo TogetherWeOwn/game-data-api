@@ -1,4 +1,4 @@
-import { igdbAttributionRef } from "../catalog/openapi";
+import { igdbAttributionRef, igdbUrlSchema } from "../catalog/openapi";
 import { ADAPTERS } from "../prices/engine";
 import { BATCH_IDS_MAX } from "../prices/read";
 import { DEALS_LIMIT_MAX } from "./deals";
@@ -23,7 +23,8 @@ const gamePrices = {
   required: ["id", "offers", "summary"],
   properties: {
     id: { type: "string", format: "uuid" },
-    attribution: { ...igdbAttributionRef, description: "Present when IGDB maps the game. Show \"View on IGDB.com\" linking `game_url` when supplied." },
+    igdb_url: igdbUrlSchema,
+    attribution: { ...igdbAttributionRef, description: "Present when IGDB maps the game." },
     offers: { type: "array", items: offer, description: "Resellable offers only; per region: priced first, then by currency and final price." },
     summary: {
       type: "array",
@@ -112,7 +113,12 @@ export function offerOpenApiPaths(keyOp: KeyOperation) {
           required: ["sort", "items", "next"],
           properties: {
             sort: text,
-            items: { type: "array", items: { ...offer, required: [...offer.required, "gameId"], properties: { ...offer.properties, gameId: { type: ["string", "null"], format: "uuid" } } } },
+            items: {
+              type: "array", items: {
+                ...offer, required: [...offer.required, "gameId"],
+                properties: { ...offer.properties, gameId: { type: ["string", "null"], format: "uuid" }, igdb_url: igdbUrlSchema },
+              },
+            },
             next: { type: ["string", "null"], description: "Pass as `cursor` for the next page; null on the last page." },
           },
         }, {

@@ -46,18 +46,20 @@ beforeAll(async () => {
   ]);
 });
 
-it("lists our ranks and trends without IGDB fields or raw counts", async () => {
+it("lists our ranks and trends with attribution links and without raw counts", async () => {
   expect((await call("/v1/ranks")).status).toBe(401);
   const response = await call("/v1/ranks?limit=2", { key: freeKey });
   expect(response.status).toBe(200);
   const body = await response.json() as { data: Record<string, unknown>[]; meta: unknown; attribution: Record<string, unknown> };
   expect(body.data).toHaveLength(2);
   expect(body.data[0]).toMatchObject({ rank: 1, steam_appid: 570, game_id: null, trend: null, rank_change_1d: null });
+  expect(body.data[0]).not.toHaveProperty("igdb_url");
   expect(body.data[1]).toEqual({
     rank: 2, steam_appid: 730, game_id: topGame, rank_change_1d: 3, rank_change_7d: -1,
+    igdb_url: igdbAttribution.game_url,
     trend: { score: 60, label: "rising", change_7d_pct: 99.8 },
   });
-  expect(JSON.stringify(body)).not.toMatch(/players|igdb|popularity/i);
+  expect(JSON.stringify(body)).not.toMatch(/players|display|popularity/i);
   expect(body.meta).toMatchObject({ limit: 2, offset: 0 });
   expect(body.attribution).toHaveProperty("ranks.notice", "Not affiliated with or endorsed by Valve.");
   expect(body.attribution).not.toHaveProperty("display");
@@ -90,6 +92,7 @@ it("returns a game's rank and reserves attributed IGDB popularity for display", 
   const body = await response.json() as { data: Record<string, unknown>; attribution: Record<string, unknown> };
   expect(body.data).toEqual({
     game_id: topGame,
+    igdb_url: igdbAttribution.game_url,
     global: null,
     ranking: {
       rank: 2, steam_appid: 730, game_id: topGame, rank_change_1d: 3, rank_change_7d: -1,
@@ -100,7 +103,7 @@ it("returns a game's rank and reserves attributed IGDB popularity for display", 
       source: { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" },
     }],
   });
-  expect(JSON.stringify(body.data)).not.toMatch(/igdb|popularity|twitch/i);
+  expect(JSON.stringify(body.data)).not.toMatch(/players|popularity|twitch/i);
   expect(body.attribution).toHaveProperty("global.weights.steam_players", 0.55);
   expect((await call(`/v1/games/${topGame}/rank?view=display`, { key: freeKey })).status).toBe(403);
 
@@ -128,7 +131,7 @@ it("serves the latest official chart as credited facts", async () => {
     chart: "steam-most-played",
     period: today,
     entries: [
-      { rank: 1, steam_appid: 730, game_id: topGame, last_week_rank: 2 },
+      { rank: 1, steam_appid: 730, game_id: topGame, last_week_rank: 2, igdb_url: igdbAttribution.game_url },
       { rank: 2, steam_appid: 570, game_id: null, last_week_rank: null },
     ],
   });
@@ -199,6 +202,7 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
   expect(top.data.chart).toBe("global-top");
   expect(top.data.entries.map((entry) => [entry.rank, entry.game_id])).toEqual([[2, topGame], [3, unrankedGame]]);
   expect(top.meta).toEqual({ limit: 2, offset: 1 });
+  expect(top.data.entries[0]).toHaveProperty("igdb_url", igdbAttribution.game_url);
   expect(top.data.entries[1]).toMatchObject({ rank_change_24h: 0, score_change_24h: -20 });
 
   const rising = await (await call("/v1/charts/global-trending", { key: freeKey })).json() as {
@@ -215,6 +219,8 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
   // A game outside the earlier list rises from that list's lowest score and has no rank change.
   expect(week.data.entries.map((entry) => [entry.game_id, entry.rank_change_7d, entry.score_change_7d]))
     .toEqual([[topGame, 0, 40.12], [unrankedGame, null, 5]]);
+  expect(week.data.entries[0]).toHaveProperty("igdb_url", igdbAttribution.game_url);
+  expect(week.data.entries[1]).not.toHaveProperty("igdb_url");
   for (const query of ["window=1h", "limit=0", "limit=101"]) {
     expect((await call(`/v1/charts/global-trending?${query}`, { key: freeKey })).status).toBe(400);
   }

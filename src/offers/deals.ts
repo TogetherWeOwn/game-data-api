@@ -1,3 +1,4 @@
+import { igdbGameUrl } from "../catalog/attribution";
 import type { WorkerEnv } from "../env";
 import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
@@ -127,7 +128,7 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
       && (row.sale_ends_at === null || row.sale_ends_at > now))
     .slice(0, limit);
 
-  const [offers, gameIds] = await Promise.all([
+  const [offers, games] = await Promise.all([
     readOffers(env, chosen.map((row) => ({ store: row.store, productId: row.product_id, region: row.region })), null, now),
     catalogGames(env.DB, chosen),
   ]);
@@ -137,7 +138,8 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
     if (price === undefined || price.changedAt !== new Date(row.changed_at).toISOString()) return [];
     // Stale (unconfirmed too long) or no longer discounted at the re-read: not a current deal.
     if (price.status !== "priced" || price.price === null || (price.price.discountPercent ?? 0) <= 0) return [];
-    return [{ gameId: gameIds.get(`${row.store}\u0000${row.product_id}`) ?? null, ...offerView(row.store, row.product_id, price) }];
+    const game = games.get(`${row.store}\u0000${row.product_id}`);
+    return [{ gameId: game?.game_id ?? null, igdb_url: igdbGameUrl(game?.igdb_game_url), ...offerView(row.store, row.product_id, price) }];
   });
   // Past the last match on a full page, else past every candidate examined.
   const last = chosen.length === limit ? chosen.at(-1) : candidates.length === scan ? candidates.at(-1) : undefined;
@@ -153,13 +155,20 @@ export async function listDeals(env: WorkerEnv, url: URL, now: number) {
   };
 }
 
+interface DealGame {
+  provider: string;
+  external_id: string;
+  game_id: string;
+  igdb_game_url: string | null;
+}
+
 /**
  * The catalog game of each chosen store product, keyed `store\0productId`: its mapping, then the
  * game its merge chain ends at (as GET /v1/games/{id}/prices resolves it). Unmapped: absent. One
  * statement (one D1 round trip): each distinct mapped game's merge chain is walked once, as in
  * terminals().
  */
-async function catalogGames(db: D1Database, rows: readonly DealRow[]): Promise<Map<string, string>> {
+async function catalogGames(db: D1Database, rows: readonly DealRow[]): Promise<Map<string, DealGame>> {
   if (rows.length === 0) return new Map();
   const { results } = await db.prepare(
     `WITH RECURSIVE
@@ -173,11 +182,12 @@ async function catalogGames(db: D1Database, rows: readonly DealRow[]): Promise<M
            FROM chain JOIN games ON games.id = chain.id
            WHERE games.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}),
        ends AS MATERIALIZED (
-         SELECT chain.start, chain.id FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL)
-     SELECT mapped.provider, mapped.external_id, ends.id AS game_id
+         SELECT chain.start, chain.id, games.display_metadata ->> '$.igdb_game_url' AS igdb_game_url
+         FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL)
+     SELECT mapped.provider, mapped.external_id, ends.id AS game_id, ends.igdb_game_url
        FROM mapped JOIN ends ON ends.start = mapped.game_id`,
-  ).bind(JSON.stringify(rows.map((row) => [row.store, row.product_id]))).all<{ provider: string; external_id: string; game_id: string }>();
-  return new Map(results.map((row) => [`${row.provider}\u0000${row.external_id}`, row.game_id] as const));
+  ).bind(JSON.stringify(rows.map((row) => [row.store, row.product_id]))).all<DealGame>();
+  return new Map(results.map((row) => [`${row.provider}\u0000${row.external_id}`, row] as const));
 }
 
 export interface DealsFilter {

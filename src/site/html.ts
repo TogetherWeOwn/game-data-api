@@ -37,9 +37,6 @@ export function raw(value: string): SafeHtml {
 
 export const COMPANY = "TWO Gaming LLC";
 
-/** The game used in examples: priced on Steam in every region we read. */
-/** The docs' example game. Its Steam price must be tracked in every environment, so the quick start works on the first try. */
-export const EXAMPLE_GAME = { steamAppId: "1245620", igdbUrl: "https://www.igdb.com/games/elden-ring" } as const;
 export const CONTACT_EMAIL = "api@togetherweown.com";
 
 /**
