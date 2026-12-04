@@ -9,6 +9,8 @@ Look up a game's Game Data API ID with `GET /v1/games/external/steam/1091500` or
 
 For a specific market and platform, pass `?store=steam&market=jp&platform=windows`. The current platform codes are `windows`, `macos`, `linux`, `xbox-one` and `xbox-series`. Market codes match the prices API's case-sensitive region codes. A game with no matching storefront evidence returns `coverage: "unknown"` and an empty list. When there is store evidence, `coverage` is `observed` even if an individual status is unknown.
 
+Platform discovery includes historically observed platforms, including platforms where a product was later delisted. Check regional availability for purchase status. The `regionalAvailability` field in `GET /v1/plans` shows which plans can access this detail.
+
 | Status | Evidence |
 | --- | --- |
 | `available` | The store listed this product for this platform and its exact market has a fresh, directly observed price. A confirmed zero price counts. |

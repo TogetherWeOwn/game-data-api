@@ -41,7 +41,7 @@ async function evidence(c: RouteContext, scope: Scope) {
     FROM json_each(?1) AS mapping
     JOIN release_availability AS e
       ON e.store = mapping.value ->> '$.store' AND e.product_id = mapping.value ->> '$.productId'
-      AND e.namespace = CASE e.store WHEN 'steam' THEN 'app' ELSE 'product' END
+      AND e.namespace = CASE mapping.value ->> '$.store' WHEN 'steam' THEN 'app' ELSE 'product' END
     WHERE (?2 IS NULL OR e.store = ?2) AND (?3 IS NULL OR e.market = ?3)
       AND (?4 IS NULL OR e.platform = ?4)
     ORDER BY e.store, e.product_id, e.market, e.platform

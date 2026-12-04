@@ -95,7 +95,7 @@ const examples: Record<string, Example> = {
   "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
-  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows") })) } },
+  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows"), regionalAvailability: entitlements.includes("regional_availability") })) } },
   "GET /v1/exports/{dataset}": {
     operationId: "getBulkExport", params: { dataset: "prices" },
     response: {

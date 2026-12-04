@@ -130,6 +130,7 @@ function plansView() {
     bulkExports: plan.entitlements.includes("bulk_exports"),
     priceHistoryDays: plan.priceHistoryDays,
     historicalLows: plan.entitlements.includes("historical_lows"),
+    regionalAvailability: plan.entitlements.includes("regional_availability"),
   }));
 }
 

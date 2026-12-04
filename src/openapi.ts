@@ -248,7 +248,7 @@ export function openApiDocument(publicStatus = true) {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows", "regionalAvailability"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
@@ -258,6 +258,7 @@ export function openApiDocument(publicStatus = true) {
             bulkExports: { type: "boolean", description: "Whether the plan includes bulk exports." },
             priceHistoryDays: { type: ["integer", "null"], description: "Days of observed price changes available. Null means all stored history." },
             historicalLows: { type: "boolean", description: "Whether the plan can call the historical low endpoints." },
+            regionalAvailability: { type: "boolean", description: "Whether the plan can look up store availability and release dates by market." },
           },
         },
         HistoricalLow: historyLow,

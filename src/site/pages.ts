@@ -37,6 +37,8 @@ function planCards(options: PricingOptions): SafeHtml {
         <li>${number.format(plan.monthlyQuota)} requests a month per account</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
         <li>Prices, ranks and cross-store ID mappings</li>
+        <li><a href="/docs#store-availability">Store-observed platforms</a></li>
+        ${plan.entitlements.includes("regional_availability") ? html`<li><a href="/docs#store-availability">Regional availability and release dates</a></li>` : ""}
         <li><a href="/docs#price-history">${plan.priceHistoryDays === null ? "All recorded" : `${plan.priceHistoryDays} days of`} price history</a></li>
         ${plan.entitlements.includes("historical_lows") ? html`<li><a href="/docs#price-history">Dedicated store and game lows, including sale events</a></li>` : ""}
         ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}

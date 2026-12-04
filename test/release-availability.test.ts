@@ -30,6 +30,10 @@ const xboxSource = {
 const checked_at = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/);
 
 it("gates the paid projection and limits Free discovery to products, platforms and official links", async () => {
+  expect(await (await call("/v1/plans")).json()).toMatchObject({ data: [
+    { id: "free", regionalAvailability: false }, { id: "starter", regionalAvailability: true },
+    { id: "pro", regionalAvailability: true }, { id: "business", regionalAvailability: true },
+  ] });
   expect((await call(path)).status).toBe(401);
   expect((await call(`${base}/platforms`)).status).toBe(401);
   expect((await call(path, { key: free })).status).toBe(403);
