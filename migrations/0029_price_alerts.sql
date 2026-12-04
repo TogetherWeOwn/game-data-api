@@ -113,4 +113,4 @@ BEGIN
   );
 END;
 
-INSERT INTO schema_version (version) VALUES (26);
+INSERT INTO schema_version (version) VALUES (29);
