@@ -13,4 +13,4 @@ CREATE TABLE news_webhook_subscriptions (
 CREATE INDEX news_webhook_subscriptions_game ON news_webhook_subscriptions(game_id, id)
   WHERE verified_at IS NOT NULL;
 
-INSERT INTO schema_version (version) VALUES (34);
+INSERT INTO schema_version (version) VALUES (36);
