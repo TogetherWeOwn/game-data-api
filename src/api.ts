@@ -1,5 +1,6 @@
 import { apiErrorDoc } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
+import { newsWebhookRoutes } from "./news-webhooks/routes";
 import { isD1BusyError } from "./d1-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
@@ -628,6 +629,7 @@ export const routes: Route[] = [
   ...catalogRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,
+  ...newsWebhookRoutes,
   ...mappingRoutes,
   ...globalRoutes,
   ...exportRoutes,
