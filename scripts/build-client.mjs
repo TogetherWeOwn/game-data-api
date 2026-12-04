@@ -1,10 +1,11 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@hey-api/openapi-ts";
 import { build } from "esbuild";
 import { validateOpenApiExamples } from "./validate-openapi-examples.mjs";
 
 const output = fileURLToPath(new URL("../packages/client/src/generated", import.meta.url));
+const dist = new URL("../packages/client/dist/", import.meta.url);
 const source = process.argv[2];
 let document;
 if (source) {
@@ -52,8 +53,9 @@ if (!Object.keys(routes).length) throw new Error("This OpenAPI document has no c
 
 validateOpenApiExamples(document, paths);
 
+const contract = { ...document, paths };
 await createClient({
-  input: { ...document, paths },
+  input: contract,
   output: { path: output, indexFile: false, importFileExtension: ".js" },
   plugins: ["@hey-api/typescript"],
 });
@@ -61,3 +63,5 @@ await createClient({
 const imports = operationTypes.flatMap(({ data, result }) => result === "never" ? [data] : [data, result]).join(", ");
 const operations = operationTypes.map(({ operationId, data, result }) => `  ${operationId}: { data: ${data}; result: ${result} };`).join("\n");
 await writeFile(`${output}/operations.ts`, `// Generated from the Game Data API OpenAPI document.\nimport type { ${imports} } from "./types.gen.js";\n\nexport interface Operations {\n${operations}\n}\n\nexport const routes = ${JSON.stringify(routes, null, 2)} as const;\n`);
+await mkdir(dist, { recursive: true });
+await writeFile(new URL("openapi.json", dist), JSON.stringify(contract, null, 2) + "\n");

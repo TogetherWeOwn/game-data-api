@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { EXAMPLE_GAME } from "../src/public-api.ts";
+import { sdkQuickstart } from "../src/site/sdk-quickstart.ts";
+
+const [artifact, origin] = process.argv.slice(2);
+const root = fileURLToPath(new URL("../", import.meta.url));
+const manifest = await readFile(join(artifact, "SHA256SUMS"), "utf8");
+const [, tarballHash, filename, contractHash] = manifest.match(
+  /^([a-f0-9]{64})  (togetherweown-game-data-client-\d+\.\d+\.\d+\.tgz)\n([a-f0-9]{64})  openapi\.json\n$/,
+) ?? [];
+assert.ok(filename, "Expected checksums for the versioned tarball and OpenAPI snapshot");
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const releasePath = `/sdk/${sha256(manifest)}`;
+
+async function download(path) {
+  const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(15_000) });
+  assert.equal(response.status, 200, path);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+if (origin) {
+  const docs = (await download("/docs")).toString();
+  for (const file of [filename, "openapi.json", "SHA256SUMS"]) {
+    assert.ok(docs.includes(`href="${releasePath}/${file}"`), `Missing release link for ${file}`);
+  }
+  assert.equal((await download(`${releasePath}/SHA256SUMS`)).toString(), manifest);
+}
+const archive = resolve(artifact, filename);
+const tarball = origin ? await download(`${releasePath}/${filename}`) : await readFile(archive);
+const spec = origin ? await download(`${releasePath}/openapi.json`) : await readFile(join(artifact, "openapi.json"));
+assert.equal(sha256(tarball), tarballHash);
+assert.equal(sha256(spec), contractHash);
+const contract = JSON.parse(spec);
+assert.equal(contract.paths["/v1/games/external/{provider}/{externalId}"].get.operationId, "getGameByExternalId");
+
+const work = await mkdtemp(join(tmpdir(), "gda-sdk-"));
+try {
+  const run = (command, args) => execFileSync(command, args, { cwd: work, stdio: "inherit", timeout: 60_000 });
+  await writeFile(join(work, "package.json"), '{"name":"sdk-quickstart","private":true,"type":"module"}\n');
+  await writeFile(join(work, filename), tarball);
+  run("npm", ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", `./${filename}`]);
+  const installed = join(work, "node_modules/@togetherweown/game-data-client");
+  assert.deepEqual(await readFile(join(installed, "dist/openapi.json")), spec);
+  await writeFile(join(work, "lookup.mts"), sdkQuickstart(EXAMPLE_GAME.steamAppId) + "\n");
+  run(process.execPath, [
+    join(root, "node_modules/typescript/bin/tsc"),
+    "--noEmit", "--strict", "--module", "nodenext", "--target", "es2024",
+    "--typeRoots", join(root, "node_modules/@types"), "--types", "node", "lookup.mts",
+  ]);
+  if (process.env.GDA_KEY) {
+    assert.ok(process.env.GDA_URL, "Set GDA_URL when verifying an authenticated lookup");
+    run(process.execPath, ["lookup.mts"]);
+  } else {
+    await writeFile(join(work, "import.mjs"), `import { createGameDataClient } from "@togetherweown/game-data-client";
+if (typeof createGameDataClient().request !== "function") throw new Error("Missing SDK request export");\n`);
+    run(process.execPath, ["import.mjs"]);
+  }
+  console.log(`SDK ${filename} installed and typechecked on Node ${process.versions.node}, revision ${releasePath.split("/").at(-1)}`);
+} finally {
+  await rm(work, { recursive: true, force: true });
+}
