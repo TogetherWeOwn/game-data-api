@@ -657,7 +657,7 @@ describe("applyOffers", () => {
       ...overlapping, offers, fetchedAt: t0 + 3,
     });
     expect(later.changedProductIds).toEqual(offers.slice(1).map((offer) => offer.productId));
-    // Both groups resolve against the same primary-key rows, but the expired overlap
+    // Both repeats resolve against the same primary-key rows, but the expired overlap
     // should add only one check-key lookup across all 100 products.
     const repeat = await applyOffers({ ...env, DB: db }, steamAdapter, { ...input, fetchedAt: t0 + 4 });
     expect(repeat.changes).toBe(0);

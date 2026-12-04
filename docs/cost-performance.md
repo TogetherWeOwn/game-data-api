@@ -308,8 +308,9 @@ The comparison produced Cloudflare rays `a64cf8f9cca8fffb-AMS` and
 | Merge a partial confirmation | 383 → 383 | 190 → 190 | 442 → 411 |
 | **All 14 runs** | **9,058 → 5,822** | **4,168 → 4,168** | **3,069 → 1,995** |
 
-Across each database's two passes, total snapshot SQL time was 41.0 → 42.9 ms and
-82.0 → 83.7 ms. Confirmation SQL time was 3.4 → 2.4 ms and 6.6 → 5.3 ms.
+The 36% reduction in snapshot reads added about 2 ms of total snapshot SQL time across
+each database's 14-run pass (41.0 → 42.9 ms and 82.0 → 83.7 ms). Confirmation SQL time
+fell from 3.4 to 2.4 ms and from 6.6 to 5.3 ms.
 
 ### 30-day D1 estimate
 
