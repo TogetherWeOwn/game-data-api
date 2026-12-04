@@ -266,6 +266,36 @@ allowance, so neither changes this bill estimate at the shown traffic.
 [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/) ·
 [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
 
+## Archive scheduling (2026-12-04)
+
+The hourly cron now lists R2 completion markers by date across all stores. Each existing
+per-store marker proves a complete archive and is copied into the listable prefix on first
+encounter. New exports write both marker keys after the final part, so a rollback can still
+find completed days and retries can finish publishing a marker without rereading D1.
+
+Matched local Workers replay, 24 hourly cron invocations per build, 34 stores and seven
+completed days per store. Both builds used the same seeded R2 and migrated synthetic D1.
+Queue sends were counted at the producer boundary. The replay covers the completed-day
+path. Each newly archived store-day also adds one marker PUT and two legacy GETs (one
+scheduler miss and one consumer check) on a first successful attempt. On the first tick
+after upgrading, copying up to 238 legacy markers costs one GET and PUT per marker.
+
+| Per replayed day | Before | After |
+|---|---:|---:|
+| R2 completion probes | 5,712 HEAD | 24 LIST |
+| Other cron R2 operations | 48 GET, 48 LIST, 24 PUT | 48 GET, 48 LIST, 24 PUT |
+| D1 statements / batches | 3,432 / 24 | 3,432 / 24 |
+| Refresh Queue messages / producer sends | 528 / 456 | 528 / 456 |
+| Cron wall p95 | 89 ms | 46 ms |
+
+Production baseline, Cloudflare Analytics, Dec 3 19:00 UTC to Dec 4 19:00 UTC. The 22
+successful cron invocations had 94.86 s wall p95 and 422 ms CPU p95. The production bucket
+recorded 24,285 object HEADs, 286 GETs, 41 LISTs and 15,117 PUTs. Production D1 recorded
+71,566,859 rows read and 11,421,196 written. The refresh queue recorded 55,122 writes,
+62,766 reads and 54,644 deletes. These resource totals include all workloads. The matched
+replay above isolates the archive scheduling change. Repeat the production comparison
+after the first complete daily archive cycle of the release.
+
 ## IGDB image cache on staging (2026-12-04)
 
 The R2 mirror and Cloudflare Cache API were already on `main`. The staging probe used build
