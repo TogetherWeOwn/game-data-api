@@ -18,6 +18,8 @@ export interface WorkerEnv {
   IMAGE_LIMITER: RateLimit;
   IMAGE_MIRROR: DurableObjectNamespace<IgdbImageMirror>;
   BUILD_COMMIT: string;
+  /** The deploy attempt (CI run id and attempt); scopes the Stripe webhook proof. */
+  DEPLOY_ID?: string;
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";
   /** Analytics Engine dataset bound to METERING, for SQL readback. */

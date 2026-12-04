@@ -19,6 +19,9 @@ if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
   exit 0
 fi
 : "${STRIPE_PRICE_STARTER:?STRIPE_PRICE_STARTER is required with STRIPE_SECRET_KEY}"
+# The deploy attempt scripts/ci-deploy.sh gave the Worker as DEPLOY_ID; only this attempt's
+# probe can prove it.
+deploy_id="${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}"
 
 # Billing state of the deployment under test: "stale" while health still reports another
 # commit (GITHUB_SHA), "unreachable" on a transient failure; both are retried.
@@ -65,8 +68,7 @@ if ! grep -qx '\*' <<<"$enabled"; then
   fi
 fi
 
-# The proof is per deployed commit (see webhookProofId), so a re-run of the same deploy
-# may already be proven.
+# The proof is per deploy attempt (see webhookProofId): a fresh deploy starts unverified.
 for _ in $(seq 1 12); do
   state="$(billing_state)"
   [[ "$state" == unreachable || "$state" == stale ]] || break
@@ -87,7 +89,8 @@ session="$(stripe "$api/checkout/sessions" \
   --data-urlencode "line_items[0][quantity]=1" \
   --data-urlencode "success_url=$base/pricing" \
   --data-urlencode "cancel_url=$base/pricing" \
-  --data-urlencode "metadata[purpose]=deploy_webhook_proof")" # PROOF_SESSION_PURPOSE in src/billing.ts
+  --data-urlencode "metadata[purpose]=deploy_webhook_proof" \
+  --data-urlencode "metadata[deploy]=$deploy_id")" # PROOF_SESSION_PURPOSE and DEPLOY_ID in src/billing.ts
 session_id="$(jq -r .id <<<"$session")"
 stripe -X POST "$api/checkout/sessions/$session_id/expire" > /dev/null
 echo "Opened and expired Checkout session $session_id (never payable); waiting for Stripe's webhook."

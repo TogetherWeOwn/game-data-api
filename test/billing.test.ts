@@ -204,6 +204,8 @@ describe("POST /v1/billing/webhook", () => {
   const subscriptions = new Map<string, { customer: string; status: string; price: string; invoice?: string }>();
   /** Invoices by id: "open", "paid" or "void". */
   const invoices = new Map<string, string>();
+  /** Stripe's copy of Checkout sessions: the subscription and customer each one made. */
+  const stripeSessions = new Map<string, { subscription: string; customer: string }>();
   const realFetch = stripeHttp.fetch;
   beforeAll(() => {
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -217,6 +219,12 @@ describe("POST /v1/billing/webhook", () => {
           invoices.set(invoice[1], "void");
         }
         return Response.json({ id: invoice[1], object: "invoice", livemode: false, status: invoices.get(invoice[1]) });
+      }
+      const checkout = /\/checkout\/sessions\/([^/]+)$/.exec(url);
+      if (checkout) {
+        const made = stripeSessions.get(decodeURIComponent(checkout[1]));
+        if (!made) return Response.json({ error: {} }, { status: 404 });
+        return Response.json({ id: checkout[1], status: "complete", url: null, livemode: false, subscription: made.subscription, customer: made.customer, metadata: {} });
       }
       const id = url.split("/").pop() as string;
       const sub = subscriptions.get(id);
@@ -256,6 +264,11 @@ describe("POST /v1/billing/webhook", () => {
   const completed = (sessionId: string, customer: string, subscription: string, payment_status = "paid") =>
     evt("checkout.session.completed", { id: sessionId, mode: "subscription", payment_status, customer, subscription });
   const subEvent = (type: string, subscription: string) => evt(type, { id: subscription, object: "subscription" });
+  /** A failed delayed payment for a session, as Stripe records and sends it. */
+  const paymentFailed = (sessionId: string, ids: { customer: string; subscription: string }) => {
+    stripeSessions.set(sessionId, ids);
+    return evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", ...ids });
+  };
 
   it("rejects missing or malformed signatures before reading the body, and bad payloads", async () => {
     const unsigned = await call("/v1/billing/webhook", { method: "POST", body: "x".repeat(10) });
@@ -339,7 +352,7 @@ describe("POST /v1/billing/webhook", () => {
     const { customer, subscription } = stripeSub("past_due", "price_test_starter");
     const sessionId = await session(created.accountId, "starter");
     expect(await (await sendEvent(completed(sessionId, customer, subscription, "unpaid"))).json()).toEqual({ received: true, applied: false });
-    const failed = evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", customer, subscription });
+    const failed = paymentFailed(sessionId, { customer, subscription });
     expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: true });
     expect(subscriptions.get(subscription)?.status).toBe("canceled");
     expect(await env.DB.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ?").bind(sessionId).first("expires_at")).toBe(0);
@@ -353,8 +366,7 @@ describe("POST /v1/billing/webhook", () => {
     subscriptions.set(first.subscription, { ...subscriptions.get(first.subscription)!, invoice: "in_open1" });
     invoices.set("in_open1", "open");
     const firstSession = await session(voided.accountId, "starter");
-    const failed = (sessionId: string, ids: { customer: string; subscription: string }) =>
-      evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", ...ids });
+    const failed = paymentFailed;
     expect(await (await sendEvent(failed(firstSession, first))).json()).toEqual({ received: true, applied: true });
     expect(invoices.get("in_open1")).toBe("void");
     expect(subscriptions.get(first.subscription)?.status).toBe("canceled");
@@ -383,6 +395,28 @@ describe("POST /v1/billing/webhook", () => {
     expect(await account(paid.accountId)).toMatchObject({ plan: "starter", billing: { subscriptionActive: true } });
   });
 
+  it("a failed-payment event naming a subscription its session didn't make changes nothing", async () => {
+    const created = await createAccount();
+    const mine = stripeSub("past_due", "price_test_starter");
+    const other = stripeSub("past_due", "price_test_starter");
+    const sessionId = await session(created.accountId, "starter");
+    stripeSessions.set(sessionId, mine);
+    const forged = evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", ...other });
+    expect(await (await sendEvent(forged)).json()).toEqual({ received: true, applied: false, reason: "subscription_mismatch" });
+    expect(subscriptions.get(other.subscription)?.status).toBe("past_due");
+  });
+
+  it("an observation that grants nothing still advances the revision", async () => {
+    const created = await createAccount();
+    const { customer, subscription } = stripeSub("active", "price_test_starter");
+    await sendEvent(completed(await session(created.accountId, "starter"), customer, subscription));
+    const revision = () => env.DB.prepare("SELECT revision FROM accounts WHERE id = ?").bind(created.accountId).first<number>("revision");
+    const before = await revision();
+    subscriptions.set(subscription, { customer, status: "active", price: "price_unmapped" });
+    expect(await (await sendEvent(subEvent("customer.subscription.updated", subscription))).json()).toEqual({ received: true, applied: false, reason: "no_access_change" });
+    expect(await revision()).toBe((before as number) + 1);
+  });
+
   it("a same-plan reconciliation still advances the revision, so an older read in flight reads again", async () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_test_starter");
@@ -408,7 +442,7 @@ describe("POST /v1/billing/webhook", () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("past_due", "price_test_starter");
     const sessionId = await session(created.accountId, "starter");
-    const failed = evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", customer, subscription });
+    const failed = paymentFailed(sessionId, { customer, subscription });
     const realFake = stripeHttp.fetch;
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
       init?.method === "DELETE" ? Response.json({ error: {} }, { status: 500 }) : realFake(input, init)) as typeof fetch;
@@ -484,7 +518,7 @@ describe("POST /v1/billing/webhook", () => {
     const created = await createAccount();
     const { customer, subscription } = stripeSub("active", "price_test_starter");
     const sessionId = await session(created.accountId, "starter");
-    const failed = evt("checkout.session.async_payment_failed", { id: sessionId, mode: "subscription", payment_status: "unpaid", customer, subscription });
+    const failed = paymentFailed(sessionId, { customer, subscription });
     expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: true });
     expect(subscriptions.get(subscription)?.status).toBe("active");
     expect(await account(created.accountId)).toMatchObject({ plan: "starter", billing: { subscriptionActive: true } });

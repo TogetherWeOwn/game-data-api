@@ -170,6 +170,8 @@ export interface CheckoutState {
   status: "open" | "complete" | "expired";
   url: string | null;
   subscriptionId: string | null;
+  customerId: string | null;
+  metadata: Record<string, unknown>;
 }
 
 /** A Checkout session's current state in Stripe. Fails closed (502) when it can't be read. */
@@ -193,15 +195,25 @@ export async function fetchCheckoutSession(config: BillingConfig, sessionId: str
     throw new HttpError(502, "billing_upstream_error", "Unexpected checkout session from the payment provider");
   }
   const subscription = typeof body.subscription === "string" ? body.subscription : (body.subscription as { id?: unknown } | null)?.id;
-  return { status, url: typeof body.url === "string" ? body.url : null, subscriptionId: typeof subscription === "string" ? subscription : null };
+  const customer = typeof body.customer === "string" ? body.customer : (body.customer as { id?: unknown } | null)?.id;
+  const metadata = typeof body.metadata === "object" && body.metadata !== null ? (body.metadata as Record<string, unknown>) : {};
+  return {
+    status,
+    url: typeof body.url === "string" ? body.url : null,
+    subscriptionId: typeof subscription === "string" ? subscription : null,
+    customerId: typeof customer === "string" ? customer : null,
+    metadata,
+  };
 }
 
 /**
- * Whether CI's proof session has expired under this key: false when this key's account has
- * no such session (Stripe 404) or it was paid; still open or unreadable is a 503, so Stripe
- * redelivers the event and the proof isn't lost to a transient failure.
+ * Whether this is the proof session CI opened for this deploy attempt, expired, under this
+ * key: Stripe's own copy must carry the proof purpose and this `deployId`, so a probe from
+ * an earlier deploy (Stripe re-signs retries) never counts. False when this key's account
+ * has no such session (Stripe 404), it is another deploy's, or it was paid; still open or
+ * unreadable is a 503, so Stripe redelivers and the proof isn't lost to a transient failure.
  */
-export async function proofSessionExpired(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
+export async function proofSessionExpired(config: BillingConfig, sessionId: string, deployId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
   requireMode(config);
   const retry = () => new HttpError(503, "billing_upstream_error", "Could not confirm the proof session yet; retry");
   let missing = false;
@@ -212,6 +224,7 @@ export async function proofSessionExpired(config: BillingConfig, sessionId: stri
   };
   try {
     const state = await fetchCheckoutSession(config, sessionId, probe);
+    if (state.metadata.purpose !== PROOF_SESSION_PURPOSE || state.metadata.deploy !== deployId) return false;
     if (state.status === "open") throw retry();
     return state.status === "expired";
   } catch (error) {
@@ -384,7 +397,6 @@ export const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
 export async function endUnpaidSubscription(config: BillingConfig, subscriptionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<"paid" | "ended"> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
-  const settled = (status: string) => (status === "active" || status === "trialing" ? "paid" : TERMINAL_STATUSES.has(status) ? "ended" : null);
   const call = async (path: string, method: "GET" | "POST" | "DELETE") => {
     try {
       const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
@@ -399,11 +411,17 @@ export async function endUnpaidSubscription(config: BillingConfig, subscriptionI
     }
   };
   const before = await fetchSubscription(config, subscriptionId, fetcher);
-  const early = settled(before.status);
-  if (early) return early;
   const invoice = before.latestInvoice;
+  if (invoice && !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
+  if (TERMINAL_STATUSES.has(before.status)) return "ended";
+  // Active alone isn't proof the failed payment was collected: its invoice must be paid.
+  if (before.status === "active" || before.status === "trialing") {
+    if (!invoice) return "paid";
+    const current = await call(`invoices/${invoice}`, "GET");
+    if (!current.ok) throw upstream();
+    if (current.body?.status === "paid") return "paid";
+  }
   if (invoice) {
-    if (!/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
     if (!(await call(`invoices/${invoice}/void`, "POST")).ok) {
       const current = await call(`invoices/${invoice}`, "GET");
       if (!current.ok) throw upstream();
@@ -412,21 +430,20 @@ export async function endUnpaidSubscription(config: BillingConfig, subscriptionI
     }
   }
   await call(`subscriptions/${subscriptionId}`, "DELETE");
-  const after = settled((await fetchSubscription(config, subscriptionId, fetcher)).status);
-  if (!after) throw upstream();
-  return after;
+  if (!TERMINAL_STATUSES.has((await fetchSubscription(config, subscriptionId, fetcher)).status)) throw upstream();
+  return "ended";
 }
 
 /**
  * The `billing_events` row recording that a Stripe event verified under this webhook secret
  * (and this environment's mode). Checkout opens only once it exists: a webhook secret that
  * is not the endpoint's signing secret would take payments it can never fulfil. The proof
- * is scoped to the deployed commit, Stripe key and webhook secret, and only CI's own probe
- * counts: the expiry of a Checkout session it opened (scripts/ci-stripe-proof.sh), which
- * the Worker confirms exists under its own key, so the event came from that key's account.
+ * is scoped to the deploy attempt (DEPLOY_ID), Stripe key and webhook secret, and only CI's
+ * own probe counts: the expiry of the Checkout session it opened for this deploy attempt
+ * (scripts/ci-stripe-proof.sh), which the Worker reads back under its own key.
  */
-export async function webhookProofId(config: Pick<BillingConfig, "secretKey" | "webhookSecret">, commit = "local"): Promise<string> {
-  const scope = `game-data-api webhook proof ${commit} ${config.secretKey ?? ""} ${config.webhookSecret ?? ""}`;
+export async function webhookProofId(config: Pick<BillingConfig, "secretKey" | "webhookSecret">, deployId = "local"): Promise<string> {
+  const scope = `game-data-api webhook proof ${deployId} ${config.secretKey ?? ""} ${config.webhookSecret ?? ""}`;
   return `webhook-proof:${(await sha256Hex(scope)).slice(0, 32)}`;
 }
 

@@ -256,10 +256,15 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
     // charge for access we never granted. A subscription an account holds is left to its
     // own events.
     if (change.subscriptionId) {
+      // Stripe's own copy of the session must name this subscription; its customer is the
+      // one a recovered payment links.
+      const checkout = await fetchCheckoutSession(config, change.sessionId);
+      if (checkout.subscriptionId !== change.subscriptionId || !checkout.customerId) {
+        return json({ received: true, applied: false, reason: "subscription_mismatch" });
+      }
       const held = await db.prepare("SELECT 1 AS n FROM accounts WHERE stripe_subscription_id = ?").bind(change.subscriptionId).first("n");
       if (held === null && (await endUnpaidSubscription(config, change.subscriptionId)) === "paid") {
-        const current = await fetchSubscription(config, change.subscriptionId);
-        change = { kind: "link", sessionId: change.sessionId, customerId: current.customer, subscriptionId: change.subscriptionId };
+        change = { kind: "link", sessionId: change.sessionId, customerId: checkout.customerId, subscriptionId: change.subscriptionId };
       }
     }
     if (change.kind === "unpaid") {
@@ -328,7 +333,16 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         .first<{ plan: string; revision: number }>();
       if (!row) return { wrote: false, changed: false };
       const { access } = await accessNow();
-      if (!access) return "no_access_change";
+      if (!access) {
+        // Nothing to grant, but the observation still advances the revision, so an older
+        // read in flight can't land after it.
+        const bumped = await db
+          .prepare("UPDATE accounts SET revision = revision + 1 WHERE id = ? AND stripe_subscription_id = ? AND revision = ?")
+          .bind(accountId, subscriptionId, row.revision)
+          .run();
+        if (bumped.meta.changes === 1 || (await revisionOf()) === row.revision) return "no_access_change";
+        continue;
+      }
       const result = await db
         .prepare(
           `UPDATE accounts SET plan = ?, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
@@ -418,34 +432,37 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   return json({ received: true, applied });
 }
 
-/** Webhook proofs (commit, key and secret) this isolate has seen, so each is checked once. */
+/** Webhook proofs (deploy attempt, key and secret) this isolate has seen. */
 const provenWebhooks = new Set<string>();
 
+/** The deploy attempt a webhook proof belongs to (CI run id and attempt; the commit locally). */
+const deployIdOf = (env: WorkerEnv) => env.DEPLOY_ID ?? env.BUILD_COMMIT;
+
 /**
- * Records the webhook proof when this verified event is the expiry of CI's probe session
- * and that session exists under this deployment's Stripe key (so the event came from the
- * key's own account, not another account that shares the secret or the URL).
+ * Records the webhook proof when this verified event is the expiry of the probe session CI
+ * opened for this deploy attempt, confirmed under this deployment's Stripe key (so the
+ * event came from the key's own account and from this deploy, not a retried older probe).
  */
 async function recordWebhookProof(env: WorkerEnv, config: BillingConfig, event: StripeEvent): Promise<void> {
   const object = event.data.object;
   const metadata = object.metadata as { purpose?: unknown } | null | undefined;
   if (event.type !== "checkout.session.expired" || metadata?.purpose !== PROOF_SESSION_PURPOSE || typeof object.id !== "string") return;
-  const id = await webhookProofId(config, env.BUILD_COMMIT);
-  if (provenWebhooks.has(id)) return;
-  // Not in this key's account: no proof, and the event is handled as usual. A transient
-  // failure throws (503) so Stripe redelivers it.
-  if (!(await proofSessionExpired(config, object.id))) {
+  if (await webhookProven(env, config)) return;
+  // Not this deploy's probe in this key's account: no proof, and the event is handled as
+  // usual. A transient failure throws (503) so Stripe redelivers it.
+  if (!(await proofSessionExpired(config, object.id, deployIdOf(env)))) {
     console.error({ code: "webhook_proof_rejected" });
     return;
   }
+  const id = await webhookProofId(config, deployIdOf(env));
   await env.DB.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)").bind(id, new Date().toISOString()).run();
   provenWebhooks.add(id);
 }
 
-/** Whether CI's probe has verified this deployment's Stripe key and webhook secret. */
+/** Whether CI's probe has verified this deploy attempt's Stripe key and webhook secret. */
 async function webhookProven(env: WorkerEnv, config: BillingConfig): Promise<boolean> {
   if (!config.webhookSecret || !config.secretKey) return false;
-  const id = await webhookProofId(config, env.BUILD_COMMIT);
+  const id = await webhookProofId(config, deployIdOf(env));
   if (provenWebhooks.has(id)) return true;
   const seen = (await env.DB.prepare("SELECT 1 AS n FROM billing_events WHERE id = ?").bind(id).first("n")) !== null;
   if (seen) provenWebhooks.add(id);

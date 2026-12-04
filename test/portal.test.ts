@@ -668,7 +668,9 @@ describe("Stripe live switch and display prices", () => {
     // Stripe, under this deployment's key: the probe session exists and has expired.
     stripeHttp.fetch = (async (input: RequestInfo | URL) =>
       String(input).endsWith("/checkout/sessions/cs_probe")
-        ? Response.json({ id: "cs_probe", status: "expired", url: null, livemode: false })
+        ? Response.json({ id: "cs_probe", status: "expired", url: null, livemode: false, metadata: { purpose: "deploy_webhook_proof", deploy: "local" } })
+        : String(input).endsWith("/checkout/sessions/cs_old_deploy")
+        ? Response.json({ id: "cs_old_deploy", status: "expired", url: null, livemode: false, metadata: { purpose: "deploy_webhook_proof", deploy: "earlier-run.1" } })
         : Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
     const deliver = async (payload: string, secret = "whsec_not_yet_proven", overrides: Partial<WorkerEnv> = fresh) =>
       call("/v1/billing/webhook", { method: "POST", body: payload, headers: { "Stripe-Signature": await signWith(payload, secret) } }, overrides);
@@ -677,6 +679,8 @@ describe("Stripe live switch and display prices", () => {
     // Nor does an ordinary event, or a probe this key's account does not have.
     expect((await deliver(probe({ metadata: {} }))).status).toBe(200);
     expect((await deliver(probe({ id: "cs_other_account" }))).status).toBe(200);
+    // A retried probe from an earlier deploy attempt (Stripe re-signs retries) proves nothing.
+    expect((await deliver(probe({ id: "cs_old_deploy" }))).status).toBe(200);
     // A probe Stripe can't confirm yet is redelivered (503), not acknowledged without proof.
     const realProbe = stripeHttp.fetch;
     stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 500 })) as unknown as typeof fetch;
