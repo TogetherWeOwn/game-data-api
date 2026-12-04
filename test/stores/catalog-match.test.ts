@@ -109,7 +109,7 @@ describe("listing links with the review list", () => {
       { external_id: "twin", title: "Twin", candidates: JSON.stringify([await game("1003"), await game("1004")].sort()), observed_at: t0 },
     ]);
 
-    // An unchanged judgement writes nothing; an older read changes nothing a newer one wrote.
+    // An older read changes nothing a newer one wrote.
     await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin Deluxe Edition" }], t0 - 1000);
     expect((await reviewRows("fortuna"))[0].title).toBe("Twin");
 
@@ -125,9 +125,9 @@ describe("listing links with the review list", () => {
       offer("twin", { kind: "game", title: "Twin" }),
       offer("fc6-pass", { kind: "dlc", title: "Far Cry 6 - Season Pass" }),
     ]);
-    expect(products.map((product) => product.productId)).toEqual(["fc6-gold", "twin"]);
+    expect(products.map((product) => product.productId)).toEqual(["fc6-gold", "twin", "fc6-pass"]);
     const outcome = await linkStoreProducts(env.DB, "fanatical", products, t0);
-    expect(outcome).toMatchObject({ linked: 1, unmatched: 1 });
+    expect(outcome).toMatchObject({ linked: 1, unmatched: 2 });
     expect(await link("fanatical", "fc6-gold")).toBe(await game("1005"));
     expect((await reviewRows("fanatical")).map((row) => row.external_id)).toEqual(["twin"]);
   });

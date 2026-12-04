@@ -68,12 +68,15 @@ describe("store links", () => {
     expect(await resolveExternalGameId(env.DB, "fanatical", "game/ambiguous-title")).toBeNull();
   });
 
-  it("links games only, with the store's hints", () => {
+  it("keeps game hints and explicit non-game observations", () => {
     expect(storeProductsFromOffers([
       { productId: "game/hades-deluxe", status: "no_price", meta: { kind: "game", title: "Hades Deluxe", slug: "hades-deluxe", parentSlug: "hades" } as never },
       { productId: "dlc/hades-ost", status: "no_price", meta: { kind: "dlc", title: "Hades OST", slug: "hades-ost" } },
       { productId: "x", status: "unavailable" },
-    ])).toEqual([{ productId: "game/hades-deluxe", title: "Hades Deluxe", slug: "hades-deluxe", parentSlug: "hades" }]);
+    ])).toEqual([
+      { productId: "game/hades-deluxe", title: "Hades Deluxe", slug: "hades-deluxe", parentSlug: "hades" },
+      { productId: "dlc/hades-ost" },
+    ]);
   });
 
   it("accepts Humble and Fanatical ids in the external id table", async () => {

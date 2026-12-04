@@ -1,9 +1,10 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CONFIDENCE_THRESHOLD, DECISIONS_PER_RUN, decisionInput, MAX_ATTEMPTS, readDecision, runMapDecisions, scheduleMapDecisions } from "../../src/catalog/mapdecide";
+import { publishCatalogLinks } from "../../src/catalog/listing-links";
 import { importIgdbGames, resolveExternalGameId } from "../../src/catalog/repository";
 import { linkResellerProducts } from "../../src/catalog/resellerlinks";
-import { linkStoreProducts } from "../../src/catalog/storelinks";
+import { linkStoreProducts, storeProductsFromOffers } from "../../src/catalog/storelinks";
 import type { WorkerEnv } from "../../src/env";
 import { migrate } from "../helpers";
 
@@ -56,7 +57,11 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await env.DB.batch([env.DB.prepare("DELETE FROM catalog_map_review"), env.DB.prepare("DELETE FROM game_external_ids WHERE provider IN ('fortuna', 'macgamestore')")]);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM catalog_map_review"),
+    env.DB.prepare("DELETE FROM reseller_link_judged WHERE provider IN ('fortuna', 'macgamestore')"),
+    env.DB.prepare("DELETE FROM game_external_ids WHERE provider IN ('fortuna', 'macgamestore')"),
+  ]);
 });
 
 describe("decision model answers", () => {
@@ -136,6 +141,63 @@ describe("the decision job", () => {
     expect(await link("fortuna", "twin")).toBeNull();
   });
 
+  it("keeps a cleared review and link cleared when a delayed reseller observation arrives", async () => {
+    const ambiguous = { productId: "twin", title: "Twin" };
+    await linkResellerProducts(env.DB, "fortuna", [ambiguous], t0);
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin" }], t0 + 3);
+    await linkResellerProducts(env.DB, "fortuna", [ambiguous], t0 + 1);
+    expect(await review("fortuna", "twin")).toBeNull();
+    expect(await link("fortuna", "twin")).toBeNull();
+  });
+
+  it("uses explicit non-game classifications to clear store reviews and fence older listings", async () => {
+    const ambiguous = { productId: "orchard", title: "Orchard" };
+    await linkStoreProducts(env.DB, "macgamestore", [ambiguous], t0);
+    const dlc = storeProductsFromOffers([
+      { productId: "orchard", status: "no_price", meta: { kind: "dlc", title: "Orchard" } },
+    ]);
+    await linkStoreProducts(env.DB, "macgamestore", dlc, t0 + 3);
+    await linkStoreProducts(env.DB, "macgamestore", [ambiguous], t0 + 1);
+    expect(await review("macgamestore", "orchard")).toBeNull();
+    expect(await link("macgamestore", "orchard")).toBeNull();
+  });
+
+  it("fences stale observations and model answers after a newer sweep sees unchanged evidence", async () => {
+    const ambiguous = { productId: "twin", title: "Twin" };
+    await linkResellerProducts(env.DB, "fortuna", [ambiguous], t0);
+    const ai = {
+      run: async () => {
+        await linkResellerProducts(env.DB, "fortuna", [ambiguous], t0 + 3);
+        await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin" }], t0 + 2);
+        return { answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } };
+      },
+    } as unknown as Ai;
+
+    expect(await runMapDecisions(withAi(ai), t0 + 1)).toMatchObject({ decided: 0, applied: 0 });
+    expect(await review("fortuna", "twin")).toMatchObject({ decision: null });
+    expect(await link("fortuna", "twin")).toBeNull();
+  });
+
+  it.each(["fortuna", "macgamestore"] as const)("keeps a decision committed just before the %s sweep publishes", async (provider) => {
+    const product = { productId: "orchard", title: "Orchard" };
+    const write = (db: D1Database, at: number) => provider === "fortuna"
+      ? linkResellerProducts(db, provider, [product], at)
+      : linkStoreProducts(db, provider, [product], at);
+    await write(env.DB, t0);
+    const { ai } = fakeAi(() => ({ answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } }));
+    const db = {
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: async (statements: D1PreparedStatement[]) => {
+        await runMapDecisions(withAi(ai), t0 + 1);
+        return env.DB.batch(statements);
+      },
+    } as D1Database;
+    expect(await write(db, t0 + 2)).toMatchObject({ linked: 1, unlinked: 0 });
+    const decided = await review(provider, "orchard");
+    expect(decided).toMatchObject({ decision: "applied" });
+    expect(await link(provider, "orchard")).toBe(decided?.game_id);
+  });
+
   it("does nothing without the AI binding, and a failing call ends the run without using up attempts", async () => {
     await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
     expect(await runMapDecisions(withAi(undefined), t0)).toEqual({ result: "no_ai_binding" });
@@ -183,8 +245,10 @@ describe("the decision job", () => {
     const { results } = await env.DB.prepare("SELECT candidates FROM catalog_map_review").all<{ candidates: string }>();
     // Same title, a third same-name game now in the catalog.
     const third = [...(JSON.parse(results[0].candidates) as string[]), await game("2003")].sort();
-    const { reviewStatements } = await import("../../src/stores/catalog-map");
-    await env.DB.batch(reviewStatements(env.DB, "fortuna", ["twin"], new Map([["twin", { title: "Twin", candidates: third }]]), () => t0 + 2, [{ external_id: "twin", title: "Twin", candidates: results[0].candidates }]));
+    await publishCatalogLinks(env.DB, "fortuna", ["twin"], {
+      mapped: new Map(),
+      ambiguous: new Map([["twin", { title: "Twin", candidates: third }]]),
+    }, () => t0 + 2);
     expect(await review("fortuna", "twin")).toEqual({ decision: null, game_id: null, confidence: null, decided_by: null, attempts: 0 });
   });
 

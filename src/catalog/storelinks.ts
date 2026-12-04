@@ -1,5 +1,6 @@
 import type { Offer } from "../prices/types";
-import { applyDecisions, listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type ListedReview } from "../stores/catalog-map";
+import { resolveCatalogMatches, storePlatform } from "../stores/catalog-map";
+import { publishCatalogLinks } from "./listing-links";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
 /**
@@ -13,7 +14,7 @@ import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } 
  * judged by its title alone (resolveCatalogMatches, names only): cleaned of marks and store tags,
  * then without its edition, and a name several games share by the one on the store's platform;
  * what stays ambiguous goes on the review list. Anything else stays unlinked rather than guessed. Links point at the slug's own game; catalog reads follow merges, so a
- * merge or unmerge needs no rewrite. An unchanged listing writes no rows.
+ * merge or unmerge needs no rewrite. Unchanged evidence advances freshness only.
  */
 export interface StoreProduct {
   productId: string;
@@ -32,7 +33,8 @@ export interface StoreProduct {
 export function storeProductsFromOffers(offers: readonly Offer[]): StoreProduct[] {
   return offers.flatMap((offer) => {
     const meta = offer.meta as (Offer["meta"] & { parentSlug?: string }) | undefined;
-    if (meta?.kind !== "game" && meta?.kind !== "edition") return [];
+    if (meta?.kind === undefined) return [];
+    if (meta.kind !== "game" && meta.kind !== "edition") return [{ productId: offer.productId }];
     return [{ productId: offer.productId, title: meta.title, slug: meta.slug, parentSlug: meta.parentSlug, edition: meta.edition }];
   });
 }
@@ -89,22 +91,15 @@ export async function linkStoreProducts(
   const outcome: LinkOutcome = { linked: 0, written: 0, unmatched: 0, unlinked: 0 };
   for (let start = 0; start < products.length; start += CHUNK) {
     const chunk = products.slice(start, start + CHUNK).filter((product) => normalizeExternalId(provider, product.productId) !== null);
+    if (chunk.length === 0) continue;
     const slugs = [...new Set(chunk.flatMap((product) => candidates(product).map((candidate) => candidate.slug)))];
-    const [games, existing, listed] = await db.batch<SlugGame | { external_id: string; game_id: string } | ListedReview>([
-      db.prepare(`
-        SELECT s.slug, s.game_id, g.search_name,
-          (SELECT COUNT(*) FROM games AS other WHERE other.search_name = g.search_name AND other.merged_into IS NULL) AS same_name
-        FROM game_slugs AS s JOIN games AS g ON g.id = s.game_id
-        WHERE s.slug IN (SELECT value FROM json_each(?))
-      `).bind(JSON.stringify(slugs)),
-      db.prepare(`
-        SELECT external_id, game_id FROM game_external_ids
-        WHERE provider = ? AND external_id IN (SELECT value FROM json_each(?))
-      `).bind(provider, JSON.stringify(chunk.map((product) => product.productId))),
-      listedStatement(db, provider, chunk.map((product) => product.productId)),
-    ]);
-    const bySlug = new Map((games.results as SlugGame[]).map((row) => [row.slug, row]));
-    const current = new Map((existing.results as { external_id: string; game_id: string }[]).map((row) => [row.external_id, row.game_id]));
+    const games = await db.prepare(`
+      SELECT s.slug, s.game_id, g.search_name,
+        (SELECT COUNT(*) FROM games AS other WHERE other.search_name = g.search_name AND other.merged_into IS NULL) AS same_name
+      FROM game_slugs AS s JOIN games AS g ON g.id = s.game_id
+      WHERE s.slug IN (SELECT value FROM json_each(?))
+    `).bind(JSON.stringify(slugs)).all<SlugGame>();
+    const bySlug = new Map(games.results.map((row) => [row.slug, row]));
 
     const bySlugGame = new Map(chunk.map((product) => [product.productId, matchProduct(product, bySlug)]));
     const byTitle = await resolveCatalogMatches(
@@ -114,38 +109,15 @@ export async function linkStoreProducts(
         : []),
       storePlatform(provider),
     );
-    await applyDecisions(db, provider, byTitle);
-    const review = reviewStatements(db, provider, chunk.map((product) => product.productId), byTitle.ambiguous, () => at, listed.results as ListedReview[]);
-    if (review.length > 0) await db.batch(review);
-
-    const writes: { external_id: string; game_id: string }[] = [];
-    const unlinks: string[] = [];
-    for (const product of chunk) {
-      const gameId = bySlugGame.get(product.productId) ?? byTitle.mapped.get(product.productId)?.gameId ?? null;
-      if (gameId === null) {
-        outcome.unmatched += 1;
-        // A product that no longer matches (its name became ambiguous, or its slug moved) loses
-        // the link an earlier sweep inferred.
-        if (current.has(product.productId)) unlinks.push(product.productId);
-        continue;
-      }
-      outcome.linked += 1;
-      if (current.get(product.productId) !== gameId) writes.push({ external_id: product.productId, game_id: gameId });
+    const ids = [...bySlugGame.keys()];
+    for (const [productId, gameId] of bySlugGame) {
+      if (gameId !== null) byTitle.mapped.set(productId, { gameId, method: "title" });
     }
-    if (writes.length > 0) {
-      await db.prepare(`
-        INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
-        SELECT ?, value->>'external_id', value->>'game_id', NULL FROM json_each(?) WHERE true
-        ON CONFLICT(provider, external_id) DO UPDATE SET game_id = excluded.game_id
-      `).bind(provider, JSON.stringify(writes)).run();
-      outcome.written += writes.length;
-    }
-    if (unlinks.length > 0) {
-      await db.prepare(`
-        DELETE FROM game_external_ids WHERE provider = ? AND external_id IN (SELECT value FROM json_each(?))
-      `).bind(provider, JSON.stringify(unlinks)).run();
-      outcome.unlinked += unlinks.length;
-    }
+    const result = await publishCatalogLinks(db, provider, ids, byTitle, () => at);
+    outcome.linked += result.linked;
+    outcome.written += result.written;
+    outcome.unmatched += result.unmatched;
+    outcome.unlinked += result.unlinked;
   }
   return outcome;
 }
