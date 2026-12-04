@@ -177,6 +177,8 @@ export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean):
         <h2 id="usage-title">Data usage this month</h2>
         <p>Data requests count toward your account’s monthly quota and each key’s per-minute limit. You can still view your account, check usage, manage keys and start checkout at zero data quota. These actions share a separate limit of 120 requests per minute across all keys on your account.</p>
         <dl id="usage"></dl>
+        <p>To handle bursts of traffic, the API reserves blocks of requests called leases. A live lease can include requests already served. For example, a grant of 8 requests adds 8 to the accounted allocation and takes 8 out of available quota. Returning 5 unused requests lowers the allocation by 5 and makes those 5 available again.</p>
+        <p class="muted">The figures above come from <a href="/docs#get-v1-usage"><code>GET /v1/usage</code></a>. Available quota is the monthly limit minus the accounted allocation, with a minimum of zero.</p>
         <p id="limit-upgrade" class="notice" hidden><span id="limit-upgrade-message"></span> <a id="limit-upgrade-link" href="/pricing">Compare plans</a></p>
       </section>
       <section aria-labelledby="plan-title" id="upgrade">
