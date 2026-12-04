@@ -119,7 +119,7 @@ it("keeps a corrected or cancelled ID in scope and rebuilds its lows from public
   expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_history_minimum WHERE scope = ?1 AND region = 'gb'")
     .bind(id).first("n")).toBe(0);
 
-  // The earlier low is now outside the window. An unavailable observation also ends the carry-in.
+  // Move the opening past both the first discount and the observation that ended it.
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO game_price_snapshot
       (store, product_id, region, observed_at, status, state_key, source_route, fetch_step, api_sellable, source_ref)

@@ -108,7 +108,7 @@ const accountIdParam = { name: "accountId", in: "path", required: true, schema: 
 const dateTime = { type: "string", format: "date-time" };
 const saleEventParam = {
   name: "event", in: "query", schema: { type: "string" },
-  description: "Started sale event ID from the sale calendar for the requested region. Defaults to the latest started event for each store and region.",
+  description: "Started sale event ID for the requested region. Use an active or historical ID from the sale calendar. Defaults to the latest started event for each store and region.",
 };
 const calendarEvent = {
   id: { type: "string" }, name: { type: "string" }, store: { type: "string" }, storeName: { type: "string" },
