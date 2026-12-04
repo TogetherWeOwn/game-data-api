@@ -97,13 +97,14 @@ for (const region of ["us", "gb"]) {
     redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
-  const body = await response.json();
-  if (response.status === 404 && body.error?.code === "not_tracked") {
+  const body = await response.json().catch(() => null);
+  if (response.status === 404 && body?.error?.code === "not_tracked") {
     report.push({ region, status: "not_tracked" });
     continue;
   }
-  if (!response.ok) {
-    throw new Error("HTTP " + response.status + " " + body.error?.code + ": " + body.error?.message +
+  if (!response.ok || body === null) {
+    const detail = body?.error ? body.error.code + ": " + body.error.message : "Unable to read price lows";
+    throw new Error("HTTP " + response.status + " " + detail +
       " (request " + response.headers.get("X-Request-Id") + ")");
   }
   report.push({ region, currencies: body.currencies.map(({ currency, exponent, allTime, days90, saleEvent }) => ({
@@ -152,7 +153,7 @@ export function coveragePage(origin: string): Response {
     <figcaption id="sale-lows-script">sale-lows.mjs</figcaption>
     <pre role="region" aria-labelledby="sale-lows-script" tabindex="0"><code>${saleRecipe(origin)}</code></pre>
   </figure>
-  <p>Read each market and currency as its own comparison. A zero <code>saleMinusAllTimeMinor</code> means the observed sale low matches the all-recorded low. A positive value shows how far above it the sale low is. Compare <code>saleEvent.low</code> with <code>days90</code> in the same row for the rolling 90-day benchmark. Keep the currency and exponent with the amount. US prices are in USD and Great Britain prices are in GBP, with no conversion or ranking across markets.</p>
+  <p>Read each market and currency as its own comparison. A zero <code>saleMinusAllTimeMinor</code> means the observed sale low matches the all-recorded low. A positive value shows how far above it the sale low is. Compare <code>saleEvent.low</code> with <code>days90</code> in the same row when a 90-day low is available. Both history benchmarks include qualifying observations from the current sale. Keep the currency and exponent with the amount. US prices are in USD and Great Britain prices are in GBP, with no conversion or ranking across markets.</p>
   <p>Keep each low's <code>storeName</code>, untagged <code>storeUrl</code> and <code>observedAt</code> when you display it. We use prices collected directly from public storefronts and exclude affiliate-feed and keyed Steam Web API prices. An observation can predate the sale if its discount was still in effect at the opening. During an active sale the low reflects observations collected so far.</p>
   <p><code>saleEvent.low: null</code> means we have no qualifying discount in that currency for the event. An empty <code>currencies</code> array means the product has public history in that market but no qualifying priced observation. <code>not_tracked</code> means there is no public history for that product in that market. An unknown or future event returns <code>sale_event_not_found</code> and stops the script.</p>
   <p>For the changes behind an observation, use <a href="/docs#get-v1-prices-store-productid-history">price history</a> for the same product and region. See <a href="/docs#price-history">history windows and all-recorded lows</a> for the difference between the changes your plan returns and the periods the lows summarize.</p>`);
