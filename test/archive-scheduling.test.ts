@@ -100,3 +100,54 @@ it("publishes markers after the parts and resumes publication after an interrupt
   await expect(archiveDay({ ...env, DB: db }, store, day)).resolves.toEqual({ parts: 2, rows: 5_001 });
   expect(await (await env.DATA.get(marker))?.json()).toEqual({ store, day, parts: 2, rows: 5_001 });
 });
+
+it("bounds promotion of legacy-only archives and visits every store before copying markers", async () => {
+  const now = Date.parse("2027-01-12T01:07:00Z");
+  const stores = Object.keys(ADAPTERS);
+  const days = Array.from({ length: 7 }, (_, index) => utcDay(now - (index + 1) * DAY_MS));
+  await Promise.all(stores.flatMap((store) => days.map((day) =>
+    env.DATA.put(`${archivePrefix(store, day)}_complete.json`, JSON.stringify({ store, day, parts: 0, rows: 0 })),
+  )));
+  const head = vi.fn(env.DATA.head.bind(env.DATA));
+  const get = vi.fn(env.DATA.get.bind(env.DATA));
+  const put = vi.fn(env.DATA.put.bind(env.DATA));
+  const sendBatch = vi.fn(async () => {});
+  const scheduledEnv = { ...env, DATA: dataWith({ head, get, put }), REFRESH_QUEUE: { sendBatch } as unknown as Queue };
+
+  const first = await runScheduler(scheduledEnv, now);
+  expect(first.map(({ store }) => store)).toEqual(stores);
+  expect(first.every(({ archiveQueued }) => archiveQueued === 0)).toBe(true);
+  expect(head.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(stores.length * days.length);
+  expect(get.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(8);
+  expect(put).toHaveBeenCalledTimes(8);
+  expect(head.mock.invocationCallOrder.at(-1)).toBeLessThan(put.mock.invocationCallOrder[0]);
+
+  const second = await runScheduler(scheduledEnv, now + HOUR_MS);
+  expect(second.every(({ archiveQueued }) => archiveQueued === 0)).toBe(true);
+  expect(put).toHaveBeenCalledTimes(16);
+  expect(new Set(put.mock.calls.map(([key]) => key)).size).toBe(16);
+});
+
+it("queues a later store and rejects with a sanitized diagnostic after a store fails", async () => {
+  const now = Date.parse("2027-02-17T01:07:00Z");
+  const day = utcDay(now - DAY_MS);
+  const missing = `${archivePrefix("zoom", day)}_complete.json`;
+  const head = vi.fn(async (key: string) => {
+    if (key.startsWith("history/newegg/")) throw new Error("R2 operation failed: private content");
+    return key === missing ? null : {} as R2Object;
+  });
+  const sendBatch = vi.fn<(batch: { body: unknown }[]) => Promise<void>>().mockResolvedValue(undefined);
+  const errors = vi.spyOn(console, "error");
+  try {
+    const queue = { sendBatch } as unknown as Queue;
+    await expect(runScheduler({ ...env, DATA: dataWith({ head }), REFRESH_QUEUE: queue }, now))
+      .rejects.toThrow("price scheduling failed for: newegg");
+    expect(sendBatch.mock.calls.flatMap(([batch]) => batch.map(({ body }) => body))).toContainEqual({
+      kind: "price.archive", store: "zoom", day,
+    });
+    const failures = errors.mock.calls.map(([entry]) => entry).filter((entry) => entry.event === "price_schedule_failed");
+    expect(failures).toEqual([{ event: "price_schedule_failed", store: "newegg", error: "Error: R2 operation failed" }]);
+  } finally {
+    errors.mockRestore();
+  }
+});

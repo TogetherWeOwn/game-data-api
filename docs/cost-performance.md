@@ -373,16 +373,18 @@ on their actual frequency after Release 7. [D1 pricing](https://developers.cloud
 ## Archive scheduling (2026-12-04)
 
 The hourly cron now lists R2 completion markers by date across all stores. Each existing
-per-store marker proves a complete archive and is copied into the listable prefix on first
-encounter. New exports write both marker keys after the final part, so a rollback can still
-find completed days and retries can finish publishing a marker without rereading D1.
+per-store marker proves a complete archive. If LIST misses it, the scheduler checks the legacy
+marker with HEAD. It copies at most eight legacy markers after scheduling all stores each
+hour. New exports write both marker keys after the final part, so a rollback can still find
+completed days and retries can finish publishing a marker without rereading D1.
 
 Matched local Workers replay, 24 hourly cron invocations per build, 34 stores and seven
 completed days per store. Both builds used the same seeded R2 and migrated synthetic D1.
 Queue sends were counted at the producer boundary. The replay covers the completed-day
-path. Each newly archived store-day also adds one marker PUT and two legacy GETs (one
-scheduler miss and one consumer check) on a first successful attempt. On the first tick
-after upgrading, copying up to 238 legacy markers costs one GET and PUT per marker.
+path. On a first successful attempt, a newly archived store-day adds one marker PUT to the
+legacy flow, and the consumer checks for a legacy marker with GET. Each legacy promotion costs
+one GET and one PUT, with at most eight promotions per tick. Unindexed stores continue to
+check their legacy markers until copied.
 
 | Per replayed day | Before | After |
 |---|---:|---:|
