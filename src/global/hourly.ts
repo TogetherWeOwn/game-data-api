@@ -47,25 +47,34 @@ async function retryLater(db: D1Database, name: string, now: number): Promise<vo
   await db.prepare("UPDATE job_lease SET leased_until = ? WHERE name = ?").bind(now + SOURCE_RETRY_MS, name).run();
 }
 
+/** job_lease row holding the latest clock hour whose retier committed (never pruned). */
+const RETIER_LAST = "global.retier-last";
+
 /**
- * Re-ranks tracked apps once per hour. The scan is skipped outright when `gate` is already recorded
- * (a constant condition SQLite checks before reading global_app), and the gate is recorded in the
- * same transaction, so overlapping deliveries never both scan.
+ * Re-ranks tracked apps once per hour, never for an hour older than the latest one done. The scan
+ * is skipped outright once this hour or a later one is recorded (a constant condition SQLite checks
+ * before reading global_app), and the hour is recorded in the same transaction, so neither an
+ * overlapping delivery nor a late one from an earlier hour can commit tiers over a newer pass.
  */
 async function retierOnce(db: D1Database, now: number, hour: number): Promise<number> {
-  const gate = `global.retier:${hour}`;
   const results = await db.batch([
-    retierStatement(db, now, gate),
-    db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(gate, hour + HOUR_MS),
+    retierStatement(db, now, hour),
+    db.prepare(`
+      INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
+      ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until WHERE leased_until < excluded.leased_until
+    `).bind(RETIER_LAST, hour),
+    // The per-hour gate older Workers check, so one still running during a deploy skips this hour.
+    db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${hour}`, hour + HOUR_MS),
   ]);
   return written(results);
 }
 
 /**
  * Re-ranks tracked apps into tiers by 24 h peak. Only apps whose tier changes are written; a
- * promoted app becomes due at once so it is sampled at its new rate from the next slot.
+ * promoted app becomes due at once so it is sampled at its new rate from the next slot. With
+ * `hour`, nothing is read once that hour or a later one has retiered.
  */
-export function retierStatement(db: D1Database, now: number, gate = ""): D1PreparedStatement {
+export function retierStatement(db: D1Database, now: number, hour = Number.MAX_SAFE_INTEGER): D1PreparedStatement {
   return db.prepare(`
     UPDATE global_app SET tier = ranked.tier,
       due_at = CASE WHEN ranked.tier < global_app.tier THEN min(global_app.due_at, ?1) ELSE global_app.due_at END
@@ -77,12 +86,14 @@ export function retierStatement(db: D1Database, now: number, gate = ""): D1Prepa
         ELSE 3 END AS tier
       FROM (
         SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app
-        -- With the hour's gate recorded, LIMIT 0 ends the scan before any app row is read.
-        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?5) THEN 0 ELSE -1 END
+        -- Once this hour or a later one has retiered, LIMIT 0 ends the scan before any app row is read.
+        -- The per-hour gate older Workers recorded counts too.
+        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?6 AND leased_until >= ?5)
+          OR EXISTS (SELECT 1 FROM job_lease WHERE name = 'global.retier:' || CAST(?5 AS INTEGER)) THEN 0 ELSE -1 END
       )
     ) AS ranked
     WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
-  `).bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS, gate);
+  `).bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS, hour, RETIER_LAST);
 }
 
 async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, counters: Counters): Promise<void> {
@@ -246,34 +257,69 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
   }
 }
 
+/**
+ * The day's rank snapshot, once. Its claim is committed with its rows, so a failed write leaves the
+ * day open for the retry; once claimed, LIMIT 0 ends the scan before any app row is read.
+ */
+/** Longest an older Worker's queue run could still write after taking its two-day day lease. */
+const LEGACY_WRITE_MS = 15 * 60_000;
+
 async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
-  if (!(await acquireLease(env.DB, `global.ranks:${day}`, now, 2 * DAY_MS))) return;
-  const result = await env.DB.prepare(`
-    INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
-    SELECT ?1, appid, row_number() OVER (ORDER BY peak_24h DESC, appid) FROM global_app
-    WHERE peak_24h > 0 AND sampled_at >= ?3 ORDER BY peak_24h DESC, appid LIMIT ?2
-  `).bind(day, RANK_SNAPSHOT, now - RANK_FRESH_MS).run();
-  counters.rows_written = (counters.rows_written ?? 0) + 1 + (result.meta.rows_written ?? 0);
+  // Not the older Workers' `global.ranks:<day>` lease, which was taken before the write.
+  const claim = `global.ranks-done:${day}`;
+  const legacy = `global.ranks:${day}`;
+  const legacyLive = now + 2 * DAY_MS - LEGACY_WRITE_MS;
+  const results = await env.DB.batch([
+    env.DB.prepare(`
+      INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
+      SELECT ?1, appid, row_number() OVER (ORDER BY peak_24h DESC, appid) FROM (
+        SELECT appid, peak_24h FROM global_app WHERE peak_24h > 0 AND sampled_at >= ?3 ORDER BY peak_24h DESC, appid
+        -- A day that already has rows (an older Worker's committed snapshot) is never added to, and
+        -- an older Worker's lease taken within LEGACY_WRITE_MS may still be about to write: the
+        -- next hour looks again.
+        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?4)
+          OR EXISTS (SELECT 1 FROM global_rank_day WHERE day = ?1)
+          OR EXISTS (SELECT 1 FROM job_lease WHERE name = ?5 AND leased_until > ?6) THEN 0 ELSE ?2 END
+      )
+    `).bind(day, RANK_SNAPSHOT, now - RANK_FRESH_MS, claim, legacy, legacyLive),
+    // The day is done once it has a snapshot, or when no older Worker may still be writing it.
+    env.DB.prepare(`
+      INSERT OR IGNORE INTO job_lease (name, leased_until) SELECT ?1, ?2
+      WHERE EXISTS (SELECT 1 FROM global_rank_day WHERE day = ?3)
+        OR NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?4 AND leased_until > ?5)
+    `).bind(claim, now + 2 * DAY_MS, day, legacy, legacyLive),
+  ]);
+  counters.rows_written = (counters.rows_written ?? 0) + written(results);
 }
 
+/**
+ * The day's pruning, once; its claim is committed with the deletes, so a failure leaves it open.
+ * A claimed day is skipped before any delete runs: the deletes' own guard only keeps overlapping
+ * deliveries apart, and SQLite would still walk retained history to evaluate it.
+ */
 async function prune(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
-  if (!(await acquireLease(env.DB, `global.prune:${day}`, now, 2 * DAY_MS))) return;
+  const claim = `global.prune-done:${day}`;
+  if (await env.DB.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(claim).first()) return;
+  const unclaimed = "NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?2)";
+  const remove = (sql: string, bound: string | number) => env.DB.prepare(`${sql} AND ${unclaimed}`).bind(bound, claim);
   const results = await env.DB.batch([
-    env.DB.prepare("DELETE FROM global_app_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.appDay)),
-    env.DB.prepare("DELETE FROM global_rank_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.rankDay)),
-    env.DB.prepare("DELETE FROM global_chart WHERE period < ?").bind(daysBefore(day, KEEP_DAYS.chart)),
-    env.DB.prepare("DELETE FROM global_day WHERE day < ?").bind(daysBefore(day, KEEP_DAYS.counters)),
-    env.DB.prepare("DELETE FROM global_blend WHERE at < ?").bind(now - BLEND_KEEP_MS),
-    env.DB.prepare("DELETE FROM global_blend_meta WHERE at < ?").bind(now - BLEND_KEEP_MS),
-    env.DB.prepare("DELETE FROM global_twitch WHERE updated_at < ?").bind(now - TWITCH_KEEP_MS),
+    remove("DELETE FROM global_app_day WHERE day < ?1", daysBefore(day, KEEP_DAYS.appDay)),
+    remove("DELETE FROM global_rank_day WHERE day < ?1", daysBefore(day, KEEP_DAYS.rankDay)),
+    remove("DELETE FROM global_chart WHERE period < ?1", daysBefore(day, KEEP_DAYS.chart)),
+    remove("DELETE FROM global_day WHERE day < ?1", daysBefore(day, KEEP_DAYS.counters)),
+    remove("DELETE FROM global_blend WHERE at < ?1", now - BLEND_KEEP_MS),
+    remove("DELETE FROM global_blend_meta WHERE at < ?1", now - BLEND_KEEP_MS),
+    remove("DELETE FROM global_twitch WHERE updated_at < ?1", now - TWITCH_KEEP_MS),
     // Sample messages expire 2 h after their slot, so a day of claims is plenty.
-    env.DB.prepare("DELETE FROM global_chunk WHERE slot < ?").bind(now - DAY_MS),
+    remove("DELETE FROM global_chunk WHERE slot < ?1", now - DAY_MS),
     // Old day leases of this job family are no longer needed.
-    env.DB.prepare(
-      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%' OR name LIKE 'global.retier:%') AND leased_until < ?",
-    ).bind(now - DAY_MS),
+    remove(
+      "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.ranks-done:%' OR name LIKE 'global.prune-done:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%' OR name LIKE 'global.retier:%') AND leased_until < ?1",
+      now - DAY_MS,
+    ),
+    env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(claim, now + 2 * DAY_MS),
   ]);
-  counters.rows_written = (counters.rows_written ?? 0) + 1 + written(results);
+  counters.rows_written = (counters.rows_written ?? 0) + written(results);
 }
 
 const HOURLY_STEPS = [...CHARTS, "igdb", "twitch", "retier", "ranks", "blend", "prune"] as const;
@@ -310,6 +356,8 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Parti
   const step = async (name: (typeof HOURLY_STEPS)[number], work: () => Promise<void>) => {
     const markerName = marker(name);
     if (done.has(markerName)) return;
+    // Once the hour has ended, the rest is left to the next hour's own message.
+    if (hourOf(deps.now()) !== hour) return;
     try {
       await work();
       await env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(markerName, hour + HOUR_MS).run();
@@ -322,12 +370,12 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Parti
   await step("igdb", () => refreshIgdb(env, deps, counters));
   await step("twitch", () => refreshTwitch(env, deps, hour, counters));
   await step("retier", async () => {
-    counters.rows_written = (counters.rows_written ?? 0) + await retierOnce(env.DB, now, hour);
+    counters.rows_written = (counters.rows_written ?? 0) + await retierOnce(env.DB, deps.now(), hour);
   });
-  await step("ranks", () => snapshotRanks(env, day, now, counters));
+  await step("ranks", () => snapshotRanks(env, day, deps.now(), counters));
   // The blend reads its inputs at its own clock, into the hour this message is for.
   await step("blend", () => snapshotBlend(env.DB, deps.now, hour, counters));
-  await step("prune", () => prune(env, day, now, counters));
+  await step("prune", () => prune(env, day, deps.now(), counters));
   await addCounters(env.DB, day, counters);
   if (errors.length > 0) throw new Error(errors.join("; "));
   return counters;

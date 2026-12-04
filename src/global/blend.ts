@@ -310,8 +310,10 @@ export async function blendTop(db: D1Database, s: Snapshots, limit: number, offs
 export async function blendRising(db: D1Database, s: Snapshots, window: Window, limit: number): Promise<BlendView[]> {
   if ((window === "24h" ? s.at_24h : s.at_7d) === null) return [];
   const past = window === "24h" ? "score_24h" : "score_7d";
+  // Matches the window's partial index (migration 0023) exactly, so a page reads about `limit` rows.
   const { results } = await db.prepare(`
-    SELECT ${COLUMNS} FROM global_blend WHERE at = ?1 AND score > ${past} ORDER BY score - ${past} DESC, rank LIMIT ?2
+    SELECT ${COLUMNS} FROM global_blend INDEXED BY global_blend_rising_${window}
+    WHERE at = ?1 AND score > ${past} ORDER BY score - ${past} DESC, rank LIMIT ?2
   `).bind(s.at, limit).all<ChangeRow>();
   return results.map(view);
 }

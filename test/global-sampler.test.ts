@@ -10,7 +10,7 @@ import {
 } from "../src/global/sampler";
 import { scheduleGlobal } from "../src/global/schedule";
 import { parseChart, readChart, readPlayers, type Fetch } from "../src/global/steam";
-import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { handleQueue } from "../src/queue";
 import { migrate } from "./helpers";
 
@@ -414,16 +414,16 @@ describe("hourly upkeep", () => {
   });
 
   it("never calls a chart on a different day than its attempt and reservation", async () => {
-    let clock = Date.parse("2026-12-03T23:59:59.998Z");
+    let clock = Date.parse("2026-12-03T23:59:59.997Z");
     const calls: string[] = [];
     const ticking = { ...deps(steam({}, calls)), now: () => (clock += 1) - 1 };
     await expect(runHourly(env, ticking)).rejects.toThrow("steam-most-played: day_rollover");
-    // The chart that straddled midnight made no call; the next one ran wholly on the new day.
+    // The chart that straddled midnight made no call, and the rest of the hour's steps are left to
+    // the next hour's message.
     expect(calls.some((url) => url.includes("GetMostPlayedGames"))).toBe(false);
     expect(await env.DB.prepare("SELECT name FROM job_lease WHERE name LIKE 'global.chart-attempt:%' ORDER BY name").all()
       .then((result) => result.results.map((row) => row.name))).toEqual([
       "global.chart-attempt:steam-most-played:2026-12-03:1",
-      "global.chart-attempt:steam-top-sellers:2026-12-04:1",
     ]);
   });
 
@@ -523,6 +523,36 @@ describe("queue dispatch", () => {
 /** Writes a current snapshot the way the hourly job does, with its changes worked out. */
 async function writeSnapshot(at: number, entries: Parameters<typeof priorChanges>[2]) {
   await env.DB.batch(await snapshotWrites(env.DB, at, entries));
+}
+
+/** env.DB whose batches pass through `onBatch` with each statement's SQL, to observe or alter them. */
+function watchedDb(onBatch: (statements: D1PreparedStatement[], sqls: string[]) => D1PreparedStatement[]): D1Database {
+  // D1 needs its own statement objects in a batch, so each wrapper maps back to one.
+  const rawOf = new WeakMap<object, { raw: D1PreparedStatement; sql: string }>();
+  const wrap = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+    const proxy = new Proxy(statement, {
+      get(inner, name) {
+        if (name === "bind") return (...values: unknown[]) => wrap(inner.bind(...values), sql);
+        const value = Reflect.get(inner, name, inner);
+        return typeof value === "function" ? value.bind(inner) : value;
+      },
+    });
+    rawOf.set(proxy, { raw: statement, sql });
+    return proxy;
+  };
+  return new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "prepare") return (sql: string) => wrap(target.prepare(sql), sql);
+      if (key === "batch") {
+        return (statements: D1PreparedStatement[]) => {
+          const raw = statements.map((statement) => rawOf.get(statement)?.raw ?? statement);
+          return target.batch(onBatch(raw, statements.map((statement) => rawOf.get(statement)?.sql ?? "")));
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as D1Database;
 }
 
 describe("Global blend and Twitch", () => {
@@ -728,12 +758,16 @@ describe("Global blend and Twitch", () => {
     }) as D1Database;
     const snaps = (await snapshots(env.DB, t0))!;
     expect(snaps).toEqual({ at: hour, at_24h: hour - DAY_MS, at_7d: hour - 7 * DAY_MS });
-    // Per request, no history is joined. Measured: page 50, deepest page 1, rising 1,740 (one pass over
-    // the snapshot; it was 12,447 when changes were joined at read time), one game 1.
+    // Per request, no history is joined. Measured: page 50, deepest page 1, one game 1. Rising reads
+    // one row per entry from its window's partial index (1 for limit 1, 50 for 50); it was 1,740 when
+    // it scanned and sorted the snapshot, and 12,447 when changes were joined at read time.
     expect(await budget(() => blendTop(counted, snaps, 50, 0))).toBeLessThan(80);
     expect(await budget(() => blendTop(counted, snaps, 1, 999))).toBeLessThan(10);
-    expect(await budget(() => blendRising(counted, snaps, "24h", 50))).toBeLessThan(2_500);
-    expect(await budget(() => blendRising(counted, snaps, "7d", 50))).toBeLessThan(2_500);
+    for (const window of ["24h", "7d"] as const) {
+      expect(await budget(() => blendRising(counted, snaps, window, 1))).toBeLessThan(5);
+      expect(await budget(() => blendRising(counted, snaps, window, 50))).toBeLessThan(60);
+      expect(await blendRising(env.DB, snaps, window, 50)).toHaveLength(50);
+    }
     expect(await budget(() => blendOfGame(counted, snaps, games[0].game_id))).toBeLessThan(5);
   }, 30_000);
 
@@ -830,23 +864,113 @@ describe("Global blend and Twitch", () => {
     await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1").run();
   }, 20_000);
 
-  it("never scans for tiers twice in an hour, even across overlapping deliveries", async () => {
+  it("never scans for tiers twice in an hour, nor over a newer hour's tiers", async () => {
     await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
-    // Another delivery already committed this hour's retier gate; this one's step marker read was stale.
-    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${t0}`, t0 + HOUR_MS).run();
+    const retierLast = () => env.DB.prepare("SELECT leased_until FROM job_lease WHERE name = 'global.retier-last'").first("leased_until");
+    // Another delivery already retiered this hour; this one's step marker read was stale.
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES ('global.retier-last', ?)").bind(t0).run();
     await runHourly(env, deps(steam({}), t0 + 10 * 60_000));
     expect(await app(9)).toMatchObject({ tier: 3 });
     await runHourly(env, deps(steam({}), t0 + HOUR_MS + 7 * 60_000));
     expect(await app(9)).toMatchObject({ tier: 1 });
+    expect(await retierLast()).toBe(t0 + HOUR_MS);
+    // Older Workers still running during a deploy see their own per-hour gate.
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(`global.retier:${t0 + HOUR_MS}`).first("n")).toBe(1);
 
-    // With the gate recorded, the statement reads no app rows at all (it read every one before).
+    // A delivery for an earlier hour that reaches its retier after a newer hour's pass changes nothing.
+    await env.DB.prepare("UPDATE global_app SET tier = 3 WHERE appid = 9").run();
+    await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'global.hourly-done:%'").run();
+    await runHourly(env, deps(steam({}), t0 + 50 * 60_000));
+    expect(await app(9)).toMatchObject({ tier: 3 });
+    expect(await retierLast()).toBe(t0 + HOUR_MS);
+
+    // Once fenced, the statement reads no app rows at all (it read every one before).
     await env.DB.prepare(`
       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
       INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) SELECT 100000 + i, 3, ?1, 0, i FROM n
     `).bind(t0).run();
-    const gated = await retierStatement(env.DB, t0 + HOUR_MS + 8 * 60_000, `global.retier:${t0}`).run();
+    const gated = await retierStatement(env.DB, t0 + HOUR_MS + 8 * 60_000, t0 + HOUR_MS).run();
     expect(gated.meta.changes).toBe(0);
     expect(gated.meta.rows_read).toBeLessThan(20);
+  });
+
+  it("leaves the rest of the hour's upkeep to the next message once the hour ends", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
+    let late = false;
+    const steamFetch = steam({});
+    // The clock crosses into the next hour during the chart reads.
+    const crossing: typeof steamFetch = (...args) => {
+      late = true;
+      return steamFetch(...args);
+    };
+    await runHourlyMessage(env, { ...deps(crossing), now: () => (late ? t0 + HOUR_MS + 1_000 : t0 + 59 * 60_000) }, { kind: "global.hourly", hour: t0 });
+    expect(await app(9)).toMatchObject({ tier: 3 });
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name IN ('global.retier-last', ?, ?)")
+      .bind(`global.ranks-done:${utcDay(t0)}`, `global.prune-done:${utcDay(t0)}`).first("n")).toBe(0);
+  });
+
+  it("keeps the day's rank snapshot open when its write fails, even past an older Worker's lease", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 1, ?, 0, 40)").bind(t0).run();
+    // An older Worker took its lease 30 minutes ago and wrote nothing: no proof of a snapshot.
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 - 20 * 60_000 + 2 * DAY_MS).run();
+    let fail = true;
+    // A statement after the rank insert fails inside D1, so the whole batch rolls back.
+    const db = watchedDb((statements, sqls) => {
+      if (!fail || !sqls.some((sql) => sql.includes("INTO global_rank_day"))) return statements;
+      fail = false;
+      return [...statements, env.DB.prepare("SELECT * FROM no_such_table")];
+    });
+    await expect(runHourly({ ...env, DB: db }, deps(steam({}), t0 + 10 * 60_000))).rejects.toThrow("ranks:");
+    const claim = `global.ranks-done:${utcDay(t0)}`;
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_rank_day").first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(0);
+    // The same hour's retry writes the snapshot.
+    await runHourly({ ...env, DB: db }, deps(steam({}), t0 + 20 * 60_000));
+    expect(await env.DB.prepare("SELECT rank FROM global_rank_day WHERE day = ? AND appid = 9").bind(utcDay(t0)).first("rank")).toBe(1);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(1);
+  });
+
+  it("leaves the day to an older Worker that took its lease within 15 minutes", async () => {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (10, 1, ?, 0, 900)").bind(t0),
+      // Taken 5 minutes before this run: that Worker may still be about to insert.
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 + 5 * 60_000 + 2 * DAY_MS),
+    ]);
+    await runHourly(env, deps(steam({}), t0 + 10 * 60_000));
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM global_rank_day").first("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(`global.ranks-done:${utcDay(t0)}`).first("n")).toBe(0);
+    // The next hour, with nothing written meanwhile, takes the day.
+    await runHourly(env, deps(steam({}), t0 + HOUR_MS + 10 * 60_000));
+    expect(await env.DB.prepare("SELECT appid, rank FROM global_rank_day WHERE day = ?").bind(utcDay(t0)).all().then((result) => result.results))
+      .toEqual([{ appid: 10, rank: 1 }]);
+  });
+
+  it("never adds to a day's rank snapshot an older Worker already wrote", async () => {
+    // At 00:07 the older Worker ranked app 9 first; by the new Worker's first run app 10 leads.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 1, ?1, 0, 40), (10, 1, ?1, 0, 900)").bind(t0),
+      env.DB.prepare("INSERT INTO global_rank_day (day, appid, rank) VALUES (?, 9, 1)").bind(utcDay(t0)),
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 + 2 * DAY_MS),
+    ]);
+    await runHourly(env, deps(steam({}), t0 + 10 * 60_000));
+    expect(await env.DB.prepare("SELECT appid, rank FROM global_rank_day WHERE day = ?").bind(utcDay(t0)).all().then((result) => result.results))
+      .toEqual([{ appid: 9, rank: 1 }]);
+  });
+
+  it("skips a pruned day without touching retained history, and honours an older Worker's retier gate", async () => {
+    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.prune-done:${utcDay(t0)}`, t0 + 2 * DAY_MS),
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${t0}`, t0 + HOUR_MS),
+    ]);
+    const executed: string[] = [];
+    const db = watchedDb((statements, sqls) => {
+      executed.push(...sqls);
+      return statements;
+    });
+    await runHourly({ ...env, DB: db }, deps(steam({}), t0 + 10 * 60_000));
+    expect(executed.some((sql) => sql.includes("DELETE FROM global_app_day"))).toBe(false);
+    expect(await app(9)).toMatchObject({ tier: 3 });
   });
 
   it("never lets an older Twitch read replace a newer one, even an empty one", async () => {
