@@ -267,7 +267,9 @@ async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters:
       INSERT OR IGNORE INTO global_rank_day (day, appid, rank)
       SELECT ?1, appid, row_number() OVER (ORDER BY peak_24h DESC, appid) FROM (
         SELECT appid, peak_24h FROM global_app WHERE peak_24h > 0 AND sampled_at >= ?3 ORDER BY peak_24h DESC, appid
-        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?4) THEN 0 ELSE ?2 END
+        -- A day that already has rows (an older Worker's committed snapshot) is never added to.
+        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?4)
+          OR EXISTS (SELECT 1 FROM global_rank_day WHERE day = ?1) THEN 0 ELSE ?2 END
       )
     `).bind(day, RANK_SNAPSHOT, now - RANK_FRESH_MS, claim),
     env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(claim, now + 2 * DAY_MS),

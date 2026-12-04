@@ -928,6 +928,18 @@ describe("Global blend and Twitch", () => {
     expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(claim).first("n")).toBe(1);
   });
 
+  it("never adds to a day's rank snapshot an older Worker already wrote", async () => {
+    // At 00:07 the older Worker ranked app 9 first; by the new Worker's first run app 10 leads.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 1, ?1, 0, 40), (10, 1, ?1, 0, 900)").bind(t0),
+      env.DB.prepare("INSERT INTO global_rank_day (day, appid, rank) VALUES (?, 9, 1)").bind(utcDay(t0)),
+      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.ranks:${utcDay(t0)}`, t0 + 2 * DAY_MS),
+    ]);
+    await runHourly(env, deps(steam({}), t0 + 10 * 60_000));
+    expect(await env.DB.prepare("SELECT appid, rank FROM global_rank_day WHERE day = ?").bind(utcDay(t0)).all().then((result) => result.results))
+      .toEqual([{ appid: 9, rank: 1 }]);
+  });
+
   it("skips a pruned day without touching retained history, and honours an older Worker's retier gate", async () => {
     await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
     await env.DB.batch([
