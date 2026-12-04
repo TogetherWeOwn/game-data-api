@@ -153,6 +153,21 @@ def decide(groups, now, idle_h, max_h, pr_lookup, only=None):
 
 ORDER = {"worker": 0, "queue": 1, "hyperdrive": 2, "kv": 3, "d1": 4, "r2": 5}
 
+def detach_queue_consumers(cf, items):
+    workers = {item["name"] for item in items if item["kind"] == "worker"}
+    if not workers:
+        return
+    # Cloudflare refuses to delete a Worker while it consumes a Queue.
+    for queue in (item for item in items if item["kind"] == "queue"):
+        path = f"queues/{queue['id']}/consumers"
+        for consumer in cf.get_all(path):
+            if workers.isdisjoint((consumer.get("script"), consumer.get("service"))):
+                continue
+            ok, code, _ = cf.delete(f"{path}/{consumer['consumer_id']}")
+            if not ok:
+                raise RuntimeError(f"Could not detach consumer from {queue['name']}: HTTP {code}")
+            print(f"  detached Worker consumer from {queue['name']} ({code})")
+
 def remove(cf, item):
     k = item["kind"]
     if k == "worker":
@@ -240,7 +255,10 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
             dispatch(repo, gh, key[len(prefix):])
             print(f"  dispatched {key} ({reason})")
             continue
-        for it in sorted(groups.get(key, []), key=lambda i: ORDER[i["kind"]]):
+        items = groups.get(key, [])
+        if a.apply:
+            detach_queue_consumers(cf, items)
+        for it in sorted(items, key=lambda i: ORDER[i["kind"]]):
             if not a.apply:
                 print(f"  would delete {it['kind']} {it['name']}")
                 continue

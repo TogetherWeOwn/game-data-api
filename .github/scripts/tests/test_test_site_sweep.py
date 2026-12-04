@@ -13,9 +13,14 @@ class FakeCF:
     def get_all(self, path, key=None):
         if path.endswith("/objects"):
             return [{"key": "fixture/cover.jpg"}]
+        if path.endswith("/consumers"):
+            queue_id = path.split("/")[1]
+            return next(queue.get("consumers", []) for queue in self.data["queues"] if queue["queue_id"] == queue_id)
         return self.data[path]
     def delete(self, path):
         self.deleted.append(path)
+        if "/consumers/" in path:
+            return True, 200, {}
         if "/objects/" in path:
             self.r2_full.remove(path.split("/")[2])
             return True, 204, {}
@@ -37,11 +42,15 @@ class T(unittest.TestCase):
         cf = FakeCF(scripts=[{"id": "ts-game-data-api-pr42-api", "created_on": iso(1), "modified_on": iso(1)}],
                     d1=[{"name": "ts-game-data-api-pr42-db", "uuid": "u1", "created_at": iso(1)}],
                     r2=[{"name": "ts-game-data-api-pr42-files", "creation_date": iso(1)}],
-                    queues=[{"queue_name": "ts-game-data-api-pr42-refresh", "queue_id": "q1"}],
+                    queues=[{"queue_name": "ts-game-data-api-pr42-refresh", "queue_id": "q1", "consumers": [
+                        {"script": "ts-game-data-api-pr42-api", "type": "worker", "consumer_id": "c1"},
+                    ]}, {"queue_name": "game-data-api-staging-refresh", "queue_id": "staging", "consumers": [
+                        {"service": "game-data-api-staging", "consumer_id": "c2"},
+                    ]}],
                     kv=[{"title": "ts-game-data-api-pr42-kv", "id": "kv1"}])
         rc, out = run(cf, "--apply", prs={42: "merged"})
         self.assertEqual(rc, 0)
-        self.assertEqual(cf.deleted, ["workers/scripts/ts-game-data-api-pr42-api?force=true", "queues/q1",
+        self.assertEqual(cf.deleted, ["queues/q1/consumers/c1", "workers/scripts/ts-game-data-api-pr42-api?force=true", "queues/q1",
                                       "storage/kv/namespaces/kv1", "d1/database/u1", "r2/buckets/ts-game-data-api-pr42-files"])
     def test_open_recent_pr_kept(self):
         cf = FakeCF(scripts=[{"id": "ts-game-data-api-pr7-api", "created_on": iso(2), "modified_on": iso(1)}])

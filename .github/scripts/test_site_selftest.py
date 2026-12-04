@@ -11,22 +11,29 @@ import test_site_sweep as sweep
 from test_site_deploy import request
 
 
-def reachable(url):
+def probe(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "game-data-api-test-site-selftest/1.0"})
     try:
-        with urllib.request.urlopen(url, timeout=10) as response:
-            return response.read() == b"test-site ok"
-    except (OSError, urllib.error.URLError):
-        return False
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return response.status, response.read(64) == b"test-site ok"
+    except urllib.error.HTTPError as error:
+        return error.code, False
+    except OSError:
+        return None, False
 
 
 def wait_for(url, expected, consecutive=1):
     matches = 0
-    for _ in range(20):
-        matches = matches + 1 if reachable(url) == expected else 0
+    deadline = time.monotonic() + 240  # A workers.dev address can take a few minutes to propagate.
+    while True:
+        status, reachable = probe(url)
+        matched = status == 200 and reachable if expected else status == 404
+        matches = matches + 1 if matched else 0
         if matches >= consecutive:
             return
-        time.sleep(3)
-    raise RuntimeError(f"Unexpected reachability after polling {url}")
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Unexpected reachability at {url}: last HTTP status {status}")
+        time.sleep(5)
 
 
 def main():
