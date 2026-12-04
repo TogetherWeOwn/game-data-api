@@ -20,8 +20,8 @@ const keyOf = (title: string, date: number) => JSON.stringify([titleKey(title), 
 
 function matchAliases(
   app: number, rss: readonly FeedItem[], api: readonly FeedItem[],
-  existing: Awaited<ReturnType<typeof readMatches>>,
-): Map<string, FeedItem> {
+  existing: Awaited<ReturnType<typeof readMatches>>, removed: ReadonlySet<string>,
+): { matches: Map<string, FeedItem>; removedAliases: Alias[] } {
   const identities = new Map<string, Set<string>>();
   const byId = new Set<string>();
   const record = (key: string, event: string) => {
@@ -42,6 +42,7 @@ function matchAliases(
     byGid.set(item.id, (byGid.get(item.id) ?? 0) + 1);
   }
   const matches = new Map<string, FeedItem>();
+  const removedAliases: Alias[] = [];
   const ambiguous = new Set<string>();
   for (const item of api) {
     if (byGid.get(item.id) !== 1) continue;
@@ -49,6 +50,10 @@ function matchAliases(
     const prior = known.get(item.id);
     // An established alias cannot be reassigned by an edit or a duplicate title.
     if (prior && direct && prior !== direct) continue;
+    if (direct && removed.has(direct)) {
+      removedAliases.push({ gid: item.id, event: direct });
+      continue;
+    }
     const key = keyOf(item.title, item.publishedAt);
     const possible = identities.get(key);
     const unique = byKey.get(key) === 1 && possible?.size === 1 ? possible.values().next().value : undefined;
@@ -61,7 +66,7 @@ function matchAliases(
       matches.set(event, item);
     }
   }
-  return matches;
+  return { matches, removedAliases };
 }
 
 export async function hostReady(db: D1Database, host: Host, now: number): Promise<boolean> {
@@ -131,8 +136,7 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   const existing = apiItems.length ? await readMatches(db, app, rssItems, apiItems, canonicalApi) : knownRss;
   const current = new Map(existing.items.map(row => [row.event_id, row]));
   const removed = new Set(existing.removed);
-  const byEvent = matchAliases(app, rssItems, apiItems, existing);
-  const aliases: Alias[] = [];
+  const { matches: byEvent, removedAliases: aliases } = matchAliases(app, rssItems, apiItems, existing, removed);
   const restrictions: Restriction[] = [];
   const apiRights = new Map<string, Rights>();
   for (const [event, item] of byEvent) {
