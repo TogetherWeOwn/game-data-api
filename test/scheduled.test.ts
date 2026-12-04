@@ -1,18 +1,24 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import worker, { type WorkerEnv } from "../src/index";
 import { HOUR_MS } from "../src/prices/engine";
-import { migrate } from "./helpers";
+import { admin, migrate } from "./helpers";
 
 beforeAll(migrate);
 
-it("lets every hourly job finish when one fails, then reports the failure", async () => {
+it("reports one slow job and a separate failed job after all hourly jobs finish", async ({ onTestFinished }) => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  onTestFinished(() => { log.mockRestore(); });
+
   const sent: unknown[] = [];
-  // Sends settle a little later, so a handler that stopped waiting at the first failure would miss them.
-  const later = <T>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 20));
   const queue = {
-    send: async (body: unknown) => { await later(undefined); sent.push(body); },
-    sendBatch: async (batch: { body: unknown }[]) => { await later(undefined); sent.push(...batch.map((message) => message.body)); },
+    send: async (body: unknown) => { sent.push(body); },
+    sendBatch: async (batch: { body: { kind: string } }[]) => {
+      if (batch.some(({ body }) => body.kind === "global.hourly")) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      sent.push(...batch.map(({ body }) => body));
+    },
   } as unknown as Queue;
   const db = new Proxy(env.DB, {
     get(target, key) {
@@ -30,6 +36,33 @@ it("lets every hourly job finish when one fails, then reports the failure", asyn
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
   await expect(worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue } as WorkerEnv))
     .rejects.toThrow("scheduled jobs failed: signup_prune");
-  // The Global hourly message went out, carrying the hour it was queued for.
+
   expect(sent).toContainEqual({ kind: "global.hourly", hour: Math.floor(scheduledTime / HOUR_MS) * HOUR_MS });
+  expect(await (await admin("/v1/catalog/mappings/status")).json()).toEqual({
+    computed_at: new Date(scheduledTime).toISOString(), stores: [],
+  });
+
+  const summaries = log.mock.calls.map(([entry]) => entry).filter((entry) => entry?.event === "cron_summary");
+  expect(summaries).toHaveLength(1);
+  const [summary] = summaries;
+  expect(summary).toMatchObject({ scheduled_time: scheduledTime, build: env.BUILD_COMMIT });
+  expect(summary.jobs.map(({ name, outcome }: { name: string; outcome: string }) => [name, outcome])).toEqual([
+    ["prices", "fulfilled"],
+    ["price_freshness", "fulfilled"],
+    ["price_alerts", "fulfilled"],
+    ["catalog", "fulfilled"],
+    ["global", "fulfilled"],
+    ["igdb_dump", "fulfilled"],
+    ["signup_prune", "rejected"],
+    ["map_decisions", "fulfilled"],
+    ["mapping_status", "fulfilled"],
+    ["endpoint_status", "fulfilled"],
+    ["export_prune", "fulfilled"],
+  ]);
+  for (const { wall_ms } of summary.jobs) {
+    expect(wall_ms).toBeGreaterThanOrEqual(0);
+    expect(wall_ms).toBeLessThanOrEqual(summary.wall_ms);
+  }
+  expect(summary.jobs.find(({ name }: { name: string }) => name === "global").wall_ms).toBeGreaterThanOrEqual(90);
+  expect(JSON.stringify(summary)).not.toContain("prune failed");
 });

@@ -1,0 +1,112 @@
+import { ALL_REGIONS } from "../offers/stores";
+import { html, page } from "./html";
+
+function recipe(origin: string): string {
+  return `const origin = ${JSON.stringify(origin)};
+const supportedMarkets = ${JSON.stringify([...ALL_REGIONS].sort())};
+const key = process.env.GDA_KEY;
+const [marketList = "", ...inputs] = process.argv.slice(2);
+const markets = [...new Set(marketList.toLowerCase().split(","))];
+const products = [...new Set(inputs)];
+
+if (!key) throw new Error("Set GDA_KEY in your shell first.");
+if (markets.length > 5 || markets.some((market) => !supportedMarkets.includes(market))) {
+  throw new Error("Choose 1–5 comma-separated markets from: " + supportedMarkets.join(", "));
+}
+if (products.length < 1 || products.length > 5 ||
+    products.some((product) => !/^[a-z0-9]+:[^,\\s]+$/.test(product))) {
+  throw new Error("Pass 1–5 store:productId arguments without spaces or commas.");
+}
+
+let requests = 0;
+async function get(path, missingCode) {
+  requests++;
+  const response = await fetch(origin + path, {
+    headers: { Authorization: "Bearer " + key },
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  const body = await response.json().catch(() => null);
+  if (missingCode && response.status === 404 && body?.error?.code === missingCode) return null;
+  if (!response.ok || body === null) {
+    throw new Error("HTTP " + response.status + " " + (body?.error?.message ?? path) +
+      " (request " + response.headers.get("X-Request-Id") + ")");
+  }
+  return body;
+}
+
+const catalogIds = new Map();
+const byStore = new Map();
+for (const product of products) {
+  const separator = product.indexOf(":");
+  const store = product.slice(0, separator);
+  const id = product.slice(separator + 1);
+  const game = await get("/v1/games/external/" + store + "/" + encodeURIComponent(id), "game_not_found");
+  if (game) catalogIds.set(product, game.data.id);
+  if (!byStore.has(store)) byStore.set(store, []);
+  byStore.get(store).push(id);
+}
+
+const rows = [];
+for (const [store, ids] of byStore) {
+  const query = new URLSearchParams({ ids: ids.join(",") });
+  const batch = await get("/v1/prices/" + store + "?" + query);
+  for (const { productId, prices, error } of batch.items) {
+    const product = store + ":" + productId;
+    if (error && error !== "not_tracked") throw new Error(product + " " + error);
+    for (const market of markets) {
+      const observation = prices?.find((price) => price.region === market);
+      const money = observation?.price;
+      let result = "untracked";
+      if (observation?.status === "stale") result = "stale";
+      else if (observation?.status === "priced" && Number.isSafeInteger(money?.finalMinor)) result = "usable";
+      else if (observation) result = "null price";
+      rows.push({ product, market, catalogId: catalogIds.get(product) ?? "unmapped",
+        result, currency: money?.currency ?? "", finalMinor: money?.finalMinor ?? "",
+        exponent: money?.exponent ?? "", checkedAt: observation?.checkedAt ?? "" });
+    }
+  }
+}
+
+console.log("Mapped products: " + catalogIds.size + "/" + products.length);
+console.table(markets.map((market) => {
+  const ratio = (result) => rows.filter((row) => row.market === market && row.result === result).length +
+    "/" + products.length;
+  return { market, usable: ratio("usable"), stale: ratio("stale"), nullPrice: ratio("null price"),
+    untracked: ratio("untracked") };
+}));
+console.table(rows);
+console.log("Data requests: " + requests);
+`;
+}
+
+export function coveragePage(origin: string): Response {
+  return page({
+    title: "Check catalog and price coverage · Game Data API",
+    description: "Measure Game Data API coverage for your store product IDs and markets with a Free key.",
+    path: "/docs/coverage",
+  }, html`<h1>Check catalog and price coverage</h1>
+  <p class="lead">Use a Free key to see which of your store products map to the catalog and which have current prices in your target markets.</p>
+  <h2>Run a sample</h2>
+  <ol>
+    <li><a href="/signup">Get a Free key</a> and set <code>GDA_KEY</code> in your shell as shown in the <a href="/docs#quick-start">quick start</a>.</li>
+    <li>Copy the script below into <code>coverage.mjs</code>. Run it with Node.js 24 or later. Replace the sample IDs with up to five official store product IDs in <code>store:productId</code> form, and choose up to five API region codes.</li>
+  </ol>
+  <pre><code>node coverage.mjs us,gb steam:1245620 steam:105600</code></pre>
+  <p>The script makes one mapping request per distinct input and one price batch per distinct store, for at most 10 data requests. The batch returns all tracked regions and the script selects your markets. Check current Free limits on the <a href="/pricing">pricing page</a>.</p>
+  <figure>
+    <figcaption id="coverage-script">coverage.mjs</figcaption>
+    <pre role="region" aria-labelledby="coverage-script" tabindex="0"><code>${recipe(origin)}</code></pre>
+  </figure>
+  <h2>Read the report</h2>
+  <p><strong>Mapped products</strong> divides the number of submitted store IDs with a catalog match by the number of distinct submitted store IDs. Multiple store IDs can map to the same catalog game. The price check uses the exact products you submitted, including unmapped ones.</p>
+  <p>Each market uses the same denominator of distinct submitted products. Every product in that market falls into one of these categories.</p>
+  <dl>
+    <dt>Usable</dt><dd>A current amount, including zero. The report keeps <code>finalMinor</code>, <code>exponent</code> and <code>currency</code> together. Divide the amount by 10 to the power of the exponent and compare only within a currency.</dd>
+    <dt>Stale</dt><dd>The API marked the observation stale and withheld the amount. Use <code>checkedAt</code> to see when it was last confirmed.</dd>
+    <dt>Null price</dt><dd>A tracked observation has no usable amount, for example when the store marks the product unavailable.</dd>
+    <dt>Untracked</dt><dd>The price batch returned no observation for that product in that market. This includes markets the store does not cover.</dd>
+  </dl>
+  <p>Invalid IDs, auth failures, rate limits and other unexpected errors stop the script so they cannot appear as coverage gaps.</p>
+  <p>API reference for <a href="/docs#get-v1-games-external-provider-externalid">external-ID lookup</a> and <a href="/docs#get-v1-prices-store">store price batches</a>.</p>`);
+}

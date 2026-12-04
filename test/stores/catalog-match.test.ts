@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { snapshotMappingStatus } from "../../src/catalog/mapstatus";
 import { importIgdbGames, resolveExternalGameId } from "../../src/catalog/repository";
 import { linkResellerProducts } from "../../src/catalog/resellerlinks";
 import { linkStoreProducts, storeProductsFromOffers } from "../../src/catalog/storelinks";
@@ -135,6 +136,8 @@ describe("listing links with the review list", () => {
 
 describe("mapping admin routes", () => {
   it("reports per-store coverage of priced products and the review list with candidate names", async () => {
+    const statusPath = "/v1/catalog/mappings/status";
+    expect(await (await admin(statusPath)).json()).toEqual({ computed_at: null, stores: [] });
     const priced = (store: string, productId: string, region: string) => env.DB.prepare(
       `INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
          state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
@@ -145,9 +148,21 @@ describe("mapping admin routes", () => {
       priced("fortuna", "unknown", "us"),
     ]);
 
-    const status = await (await admin("/v1/catalog/mappings/status")).json<{ stores: unknown[] }>();
-    expect(status.stores).toContainEqual({ store: "fortuna", priced: 3, mapped: 2, mappedPercent: 66.7, reviewPending: 0 });
-    expect(status.stores).toContainEqual({ store: "fanatical", priced: 0, mapped: 0, mappedPercent: null, reviewPending: 1 });
+    // A one-row page boundary falls inside chaser's two regions.
+    await snapshotMappingStatus(env, t0, 1);
+    const status = await (await admin(statusPath)).json<{ computed_at: string; stores: unknown[] }>();
+    expect(status).toEqual({ computed_at: new Date(t0).toISOString(), stores: [
+      { store: "fortuna", priced: 3, mapped: 2, mappedPercent: 66.7, reviewPending: 0 },
+      { store: "fanatical", priced: 0, mapped: 0, mappedPercent: null, reviewPending: 1 },
+    ] });
+    await env.DB.prepare("DELETE FROM price_current WHERE product_id = 'unknown'").run();
+    expect(await (await admin(statusPath)).json()).toEqual(status);
+    await snapshotMappingStatus(env, t0 + 1);
+    await snapshotMappingStatus(env, t0);
+    expect(await (await admin(statusPath)).json()).toEqual({ computed_at: new Date(t0 + 1).toISOString(), stores: [
+      { store: "fortuna", priced: 2, mapped: 2, mappedPercent: 100, reviewPending: 0 },
+      { store: "fanatical", priced: 0, mapped: 0, mappedPercent: null, reviewPending: 1 },
+    ] });
 
     const review = await (await admin("/v1/catalog/mappings/review/fanatical")).json<{ data: unknown[]; next: string | null }>();
     expect(review).toEqual({

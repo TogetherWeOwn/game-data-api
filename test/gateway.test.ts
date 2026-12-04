@@ -17,7 +17,7 @@ interface DataPoint {
 }
 
 /** Worker env whose D1 and Analytics Engine record what the request did. */
-function instrumentedEnv() {
+function instrumentedEnv(beforePrepare?: (sql: string) => void) {
   const statements: string[] = [];
   const points: DataPoint[] = [];
   const sessions: { constraint: string; statements: string[] }[] = [];
@@ -28,6 +28,7 @@ function instrumentedEnv() {
           return (sql: string) => {
             statements.push(sql);
             sessionStatements?.push(sql);
+            beforePrepare?.(sql);
             return (target as D1Database).prepare(sql);
           };
         }
@@ -177,6 +178,26 @@ describe("authentication", () => {
     const response = await call("/v1/account", { key: account.key });
     expect(response.status).toBe(403);
     expect(await errorCode(response)).toBe("account_suspended");
+  });
+});
+
+describe("D1 contention", () => {
+  it.each([
+    ["D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.", 503, "temporarily_unavailable"],
+    ["D1_ERROR: D1 DB is overloaded. Too many requests queued.", 503, "temporarily_unavailable"],
+    ["D1_ERROR: D1 DB is overloaded. Requests queued for too long.", 503, "temporarily_unavailable"],
+    ["D1_ERROR: database is locked: SQLITE_BUSY", 503, "temporarily_unavailable"],
+    ["D1_ERROR: no such table: game_external_ids", 500, "internal_error"],
+    ["Service is overloaded", 500, "internal_error"],
+  ] as const)("returns the right status for %s on an external lookup", async (message, status, code) => {
+    const { key } = await createAccount();
+    const probe = instrumentedEnv((sql) => {
+      if (sql.includes("FROM game_external_ids")) throw new Error(message);
+    });
+    const response = await probe.fetch("/v1/games/external/steam/620", { key });
+    expect(response.status).toBe(status);
+    expect(response.headers.get("Retry-After")).toBe(status === 503 ? "5" : null);
+    expect(await response.json()).toMatchObject({ error: { code, referenceId: response.headers.get("X-Request-Id") } });
   });
 });
 
