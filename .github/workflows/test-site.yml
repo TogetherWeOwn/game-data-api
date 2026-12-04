@@ -29,12 +29,19 @@ concurrency:
   queue: max
 
 jobs:
-  build:
+  deploy:
     if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      sha: ${{ steps.source.outputs.sha }}
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    env:
+      SITE_KEY: ${{ inputs.key }}
     steps:
       - name: Resolve approved source
         id: source
@@ -63,7 +70,26 @@ jobs:
                   echo "::error::PR #$PR must have that exact head in this repository and target main"
                   exit 1
                 }
+            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/test-site-build.yml/runs" \
+              -f event=pull_request -f status=success -f head_sha="$REQUESTED_SHA" \
+              -f exclude_pull_requests=true -F per_page=20)"
+            artifact=''
+            while IFS= read -r run_id; do
+              artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" |
+                jq -r --arg name "test-site-pr$PR" '
+                  [.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] |
+                  first | .id // empty')"
+              if [[ -n "$artifact" ]]; then break; fi
+            done < <(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" '
+              .workflow_runs[] | select(.event == "pull_request" and .head_repository.full_name == $repo
+              and .head_sha == $sha and .conclusion == "success") | .id' <<< "$runs")
+            [[ "$artifact" =~ ^[0-9]+$ ]] || {
+              echo "::error::No Test site build artifact for PR #$PR at $REQUESTED_SHA. Apply the test-site label and wait for its build."
+              exit 1
+            }
+            echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
             echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
+            echo "Using test-site build $run_id, artifact $artifact, for PR #$PR at $REQUESTED_SHA"
           else
             [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]] || {
               echo '::error::A row without a PR uses the workflow main SHA'
@@ -73,64 +99,41 @@ jobs:
           fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          path: policy
-          persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ steps.source.outputs.sha }}
-          path: source
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Build without staging credentials
-        working-directory: source
-        run: bash ../policy/.github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: test-site-bundle
-          path: ${{ runner.temp }}/test-site-bundle
-          if-no-files-found: error
-          retention-days: 1
-
-  deploy:
-    if: github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment:
-      name: staging
-      deployment: false
-    env:
-      SITE_KEY: ${{ inputs.key }}
-      SITE_SHA: ${{ needs.build.outputs.sha }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: npm ci
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: test-site-bundle
-          path: ${{ runner.temp }}/test-site-bundle
+      - run: npm ci --ignore-scripts
+      - name: Build the selected main commit
+        if: steps.source.outputs.artifact == ''
+        run: bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
+      - name: Fetch and validate the PR build artifact
+        if: steps.source.outputs.artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.source.outputs.artifact }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/test-site.zip"
+          python3 -B .github/scripts/test_site_bundle.py "$RUNNER_TEMP/test-site.zip" "$RUNNER_TEMP/test-site-bundle"
       - name: Apply migrations and deploy the isolated Worker
         id: deploy
         env:
+          SITE_SHA: ${{ steps.source.outputs.sha }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: bash .github/scripts/test-site-deploy.sh "$SITE_KEY" "$SITE_SHA" "$RUNNER_TEMP/test-site-bundle"
       - name: Verify the exact head on workers.dev
         env:
           SITE_URL: ${{ steps.deploy.outputs.url }}
+          SITE_SHA: ${{ steps.source.outputs.sha }}
         run: bash .github/scripts/test-site-smoke.sh "$SITE_URL" "$SITE_SHA"
       - name: Delete the site after the proof
         if: always() && inputs.cleanup_after_smoke && steps.deploy.outputs.url != ''
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: python3 .github/scripts/test_site_sweep.py --project game-data-api --apply --only "ts-game-data-api-$SITE_KEY" --delete
 
   delete:

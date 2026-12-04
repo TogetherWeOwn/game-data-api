@@ -63,7 +63,9 @@ Each GitHub environment (`staging`, `production`) holds the `CLOUDFLARE_ACCOUNT_
 
 ### Pull request test sites
 
-Run **Test site** from `main` in Actions with `operation=deploy`, `key=pr<N>` and the full PR head SHA. For a row, use a lowercase alphanumeric slug of up to 38 characters and optionally give the PR number and SHA. A row without a PR uses the workflow's `main` commit. The deploy job uses the protected staging credentials to provision resources. It derives separate signing secrets for each site's Worker from the staging signing seed. Shared staging credentials stay in the deploy job.
+Add the `test-site` label to an eligible same-repository PR and wait for **Test site build** to pass. Run **Test site** from `main` in Actions with `operation=deploy`, `key=pr<N>` and the full PR head SHA. The label builds each new PR head. To rebuild an expired artifact, remove and reapply the label. For a row, use a lowercase alphanumeric slug of up to 38 characters and optionally give the PR number and SHA. A row without a PR uses the workflow's `main` commit.
+
+The PR build runs in the pull-request workflow. The deploy workflow validates its artifact against the requested PR head and accepts only Worker JavaScript and migration SQL. The deploy job uses the protected staging credentials to provision resources and derives separate signing secrets for each site's Worker. Shared staging credentials stay in the deploy job.
 
 The deploy step reports the `*.workers.dev` URL and checks the requested SHA, D1 health, OpenAPI and authentication. The site has its own Worker, D1, R2, queue, KV and Durable Objects. D1 starts with the PR's migrations and a synthetic account. Obtain a test API key through the site's signup flow using a fixture address such as `tester@example.invalid`. The lane runs without scheduled refresh, Workers AI, Analytics Engine, or Checkout.
 
