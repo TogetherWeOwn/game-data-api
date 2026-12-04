@@ -381,7 +381,7 @@ export function openApiDocument() {
           { type: "object", required: ["key"], properties: { key: ref("ApiKey") } },
           { parameters: [keyIdParam] },
           "200",
-          { ...conflict("`key_revoked`"), ...notFound },
+          { ...conflict("`key_revoked`, `key_revoke_conflict`"), ...notFound },
         ),
       },
       "/v1/billing/checkout": {

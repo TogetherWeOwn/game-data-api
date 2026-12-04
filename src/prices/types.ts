@@ -153,7 +153,7 @@ interface AdapterBase {
    */
   readsDirectly?(entry: PlanEntry): boolean;
   /**
-   * Home-line stores: how long after it was planned a lost follow-up page may be re-issued
+   * Home-line stores: how long after its sweep started a lost follow-up page may be re-issued
    * (default 24 h). Shorter where entries carry a short-lived store credential.
    */
   followupReissueMs?: number;

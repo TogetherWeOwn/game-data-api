@@ -114,6 +114,7 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(true, "", blocked, hosts)).toEqual({ answer: { status: 429, body: "" }, problem: null });
     // No document: an error's diagnostics never become the store's status.
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 tried=home- :: home: error: Boom: upstream said HTTP 404", hosts)).toEqual({ answer: null, problem: "no_answer" });
+    expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 tried=home- final=https://www.nuuvem.com/x :: home: error: Boom: upstream said HTTP 404", hosts)).toEqual({ answer: null, problem: "no_answer" });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: blocked (HTTP 429)", hosts)).toEqual({ answer: null, problem: "no_answer" });
     expect(storeAnswer(true, "", "[page-read] FAILED tier=- status=0 :: home: error: TimeoutError", hosts)).toEqual({ answer: null, problem: "no_answer" });
   });

@@ -1,5 +1,5 @@
 import { HttpError } from "./http";
-import { MAX_LEASE, type AccountLimiter, type AccountState, type DenyCode, type Grant, type KeyHint } from "./limiter";
+import { MAX_LEASE, type AccountLimiter, type AccountState, type DenyCode, type Grant, type KeyHint, type ReturnedUnits } from "./limiter";
 
 /**
  * Per-isolate admission: spends units from a lease taken from the account's limiter.
@@ -133,13 +133,15 @@ export class Admission {
     const units = lease.units;
     lease.units = 0;
     lease.leftover = units;
-    lease.returning = this.limiter(lease.accountId)
-      .returnUnits(lease.keyId, { leaseId: lease.leaseId, units })
-      .catch(() => {
-        // The units stay counted; the limiter errs against over-serving.
-        console.error({ code: "lease_return_failed" });
-      });
+    lease.returning = this.returnUnused(this.limiter(lease.accountId), lease.keyId, { leaseId: lease.leaseId, units });
     return lease.returning;
+  }
+
+  private returnUnused(stub: ReturnType<LimiterLookup>, keyId: string, returned: ReturnedUnits): Promise<void> {
+    return stub.returnUnits(keyId, returned).catch(() => {
+      // The units stay counted; the limiter errs against over-serving.
+      console.error({ code: "lease_return_failed" });
+    });
   }
 
   private refill(input: AdmissionInput, previous: Lease | undefined, now: number, defer?: Defer): Promise<void> {
@@ -192,7 +194,13 @@ export class Admission {
         this.trim(defer);
         if (defer && grant.granted > 0) defer(this.returnOnExpiry(input, lease));
       } catch (error) {
-        this.leases.delete(input.keyId);
+        if (this.leases.get(input.keyId) === placeholder) this.leases.delete(input.keyId);
+        if (returned) {
+          // A refill can fail before or after accepting the return. The limiter credits each lease once.
+          const recovery = this.returnUnused(stub, input.keyId, returned);
+          if (defer) defer(recovery);
+          else await recovery;
+        }
         throw error;
       }
     })();

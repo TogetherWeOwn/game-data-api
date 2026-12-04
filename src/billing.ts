@@ -77,17 +77,23 @@ async function stripeRequest(
 ): Promise<Record<string, unknown>> {
   const mode = requireMode(config);
   const secretKey = config.secretKey as string;
-  const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Idempotency-Key": idempotencyKey,
-    },
-    body: new URLSearchParams(form),
-  });
-  const body = (await response.json()) as Record<string, unknown>;
-  if (!response.ok) {
+  let body: Record<string, unknown> | null;
+  try {
+    const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: new URLSearchParams(form),
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+    body = response.ok ? (await response.json()) as Record<string, unknown> : null;
+  } catch {
+    throw new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new HttpError(502, "billing_upstream_error", "The payment provider rejected the request");
   }
   if (body.livemode !== (mode === "live")) {

@@ -66,6 +66,28 @@ describe("Admission (per-isolate leases)", () => {
     expect(await used()).toBe(65 + (refill.want - 1));
   });
 
+  it.each([false, true])("returns leftovers when a refill fails (limiter received the refill: %s)", async (received) => {
+    const { stub, input, used, advance } = await setup();
+    let now = T0;
+    let refillGrant = 0;
+    const admission = new Admission(() => ({
+      acquire: async (request: AcquireRequest) => {
+        if (!request.returned) return stub.acquire(request);
+        if (received) refillGrant = (await stub.acquire(request)).granted;
+        throw new Error("refill failed");
+      },
+      returnUnits: (keyId: string, returned: ReturnedUnits) => stub.returnUnits(keyId, returned),
+    }) as never, { clock: () => now });
+
+    await admission.admit(input);
+    await admission.admit(input);
+    expect(await used()).toBe(3);
+
+    now = advance(11_000);
+    await expect(admission.admit(input)).rejects.toThrow("refill failed");
+    expect(await used()).toBe(2 + refillGrant);
+  });
+
   it("returns leftovers at lease expiry through the deferred task", async () => {
     const { isolate, input, returns, used, advance } = await setup();
     const deferred: Promise<unknown>[] = [];
