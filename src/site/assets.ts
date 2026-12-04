@@ -49,6 +49,11 @@ pre, code { font-family: var(--mono); font-size: 0.9em; }
 pre { background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.9rem 1rem; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.plan-comparison { overflow-x: auto; margin-block: 1rem; }
+.plan-comparison caption { text-align: left; font-weight: 700; }
+.plan-comparison table { border-collapse: separate; border-spacing: 0; }
+.plan-comparison th { min-inline-size: 8rem; }
+.plan-comparison tr > :first-child { position: sticky; inset-inline-start: 0; background: var(--bg); }
 .status-table { overflow: auto; max-block-size: 32rem; margin-block: 1rem; }
 .status-table caption { text-align: left; color: var(--muted); }
 .status-table table { border-collapse: separate; border-spacing: 0; }
