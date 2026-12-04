@@ -1,4 +1,4 @@
-import { HttpError } from "../http";
+import { HttpError, json } from "../http";
 import { isIgdbImageId } from "../images/model";
 import { createImageUrlSigner, type ImageUrlSigner } from "../images/signing";
 import { sha256Hex } from "../keys";
@@ -6,6 +6,7 @@ import { cachedRead } from "../read-cache";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution, igdbGameUrl } from "./attribution";
 import { isProvider, normalizeExternalId, searchName } from "./model";
+import { getProductRelationships } from "./relationships";
 import { getGame, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
 const storeAttribution = {
@@ -113,6 +114,17 @@ async function search(c: RouteContext): Promise<Response> {
 
 export const catalogRoutes: Route[] = [
   { method: "GET", pattern: "/v1/games", auth: "key", replicaRead: true, entitlement: "display", handler: search },
+  {
+    method: "GET", pattern: "/v1/games/:id/relationships", auth: "key", replicaRead: true,
+    entitlement: "product_relationships",
+    handler: async (c) => {
+      const id = c.params.id.toLowerCase();
+      if (!isGameId(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
+      const data = await getProductRelationships(c.db, id);
+      if (!data) throw new HttpError(404, "game_not_found", "Game not found");
+      return json({ data });
+    },
+  },
   {
     method: "GET", pattern: "/v1/games/:id", auth: "key", replicaRead: true,
     handler: async (c) => {

@@ -134,11 +134,14 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | Request | Result |
 | --- | --- |
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
+| `GET /v1/games/{id}/relationships` | Starter+. Official product IDs and attributed DLC, edition and bundle relationships for the base game. |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
 | `GET /v1/games/external/{provider}/{externalId}` | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
 Each provider maps to an array of strings so a game can have several app or product IDs. Stores IGDB has no IDs for link their products from their own listings: an ID the store lists (Steam app ID, IGDB ID) decides; otherwise the title, then the title without marks and store tags, then without its edition (an edition maps to its game; add-ons never do). When several games share the name, only one on the store's platform is taken; anything still ambiguous is left unmapped and listed for review. Each hour, while undecided review rows exist, a queue job asks a Workers AI decision model (Clef, at most 40 rows per run) to pick among a row's candidates; a pick with probability of at least 0.9 is applied, everything else stays on the review list. A decision is dropped when the product's title or candidates change. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
+
+For product relationships, look up the base game by its store ID, then pass the returned ID to `/v1/games/{id}/relationships`. Initial coverage is Cyberpunk 2077 on Steam (app `1091500`) and Xbox (product `BX3M8L83BBRW`). Each edge includes its official store link, observation market and check date. An empty list means no verified edges are available for the game. [Product relationships and source evidence](docs/product-relationships.md)
 
 The internal `display` entitlement allows title search and `?view=display` on lookups. Free and paid plans receive ID mappings with IGDB attribution. A cross-store mapping can include the `igdb` identifier alongside store IDs. When a game's IGDB page is known, the game response includes `igdb_url` for the “View on IGDB.com” link. IDs: [IGDB.com](https://www.igdb.com).
 

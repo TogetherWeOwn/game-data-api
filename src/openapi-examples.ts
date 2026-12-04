@@ -5,6 +5,7 @@ import { PLANS } from "./plans";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
+const relationshipGameId = "437c448b-52ee-4ed1-8c08-eac3d87c2384";
 const keyId = "abcdefghijklmnop";
 const at = "2026-12-01T12:00:00.000Z";
 const reset = "2027-01-01T00:00:00.000Z";
@@ -132,6 +133,16 @@ const examples: Record<string, Example> = {
     errors: [["invalid_request", "cursor must be a positive delivery cursor"]],
   },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
+  "GET /v1/games/{id}/relationships": {
+    operationId: "getGameProductRelationships", params: { id: relationshipGameId },
+    response: { data: { game_id: relationshipGameId, relationships: [{
+      store: "steam", relation: "dlc_for",
+      subject: { namespace: "app", id: "2138330", kind: "dlc" },
+      object: { namespace: "app", id: "1091500", kind: "base_game" },
+      source_url: "https://store.steampowered.com/app/2138330/", source_market: "US", checked_on: "2026-12-04",
+    }] } },
+    errors: [badGame, noGame, ["entitlement_required", "This route needs the 'product_relationships' entitlement on your plan", "/docs#data"]],
+  },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
   "GET /v1/games/external/{provider}/{externalId}": {
     operationId: "getGameByExternalId", params: { provider: store, externalId: productId }, response: game,
