@@ -6,6 +6,7 @@ import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { subscriptionOpenApiPaths } from "./subscriptions/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
+import { gameNewsOperation, gameNewsResponse, newsTakedownOpenApiPaths } from "./news/openapi";
 import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
 import { addOpenApiExamples } from "./openapi-examples";
@@ -288,7 +289,7 @@ const managementUnavailable = {
 const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "200", more = {}) =>
   keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
-export function openApiDocument(publicStatus = true) {
+export function openApiDocument(publicStatus = true, newsPaidRead = true) {
   const document = {
     openapi: "3.1.0",
     info: {
@@ -544,6 +545,10 @@ export function openApiDocument(publicStatus = true) {
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
+      ...newsTakedownOpenApiPaths(adminOp),
+      ...(newsPaidRead ? {
+        "/v1/games/{id}/news": { get: keyOp("Official update history", gameNewsResponse, gameNewsOperation) },
+      } : {}),
       "/v1/img/{size}/{image_id}": {
         get: {
           summary: "Get a mirrored IGDB image using a signed catalog URL",

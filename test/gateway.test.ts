@@ -906,7 +906,7 @@ describe("routing and OpenAPI", () => {
     const document = (await response.json()) as ReturnType<typeof openApiDocument>;
     expect(document.openapi).toBe("3.1.0");
     const documented = Object.entries(document.paths).flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`)).sort();
-    const served = router.routes.filter((r) => r.pattern !== "/mcp")
+    const served = router.routes.filter((r) => r.pattern !== "/mcp" && (r.auth !== "key" || r.enabled?.(env) !== false))
       .map((r) => `${r.method} ${r.pattern.replace(/:(\w+)/g, "{$1}")}`).sort();
     expect(documented).toEqual(served);
   });

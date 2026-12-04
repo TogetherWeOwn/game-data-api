@@ -1,6 +1,6 @@
 import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
 import { billingManagementAvailable } from "../billing-portal";
-import { statusEnabled } from "../env";
+import { newsPaidReadEnabled, statusEnabled } from "../env";
 import { HttpError } from "../http";
 import { openApiDocument } from "../openapi";
 import type { BaseContext, Route } from "../routes";
@@ -39,7 +39,7 @@ const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Respo
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
   get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env), c.url.searchParams.get("upgrade"))),
-  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
+  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
   get("/sitemap.xml", (c) => {
     if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");
     return sitemapResponse();

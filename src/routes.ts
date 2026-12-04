@@ -44,6 +44,8 @@ export type Route =
       entitlement?: Entitlement;
       /** Customer guidance when the route's entitlement is missing. */
       entitlementDenial?: { message: string; help: string };
+      /** An unset or disabled feature switch leaves the route unavailable. */
+      enabled?: (env: WorkerEnv) => boolean;
       /** Only for handlers whose D1 queries read catalog, price or rank data. */
       replicaRead?: true;
       /**
@@ -323,6 +325,7 @@ export class Router {
     for (const { route, regex, names } of this.compiled) {
       const match = regex.exec(url.pathname);
       if (!match) continue;
+      if (route.auth === "key" && route.enabled && !route.enabled(env)) continue;
       if (route.method !== request.method) {
         allowed.push(route.method);
         continue;
