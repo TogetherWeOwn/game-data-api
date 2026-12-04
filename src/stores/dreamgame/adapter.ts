@@ -77,7 +77,7 @@ export const dreamgameAdapter: ListingAdapter = {
   canary: dreamgameCanary,
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game" || meta.title === undefined) return { productId };
-    return { productId, title: meta.title, exactTitle: true };
+    if (meta.kind !== "game" && meta.kind !== "edition" || meta.title === undefined) return { productId };
+    return { productId, title: meta.title, exactTitle: true, edition: meta.edition };
   },
 };

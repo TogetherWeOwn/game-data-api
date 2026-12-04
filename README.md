@@ -48,6 +48,8 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 | `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
 | `GET /v1/prices/steam?ids=620,730,…[&region=us]` | Batch lookup: up to 100 distinct appids per call (duplicates dropped), each item the `/v1/prices/steam/{appid}` body, in request order. Untracked or malformed ids are items with `prices: null` and `error: "not_tracked"` / `"invalid_product_id"`, not a failed call. One D1 round trip, and one metered unit per call (not weighted by id count). |
 | `GET /v1/prices/status[?days=7]` | Store calls, products checked, changes and D1 rows written per day; route health; freshness per region; each store's canary (runs, streak, gate, last failure text). |
+| `GET /v1/catalog/mappings/status` | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token. |
+| `GET /v1/catalog/mappings/review/:store[?after=]` | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token. |
 
 `GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
 
@@ -74,7 +76,7 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | `GET /v1/games/external/{provider}/{externalId}` | Lookup by `steam`, `gog`, `epic`, `xbox`, `psn` or `eshop`. Direct `igdb` lookup requires the `display` entitlement. |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
-Each provider maps to an array of strings so a game can have several app or product IDs. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
+Each provider maps to an array of strings so a game can have several app or product IDs. Stores IGDB has no IDs for link their products from their own listings: an ID the store lists (Steam app ID, IGDB ID) decides; otherwise the title, then the title without marks and store tags, then without its edition (an edition maps to its game; add-ons never do). When several games share the name, only one on the store's platform is taken; anything still ambiguous is left unmapped and listed for review. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
 
 The internal `display` entitlement allows title search and `?view=display` on lookups. Free and paid plans receive ID mappings only. Each mapping can include the `igdb` identifier as a cross-reference. IDs: [IGDB.com](https://www.igdb.com).
 

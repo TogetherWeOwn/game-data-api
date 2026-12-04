@@ -68,7 +68,7 @@ export const indieGalaAdapter: ListingAdapter = {
   // The feed lists no Steam app id: a full product's title is the hint; an add-on is judged unmatched.
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game") return { productId };
-    return meta.title === undefined ? null : { productId, title: meta.title };
+    if (meta.kind !== "game" && meta.kind !== "edition") return { productId };
+    return meta.title === undefined ? null : { productId, title: meta.title, edition: meta.edition };
   },
 };

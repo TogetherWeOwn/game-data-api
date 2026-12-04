@@ -1,4 +1,5 @@
 import type { Offer } from "../prices/types";
+import { listedStatement, resolveCatalogMatches, reviewStatements, storePlatform, type ListedReview } from "../stores/catalog-map";
 import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } from "./model";
 
 /**
@@ -8,8 +9,10 @@ import { normalizeExternalId, searchName, titleSlug, type StoreLinkedProvider } 
  *   normalised name, or
  * - the store names its base game (`parentSlug`, an edition's parent) and that slug is a
  *   catalog slug whose game's name no other live game shares.
- * A name shared by two live catalog games links nothing by name. Anything else stays unlinked
- * rather than guessed. Links point at the slug's own game; catalog reads follow merges, so a
+ * A name shared by two live catalog games links nothing by name. A product neither matches is
+ * judged by its title alone (resolveCatalogMatches, names only): cleaned of marks and store tags,
+ * then without its edition, and a name several games share by the one on the store's platform;
+ * what stays ambiguous goes on the review list. Anything else stays unlinked rather than guessed. Links point at the slug's own game; catalog reads follow merges, so a
  * merge or unmerge needs no rewrite. An unchanged listing writes no rows.
  */
 export interface StoreProduct {
@@ -17,17 +20,20 @@ export interface StoreProduct {
   title?: string;
   slug?: string;
   parentSlug?: string;
+  /** The store's edition name, for an edition. */
+  edition?: string;
 }
 
 /**
- * The games among a listing's offers, with the catalog hints the store gave. DLC, bundles and
- * software are not linked: a cross-store game id must name the game itself.
+ * The games and editions among a listing's offers, with the catalog hints the store gave. DLC, bundles and
+ * software are not linked: a cross-store game id must name the game itself (an edition names its
+ * game).
  */
 export function storeProductsFromOffers(offers: readonly Offer[]): StoreProduct[] {
   return offers.flatMap((offer) => {
     const meta = offer.meta as (Offer["meta"] & { parentSlug?: string }) | undefined;
-    if (meta?.kind !== "game") return [];
-    return [{ productId: offer.productId, title: meta.title, slug: meta.slug, parentSlug: meta.parentSlug }];
+    if (meta?.kind !== "game" && meta?.kind !== "edition") return [];
+    return [{ productId: offer.productId, title: meta.title, slug: meta.slug, parentSlug: meta.parentSlug, edition: meta.edition }];
   });
 }
 
@@ -77,12 +83,14 @@ export async function linkStoreProducts(
   db: D1Database,
   provider: StoreLinkedProvider,
   products: readonly StoreProduct[],
+  /** When the listing these products came from was read. */
+  at: number = Date.now(),
 ): Promise<LinkOutcome> {
   const outcome: LinkOutcome = { linked: 0, written: 0, unmatched: 0, unlinked: 0 };
   for (let start = 0; start < products.length; start += CHUNK) {
     const chunk = products.slice(start, start + CHUNK).filter((product) => normalizeExternalId(provider, product.productId) !== null);
     const slugs = [...new Set(chunk.flatMap((product) => candidates(product).map((candidate) => candidate.slug)))];
-    const [games, existing] = await db.batch<SlugGame | { external_id: string; game_id: string }>([
+    const [games, existing, listed] = await db.batch<SlugGame | { external_id: string; game_id: string } | ListedReview>([
       db.prepare(`
         SELECT s.slug, s.game_id, g.search_name,
           (SELECT COUNT(*) FROM games AS other WHERE other.search_name = g.search_name AND other.merged_into IS NULL) AS same_name
@@ -93,14 +101,26 @@ export async function linkStoreProducts(
         SELECT external_id, game_id FROM game_external_ids
         WHERE provider = ? AND external_id IN (SELECT value FROM json_each(?))
       `).bind(provider, JSON.stringify(chunk.map((product) => product.productId))),
+      listedStatement(db, provider, chunk.map((product) => product.productId)),
     ]);
     const bySlug = new Map((games.results as SlugGame[]).map((row) => [row.slug, row]));
     const current = new Map((existing.results as { external_id: string; game_id: string }[]).map((row) => [row.external_id, row.game_id]));
 
+    const bySlugGame = new Map(chunk.map((product) => [product.productId, matchProduct(product, bySlug)]));
+    const byTitle = await resolveCatalogMatches(
+      db,
+      chunk.flatMap((product) => bySlugGame.get(product.productId) === null && product.title
+        ? [{ productId: product.productId, title: product.title, edition: product.edition, exactTitle: true }]
+        : []),
+      storePlatform(provider),
+    );
+    const review = reviewStatements(db, provider, chunk.map((product) => product.productId), byTitle.ambiguous, () => at, listed.results as ListedReview[]);
+    if (review.length > 0) await db.batch(review);
+
     const writes: { external_id: string; game_id: string }[] = [];
     const unlinks: string[] = [];
     for (const product of chunk) {
-      const gameId = matchProduct(product, bySlug);
+      const gameId = bySlugGame.get(product.productId) ?? byTitle.mapped.get(product.productId)?.gameId ?? null;
       if (gameId === null) {
         outcome.unmatched += 1;
         // A product that no longer matches (its name became ambiguous, or its slug moved) loses

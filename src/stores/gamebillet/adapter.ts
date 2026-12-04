@@ -125,10 +125,11 @@ export const gamebilletAdapter: ListingAdapter = {
   parseDetail: parseGamebilletProduct,
   listingIsSignalOnly: true,
   detailsPerPage: GAMEBILLET_DETAILS_PER_PAGE,
-  // Titles are the only evidence: games link by exact title; add-ons, bundles and editions never link.
+  // Titles are the only evidence: games and editions link by exact title (an edition, failing that,
+  // to its base game); add-ons and bundles never link.
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game" || meta.title === undefined) return { productId };
-    return { productId, title: meta.title, exactTitle: true };
+    if (meta.kind !== "game" && meta.kind !== "edition" || meta.title === undefined) return { productId };
+    return { productId, title: meta.title, exactTitle: true, edition: meta.edition };
   },
 };

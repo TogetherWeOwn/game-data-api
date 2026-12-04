@@ -1,3 +1,4 @@
+import { titleHint } from "../catalog-map";
 // PRICE-BNET as a GAME-PRICE-CORE ListingAdapter. Wraps the pure plan/parse
 // modules; the engine owns fetching, change detection, storage and back-off.
 //
@@ -114,6 +115,8 @@ export const bnetAdapter: ListingAdapter = {
   /** Small catalog: the full sweep is the HOT sweep, every 4 h (row PRICE-BNET). */
   sweepEveryMs: 4 * HOUR_MS,
   canary: bnetCanary,
+  // Titles are the only evidence (src/stores/catalog-map.ts).
+  catalogHint: titleHint,
 
   /** Full sweep: the shop home lists every game family (~25); each family
    * page is a complete, unpaged listing; multi-product cards (currency tiers,

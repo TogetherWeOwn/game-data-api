@@ -1,3 +1,4 @@
+import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
 import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
@@ -579,6 +580,7 @@ export const routes: Route[] = [
   ...portalRoutes({ syncLimiter }),
   ...catalogRoutes,
   ...offerRoutes,
+  ...mappingRoutes,
   ...globalRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },

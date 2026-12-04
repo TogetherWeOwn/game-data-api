@@ -137,7 +137,7 @@ export const wingamestoreAdapter: ListingAdapter = {
   // Titles are the only evidence: games link by exact title; add-ons and bundles never link.
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game" || meta.title === undefined) return { productId };
-    return { productId, title: meta.title, exactTitle: true };
+    if (meta.kind !== "game" && meta.kind !== "edition" || meta.title === undefined) return { productId };
+    return { productId, title: meta.title, exactTitle: true, edition: meta.edition };
   },
 };

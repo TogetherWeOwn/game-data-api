@@ -1,3 +1,4 @@
+import { titleHint } from "../catalog-map";
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region } from "../../prices/types";
 import { parseEaGameDetail, parseEaListing } from "./parse";
 import {
@@ -118,6 +119,8 @@ export function createEaAdapter(options: { regions?: readonly Region[] } = {}): 
     productIdPattern: EA_PRODUCT_ID,
     productUrl: (productId) => eaProductUrl(productId),
     canary: (read) => eaCanary(read),
+    // Titles are the only evidence (src/stores/catalog-map.ts).
+    catalogHint: titleHint,
   };
 }
 

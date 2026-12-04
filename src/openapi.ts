@@ -457,6 +457,36 @@ export function openApiDocument() {
           { parameters: [{ name: "days", in: "query", schema: { type: "integer", minimum: 1, maximum: 90 } }] },
         ),
       },
+      "/v1/catalog/mappings/status": {
+        get: adminOp(
+          "Per store: products priced in any region, how many are mapped to a catalog game, and how many wait on the review list",
+          {
+            type: "object",
+            properties: {
+              stores: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    store: { type: "string" },
+                    priced: { type: "integer" },
+                    mapped: { type: "integer" },
+                    mappedPercent: { type: ["number", "null"] },
+                    reviewPending: { type: "integer" },
+                  },
+                },
+              },
+            },
+          },
+        ),
+      },
+      "/v1/catalog/mappings/review/{store}": {
+        get: adminOp(
+          "Store products left unmapped because their title names several catalog games, with the candidates (keyset paged with `after`)",
+          { type: "object", properties: { data: { type: "array", items: { type: "object" } }, next: { type: ["string", "null"] } } },
+          { parameters: [{ name: "store", in: "path", required: true, schema: { type: "string" } }, { name: "after", in: "query", schema: { type: "string" } }] },
+        ),
+      },
       "/v1/admin/accounts": {
         post: adminOp(
           "Create an account and its first key",
