@@ -56,7 +56,7 @@ export const API_ERRORS = {
   predecessor_in_grace: [409, "Wait for the earlier rotation's grace period or revoke its predecessor."],
   subscription_exists: [409, "Contact support to change your subscription."],
   internal_account: [409, "Use your customer account to open Checkout."],
-  checkout_pending: [409, "Finish the open Checkout or wait for it to expire. Honor `Retry-After` when supplied."],
+  checkout_pending: [409, "Resume the open Checkout or confirm that it should close before opening another plan. Honor `Retry-After` when supplied."],
   checkout_processing: [409, "Wait for your plan to update, then check your account."],
   checkout_on_hold: [409, "Contact support with the request reference to check your earlier payment."],
   body_too_large: [413, "Reduce your JSON request body or split the request into batches."],

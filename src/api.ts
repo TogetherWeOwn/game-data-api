@@ -55,7 +55,7 @@ import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
-import { isAccountId, isKeyId } from "./keys";
+import { isAccountId, isKeyId, sha256Hex } from "./keys";
 import { analyticsConfigured, readUsage } from "./metering";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, type PlanId } from "./plans";
@@ -220,8 +220,36 @@ async function getUsage(c: RouteContext): Promise<Response> {
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 // Set only in a revision-guarded Stripe grant. SQLite reads the previous plan on the RHS.
 const PAID_FUNNEL_FLAG = "CASE WHEN funnel_day IS NOT NULL AND plan = 'free' AND ?1 IN ('starter', 'pro', 'business') THEN 1 ELSE funnel_paid END";
-/** Stripe's minimum Checkout lifetime; an open session blocks a second one until then. */
+/** A few minutes above Stripe's 30-minute minimum to allow for network time. */
 const CHECKOUT_TTL_SECONDS = 35 * 60;
+const UNRESOLVED_CHECKOUT = "account_id = ? AND completed_at IS NULL AND expires_at IS NOT 0";
+const CAN_START_CHECKOUT = "id = ? AND status = 'active' AND plan != 'internal' AND stripe_subscription_id IS NULL";
+const checkoutChanged = () => new HttpError(409, "checkout_pending", "An earlier checkout just changed. Try again.", { "Retry-After": "1" });
+const checkoutProcessing = () => new HttpError(409, "checkout_processing", "A payment for this account is being processed. Your plan updates in a moment.");
+
+async function reserveCheckout(db: D1Database, accountId: string, request: string) {
+  const hash = await sha256Hex(request);
+  const id = crypto.randomUUID();
+  const expiresAt = Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SECONDS;
+  const attempt = await db.prepare(
+    `INSERT INTO checkout_attempts (account_id, id, request_hash, expires_at)
+     SELECT ?, ?, ?, ?
+     WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED_CHECKOUT})
+       AND EXISTS (SELECT 1 FROM accounts WHERE ${CAN_START_CHECKOUT})
+     ON CONFLICT(account_id) DO UPDATE SET id = excluded.id, request_hash = excluded.request_hash, expires_at = excluded.expires_at
+       WHERE checkout_attempts.expires_at <= unixepoch()
+     RETURNING id, expires_at`,
+  ).bind(accountId, id, hash, expiresAt, accountId, accountId).first<{ id: string; expires_at: number }>();
+  if (attempt) return attempt;
+  // Retry an ambiguous Stripe create with the original idempotency key and payload.
+  const retry = await db.prepare(
+    `SELECT id, expires_at FROM checkout_attempts WHERE account_id = ? AND request_hash = ? AND expires_at > unixepoch()
+       AND NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED_CHECKOUT})
+       AND EXISTS (SELECT 1 FROM accounts WHERE ${CAN_START_CHECKOUT})`,
+  ).bind(accountId, hash, accountId, accountId).first<{ id: string; expires_at: number }>();
+  if (retry) return retry;
+  throw checkoutChanged();
+}
 
 async function handleWebhook(c: BaseContext): Promise<Response> {
   const config = billingConfig(c.env);
@@ -680,19 +708,18 @@ export const routes: Route[] = [
       if (!isPlanId(plan) || !PLANS[plan].purchasable) throw new HttpError(400, "invalid_plan", "plan must be one of: starter, pro, business");
       const successUrl = httpsUrl(body.successUrl, "successUrl");
       const cancelUrl = httpsUrl(body.cancelUrl, "cancelUrl");
+      const replaceSessionId = optionalString(body, "replaceSessionId", 255);
+      const price = config.prices[plan];
+      if (!price) throw new HttpError(503, "billing_unavailable", `The ${plan} plan has no price yet`);
       // Payments open only once Stripe has delivered an event this webhook secret verifies,
       // so a mismatched secret can never take payments it cannot fulfil.
       if (!(await webhookProven(c.env, config))) {
         throw new HttpError(503, "billing_unavailable", "Billing is starting up. Try again in a few minutes.", { "Retry-After": "60" });
       }
-      // One Checkout per account at a time. Every session without a webhook result, however
-      // old, is checked with Stripe first: an open one is handed back (identical request) or
-      // refused, a paid one blocks until its webhook lands unless Stripe shows its
-      // subscription ended, and expired ones are set aside. Two sessions never both charge.
+      // Check unresolved sessions with Stripe even if their locally recorded expiry has passed.
       const db = c.env.DB;
-      const UNRESOLVED = "account_id = ? AND completed_at IS NULL AND expires_at IS NOT 0";
       const unresolved = await db
-        .prepare(`SELECT id, plan, price_id, url, success_url, cancel_url, expires_at FROM checkout_sessions WHERE ${UNRESOLVED} ORDER BY created_at DESC LIMIT 5`)
+        .prepare(`SELECT id, plan, price_id, url, success_url, cancel_url, expires_at FROM checkout_sessions WHERE ${UNRESOLVED_CHECKOUT} ORDER BY created_at DESC LIMIT 5`)
         .bind(account.id)
         .all<{ id: string; plan: PlanId; price_id: string; url: string | null; success_url: string | null; cancel_url: string | null; expires_at: number | null }>();
       for (const pending of unresolved.results) {
@@ -702,7 +729,10 @@ export const routes: Route[] = [
         // longer blocks a new purchase.
         const ended =
           state.status === "complete" && state.subscriptionId !== null && TERMINAL_STATUSES.has((await fetchSubscription(config, state.subscriptionId)).status);
-        if (state.status === "expired" || ended) {
+        const differentPlan = pending.plan !== plan;
+        const replacing = state.status === "open" && differentPlan && replaceSessionId === pending.id;
+        if (replacing && (await expireCheckoutSession(config, pending.id)) === "complete") throw checkoutProcessing();
+        if (replacing || state.status === "expired" || ended) {
           const expired = await db
             .prepare("UPDATE checkout_sessions SET expires_at = 0 WHERE id = ? AND completed_at IS NULL AND expires_at IS ?")
             .bind(pending.id, pending.expires_at)
@@ -710,29 +740,36 @@ export const routes: Route[] = [
           if (expired.meta.changes !== 1) {
             const current = await db.prepare("SELECT expires_at FROM checkout_sessions WHERE id = ? AND completed_at IS NULL")
               .bind(pending.id).first<number>("expires_at");
+            // Stripe's expired webhook may have set the same value before this request.
+            if (current === 0 && (replacing || state.status === "expired")) continue;
             if (current !== null && current < 0) throw checkoutOnHold();
-            throw new HttpError(409, "checkout_pending", "An earlier checkout just changed. Try again.", { "Retry-After": "1" });
+            throw checkoutChanged();
           }
           continue;
         }
-        if (state.status === "complete") {
-          throw new HttpError(409, "checkout_processing", "A payment for this account is being processed. Your plan updates in a moment.");
-        }
+        if (state.status === "complete") throw checkoutProcessing();
         const url = state.url ?? pending.url;
         // Handed back only to an identical request: same plan, price and return URLs.
         const same =
-          pending.plan === plan && pending.price_id === config.prices[plan] && pending.success_url === successUrl && pending.cancel_url === cancelUrl;
+          pending.plan === plan && pending.price_id === price && pending.success_url === successUrl && pending.cancel_url === cancelUrl;
+        if (differentPlan) {
+          return json({
+            error: {
+              code: "checkout_pending",
+              message: `A ${PLANS[pending.plan].name} checkout is already open for this account.`,
+              referenceId: c.requestId,
+              help: c.url.origin + apiErrorDoc("checkout_pending"),
+            },
+            openCheckout: { sessionId: pending.id, plan: pending.plan },
+          }, 409);
+        }
         if (!same || !url) {
           throw new HttpError(409, "checkout_pending", `A ${PLANS[pending.plan].name} checkout is already open for this account. Finish it, or wait for it to expire (within 35 minutes).`);
         }
         return json({ checkoutUrl: url, sessionId: pending.id, plan: pending.plan, reused: true });
       }
-      // More unresolved sessions than one request checks: settle them before opening another.
-      if (unresolved.results.length === 5) {
-        const left = await db.prepare(`SELECT 1 AS n FROM checkout_sessions WHERE ${UNRESOLVED} LIMIT 1`).bind(account.id).first("n");
-        if (left !== null) throw new HttpError(409, "checkout_pending", "Earlier checkouts are still being checked. Try again.", { "Retry-After": "1" });
-      }
-      // A few minutes over Stripe's 30-minute minimum, so network time can't push it under.
+      // The write checks for any unresolved session, including rows beyond the read limit.
+      const attempt = await reserveCheckout(db, account.id, JSON.stringify([plan, price, successUrl, cancelUrl, account.stripe_customer_id, account.email]));
       const session = await createCheckoutSession(config, {
         accountId: account.id,
         stripeCustomerId: account.stripe_customer_id,
@@ -740,7 +777,8 @@ export const routes: Route[] = [
         plan,
         successUrl,
         cancelUrl,
-        expiresAt: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_SECONDS,
+        expiresAt: attempt.expires_at,
+        attemptId: attempt.id,
       });
       const now = new Date().toISOString();
       const [insert] = await db.batch([
@@ -748,19 +786,25 @@ export const routes: Route[] = [
           .prepare(
             `INSERT INTO checkout_sessions (id, account_id, plan, price_id, created_at, url, expires_at, success_url, cancel_url)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED})
-               AND EXISTS (SELECT 1 FROM accounts WHERE id = ? AND status = 'active' AND plan != 'internal' AND stripe_subscription_id IS NULL)`,
+             WHERE NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE ${UNRESOLVED_CHECKOUT})
+               AND EXISTS (SELECT 1 FROM accounts WHERE ${CAN_START_CHECKOUT})
+               AND EXISTS (SELECT 1 FROM checkout_attempts WHERE account_id = ? AND id = ?)`,
           )
-          .bind(session.sessionId, account.id, session.plan, session.priceId, now, session.url, session.expiresAt, successUrl, cancelUrl, account.id, account.id),
+          .bind(session.sessionId, account.id, session.plan, session.priceId, now, session.url, session.expiresAt, successUrl, cancelUrl,
+            account.id, account.id, account.id, attempt.id),
         db
-          .prepare("UPDATE accounts SET stripe_customer_id = ?, updated_at = ? WHERE id = ? AND stripe_customer_id IS NULL")
+          .prepare("UPDATE accounts SET stripe_customer_id = ?, updated_at = ? WHERE id = ? AND stripe_customer_id IS NULL AND changes() = 1")
           .bind(session.customerId, now, account.id),
+        db.prepare(`DELETE FROM checkout_attempts WHERE account_id = ? AND id = ?
+          AND EXISTS (SELECT 1 FROM checkout_sessions WHERE account_id = ? AND id = ?)`)
+          .bind(account.id, attempt.id, account.id, session.sessionId),
       ]);
       if (insert.meta.changes !== 1) {
-        // A parallel request recorded its session first, or a webhook linked a subscription
-        // meanwhile. Ours was never shown to anyone; expire it so it can't be paid.
-        await expireCheckoutSession(config, session.sessionId);
-        throw new HttpError(409, "checkout_pending", "A checkout for this account was just opened. Try again.");
+        const recorded = await db.prepare("SELECT 1 AS n FROM checkout_sessions WHERE id = ? AND account_id = ?")
+          .bind(session.sessionId, account.id).first("n");
+        // An identical request can record the same Stripe session first. Never expire it.
+        if (recorded === null) await expireCheckoutSession(config, session.sessionId);
+        throw checkoutChanged();
       }
       return json({ checkoutUrl: session.url, sessionId: session.sessionId, plan: session.plan }, 201);
     },
