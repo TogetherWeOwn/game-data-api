@@ -15,7 +15,7 @@ beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   // Checkout opens only after a Stripe event has verified under the webhook secret.
   await env.DB.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)")
-    .bind(await webhookProofId("whsec_test_only_secret"), new Date().toISOString()).run();
+    .bind(await webhookProofId({ secretKey: "sk_test_vitest", webhookSecret: "whsec_test_only_secret" }), new Date().toISOString()).run();
 });
 
 // Every test request comes from the same local client: start each test with a fresh
@@ -663,18 +663,28 @@ describe("Stripe live switch and display prices", () => {
     const closed = await call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body }, fresh);
     expect(closed.status).toBe(503);
     expect(((await closed.json()) as { error: { code: string } }).error.code).toBe("billing_unavailable");
+    const probe = (extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type: "checkout.session.expired", livemode: false, created: 1, data: { object: { id: "cs_probe", metadata: { purpose: "deploy_webhook_proof" }, ...extra } } });
+    // Stripe, under this deployment's key: the probe session exists and has expired.
+    stripeHttp.fetch = (async (input: RequestInfo | URL) =>
+      String(input).endsWith("/checkout/sessions/cs_probe")
+        ? Response.json({ id: "cs_probe", status: "expired", url: null, livemode: false })
+        : Response.json({ error: {} }, { status: 404 })) as unknown as typeof fetch;
+    const deliver = async (payload: string, secret = "whsec_not_yet_proven", overrides: Partial<WorkerEnv> = fresh) =>
+      call("/v1/billing/webhook", { method: "POST", body: payload, headers: { "Stripe-Signature": await signWith(payload, secret) } }, overrides);
     // An event signed with another secret proves nothing.
-    const expired = JSON.stringify({ id: "evt_proof", type: "checkout.session.expired", livemode: false, created: 1, data: { object: { id: "cs_selftest" } } });
-    expect((await call("/v1/billing/webhook", { method: "POST", body: expired, headers: { "Stripe-Signature": await sign(expired) } }, fresh)).status).toBe(400);
+    expect((await deliver(probe(), "whsec_test_only_secret")).status).toBe(400);
+    // Nor does an ordinary event, or a probe this key's account does not have.
+    expect((await deliver(probe({ metadata: {} }))).status).toBe(200);
+    expect((await deliver(probe({ id: "cs_other_account" }))).status).toBe(200);
     expect(await health()).toEqual({ mode: "test", webhook: "unverified" });
-    // The deploy's self-test: Stripe delivers the expiry of a session we never stored.
-    const signed = await signWith(expired, "whsec_not_yet_proven");
-    const response = await call("/v1/billing/webhook", { method: "POST", body: expired, headers: { "Stripe-Signature": signed } }, fresh);
-    expect(await response.json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
+    // The deploy's probe: Stripe delivers the expiry of the session CI opened.
+    expect(await (await deliver(probe())).json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
     expect(await health()).toEqual({ mode: "test", webhook: "verified" });
-    // The proof is per deployed commit: a new deploy starts closed again.
-    const next = { ...fresh, BUILD_COMMIT: "next-commit" };
-    expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toEqual({ mode: "test", webhook: "unverified" });
+    // The proof is per deployed commit and Stripe key: a new deploy or key starts closed.
+    for (const next of [{ ...fresh, BUILD_COMMIT: "next-commit" }, { ...fresh, STRIPE_SECRET_KEY: "sk_test_otheraccount" }]) {
+      expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toEqual({ mode: "test", webhook: "unverified" });
+    }
     expect(((await (await call("/v1/health", undefined, { STRIPE_SECRET_KEY: undefined })).json()) as { billing: unknown }).billing).toEqual({ mode: "off" });
   });
 

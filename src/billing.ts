@@ -367,12 +367,17 @@ export async function cancelSubscription(config: BillingConfig, subscriptionId: 
  * The `billing_events` row recording that a Stripe event verified under this webhook secret
  * (and this environment's mode). Checkout opens only once it exists: a webhook secret that
  * is not the endpoint's signing secret would take payments it can never fulfil. The proof
- * is per deployed commit, so every deploy proves delivery afresh: CI makes Stripe send one
- * event after each deploy (scripts/ci-stripe-proof.sh).
+ * is scoped to the deployed commit, Stripe key and webhook secret, and only CI's own probe
+ * counts: the expiry of a Checkout session it opened (scripts/ci-stripe-proof.sh), which
+ * the Worker confirms exists under its own key, so the event came from that key's account.
  */
-export async function webhookProofId(webhookSecret: string, commit = "local"): Promise<string> {
-  return `webhook-proof:${(await sha256Hex(`game-data-api webhook proof ${commit} ${webhookSecret}`)).slice(0, 32)}`;
+export async function webhookProofId(config: Pick<BillingConfig, "secretKey" | "webhookSecret">, commit = "local"): Promise<string> {
+  const scope = `game-data-api webhook proof ${commit} ${config.secretKey ?? ""} ${config.webhookSecret ?? ""}`;
+  return `webhook-proof:${(await sha256Hex(scope)).slice(0, 32)}`;
 }
+
+/** Metadata CI puts on its proof Checkout session (scripts/ci-stripe-proof.sh). */
+export const PROOF_SESSION_PURPOSE = "deploy_webhook_proof";
 
 /**
  * The access a subscription's *current* state grants. Webhooks only say which

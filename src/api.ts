@@ -37,6 +37,7 @@ import {
   stripeMode,
   verifyStripeSignature,
   webhookProofId,
+  PROOF_SESSION_PURPOSE,
   type BillingChange,
   type BillingConfig,
   type StripeEvent,
@@ -235,7 +236,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
     return json({ received: true, applied: false, reason: event.livemode === true ? "live_mode_disabled" : "mode_mismatch" });
   }
   const db = c.env.DB;
-  await recordWebhookProof(db, config.webhookSecret, c.env.BUILD_COMMIT);
+  await recordWebhookProof(c.env, config, event);
   let change: BillingChange = billingChangeFor(config, event);
   if (change.kind === "ignore") return json({ received: true, applied: false });
 
@@ -394,21 +395,35 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
   return json({ received: true, applied });
 }
 
-/** Webhook proofs (secret and deployed commit) this isolate has seen, so each is recorded once. */
+/** Webhook proofs (commit, key and secret) this isolate has seen, so each is checked once. */
 const provenWebhooks = new Set<string>();
 
-async function recordWebhookProof(db: D1Database, webhookSecret: string | undefined, commit: string | undefined): Promise<void> {
-  if (!webhookSecret) return;
-  const id = await webhookProofId(webhookSecret, commit);
+/**
+ * Records the webhook proof when this verified event is the expiry of CI's probe session
+ * and that session exists under this deployment's Stripe key (so the event came from the
+ * key's own account, not another account that shares the secret or the URL).
+ */
+async function recordWebhookProof(env: WorkerEnv, config: BillingConfig, event: StripeEvent): Promise<void> {
+  const object = event.data.object;
+  const metadata = object.metadata as { purpose?: unknown } | null | undefined;
+  if (event.type !== "checkout.session.expired" || metadata?.purpose !== PROOF_SESSION_PURPOSE || typeof object.id !== "string") return;
+  const id = await webhookProofId(config, env.BUILD_COMMIT);
   if (provenWebhooks.has(id)) return;
-  await db.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)").bind(id, new Date().toISOString()).run();
+  // Not under this key (another account's session) or not readable: no proof, and the
+  // event is handled as usual. CI's deadline reports a missing proof.
+  const probe = await fetchCheckoutSession(config, object.id).catch(() => null);
+  if (probe?.status !== "expired") {
+    console.error({ code: "webhook_proof_rejected" });
+    return;
+  }
+  await env.DB.prepare("INSERT OR IGNORE INTO billing_events (id, type, received_at) VALUES (?, 'webhook_proof', ?)").bind(id, new Date().toISOString()).run();
   provenWebhooks.add(id);
 }
 
-/** Whether a Stripe event has verified under this deployment's webhook secret since it was deployed. */
+/** Whether CI's probe has verified this deployment's Stripe key and webhook secret. */
 async function webhookProven(env: WorkerEnv, config: BillingConfig): Promise<boolean> {
-  if (!config.webhookSecret) return false;
-  const id = await webhookProofId(config.webhookSecret, env.BUILD_COMMIT);
+  if (!config.webhookSecret || !config.secretKey) return false;
+  const id = await webhookProofId(config, env.BUILD_COMMIT);
   if (provenWebhooks.has(id)) return true;
   const seen = (await env.DB.prepare("SELECT 1 AS n FROM billing_events WHERE id = ?").bind(id).first("n")) !== null;
   if (seen) provenWebhooks.add(id);

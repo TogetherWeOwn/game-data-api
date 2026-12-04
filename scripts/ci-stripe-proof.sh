@@ -20,7 +20,8 @@ if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
 fi
 : "${STRIPE_PRICE_STARTER:?STRIPE_PRICE_STARTER is required with STRIPE_SECRET_KEY}"
 
-billing_state() { curl -q -sS --max-time 15 "$base/v1/health" | jq -r '.billing.webhook // .billing.mode // "missing"'; }
+# A transient health failure reads as "unreachable" and the poll keeps going.
+billing_state() { curl -q -sS --max-time 15 "$base/v1/health" 2>/dev/null | jq -r '.billing.webhook // .billing.mode // "missing"' 2>/dev/null || echo unreachable; }
 
 # The key goes to curl through a config file descriptor, never on the command line; -q
 # first so no runner-wide curl config (e.g. tracing) applies.
@@ -32,8 +33,14 @@ required=(checkout.session.completed checkout.session.async_payment_succeeded ch
 
 # Checked on every deploy, even one already proven: a disabled endpoint or a dropped event
 # would leave Checkout taking payments that are never fulfilled. Never changed from here.
-endpoints="$(stripe "$api/webhook_endpoints?limit=100")"
-matches="$(jq --arg url "$hook_url" '[.data[] | select(.url == $url)]' <<<"$endpoints")"
+matches='[]'
+after=''
+while :; do
+  page="$(stripe "$api/webhook_endpoints?limit=100${after:+&starting_after=$after}")"
+  matches="$(jq -s --arg url "$hook_url" '.[0] + [.[1].data[] | select(.url == $url)]' <(echo "$matches") <(echo "$page"))"
+  [[ "$(jq -r .has_more <<<"$page")" == true ]] || break
+  after="$(jq -r '.data[-1].id' <<<"$page")"
+done
 if [[ "$(jq length <<<"$matches")" -ne 1 ]]; then
   echo "::error::Expected exactly one Stripe webhook endpoint for $hook_url in this key's mode, found $(jq length <<<"$matches")"
   exit 1
@@ -71,7 +78,7 @@ session="$(stripe "$api/checkout/sessions" \
   --data-urlencode "line_items[0][quantity]=1" \
   --data-urlencode "success_url=$base/pricing" \
   --data-urlencode "cancel_url=$base/pricing" \
-  --data-urlencode "metadata[purpose]=deploy_webhook_proof")"
+  --data-urlencode "metadata[purpose]=deploy_webhook_proof")" # PROOF_SESSION_PURPOSE in src/billing.ts
 session_id="$(jq -r .id <<<"$session")"
 stripe -X POST "$api/checkout/sessions/$session_id/expire" > /dev/null
 echo "Opened and expired Checkout session $session_id (never payable); waiting for Stripe's webhook."
