@@ -100,22 +100,24 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const idsOf = (provider: string) => game.mappings.filter((mapping) => mapping.provider === provider)
     .map((mapping) => Number(mapping.external_id)).filter((value) => Number.isSafeInteger(value) && value > 0);
   const appids = idsOf("steam");
-  const now = Date.now();
-  const ranked = appids.length > 0 ? await rankOfApps(c.env.DB, appids, now) : null;
-  const [detail] = ranked ? await details(c.env.DB, [ranked], now, display) : [];
-  const charts = appids.length > 0 ? await chartPositions(c.env.DB, appids, now) : [];
-  const snaps = await snapshots(c.env.DB, now);
-  const blended = snaps ? await blendOfGame(c.env.DB, snaps, game.id) : null;
   const igdbIds = display ? idsOf("igdb") : [];
-  const popularity = igdbIds.length > 0 ? await igdbPopularity(c.env.DB, igdbIds) : [];
-  const twitch = igdbIds.length > 0 ? await twitchViewers(c.env.DB, igdbIds, now) : null;
+  const now = Date.now();
+  const db = c.env.DB;
+  const [rankedDetails, charts, blended, popularity, twitch] = await Promise.all([
+    appids.length > 0 ? rankOfApps(db, appids, now).then((ranked) => ranked ? details(db, [ranked], now, display) : []) : [],
+    appids.length > 0 ? chartPositions(db, appids, now) : [],
+    blendOfGame(db, now, game.id),
+    igdbIds.length > 0 ? igdbPopularity(db, igdbIds) : [],
+    igdbIds.length > 0 ? twitchViewers(db, igdbIds, now) : null,
+  ]);
+  const [detail] = rankedDetails;
   const igdb_url = igdbGameUrl(readGameMetadata(game)?.igdb_game_url);
   const igdb = igdbIds.length > 0 ? igdbAttribution(igdb_url) : undefined;
   return json({
     data: {
       game_id: game.id,
       igdb_url,
-      global: blended && snaps ? { ...blended, as_of: new Date(snaps.at).toISOString() } : null,
+      global: blended,
       ranking: detail ? appView({ ...detail, game_id: game.id }, display) : null,
       charts: charts.map((position) => ({ ...position, source: CHART_SOURCES[position.chart] })),
       ...(igdb ? {

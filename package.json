@@ -30,6 +30,14 @@
     "vitest": "5.1.2",
     "wrangler": "4.171.0"
   },
+  "overrides": {
+    "@hey-api/json-schema-ref-parser": {
+      "js-yaml": "4.3.2"
+    },
+    "@hey-api/shared": {
+      "cross-spawn": "7.1.0"
+    }
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "csv-parse": "7.0.3",

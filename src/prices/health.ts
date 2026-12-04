@@ -12,8 +12,12 @@ export interface StoreHealth {
   updated_at: number;
 }
 
+export function storeHealthQuery(db: D1Database, store: string): D1PreparedStatement {
+  return db.prepare("SELECT * FROM store_health WHERE store = ?").bind(store);
+}
+
 export function getStoreHealth(db: D1Database, store: string): Promise<StoreHealth | null> {
-  return db.prepare("SELECT * FROM store_health WHERE store = ?").bind(store).first<StoreHealth>();
+  return storeHealthQuery(db, store).first<StoreHealth>();
 }
 
 export function isBackingOff(health: StoreHealth | null, now: number): boolean {

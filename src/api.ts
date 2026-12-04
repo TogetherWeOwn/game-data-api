@@ -60,6 +60,7 @@ import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
+import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
@@ -124,6 +125,8 @@ function plansView() {
     monthlyQuota: plan.monthlyQuota,
     purchasable: plan.purchasable,
     bulkExports: plan.entitlements.includes("bulk_exports"),
+    priceHistoryDays: plan.priceHistoryDays,
+    historicalLows: plan.entitlements.includes("historical_lows"),
   }));
 }
 
@@ -611,6 +614,8 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", handler: priceHandlers.list },
   { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", handler: priceHandlers.product },
   { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", handler: priceHandlers.history },
+  { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", entitlement: "historical_lows", handler: productHistoricalLows },
+  { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", entitlement: "historical_lows", handler: gameHistoricalLows },
 
   {
     method: "GET",

@@ -61,7 +61,7 @@
       "queues": {
         "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-staging-refresh" }],
     "consumers": [
-      { "queue": "game-data-api-staging-refresh", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 }
+      { "queue": "game-data-api-staging-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 }
     ]
       },
       "analytics_engine_datasets": [
@@ -101,7 +101,7 @@
       "queues": {
         "producers": [{ "binding": "REFRESH_QUEUE", "queue": "game-data-api-production-refresh" }],
     "consumers": [
-      { "queue": "game-data-api-production-refresh", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 }
+      { "queue": "game-data-api-production-refresh", "max_batch_size": 40, "max_batch_timeout": 5, "max_retries": 3, "max_concurrency": 2 }
     ]
       },
       "analytics_engine_datasets": [

@@ -1,7 +1,8 @@
 import type { WorkerEnv } from "../env";
 import { errorResponse, HttpError, json } from "../http";
+import { PLANS } from "../plans";
 import { cachedRead, readParams } from "../read-cache";
-import type { BaseContext } from "../routes";
+import type { BaseContext, RouteContext } from "../routes";
 import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
 import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
@@ -116,7 +117,7 @@ function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
 const lowJson = (low: Low | null) =>
   low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at), sinceExact: low.exact };
 
-function parseRegion(adapter: StoreAdapter, url: URL): string | null {
+export function parseRegion(adapter: StoreAdapter, url: URL): string | null {
   const region = url.searchParams.get("region");
   if (region === null) {
     return null;
@@ -427,7 +428,7 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
  * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — recorded changes, newest
  * first, keyset paged: pass the returned `next` (epoch ms) as `before` for older changes.
  */
-async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapter, productId: string, now: number, sellableOnly: boolean) {
+async function getProductHistory({ env, url, principal }: RouteContext, adapter: StoreAdapter, productId: string, now: number) {
   const region = parseRegion(adapter, url);
   if (region === null) {
     throw new HttpError(400, "region_required", "history needs a region");
@@ -441,42 +442,53 @@ async function getProductHistory({ env, url }: BaseContext, adapter: StoreAdapte
   if (!Number.isSafeInteger(before) || before < 0) {
     throw new HttpError(400, "invalid_before", "before must be an epoch-millisecond integer");
   }
+  const days = PLANS[principal.plan].priceHistoryDays;
+  const earliest = days === null ? 0 : now - days * DAY_MS;
   const result = await env.DB
     .prepare(
-      `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g
+      `SELECT g.*, s.slug AS product_slug FROM game_price_snapshot g INDEXED BY game_price_snapshot_public_history
        LEFT JOIN store_product_slug s ON s.store = g.store AND s.product_id = g.product_id
-       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3 AND g.observed_at < ?4
-       ${sellableOnly ? "AND g.api_sellable = 1" : ""}
-       ORDER BY g.observed_at DESC LIMIT ?5`,
+       WHERE g.store = ?1 AND g.product_id = ?2 AND g.region = ?3
+         AND g.observed_at >= ?4 AND g.observed_at < ?5 AND g.api_sellable = 1 AND g.source_route != 'affiliate_feed'
+       ORDER BY g.observed_at DESC LIMIT ?6`,
     )
-    .bind(adapter.store, productId, region, before, limit)
+    .bind(adapter.store, productId, region, earliest, before, limit + 1)
     .all<SnapshotRow>();
-  if (result.results.length === 0 && beforeParam === null) {
+  if (result.results.length === 0 && beforeParam === null && !(await hasPublicHistory(env.DB, adapter.store, productId, region))) {
     throw new HttpError(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId} in ${region}`);
   }
+  const page = result.results.slice(0, limit);
+  const oldest = result.results.at(-1)?.observed_at;
   return {
     body: {
       store: adapter.store,
       productId,
       region,
-      changes: result.results.map((row) => ({
+      changes: page.map((row) => ({
         observedAt: iso(row.observed_at),
         ...priceAge(row.observed_at, row.observed_at, now),
         status: row.status,
         price: money(row),
         provenance: provenance(adapter, row, row.observed_at),
       })),
-      next: result.results.length === limit ? result.results[result.results.length - 1].observed_at : null,
+      next: result.results.length > limit ? page[limit - 1].observed_at : null,
     },
+    expiresAt: days === null || oldest === undefined ? undefined : oldest + days * DAY_MS + 1,
   };
 }
 
-export function priceHistory(c: BaseContext, sellableOnly = false) {
+export function hasPublicHistory(db: D1Database, store: string, productId: string, region: string) {
+  return db.prepare(`SELECT 1 AS tracked FROM game_price_snapshot INDEXED BY game_price_snapshot_public_history
+    WHERE store = ?1 AND product_id = ?2 AND region = ?3 AND api_sellable = 1 AND source_route != 'affiliate_feed' LIMIT 1`)
+    .bind(store, productId, region).first<number>("tracked");
+}
+
+export function priceHistory(c: RouteContext) {
   const adapter = storeAdapter(c.params.store);
   const productId = productIdFor(adapter, c.params.productId);
   const now = Date.now();
-  return cachedRead(c, [sellableOnly ? "sellable-price-history" : "price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
-    now, () => getProductHistory(c, adapter, productId, now, sellableOnly));
+  return cachedRead(c, ["price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
+    now, () => getProductHistory(c, adapter, productId, now));
 }
 
 export type PriceHistory = Awaited<ReturnType<typeof getProductHistory>>["body"];
@@ -612,7 +624,7 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   });
 }
 
-function storeAdapter(store: string | undefined): StoreAdapter {
+export function storeAdapter(store: string | undefined): StoreAdapter {
   const adapter = store === undefined ? null : adapterFor(store);
   if (adapter === null) {
     throw new HttpError(404, "unknown_store", `Unknown store ${store}`);
@@ -620,7 +632,7 @@ function storeAdapter(store: string | undefined): StoreAdapter {
   return adapter;
 }
 
-function productIdFor(adapter: StoreAdapter, productId: string | undefined): string {
+export function productIdFor(adapter: StoreAdapter, productId: string | undefined): string {
   if (productId === undefined || !adapter.productIdPattern.test(productId)) {
     throw new HttpError(400, "invalid_product_id", `Invalid ${adapter.store} product id`);
   }
