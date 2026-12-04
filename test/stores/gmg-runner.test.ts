@@ -171,7 +171,9 @@ describe("gmg signal-only sweeps", () => {
     await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);
     const key = gmgDetailEntry(CASTLEVANIA, region).key;
 
-    const aging = t0 + 28 * DAY_MS + HOUR_MS;
+    const justBefore = t0 + 7 * DAY_MS;
+    expect((await refreshListingEntry(env, gmgAdapter, listing(justBefore), serve(sliceBody), () => justBefore)).details.map((entry) => entry.key)).not.toContain(key);
+    const aging = t0 + 7 * DAY_MS + HOUR_MS;
     const revalidate = await refreshListingEntry(env, gmgAdapter, listing(aging), serve(sliceBody), () => aging);
     expect(revalidate.details[0].key).toBe(key);
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(aging);

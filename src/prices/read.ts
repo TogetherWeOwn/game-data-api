@@ -3,6 +3,7 @@ import { errorResponse, HttpError, json } from "../http";
 import { cachedRead, readParams } from "../read-cache";
 import type { BaseContext } from "../routes";
 import { adapterFor, bucketCheckKey, bucketOf, DAY_MS, STALE_AFTER_MS } from "./engine";
+import { steamCheckKeys } from "./heat";
 import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
 import { currencyExponent } from "./money";
@@ -177,6 +178,10 @@ function bucketChecks(adapter: StoreAdapter): string {
   return adapter.hotListingPlan === undefined ? buckets : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
 }
 
+function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
+  return adapter.store === "steam" ? steamCheckKeys(productId) : [bucketCheckKey(bucketOf(productId))];
+}
+
 /** Product ids per history statement, so one statement's result stays far below D1's size limit. */
 const HISTORY_IDS_PER_STATEMENT = 10;
 /** Per (product, region), the earliest changes from the lookback start that a read keeps. */
@@ -293,7 +298,7 @@ export function currentPricesRead(
           .bind(
             adapter.store,
             regionList,
-            JSON.stringify([...new Set(productIds.map((id) => bucketCheckKey(bucketOf(id))))]),
+            JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
           )
       : env.DB
           .prepare(
@@ -326,13 +331,16 @@ function parseCurrentPrices(
   }
   // Latest confirmation per requested (product, region) across the check rows that may confirm it.
   const confirmedByPair = new Map<string, number>();
+  const keysByProduct = adapter.mode === "batch"
+    ? new Map(productIds.map((id) => [id, productCheckKeys(adapter, id)]))
+    : null;
   for (const row of checks.results as unknown as { region: string; check_key: string; confirmed: string }[]) {
     const confirmed = parseConfirmed(row.confirmed);
     const isBucket = row.check_key.startsWith("bucket:");
     for (const id of productIds) {
       const at = confirmed[id];
       // A stale entry in another bucket's map (an older assignment) never confirms a product.
-      if (at === undefined || (adapter.mode === "batch" && isBucket && row.check_key !== bucketCheckKey(bucketOf(id)))) {
+      if (at === undefined || (keysByProduct !== null && isBucket && !keysByProduct.get(id)?.includes(row.check_key))) {
         continue;
       }
       const key = pairKey(id, row.region);
@@ -474,7 +482,7 @@ async function listPrices({ env, url }: BaseContext, adapter: StoreAdapter, now:
     .bind(adapter.store, region, after, limit)
     .all<{ product_id: string }>();
   const pageIds = page.results.map((row) => row.product_id);
-  const pageBuckets = [...new Set(pageIds.map((id) => bucketCheckKey(bucketOf(id))))];
+  const pageBuckets = [...new Set(pageIds.flatMap((id) => productCheckKeys(adapter, id)))];
   const [rows, checks] = await env.DB.batch([
     env.DB
       .prepare(

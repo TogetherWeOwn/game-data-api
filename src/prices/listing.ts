@@ -472,10 +472,9 @@ async function changedCandidates(db: D1Database, store: string, region: string, 
 /** A page read older than this no longer lets an unchanged listing confirm its price. */
 export const SIGNAL_CONFIRM_MAX_AGE_MS = 35 * DAY_MS;
 /**
- * A product whose page was last read this long ago is read again, before confirmation lapses. With
- * 12 reads per slice and sweep (48 a day), a dense 1,000-product slice spends ~36 a day on this.
+ * Revalidate a stable product page weekly, within the store's existing page-read budget.
  */
-export const SIGNAL_REVALIDATE_AFTER_MS = 28 * DAY_MS;
+export const SIGNAL_REVALIDATE_AFTER_MS = 7 * DAY_MS;
 /** After a page read is asked for, the product waits a day per attempt (at most a week). */
 const SIGNAL_ATTEMPT_BACKOFF_MS = DAY_MS;
 const SIGNAL_ATTEMPT_BACKOFF_MAX = 7;

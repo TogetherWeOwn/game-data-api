@@ -86,8 +86,8 @@ export function adapterFor(store: string): StoreAdapter | null {
  */
 export const BUCKETS = 128;
 
-/** Every bucket is refreshed once per cycle; the hourly scheduler takes 1/CYCLE_HOURS of them. */
-export const CYCLE_HOURS = 6;
+/** The hourly scheduler spreads the full batch-price sweep over a UTC day. */
+export const CYCLE_HOURS = 24;
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;

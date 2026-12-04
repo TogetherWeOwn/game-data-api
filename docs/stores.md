@@ -18,6 +18,26 @@ A store becomes `stale` once it has been enabled for 24 hours and has no current
 
 Run `scripts/check-store-health.mjs <API URL> <state file>` on the ops host every 15 minutes under `flock`, using a separate state file per environment. It groups newly stale stores into one OpenMausBot alert to the Head of Engineering. A store can alert again after recovery. Four consecutive failed checks also trigger an alert. Set `OMB_CLI_BIN` to the installed OpenMausBot CLI path if it is outside cron's PATH. Add `--dry-run` to print the stale stores without sending an alert or changing state. On rollout, deploy the Worker before advancing the ops collector checkout and wait for the first freshness snapshot before enabling the monitor. Enable the production monitor with the release train after release 4. To stop the monitor, remove its cron entry.
 
+## Price scheduling
+
+Steam tracks up to 10,000 products in six regions. The hourly scheduler uses the latest eligible Global player ranks for tracked products, then the daily manifest's Steam top-seller and review order. It reads a game every 4 h if it is in the top 500 or has a known discount or sale ending within 48 h in any supported region. Other games in the top 5,000 run every 12 h. Every tracked game is included in a daily bulk pass, which also discovers new sales outside the faster schedules. Steam's batch price endpoint reports discounts and supplies the storefront price directly. It supplies no sale end or separate product-page data. Game Data API has no wishlist or alert signal.
+
+The legacy daily hash buckets still drive stale-region alerts. The additional Steam batches reuse the same store endpoint, back-off and ship gate. Consumers use the latest product confirmation across the daily and faster batches. The `price_heat_schedule` event records the planned reads and due products each hour. The operator status reports completed store reads by UTC day.
+
+Other adapters use their bulk listing plans. Existing sale sweeps include Xbox, PlayStation, Nintendo eShop, Fanatical and Epic, with store-specific cadences. Signal-only listing adapters now try to revalidate unchanged product pages after seven days, subject to their existing per-page budget and retry back-off. Discover and Zapagames keep their two-day revalidation. Stores whose listings supply exact prices use details when the adapter needs additional data, such as a member price or an edition.
+
+### Steam reads and monthly cost
+
+The December 4 production snapshot at `5eff688` contained 10,000 tracked apps. The new schedule classifies 3,634 as HOT, 2,777 as WARM and 3,589 as COLD using that snapshot. The baseline uses the deployed six-hour bucket cycle. The replay uses the same IDs, six regions and 100-app request limit. Both figures cover scheduled Steam price batches. The daily manifest seed and store canary are counted separately.
+
+| Per day | Deployed baseline | Replay on production snapshot |
+|---|---:|---:|
+| Steam batch reads | 3,072 | 2,136 |
+| Queue messages for those reads | 3,072 | 1,056 |
+| D1 check and counter writes | 6,144 | 2,112 |
+
+At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtotal is up to about **$0.74 before and $0.26 after**. That prices three queue operations, two D1 rows written, one R2 read and up to one R2 write per successful message. It excludes usage allowances, Worker CPU, D1 reads and price-change writes, storage, and other stores. Official Steam storefront reads have no per-call fee. The savings vary with the number of games on sale. [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) · [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+
 | Store | CheapShark | ITAD | gg.deals | Store id | Status |
 |---|---|---|---|---|---|
 | AllYouPlay | yes | yes | yes | `allyouplay` | have |
