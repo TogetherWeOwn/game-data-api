@@ -735,7 +735,7 @@ describe("canary slots and scheduler leases", () => {
 
   it("frees the canary lease when the scheduler cannot send, so the next tick retries", async () => {
     const broken = { ...env, REFRESH_QUEUE: { sendBatch: async () => { throw new Error("queue down"); } } as unknown as Queue };
-    await expect(runScheduler(broken, t0)).rejects.toThrow("queue down");
+    await expect(runScheduler(broken, t0)).rejects.toThrow(/^price scheduling failed for: .*\bgog\b/);
     expect((await dueListingWork(env, gogAdapter, t0 + HOUR_MS)).canary).toBe(true);
   });
 });

@@ -25,6 +25,14 @@ A store becomes `stale` once it has been enabled for 24 hours and has no current
 
 Run `scripts/check-store-health.mjs <API URL> <state file>` on the ops host every 15 minutes under `flock`, using a separate state file per environment. It groups newly failing canaries and newly stale stores into one OpenMausBot alert to the Head of Engineering. A store can alert again after recovery. Failed canaries can alert while the freshness snapshot is unavailable. Four consecutive failed monitor checks also trigger an alert. Set `OMB_CLI_BIN` to the installed OpenMausBot CLI path if it is outside cron's PATH. Add `--dry-run` to preview alerts without sending or changing state. On rollout, deploy the Worker before enabling the production monitor and verify the first freshness snapshot. To stop the monitor, remove its cron entry.
 
+## Battle.net production collector
+
+`BATTLENET_INGEST` defaults to off. To activate after the preceding production release and its 30-minute watch, set the production GitHub environment variable to `on` and provide `INGEST_KEY_BATTLENET` and `INGEST_TICKET_SECRET` through the protected deployment. Check that `/v1/health` reports `battlenetIngestEnabled: true` and the approved commit. Use the paired collector key in the ops production ingest env file.
+
+Staging can exercise the signed collector by setting `BATTLENET_INGEST=on` in its own GitHub environment with its own keys. Scope the variable to each GitHub environment to keep staging and production switches independent.
+
+On the ops host, run `scripts/run-battlenet-production.sh pin <approved-sha>` from the reviewed build, then schedule that script with `run` once per hour. The pin uses a separate checkout from the other stores. Both commands check the live switch before accessing the checkout, and the runner requires an exact match to the healthy production commit. Advance the pin after each subsequent production deploy. The signed canary still needs six consecutive hourly passes before the first full sweep. To deactivate, stop the hourly runner and redeploy through the protected workflow with `BATTLENET_INGEST` off.
+
 ## Price scheduling
 
 Steam tracks up to 10,000 products in six regions. The hourly scheduler uses the latest eligible Global player ranks for tracked products, then the daily manifest's Steam top-seller and review order. It reads a game every 4 h if it is in the top 500 or has a known discount or sale ending within 48 h in any supported region. Other games in the top 5,000 run every 12 h. Every tracked game is included in a daily bulk pass, which also discovers new sales outside the faster schedules. Steam's batch price endpoint reports discounts and supplies the storefront price directly. It supplies no sale end or separate product-page data. Game Data API has no wishlist or alert signal.

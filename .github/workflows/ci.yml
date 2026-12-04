@@ -98,6 +98,7 @@ jobs:
           INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
           INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
           INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
+          BATTLENET_INGEST: ${{ vars.BATTLENET_INGEST }}
           INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
           INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
           INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}

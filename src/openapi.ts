@@ -418,9 +418,10 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/health": {
         get: { summary: "Service health", responses: { "200": { description: "Healthy", content: jsonContent({
-          type: "object", required: ["version", "d1Reachable", "catalog", "igdbDump", "prices", "billing"],
+          type: "object", required: ["version", "d1Reachable", "catalog", "igdbDump", "prices", "billing", "battlenetIngestEnabled"],
           properties: {
             version: { type: "string" }, commit: { type: "string" }, d1Reachable: { const: true },
+            battlenetIngestEnabled: { type: "boolean", description: "Whether the Battle.net collector can submit signed ingest requests." },
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
             prices: { type: "object", additionalProperties: true }, billing: { type: "object", additionalProperties: true },
           },
