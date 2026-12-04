@@ -558,6 +558,24 @@ describe("Global blend and Twitch", () => {
   const token = json({ access_token: "token", expires_in: 3600, token_type: "bearer" });
   const igdbEnv = () => ({ ...env, IGDB_CLIENT_ID: "client", IGDB_CLIENT_SECRET: "secret" });
 
+  it("calls the injected fetch unbound, as Workers' own fetch requires", async () => {
+    const urls: string[] = [];
+    // Workers' global fetch throws "Illegal invocation" when called with any other `this`.
+    const strictFetch = async function (this: unknown, input: RequestInfo | URL) {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      const url = String(input);
+      if (url.startsWith("https://id.twitch.tv")) return token.clone();
+      if (!url.startsWith("https://api.twitch.tv")) return json([]);
+      urls.push(url);
+      if (url.includes("/helix/games/top")) return json({ data: [{ id: "1", igdb_id: "77" }] });
+      return json({ data: [{ id: "5", game_id: "1", viewer_count: 3 }], pagination: {} });
+    } as typeof fetch;
+    await runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: strictFetch });
+    expect(urls.length).toBeGreaterThan(0);
+    expect(await env.DB.prepare("SELECT twitch_game_id, viewers FROM global_twitch").all().then((result) => result.results))
+      .toEqual([{ twitch_game_id: "1", viewers: 3 }]);
+  }, 20_000);
+
   it("reads Twitch live viewers hourly for display only", async () => {
     const urls: string[] = [];
     const twitch = (async (input: RequestInfo | URL) => {
