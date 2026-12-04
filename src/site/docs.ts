@@ -145,11 +145,11 @@ function errorsAndData(): SafeHtml {
   <h3 id="bulk-exports">Bulk exports on Pro and Business</h3>
   <p>Request a link from <a href="#get-v1-exports-dataset"><code>GET /v1/exports/{dataset}</code></a>. If you get <code>202</code>, poll after <code>Retry-After</code> seconds. Download the file within 15 minutes using the same API key. Link requests, polls and downloads each count once against your request limits.</p>
   <ul>
-    <li><code>prices</code> gives current mapped store offers that were fresh when exported. Each row gives the store name, store product URL, region, last checked time and price in currency minor units.</li>
+    <li><code>prices</code> gives observed Steam storefront price drops from the last seven days. Each row gives the store name, product URL, region, observation time, previous and latest amounts, and the difference in currency minor units. Use per-game prices to check current offers.</li>
     <li><code>ranks</code> gives our Global top chart with 24-hour and 7-day rank and score changes where available. <code>as_of</code> is the ranking snapshot time.</li>
     <li><code>mappings</code> gives store product IDs joined by our <code>game_id</code>. The file contains store and Game Data API identifiers only.</li>
   </ul>
-  <p>Files contain one JSON object per line. Price and mapping exports refresh on demand after 24 hours, and rank exports check for a new snapshot hourly. Credit “Game data: Together We Own” and keep each store name and link when displaying prices.</p>
+  <p>Files contain one JSON object per line. Price and mapping exports refresh on demand after 20 hours and can be served for up to 24 hours. Rank exports check for a new snapshot hourly. Credit “Game data: Together We Own” and keep each store name and link when displaying prices.</p>
   <h3>Attribution</h3>
   <p>Name the store on every price you show and keep our store links as they are.</p>
   <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>

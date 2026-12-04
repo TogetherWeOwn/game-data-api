@@ -392,7 +392,7 @@ export function openApiDocument(publicStatus = true) {
             download_url: { type: "string", format: "uri" },
           },
         }, {
-          description: "Available on Pro and Business. Files contain one JSON object per line. Use the same key on the returned link within 15 minutes. A link request, a poll and a download each spend one request.",
+          description: "Available on Pro and Business. The datasets are observed Steam storefront price drops over seven days, our Global ranks and trends, and store ID mappings. Files contain one JSON object per line. Use the same key on the returned link within 15 minutes. A link request, a poll and a download each spend one request.",
           parameters: [exportParam],
         }, "200", {
           "202": {

@@ -12,6 +12,7 @@ export const NDJSON = "application/x-ndjson";
 const EXPORTS = "exports/v1";
 const RETENTION = 3 * DAY_MS;
 const BUILD_LEASE = 16 * 60_000; // Longer than the queue consumer's 15-minute invocation.
+const ENQUEUE_LEASE = 60_000;
 const PART_BYTES = 8 * 1024 * 1024; // R2 requires at least 5 MiB for each non-final part.
 
 export function isExportKind(value: unknown): value is ExportKind {
@@ -29,14 +30,21 @@ export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: numb
   // Ranks are rebuilt on demand each hour. Reuse an up-to-three-hour-old source
   // snapshot if the sampling job hasn't produced a newer one yet.
   const maxAge = kind === "ranks" ? 3 * HOUR_MS : DAY_MS;
-  const refreshAge = kind === "ranks" ? HOUR_MS : DAY_MS;
   if (now - asOf >= maxAge) return null;
-  return { id: meta.id, asOf, rows: Number(meta.rows), bytes: Number(meta.bytes), refresh: now - latest.uploaded.getTime() >= refreshAge };
+  const refresh = kind === "ranks" ? now - latest.uploaded.getTime() >= HOUR_MS : now - asOf >= 20 * HOUR_MS;
+  return { id: meta.id, asOf, rows: Number(meta.rows), bytes: Number(meta.bytes), refresh };
 }
 
 export async function enqueueExport(env: WorkerEnv, kind: ExportKind, now: number) {
-  if (await acquireLease(env.DB, `bulk.export.enqueue:${kind}`, now, 60_000)) {
+  const lease = `bulk.export.enqueue:${kind}`;
+  const active = await env.DB.prepare("SELECT 1 FROM job_lease WHERE name IN (?1, ?2) AND leased_until > ?3 LIMIT 1")
+    .bind(lease, `bulk.export.build:${kind}`, now).first();
+  if (active || !(await acquireLease(env.DB, lease, now, ENQUEUE_LEASE))) return;
+  try {
     await env.REFRESH_QUEUE.send({ kind: EXPORT_JOB, dataset: kind });
+  } catch (error) {
+    await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2").bind(lease, now + ENQUEUE_LEASE).run();
+    throw error;
   }
 }
 
@@ -90,17 +98,27 @@ export async function buildExport(env: WorkerEnv, kind: unknown, now: number) {
     const latest = await latestExport(env.DATA, kind, now);
     if (latest && !latest.refresh) return { result: "already_ready" };
     const rank = kind === "ranks" ? await rankRows(env.DB, now) : null;
-    if (kind === "ranks" && (!rank || rank.asOf === latest?.asOf)) return { result: "no_new_ranks" };
+    if (kind === "ranks" && !rank) return { result: "no_new_ranks" };
+    if (rank && rank.asOf === latest?.asOf) {
+      await publishLatest(env.DATA, kind, latest);
+      return { result: "no_new_ranks" };
+    }
     const rows = rank?.rows ?? (kind === "prices" ? priceRows(env.DB, now) : mappingRows(env.DB));
     const id = crypto.randomUUID();
     const counts = await writeRows(env.DATA, snapshotKey(kind, id), rows);
-    await env.DATA.put(latestKey(kind), "", {
-      customMetadata: { id, asOf: String(rank?.asOf ?? now), rows: String(counts.rows), bytes: String(counts.bytes) },
-    });
+    await publishLatest(env.DATA, kind, { id, asOf: rank?.asOf ?? now, ...counts });
     return { result: "published", dataset: kind, ...counts };
   } finally {
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2").bind(lease, now + BUILD_LEASE).run();
   }
+}
+
+async function publishLatest(bucket: R2Bucket, kind: ExportKind, { id, asOf, rows, bytes }: {
+  id: string; asOf: number; rows: number; bytes: number;
+}) {
+  await bucket.put(latestKey(kind), "", {
+    customMetadata: { id, asOf: String(asOf), rows: String(rows), bytes: String(bytes) },
+  });
 }
 
 export async function pruneExports(bucket: R2Bucket, now: number) {

@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
 import { buildExport, EXPORT_JOB, pruneExports, snapshotKey } from "../src/exports/storage";
 import { router, type WorkerEnv } from "../src/index";
-import { DAY_MS, HOUR_MS, bucketCheckKey, bucketOf } from "../src/prices/engine";
+import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { handleQueue } from "../src/queue";
 import { BASE, admin, call, createAccount, migrate, type CreatedAccount } from "./helpers";
 
@@ -21,12 +21,20 @@ beforeAll(async () => {
 const mapping = (store: string, id: string, game = GAME) =>
   env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?, ?, ?)").bind(store, id, game);
 
-function price(id: string, sellable = 1, source = "store_api", at = start) {
+function price(id: string, sellable = 1, source = "store_api", at = start, store = "steam") {
   return env.DB.prepare(`
     INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
       discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
-    VALUES ('steam', ?1, 'us', 'priced', 'USD', 2000, 1000, 50, 'state', ?2, ?3, 'direct', ?4, 'private/raw-source', ?2)
-  `).bind(id, at, source, sellable);
+    VALUES (?5, ?1, 'us', 'priced', 'USD', 2000, 1000, 50, 'state', ?2, ?3, 'direct', ?4, 'private/raw-source', ?2)
+  `).bind(id, at, source, sellable, store);
+}
+
+function previousPrice(id: string, sellable = 1, source = "store_api", amount = 2000, store = "steam") {
+  return env.DB.prepare(`
+    INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+      final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+    VALUES (?1, ?2, 'us', ?3, 'priced', 'USD', ?4, ?4, 0, 'previous', ?5, 'direct', ?6, 'private/raw-source')
+  `).bind(store, id, start - 9 * DAY_MS, amount, source, sellable);
 }
 
 const get = (path: string, key = pro.key) => call(path, { key });
@@ -74,13 +82,11 @@ it("uses the paid entitlement, deduplicates preparation and meters every admitte
     ...["100", "200", "300", "400", "600"].map((id) => mapping("steam", id)),
     mapping("steam", "700", MERGED), mapping("gog", "100"),
     mapping("igdb", "919191"), mapping("unknownstore", "private-unknown"),
-    price("100", 1, "store_api", start - 4 * DAY_MS),
-    price("200", 0), price("300", 1, "affiliate_feed"), price("400", 1, "store_api", start - 4 * DAY_MS),
-    price("500"), price("600", 1, "store_api", start - 4 * DAY_MS), price("700"),
-    env.DB.prepare(`
-      INSERT INTO price_check (store, region, check_key, checked_at, confirmed)
-      VALUES ('steam', 'us', ?1, ?2, ?3), ('steam', 'us', 'bucket:bad', ?2, ?4)
-    `).bind(bucketCheckKey(bucketOf("100")), start, JSON.stringify({ 100: start }), JSON.stringify({ 600: start })),
+    price("100", 1, "store_api", start - DAY_MS),
+    price("200", 0), price("300", 1, "affiliate_feed"), price("400", 1, "store_api", start - 8 * DAY_MS),
+    price("500"), price("600"), price("700"), price("100", 1, "store_api", start, "gog"),
+    ...["100", "200", "300", "400", "500", "700"].map((id) => previousPrice(id)),
+    previousPrice("600", 1, "affiliate_feed"), previousPrice("100", 1, "store_api", 2000, "gog"),
   ]);
   const ack = vi.fn();
   const retry = vi.fn();
@@ -101,9 +107,8 @@ it("uses the paid entitlement, deduplicates preparation and meters every admitte
   expect(data.length).toBe(ready.bytes);
   expect(lines(data)).toEqual([{
     game_id: GAME, store: "steam", store_name: "Steam", store_url: "https://store.steampowered.com/app/100/?cc=us",
-    store_product_id: "100", region: "us", currency: "USD", exponent: 2, initial_minor: 2000,
-    final_minor: 1000, discount_percent: 50, sale_ends_at: null,
-    checked_at: new Date(start).toISOString(), changed_at: new Date(start - 4 * DAY_MS).toISOString(),
+    store_product_id: "100", region: "us", currency: "USD", exponent: 2, previous_minor: 2000,
+    final_minor: 1000, drop_minor: 1000, observed_at: new Date(start - DAY_MS).toISOString(),
   }]);
   expect(writeDataPoint.mock.calls.map(([event]) => [event.blobs[0], event.blobs[2], event.doubles[3]])).toEqual([
     [pro.keyId, "/v1/exports/:dataset", 1],
@@ -158,6 +163,23 @@ it("exports catalog IDs and derived rank fields, with display data excluded", as
     rank: 1, game_id: GAME, steam_appid: 100, score: 50,
     rank_change_24h: 4, rank_change_7d: null, score_change_24h: 11, score_change_7d: null,
   }]);
+});
+
+it("serves a usable file while preparing its replacement", async () => {
+  const key = "exports/v1/latest/mappings";
+  const latest = (await env.DATA.head(key))!;
+  await env.DATA.put(key, "", {
+    customMetadata: { ...latest.customMetadata, asOf: String(Date.now() - 23 * HOUR_MS) },
+  });
+  const send = vi.fn(async () => {});
+  const workerEnv = { ...env, REFRESH_QUEUE: { send } } as unknown as WorkerEnv;
+  const response = await router.handle(new Request(BASE + "/v1/exports/mappings", {
+    headers: { Authorization: `Bearer ${pro.key}` },
+  }), workerEnv, createExecutionContext());
+  expect(response.status).toBe(200);
+  expect(send).toHaveBeenCalledExactlyOnceWith({ kind: EXPORT_JOB, dataset: "mappings" });
+  const { download_url: downloadUrl } = await response.json<{ download_url: string }>();
+  expect((await get(urlPath(downloadUrl))).status).toBe(200);
 });
 
 it("keeps an issued download intact when publishing a multipart replacement", async () => {
