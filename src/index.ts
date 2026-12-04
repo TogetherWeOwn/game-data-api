@@ -5,6 +5,7 @@ import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import { snapshotMappingStatus } from "./catalog/mapstatus";
 import type { WorkerEnv } from "./env";
+import { escalateTakedowns } from "./news/takedowns";
 import { pruneExports } from "./exports/storage";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
@@ -31,6 +32,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["prices", () => runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
+    ["news_takedowns", () => escalateTakedowns(env.DB, scheduledTime)],
     ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
     ["global", () => scheduleGlobal(env, scheduledTime)],
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
