@@ -40,7 +40,7 @@ const MIN_PARSE_RATE = 0.8;
 const QUEUE_SEND_BATCH = 100;
 /** Give jobs already queued a head start, then spread the PSN details across the rest of the slot. */
 const PSN_DETAIL_DELAY_SECONDS = 15 * 60;
-const PSN_DETAIL_SPREAD_SECONDS = 15 * 60;
+const PSN_DETAIL_SPREAD_SECONDS = 5 * 60;
 /** More follow-ups than this from one page is a runaway continuation, not a listing. */
 const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -214,11 +214,14 @@ export async function refreshListingEntry(
     throw error;
   };
 
+  // PSN details confirm a listing's new price or membership offer. Read the small body
+  // directly so large fan-outs do not need a separate R2 lookup for every product.
+  const psnDetail = adapter.store === "psn" && message.kind === "price.detail";
   let observed: { body: string | null; fetchedAt: number; notModifiedReads: number };
   outcome.storeCalls = 1;
   try {
     const direct = adapter.fetchStep === "direct" || adapter.readsDirectly?.(entry) === true;
-    observed = direct && entry.init?.method !== "POST" && entry.init?.body === undefined && !isKeyedSteamWebApi(entry.url)
+    observed = !psnDetail && direct && entry.init?.method !== "POST" && entry.init?.body === undefined && !isKeyedSteamWebApi(entry.url)
       ? await readConditionalGet(
           env.DATA, adapter.store, region.code, entry.url, new Headers(entry.init?.headers),
           (conditional) => fetchStoreResponse(() => fetchEntry(conditional
@@ -352,6 +355,7 @@ export async function refreshListingEntry(
     after: after.filter((statement) => statement !== null),
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
+    conditionalArchive: psnDetail,
     observationFetchStep: entryFetchStep(adapter, entry),
     notModifiedReads: observed.notModifiedReads,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
@@ -742,8 +746,12 @@ export interface CanaryState {
   enabled_at: number | null;
 }
 
+export function canaryStateQuery(db: D1Database, store: string): D1PreparedStatement {
+  return db.prepare("SELECT * FROM store_canary WHERE store = ?").bind(store);
+}
+
 export function getCanaryState(db: D1Database, store: string): Promise<CanaryState | null> {
-  return db.prepare("SELECT * FROM store_canary WHERE store = ?").bind(store).first<CanaryState>();
+  return canaryStateQuery(db, store).first<CanaryState>();
 }
 
 /**

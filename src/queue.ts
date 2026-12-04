@@ -8,8 +8,11 @@ import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, 
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
-import { getStoreHealth } from "./prices/health";
-import { canaryGateOpen, defaultEntryFetcher, refreshListingEntry, runCanary, type EntryFetcher, type ListingOutcome } from "./prices/listing";
+import { storeHealthQuery, type StoreHealth } from "./prices/health";
+import {
+  canaryGateOpen, canaryStateQuery, defaultEntryFetcher, refreshListingEntry, runCanary,
+  type CanaryState, type EntryFetcher, type ListingOutcome,
+} from "./prices/listing";
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
 import { seedSteamTopList } from "./prices/seed";
 import type {
@@ -35,13 +38,26 @@ export interface QueueDeps {
   fetchEntry?: EntryFetcher;
   /** Slug redirect reads (src/prices/slugs.ts); defaults to a real fetch. */
   fetchSlug?: SlugFetcher;
-  /** Lets the batch start its next PSN detail read while this one persists its result. */
-  onListingReadComplete?: () => void;
+  psnDetailRead?: PsnDetailRead;
 }
 
 /** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
 function counts({ next, details, ...rest }: ListingOutcome) {
   return { ...rest, next: next.length, details: details.length };
+}
+
+interface PsnDetailRead {
+  previous?: Promise<boolean>;
+  started: () => void;
+  passed: () => void;
+}
+
+async function readPsnGuard(db: D1Database) {
+  const [canary, store] = await db.batch<CanaryState | StoreHealth>([canaryStateQuery(db, "psn"), storeHealthQuery(db, "psn")]);
+  return {
+    gateOpen: (canary.results[0] as CanaryState | undefined)?.enabled_at != null,
+    health: (store.results[0] as StoreHealth | undefined) ?? null,
+  };
 }
 
 /**
@@ -50,18 +66,21 @@ function counts({ next, details, ...rest }: ListingOutcome) {
  */
 async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: WorkerEnv, deps: QueueDeps) {
   const adapter = directAdapter(body.store);
-  const [gateOpen, health] = await Promise.all([
-    canaryGateOpen(env.DB, adapter),
-    deps.onListingReadComplete === undefined ? undefined : getStoreHealth(env.DB, adapter.store),
-  ]);
-  if (!gateOpen) {
-    return { result: "skipped_canary_gate" };
+  const psn = deps.psnDetailRead;
+  const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
+  if (!psn) {
+    if (!(await canaryGateOpen(env.DB, adapter))) return { result: "skipped_canary_gate" };
+    return counts(await refreshListingEntry(env, adapter, body, fetchEntry, deps.now, { requireOpenGate: true }));
   }
-  return counts(await refreshListingEntry(env, adapter, body, deps.fetchEntry ?? defaultEntryFetcher, deps.now, {
-    requireOpenGate: true,
-    onReadComplete: deps.onListingReadComplete,
-    health,
-  }));
+  // Prepare one guard while the previous read is in flight. A failed
+  // predecessor may have just set back-off, so reload the guard in that case.
+  const [previousPassed, prepared] = await Promise.all([psn.previous ?? true, readPsnGuard(env.DB)]);
+  const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
+  if (!gateOpen) return { result: "skipped_canary_gate" };
+  return counts(await refreshListingEntry(env, adapter, body, (entry) => {
+    psn.started();
+    return fetchEntry(entry);
+  }, deps.now, { requireOpenGate: true, onReadComplete: psn.passed, health }));
 }
 
 /** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
@@ -124,7 +143,7 @@ const HANDLERS: Record<string, Handler> = {
 };
 
 const RETRY_DELAY_SECONDS = 120;
-const MAX_PENDING_PSN_DETAILS = 4;
+const MAX_PENDING_PSN_DETAILS = 6;
 
 async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueDeps) {
   const kind = (message.body as { kind?: unknown } | null)?.kind;
@@ -159,20 +178,30 @@ export async function handleQueue(
 ): Promise<void> {
   // Keep the upstream reads sequential. For PSN detail runs, let the next read overlap the
   // current read's R2 and D1 writes. Other jobs wait for those writes before they start.
-  const pending: Promise<void>[] = [];
+  const pending = new Set<Promise<void>>();
+  let previous: Promise<boolean> | undefined;
   for (const message of batch.messages) {
     const body = message.body as { kind?: unknown; store?: unknown } | null;
     if (body?.kind !== "price.detail" || body.store !== "psn") {
       await Promise.all(pending);
-      pending.length = 0;
+      previous = undefined;
       await handleMessage(message, env, deps);
       continue;
     }
-    if (pending.length >= MAX_PENDING_PSN_DETAILS) await pending.shift();
-    const read = Promise.withResolvers<void>();
-    const finished = handleMessage(message, env, { ...deps, onListingReadComplete: read.resolve });
-    pending.push(finished);
-    await Promise.race([read.promise, finished]);
+    if (pending.size >= MAX_PENDING_PSN_DETAILS) await Promise.race(pending);
+    const started = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<boolean>();
+    const finished = handleMessage(message, env, {
+      ...deps,
+      psnDetailRead: { previous, started: started.resolve, passed: () => read.resolve(true) },
+    }).finally(() => {
+      read.resolve(false);
+      pending.delete(finished);
+    });
+    pending.add(finished);
+    // Keep an earlier read in the chain if this message fails before starting its read.
+    previous = previous === undefined ? read.promise : previous.then(() => read.promise);
+    await Promise.race([started.promise, finished]);
   }
   await Promise.all(pending);
 }

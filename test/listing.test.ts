@@ -851,7 +851,7 @@ describe("PSN T0 round-2 follow-ups", () => {
     const details = sent.slice(1);
     expect(details).toHaveLength(101);
     expect(details.every(({ body, delaySeconds }) =>
-      body.kind === "price.detail" && delaySeconds !== undefined && delaySeconds >= 900 && delaySeconds < 1800,
+      body.kind === "price.detail" && delaySeconds !== undefined && delaySeconds >= 900 && delaySeconds < 1200,
     )).toBe(true);
   });
 

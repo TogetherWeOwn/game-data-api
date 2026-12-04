@@ -38,13 +38,14 @@ export async function archiveConfirmation(
   bucket: R2Bucket,
   confirmation: DailyConfirmation,
   ensureSource?: () => Promise<void>,
+  skipHead = false,
 ): Promise<void> {
   const { store, region, fetchedAt, checkKey } = confirmation;
   const productIds = [...new Set(confirmation.productIds)].sort();
   const scope = await sha256Hex(JSON.stringify([checkKey, productIds]));
   const day = utcDay(fetchedAt);
   const key = `${archivePrefix(store, day)}confirmations/${region}/${scope}.json`;
-  if (await bucket.head(key)) return;
+  if (!skipHead && await bucket.head(key)) return;
   await ensureSource?.();
   const result = await bucket.put(key, JSON.stringify({ ...confirmation, productIds }), {
     httpMetadata: { contentType: "application/json" },
