@@ -21,15 +21,21 @@ fi
 live_sha=$(jq -er '
   select(.d1Reachable == true and .billing.mode == "live" and .billing.webhook == "verified")
   | .commit | select(test("^[0-9a-f]{40}$"))
-' <<< "$health")
+' <<< "$health") || {
+  echo 'Battle.net collector requires reachable production D1, verified live billing and a commit SHA' >&2
+  exit 1
+}
 
-exec 9> "$ops_dir/battlenet.lock"
-flock -n 9
 if [[ "$action" == pin ]]; then
   if [[ "$2" != "$live_sha" ]]; then
     echo 'Approved collector revision must match the healthy production Worker' >&2
     exit 1
   fi
+  mkdir -p -- "$ops_dir"
+fi
+exec 9> "$ops_dir/battlenet.lock"
+flock -n 9 || { echo 'Battle.net collector is already running or being pinned' >&2; exit 1; }
+if [[ "$action" == pin ]]; then
   if [[ ! -d "$repo/.git" ]]; then
     git clone --no-checkout https://github.com/TogetherWeOwn/game-data-api.git "$repo"
   fi
@@ -39,13 +45,17 @@ if [[ "$action" == pin ]]; then
 fi
 
 head=$(git -C "$repo" rev-parse --verify HEAD)
-if [[ "$head" != "$live_sha" ]] || ! git -C "$repo" diff --quiet "$head" -- scripts/collect-home-line.mjs scripts/collector-lib.mjs; then
+if [[ "$head" != "$live_sha" ]] || ! git -C "$repo" diff --quiet "$head"; then
   echo 'Battle.net collector must match the healthy production Worker revision' >&2
   exit 1
 fi
 
 source "${GDA_COLLECTOR_ENV_FILE:-$HOME/t3-handoff/secrets/game-data-api/ingest-production.env}"
-[[ ${GDA_INGEST_URL%/} == "$url" ]]
+configured_url=${GDA_INGEST_URL:-}
+if [[ "${configured_url%/}" != "$url" ]]; then
+  echo 'Battle.net collector credentials must be configured for production' >&2
+  exit 1
+fi
 export GDA_INGEST_URL="$url"
 export GDA_INGEST_KEY="${GDA_INGEST_KEY_BATTLENET:?Production Battle.net collector key is required}"
 export COLLECTOR_CONCURRENCY=3
