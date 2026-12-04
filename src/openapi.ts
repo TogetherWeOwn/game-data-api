@@ -527,11 +527,29 @@ export function openApiDocument(publicStatus = true) {
           body({
             type: "object",
             required: ["plan", "successUrl", "cancelUrl"],
-            properties: { plan: { type: "string", enum: ["starter", "pro", "business"] }, successUrl: { type: "string", format: "uri" }, cancelUrl: { type: "string", format: "uri" } },
+            properties: {
+              plan: { type: "string", enum: ["starter", "pro", "business"] },
+              successUrl: { type: "string", format: "uri" },
+              cancelUrl: { type: "string", format: "uri" },
+              replaceSessionId: {
+                type: "string", minLength: 1, maxLength: 255,
+                description: "After explicit confirmation, send the session ID from openCheckout to close that unpaid session and start a different plan.",
+              },
+            },
           }),
           "201",
           {
-            ...conflict("`subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`"),
+            "409": {
+              description: "Conflict: `subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`.",
+              content: jsonContent({ allOf: [ref("Error"), { type: "object", properties: {
+                openCheckout: {
+                  type: "object",
+                  description: "Open session eligible to be replaced when a different plan was requested.",
+                  required: ["sessionId", "plan"],
+                  properties: { sessionId: { type: "string" }, plan: { type: "string", enum: ["starter", "pro", "business"] } },
+                },
+              } }] }),
+            },
             "503": { ...managementUnavailable, description: "Account management is temporarily unavailable (`limiter_unavailable`), or checkout is unavailable (`billing_unavailable`, `billing_busy`)." },
           },
         ),

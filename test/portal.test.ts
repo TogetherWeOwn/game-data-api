@@ -810,27 +810,38 @@ describe("Stripe live switch and display prices", () => {
 });
 
 describe("one open Checkout per account", () => {
-  const body = (plan: string) => JSON.stringify({ plan, successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard` });
-  const startCheckout = (key: string, plan = "starter") => call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: body(plan) });
+  const body = (plan: string, replaceSessionId?: string) =>
+    JSON.stringify({ plan, successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard`, replaceSessionId });
+  const startCheckout = (key: string, plan = "starter", replaceSessionId?: string) =>
+    call("/v1/billing/checkout", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: body(plan, replaceSessionId) });
 
   /** A fake Stripe: creates sessions, reports each one's status from `states`, records expiries. */
   function fakeStripe(states: Map<string, string>) {
     const log = { created: [] as string[], expired: [] as string[], read: [] as string[], expiresAt: [] as number[] };
+    const attempts = new Map<string, Record<string, unknown>>();
     stripeHttp.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/customers")) return Response.json({ id: `cus_${crypto.randomUUID().slice(0, 8)}`, livemode: false });
       if (url.endsWith("/expire")) {
-        log.expired.push(url.split("/").at(-2)!);
-        return Response.json({ id: "x", livemode: false });
+        const id = url.split("/").at(-2)!;
+        if (states.get(id) !== "open") return Response.json({ error: {} }, { status: 400 });
+        log.expired.push(id);
+        states.set(id, "expired");
+        return Response.json({ id, status: "expired", livemode: false });
       }
       if (url.endsWith("/checkout/sessions")) {
+        const attempt = new Headers(init?.headers).get("Idempotency-Key")!;
+        const prior = attempts.get(attempt);
+        if (prior) return Response.json(prior);
         const id = `cs_test_${crypto.randomUUID().slice(0, 8)}`;
         const expiresAt = Number(new URLSearchParams(String(init?.body)).get("expires_at"));
         log.created.push(id);
         log.expiresAt.push(expiresAt);
         states.set(id, "open");
         // Stripe's own expiry (a little different from the one asked for) is what gets stored.
-        return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt + 7 });
+        const session = { id, url: `https://checkout.stripe.com/c/pay/${id}`, livemode: false, expires_at: expiresAt + 7 };
+        attempts.set(attempt, session);
+        return Response.json(session);
       }
       const id = decodeURIComponent(url.split("/").at(-1)!);
       if (url.includes("/subscriptions/")) {
@@ -873,8 +884,90 @@ describe("one open Checkout per account", () => {
     expect(otherReturn.status).toBe(409);
     const other = await startCheckout(key, "pro");
     expect(other.status).toBe(409);
-    expect(await other.json()).toMatchObject({ error: { code: "checkout_pending", message: expect.stringContaining("Starter") } });
+    expect(await other.json()).toMatchObject({
+      error: { code: "checkout_pending", message: expect.stringContaining("Starter") },
+      openCheckout: { plan: "starter", sessionId: id },
+    });
     expect(log.created).toHaveLength(1);
+  });
+
+  it("only replaces the confirmed session and leaves one Stripe session open after concurrent switches", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const states = new Map<string, string>();
+    const log = fakeStripe(states);
+    expect((await startCheckout(key)).status).toBe(201);
+    const [old] = log.created;
+    expect((await startCheckout(key, "pro", "cs_test_not_the_open_session")).status).toBe(409);
+    expect(log.expired).toEqual([]);
+    // Both requests see the same old session, but send different Stripe create payloads.
+    const [a, b] = await Promise.all([
+      startCheckout(key, "pro", old),
+      call("/v1/billing/checkout", {
+        ...bearer(key), method: "POST",
+        body: JSON.stringify({ ...JSON.parse(body("pro", old)), cancelUrl: `${origin}/dashboard?source=other-tab` }),
+      }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+    expect(log.expired).toEqual([old]);
+    expect(log.created).toHaveLength(2);
+    expect([...states.values()]).toEqual(["expired", "open"]);
+    expect((await sessionRow(old))?.expires_at).toBe(0);
+    expect((await startCheckout(key, "starter", old)).status).toBe(409);
+    expect(log.expired).toEqual([old]);
+  });
+
+  it.each([["complete:sub_paid_during_switch", 409], ["open", 502]])(
+    "keeps the previous session when expiration fails and Stripe reads %s", async (status, expected) => {
+      const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+      const states = new Map<string, string>();
+      const log = fakeStripe(states);
+      expect((await startCheckout(key)).status).toBe(201);
+      const [old] = log.created;
+      const fake = stripeHttp.fetch;
+      stripeHttp.fetch = (async (input, init) => {
+        if (String(input).endsWith("/expire")) {
+          states.set(old, status);
+          return Response.json({ error: {} }, { status: 400 });
+        }
+        return fake(input, init);
+      }) as typeof fetch;
+      const response = await startCheckout(key, "pro", old);
+      expect(response.status).toBe(expected);
+      if (expected === 409) expect(await response.json()).toMatchObject({ error: { code: "checkout_processing" } });
+      expect(log.created).toEqual([old]);
+      expect((await sessionRow(old))?.expires_at).toBeGreaterThan(0);
+    },
+  );
+
+  it("replays the same Stripe attempt after losing its response", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    const fake = stripeHttp.fetch;
+    stripeHttp.fetch = (async (input, init) => {
+      const response = await fake(input, init);
+      return String(input).endsWith("/checkout/sessions") ? Response.json({}, { status: 500 }) : response;
+    }) as typeof fetch;
+    expect((await startCheckout(key)).status).toBe(502);
+    expect((await startCheckout(key, "pro")).status).toBe(409);
+    stripeHttp.fetch = fake;
+    const retried = await startCheckout(key);
+    expect(retried.status).toBe(201);
+    expect(await retried.json()).toMatchObject({ sessionId: log.created[0] });
+    expect(log.created).toHaveLength(1);
+  });
+
+  it("preserves a held session even with explicit switch confirmation", async () => {
+    const key = (await redeem(await requestLink(uniqueEmail()))).key!;
+    const log = fakeStripe(new Map());
+    expect((await startCheckout(key)).status).toBe(201);
+    const [old] = log.created;
+    await env.DB.prepare("UPDATE checkout_sessions SET expires_at = -1 WHERE id = ?").bind(old).run();
+    const response = await startCheckout(key, "pro", old);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "checkout_on_hold" } });
+    expect(log.expired).toEqual([]);
+    expect(log.created).toEqual([old]);
+    expect((await sessionRow(old))?.expires_at).toBe(-1);
   });
 
   it("waits for the webhook when Stripe says a session was paid, however old and even without a stored expiry", async () => {
