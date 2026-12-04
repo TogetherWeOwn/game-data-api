@@ -1,3 +1,4 @@
+import type { D1Reader } from "../env";
 import { isGameId } from "../catalog/routes";
 import { HttpError, json } from "../http";
 import { resolveGames, type Listing } from "../offers/game";
@@ -51,7 +52,7 @@ function chooseLow<T extends { finalMinor: number }>(left: T | null, right: T | 
 async function requestedEvent(c: RouteContext, now: number, store?: string): Promise<string | null> {
   const id = c.url.searchParams.get("event");
   if (id === null) return null;
-  const event = await c.env.DB.prepare("SELECT store FROM price_sale_event WHERE id = ?1 AND starts_at <= ?2")
+  const event = await c.db.prepare("SELECT store FROM price_sale_event WHERE id = ?1 AND starts_at <= ?2")
     .bind(id, now).first<string>("store");
   if (event === null || (store !== undefined && event !== store)) {
     throw new HttpError(404, "sale_event_not_found", "No started sale event matches that ID");
@@ -125,7 +126,7 @@ function lowView(row: LowRow, region: string) {
   };
 }
 
-async function readLows(db: D1Database, listings: readonly Listing[], region: string, now: number, event: string | null) {
+async function readLows(db: D1Reader, listings: readonly Listing[], region: string, now: number, event: string | null) {
   const pairs = listings.flatMap(({ store, productId }) => {
     const adapter = adapterFor(store);
     return adapter?.productIdPattern.test(productId) && adapter.regions.some(({ code }) => code === region) ? [[store, productId]] : [];
@@ -161,8 +162,8 @@ export async function productHistoricalLows(c: RouteContext): Promise<Response> 
   if (region === null) throw new HttpError(400, "region_required", "lows needs a region");
   const now = Date.now();
   const event = await requestedEvent(c, now, adapter.store);
-  const currencies = await readLows(c.env.DB, [{ store: adapter.store, productId }], region, now, event);
-  if (currencies.length === 0 && !(await hasPublicHistory(c.env.DB, adapter.store, productId, region))) {
+  const currencies = await readLows(c.db, [{ store: adapter.store, productId }], region, now, event);
+  if (currencies.length === 0 && !(await hasPublicHistory(c.db, adapter.store, productId, region))) {
     throw new HttpError(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId} in ${region}`);
   }
   return json({ store: adapter.store, productId, region, currencies });
@@ -176,8 +177,8 @@ export async function gameHistoricalLows(c: RouteContext): Promise<Response> {
   if (!ALL_REGIONS.has(region)) throw new HttpError(400, "invalid_region", "region is not priced by any store");
   const now = Date.now();
   const event = await requestedEvent(c, now);
-  const game = (await resolveGames(c.env.DB, [id])).get(id);
+  const game = (await resolveGames(c.db, [id])).get(id);
   if (game === undefined) throw new HttpError(404, "game_not_found", "Game not found");
-  const stores = await readLows(c.env.DB, game.listings, region, now, event);
+  const stores = await readLows(c.db, game.listings, region, now, event);
   return json({ data: { id: game.id, region, stores, summary: summarize(stores) } });
 }

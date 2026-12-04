@@ -59,18 +59,21 @@ it("matches 100 cold single lookups with one metered request and indexed D1 read
   const units: number[] = [];
   const DB = new Proxy(env.DB, {
     get(target, property) {
-      if (property === "prepare") return (sql: string) => {
-        const statement = target.prepare(sql);
-        if (!sql.includes("AS external_ids_json")) return statement;
-        return { bind: (...args: unknown[]) => {
-          const bound = statement.bind(...args);
-          const all = async () => {
-            const result = await bound.all();
-            reads.push({ sql, args, rows: result.meta.rows_read });
-            return result;
-          };
-          // Read the same single-lookup statement with all() to retain D1 metadata.
-          return { all, first: async () => (await all()).results[0] ?? null };
+      if (property === "withSession") return (constraint: string) => {
+        const session = target.withSession(constraint);
+        return { prepare(sql: string) {
+          const statement = session.prepare(sql);
+          if (!sql.includes("AS external_ids_json")) return statement;
+          return { bind: (...args: unknown[]) => {
+            const bound = statement.bind(...args);
+            const all = async () => {
+              const result = await bound.all();
+              reads.push({ sql, args, rows: result.meta.rows_read });
+              return result;
+            };
+            // Read the same single-lookup statement with all() to retain D1 metadata.
+            return { all, first: async () => (await all()).results[0] ?? null };
+          } };
         } };
       };
       const value = Reflect.get(target, property, target);

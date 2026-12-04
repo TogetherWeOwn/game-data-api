@@ -1,6 +1,9 @@
 import type { AccountLimiter } from "./limiter";
 import type { IgdbImageMirror } from "./images/mirror";
 
+/** Query surface shared by the primary binding and a request's read session. */
+export type D1Reader = Pick<D1Database, "prepare" | "batch">;
+
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
