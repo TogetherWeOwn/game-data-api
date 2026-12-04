@@ -29,8 +29,9 @@ const game = {
       type: "object", propertyNames: { enum: PROVIDERS }, additionalProperties: names,
       description: "Cross-store identifier mapping. The optional igdb key is an identifier reference only.",
     },
-    attribution: { ...igdbAttributionRef, description: "Present in the entitled display view when the game has IGDB data." },
+    attribution: { ...igdbAttributionRef, "x-internal": true, description: "Present in the entitled display view when the game has IGDB data." },
     display: {
+      "x-internal": true,
       type: "object",
       description: "Internal display only. Requires the display entitlement and is included on search or a lookup with view=display.",
       properties: {
@@ -55,10 +56,10 @@ const game = {
 
 const pathParam = (name: string, schema: object = text) => ({ name, in: "path", required: true, schema });
 const view = {
-  name: "view", in: "query", description: "The display view requires the display entitlement.",
+  name: "view", in: "query", "x-internal": true, description: "The display view requires the display entitlement.",
   schema: { type: "string", enum: ["mapping", "display"], default: "mapping" },
 };
-const gameResult = { type: "object", properties: { data: game } };
+const gameResult = { type: "object", required: ["data"], properties: { data: game } };
 type KeyOperation = (
   summary: string, schema: unknown, extra: Record<string, unknown>,
 ) => { responses: Record<string, unknown> };
@@ -76,7 +77,7 @@ export function catalogOpenApiPaths(keyOp: KeyOperation) {
           ...(redirect ? {
             "307": {
               description: "Historical slug. Follow the Location header.",
-              headers: { Location: { schema: text } },
+              headers: { Location: { schema: text, example: "/v1/games/slug/elden-ring" } },
             },
           } : {}),
         },
@@ -95,10 +96,10 @@ export function catalogOpenApiPaths(keyOp: KeyOperation) {
         ],
       }),
     },
-    "/v1/games/{id}": lookup("Find a game by catalog ID", [pathParam("id")]),
+    "/v1/games/{id}": lookup("Find a game by catalog ID", [pathParam("id", { type: "string", format: "uuid" })]),
     "/v1/games/slug/{slug}": lookup("Find a game by slug", [pathParam("slug")], true),
     "/v1/games/external/{provider}/{externalId}": lookup("Find a game by store or IGDB ID", [
-      { ...pathParam("provider", { type: "string", enum: PROVIDERS }), description: "Direct lookup by IGDB ID requires the display entitlement." },
+      { ...pathParam("provider", { type: "string", enum: PROVIDERS, "x-internal-enum": ["igdb"] }), description: "Direct lookup by IGDB ID requires the display entitlement." },
       pathParam("externalId"),
     ]),
   };

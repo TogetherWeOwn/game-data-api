@@ -120,23 +120,29 @@ describe("public site pages", () => {
 });
 
 describe("docs page", () => {
-  it("renders customer endpoints from the OpenAPI document with quick-start curl", async () => {
+  it("renders quickstarts in all three languages for every customer OpenAPI operation", async () => {
     const response = await get("/docs");
     const body = await response.text();
     expect(body).toContain("<h2 id=\"quick-start\">Quick start</h2>");
-    expect(body).toContain(`curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage`);
-    expect(body).toContain(`"${origin}/v1/prices/steam/1245620?region=us"`);
+    const document = await (await get("/v1/openapi.json")).json();
+    const operations = customerOperations(document as never);
+    expect(new Set(operations.map((op) => op.operation.operationId)).size).toBe(operations.length);
+    const sections = body.split('<section class="endpoint"').slice(1);
+    expect(sections).toHaveLength(operations.length);
+    for (const section of sections) {
+      expect(section).toContain("curl --fail-with-body");
+      expect(section).toContain("await fetch(");
+      expect(section).toContain("response = requests.");
+      expect(section).toContain("response example");
+    }
+    expect(body).toContain(`${origin}/v1/prices/steam/1245620?region=us`);
+    expect(body).toContain("/v1/games/${GDA_GAME_ID}/prices?region=us");
+    expect(body).toContain("process.env.GDA_GAME_ID!");
+    expect(body).toContain("GDA_TARGET_KEY_ID");
     expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
     expect(body).toContain('<a class="skip-link" href="#main">');
-    expect(body).toContain("<h3>JavaScript (Node 18+)</h3>");
-    expect(body).toContain(`const res = await fetch("${origin}/v1/prices/steam/1245620?region=us", {`);
-    expect(body).toContain("headers: { Authorization: `Bearer ${process.env.GDA_KEY}` },");
-    expect(body).toContain("<h3>Python 3 (standard library only)</h3>");
-    expect(body).toContain('"User-Agent": "my-app/1.0"');
-    expect(body).toContain("if (us.price) console.log(");
-    expect(body).toContain('print("no price:", us["status"])');
     expect(body).toContain('<h3 id="authentication">Authentication</h3>');
-    expect(body).toContain("<td><code>quota_exceeded</code></td>");
+    expect(body).toContain('id="error-quota_exceeded"');
     expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');
     expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
     expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');
@@ -163,6 +169,12 @@ describe("docs page", () => {
     expect(ops.find((op) => op.path === "/v1/usage")?.auth).toBe("key");
     expect(ops.some((op) => op.path === "/v1/img/{size}/{image_id}")).toBe(false);
     expect(ops.some((op) => op.path === "/docs")).toBe(false);
+    const routeId = (method: string, path: string) => `${method} ${path}`;
+    const customerRoutes = routes.filter((route) => route.auth === "key" && !route.entitlement);
+    const documentedKeyRoutes = ops.filter((op) => op.auth === "key").map((op) => routeId(op.method, op.path));
+    expect(documentedKeyRoutes.sort()).toEqual(customerRoutes.map((route) =>
+      routeId(route.method, route.pattern.replace(/:(\w+)/g, "{$1}")),
+    ).sort());
   });
 
   it("documents enum, range and pattern parameters", async () => {

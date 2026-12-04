@@ -8,13 +8,14 @@ const int = { type: "integer" };
 const nullableInt = { type: ["integer", "null"] };
 const credit = { type: "object", properties: { label: text, url: { type: "string", format: "uri" } } };
 const view = {
-  name: "view", in: "query",
+  name: "view", in: "query", "x-internal": true,
   description: "`display` requires the display entitlement. It adds raw Steam player counts and, on game rank lookups, available IGDB popularity and Twitch live viewers.",
   schema: { type: "string", enum: ["rank", "display"], default: "rank" },
 };
 const trend = {
   type: ["object", "null"],
   description: "Our trend: the 24 h peak against the average daily peak of the prior 7 days. Null with under 3 days of history.",
+  required: ["score", "label", "change_7d_pct"],
   properties: {
     score: { type: "integer", minimum: -100, maximum: 100 },
     label: { enum: ["rising", "steady", "falling"] },
@@ -32,6 +33,7 @@ const ranked = {
     rank_change_7d: { ...nullableInt, description: "Positions gained since the snapshot 7 days ago (top 2,000 only)." },
     trend,
     display: {
+      "x-internal": true,
       type: "object",
       description: "Attribution-display only; never for resale. Requires the display entitlement.",
       properties: {
@@ -65,9 +67,11 @@ const blendEntry = {
 };
 const globalChartResponse = (trending: boolean) => ({
   type: "object",
+  required: trending ? ["data", "attribution"] : ["data", "meta", "attribution"],
   properties: {
     data: {
       type: "object",
+      required: ["chart", "as_of", "entries", ...(trending ? ["window", "compared_to"] : [])],
       properties: {
         chart: { const: trending ? "global-trending" : "global-top" },
         ...(trending ? {
@@ -78,12 +82,12 @@ const globalChartResponse = (trending: boolean) => ({
         entries: { type: "array", items: blendEntry },
       },
     },
-    ...(trending ? {} : { meta: { type: "object", properties: { limit: int, offset: int } } }),
+    ...(trending ? {} : { meta: { type: "object", required: ["limit", "offset"], properties: { limit: int, offset: int } } }),
     attribution: { type: "object" },
   },
 });
 const chartParam = { name: "chart", in: "path", required: true, schema: { type: "string", enum: CHARTS } };
-const pathParam = (name: string) => ({ name, in: "path", required: true, schema: text });
+const pathParam = (name: string) => ({ name, in: "path", required: true, schema: { ...text, format: "uuid" } });
 
 /** Both Global charts answer 404 until the first hourly snapshot has been written. */
 function beforeFirstSnapshot(operation: unknown) {
@@ -108,9 +112,10 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
     "/v1/ranks": {
       get: keyOp("Global ranks and trend scores from our own Steam player sampling", {
         type: "object",
+        required: ["data", "meta", "attribution"],
         properties: {
           data: { type: "array", items: ranked },
-          meta: { type: "object", properties: { limit: int, offset: int, as_of: { type: "string", format: "date-time" } } },
+          meta: { type: "object", required: ["limit", "offset", "as_of"], properties: { limit: int, offset: int, as_of: { type: "string", format: "date-time" } } },
           attribution: { type: "object" },
         },
       }, {
@@ -124,14 +129,16 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
     "/v1/games/{id}/rank": {
       get: keyOp("A game's Global rank, trend and official chart positions", {
         type: "object",
+        required: ["data", "attribution"],
         properties: {
           data: {
             type: "object",
+            required: ["game_id", "global", "ranking", "charts"],
             properties: {
               game_id: { type: "string", format: "uuid" },
               global: {
                 oneOf: [
-                  { ...blendEntry, properties: { ...blendEntry.properties, as_of: { type: "string", format: "date-time" } } },
+                  { ...blendEntry, required: [...blendEntry.required, "as_of"], properties: { ...blendEntry.properties, as_of: { type: "string", format: "date-time" } } },
                   { type: "null" },
                 ],
                 description: "Our blended Global score and rank; null outside the current top 1,000 or before the first snapshot.",
@@ -148,6 +155,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
                 },
               },
               display_popularity: {
+                "x-internal": true,
                 type: "object",
                 description: "IGDB popularity for internal display only. Requires view=display and the display entitlement.",
                 required: ["usage", "attribution", "igdb"],
@@ -172,16 +180,18 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
               },
             },
           },
-          attribution: { type: "object", properties: { igdb: { ...igdbAttributionRef, description: "Present for attributed IGDB popularity in the entitled display view." } } },
+          attribution: { type: "object", properties: { igdb: { ...igdbAttributionRef, "x-internal": true, description: "Present for attributed IGDB popularity in the entitled display view." } } },
         },
       }, { parameters: [pathParam("id"), view] }),
     },
     "/v1/charts/{chart}": {
       get: keyOp("The latest official Steam chart: positions as credited facts", {
         type: "object",
+        required: ["data", "attribution"],
         properties: {
           data: {
             type: "object",
+            required: ["chart", "period", "fetched_at", "entries"],
             properties: {
               chart: { enum: CHARTS },
               period: { type: "string", format: "date" },
@@ -190,6 +200,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
                 type: "array",
                 items: {
                   type: "object",
+                  required: ["rank", "steam_appid", "game_id", "last_week_rank"],
                   properties: { rank: int, steam_appid: int, game_id: { type: ["string", "null"] }, last_week_rank: nullableInt },
                 },
               },

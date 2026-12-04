@@ -10,14 +10,20 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run --coverage",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local"
+    "test": "npm run test:client && vitest run --coverage",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "build:client": "node scripts/build-client.mjs && tsc -p packages/client/tsconfig.json",
+    "test:client": "npm run build:client && node --test packages/client/client.node.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.3",
     "@cloudflare/workers-types": "5.20261202.1",
+    "@hey-api/openapi-ts": "0.99.0",
     "@types/node": "24.19.4",
     "@vitest/coverage-istanbul": "^5.1.2",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",

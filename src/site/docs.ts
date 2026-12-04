@@ -1,23 +1,16 @@
+import { API_ERRORS } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
+import type { OpenApiOperation } from "../openapi-examples";
 import { EXAMPLE_GAME, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { requestExamples } from "./request-examples";
 
-interface Parameter {
-  name: string;
-  in: string;
-  required?: boolean;
-  description?: string;
-  schema?: { type?: string | string[]; enum?: unknown[]; pattern?: string; minimum?: number; maximum?: number };
-}
-
-interface Operation {
-  summary?: string;
-  description?: string;
-  tags?: string[];
-  security?: Record<string, unknown>[];
-  parameters?: Parameter[];
-  requestBody?: unknown;
-  responses?: Record<string, { description?: string }>;
+interface ParameterSchema {
+  type?: string | string[];
+  enum?: unknown[];
+  pattern?: string;
+  minimum?: number;
+  maximum?: number;
 }
 
 const METHODS = ["get", "post", "patch", "delete"] as const;
@@ -32,14 +25,14 @@ export const INTERNAL_OPERATIONS = new Set(["GET /v1/games"]);
 export interface DocOperation {
   method: string;
   path: string;
-  operation: Operation;
+  operation: OpenApiOperation;
   auth: "key" | "none";
 }
 
 /** Customer-facing operations from the OpenAPI document: API-key routes and a few public ones. */
 export function customerOperations(document = openApiDocument()): DocOperation[] {
   const out: DocOperation[] = [];
-  for (const [path, item] of Object.entries(document.paths as Record<string, Record<string, Operation>>)) {
+  for (const [path, item] of Object.entries(document.paths as Record<string, Record<string, OpenApiOperation>>)) {
     for (const method of METHODS) {
       const operation = item[method];
       if (!operation) continue;
@@ -52,7 +45,7 @@ export function customerOperations(document = openApiDocument()): DocOperation[]
   return out;
 }
 
-function schemaText(schema: Parameter["schema"]): string {
+function schemaText(schema?: ParameterSchema): string {
   if (!schema) return "";
   if (schema.enum) return `one of ${schema.enum.join(", ")}`;
   const type = Array.isArray(schema.type) ? schema.type.join(" | ") : schema.type ?? "";
@@ -69,9 +62,19 @@ function anchorFor(op: DocOperation): string {
   return `${op.method}-${op.path}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-function renderOperation(op: DocOperation): SafeHtml {
+function codeBlock(label: string, value: string): SafeHtml {
+  return html`<pre role="region" aria-label="${label}" tabindex="0"><code>${value}</code></pre>`;
+}
+
+function requestDisclosure(open: boolean, content: SafeHtml): SafeHtml {
+  return open ? html`<details open>${content}</details>` : html`<details>${content}</details>`;
+}
+
+function renderOperation(op: DocOperation, origin: string, first: boolean): SafeHtml {
   const params = op.operation.parameters ?? [];
   const statuses = Object.entries(op.operation.responses ?? {});
+  const examples = requestExamples(op, origin);
+  const success = statuses.find(([status]) => status.startsWith("2"));
   return html`<section class="endpoint" id="${anchorFor(op)}">
     <h3><span class="method">${op.method}</span> ${op.path}</h3>
     <p>${inlineCode(op.operation.summary ?? "")} ${op.auth === "key" ? html`<span class="badge">API key</span>` : html`<span class="badge">No auth</span>`}</p>
@@ -80,86 +83,44 @@ function renderOperation(op: DocOperation): SafeHtml {
           (param) => html`<tr><td><code>${param.name}</code>${param.required ? " (required)" : ""}${param.description ? html`<br><span class="muted">${inlineCode(param.description)}</span>` : ""}</td><td>${param.in}</td><td>${schemaText(param.schema)}</td></tr>`,
         )}</tbody></table>`
       : ""}
+    ${op.operation.description ? html`<p>${inlineCode(op.operation.description)}</p>` : ""}
     ${statuses.length
       ? html`<p class="muted">Responses: ${statuses.map(([status, response], i) => html`${i ? "; " : ""}<code>${status}</code> ${inlineCode(response.description ?? "")}`)}</p>`
       : ""}
+    ${requestDisclosure(first, html`<summary>Request examples</summary>
+      ${examples.env === "GDA_GAME_ID" ? html`<p>Set <code>GDA_GAME_ID</code> to the <code>data.id</code> from the <a href="#get-v1-games-external-provider-externalid">external-ID lookup</a>.</p>` : ""}
+      ${examples.env === "GDA_TARGET_KEY_ID" ? html`<p>Use a spare key when trying this request. Set <code>GDA_TARGET_KEY_ID</code> to its <code>id</code> from <a href="#get-v1-keys">the key list</a>.</p>` : ""}
+      <h4>curl</h4>${codeBlock("curl request", examples.curl)}
+      <h4>TypeScript (fetch)</h4>${codeBlock("TypeScript fetch request", examples.typescript)}
+      <h4>Python (requests)</h4>${codeBlock("Python requests example", examples.python)}
+    `)}
+    ${Object.entries(success?.[1].content?.["application/json"]?.examples ?? {}).map(([name, { value }]) => {
+      const label = `${success?.[0]} response example${name === "default" ? "" : ` (${name})`}`;
+      return html`<details><summary>${label}</summary>${codeBlock(label, JSON.stringify(value, null, 2))}</details>`;
+    })}
   </section>`;
 }
 
-/** Error codes a customer can get from any API-key route, and what to do about each. */
-export const ERROR_CODES: readonly { status: number; code: string; fix: string }[] = [
-  { status: 401, code: "missing_api_key", fix: "Send the key as `Authorization: Bearer <key>`." },
-  { status: 401, code: "invalid_api_key", fix: "Check you copied the whole key. Production takes `gda_live_` keys, staging `gda_test_` keys." },
-  { status: 401, code: "wrong_environment_key", fix: "A `gda_live_` key was sent to staging, or a `gda_test_` key to production." },
-  { status: 401, code: "api_key_revoked", fix: "The key was revoked. Follow the `help` link: it says how to get a new key here." },
-  { status: 401, code: "api_key_expired", fix: "The key was rotated and its grace period ended. Use the replacement key, or follow the `help` link." },
-  { status: 403, code: "account_suspended", fix: "Contact us." },
-  { status: 404, code: "not_tracked", fix: "We don't track prices for that product in that region yet." },
-  { status: 429, code: "rate_limited", fix: "Over your key's per-minute limit. Wait `Retry-After` seconds, or move to a bigger plan." },
-  { status: 429, code: "quota_exceeded", fix: "Your account's monthly quota is used up. Follow the `help` link (dashboard upgrade on Free, contact on a paid plan), or wait for the reset in `X-Quota-Reset`." },
-];
-
-function quickStart(origin: string): SafeHtml {
-  const app = EXAMPLE_GAME.steamAppId;
+function quickStart(): SafeHtml {
   return html`<h2 id="quick-start">Quick start</h2>
   <ol>
-    <li><a href="/signup">Get a free key</a> (no card). It starts with <code>gda_</code>. Keep it secret: send it only in the <code>Authorization</code> header, from your server.</li>
-    <li>Save it in your shell: <code>export GDA_KEY=gda_...</code></li>
-    <li>Make your first call with any of the examples below.</li>
+    <li><a href="/signup">Get a free key</a> without a card. Keep it secret and make authenticated calls from your server.</li>
+    <li>Set <code>GDA_KEY</code> in your shell with <code>export GDA_KEY='your key'</code>.</li>
+    <li><a href="#get-v1-games-external-provider-externalid">Look up Steam app ${EXAMPLE_GAME.steamAppId}</a>, then reuse its <code>data.id</code> to fetch <a href="#get-v1-games-id-prices">cross-store prices</a>. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</li>
   </ol>
-  <p>The examples use Steam app ${app}. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</p>
-  <h3>curl</h3>
-  <pre><code># Map a game across stores by its Steam app ID
-curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/games/external/steam/${app}
-
-# Current Steam price in the US, and its price history
-curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${app}?region=us"
-curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/prices/steam/${app}/history?region=us"
-
-# Our Global popularity ranks
-curl -H "Authorization: Bearer $GDA_KEY" "${origin}/v1/ranks?limit=10"
-
-# Your quota and rate limit (free: does not spend quota)
-curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage</code></pre>
-  <h3>JavaScript (Node 18+)</h3>
-  <p>Save as <code>quickstart.mjs</code> and run <code>node quickstart.mjs</code>.</p>
-  <pre><code>const res = await fetch("${origin}/v1/prices/steam/${app}?region=us", {
-  headers: { Authorization: \`Bearer \${process.env.GDA_KEY}\` },
-});
-const body = await res.json();
-if (!res.ok) throw new Error(\`\${body.error.code}: \${body.error.message}\`);
-const [us] = body.prices;
-// price is null when the game is free, unavailable in the region or not recently checked
-if (us.price) console.log(us.price.finalMinor / 10 ** us.price.exponent, us.price.currency);
-else console.log("no price:", us.status);</code></pre>
-  <h3>Python 3 (standard library only)</h3>
-  <p>Save as <code>quickstart.py</code> and run <code>python3 quickstart.py</code>.</p>
-  <pre><code>import json, os, urllib.error, urllib.request
-
-req = urllib.request.Request(
-    "${origin}/v1/prices/steam/${app}?region=us",
-    headers={"Authorization": f"Bearer {os.environ['GDA_KEY']}", "User-Agent": "my-app/1.0"},
-)
-try:
-    with urllib.request.urlopen(req) as res:
-        us = json.load(res)["prices"][0]
-        price = us["price"]  # None when free, unavailable in the region or not recently checked
-        if price:
-            print(price["finalMinor"] / 10 ** price["exponent"], price["currency"])
-        else:
-            print("no price:", us["status"])
-except urllib.error.HTTPError as err:
-    error = json.load(err)["error"]
-    print(err.code, error["code"], error["message"], error.get("help", ""))</code></pre>
-  <p>Prices are integers in the currency's minor unit: divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
-  <p>Send your own <code>User-Agent</code>, as the Python example does. Cloudflare, which hosts the API, refuses Python's default <code>Python-urllib</code> agent with <code>403</code> and <code>error code: 1010</code> before the request reaches us. <code>requests</code>, <code>httpx</code>, curl and <code>fetch</code> are fine as they are.</p>
+  <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
+  <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
   <h3 id="authentication">Authentication</h3>
-  <p>Send <code>Authorization: Bearer &lt;key&gt;</code> on every request. Manage keys in the <a href="/dashboard">dashboard</a>, or with <code>/v1/keys</code>: create up to 10 per account, rotate with a grace period, revoke. Production keys start with <code>gda_live_</code>, staging keys with <code>gda_test_</code>; neither works on the other.</p>
-  <h3 id="errors">Limits and errors</h3>
-  <p>Every response includes an <code>X-Request-Id</code> header. Errors are JSON: <code>{"error": {"code", "message", "referenceId", "help"}}</code>. The <code>referenceId</code> matches the header. Quote either value when you contact us. <code>help</code> is a link to the fix when there is one, such as the upgrade page.</p>
+  <p>Send <code>Authorization: Bearer &lt;key&gt;</code> on endpoints marked API key. Manage keys in the <a href="/dashboard">dashboard</a>, or with <code>/v1/keys</code>: create up to 10 per account, rotate with a grace period, revoke. Production keys start with <code>gda_live_</code>, staging keys with <code>gda_test_</code>; neither works on the other.</p>
+`;
+}
+
+function errorsAndData(): SafeHtml {
+  return html`<h2 id="errors">Limits and errors</h2>
+  <p>Every response includes an <code>X-Request-Id</code> header. API errors contain an <code>error</code> object with a stable <code>code</code>, an actionable <code>message</code>, a matching <code>referenceId</code>, and a <code>help</code> link. Use <code>code</code> for branching and show <code>message</code> to people. Quote the request ID when you contact us.</p>
   <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
-  <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${ERROR_CODES.map(
-    (entry) => html`<tr><td>${entry.status}</td><td><code>${entry.code}</code></td><td>${inlineCode(entry.fix)}</td></tr>`,
+  <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(API_ERRORS).map(
+    ([code, [status, fix]]) => html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
   )}</tbody></table>
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
@@ -185,11 +146,12 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     { title: "API documentation · Game Data API", description: "Endpoints, authentication and quick-start examples for the Game Data API.", path: "/docs" },
     html`<h1>API documentation</h1>
     <p class="lead">Version ${document.info.version}. REST over HTTPS, JSON responses. This page is generated from the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>, which has every schema.</p>
-    ${quickStart(origin)}
+    ${quickStart()}
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>
     ${[...groups.entries()].map(
-      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map(renderOperation)}`,
-    )}`,
+      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId"))}`,
+    )}
+    ${errorsAndData()}`,
   );
 }

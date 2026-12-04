@@ -123,7 +123,10 @@ describe("GET /v1/health", () => {
     const referenceId = response.headers.get("X-Request-Id");
     expect(referenceId).toMatch(/^[a-f0-9-]{36}$/);
     expect(await response.json()).toEqual({
-      error: { code: "database_unavailable", message: "Database health check failed", referenceId },
+      error: {
+        code: "database_unavailable", message: "Database health check failed", referenceId,
+        help: "https://game-data-api.test/docs#error-database_unavailable",
+      },
     });
   });
 });
@@ -135,7 +138,10 @@ it("returns JSON and a reference ID for unknown routes", async () => {
   const referenceId = response.headers.get("X-Request-Id");
   expect(referenceId).toMatch(/^[a-f0-9-]{36}$/);
   expect(await response.json()).toEqual({
-    error: { code: "not_found", message: "Route not found", referenceId },
+    error: {
+      code: "not_found", message: "Route not found", referenceId,
+      help: "https://game-data-api.test/docs#error-not_found",
+    },
   });
 });
 
