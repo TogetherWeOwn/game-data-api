@@ -11,6 +11,11 @@ const region = { type: "string", enum: [...ALL_REGIONS].sort() };
 const stores = { type: "string", enum: Object.keys(ADAPTERS) };
 const nullableInt = { type: ["integer", "null"] };
 
+export const priceAgeProperties = {
+  fetched_at: { type: "string", format: "date-time", description: "UTC time of the source fetch that produced this observation. An unchanged confirmation can advance `checkedAt` while this timestamp stays the same." },
+  checked_ago_seconds: { type: "integer", minimum: 0, description: "Whole seconds since the last successful confirmation, measured when the response was generated. Cached GET responses may be up to 60 seconds old. For price history, the age is measured from the recorded observation." },
+};
+
 const offer = {
   type: "object",
   description: "One store product's price in one region: the `Price` fields plus the store and its own product page.",
@@ -34,7 +39,10 @@ const gamePrices = {
         required: ["region", "currency", "exponent", "lowest", "historicalLow"],
         properties: {
           region: text, currency: text, exponent: nullableInt,
-          lowest: { type: ["object", "null"], properties: { store: text, productId: text, finalMinor: { type: "integer" }, initialMinor: nullableInt, discountPercent: nullableInt } },
+          lowest: {
+            type: ["object", "null"], required: ["store", "productId", "finalMinor", "initialMinor", "discountPercent", ...Object.keys(priceAgeProperties)],
+            properties: { store: text, productId: text, finalMinor: { type: "integer" }, initialMinor: nullableInt, discountPercent: nullableInt, ...priceAgeProperties },
+          },
           historicalLow: { type: ["object", "null"], properties: { store: text, productId: text, finalMinor: { type: "integer" }, since: { type: ["string", "null"], format: "date-time" } } },
         },
       },
