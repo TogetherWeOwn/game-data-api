@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
 import worker, { type WorkerEnv } from "../src/index";
 import { HOUR_MS } from "../src/prices/engine";
-import { migrate } from "./helpers";
+import { admin, migrate } from "./helpers";
 
 beforeAll(migrate);
 
@@ -38,6 +38,10 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     .rejects.toThrow("scheduled jobs failed: signup_prune");
 
   expect(sent).toContainEqual({ kind: "global.hourly", hour: Math.floor(scheduledTime / HOUR_MS) * HOUR_MS });
+  expect(await (await admin("/v1/catalog/mappings/status")).json()).toEqual({
+    computed_at: new Date(scheduledTime).toISOString(), stores: [],
+  });
+
   const summaries = log.mock.calls.map(([entry]) => entry).filter((entry) => entry?.event === "cron_summary");
   expect(summaries).toHaveLength(1);
   const [summary] = summaries;
@@ -51,6 +55,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     ["igdb_dump", "fulfilled"],
     ["signup_prune", "rejected"],
     ["map_decisions", "fulfilled"],
+    ["mapping_status", "fulfilled"],
     ["endpoint_status", "fulfilled"],
     ["export_prune", "fulfilled"],
   ]);

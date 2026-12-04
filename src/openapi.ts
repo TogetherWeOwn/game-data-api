@@ -18,6 +18,12 @@ import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const jsonContent = (schema: unknown) => ({ "application/json": { schema } });
 
+const databaseBusy = {
+  description: "The database is temporarily busy (`temporarily_unavailable`). Honor `Retry-After` when supplied.",
+  headers: { "Retry-After": { description: "Seconds to wait before retrying.", schema: { type: "integer" } } },
+  content: jsonContent(ref("Error")),
+};
+
 const errorResponses = {
   "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
@@ -29,6 +35,7 @@ const errorResponses = {
     },
     content: jsonContent(ref("Error")),
   },
+  "503": { ...databaseBusy, description: "The database or request admission is temporarily unavailable. Honor `Retry-After` when supplied." },
 };
 
 const limitHeaders = {
@@ -71,6 +78,7 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
     [okStatus]: { description: "Success", content: jsonContent(okSchema) },
     "401": { description: "Bad admin token.", content: jsonContent(ref("Error")) },
     "404": { description: "Not found, or admin is disabled in this environment.", content: jsonContent(ref("Error")) },
+    "503": databaseBusy,
   },
 });
 
@@ -416,7 +424,7 @@ export function openApiDocument(publicStatus = true) {
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
             prices: { type: "object", additionalProperties: true }, billing: { type: "object", additionalProperties: true },
           },
-        }) }, "503": { description: "Unhealthy", content: jsonContent(ref("Error")) } } },
+        }) }, "503": { ...databaseBusy, description: "Unhealthy, or the database is temporarily busy. Honor `Retry-After` when supplied." } } },
       },
       "/v1/openapi.json": { get: { summary: "This document", responses: { "200": { description: "OpenAPI 3.1. The example is abbreviated.", content: jsonContent({
         type: "object", required: ["openapi", "info", "paths"], additionalProperties: true,
@@ -757,10 +765,12 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/catalog/mappings/status": {
         get: adminOp(
-          "Per store: products priced in any region, how many are mapped to a catalog game, and how many wait on the review list",
+          "Hourly counts per store of products priced in any region, products mapped to a catalog game, and products on the review list",
           {
             type: "object",
+            required: ["computed_at", "stores"],
             properties: {
+              computed_at: { ...nullableDateTime, description: "UTC snapshot time, or null until the first snapshot is available." },
               stores: {
                 type: "array",
                 items: {

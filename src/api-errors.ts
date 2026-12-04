@@ -69,6 +69,7 @@ export const API_ERRORS = {
   analytics_upstream_error: [502, "Retry later, or omit `breakdown` to read your quota."],
   billing_upstream_error: [502, "Try again later. Contact support with the request reference if the error persists."],
   limiter_unavailable: [503, "Wait for `Retry-After` before trying again."],
+  temporarily_unavailable: [503, "Wait for `Retry-After` before trying again."],
   billing_unavailable: [503, "Try again later or check billing status at `GET /v1/health`."],
   export_unavailable: [503, "Try again later. Contact support with the request reference if the error persists."],
   sale_calendar_unavailable: [503, "Try again later."],

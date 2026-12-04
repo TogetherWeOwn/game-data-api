@@ -1,5 +1,6 @@
 import { apiErrorDoc } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
+import { isD1BusyError } from "./d1-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
 import { version } from "../package.json";
@@ -147,7 +148,8 @@ async function health(c: BaseContext): Promise<Response> {
       billingHealth(c.env),
     ]);
     return json({ version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing });
-  } catch {
+  } catch (error) {
+    if (isD1BusyError(error)) throw error;
     return errorResponse(503, "database_unavailable", "Database health check failed", {}, c.requestId, c.url.origin + apiErrorDoc("database_unavailable"));
   }
 }
