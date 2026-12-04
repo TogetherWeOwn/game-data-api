@@ -8,7 +8,7 @@ import urllib.request
 import uuid
 
 import test_site_sweep as sweep
-from test_site_deploy import request, require_headroom
+from test_site_deploy import request
 
 
 def reachable(url):
@@ -37,7 +37,6 @@ def main():
     subdomain = request(cf, "GET", "workers/subdomain")["subdomain"]
     sweep.custom_domain_breaches(cf, f"ts-{project}-")
     name = f"ts-{project}-selftest{uuid.uuid4().hex[:12]}-api"
-    require_headroom(cf.get_all("workers/scripts"), "id", name, 500, "Workers plan limit")
     url = f"https://{name}.{subdomain}.workers.dev/"
     script = f"workers/scripts/{name}"
     boundary = uuid.uuid4().hex

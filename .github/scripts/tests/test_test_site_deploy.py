@@ -32,11 +32,10 @@ class ProvisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker_secrets("pr42", "")
 
-    def test_limit_is_checked_before_creating_any_resources(self):
+    def test_provision_does_not_gate_on_account_resource_count(self):
         cf = StubCloudflare({"storage/kv/namespaces": [{"title": f"other-{i}"} for i in range(1000)]})
-        with self.assertRaisesRegex(RuntimeError, r"1000/1000.*\$0.10/month"):
-            provision(cf, "pr42")
-        self.assertEqual(cf.writes, [])
+        self.assertEqual(provision(cf, "pr42")["kv"], "kv")
+        self.assertIn({"title": "ts-game-data-api-pr42-kv"}, [body for _, _, body in cf.writes])
 
     def test_provision_isolated_names_and_bucket_expiry(self):
         cf = StubCloudflare()

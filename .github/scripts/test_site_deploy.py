@@ -11,10 +11,10 @@ from test_site_sweep import CF, SITE_KEY, Cloudflare, custom_domain_breaches, si
 
 PREFIX = "ts-game-data-api-"
 RESOURCES = (
-    ("db", "d1/database", "name", "uuid", 100_000),
-    ("data", "r2/buckets", "name", "name", 100_000),
-    ("refresh", "queues", "queue_name", "queue_id", 10_000),
-    ("kv", "storage/kv/namespaces", "title", "id", 1_000),
+    ("db", "d1/database", "name", "uuid"),
+    ("data", "r2/buckets", "name", "name"),
+    ("refresh", "queues", "queue_name", "queue_id"),
+    ("kv", "storage/kv/namespaces", "title", "id"),
 )
 
 
@@ -41,28 +41,24 @@ def request(cf, method, path, body=None):
     return payload.get("result")
 
 
-def require_headroom(items, field, name, limit, cost):
+def existing_resource(items, field, name):
     existing = [item for item in items if item[field] == name]
     if len(existing) > 1:
         raise RuntimeError(f"Multiple resources named {name}")
-    if not existing and len(items) >= limit:
-        raise RuntimeError(f"Cannot create {name}: account has {len(items)}/{limit} resources, {cost}")
     return existing[0] if existing else None
 
 
 def provision(cf, key):
     site = PREFIX + key
-    script = f"{site}-api"
     if any(site_key(domain["service"], PREFIX) == site for domain in custom_domain_breaches(cf, PREFIX)):
         raise RuntimeError(f"{site} has a custom domain. The test-site sweep will remove it.")
-    require_headroom(cf.get_all("workers/scripts"), "id", script, 500, "Workers plan limit")
     resources = {}
     pending = []
-    for role, path, name_field, id_field, limit in RESOURCES:
+    for role, path, name_field, id_field in RESOURCES:
         name = f"{site}-{role}"
-        existing = require_headroom(cf.get_all(path), name_field, name, limit, "$0.10/month for each resource above the included count")
+        existing = existing_resource(cf.get_all(path), name_field, name)
         pending.append((role, path, name_field, id_field, name, existing))
-    # Resolve all limits first. Create D1 first so partial sites have an age for cleanup.
+    # Create D1 first so partial sites have an age for cleanup.
     for role, path, field, id_field, name, existing in pending:
         if existing is None:
             existing = request(cf, "POST", path, {field: name})
@@ -101,7 +97,6 @@ def worker_config(key, commit, bundle, resources):
         "routes": [],
         "triggers": {"crons": []},
         "observability": {"enabled": False},
-        "limits": {"cpu_ms": 50},
         "vars": {
             "BUILD_COMMIT": commit,
             "KEY_ENV": "test",
