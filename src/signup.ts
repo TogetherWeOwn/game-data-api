@@ -1,4 +1,4 @@
-import { CAPPED_KEYS, getAccount, MAX_ACTIVE_KEYS, type AccountRow } from "./accounts";
+import { CAPPED_KEYS, getAccount, KEY_COUNTS_TOWARD_CAP, MAX_ACTIVE_KEYS, type AccountRow, type KeySummaryRow } from "./accounts";
 import type { WorkerEnv } from "./env";
 import { HttpError, readBoundedText } from "./http";
 import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey } from "./keys";
@@ -98,6 +98,7 @@ const MAX_FORM_BYTES = 4 * 1024;
 export const CSRF_COOKIE = "__Host-gda_form";
 /** Identifies the browser that asked for a link; only that browser can spend it. */
 export const BROWSER_COOKIE = "__Host-gda_browser";
+const RECOVERY_COOKIE_PREFIX = "__Host-gda_recovery_";
 
 export type Delivery = "email" | "response";
 
@@ -188,11 +189,23 @@ export function browserId(request: Request): { id: string; cookie: string } {
 /** The id of the browser posting this request, if it has one. */
 export const requestBrowserId = (request: Request) => cookieValue(request, BROWSER_COOKIE) ?? null;
 
+/** Keeps the verified link out of the key picker's HTML. Tie the form to this specific link. */
+export async function recoveryForm(token: string): Promise<{ formId: string; cookie: string }> {
+  const formId = await sha256Hex(`gda-recovery-form:${token}`);
+  return { formId, cookie: `${RECOVERY_COOKIE_PREFIX}${formId}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${TOKEN_TTL_MS / 1000}` };
+}
+
+export async function recoveryToken(request: Request, formId: string | null): Promise<string | null> {
+  if (!formId || !/^[a-f0-9]{64}$/.test(formId)) return null;
+  const token = cookieValue(request, `${RECOVERY_COOKIE_PREFIX}${formId}`);
+  return token && timingSafeEqualText(formId, await sha256Hex(`gda-recovery-form:${token}`)) ? token : null;
+}
+
 /**
  * Refuses cross-site form posts: the Origin must be this site (when sent) and the form's
  * nonce must match this browser's cookie.
  */
-export function checkFormOrigin(request: Request, form: URLSearchParams, origin: string): void {
+export function checkFormOrigin(request: Request, form: URLSearchParams, origin: string): string {
   const sentOrigin = request.headers.get("Origin");
   const site = request.headers.get("Sec-Fetch-Site");
   const cookie = cookieValue(request, CSRF_COOKIE);
@@ -206,6 +219,7 @@ export function checkFormOrigin(request: Request, form: URLSearchParams, origin:
   ) {
     throw new HttpError(403, "form_expired", "This form has expired. Reload the page and try again.");
   }
+  return nonce;
 }
 
 /**
@@ -331,12 +345,16 @@ export async function sendSignupEmail(env: WorkerEnv, email: string, link: strin
   }
 }
 
-export interface Redeemed {
+export type RecoveryKey = Pick<KeySummaryRow, "id" | "name" | "last4" | "created_at">;
+
+type Redeemed = {
+  kind: "issued";
   account: AccountRow;
   key: IssuedKey;
   created: boolean;
   plan: PaidPlan | null;
-}
+  replacedKeyId: string | null;
+} | { kind: "choose_key"; keys: RecoveryKey[]; selectionChanged: boolean };
 
 const INVALID_LINK = () => new HttpError(400, "link_invalid", "This link has expired or was already used. Ask for a new one.");
 
@@ -344,7 +362,9 @@ const INVALID_LINK = () => new HttpError(400, "link_invalid", "This link has exp
  * Spends a link and issues a key, committing both in one batch: the key insert requires
  * the link to have been spent by this redemption, and a refused key un-spends it.
  */
-export async function redeemSignupToken(env: WorkerEnv, token: string, browser: string | null, now: number): Promise<Redeemed> {
+export async function redeemSignupToken(
+  env: WorkerEnv, token: string, browser: string | null, now: number, replaceKeyId: string | null,
+): Promise<Redeemed> {
   const db = env.DB;
   const tokenHash = await sha256Hex(token);
   const row = await db
@@ -393,27 +413,54 @@ export async function redeemSignupToken(env: WorkerEnv, token: string, browser: 
       if (row.delivery !== "email") {
         throw new HttpError(403, "signin_needs_email", "On this test deployment, links only create new accounts. Use your existing key or contact us.");
       }
-      const [spent, inserted] = await db.batch([
-        spend,
-        db
-          .prepare(
-            `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
-             SELECT ?, ?, 'email sign-in', ?, ?, 'active', ?
-             WHERE ${spentByUs}
-               AND EXISTS (SELECT 1 FROM accounts WHERE id = ? AND email = ? AND status = 'active' AND plan != 'internal')
-               AND (SELECT count(*) FROM accounts WHERE lower(email) = lower(?)) = 1
-               AND ${CAPPED_KEYS} < ?`,
-          )
-          .bind(key.id, existing.id, key.hash, key.last4, at, tokenHash, redemption, existing.id, row.email, row.email, existing.id, at, MAX_ACTIVE_KEYS),
-        unspendUnless(key.id),
-      ]);
-      if (spent.meta.changes !== 1) throw INVALID_LINK();
-      if (inserted.meta.changes !== 1) {
-        throw new HttpError(409, "key_limit_reached", `This account already has ${MAX_ACTIVE_KEYS} active keys. Revoke one with an existing key, or contact us.`);
+      const accountEligible = `EXISTS (SELECT 1 FROM accounts WHERE id = ? AND email = ? AND status = 'active' AND plan != 'internal')
+        AND (SELECT count(*) FROM accounts WHERE lower(email) = lower(?)) = 1`;
+      const accountBinds = [existing.id, row.email, row.email];
+      const capBinds = [existing.id, at, MAX_ACTIVE_KEYS];
+      const existingActiveKey = `account_id = ? AND ${KEY_COUNTS_TOWARD_CAP}`;
+      const insert = db.prepare(
+        `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
+         SELECT ?, ?, 'email sign-in', ?, ?, 'active', ?
+         WHERE ${spentByUs} AND ${accountEligible}
+           AND ${replaceKeyId === null ? `${CAPPED_KEYS} < ?` : `${CAPPED_KEYS} >= ?
+             AND EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND ${existingActiveKey})`}`,
+      ).bind(key.id, existing.id, key.hash, key.last4, at, tokenHash, redemption, ...accountBinds, ...capBinds,
+        ...(replaceKeyId === null ? [] : [replaceKeyId, existing.id, at]));
+      const writes = [spend, insert];
+      if (replaceKeyId !== null) {
+        // The insert proves the chosen key still counts at the cap. End exactly that key and
+        // move any live rotation predecessor to the new key without changing its deadline.
+        writes.push(db.prepare(
+          `UPDATE api_keys SET
+             status = CASE WHEN id = ? THEN 'revoked' ELSE status END,
+             revoked_at = CASE WHEN id = ? THEN ? ELSE revoked_at END,
+             rotated_to = CASE WHEN id = ? THEN rotated_to ELSE ? END
+           WHERE account_id = ? AND status = 'active'
+             AND (id = ? OR (rotated_to = ? AND expires_at > ?))
+             AND EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND key_hash = ?)
+             AND ${spentByUs}`,
+        ).bind(replaceKeyId, replaceKeyId, at, replaceKeyId, key.id,
+          existing.id, replaceKeyId, replaceKeyId, at, key.id, key.hash, tokenHash, redemption));
       }
-      return { account: existing, key, created: false, plan };
+      const [spent, inserted] = await db.batch([...writes, unspendUnless(key.id)]);
+      if (spent.meta.changes !== 1) throw INVALID_LINK();
+      if (inserted.meta.changes === 1) {
+        return { kind: "issued", account: existing, key, created: false, plan, replacedKeyId: replaceKeyId };
+      }
+
+      // Check authorization again before showing metadata from an account that may have
+      // changed since the write. A concurrent redemption may also have spent the link.
+      const { results: keys } = await db.prepare(
+        `SELECT id, name, last4, created_at FROM api_keys
+         WHERE ${existingActiveKey} AND ${accountEligible} AND ${CAPPED_KEYS} >= ?
+           AND EXISTS (SELECT 1 FROM signup_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)
+         ORDER BY created_at DESC, id LIMIT ?`,
+      ).bind(existing.id, at, ...accountBinds, ...capBinds, tokenHash, now, MAX_ACTIVE_KEYS).all<RecoveryKey>();
+      if (keys.length > 0) return { kind: "choose_key", keys, selectionChanged: replaceKeyId !== null };
+      throw new HttpError(409, "signin_changed", "This sign-in changed. Open the link from your email and try again.");
     }
 
+    if (replaceKeyId !== null) throw INVALID_LINK();
     // New account and its first key, only if no account took this address meanwhile.
     const id = newAccountId();
     const [spent, account] = await db.batch([
@@ -436,7 +483,7 @@ export async function redeemSignupToken(env: WorkerEnv, token: string, browser: 
     ]);
     if (spent.meta.changes !== 1) throw INVALID_LINK();
     if (account.meta.changes === 1) {
-      return { account: (await getAccount(db, id)) as AccountRow, key, created: true, plan };
+      return { kind: "issued", account: (await getAccount(db, id)) as AccountRow, key, created: true, plan, replacedKeyId: null };
     }
     // Another redemption created the account first; the batch handed the link back, so
     // sign in to that account instead.

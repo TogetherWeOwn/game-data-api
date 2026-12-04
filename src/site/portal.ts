@@ -1,4 +1,5 @@
 import { PLANS } from "../plans";
+import type { RecoveryKey } from "../signup";
 import { CONTACT_EMAIL, html, page, type SafeHtml } from "./html";
 
 /** Signup, sign-in link and key pages. All carry `no-store`: they hold tokens or keys. */
@@ -56,12 +57,34 @@ export function confirmPage(nonce: string): Response {
   );
 }
 
-export function keyIssuedPage(options: { origin: string; secret: string; accountId: string; created: boolean; plan: string | null }): Response {
+export function replaceKeyPage(formId: string, nonce: string, keys: RecoveryKey[], selectionChanged: boolean): Response {
+  return page(
+    { title: "Replace an API key · Game Data API", path: "/signup", status: 409, cache: "no-store" },
+    html`<h1>Replace an API key</h1>
+    <p>Your account is at its active key limit. Choose a key to revoke and receive a replacement.</p>
+    ${selectionChanged && html`<p role="alert">That key is no longer available to replace. Choose a key from the updated list.</p>`}
+    <form class="stack" method="post" action="/signup/verify">
+      <input type="hidden" name="recovery" value="${formId}">
+      <input type="hidden" name="nonce" value="${nonce}">
+      <div>
+        <label for="replace-key">Key to revoke (required)</label>
+        <select id="replace-key" name="replace_key" required>
+          <option value="" selected disabled>Choose an active key</option>
+          ${keys.map((key) => html`<option value="${key.id}">${key.name || "Unnamed key"} · ${key.id} · ends ${key.last4} · ${key.created_at.slice(0, 10)}</option>`)}
+        </select>
+      </div>
+      <button class="button" type="submit">Revoke selected key and show replacement</button>
+    </form>`,
+  );
+}
+
+export function keyIssuedPage(options: { origin: string; secret: string; accountId: string; created: boolean; plan: string | null; replaced: boolean }): Response {
   const next = options.plan ? `/dashboard?plan=${options.plan}` : "/dashboard";
   const firstRequest = `${options.origin}/v1/prices/steam?region=us&limit=1`;
   return page(
     { title: "Your API key · Game Data API", path: "/signup", cache: "no-store", script: "/assets/dashboard.js" },
     html`<h1>${options.created ? "Your account is ready" : "You're signed in"}</h1>
+    ${options.replaced && html`<p>Your selected key was revoked.</p>`}
     <p>Account <code>${options.accountId}</code>. Copy your API key now: we store only its hash and cannot show it again.</p>
     <p class="card secret" id="issued-key" data-key="${options.secret}">${options.secret}</p>
     <h2>Make your first API call</h2>
@@ -99,7 +122,7 @@ export function dashboardPage(checkoutOpen: boolean): Response {
         <button class="button" type="submit" id="key-submit" disabled>Open dashboard</button>
       </form>
       <noscript><p class="notice">The dashboard needs JavaScript.</p></noscript>
-      <p class="muted">Lost your key? <a href="/signup">Get a sign-in link by email</a>; it issues a new key.</p>
+      <p class="muted">Lost your key? <a href="/signup">Get a sign-in link by email</a>. At the key limit, you can choose a key to replace.</p>
     </section>
     <div id="app" hidden>
       <p class="actions"><button class="button secondary" type="button" id="signout">Forget key in this tab</button></p>

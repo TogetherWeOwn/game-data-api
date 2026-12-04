@@ -2,6 +2,7 @@ import type { AccountRow } from "./accounts";
 import { billingConfig, checkoutEnabled } from "./billing";
 import type { WorkerEnv } from "./env";
 import { HttpError } from "./http";
+import { isKeyId } from "./keys";
 import type { BaseContext, Route } from "./routes";
 import {
   browserId,
@@ -15,13 +16,15 @@ import {
   normalizeEmail,
   paidPlan,
   readForm,
+  recoveryForm,
+  recoveryToken,
   redeemSignupToken,
   requestBrowserId,
   signupDelivery,
 } from "./signup";
 import { assetResponse } from "./site/assets";
 import { DASHBOARD_JS, SIGNUP_JS } from "./site/dashboard-js";
-import { confirmPage, dashboardPage, keyIssuedPage, linkSentPage, messagePage, signupPage } from "./site/portal";
+import { confirmPage, dashboardPage, keyIssuedPage, linkSentPage, messagePage, replaceKeyPage, signupPage } from "./site/portal";
 
 const TITLES: Record<number, string> = { 400: "Link not valid", 403: "Not allowed", 409: "Try again", 415: "Not allowed", 429: "Slow down", 503: "Not available" };
 
@@ -52,6 +55,7 @@ function pageRoute(method: "GET" | "POST", pattern: string, handler: (c: BaseCon
 
 export interface PortalDeps {
   syncLimiter(env: WorkerEnv, account: AccountRow): Promise<void>;
+  propagateKeyEnd(c: BaseContext, accountId: string, keyId: string, at: number, code: "key_revoked"): Promise<void>;
 }
 
 /** Self-serve signup, email sign-in and the key dashboard (GDA-PORTAL 2/2). */
@@ -99,17 +103,32 @@ export function portalRoutes(deps: PortalDeps): Route[] {
     pageRoute("POST", "/signup/verify", async (c) => {
       await gateSignup(c.request, c.env, "redeem");
       const form = await readForm(c.request);
-      checkFormOrigin(c.request, form, c.url.origin);
-      const token = form.get("token");
-      if (!isSignupToken(token)) throw new HttpError(400, "link_invalid", "This link is not valid. Ask for a new one.");
-      const redeemed = await redeemSignupToken(c.env, token, requestBrowserId(c.request), Date.now());
+      const nonce = checkFormOrigin(c.request, form, c.url.origin);
+      const replaceKeyId = form.get("replace_key");
+      if (replaceKeyId !== null && !isKeyId(replaceKeyId)) {
+        throw new HttpError(400, "invalid_key_choice", "Choose a key from the recovery form and try again.");
+      }
+      const token = replaceKeyId === null ? form.get("token") : await recoveryToken(c.request, form.get("recovery"));
+      if (!isSignupToken(token)) throw new HttpError(400, "link_invalid", "Open the full link from your email and try again.");
+      const redeemed = await redeemSignupToken(c.env, token, requestBrowserId(c.request), Date.now(), replaceKeyId);
+      if (redeemed.kind === "choose_key") {
+        // Keep the nonce so multiple open forms in this browser do not invalidate each other.
+        const recovery = await recoveryForm(token);
+        const response = replaceKeyPage(recovery.formId, nonce, redeemed.keys, redeemed.selectionChanged);
+        response.headers.append("Set-Cookie", recovery.cookie);
+        return response;
+      }
       if (redeemed.created) await deps.syncLimiter(c.env, redeemed.account);
+      if (redeemed.replacedKeyId !== null) {
+        await deps.propagateKeyEnd(c, redeemed.account.id, redeemed.replacedKeyId, Date.now(), "key_revoked");
+      }
       return keyIssuedPage({
         origin: c.url.origin,
         secret: redeemed.key.plaintext,
         accountId: redeemed.account.id,
         created: redeemed.created,
         plan: redeemed.plan,
+        replaced: redeemed.replacedKeyId !== null,
       });
     }),
     pageRoute("GET", "/dashboard", async (c) => dashboardPage(checkoutEnabled(billingConfig(c.env)))),
