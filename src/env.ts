@@ -20,6 +20,8 @@ export interface WorkerEnv {
   BUILD_COMMIT: string;
   /** The deploy attempt (CI run id and attempt); scopes the Stripe webhook proof. */
   DEPLOY_ID?: string;
+  /** "on" only when the deploy carries Stripe secrets; anything else closes new Checkout. */
+  BILLING?: string;
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";
   /** Analytics Engine dataset bound to METERING, for SQL readback. */

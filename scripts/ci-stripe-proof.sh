@@ -7,6 +7,7 @@
 # Starter Checkout session and expires it at once, and Stripe delivers
 # `checkout.session.expired`. On every deploy it also checks the endpoint is enabled and
 # subscribed to every event the Worker handles, and fails (never edits it) if not.
+# Without STRIPE_SECRET_KEY it checks the deployed Worker reports billing off instead.
 #
 # Usage: scripts/ci-stripe-proof.sh <base-url>   (needs STRIPE_SECRET_KEY, STRIPE_PRICE_STARTER)
 set -euo pipefail
@@ -14,11 +15,6 @@ set +x # never trace: requests carry the Stripe key
 
 base="${1:?Usage: scripts/ci-stripe-proof.sh <base-url>}"
 base="${base%/}"
-if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
-  echo "Stripe is off in this environment; nothing to prove."
-  exit 0
-fi
-: "${STRIPE_PRICE_STARTER:?STRIPE_PRICE_STARTER is required with STRIPE_SECRET_KEY}"
 # The deploy attempt scripts/ci-deploy.sh gave the Worker as DEPLOY_ID; only this attempt's
 # probe can prove it.
 deploy_id="${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}"
@@ -34,13 +30,27 @@ billing_state() {
     echo unreachable
 }
 
+if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
+  # Billing is meant to be off: confirm the deployed Worker (this commit) says so, since it
+  # could still hold Stripe secrets from an earlier deploy.
+  for _ in $(seq 1 12); do
+    state="$(billing_state)"
+    [[ "$state" == off ]] && { echo "Stripe is off in this environment, and the deployed Worker reports billing off."; exit 0; }
+    [[ "$state" == stale || "$state" == unreachable ]] || break
+    sleep 5
+  done
+  echo "::error::STRIPE_SECRET_KEY is not set here, but the deployed Worker reports billing \"$state\"."
+  exit 1
+fi
+: "${STRIPE_PRICE_STARTER:?STRIPE_PRICE_STARTER is required with STRIPE_SECRET_KEY}"
+
 # The key goes to curl through a config file descriptor, never on the command line; -q
 # first so no runner-wide curl config (e.g. tracing) applies.
 stripe() { curl -q -sS --max-time 20 --fail-with-body --config <(printf 'user = "%s:"\n' "$STRIPE_SECRET_KEY") "$@"; }
 api=https://api.stripe.com/v1
 hook_url="$base/v1/billing/webhook"
-required=(checkout.session.completed checkout.session.async_payment_succeeded checkout.session.async_payment_failed
-  checkout.session.expired customer.subscription.created customer.subscription.updated customer.subscription.deleted)
+# Every event the Worker handles (one list, shared with scripts/stripe-endpoint-sync.sh).
+mapfile -t required < "$(dirname "$0")/stripe-webhook-events.txt"
 
 # Checked on every deploy, even one already proven: a disabled endpoint or a dropped event
 # would leave Checkout taking payments that are never fulfilled. Never changed from here.
@@ -66,7 +76,7 @@ if ! grep -qx '\*' <<<"$enabled"; then
   missing=()
   for event in "${required[@]}"; do grep -qxF "$event" <<<"$enabled" || missing+=("$event"); done
   if ((${#missing[@]})); then
-    echo "::error::Stripe webhook endpoint $endpoint_id is not subscribed to: ${missing[*]}. Add them in the Stripe dashboard and re-run this job."
+    echo "::error::Stripe webhook endpoint $endpoint_id is not subscribed to: ${missing[*]}. Run the \"Stripe webhook endpoint sync\" workflow for this environment, then re-run this job."
     exit 1
   fi
 fi

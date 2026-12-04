@@ -322,6 +322,9 @@ export function parseAccountPatch(body: Record<string, unknown>): AccountPatch {
 }
 
 export async function updateAccount(db: D1Database, accountId: string, patch: AccountPatch): Promise<AccountRow> {
+  // A Stripe subscription is the only source of a billed account's plan: an admin edit
+  // would drift from what was paid for (and the webhook's past_due rule compares against
+  // the plan). Suspend the account or set overrides instead, or end the subscription.
   const sets: string[] = [];
   const values: unknown[] = [];
   if (patch.plan !== undefined) { sets.push("plan = ?"); values.push(patch.plan); }
@@ -331,7 +334,15 @@ export async function updateAccount(db: D1Database, accountId: string, patch: Ac
   if (sets.length > 0) {
     sets.push("revision = revision + 1", "updated_at = ?");
     values.push(new Date().toISOString());
-    await db.prepare(`UPDATE accounts SET ${sets.join(", ")} WHERE id = ?`).bind(...values, accountId).run();
+    // The guard is in the write itself, so a subscription linked meanwhile still refuses it.
+    const guard = patch.plan !== undefined ? " AND (stripe_subscription_id IS NULL OR plan = ?)" : "";
+    const result = await db
+      .prepare(`UPDATE accounts SET ${sets.join(", ")} WHERE id = ?${guard}`)
+      .bind(...values, accountId, ...(patch.plan !== undefined ? [patch.plan] : []))
+      .run();
+    if (result.meta.changes === 0 && patch.plan !== undefined && (await requireAccount(db, accountId)).stripe_subscription_id) {
+      throw new HttpError(409, "plan_managed_by_billing", "This account's plan follows its Stripe subscription");
+    }
   }
   return requireAccount(db, accountId);
 }

@@ -19,6 +19,8 @@ export interface BillingConfig {
   prices: Partial<Record<PlanId, string>>;
   /** The only mode this environment accepts: `live` on production, else `test`. */
   mode?: StripeMode;
+  /** False when the deploy switched billing off (BILLING): no new Checkout. */
+  checkout?: boolean;
 }
 
 /** The HTTP client for Stripe calls. Tests replace `fetch` to stand in for Stripe's API. */
@@ -29,6 +31,11 @@ export const stripeHttp: { fetch: typeof fetch } = { fetch: (input, init) => fet
 export function billingConfig(env: WorkerEnv): BillingConfig {
   return {
     mode: env.KEY_ENV === "live" ? "live" : "test",
+    // Every deploy sets BILLING explicitly (scripts/ci-deploy.sh): Wrangler keeps secrets a
+    // deploy leaves out, so removing the Stripe secrets alone would not close Checkout.
+    // Off closes new Checkout only: webhooks keep settling sessions already open and the
+    // subscriptions already sold, for as long as the secrets remain.
+    checkout: env.BILLING === "on",
     secretKey: env.STRIPE_SECRET_KEY,
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
     prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
@@ -50,7 +57,7 @@ function requireMode(config: BillingConfig): StripeMode {
 
 /** Checkout opens only when payments can also be fulfilled: a key and a webhook secret. */
 export function checkoutEnabled(config: BillingConfig): boolean {
-  return stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
+  return config.checkout !== false && stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
 }
 
 /** Maps a Stripe price id back to a plan, using only configured prices. */
@@ -322,6 +329,14 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
     if (typeof object.id !== "string") return { kind: "ignore" };
     return { kind: "plan", subscriptionId: object.id };
   }
+  if (event.type === "invoice.paid") {
+    // A paid invoice can settle a plan change without changing the subscription itself (a
+    // renewal that bills a deferred upgrade), so it re-reads its subscription too. Older API
+    // versions name the subscription on the invoice, newer ones under parent.
+    const parent = object.parent as { subscription_details?: { subscription?: unknown } } | null | undefined;
+    const subscription = typeof object.subscription === "string" ? object.subscription : parent?.subscription_details?.subscription;
+    return typeof subscription === "string" ? { kind: "plan", subscriptionId: subscription } : { kind: "ignore" };
+  }
   return { kind: "ignore" };
 }
 
@@ -386,6 +401,55 @@ export async function fetchSubscription(
   };
 }
 
+/**
+ * Whether Stripe has collected payment for the subscription's current price: its latest
+ * invoice is paid and bills that price. A plan change Stripe hasn't invoiced yet (say a
+ * proration deferred to the next renewal) is not settled. Unreadable invoices are a 502,
+ * so Stripe retries the event.
+ */
+export async function priceSettled(config: BillingConfig, subscription: SubscriptionState, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
+  const mode = requireMode(config);
+  const invoice = subscription.latestInvoice;
+  if (!invoice || !subscription.priceId || !/^in_[A-Za-z0-9]+$/.test(invoice)) return false;
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  const get = async (path: string): Promise<Record<string, unknown>> => {
+    let body: Record<string, unknown> | null;
+    try {
+      const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
+        headers: { Authorization: `Bearer ${config.secretKey}` },
+        signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+      });
+      if (!response.ok) throw upstream();
+      body = (await response.json()) as Record<string, unknown> | null;
+    } catch {
+      throw upstream();
+    }
+    if (typeof body !== "object" || body === null) throw upstream();
+    return body;
+  };
+  type Line = { id?: unknown; amount?: unknown; price?: { id?: unknown } | string | null; pricing?: { price_details?: { price?: unknown } } | null };
+  type Lines = { data?: Line[]; has_more?: boolean };
+  // A charge for the current price; a credit line for it (a downgrade's proration) is not.
+  // Older API versions name the price on the line, newer ones under pricing.price_details.
+  const bills = (lines: Lines | undefined) =>
+    (lines?.data ?? []).some((line) => {
+      const price = typeof line.price === "string" ? line.price : (line.price?.id ?? line.pricing?.price_details?.price);
+      return price === subscription.priceId && typeof line.amount === "number" && line.amount > 0;
+    });
+  const body = await get(`invoices/${invoice}`);
+  // The invoice carries the mode; the line list (fetched below) carries it per line only.
+  if (body.livemode !== (mode === "live")) throw upstream();
+  if (body.status !== "paid") return false;
+  let lines = body.lines as Lines | undefined;
+  for (let page = 0; page < 10; page++) {
+    if (bills(lines)) return true;
+    const last = lines?.data?.at(-1)?.id;
+    if (!lines?.has_more || typeof last !== "string") return false;
+    lines = (await get(`invoices/${invoice}/lines?limit=100&starting_after=${encodeURIComponent(last)}`)) as Lines;
+  }
+  return false;
+}
+
 /** Subscription states Stripe never leaves: `unpaid` and `past_due` can still be paid. */
 export const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
@@ -402,6 +466,8 @@ export async function endUnpaidSubscription(
   subscriptionId: string,
   checkoutInvoice: string | null,
   fetcher: typeof fetch = stripeHttp.fetch,
+  /** Runs just before the cancel (the caller holds the session for a person meanwhile). */
+  beforeCancel: () => Promise<void> = async () => {},
 ): Promise<"paid" | "ended" | "reconcile"> {
   const mode = requireMode(config);
   const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
@@ -425,7 +491,9 @@ export async function endUnpaidSubscription(
   const invoice = checkoutInvoice;
   if (!invoice || !/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
   const before = await fetchSubscription(config, subscriptionId, fetcher);
-  if (TERMINAL_STATUSES.has(before.status)) return "ended";
+  // Already ended (say by an earlier delivery whose final read failed): safe to release only
+  // if nothing newer was billed before it ended.
+  if (TERMINAL_STATUSES.has(before.status)) return before.latestInvoice === invoice ? "ended" : "reconcile";
   const status = async () => {
     const current = await call(`invoices/${invoice}`, "GET");
     if (!current.ok) throw upstream();
@@ -440,8 +508,21 @@ export async function endUnpaidSubscription(
     if (now === "paid") return "paid";
     if (now !== "void") throw upstream();
   }
+  // Billing can move while the void runs (say a proration invoice paid meanwhile): cancel
+  // only a subscription that still shows exactly what was checked above.
+  const after = await fetchSubscription(config, subscriptionId, fetcher);
+  if (TERMINAL_STATUSES.has(after.status)) return after.latestInvoice === invoice ? "ended" : "reconcile";
+  // Voiding a subscription's first invoice can make Stripe mark it active; with the same
+  // (now void) invoice still the latest and the same price, nothing else happened.
+  const sameStatus = after.status === before.status || after.status === "active";
+  if (after.latestInvoice !== invoice || !sameStatus || after.priceId !== before.priceId) return "reconcile";
+  await beforeCancel();
   await call(`subscriptions/${subscriptionId}`, "DELETE");
-  if (!TERMINAL_STATUSES.has((await fetchSubscription(config, subscriptionId, fetcher)).status)) throw upstream();
+  const ended = await fetchSubscription(config, subscriptionId, fetcher);
+  if (!TERMINAL_STATUSES.has(ended.status)) throw upstream();
+  // Stripe has no conditional cancel: a newer invoice made between the read above and the
+  // cancel (say a paid proration) can only be caught here, and is left for a person.
+  if (ended.latestInvoice !== invoice || ended.priceId !== before.priceId) return "reconcile";
   return "ended";
 }
 
