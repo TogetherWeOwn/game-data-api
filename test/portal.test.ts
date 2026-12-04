@@ -377,7 +377,7 @@ describe("signup and sign-in", () => {
     const success = results.find((result) => result.ok)!;
     expect(success.headers.get("Set-Cookie")).toBe(`__Host-gda_recovery_${recovery}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
     const body = await success.text();
-    const replacement = /data-key="(gda_test_[^"]+)"/.exec(body)![1];
+    const [, replacement, replacementId] = /data-key="(gda_test_([a-z2-7]{16})_[^"]+)"/.exec(body)!;
     expect(body).toContain("Your selected key was revoked");
     expect((await replace(otherKeys[0].key.id)).status).toBe(400);
     const stale = await call("/signup/verify", post({ recovery: secondRecovery, replace_key: chosen.id }, session, {
@@ -393,10 +393,15 @@ describe("signup and sign-in", () => {
     expect(restored.status).toBe(200);
     expect(await restored.json()).toMatchObject({ account: { id: account.id, plan: "pro" } });
     expect(await getAccount(env.DB, account.id)).toEqual(account);
-    const keys = await env.DB.prepare("SELECT id, status, rotated_to FROM api_keys WHERE account_id = ?").bind(account.id).all();
+    const keys = await env.DB.prepare("SELECT id, status, rotated_to, expires_at FROM api_keys WHERE account_id = ?").bind(account.id).all();
     expect(keys.results).toHaveLength(MAX_ACTIVE_KEYS + 2);
     expect(keys.results.filter((key) => key.status === "revoked").map((key) => key.id)).toEqual([chosen.id]);
     expect(keys.results.filter((key) => key.status === "active" && key.rotated_to === null)).toHaveLength(MAX_ACTIVE_KEYS);
+    expect(keys.results.find((key) => key.id === predecessor.id)).toMatchObject({
+      rotated_to: replacementId, expires_at: previousKey.expiresAt,
+    });
+    expect((await call(`/v1/keys/${replacementId}`, { ...bearer(untouched), method: "DELETE" })).status).toBe(200);
+    expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(401);
   });
 
   it("keeps capped internal accounts excluded from both key selection and replacement", async () => {
