@@ -320,6 +320,7 @@ export function openApiDocument(publicStatus = true) {
     webhooks: priceAlertWebhooks,
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
+      "/docs/coverage": { get: sitePage("Free plan catalog and price coverage guide") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
       "/sdk/{revision}/{file}": {
         get: {
