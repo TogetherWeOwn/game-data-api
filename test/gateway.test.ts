@@ -17,20 +17,27 @@ interface DataPoint {
 }
 
 /** Worker env whose D1 and Analytics Engine record what the request did. */
-function instrumentedEnv() {
+function instrumentedEnv(beforePrepare?: (sql: string) => void) {
   const statements: string[] = [];
   const points: DataPoint[] = [];
-  const wrap = (db: D1Database | D1DatabaseSession): D1Database =>
+  const sessions: { constraint: string; statements: string[] }[] = [];
+  const wrap = (db: D1Database | D1DatabaseSession, sessionStatements?: string[]): D1Database =>
     new Proxy(db, {
       get(target, prop, receiver) {
         if (prop === "prepare") {
           return (sql: string) => {
             statements.push(sql);
+            sessionStatements?.push(sql);
+            beforePrepare?.(sql);
             return (target as D1Database).prepare(sql);
           };
         }
         if (prop === "withSession") {
-          return (constraint: string) => wrap((target as D1Database).withSession(constraint as never));
+          return (constraint: string) => {
+            const session = { constraint, statements: [] as string[] };
+            sessions.push(session);
+            return wrap((target as D1Database).withSession(constraint), session.statements);
+          };
         }
         if (prop === "batch") return (target as D1Database).batch.bind(target);
         return Reflect.get(target, prop, receiver);
@@ -46,7 +53,7 @@ function instrumentedEnv() {
     if (init.key) headers.set("Authorization", `Bearer ${init.key}`);
     return worker.fetch(new Request(`${BASE}${path}`, { ...init, headers }), instrumented, createExecutionContext());
   };
-  return { statements, points, fetch, env: instrumented };
+  return { statements, points, sessions, fetch, env: instrumented };
 }
 
 async function errorCode(response: Response): Promise<string> {
@@ -184,19 +191,10 @@ describe("D1 contention", () => {
     ["Service is overloaded", 500, "internal_error"],
   ] as const)("returns the right status for %s on an external lookup", async (message, status, code) => {
     const { key } = await createAccount();
-    const db = new Proxy(env.DB, {
-      get(target, prop, receiver) {
-        if (prop === "prepare") return (sql: string) => {
-          if (sql.includes("FROM game_external_ids")) throw new Error(message);
-          return target.prepare(sql);
-        };
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
+    const probe = instrumentedEnv((sql) => {
+      if (sql.includes("FROM game_external_ids")) throw new Error(message);
     });
-    const response = await worker.fetch(new Request(`${BASE}/v1/games/external/steam/620`, {
-      headers: { Authorization: `Bearer ${key}` },
-    }), { ...env, DB: db }, createExecutionContext());
+    const response = await probe.fetch("/v1/games/external/steam/620", { key });
     expect(response.status).toBe(status);
     expect(response.headers.get("Retry-After")).toBe(status === 503 ? "5" : null);
     expect(await response.json()).toMatchObject({ error: { code, referenceId: response.headers.get("X-Request-Id") } });
@@ -570,6 +568,23 @@ describe("rate limits and quotas", () => {
 });
 
 describe("hot path", () => {
+  it("uses a fresh session per data read and reads account state from the primary", async () => {
+    const { key } = await createAccount();
+    const probe = instrumentedEnv();
+    expect((await probe.fetch("/v1/prices/steam?region=us", { key })).status).toBe(200);
+    expect((await probe.fetch("/v1/prices/steam?region=us&limit=2", { key })).status).toBe(200);
+    expect((await probe.fetch("/v1/account", { key })).status).toBe(200);
+
+    expect(probe.sessions.map(({ constraint }) => constraint)).toEqual([
+      "first-primary", "first-unconstrained", "first-unconstrained",
+    ]);
+    expect(probe.sessions[0].statements).toHaveLength(1);
+    for (const { statements } of probe.sessions.slice(1)) {
+      expect(statements).toHaveLength(3); // The listing query and both queries in the price batch.
+      expect(statements.every((sql) => /^SELECT/.test(sql))).toBe(true);
+    }
+  });
+
   it("does no D1 writes at all, and no D1 reads once the key is cached", async () => {
     const account = await createAccount({ requestsPerMinute: 100_000 });
     const probe = instrumentedEnv();

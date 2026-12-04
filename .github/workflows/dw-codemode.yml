@@ -1,0 +1,81 @@
+name: Code Mode trial
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Deploy the staging snapshot, read Dynamic Worker billing counts, or delete the trial
+        type: choice
+        options: [deploy, metrics, delete]
+        required: true
+      token_sha256:
+        description: For deploy, SHA-256 of a locally generated random 64-character hex token
+      utc_day:
+        description: For metrics, the UTC date of the benchmark (YYYY-MM-DD)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ts-gda-codemode
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: staging
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: inputs.operation != 'delete'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Wrangler
+        if: inputs.operation == 'deploy'
+        run: npm ci --ignore-scripts
+      - name: Confirm trial resources are absent
+        id: preflight
+        if: inputs.operation == 'deploy'
+        env:
+          TOKEN_SHA256: ${{ inputs.token_sha256 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          [[ "$TOKEN_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo 'Expected a SHA-256 hex digest'; exit 1; }
+          python3 -B .github/scripts/codemode_site.py absent
+      - name: Capture the staging data and deploy its read-only RPC binding
+        if: inputs.operation == 'deploy'
+        env:
+          TOKEN_SHA256: ${{ inputs.token_sha256 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+        run: |
+          node scripts/dw-codemode/capture.mjs
+          ./node_modules/.bin/wrangler deploy --config scripts/dw-codemode/wrangler.jsonc --var "TOKEN_SHA256:$TOKEN_SHA256"
+          python3 -B .github/scripts/codemode_site.py verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.operation == 'deploy'
+        with:
+          name: codemode-staging-snapshot
+          path: scripts/dw-codemode/snapshot.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Read the Dynamic Worker billing count
+        if: inputs.operation == 'metrics'
+        env:
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          UTC_DAY: ${{ inputs.utc_day }}
+        run: node scripts/dw-codemode/capture.mjs metrics "$UTC_DAY"
+      - name: Delete trial resources and verify absence
+        if: always() && (inputs.operation == 'delete' || (!success() && steps.preflight.outcome == 'success'))
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 -B .github/scripts/codemode_site.py delete

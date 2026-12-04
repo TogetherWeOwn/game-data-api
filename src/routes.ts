@@ -3,7 +3,7 @@ import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { billingConfig, checkoutEnabled } from "./billing";
 import { isD1BusyError } from "./d1-errors";
-import { statusEnabled, type WorkerEnv } from "./env";
+import { statusEnabled, type D1Reader, type WorkerEnv } from "./env";
 import { trackFirstCall } from "./funnel";
 import { errorResponse, HttpError, requestIdFor } from "./http";
 import { sha256Hex, timingSafeEqualText } from "./keys";
@@ -24,10 +24,12 @@ export interface BaseContext {
   url: URL;
   params: Record<string, string>;
   requestId: string;
+  db?: D1Reader;
 }
 
 export interface RouteContext extends BaseContext {
   principal: Principal;
+  db: D1Reader;
 }
 
 export type Route =
@@ -38,6 +40,8 @@ export type Route =
       auth: "key";
       /** Required plan entitlement for the whole route. */
       entitlement?: Entitlement;
+      /** Only for handlers whose D1 queries read catalog, price or rank data. */
+      replicaRead?: true;
       /**
        * `false` skips the lease (no rate limit or quota spend). Only for routes that do
        * their own limiting, like /v1/usage. Every key route is still metered.
@@ -400,7 +404,10 @@ export class Router {
 
     let response: Response;
     try {
-      response = await route.handler({ ...base, principal });
+      // D1 carries the bookmark between queries in this session. Start a new one
+      // on every request, independently of authentication and any response cache.
+      const db = route.replicaRead ? env.DB.withSession("first-unconstrained") : env.DB;
+      response = await route.handler({ ...base, principal, db });
     } catch (error) {
       response = toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }

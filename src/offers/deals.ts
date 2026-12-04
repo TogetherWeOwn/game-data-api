@@ -1,5 +1,5 @@
 import { igdbGameUrl } from "../catalog/attribution";
-import type { WorkerEnv } from "../env";
+import type { D1Reader } from "../env";
 import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
 import { earliestPriceExpiry } from "../prices/read";
@@ -94,7 +94,7 @@ export const scanLimit = (limit: number) => Math.min(Math.max(limit * 5, 50), 50
  * provenance): an offer whose price is stale or has changed since is dropped. So a page can hold
  * fewer than `limit` items, even none; follow `next` until it is null.
  */
-export async function listDeals(env: WorkerEnv, url: URL, now: number) {
+export async function listDeals(env: { DB: D1Reader }, url: URL, now: number) {
   const store = url.searchParams.get("store");
   if (store !== null && adapterFor(store) === null) throw new HttpError(400, "invalid_store", "store must be a price store id");
   const region = url.searchParams.get("region");
@@ -168,7 +168,7 @@ interface DealGame {
  * statement (one D1 round trip): each distinct mapped game's merge chain is walked once, as in
  * terminals().
  */
-async function catalogGames(db: D1Database, rows: readonly DealRow[]): Promise<Map<string, DealGame>> {
+async function catalogGames(db: D1Reader, rows: readonly DealRow[]): Promise<Map<string, DealGame>> {
   if (rows.length === 0) return new Map();
   const { results } = await db.prepare(
     `WITH RECURSIVE

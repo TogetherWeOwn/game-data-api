@@ -81,7 +81,7 @@ async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
   const display = displayRequested(c);
   const image = display ? await imageVersion(c.env.IGDB_IMAGE_SIGNING_KEY) : null;
   return cachedRead(c, ["game", selector, display, image], Date.now(), async () => {
-    const game = await getGame(c.env.DB, selector);
+    const game = await getGame(c.db, selector);
     if (!game) throw new HttpError(404, "game_not_found", "Game not found");
     if ("slug" in selector && selector.slug !== game.slug) {
       const suffix = display ? "?view=display" : "";
@@ -105,16 +105,16 @@ async function search(c: RouteContext): Promise<Response> {
   }
   const image = await imageVersion(c.env.IGDB_IMAGE_SIGNING_KEY);
   return cachedRead(c, ["games", searchName(q), limit, image], Date.now(), async () => {
-    const games = await searchGames(c.env.DB, q, Number(limit));
+    const games = await searchGames(c.db, q, Number(limit));
     const signImage = await imageSigner(c);
     return { body: { data: await Promise.all(games.map((game) => gameView(game, true, true, signImage))) } };
   });
 }
 
 export const catalogRoutes: Route[] = [
-  { method: "GET", pattern: "/v1/games", auth: "key", entitlement: "display", handler: search },
+  { method: "GET", pattern: "/v1/games", auth: "key", replicaRead: true, entitlement: "display", handler: search },
   {
-    method: "GET", pattern: "/v1/games/:id", auth: "key",
+    method: "GET", pattern: "/v1/games/:id", auth: "key", replicaRead: true,
     handler: async (c) => {
       const id = c.params.id.toLowerCase();
       if (!isGameId(id)) {
@@ -124,7 +124,7 @@ export const catalogRoutes: Route[] = [
     },
   },
   {
-    method: "GET", pattern: "/v1/games/slug/:slug", auth: "key",
+    method: "GET", pattern: "/v1/games/slug/:slug", auth: "key", replicaRead: true,
     handler: async (c) => {
       const slug = c.params.slug;
       if (slug.length > 80 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
@@ -134,7 +134,7 @@ export const catalogRoutes: Route[] = [
     },
   },
   {
-    method: "GET", pattern: "/v1/games/external/:provider/:externalId", auth: "key",
+    method: "GET", pattern: "/v1/games/external/:provider/:externalId", auth: "key", replicaRead: true,
     handler: async (c) => {
       const { provider, externalId } = c.params;
       if (!isProvider(provider)) throw new HttpError(400, "invalid_provider", "Unknown external ID provider");
