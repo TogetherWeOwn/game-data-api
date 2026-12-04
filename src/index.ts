@@ -1,3 +1,4 @@
+import { scheduleMapDecisions } from "./catalog/mapdecide";
 import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
@@ -25,6 +26,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["global", () => scheduleGlobal(env, scheduledTime)],
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
+    ["map_decisions", () => scheduleMapDecisions(env)],
   ] as const;
   const outcomes = await Promise.allSettled(jobs.map(([, run]) => run()));
   // Only job names leave this handler: exception text can carry fragments of stored or upstream data.

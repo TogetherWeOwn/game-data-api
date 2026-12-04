@@ -9,6 +9,10 @@ export interface WorkerEnv {
   /** Secret, optional: Steam Web API key, sent with Global popularity reads when set. */
   STEAM_WEB_API_KEY?: string;
   DB: D1Database;
+  /** Workers AI, for the catalog mapping decision model (src/catalog/mapdecide.ts). Unset: no decisions. */
+  AI?: Ai;
+  /** Optional: the decision model; defaults to @cf/cloudflare/clef. */
+  MAP_DECISION_MODEL?: string;
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;
   METERING: AnalyticsEngineDataset;

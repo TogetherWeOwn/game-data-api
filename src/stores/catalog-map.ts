@@ -129,7 +129,7 @@ export function storePlatform(store: string): Platform {
 }
 
 /** How a product's game was found. */
-export type MatchMethod = "id" | "title" | VariantMethod | "platform";
+export type MatchMethod = "id" | "title" | VariantMethod | "platform" | "decision";
 
 export interface Resolution {
   /** Product id → its one catalog game. */
@@ -317,7 +317,8 @@ export function reviewStatements(
       `INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at)
        SELECT ?1, value->>'id', value->>'title', value->>'candidates', value->>'at' FROM json_each(?2) WHERE true
        ON CONFLICT (provider, external_id) DO UPDATE SET title = excluded.title, candidates = excluded.candidates,
-         observed_at = excluded.observed_at
+         observed_at = excluded.observed_at, decision = NULL, game_id = NULL, confidence = NULL, decided_at = NULL,
+         decided_by = NULL, attempts = 0
        WHERE excluded.observed_at >= catalog_map_review.observed_at
          AND (catalog_map_review.title != excluded.title OR catalog_map_review.candidates != excluded.candidates)`,
     ).bind(provider, JSON.stringify(upserts)));
@@ -329,4 +330,26 @@ export function reviewStatements(
     ).bind(provider, JSON.stringify(cleared)));
   }
   return statements;
+}
+
+/**
+ * Ambiguous products the decision job (src/catalog/mapdecide.ts) settled: an `applied` decision
+ * for the same title and candidates the product still has maps it to the chosen game. The product
+ * stays in `ambiguous`, so its review row (and decision) is kept. Mutates `resolution`.
+ */
+export async function applyDecisions(db: D1Database, provider: string, resolution: Resolution): Promise<void> {
+  if (resolution.ambiguous.size === 0) return;
+  const { results } = await db
+    .prepare(
+      `SELECT external_id, title, candidates, game_id FROM catalog_map_review
+       WHERE provider = ?1 AND external_id IN (SELECT value FROM json_each(?2)) AND decision = 'applied'`,
+    )
+    .bind(provider, JSON.stringify([...resolution.ambiguous.keys()]))
+    .all<{ external_id: string; title: string; candidates: string; game_id: string }>();
+  for (const row of results) {
+    const entry = resolution.ambiguous.get(row.external_id);
+    if (entry === undefined || entry.title !== row.title || JSON.stringify(entry.candidates) !== row.candidates) continue;
+    if (!entry.candidates.includes(row.game_id)) continue;
+    resolution.mapped.set(row.external_id, { gameId: row.game_id, method: "decision" });
+  }
 }

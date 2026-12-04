@@ -1,0 +1,190 @@
+import type { WorkerEnv } from "../env";
+import { storePlatform, type Platform } from "../stores/catalog-map";
+import { isResellerLinkedProvider, isStoreLinkedProvider } from "./model";
+
+export const MAP_DECIDE = "catalog.map_decide";
+/** Decisions per job run; the hourly cron queues one run while undecided rows remain. */
+export const DECISIONS_PER_RUN = 40;
+/** A pick below this probability stays on the review list. */
+export const CONFIDENCE_THRESHOLD = 0.9;
+export const DEFAULT_DECISION_MODEL = "@cf/cloudflare/clef";
+/** Failed or unreadable answers a row may get before it is left for review without one. */
+export const MAX_ATTEMPTS = 3;
+
+interface ReviewRow {
+  provider: string;
+  external_id: string;
+  title: string;
+  candidates: string;
+  attempts: number;
+}
+
+interface Candidate {
+  id: string;
+  name: string;
+  /** First release date, YYYY-MM-DD. */
+  released: string | null;
+  platforms: string[];
+}
+
+export interface Decision {
+  decision: "applied" | "review";
+  gameId: string | null;
+  confidence: number | null;
+  decidedBy: string;
+}
+
+const PLATFORM_LABEL: Record<Platform, string> = { pc: "PC (Windows)", mac: "Mac" };
+
+/** The decision model's input: the product, and each candidate as one labelled choice. */
+export function decisionInput(store: string, platform: Platform, title: string, candidates: readonly Candidate[], now: number) {
+  const criteria: Record<string, string> = {};
+  candidates.forEach((candidate, index) => {
+    const released = candidate.released === null ? "release date unknown" : `first released ${candidate.released}`;
+    const platforms = candidate.platforms.length > 0 ? candidate.platforms.join(", ") : "unknown";
+    criteria[`g${index + 1}`] = `${candidate.name} (${released}); platforms: ${platforms}`;
+  });
+  criteria.none = "None of these, or the title alone cannot tell them apart";
+  const today = new Date(now).toISOString().slice(0, 10);
+  return {
+    state:
+      `Today is ${today}. A ${PLATFORM_LABEL[platform]} game store (${store}) sells a product whose title is the JSON ` +
+      `string ${JSON.stringify(title)}. Several catalog games share that name. Pick the catalog game this product is, ` +
+      "only if the title and store make it clear. A game first released after today is not out yet.",
+    questions: { game: { type: "choice", instructions: "Which catalog game is the store product?", criteria } },
+  };
+}
+
+/**
+ * Reads the model's answer: `{ answers: { game: { choice, probabilities } } }`, possibly wrapped in
+ * `result`. Applied only for a candidate label at or above the threshold; "none" or a low
+ * probability leaves the row for review. Null for an answer that is not of that shape: it is
+ * retried like a failed call, never recorded as a decision.
+ */
+export function readDecision(raw: unknown, candidates: readonly Candidate[], model: string): Decision | null {
+  const body = raw !== null && typeof raw === "object" && "result" in raw ? (raw as { result: unknown }).result : raw;
+  const game = (body as { answers?: { game?: { choice?: unknown; probabilities?: Record<string, unknown> } } } | null)?.answers?.game;
+  const choice = game?.choice;
+  const probability = typeof choice === "string" ? game?.probabilities?.[choice] : undefined;
+  if (typeof choice !== "string" || typeof probability !== "number" || !Number.isFinite(probability) || probability < 0 || probability > 1) {
+    return null;
+  }
+  const index = /^g(\d+)$/.exec(choice)?.[1];
+  const candidate = index === undefined ? undefined : candidates[Number(index) - 1];
+  const confidence = Math.round(probability * 10_000) / 10_000;
+  if (candidate === undefined) return { decision: "review", gameId: null, confidence, decidedBy: model };
+  return { decision: probability >= CONFIDENCE_THRESHOLD ? "applied" : "review", gameId: candidate.id, confidence, decidedBy: model };
+}
+
+async function candidateDetails(db: D1Database, ids: string[]): Promise<Map<string, Candidate>> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, display_name, display_metadata->>'$.first_release_date' AS released, display_metadata->>'$.platforms' AS platforms
+       FROM games WHERE id IN (SELECT value FROM json_each(?1))`,
+    )
+    .bind(JSON.stringify(ids))
+    .all<{ id: string; display_name: string; released: number | null; platforms: string | null }>();
+  return new Map(results.map((row) => {
+    let platforms: string[] = [];
+    try {
+      const parsed: unknown = row.platforms === null ? [] : JSON.parse(row.platforms);
+      if (Array.isArray(parsed)) platforms = parsed.filter((value): value is string => typeof value === "string");
+    } catch {
+      // No platforms is "unknown" to the model.
+    }
+    const released = typeof row.released === "number" ? new Date(row.released * 1000).toISOString().slice(0, 10) : null;
+    return [row.id, { id: row.id, name: row.display_name, released, platforms }];
+  }));
+}
+
+/**
+ * Asks the decision model about up to DECISIONS_PER_RUN undecided review rows, fewest failed
+ * attempts first, then oldest. An unreadable answer counts an attempt (a failing call ends the run
+ * uncounted: that is an outage, not the row); after
+ * MAX_ATTEMPTS the row is left for review (`error:<reason>`), so a row the model cannot answer
+ * never holds up the rest. Each
+ * decision is written only if the row still has the title and candidates it was asked about; an
+ * applied one also links the product unless it already has a link (the next listing sweep keeps
+ * it through applyDecisions). Idempotent: a redelivered run finds those rows decided.
+ */
+export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ result: string; decided?: number; applied?: number }> {
+  if (env.AI === undefined) return { result: "no_ai_binding" };
+  const model = env.MAP_DECISION_MODEL || DEFAULT_DECISION_MODEL;
+  const { results: rows } = await env.DB
+    .prepare(
+      `SELECT provider, external_id, title, candidates, attempts FROM catalog_map_review
+       WHERE decision IS NULL ORDER BY attempts, observed_at LIMIT ${DECISIONS_PER_RUN}`,
+    )
+    .all<ReviewRow>();
+  if (rows.length === 0) return { result: "nothing_due", decided: 0, applied: 0 };
+  const ids = rows.map((row) => JSON.parse(row.candidates) as string[]);
+  const details = await candidateDetails(env.DB, [...new Set(ids.flat())]);
+
+  let decided = 0;
+  let applied = 0;
+  const statements: D1PreparedStatement[] = [];
+  for (const [index, row] of rows.entries()) {
+    const candidates = ids[index].flatMap((id) => details.get(id) ?? []);
+    // Only listing-linked providers: IGDB-owned links are never written here.
+    const linkable = isResellerLinkedProvider(row.provider) || isStoreLinkedProvider(row.provider);
+    let decision: Decision | null;
+    let failure = "";
+    if (candidates.length !== ids[index].length || !linkable) {
+      decision = { decision: "review", gameId: null, confidence: null, decidedBy: linkable ? "error:stale_candidates" : "error:unlinkable_provider" };
+    } else {
+      try {
+        const input = decisionInput(row.provider, storePlatform(row.provider), row.title, candidates, now);
+        const answer = await env.AI.run(model as Parameters<Ai["run"]>[0], input as never);
+        decision = readDecision(answer, candidates, model);
+        if (decision === null) failure = "malformed";
+      } catch (error) {
+        // A failing call is the model's outage, not this row's: stop the run without counting it,
+        // so an outage never uses up the rows' attempts. Decisions made so far are still written.
+        console.log({ event: "map_decision_failed", provider: row.provider, error: String(error).slice(0, 200) });
+        break;
+      }
+    }
+    const same = [row.provider, row.external_id, row.title, row.candidates] as const;
+    if (decision === null) {
+      console.log({ event: "map_decision_retry", provider: row.provider, failure, attempts: row.attempts + 1 });
+      if (row.attempts + 1 < MAX_ATTEMPTS) {
+        statements.push(env.DB
+          .prepare(
+            `UPDATE catalog_map_review SET attempts = attempts + 1
+             WHERE provider = ?1 AND external_id = ?2 AND title = ?3 AND candidates = ?4 AND decision IS NULL`,
+          )
+          .bind(...same));
+        continue;
+      }
+      decision = { decision: "review", gameId: null, confidence: null, decidedBy: `error:${failure}` };
+    }
+    decided += 1;
+    statements.push(env.DB
+      .prepare(
+        `UPDATE catalog_map_review SET decision = ?1, game_id = ?2, confidence = ?3, decided_at = ?4, decided_by = ?5
+         WHERE provider = ?6 AND external_id = ?7 AND title = ?8 AND candidates = ?9 AND decision IS NULL`,
+      )
+      .bind(decision.decision, decision.gameId, decision.confidence, now, decision.decidedBy, ...same));
+    if (decision.decision === "applied") {
+      applied += 1;
+      statements.push(env.DB
+        .prepare(
+          `INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
+           SELECT ?1, ?2, ?3, NULL WHERE EXISTS (SELECT 1 FROM catalog_map_review
+             WHERE provider = ?1 AND external_id = ?2 AND decision = 'applied' AND game_id = ?3)
+           ON CONFLICT (provider, external_id) DO NOTHING`,
+        )
+        .bind(row.provider, row.external_id, decision.gameId));
+    }
+  }
+  if (statements.length > 0) await env.DB.batch(statements);
+  return { result: "decided", decided, applied };
+}
+
+/** Hourly: queue one decision run while any review row is undecided. */
+export async function scheduleMapDecisions(env: WorkerEnv): Promise<void> {
+  if (env.AI === undefined) return;
+  const due = await env.DB.prepare("SELECT 1 AS due FROM catalog_map_review WHERE decision IS NULL LIMIT 1").first<number>("due");
+  if (due === null) return;
+  await env.REFRESH_QUEUE.send({ kind: MAP_DECIDE }, { contentType: "json" });
+}
