@@ -147,7 +147,7 @@ export async function readForm(request: Request): Promise<URLSearchParams> {
  * Per-IP gate on every signup POST, with separate buckets for asking for a link and redeeming
  * one, so link requests from a busy shared IP cannot stop a customer spending a valid link.
  */
-export async function gateSignup(request: Request, env: WorkerEnv, action: "request" | "redeem"): Promise<void> {
+export async function gateSignup(request: Request, env: WorkerEnv, action: "request" | "redeem" | "billing-request" | "billing-redeem"): Promise<void> {
   if (!env.SIGNUP_LIMITER) return;
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   const { success } = await env.SIGNUP_LIMITER.limit({ key: `${action}:${ip}` });
@@ -327,21 +327,33 @@ export async function issueEmailedLink(
 }
 
 /** Sends the link by Email Service; on failure the link is withdrawn so it does not count. */
-export async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string): Promise<void> {
+async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string): Promise<void> {
+  await sendVerificationEmail(env, {
+    email,
+    tokenHash: await sha256Hex(token),
+    subject: "Your Game Data API sign-in link",
+    instruction: `Open this link within 30 minutes to get your Game Data API key:\n\n${link}`,
+  });
+}
+
+export async function sendVerificationEmail(
+  env: WorkerEnv,
+  message: { email: string; tokenHash: string; subject: string; instruction: string },
+): Promise<void> {
   try {
     await (env.SIGNUP_EMAIL as SendEmail).send({
-      to: email,
+      to: message.email,
       from: { email: env.EMAIL_FROM as string, name: "Game Data API" },
-      subject: "Your Game Data API sign-in link",
+      subject: message.subject,
       text:
-        `Open this link within 30 minutes to get your Game Data API key:\n\n${link}\n\n` +
+        message.instruction + "\n\n" +
         "If you did not ask for it, ignore this email: nothing happens unless the link is opened and confirmed.\n\n" +
         "TWO Gaming LLC",
     });
   } catch (error) {
     console.error({ code: "signup_email_failed", name: (error as Error)?.name });
     try {
-      await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(message.tokenHash).run();
     } catch (cleanup) {
       // The unsent link then holds its cap slot until it ages out; say so.
       console.error({ code: "signup_link_withdraw_failed", name: (cleanup as Error)?.name });

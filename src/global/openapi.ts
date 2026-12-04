@@ -1,3 +1,4 @@
+import { API_ERRORS } from "../api-errors";
 import { igdbAttributionRef, igdbUrlSchema } from "../catalog/openapi";
 import { BLEND_SIZE, BLEND_WEIGHTS } from "./blend";
 import { IGDB_POPULARITY_TYPES } from "./hourly";
@@ -106,10 +107,18 @@ function beforeFirstSnapshot(operation: unknown) {
   };
 }
 
-type KeyOperation = (summary: string, schema: unknown, extra: Record<string, unknown>) => unknown;
+type KeyOperation = (summary: string, schema: unknown, extra: Record<string, unknown>, status?: string) =>
+  { responses: Record<string, { description: string }> };
 type AdminOperation = (summary: string, schema: unknown) => unknown;
 
 export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation) {
+  const retiredChart = keyOp("Retired official Steam chart list", { $ref: "#/components/schemas/Error" }, {
+    deprecated: true,
+    description: API_ERRORS.chart_list_retired[1],
+    parameters: [chartParam],
+  }, String(API_ERRORS.chart_list_retired[0]));
+  retiredChart.responses["410"].description = "The chart list is gone (`chart_list_retired`).";
+
   return {
     "/v1/ranks": {
       get: keyOp("Global ranks and trend scores from our own Steam player sampling", {
@@ -149,11 +158,17 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
               ranking: { oneOf: [ranked, { type: "null" }] },
               charts: {
                 type: "array",
+                description: "The game's best position on each latest official Steam chart within the last 14 days. Each position includes the Steam chart's date, name and link. Empty when none are available.",
+                maxItems: CHARTS.length,
                 items: {
                   type: "object",
+                  required: ["chart", "period", "rank", "last_week_rank", "source"],
                   properties: {
-                    chart: { enum: CHARTS }, period: { type: "string", format: "date" }, rank: int,
-                    last_week_rank: nullableInt, source: credit,
+                    chart: { enum: CHARTS },
+                    period: { type: "string", format: "date", description: "Steam's UTC rollup date or the start of the chart week." },
+                    rank: { ...int, minimum: 1 },
+                    last_week_rank: nullableInt,
+                    source: { ...credit, required: ["label", "url"] },
                   },
                 },
               },
@@ -187,32 +202,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
         },
       }, { parameters: [pathParam("id"), view] }),
     },
-    "/v1/charts/{chart}": {
-      get: keyOp("The latest official Steam chart: positions as credited facts", {
-        type: "object",
-        required: ["data", "attribution"],
-        properties: {
-          data: {
-            type: "object",
-            required: ["chart", "period", "fetched_at", "entries"],
-            properties: {
-              chart: { enum: CHARTS },
-              period: { type: "string", format: "date" },
-              fetched_at: { type: "string", format: "date-time" },
-              entries: {
-                type: "array",
-                items: {
-                  type: "object",
-                  required: ["rank", "steam_appid", "game_id", "last_week_rank"],
-                  properties: { rank: int, steam_appid: int, game_id: { type: ["string", "null"] }, igdb_url: igdbUrlSchema, last_week_rank: nullableInt },
-                },
-              },
-            },
-          },
-          attribution: { type: "object" },
-        },
-      }, { parameters: [chartParam] }),
-    },
+    "/v1/charts/{chart}": { get: retiredChart },
     "/v1/charts/global-top": {
       get: beforeFirstSnapshot(keyOp("Our Global top list by blended score", globalChartResponse(false), {
         parameters: [
