@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingMessages } from "../src/prices/listing";
@@ -56,6 +57,11 @@ describe("Battle.net through the signed home-line ingest", () => {
   });
 
   it("sweeps from the shop home through relayed family pages into stored prices", async () => {
+    const metadata = { first_release_date: null, genres: [], platforms: ["PC (Microsoft Windows)"] };
+    await importIgdbGames(env.DB, [
+      { external_id: "125165", name: "Diablo IV", metadata, external_ids: [] },
+      { external_id: "381239", name: "Diablo IV: Lord of Hatred", metadata, external_ids: [] },
+    ]);
     await env.DB.prepare(
       "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('battlenet', ?1, ?2, ?2, 6, 6, ?2)",
     )
@@ -72,6 +78,10 @@ describe("Battle.net through the signed home-line ingest", () => {
     expect(familyReply.body).toMatchObject({ result: "written" });
     const row = await env.DB.prepare("SELECT currency, final_minor, fetch_step FROM price_current WHERE store = 'battlenet' AND product_id = '1971190'").first();
     expect(row).toMatchObject({ currency: "USD", final_minor: 8999, fetch_step: "home_proxy" });
+    const expansion = await resolveExternalGameId(env.DB, "igdb", "381239");
+    expect(expansion).toBeTruthy();
+    expect(await resolveExternalGameId(env.DB, "battlenet", "1971190")).toBe(expansion);
+    expect(await resolveExternalGameId(env.DB, "battlenet", "2027418")).toBeNull(); // Bundle
     // A delisted product page is empty, not a block.
     const product = (familyReply.body.next as Ticketed[])[0]!;
     expect((await ingest({ type: "page", ticket: product.ticket, status: 404, body: "" })).body).not.toMatchObject({ result: "blocked" });

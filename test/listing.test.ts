@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { MAX_BODY_BYTES } from "../src/prices/refresh";
 import {
@@ -18,8 +19,10 @@ import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
 import { handleQueue } from "../src/queue";
+import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
+import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
@@ -80,6 +83,45 @@ function firstPage(scheduledAt = t0): PriceListingMessage {
 async function count(sql: string): Promise<number> {
   return (await env.DB.prepare(sql).first<number>("n")) ?? 0;
 }
+
+it("maps EA game and edition IDs from price sweeps and detail reads", async () => {
+  const { env: queued } = capturingEnv();
+  const metadata = { first_release_date: null, genres: [], platforms: ["PC (Microsoft Windows)"] };
+  await importIgdbGames(env.DB, [
+    { external_id: "3754", name: "Alchemy", metadata, external_ids: [] },
+    { external_id: "337805", name: "Alchemy", metadata, external_ids: [] },
+    { external_id: "1877", name: "Battlefield 1", metadata, external_ids: [] },
+  ]);
+  const alchemyId = "alchemy/alchemy";
+  const bf1Id = "battlefield/battlefield-1";
+  const listing = eaListingPage(us, 0, "recheck");
+  const alchemy = eaDetailRequest(alchemyId, us);
+  const bf1 = eaDetailRequest(bf1Id, us);
+  const fetcher = respond({
+    [listing.url]: {
+      totalItems: 1,
+      items: [{
+        slug: "alchemy", franchiseSlug: "alchemy", title: "Alchemy™",
+        price: { displayTotal: "$9.99", displayTotalWithDiscount: "$9.99", discountPercentage: 0, currency: "USD" },
+      }],
+    },
+    [alchemy.url]: { ...eaDetail, slug: "alchemy", name: "Alchemy™" },
+    [bf1.url]: eaDetail,
+  });
+  const job = { store: "ea", region: "us", sweepAt: t0 };
+  await refreshListingEntry(queued, eaAdapter, { ...job, kind: "price.listing", entry: listing, sweep: "hot", first: true }, fetcher, () => t0);
+  await refreshListingEntry(queued, eaAdapter, { ...job, kind: "price.listing", entry: alchemy, sweep: "hot", first: false }, fetcher, () => t0);
+  await refreshListingEntry(queued, eaAdapter, { ...job, kind: "price.detail", entry: bf1 }, fetcher, () => t0);
+
+  const alchemyGame = await resolveExternalGameId(env.DB, "igdb", "3754");
+  const bf1Game = await resolveExternalGameId(env.DB, "igdb", "1877");
+  expect(alchemyGame).toBeTruthy();
+  expect(bf1Game).toBeTruthy();
+  expect(await resolveExternalGameId(env.DB, "ea", alchemyId)).toBe(alchemyGame);
+  expect(await resolveExternalGameId(env.DB, "ea", `${alchemyId}:standard`)).toBe(alchemyGame);
+  expect(await resolveExternalGameId(env.DB, "ea", `${bf1Id}:standard`)).toBe(bf1Game);
+  expect(await resolveExternalGameId(env.DB, "ea", `${bf1Id}/battlefield-1-battlepack`)).toBeNull();
+});
 
 describe("refreshListingEntry (GOG)", () => {
   it("writes the page's offers and queues the rest of the partition exactly once", async () => {

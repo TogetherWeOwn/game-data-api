@@ -337,9 +337,10 @@ export async function refreshListingEntry(
       console.log({ event: "store_link_failed", store: adapter.store, key: entry.key, error: String(error) });
     }
   }
-  // Resellers (GMG, 2Game) link by the Steam app id or title they list, and queue slug reads. A
-  // page a newer read of it already superseded links nothing.
-  if (message.kind === "price.listing" && message.sweep === "full" && isResellerLinkedProvider(adapter.store)) {
+  // EA's edition SKUs come from detail reads, both after a price change and in the daily recheck.
+  // Other title-linked stores use their full listings. A superseded page links nothing.
+  const linksFromPage = adapter.store === "ea" || (message.kind === "price.listing" && message.sweep === "full");
+  if (linksFromPage && isResellerLinkedProvider(adapter.store)) {
     try {
       const superseded = signals?.superseded ?? (await checkSuperseded(db, adapter.store, region.code, entry.key, fetchedAt));
       if (!superseded) await linkResellerPage(env, adapter, parsed.offers, fetchedAt);
