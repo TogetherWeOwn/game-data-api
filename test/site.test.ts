@@ -46,8 +46,8 @@ describe("public site pages", () => {
 
   it("links the example game to IGDB and sells only our own data", async () => {
     const body = await (await get("/")).text();
-    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/cyberpunk-2077">View on IGDB.com</a>');
-    expect(body).toContain(`${origin}/v1/games/external/steam/1091500`);
+    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
+    expect(body).toContain(`${origin}/v1/games/external/steam/1245620`);
     expect(body).not.toMatch(/summary|genres|cover_url/);
   });
 
@@ -60,6 +60,9 @@ describe("public site pages", () => {
     // Tests run with a Stripe test key and signup open, so paid plans offer Checkout.
     expect(body).toContain("Price shown at checkout");
     expect(body).toContain('href="/signup">Get a free key');
+    expect(body).toContain("Is the free plan enough to evaluate?</strong> Yes. It has every endpoint a paid plan has and 10,000 requests a month");
+    expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
+    expect(body).toContain("How do I upgrade?");
   });
 
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
@@ -98,9 +101,16 @@ describe("docs page", () => {
     const body = await response.text();
     expect(body).toContain("<h2 id=\"quick-start\">Quick start</h2>");
     expect(body).toContain(`curl -H "Authorization: Bearer $GDA_KEY" ${origin}/v1/usage`);
-    expect(body).toContain(`"${origin}/v1/prices/steam/1091500?region=us"`);
-    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/cyberpunk-2077">View on IGDB.com</a>');
+    expect(body).toContain(`"${origin}/v1/prices/steam/1245620?region=us"`);
+    expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
     expect(body).toContain('<a class="skip-link" href="#main">');
+    expect(body).toContain("<h3>JavaScript (Node 18+, Deno, Bun or Workers)</h3>");
+    expect(body).toContain(`const res = await fetch("${origin}/v1/prices/steam/1245620?region=us", {`);
+    expect(body).toContain("headers: { Authorization: `Bearer ${process.env.GDA_KEY}` },");
+    expect(body).toContain("<h3>Python 3 (standard library only)</h3>");
+    expect(body).toContain('"User-Agent": "my-app/1.0"');
+    expect(body).toContain('<h3 id="authentication">Authentication</h3>');
+    expect(body).toContain("<td><code>quota_exceeded</code></td>");
     expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');
     expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
     expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');

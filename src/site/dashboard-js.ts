@@ -29,6 +29,7 @@ async function api(method, path, body) {
   if (!response.ok) {
     const error = new Error((data.error && data.error.message) || "Request failed (" + response.status + ")");
     error.status = response.status;
+    error.code = data.error && data.error.code;
     throw error;
   }
   return data;
@@ -78,14 +79,18 @@ async function load() {
     if (error.status !== 429) throw error;
     const offer = $("upgrade-offer");
     if (offer) offer.hidden = usage.plan !== "free";
-    say("This month's quota is used up, so keys can't be listed until it resets. You can still upgrade.");
+    say(
+      error.code === "quota_exceeded"
+        ? "This month's quota is used up, so keys can't be listed until it resets. You can still upgrade."
+        : "This key hit its per-minute rate limit, so keys can't be listed right now. Reload in a minute.",
+    );
     return;
   }
   const [{ account, keyId }, keys] = details;
   fill($("account"), [
     ["Account ID", account.id],
     ["Email", account.email || "—"],
-    ["Plan", account.plan],
+    ["Plan", account.plan.charAt(0).toUpperCase() + account.plan.slice(1)],
     ["Status", account.status],
     ["Rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
   ]);

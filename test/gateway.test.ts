@@ -5,6 +5,7 @@ import worker, { router } from "../src/index";
 import { formatKey, issueKey, parseKey } from "../src/keys";
 import type { AccountLimiter } from "../src/limiter";
 import { openApiDocument } from "../src/openapi";
+import { denyError } from "../src/routes";
 import { admin, BASE, call, createAccount, migrate } from "./helpers";
 
 beforeAll(migrate);
@@ -57,6 +58,7 @@ describe("authentication", () => {
     const response = await call("/v1/account");
     expect(response.status).toBe(401);
     expect(response.headers.get("WWW-Authenticate")).toBe('Bearer realm="game-data-api"');
+    expect(((await response.clone().json()) as { error: { help?: string } }).error.help).toBe(`${BASE}/docs#authentication`);
     expect(await errorCode(response)).toBe("missing_api_key");
   });
 
@@ -359,6 +361,21 @@ describe("unauthenticated lookup gate", () => {
 });
 
 describe("rate limits and quotas", () => {
+  it("points each plan at its next step when a limit is reached", () => {
+    const at = Date.UTC(2027, 0, 1);
+    const quota = { code: "quota_exceeded", retryAfterMs: 1000 };
+    const pro = denyError(quota, { plan: "pro", limits: { requestsPerMinute: 1200, monthlyQuota: 2_000_000 } }, at, BASE);
+    expect(pro.help).toBe(`${BASE}/dashboard?plan=business`);
+    expect(pro.message).toContain("resets at 2027-01-01T00:00:00.000Z");
+    const business = denyError(quota, { plan: "business", limits: { requestsPerMinute: 3000, monthlyQuota: 10_000_000 } }, at, BASE);
+    expect(business).toMatchObject({ status: 429, code: "quota_exceeded", help: `${BASE}/contact` });
+    expect(business.message).toContain("Contact us for a higher quota.");
+    const internal = denyError({ code: "rate_limited", retryAfterMs: 1500 }, { plan: "internal", limits: { requestsPerMinute: 3000, monthlyQuota: 1 } }, at, BASE);
+    expect(internal).toMatchObject({ status: 429, help: undefined });
+    expect(internal.message).toBe("Rate limit reached: the Internal plan allows 3,000 requests a minute per key. Retry after 2 seconds.");
+    expect(denyError({ code: "key_revoked", retryAfterMs: 0 }, { plan: "free", limits: { requestsPerMinute: 60, monthlyQuota: 10_000 } }, at, BASE)).toMatchObject({ status: 401, code: "api_key_revoked" });
+  });
+
   it("returns 429 rate_limited with Retry-After and RateLimit headers", async () => {
     const account = await createAccount({ requestsPerMinute: 3 });
     const responses = [];
@@ -369,6 +386,9 @@ describe("rate limits and quotas", () => {
     expect(Number(first.headers.get("RateLimit-Reset"))).toBeLessThanOrEqual(60);
     expect(first.headers.get("Server-Timing")).toMatch(/^gateway;dur=\d+\.\d\d$/);
     const limited = responses[3];
+    const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
+    expect(error.message).toMatch(/^Rate limit reached: the Free plan allows 3 requests a minute per key\. Retry after \d+ seconds, or upgrade to Starter for 300 a minute\.$/);
+    expect(error.help).toBe(`${BASE}/pricing`);
     expect(await errorCode(limited)).toBe("rate_limited");
     const retryAfter = Number(limited.headers.get("Retry-After"));
     expect(retryAfter).toBeGreaterThanOrEqual(1);
@@ -383,6 +403,10 @@ describe("rate limits and quotas", () => {
     expect(second.headers.get("X-Quota-Remaining")).toBe("0");
     const limited = await call("/v1/account", { key: account.key });
     expect(limited.status).toBe(429);
+    const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
+    expect(error.message).toContain("used all 2 requests of its Free plan for this month");
+    expect(error.message).toContain("upgrade to Starter (250,000 requests a month) from the dashboard");
+    expect(error.help).toBe(`${BASE}/dashboard?plan=starter`);
     expect(await errorCode(limited)).toBe("quota_exceeded");
     const now = new Date();
     const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);

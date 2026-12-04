@@ -4,7 +4,7 @@ import type { WorkerEnv } from "./env";
 import { errorResponse, HttpError } from "./http";
 import { sha256Hex, timingSafeEqualText } from "./keys";
 import { meter, type Outcome } from "./metering";
-import type { Entitlement } from "./plans";
+import { PLANS, type Entitlement, type PlanId } from "./plans";
 
 export type { Principal } from "./auth";
 export type { Entitlement, PlanId } from "./plans";
@@ -100,14 +100,83 @@ export function forgetKey(env: WorkerEnv, keyId: string, defer?: (work: Promise<
   admissionFor(env).forget(keyId, defer);
 }
 
-/** Limiter denies as public errors (codes match the authentication errors for the same cause). */
-const DENY_STATUS: Record<string, { status: number; code: string; message: string }> = {
-  rate_limited: { status: 429, code: "rate_limited", message: "Rate limit exceeded for this API key" },
-  quota_exceeded: { status: 429, code: "quota_exceeded", message: "Monthly request quota exhausted for this account" },
-  key_revoked: { status: 401, code: "api_key_revoked", message: "This API key was revoked" },
-  key_expired: { status: 401, code: "api_key_expired", message: "This API key was rotated and its grace period has ended" },
-  account_suspended: { status: 403, code: "account_suspended", message: "This account is suspended. Contact support." },
-};
+/** The plan a self-serve customer upgrades to next. Business and internal have none. */
+const NEXT_PLAN: Partial<Record<PlanId, PlanId>> = { free: "starter", starter: "pro", pro: "business" };
+const count = new Intl.NumberFormat("en-US");
+
+interface PublicError {
+  status: number;
+  code: string;
+  message: string;
+  help?: string;
+}
+
+/**
+ * Limiter denies as public errors (codes match the authentication errors for the same cause).
+ * Each message says what happened and the next step, and `help` links to where to take it.
+ */
+export function denyError(
+  deny: { code: string; retryAfterMs: number },
+  principal: Pick<Principal, "plan" | "limits">,
+  quotaResetsAt: number,
+  origin: string,
+): PublicError {
+  const plan = PLANS[principal.plan];
+  const next = NEXT_PLAN[principal.plan];
+  const upgrade = next ? PLANS[next] : undefined;
+  const selfServe = plan.purchasable || plan.id === "free";
+  switch (deny.code) {
+    case "rate_limited":
+      return {
+        status: 429,
+        code: "rate_limited",
+        message:
+          `Rate limit reached: the ${plan.name} plan allows ${count.format(principal.limits.requestsPerMinute)} requests a minute per key. ` +
+          `Retry after ${Math.max(1, Math.ceil(deny.retryAfterMs / 1000))} seconds` +
+          (upgrade ? `, or upgrade to ${upgrade.name} for ${count.format(upgrade.requestsPerMinute)} a minute.` : "."),
+        help: upgrade ? `${origin}/pricing` : undefined,
+      };
+    case "quota_exceeded":
+      return {
+        status: 429,
+        code: "quota_exceeded",
+        message:
+          `This account has used all ${count.format(principal.limits.monthlyQuota)} requests of its ${plan.name} plan for this month; the quota resets at ${new Date(quotaResetsAt).toISOString()}. ` +
+          (upgrade
+            ? `To keep calling now, upgrade to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month) from the dashboard.`
+            : selfServe
+              ? "Contact us for a higher quota."
+              : "Contact us if you need more."),
+        help: upgrade ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`,
+      };
+    case "key_revoked":
+      return { status: 401, code: "api_key_revoked", message: "This API key was revoked. Create a new key in the dashboard.", help: `${origin}/dashboard` };
+    case "key_expired":
+      return {
+        status: 401,
+        code: "api_key_expired",
+        message: "This API key was rotated and its grace period has ended. Use the replacement key, or create one in the dashboard.",
+        help: `${origin}/dashboard`,
+      };
+    default:
+      return { status: 403, code: "account_suspended", message: "This account is suspended. Contact support.", help: `${origin}/contact` };
+  }
+}
+
+/** Where to fix errors raised before or outside the limiter. */
+function helpFor(code: string, origin: string): string | undefined {
+  switch (code) {
+    case "missing_api_key":
+    case "invalid_api_key":
+      return `${origin}/docs#authentication`;
+    case "account_suspended":
+      return `${origin}/contact`;
+    case "entitlement_required":
+      return `${origin}/docs#data`;
+    default:
+      return undefined;
+  }
+}
 
 /** Lookups of uncached key ids per client IP; unauthenticated traffic can force these. */
 async function gateKeyLookup(request: Request, env: WorkerEnv): Promise<void> {
@@ -143,9 +212,9 @@ function withHeaders(response: Response, headers: Record<string, string>): Respo
   return mutable;
 }
 
-function toErrorResponse(error: unknown, requestId: string): Response {
+function toErrorResponse(error: unknown, requestId: string, origin?: string): Response {
   if (error instanceof HttpError) {
-    return errorResponse(error.status, error.code, error.message, error.headers, requestId);
+    return errorResponse(error.status, error.code, error.message, error.headers, requestId, origin ? helpFor(error.code, origin) : undefined);
   }
   console.error({ code: "unhandled_error", referenceId: requestId, name: (error as Error)?.name });
   return errorResponse(500, "internal_error", "Something went wrong on our side", {}, requestId);
@@ -221,7 +290,7 @@ export class Router {
       principal = await resolverFor(env).authenticate(request, env.KEY_ENV, () => gateKeyLookup(request, env));
     } catch (error) {
       // Unauthenticated: nothing to meter against.
-      return toErrorResponse(error, requestId);
+      return toErrorResponse(error, requestId, base.url.origin);
     }
 
     const colo = String((request as Request & { cf?: { colo?: string } }).cf?.colo ?? "");
@@ -254,7 +323,7 @@ export class Router {
       }
     } catch (error) {
       const overheadMs = performance.now() - started;
-      const response = error instanceof HttpError ? toErrorResponse(error, requestId) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId);
+      const response = error instanceof HttpError ? toErrorResponse(error, requestId, base.url.origin) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId);
       meter(env.METERING, { ...event, outcome: outcomeFor(response.status), status: response.status, overheadMs, billable: false });
       return response;
     }
@@ -263,19 +332,19 @@ export class Router {
     headers["Server-Timing"] = `gateway;dur=${overheadMs.toFixed(2)}`;
 
     const deny = admission?.deny;
-    if (deny) {
-      const { status, code, message } = DENY_STATUS[deny.code];
+    if (admission && deny) {
+      const { status, code, message, help } = denyError(deny, principal, admission.quotaResetsAt, base.url.origin);
       if (status === 429) headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
       if (status === 401) headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
       meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, billable: false });
-      return errorResponse(status, code, message, headers, requestId);
+      return errorResponse(status, code, message, headers, requestId, help);
     }
 
     let response: Response;
     try {
       response = await route.handler({ ...base, principal });
     } catch (error) {
-      response = toErrorResponse(error, requestId);
+      response = toErrorResponse(error, requestId, base.url.origin);
     }
     meter(env.METERING, {
       ...event,

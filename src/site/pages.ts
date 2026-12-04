@@ -50,8 +50,8 @@ function sampleMapping(origin: string): SafeHtml {
 {
   "data": {
     "id": "…",
-    "slug": "${EXAMPLE_GAME.slug}",
-    "external_ids": { "steam": ["${EXAMPLE_GAME.steamAppId}"], "gog": ["…"], "igdb": ["…"] }
+    "slug": "…",
+    "external_ids": { "steam": ["${EXAMPLE_GAME.steamAppId}"], "psn": ["…"], "xbox": ["…"], "igdb": ["…"] }
   }
 }</code></pre>
     <p>${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</p>
@@ -96,8 +96,12 @@ export function pricingPage(options: PricingOptions): Response {
     <p class="lead">Start free. Upgrade when you need more requests. Plans renew monthly and you can cancel at any time.</p>
     ${planCards(options)}
     <h2>Questions</h2>
+    <p><strong>Is the free plan enough to evaluate?</strong> Yes. It has every endpoint a paid plan has and ${number.format(PLANS.free.monthlyQuota)} requests a month, with no card. Upgrade when you need more requests, not more features.</p>
     <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code> and starting a checkout, so you can always check usage and upgrade.</p>
-    <p><strong>What happens at the limit?</strong> You get <code>429</code> with <code>Retry-After</code>. Nothing is billed beyond your plan.</p>
+    <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>; over the monthly quota it is <code>quota_exceeded</code>, and the error's <code>help</code> link opens the upgrade in your dashboard. Requests over a limit are refused, never billed.</p>
+    <p><strong>How do I upgrade?</strong> In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout. Your keys stay the same and the new limits apply within seconds.</p>
+    <p><strong>How do I change or cancel a paid plan?</strong> Email us from your account address (see <a href="/contact">Contact</a>). Cancellation takes effect at the end of the month you paid for.</p>
+    <p><strong>What data is included?</strong> Store prices and price history, our Global ranks and trend scores, and cross-store game ID mappings. IGDB's own data (names, descriptions, images, ratings) is not part of any plan; see <a href="/about">About</a>.</p>
     <p><strong>Need more?</strong> <a href="/contact">Contact us</a> for a custom contract.</p>`,
   );
 }
