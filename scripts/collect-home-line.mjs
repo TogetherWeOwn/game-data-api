@@ -322,7 +322,9 @@ async function worker() {
 }
 try {
   await collectCanary();
-  await Promise.all(Array.from({ length: concurrency }, worker));
+  const results = await Promise.allSettled(Array.from({ length: concurrency }, worker));
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure !== undefined) throw failure.reason;
 } finally {
   console.log(JSON.stringify({ event: "collector_run", at: new Date().toISOString(), ...summary, homeReadsByDay }));
   if (Object.keys(homeReadsByDay).length > 0) {
