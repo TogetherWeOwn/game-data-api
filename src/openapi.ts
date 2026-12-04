@@ -10,6 +10,7 @@ import { addOpenApiExamples } from "./openapi-examples";
 import { ADAPTERS } from "./prices/engine";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
+import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
 
@@ -320,6 +321,24 @@ export function openApiDocument(publicStatus = true) {
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
+      "/sdk/{revision}/{file}": {
+        get: {
+          summary: "Download a versioned TypeScript SDK artifact linked from the docs",
+          tags: ["site"],
+          parameters: [
+            { name: "revision", in: "path", required: true, description: "SHA-256 of SHA256SUMS.", schema: { type: "string", pattern: SDK_REVISION.source } },
+            { name: "file", in: "path", required: true, schema: { type: "string", oneOf: [{ pattern: SDK_TARBALL.source }, { enum: ["openapi.json", "SHA256SUMS"] }] } },
+          ],
+          responses: {
+            "200": { description: "Client tarball, matching OpenAPI snapshot, or checksums", content: {
+              "application/gzip": {},
+              "application/json": { schema: { type: "object" } },
+              "text/plain": { schema: { type: "string" } },
+            } },
+            "404": { description: "SDK release file not found", content: jsonContent(ref("Error")) },
+          },
+        },
+      },
       "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
       "/pricing": { get: sitePage("Plans and limits") },
