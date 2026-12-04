@@ -44,6 +44,31 @@ blend query counts. Sum reads and writes across the popularity delete, input ups
 freshness upsert and blend input lookup, and report refresh and blend counts with the totals.
 Use synthetic replay for exact parity of ranks and internal display values.
 
+## Hourly cron job timings
+
+Run the readout for a completed UTC day while the Workers Logs are still retained. Set
+`CF_ACCOUNT_ID` and the environment's `CF_ANALYTICS_TOKEN` from secure-drop. Set
+`CF_OBSERVABILITY_TOKEN` from the account's existing Workers Observability Read credential.
+
+```sh
+node scripts/read-cron-timings.mjs game-data-api-production YYYY-MM-DD
+```
+
+The readout includes nearest-rank p50 and p95 in milliseconds, sample counts, rejected counts
+per job, and the job with the highest observed p95. Jobs run concurrently, so their times overlap.
+Job and handler timers measure elapsed time visible to the Worker. Cloudflare's clocks advance
+after I/O. The independent whole-invocation wall percentiles and request count come from
+Workers Analytics for the same UTC window and include failed invocations.
+
+The hourly schedule produces 24 expected slots. Use the first production day marked `complete`
+after rollout and record the window, build, results, and slowest job in the product log. Missing
+slots, extra runs, or unequal sample counts mark the day incomplete. A Worker terminated before
+its jobs settle can appear in Analytics without a matching summary.
+
+Logging overhead is one event per completed cron and zero additional Worker requests or writes.
+The readout measures UTF-8 bytes of the structured application payload, before Cloudflare metadata
+and storage accounting. Use the payload total for the day and the event count in the next cost pass.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)
