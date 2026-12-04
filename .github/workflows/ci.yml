@@ -89,6 +89,10 @@ jobs:
           INGEST_KEY_WINGAMESTORE: ${{ secrets.INGEST_KEY_WINGAMESTORE }}
           INGEST_KEY_GAMERSGATE: ${{ secrets.INGEST_KEY_GAMERSGATE }}
           INGEST_KEY_GAMEBILLET: ${{ secrets.INGEST_KEY_GAMEBILLET }}
+          INGEST_KEY_FIREFLOWER: ${{ secrets.INGEST_KEY_FIREFLOWER }}
+          INGEST_KEY_PLAYSUM: ${{ secrets.INGEST_KEY_PLAYSUM }}
+          INGEST_KEY_ROCKSTAR: ${{ secrets.INGEST_KEY_ROCKSTAR }}
+          INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
           INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
           # Production only: checked before any production change. Empty in staging.
           GH_TOKEN: ${{ github.token }}
