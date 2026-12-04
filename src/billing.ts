@@ -196,6 +196,30 @@ export async function fetchCheckoutSession(config: BillingConfig, sessionId: str
   return { status, url: typeof body.url === "string" ? body.url : null, subscriptionId: typeof subscription === "string" ? subscription : null };
 }
 
+/**
+ * Whether CI's proof session has expired under this key: false when this key's account has
+ * no such session (Stripe 404) or it was paid; still open or unreadable is a 503, so Stripe
+ * redelivers the event and the proof isn't lost to a transient failure.
+ */
+export async function proofSessionExpired(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
+  requireMode(config);
+  const retry = () => new HttpError(503, "billing_upstream_error", "Could not confirm the proof session yet; retry");
+  let missing = false;
+  const probe: typeof fetch = async (input, init) => {
+    const response = await fetcher(input, init);
+    missing = response.status === 404;
+    return response;
+  };
+  try {
+    const state = await fetchCheckoutSession(config, sessionId, probe);
+    if (state.status === "open") throw retry();
+    return state.status === "expired";
+  } catch (error) {
+    if (missing) return false;
+    throw error instanceof HttpError && error.status === 503 ? error : retry();
+  }
+}
+
 /** Expires an open Checkout session we no longer offer. Best effort: it expires anyway. */
 export async function expireCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<void> {
   try {
@@ -305,6 +329,8 @@ export interface SubscriptionState {
   customer: string;
   status: string;
   priceId: string | null;
+  /** The subscription's most recent invoice, when Stripe reports one. */
+  latestInvoice?: string | null;
 }
 
 /** Reads a subscription's current state from Stripe, in the key's mode. */
@@ -335,32 +361,60 @@ export async function fetchSubscription(
     throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
   }
   const items = (body.items as { data?: { price?: { id?: string } }[] } | undefined)?.data ?? [];
-  return { id: subscriptionId, customer: body.customer, status: body.status, priceId: items[0]?.price?.id ?? null };
+  const latest = typeof body.latest_invoice === "string" ? body.latest_invoice : (body.latest_invoice as { id?: unknown } | null | undefined)?.id;
+  return {
+    id: subscriptionId,
+    customer: body.customer,
+    status: body.status,
+    priceId: items[0]?.price?.id ?? null,
+    latestInvoice: typeof latest === "string" ? latest : null,
+  };
 }
 
+/** Subscription states Stripe never leaves: `unpaid` and `past_due` can still be paid. */
+export const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
+
 /**
- * Cancels a subscription at once, so it never charges. Done when Stripe shows it canceled
- * or expired, including when it already was; anything else is a 502 so Stripe retries.
+ * Ends a subscription whose first payment failed, so it can never charge for access we
+ * never granted, unless it has been paid meanwhile: returns "paid" (fulfil it) or "ended".
+ * The open invoice is voided before the cancel, and a voided invoice can't be paid, so a
+ * payment can't slip in between; a void refused because the invoice was paid means "paid".
+ * Anything unsettled is a 502, so Stripe retries the event.
  */
-export async function cancelSubscription(config: BillingConfig, subscriptionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<void> {
-  if (!/^sub_[A-Za-z0-9]+$/.test(subscriptionId)) {
-    throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
+export async function endUnpaidSubscription(config: BillingConfig, subscriptionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<"paid" | "ended"> {
+  const mode = requireMode(config);
+  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
+  const settled = (status: string) => (status === "active" || status === "trialing" ? "paid" : TERMINAL_STATUSES.has(status) ? "ended" : null);
+  const call = async (path: string, method: "GET" | "POST" | "DELETE") => {
+    try {
+      const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${config.secretKey}`, ...(method === "GET" ? {} : { "Idempotency-Key": `${method}-${path}` }) },
+        signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+      });
+      const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      return { ok: response.ok && body?.livemode === (mode === "live"), body };
+    } catch {
+      return { ok: false, body: null };
+    }
+  };
+  const before = await fetchSubscription(config, subscriptionId, fetcher);
+  const early = settled(before.status);
+  if (early) return early;
+  const invoice = before.latestInvoice;
+  if (invoice) {
+    if (!/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
+    if (!(await call(`invoices/${invoice}/void`, "POST")).ok) {
+      const current = await call(`invoices/${invoice}`, "GET");
+      if (!current.ok) throw upstream();
+      if (current.body?.status === "paid") return "paid";
+      if (current.body?.status !== "void") throw upstream();
+    }
   }
-  requireMode(config);
-  try {
-    await fetcher(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${config.secretKey}`, "Idempotency-Key": `cancel-${subscriptionId}` },
-      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
-    });
-  } catch {
-    // Settled by the read below either way.
-  }
-  // Only states Stripe never leaves count: `unpaid` can still be paid and reactivate.
-  const subscription = await fetchSubscription(config, subscriptionId, fetcher);
-  if (subscription.status !== "canceled" && subscription.status !== "incomplete_expired") {
-    throw new HttpError(502, "billing_upstream_error", "The payment provider did not cancel the subscription");
-  }
+  await call(`subscriptions/${subscriptionId}`, "DELETE");
+  const after = settled((await fetchSubscription(config, subscriptionId, fetcher)).status);
+  if (!after) throw upstream();
+  return after;
 }
 
 /**

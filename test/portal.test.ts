@@ -677,6 +677,11 @@ describe("Stripe live switch and display prices", () => {
     // Nor does an ordinary event, or a probe this key's account does not have.
     expect((await deliver(probe({ metadata: {} }))).status).toBe(200);
     expect((await deliver(probe({ id: "cs_other_account" }))).status).toBe(200);
+    // A probe Stripe can't confirm yet is redelivered (503), not acknowledged without proof.
+    const realProbe = stripeHttp.fetch;
+    stripeHttp.fetch = (async () => Response.json({ error: {} }, { status: 500 })) as unknown as typeof fetch;
+    expect((await deliver(probe())).status).toBe(503);
+    stripeHttp.fetch = realProbe;
     expect(await health()).toEqual({ mode: "test", webhook: "unverified" });
     // The deploy's probe: Stripe delivers the expiry of the session CI opened.
     expect(await (await deliver(probe())).json()).toEqual({ received: true, applied: false, reason: "unknown_session" });

@@ -20,8 +20,13 @@ if [[ -z "${STRIPE_SECRET_KEY:-}" ]]; then
 fi
 : "${STRIPE_PRICE_STARTER:?STRIPE_PRICE_STARTER is required with STRIPE_SECRET_KEY}"
 
-# A transient health failure reads as "unreachable" and the poll keeps going.
-billing_state() { curl -q -sS --max-time 15 "$base/v1/health" 2>/dev/null | jq -r '.billing.webhook // .billing.mode // "missing"' 2>/dev/null || echo unreachable; }
+# Billing state of the deployment under test: "stale" while health still reports another
+# commit (GITHUB_SHA), "unreachable" on a transient failure; both are retried.
+billing_state() {
+  curl -q -sS --max-time 15 "$base/v1/health" 2>/dev/null |
+    jq -r --arg commit "${GITHUB_SHA:-}" 'if $commit != "" and .commit != $commit then "stale" else (.billing.webhook // .billing.mode // "missing") end' 2>/dev/null ||
+    echo unreachable
+}
 
 # The key goes to curl through a config file descriptor, never on the command line; -q
 # first so no runner-wide curl config (e.g. tracing) applies.
@@ -62,7 +67,11 @@ fi
 
 # The proof is per deployed commit (see webhookProofId), so a re-run of the same deploy
 # may already be proven.
-state="$(billing_state)"
+for _ in $(seq 1 12); do
+  state="$(billing_state)"
+  [[ "$state" == unreachable || "$state" == stale ]] || break
+  sleep 5
+done
 if [[ "$state" == verified ]]; then
   echo "Endpoint $endpoint_id checked; this deployment's webhook secret is already verified."
   exit 0
@@ -83,7 +92,9 @@ session_id="$(jq -r .id <<<"$session")"
 stripe -X POST "$api/checkout/sessions/$session_id/expire" > /dev/null
 echo "Opened and expired Checkout session $session_id (never payable); waiting for Stripe's webhook."
 
-for _ in $(seq 1 24); do
+# Five minutes: if the Worker couldn't confirm the probe yet it answers 503 and Stripe
+# redelivers the event.
+for _ in $(seq 1 60); do
   sleep 5
   state="$(billing_state)"
   if [[ "$state" == verified ]]; then
@@ -91,5 +102,5 @@ for _ in $(seq 1 24); do
     exit 0
   fi
 done
-echo "::error::No Stripe event verified within 2 minutes. STRIPE_WEBHOOK_SECRET is probably not endpoint $endpoint_id's signing secret (or the endpoint is failing); Checkout stays closed (503). Fix the secret in this GitHub environment and redeploy."
+echo "::error::No Stripe event verified within 5 minutes. STRIPE_WEBHOOK_SECRET is probably not endpoint $endpoint_id's signing secret (or the endpoint is failing); Checkout stays closed (503). Fix the secret in this GitHub environment and redeploy."
 exit 1
