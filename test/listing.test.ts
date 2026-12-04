@@ -14,7 +14,7 @@ import {
   type EntryFetcher,
   runCanary,
 } from "../src/prices/listing";
-import type { BatchAdapter, ListingAdapter, PriceListingMessage } from "../src/prices/types";
+import type { BatchAdapter, ListingAdapter, PriceDetailMessage, PriceListingMessage } from "../src/prices/types";
 import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
@@ -22,8 +22,10 @@ import { handleQueue } from "../src/queue";
 import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
+import { psnAdapter } from "../src/stores/psn/adapter";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
+import psnProduct from "./fixtures/psn/product-en-us-sale.json";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
 
@@ -741,6 +743,29 @@ describe("round-3 follow-ups", () => {
 });
 
 describe("PSN T0 round-2 follow-ups", () => {
+  it("spreads a large PSN detail fan-out while sending the next listing page immediately", async () => {
+    const sent: MessageSendRequest<PriceListingMessage | PriceDetailMessage>[] = [];
+    const queue = { sendBatch: async (batch: typeof sent) => { sent.push(...batch); } };
+    const psn = { ...fakeAdapter, store: "psn" };
+    const next = { key: "fake:us:2", url: "https://store.test/list?page=2" };
+    const offers = Array.from({ length: 101 }, (_, index) => priced(`product${index}`, 999));
+    await refreshListingEntry(
+      { ...env, REFRESH_QUEUE: queue as unknown as Queue },
+      psn,
+      { ...fakeMessage(), store: "psn" },
+      status(200, JSON.stringify({ rejected: [], offers, next: [next] })),
+      () => t0,
+    );
+
+    expect(sent[0].body).toMatchObject({ kind: "price.listing", entry: next });
+    expect(sent[0].delaySeconds).toBeUndefined();
+    const details = sent.slice(1);
+    expect(details).toHaveLength(101);
+    expect(details.every(({ body, delaySeconds }) =>
+      body.kind === "price.detail" && delaySeconds !== undefined && delaySeconds >= 0 && delaySeconds < 1800,
+    )).toBe(true);
+  });
+
   it("sends each changed product's detail read once, however often the page lists it", async () => {
     const { env: queued, sent } = capturingEnv();
     const page = JSON.stringify({ rejected: [], offers: [priced("a", 999), priced("a", 999), priced("b", 1999)] });
@@ -798,6 +823,57 @@ describe("PSN T0 round-2 follow-ups", () => {
 });
 
 describe("queued sweep pages", () => {
+  it("overlaps PSN detail writes with the next read and observes a block before reading again", async () => {
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('psn', ?1, ?1, ?1, 6, 6, 6, ?1)",
+    ).bind(t0).run();
+    const body: PriceDetailMessage = {
+      kind: "price.detail", store: "psn", region: "us", sweepAt: t0,
+      entry: psnAdapter.detailRequest(psnProduct.data.productRetrieve.id, us),
+    };
+    const writeStarted = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    const blockRead = Promise.withResolvers<void>();
+    const acked: string[] = [];
+    const retried: string[] = [];
+    let reads = 0;
+    const data = {
+      head: async () => null,
+      put: async () => {
+        writeStarted.resolve();
+        await finishWrite.promise;
+        return null;
+      },
+    } as unknown as R2Bucket;
+    const queued = handleQueue(
+      {
+        queue: "test",
+        messages: ["success", "block", "backoff"].map((id) => ({
+          id, body, attempts: 1, timestamp: new Date(t0), ack: () => acked.push(id), retry: () => retried.push(id),
+        })),
+      } as unknown as MessageBatch<unknown>,
+      { ...env, DATA: data },
+      {
+        fetcher: async () => new Response(),
+        now: () => t0,
+        fetchEntry: async () => {
+          if (++reads === 1) return Response.json(psnProduct);
+          blockRead.resolve();
+          return new Response("blocked", { status: 429 });
+        },
+      },
+    );
+    await Promise.all([writeStarted.promise, blockRead.promise]);
+    expect(acked).not.toContain("success");
+    finishWrite.resolve();
+    await queued;
+    expect(reads).toBe(2);
+    expect(acked.sort()).toEqual(["backoff", "block", "success"]);
+    expect(retried).toEqual([]);
+    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'psn'")).toBe(1);
+    expect(await count("SELECT consecutive_blocks AS n FROM store_health WHERE store = 'psn'")).toBe(1);
+  });
+
   it("are dropped without a store read once the gate has closed", async () => {
     await env.DB.prepare("DELETE FROM store_canary WHERE store = 'gog'").run();
     const reads: string[] = [];

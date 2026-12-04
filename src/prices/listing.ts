@@ -34,6 +34,8 @@ import {
 /** Below this share of parseable entries a page is treated as a block, not as price data. */
 const MIN_PARSE_RATE = 0.8;
 const QUEUE_SEND_BATCH = 100;
+/** Spread a large PSN detail fan-out across a Global sampling interval. */
+const PSN_DETAIL_SPREAD_SECONDS = 30 * 60;
 /** More follow-ups than this from one page is a runaway continuation, not a listing. */
 const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -129,9 +131,13 @@ export function queueBatches<T extends object>(bodies: readonly T[]): T[][] {
   return batches;
 }
 
-async function sendAll(queue: Queue, bodies: readonly object[]): Promise<void> {
+async function sendAll(queue: Queue, bodies: readonly (PriceListingMessage | PriceDetailMessage)[], paceDetails: boolean): Promise<void> {
   for (const batch of queueBatches(bodies)) {
-    await queue.sendBatch(batch.map((body) => ({ body, contentType: "json" })));
+    await queue.sendBatch(batch.map((body) => ({
+      body,
+      contentType: "json",
+      delaySeconds: paceDetails && body.kind === "price.detail" ? Math.floor(Math.random() * PSN_DETAIL_SPREAD_SECONDS) : undefined,
+    })));
   }
 }
 
@@ -147,7 +153,7 @@ export async function refreshListingEntry(
   message: PriceListingMessage | PriceDetailMessage,
   fetchEntry: EntryFetcher,
   now: () => number,
-  options: { requireOpenGate?: boolean } = {},
+  options: { requireOpenGate?: boolean; onReadComplete?: () => void; health?: StoreHealth | null } = {},
 ): Promise<ListingOutcome> {
   const db = env.DB;
   const { entry } = message;
@@ -179,7 +185,7 @@ export async function refreshListingEntry(
     next: [],
     details: [],
   };
-  const health = await getStoreHealth(db, adapter.store);
+  const health = options.health === undefined ? await getStoreHealth(db, adapter.store) : options.health;
   if (isBackingOff(health, now())) {
     return { ...outcome, result: "skipped_backoff" };
   }
@@ -244,6 +250,7 @@ export async function refreshListingEntry(
   if (parsed.next !== undefined && parsed.next.length > MAX_NEXT_PER_PAGE) {
     return fail(new FetchFailure(`${BROKEN}_too_many_next`, false), fetchedAt);
   }
+  options.onReadComplete?.();
   if (region.code === adapter.regions[0]?.code) {
     // Slugs are store-wide: kept from one region, before prices, so a retry rewrites them too.
     await recordSlugs(db, adapter.store, parsed.offers, fetchedAt);
@@ -372,6 +379,8 @@ export async function refreshListingEntry(
       outcome.details = planned.details;
       if (adapter.fetchStep === "direct") {
         try {
+          // A single PSN grid page can add a thousand detail reads to the shared queue.
+          const paceDetails = adapter.store === "psn" && planned.details.length > QUEUE_SEND_BATCH;
           await sendAll(env.REFRESH_QUEUE, [
             ...planned.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
             ...planned.details.map(
@@ -383,7 +392,7 @@ export async function refreshListingEntry(
                 sweepAt: message.sweepAt,
               }),
             ),
-          ]);
+          ], paceDetails);
         } catch (error) {
           await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatchName).run();
           throw error;

@@ -7,6 +7,7 @@ import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, 
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
+import { getStoreHealth } from "./prices/health";
 import { canaryGateOpen, defaultEntryFetcher, refreshListingEntry, runCanary, type EntryFetcher, type ListingOutcome } from "./prices/listing";
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
 import { seedSteamTopList } from "./prices/seed";
@@ -33,6 +34,8 @@ export interface QueueDeps {
   fetchEntry?: EntryFetcher;
   /** Slug redirect reads (src/prices/slugs.ts); defaults to a real fetch. */
   fetchSlug?: SlugFetcher;
+  /** Lets the batch start its next PSN detail read while this one persists its result. */
+  onListingReadComplete?: () => void;
 }
 
 /** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
@@ -46,10 +49,18 @@ function counts({ next, details, ...rest }: ListingOutcome) {
  */
 async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: WorkerEnv, deps: QueueDeps) {
   const adapter = directAdapter(body.store);
-  if (!(await canaryGateOpen(env.DB, adapter))) {
+  const [gateOpen, health] = await Promise.all([
+    canaryGateOpen(env.DB, adapter),
+    deps.onListingReadComplete === undefined ? undefined : getStoreHealth(env.DB, adapter.store),
+  ]);
+  if (!gateOpen) {
     return { result: "skipped_canary_gate" };
   }
-  return counts(await refreshListingEntry(env, adapter, body, deps.fetchEntry ?? defaultEntryFetcher, deps.now, { requireOpenGate: true }));
+  return counts(await refreshListingEntry(env, adapter, body, deps.fetchEntry ?? defaultEntryFetcher, deps.now, {
+    requireOpenGate: true,
+    onReadComplete: deps.onListingReadComplete,
+    health,
+  }));
 }
 
 /** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
@@ -111,36 +122,55 @@ const HANDLERS: Record<string, Handler> = {
 };
 
 const RETRY_DELAY_SECONDS = 120;
+const MAX_PENDING_PSN_DETAILS = 4;
+
+async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueDeps) {
+  const kind = (message.body as { kind?: unknown } | null)?.kind;
+  const handler = typeof kind === "string" && Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
+  if (handler === undefined) {
+    console.error({ event: "queue_unknown_kind", kind: String(kind), id: message.id });
+    message.ack();
+    return;
+  }
+  try {
+    const outcome = await handler(message.body as never, env, deps);
+    console.log({ event: "queue_done", kind, attempts: message.attempts, outcome });
+    message.ack();
+  } catch (error) {
+    console.error({
+      event: "queue_failed",
+      kind,
+      attempts: message.attempts,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    // Jittered so an hourly burst that failed together does not retry together.
+    message.retry({
+      delaySeconds: RETRY_DELAY_SECONDS * message.attempts + Math.floor(Math.random() * RETRY_DELAY_SECONDS),
+    });
+  }
+}
 
 export async function handleQueue(
   batch: MessageBatch<unknown>,
   env: WorkerEnv,
   deps: QueueDeps = { fetcher: defaultFetcher, now: Date.now },
 ): Promise<void> {
-  // Sequential on purpose: one store request at a time per consumer keeps us polite to stores.
+  // Keep the upstream reads sequential. For PSN detail runs, let the next read overlap the
+  // current read's R2 and D1 writes. Other jobs wait for those writes before they start.
+  const pending: Promise<void>[] = [];
   for (const message of batch.messages) {
-    const kind = (message.body as { kind?: unknown } | null)?.kind;
-    const handler = typeof kind === "string" && Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
-    if (handler === undefined) {
-      console.error({ event: "queue_unknown_kind", kind: String(kind), id: message.id });
-      message.ack();
+    const body = message.body as { kind?: unknown; store?: unknown } | null;
+    if (body?.kind !== "price.detail" || body.store !== "psn") {
+      await Promise.all(pending);
+      pending.length = 0;
+      await handleMessage(message, env, deps);
       continue;
     }
-    try {
-      const outcome = await handler(message.body as never, env, deps);
-      console.log({ event: "queue_done", kind, attempts: message.attempts, outcome });
-      message.ack();
-    } catch (error) {
-      console.error({
-        event: "queue_failed",
-        kind,
-        attempts: message.attempts,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      // Jittered so an hourly burst that failed together does not retry together.
-      message.retry({
-        delaySeconds: RETRY_DELAY_SECONDS * message.attempts + Math.floor(Math.random() * RETRY_DELAY_SECONDS),
-      });
-    }
+    if (pending.length >= MAX_PENDING_PSN_DETAILS) await pending.shift();
+    const read = Promise.withResolvers<void>();
+    const finished = handleMessage(message, env, { ...deps, onListingReadComplete: read.resolve });
+    pending.push(finished);
+    await Promise.race([read.promise, finished]);
   }
+  await Promise.all(pending);
 }
