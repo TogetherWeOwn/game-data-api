@@ -51,6 +51,13 @@ describe("GET /v1/health", () => {
         igdb: { status: "disabled: no credentials" },
       },
       igdbDump: { status: "disabled: no credentials" },
+      subscriptions: {
+        "game-pass": { status: "pending", last_verified: null },
+        "ea-play": { status: "pending", last_verified: null },
+        "ubisoft-plus": { status: "pending", last_verified: null },
+        "ps-plus": { status: "pending", last_verified: null },
+        "apple-arcade": { status: "pending", last_verified: null },
+      },
       // Billing is on in tests; no Stripe event has verified the webhook secret here.
       billing: { mode: "test", deploy: "local", webhook: "unverified" },
     });
