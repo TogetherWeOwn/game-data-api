@@ -440,7 +440,7 @@ it.each(["steam", "publisher"] as const)("blocks a first-seen copy after a %s ta
   expect(await readPublisherNewsItem(env.DB, source, url)).toEqual({ source_url: url });
 });
 
-it.each(["steam", "publisher"] as const)("suppresses an exact copy after a catalog merge and %s takedown", async removed => {
+it.each(["steam", "publisher"] as const)("persists both removals after a catalog merge and %s takedown", async removed => {
   const source = "arenanet";
   const game = "g-arena-news";
   const other = `g-merge-${removed}`;
@@ -481,7 +481,9 @@ it.each(["steam", "publisher"] as const)("suppresses an exact copy after a catal
     source_url: removed === "steam" ? steamUrl : url })).status).toBe(201);
   expect((await admin(`${path}/${id}/complete`, "POST", { completed_by: "support", verification_ref: "verified" })).status).toBe(200);
   const relevant = async () => (await read())?.data.filter(post => post.source_url === url || post.source_url === steamUrl);
-  expect(await relevant()).toEqual([{ source_url: removed === "steam" ? steamUrl : url }]);
+  expect(await relevant()).toEqual([{ source_url: url }, { source_url: steamUrl }]);
+  expect(await readPublisherNewsItem(env.DB, source, url)).toEqual({ source_url: url });
+  expect(await readSteamNewsItem(env.DB, app, event)).toEqual({ source_url: steamUrl });
   time += 60 * 60_000;
   expect(await poll()).toBe("ok");
   await upsertSteam();

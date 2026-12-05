@@ -145,6 +145,34 @@ BEGIN
     SELECT appid, event_id, 'https://store.steampowered.com/news/app/' || appid || '/view/' || event_id
     FROM publisher_news_steam_matches WHERE source = NEW.source AND source_url = NEW.source_url AND appid IS NOT NULL
     ON CONFLICT(appid, event_id) DO NOTHING;
+
+  -- The catalog can merge two previously independent releases. Resolve a
+  -- single exact Steam copy even when ingestion never recorded an alias.
+  INSERT INTO steam_news_tombstones (appid, event_id, source_url)
+    SELECT min(appid), min(event_id), min(source_url) FROM (
+      WITH RECURSIVE fingerprint AS MATERIALIZED (
+        SELECT t.game_id, t.published_at, t.title_hash FROM publisher_news_tombstones t
+        WHERE t.source = NEW.source AND t.source_url = NEW.source_url AND t.title_hash IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_matches m
+            WHERE m.source = t.source AND m.source_url = t.source_url AND m.appid IS NOT NULL)
+      ), chain(id, hops) AS (
+        SELECT game_id, 0 FROM fingerprint
+        UNION ALL SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+        WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+      ), members(id, hops) AS MATERIALIZED (
+        SELECT chain.id, 0 FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
+        UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+      )
+      SELECT s.appid, s.event_id, s.source_url, 1 AS live
+      FROM fingerprint f CROSS JOIN members JOIN steam_news_items s ON s.game_id = members.id
+      WHERE s.published_at = f.published_at AND s.title_hash = f.title_hash
+        AND s.source_url = 'https://store.steampowered.com/news/app/' || s.appid || '/view/' || s.event_id
+      UNION ALL
+      SELECT t.appid, t.event_id, t.source_url, 0 AS live
+      FROM fingerprint f CROSS JOIN members JOIN steam_news_tombstones t ON t.game_id = members.id
+      WHERE t.published_at = f.published_at AND t.title_hash = f.title_hash AND t.title_hash IS NOT NULL
+    ) HAVING count(*) = 1 AND max(live) = 1
+    ON CONFLICT(appid, event_id) DO NOTHING;
 END;
 
 -- An exact first match to a removed publisher post stays out of Steam history.
@@ -183,6 +211,38 @@ CREATE TRIGGER publisher_news_follow_steam_tombstone AFTER INSERT ON steam_news_
 BEGIN
   INSERT INTO publisher_news_tombstones (source, source_url, visible)
     SELECT source, source_url, visible FROM publisher_news_steam_matches WHERE appid = NEW.appid AND event_id = NEW.event_id
+    ON CONFLICT(source, source_url) DO NOTHING;
+END;
+
+-- A Steam removal can also reach a previously published copy after a catalog
+-- merge. Use the captured identity once the Steam row has been deleted.
+CREATE TRIGGER publisher_news_remove_exact_copy AFTER DELETE ON steam_news_items
+WHEN OLD.title_hash IS NOT NULL
+  AND OLD.source_url = 'https://store.steampowered.com/news/app/' || OLD.appid || '/view/' || OLD.event_id
+  AND EXISTS (SELECT 1 FROM steam_news_tombstones WHERE appid = OLD.appid AND event_id = OLD.event_id)
+BEGIN
+  INSERT INTO publisher_news_tombstones (source, source_url, visible)
+    SELECT source, source_url, 1 FROM (
+      WITH RECURSIVE chain(id, hops) AS (
+        SELECT OLD.game_id, 0
+        UNION ALL SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+        WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+      ), members(id, hops) AS MATERIALIZED (
+        SELECT chain.id, 0 FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
+        UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+      )
+      SELECT p.source, p.source_url FROM members JOIN publisher_news_items p ON p.game_id = members.id
+      WHERE p.published_at = OLD.published_at AND p.title_hash = OLD.title_hash
+        AND NOT EXISTS (
+          SELECT 1 FROM members JOIN steam_news_items peer ON peer.game_id = members.id
+          WHERE peer.published_at = OLD.published_at AND peer.title_key = OLD.title_key
+            AND peer.source_url = 'https://store.steampowered.com/news/app/' || peer.appid || '/view/' || peer.event_id
+          UNION ALL
+          SELECT 1 FROM members JOIN steam_news_tombstones peer ON peer.game_id = members.id
+          WHERE peer.published_at = OLD.published_at AND peer.title_hash = OLD.title_hash AND peer.title_hash IS NOT NULL
+            AND (peer.appid, peer.event_id) <> (OLD.appid, OLD.event_id)
+        )
+    ) WHERE true
     ON CONFLICT(source, source_url) DO NOTHING;
 END;
 
