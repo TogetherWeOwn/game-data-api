@@ -22,6 +22,7 @@ import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
   PriceDetailMessage,
+  PriceGogHotMessage,
   PriceListingMessage,
   PriceRefreshMessage,
   PriceSeedMessage,
@@ -30,6 +31,7 @@ import type {
 } from "./prices/types";
 import { defaultSlugFetcher, readSlugRedirects, type SlugFetcher } from "./prices/slugs";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
+import { refreshGogHot } from "./stores/gog/pilot";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
 
 export interface QueueDeps {
@@ -49,6 +51,13 @@ export interface QueueDeps {
 /** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
 function counts({ next, details, ...rest }: ListingOutcome) {
   return { ...rest, next: next.length, details: details.length };
+}
+
+function countGogUsCalls(fetchEntry: EntryFetcher, purpose: "game" | "canary" | "hot", scheduledAt: number): EntryFetcher {
+  return (entry) => {
+    console.log({ event: "gog_us_price_fetch", purpose, scheduledAt, key: entry.key });
+    return fetchEntry(entry);
+  };
 }
 
 interface PsnDetailRead {
@@ -75,6 +84,10 @@ async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: W
   const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
   if (!psn) {
     if (!(await canaryGateOpen(env.DB, adapter))) return { result: "skipped_canary_gate" };
+    if (body.kind === "price.listing" && body.store === "gog" && body.region === "us" && body.entry.key.startsWith("gog:us:game:")) {
+      return counts(await refreshListingEntry(env, adapter, body,
+        countGogUsCalls(fetchEntry, "game", body.sweepAt), deps.now, { requireOpenGate: true }));
+    }
     return counts(await refreshListingEntry(env, adapter, body, fetchEntry, deps.now, { requireOpenGate: true }));
   }
   // Prepare one guard while the previous read is in flight. A failed
@@ -138,10 +151,21 @@ const HANDLERS: Record<string, Handler> = {
     throw new Error(`No seed for store ${body.store}`);
   },
   "price.listing": async (body: PriceListingMessage, env, deps) => sweepEntry(body, env, deps),
+  "price.gog-hot": async (body: PriceGogHotMessage, env, deps) => ({
+    scheduledAt: body.scheduledAt, replacesSweep: body.replacesSweep,
+    ...await refreshGogHot(env, body, countGogUsCalls(deps.fetchEntry ?? defaultEntryFetcher, "hot", body.scheduledAt), deps.now),
+  }),
   "price.detail": async (body: PriceDetailMessage, env, deps) => sweepEntry(body, env, deps),
   [PSN_DETAIL_DISPATCH]: (_body, env, deps) => dispatchPsnDetails(env, deps.now()),
-  "price.canary": async (body: PriceCanaryMessage, env, deps) =>
-    runCanary(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
+  "price.canary": async (body: PriceCanaryMessage, env, deps) => {
+    const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
+    const adapter = directAdapter(body.store);
+    if (adapter.store !== "gog") return runCanary(env, adapter, body, fetchEntry, deps.now);
+    return {
+      store: body.store, scheduledAt: body.scheduledAt,
+      ...await runCanary(env, adapter, body, countGogUsCalls(fetchEntry, "canary", body.scheduledAt), deps.now),
+    };
+  },
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),
   "price.slugs": async (body: PriceSlugsMessage, env, deps) =>
     readSlugRedirects(env, directAdapter(body.store), body, deps.fetchSlug ?? defaultSlugFetcher, deps.now),
