@@ -73,8 +73,8 @@ export async function readBoundedText(request: Request, maxBytes: number): Promi
 }
 
 /** Reads a small JSON object body. Anything else is a 400 or 413. */
-export async function readJsonObject(request: Request): Promise<Record<string, unknown>> {
-  const text = await readBoundedText(request, MAX_JSON_BODY_BYTES);
+export async function readJsonObject(request: Request, maxBytes = MAX_JSON_BODY_BYTES): Promise<Record<string, unknown>> {
+  const text = await readBoundedText(request, maxBytes);
   if (text.trim() === "") return {};
   let parsed: unknown;
   try {

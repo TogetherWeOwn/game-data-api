@@ -22,6 +22,24 @@ what was measured, what changed (with before and after numbers) and the next can
   by database. Pin join order (`CROSS JOIN`, `INDEXED BY`) where it matters and assert the plan in
   a test.
 
+## Catalog mapping batch (10X-MAPPING-BATCH)
+
+`npx vitest run test/batch-mappings.test.ts --reporter=verbose` compares 100 sequential keyed
+single-ID requests with one keyed batch for the same 100 store IDs. The local Worker and D1
+fixture covers 30 canonical games with three store IDs each, including merged aliases, and
+10 misses. Authentication is warm and the single-ID catalog responses are uncached.
+
+| Local run | HTTP requests and metered units | Catalog D1 statements | D1 rows read | Elapsed |
+|---|---:|---:|---:|---:|
+| Single-ID lookups | 100 | 100 | 1,434 | 367 ms |
+| Batch | 1 | 1 | 788 | 5 ms |
+
+Elapsed time covers routing and response parsing in the local Worker harness, using the same D1
+read session setup on both paths. The batch binds
+one JSON value and drives primary-key seeks from at most 100 unique submitted IDs. It groups
+hits by canonical game and uses the existing indexes for merged aliases and their mapping
+rows. Work grows with the submitted IDs and the mappings attached to their games.
+
 ## Global popularity refresh writes
 
 Migration 0031 is additive. The new Worker reads the existing per-row timestamps at cutover.
