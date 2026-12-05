@@ -109,7 +109,9 @@ describe("the decision job", () => {
       await runMapDecisions(live, t0 + 3);
       await runMapDecisions(live, t0 + 4);
       expect(run).toHaveBeenCalledTimes(2);
-      expect(run).toHaveBeenCalledWith("@cf/cloudflare/clef", expect.anything(), { tags: ["game-data-api:live:catalog-mapping"] });
+      for (const call of [1, 2]) {
+        expect(run).toHaveBeenNthCalledWith(call, "@cf/cloudflare/clef", expect.anything(), { tags: ["game-data-api:live:catalog-mapping"] });
+      }
       const event = { event: "workers_ai_call", tag: "game-data-api:live:catalog-mapping", model: "@cf/cloudflare/clef" };
       expect(measured()).toEqual([
         { ...event, outcome: "failed", inputTokens: null },

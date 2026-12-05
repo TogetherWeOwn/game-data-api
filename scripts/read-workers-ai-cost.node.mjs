@@ -4,6 +4,7 @@ import { captureDay, reconcile } from "./read-workers-ai-cost.mjs";
 
 const day = "2026-12-06";
 const start = Date.parse(day);
+const coverage = { from: `${day}T00:00:00Z`, through: "2026-12-07T00:00:00Z" };
 const account = "0".repeat(32);
 const worker = "game-data-api-production";
 const mapping = "catalog-mapping";
@@ -20,16 +21,16 @@ const billed = (fields = {}) => ({ success: true, result: [{
   ...fields,
 }] });
 
-async function read({ logs = [log(mapping, 125), log(mapping, null, "failed")], tagged = summary(2, 125, 3),
-  liveSince = day, split = false } = {}) {
+async function read({ logs = [log(mapping, 60_000), log(mapping, null, "failed")], tagged = summary(2, 60_000, 1309.08),
+  interval = coverage, split = false } = {}) {
   let queries = 0;
   return captureDay({
-    day, liveSince, account, analyticsToken: "analytics-fixture", logsToken: "logs-fixture", now: start + 87_000_000,
+    day, coverage: interval, account, analyticsToken: "analytics-fixture", logsToken: "logs-fixture", now: start + 87_000_000,
     request: async (url, init) => {
       const body = JSON.parse(init.body);
       if (url.endsWith("/graphql")) {
-        assert.match(body.query, /tag: "game-data-api:live:catalog-mapping"/);
-        assert.match(body.query, /tag: "game-data-api:live:steam-news"/);
+        assert.match(body.query, /feature0: aiInferenceAdaptiveGroups\(limit: 1, filter: \{ date: \$day tag: "game-data-api:live:catalog-mapping"/);
+        assert.match(body.query, /feature1: aiInferenceAdaptiveGroups\(limit: 1, filter: \{ date: \$day tag: "game-data-api:live:steam-news"/);
         assert.deepEqual(body.variables, { day, account });
         return Response.json({ data: { viewer: { accounts: [{
           accountUsage: summary(5, 400_000, 20_000.1), feature0: tagged, feature1: [],
@@ -50,13 +51,13 @@ test("reports actual calls, returned input units, and each feature's share of a 
   const report = reconcile([snapshot], [billed()]);
   const feature = report.daily[0].features[mapping];
   assert.deepEqual(feature.calls, {
-    attempted: 2, succeeded: 1, failed: 1, callsWithInputTokens: 1, inputTokens: 125, estimatedNeurons: 2.72725,
+    attempted: 2, succeeded: 1, failed: 1, callsWithInputTokens: 1, inputTokens: 60_000, estimatedNeurons: 1309.08,
   });
-  assert.equal(feature.provider.neurons, 3);
+  assert.equal(feature.provider.neurons, 1309.08);
   assert.equal(feature.inputTokenGap, null);
-  assert.ok(Math.abs(feature.attributableUsd - 0.0000165) < 1e-9);
+  assert.ok(Math.abs(feature.attributableUsd - 0.007199904) < 1e-9);
   assert.equal(report.daily[0].features[news].attributableUsd, 0);
-  assert.deepEqual(report.ai, { usdCents: 0, basis: "billing_attribution" });
+  assert.deepEqual(report.ai, { usdCents: 1, basis: "billing_attribution" });
   assert.equal(JSON.stringify(report).includes(account), false);
 });
 
@@ -71,12 +72,35 @@ test("splits capped queries and counts a midpoint event once in the UTC window",
 });
 
 test("keeps cost unknown for a missing billing day or incomplete measurement window", async () => {
-  const snapshot = await read({ liveSince: `${day}T15:00:00Z` });
+  const snapshot = await read({ interval: null });
   const report = reconcile([snapshot]);
   assert.equal(report.ai, null);
   assert.equal(report.daily[0].ledger, null);
   assert.deepEqual(report.daily[0].features[mapping].gaps, ["incomplete_measurement_window", "missing_ledger_day"]);
   assert.ok(report.daily[0].features[mapping].grossRatedUsd > 0);
+});
+
+test("keeps the day incomplete when continuous coverage stops at rollback or resumes later", async () => {
+  for (const interval of [
+    { ...coverage, through: `${day}T14:00:00Z` },
+    { ...coverage, from: `${day}T15:00:00Z` },
+  ]) {
+    const report = reconcile([await read({ interval })], [billed()]);
+    assert.equal(report.daily[0].fullCoverage, false);
+    assert.deepEqual(report.daily[0].coverage, interval);
+    assert.deepEqual(report.daily[0].features[mapping].gaps, ["incomplete_measurement_window"]);
+    assert.equal(report.ai, null);
+  }
+});
+
+test("keeps cost unknown when provider calls have no rated neurons or token measurements", async () => {
+  const snapshot = await read({ logs: [log(mapping, null)], tagged: summary(1, 0, 0) });
+  const report = reconcile([snapshot], [billed()]);
+  const feature = report.daily[0].features[mapping];
+  assert.deepEqual(feature.gaps, ["missing_provider_neurons"]);
+  assert.equal(feature.grossRatedUsd, null);
+  assert.equal(feature.attributableUsd, null);
+  assert.equal(report.ai, null);
 });
 
 test("quantifies account and tag discrepancies and leaves the scorecard amount unknown", async () => {

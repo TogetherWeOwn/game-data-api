@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
@@ -28,8 +28,10 @@ const calls = z.object({
   attempted: count, succeeded: count, failed: count, callsWithInputTokens: count,
   inputTokens: count, estimatedNeurons: optionalQuantity,
 }).refine((row) => row.attempted === row.succeeded + row.failed && row.callsWithInputTokens <= row.succeeded);
+const coverageInterval = z.object({ from: z.iso.datetime(), through: z.iso.datetime() })
+  .refine(({ from, through }) => Date.parse(from) < Date.parse(through));
 const capture = z.object({
-  account: accountId, day: utcDay, fullCoverage: z.boolean(),
+  account: accountId, day: utcDay, coverage: coverageInterval.nullable(),
   accountUsage: usage,
   features: z.record(z.enum(features), z.object({ calls, provider: usage })),
 });
@@ -120,19 +122,19 @@ function summarizeCalls(events) {
   };
 }
 
-export async function captureDay({ day, liveSince, account, analyticsToken, logsToken, now = Date.now(), request = fetch }) {
+export async function captureDay({ day, coverage = null, account, analyticsToken, logsToken, now = Date.now(), request = fetch }) {
   const from = dayStart(utcDay.parse(day));
   const to = from + dayMs;
-  const live = Date.parse(liveSince);
-  if (!accountId.safeParse(account).success || !analyticsToken || !logsToken || !Number.isFinite(live) ||
-      from < now - 7 * dayMs || to > now - ingestionLag) {
-    throw new Error("Specify a retained, completed UTC day, known production activation time and Cloudflare read credentials");
+  const interval = coverageInterval.nullable().parse(coverage);
+  if (!accountId.safeParse(account).success || !analyticsToken || !logsToken ||
+      from < now - 7 * dayMs || to > now - ingestionLag || (interval && Date.parse(interval.through) > now)) {
+    throw new Error("Specify a retained, completed UTC day, past coverage timestamps and Cloudflare read credentials");
   }
   const [events, { accountUsage, byFeature }] = await Promise.all([
     readCalls(account, logsToken, from, to, request), readUsage(account, analyticsToken, day, request),
   ]);
   return capture.parse({
-    account, day, fullCoverage: live <= from, accountUsage,
+    account, day, coverage: interval, accountUsage,
     features: Object.fromEntries(features.map((feature) => [feature, {
       calls: summarizeCalls(events.filter((event) => event.tag === tag(feature))),
       provider: byFeature[feature],
@@ -175,12 +177,15 @@ export function reconcile(captures, billing = []) {
     return cycle.result;
   });
   const daily = days.map((day) => {
+    const from = dayStart(day.day);
+    const fullCoverage = day.coverage !== null && Date.parse(day.coverage.from) <= from &&
+      Date.parse(day.coverage.through) >= from + dayMs;
     const { gap, ledger } = billDay(rows, day.day, day.account);
     const accountNeuronGap = ledger ? day.accountUsage.neurons - ledger.consumedNeurons : null;
     const taggedNeurons = features.reduce((sum, feature) => sum + day.features[feature].provider.neurons, 0);
     const taggedCalls = features.reduce((sum, feature) => sum + day.features[feature].provider.calls, 0);
     const commonGaps = [
-      ...(!day.fullCoverage ? ["incomplete_measurement_window"] : []),
+      ...(!fullCoverage ? ["incomplete_measurement_window"] : []),
       ...(gap ? [gap] : []),
       ...(accountNeuronGap !== null && Math.abs(accountNeuronGap) > 0.5 ? ["account_neuron_mismatch"] : []),
       ...(taggedNeurons - day.accountUsage.neurons > 1e-8 || taggedCalls > day.accountUsage.calls ? ["tagged_usage_exceeds_account"] : []),
@@ -189,20 +194,20 @@ export function reconcile(captures, billing = []) {
       const { calls, provider } = day.features[feature];
       const callGap = calls.attempted - provider.calls;
       const inputTokenGap = calls.callsWithInputTokens === calls.attempted ? calls.inputTokens - provider.inputTokens : null;
-      const missingNeurons = provider.neurons === 0 && (provider.inputTokens > 0 || calls.estimatedNeurons > 0);
+      const missingNeurons = provider.neurons === 0 && provider.calls > 0;
       const gaps = [...commonGaps, ...(callGap !== 0 ? ["call_count_mismatch"] : []),
         ...(inputTokenGap !== null && inputTokenGap !== 0 ? ["input_token_mismatch"] : []),
         ...(missingNeurons ? ["missing_provider_neurons"] : [])];
       return [feature, {
         calls, provider, callGap, inputTokenGap, gaps,
-        grossRatedUsd: !missingNeurons && (provider.calls > 0 || (day.fullCoverage && calls.attempted === 0))
+        grossRatedUsd: !missingNeurons && (provider.calls > 0 || (fullCoverage && calls.attempted === 0))
           ? provider.neurons * usdPerNeuron : null,
         // The invoice covers pooled account usage. Share its daily billed charge using comparable gross neurons.
         attributableUsd: gaps.length ? null : provider.neurons === 0 ? 0
           : ledger.billedUsd * (provider.neurons / day.accountUsage.neurons),
       }];
     }));
-    return { day: day.day, fullCoverage: day.fullCoverage, accountUsage: day.accountUsage, ledger, accountNeuronGap, features: byFeature };
+    return { day: day.day, fullCoverage, coverage: day.coverage, accountUsage: day.accountUsage, ledger, accountNeuronGap, features: byFeature };
   });
   const amounts = Object.fromEntries(features.map((feature) => {
     const costs = daily.map((day) => day.features[feature].attributableUsd);
@@ -217,22 +222,26 @@ export function reconcile(captures, billing = []) {
 
 async function main() {
   const [command, first, second, ...rest] = process.argv.slice(2);
-  if (command === "capture" && first && second && rest.length === 0) {
+  if (command === "capture" && first && second && (rest.length === 0 || rest.length === 2)) {
     const { CF_ACCOUNT_ID: account, CF_ANALYTICS_TOKEN: analyticsToken, CF_OBSERVABILITY_TOKEN: logsToken } = process.env;
-    return captureDay({ day: first, liveSince: second, account, analyticsToken, logsToken });
+    const coverage = rest.length ? { from: rest[0], through: rest[1] } : null;
+    const snapshot = await captureDay({ day: first, coverage, account, analyticsToken, logsToken });
+    await writeFile(second, JSON.stringify(snapshot, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    return;
   }
   if (command === "reconcile" && first && rest.length <= 1) {
     const json = async (path) => JSON.parse(await readFile(path, "utf8"));
     const captured = await json(first);
     const billing = await Promise.all([second, ...rest].filter(Boolean).map(json));
-    return reconcile(Array.isArray(captured) ? captured : [captured], billing);
+    console.log(JSON.stringify(reconcile(Array.isArray(captured) ? captured : [captured], billing), null, 2));
+    return;
   }
-  throw new Error("Use capture YYYY-MM-DD LIVE_SINCE_UTC or reconcile CAPTURES.json [BILLING_CYCLE.json ...]");
+  throw new Error("Use capture YYYY-MM-DD OUT.json [COVERED_FROM_UTC COVERED_THROUGH_UTC] or reconcile CAPTURES.json [BILLING_CYCLE.json ...]");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    console.log(JSON.stringify(await main(), null, 2));
+    await main();
   } catch (error) {
     // Validation errors can contain private provider values. Report the failed contract without the payload.
     console.error(error instanceof z.ZodError || error instanceof SyntaxError
