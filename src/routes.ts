@@ -3,6 +3,7 @@ import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
 import { billingConfig, checkoutEnabled } from "./billing";
 import { isD1BusyError } from "./d1-errors";
+import { logD1Serve, observeD1Serves, sampleD1Serve, type D1ServeObserver } from "./d1-serve";
 import { statusEnabled, type D1Reader, type WorkerEnv } from "./env";
 import { trackFirstCall } from "./funnel";
 import { errorResponse, HttpError, requestIdFor } from "./http";
@@ -444,14 +445,19 @@ export class Router {
     }
 
     let response: Response;
+    let observer: D1ServeObserver | undefined;
+    const handlerStarted = performance.now();
     try {
       // D1 carries the bookmark between queries in this session. Start a new one
       // on every request, independently of authentication and any response cache.
-      const db = route.replicaRead ? env.DB.withSession("first-unconstrained") : env.DB;
-      response = await route.handler({ ...base, principal, db });
+      const session = route.replicaRead ? env.DB.withSession("first-unconstrained") : env.DB;
+      // A sampled request's own query results say where D1 served them: no extra query.
+      observer = route.replicaRead && sampleD1Serve() ? observeD1Serves(session) : undefined;
+      response = await route.handler({ ...base, principal, db: observer?.db ?? session });
     } catch (error) {
       response = toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }
+    if (observer) logD1Serve(observer, { build: env.BUILD_COMMIT, route: route.pattern, colo, status: response.status, handlerMs: performance.now() - handlerStarted });
     trackFirstCall(base, principal, route.pattern, response);
     meter(env.METERING, {
       ...event,
