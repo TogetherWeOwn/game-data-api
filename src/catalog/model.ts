@@ -2,6 +2,11 @@ export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop"
 export const MAX_MAPPING_BATCH_IDS = 100;
 // Fits 100 maximum-length store IDs even when astral characters are escaped as surrogate pairs.
 export const MAX_MAPPING_BATCH_BYTES = 320 * 1024;
+const GAME_ID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+
+/** A lower-case catalog game ID (UUID). */
+export const isGameId = (id: string): boolean => GAME_ID.test(id);
+
 /** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
 export const STORE_LINKED_PROVIDERS = ["humble", "fanatical", "allyouplay", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg"] as const;
 export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];

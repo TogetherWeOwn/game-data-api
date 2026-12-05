@@ -5,7 +5,7 @@ import { sha256Hex } from "../keys";
 import { cachedRead } from "../read-cache";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution, igdbGameUrl } from "./attribution";
-import { externalKey, isProvider, MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS, normalizeExternalId, searchName } from "./model";
+import { externalKey, isGameId, isProvider, MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS, normalizeExternalId, searchName } from "./model";
 import { getProductRelationships } from "./relationships";
 import { getGame, getGamesByExternalIds, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
@@ -14,10 +14,7 @@ const storeAttribution = {
   gog: { label: "GOG", url: "https://www.gog.com/" },
 } as const;
 
-const GAME_ID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
-
-/** A lower-case catalog game ID (UUID). */
-export const isGameId = (id: string): boolean => GAME_ID.test(id);
+export { isGameId } from "./model";
 
 async function imageUrls(cover: unknown, screenshots: unknown, signImage: ImageUrlSigner | null) {
   if (!signImage) return { cover_url: null, screenshot_urls: [] };
