@@ -6,6 +6,7 @@ import { WINDOWS } from "../src/prices/lows";
 import { BATCH_IDS_MAX, priceHandlers } from "../src/prices/read";
 import { applyOffers, recordFailure } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
+import { gogAdapter } from "../src/stores/gog/adapter";
 
 let apiKey = "";
 const get = (path: string) => call(path, { key: apiKey });
@@ -63,7 +64,7 @@ async function check(store: string, region: string, checkKey: string, confirmed:
 }
 
 /** Calls the list handler with a DB that records each batch's statement count and rows read. */
-async function handled(path: string) {
+async function handled<Body = BatchBody>(path: string, beforeBatch?: () => Promise<unknown>) {
   const batches: { statements: number; rowsRead: number[] }[] = [];
   const other: string[] = [];
   const recording = new Proxy(env.DB, {
@@ -71,6 +72,7 @@ async function handled(path: string) {
       const value = Reflect.get(target, property, target);
       if (property === "batch") {
         return async (statements: D1PreparedStatement[]) => {
+          await beforeBatch?.();
           const results = await target.batch(statements);
           batches.push({ statements: statements.length, rowsRead: results.map((result) => result.meta.rows_read) });
           return results;
@@ -89,13 +91,18 @@ async function handled(path: string) {
     params: { store: url.pathname.split("/")[3] },
     requestId: "test",
   });
-  return { body: await response.json<BatchBody>(), batches, other };
+  return { body: await response.json<Body>(), batches, other };
 }
 
 interface BatchBody {
   store: string;
   region: string | null;
   items: { store: string; productId: string; prices: Record<string, unknown>[] | null; error?: string }[];
+}
+
+interface ListingBody {
+  next: string | null;
+  items: ({ productId: string } & Record<string, unknown>)[];
 }
 
 function expectSameProductPrice(item: BatchBody["items"][number], single: BatchBody["items"][number]) {
@@ -308,6 +315,73 @@ describe("batch current prices", () => {
     expect(xbox.items[0].prices?.[0]).toMatchObject({ status: "priced", checkedAt: new Date(now - 2 * HOUR_MS).toISOString() });
     const gog = (await (await get("/v1/prices/gog?ids=1207658787&region=us")).json()) as BatchBody;
     expect(gog.items[0].prices?.[0]).toMatchObject({ status: "priced", checkedAt: new Date(now - 3 * HOUR_MS).toISOString() });
+  });
+
+  it("keeps the newest applicable confirmation and paginates stale listing prices", async () => {
+    const [fresh, expired, missing] = ["1207658790", "1207658791", "1207658792"];
+    const changedAt = now - 80 * HOUR_MS;
+    const newest = now - HOUR_MS;
+    const expiredAt = now - STALE_AFTER_MS - 1;
+    for (const id of [fresh, expired, missing]) {
+      await track(id, "us", "USD", [{ at: changedAt, initial: 999, final: 499 }], "gog");
+    }
+    await check("gog", "us", "page:older", { [fresh]: now - 2 * HOUR_MS, [expired]: expiredAt });
+    await check("gog", "us", "hot:detail", { [fresh]: newest });
+    await check("gog", "de", "page:other-region", { [expired]: now, [missing]: now });
+    // A later failure or partial refresh advances the unit's checked time without confirming the rejected price.
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed)
+      VALUES ('gog', 'us', 'page:partial', ?1, ?1, ?2)`)
+      .bind(now, `{"${fresh}":${newest}.0,"${expired}":${now},"${expired}":"${now}","${missing}":true}`).run();
+
+    const start = "/v1/prices/gog?region=us&limit=2&after=";
+    const page = await (await get(`${start}1207658789`)).json<ListingBody>();
+    expect(page.next).toBe(expired);
+    expect(page.items).toMatchObject([
+      { productId: fresh, status: "priced", price: { finalMinor: 499 }, checkedAt: new Date(newest).toISOString() },
+      { productId: expired, status: "stale", price: null, checkedAt: new Date(expiredAt).toISOString() },
+    ]);
+    const tail = await (await get(`${start}${page.next}`)).json<ListingBody>();
+    expect(tail).toMatchObject({ next: null, items: [
+      { productId: missing, status: "stale", price: null, checkedAt: new Date(changedAt).toISOString() },
+    ] });
+    expect(await (await get(`${start}${missing}`)).json()).toMatchObject({ next: null, items: [] });
+  });
+
+  it("reads a listing price and its confirmation together when a refresh commits after page selection", async () => {
+    const productId = "1207658788";
+    const refreshedAt = now - HOUR_MS;
+    const apply = (fetchedAt: number, finalMinor: number) => applyOffers(env, gogAdapter, {
+      region: "us", checkKey: "page:interleaving", fetchedAt, bodyHash: productId, rawResponses: [], unconfirmedIds: [],
+      offers: [{ productId, status: "priced", currency: "USD", initialMinor: 1000, finalMinor, discountPercent: (1000 - finalMinor) / 10 }],
+    });
+    await apply(now - 2 * HOUR_MS, 600);
+    const { body, batches } = await handled<ListingBody>("/v1/prices/gog?region=us&after=1207658787&limit=1",
+      () => apply(refreshedAt, 500));
+    expect(batches.map(({ statements }) => statements)).toEqual([2]);
+    expect(body).toMatchObject({ next: productId, items: [
+      { productId, price: { finalMinor: 500 }, fetched_at: new Date(refreshedAt).toISOString(), checkedAt: new Date(refreshedAt).toISOString() },
+    ] });
+  });
+
+  it("matches long listing IDs containing quotes and Unicode at the page limit", async () => {
+    const first = `édition.🎮.O'Brian\"${"a".repeat(180)}0000`;
+    const last = first.slice(0, -4) + "0999";
+    const checkedAt = now - HOUR_MS;
+    await env.DB.prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<999)
+      INSERT INTO price_current
+        (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+         state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
+      SELECT 'gamesporium', ?1 || printf('%04d', i), 'de', 'priced', 'EUR', 1000, 500, 50,
+        'fixture', ?2, 'store_api', 'direct', 1, 'fixture', ?2 FROM n`)
+      .bind(first.slice(0, -4), now - 80 * HOUR_MS).run();
+    await check("gamesporium", "de", "page:long-ids", { [first]: checkedAt, [last]: checkedAt });
+
+    const { body } = await handled<ListingBody>("/v1/prices/gamesporium?region=de&limit=1000");
+    expect(body.items).toHaveLength(1000);
+    expect(body.next).toBe(last);
+    for (const [id, item] of [[first, body.items[0]], [last, body.items.at(-1)]]) {
+      expect(item).toMatchObject({ productId: id, status: "priced", checkedAt: new Date(checkedAt).toISOString() });
+    }
   });
 
   it("merges repeated ids parameters in request order", async () => {

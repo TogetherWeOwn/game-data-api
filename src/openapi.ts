@@ -311,7 +311,7 @@ const low = {
 };
 const currentPrice = {
   status: priceStatus, price: ref("Money"), changedAt: dateTime,
-  checkedAt: { ...dateTime, description: "UTC time of the last successful confirmation for this product and region." },
+  checkedAt: { ...dateTime, description: "UTC time of the latest successful confirmation for this product and region." },
   ...priceAgeProperties,
 };
 const currentPriceDisplay =
@@ -871,7 +871,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                 properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: {
                   type: "object", required: ["productId", "storeUrl", ...Object.keys(currentPrice)],
                   properties: { productId: { type: "string" }, storeUrl: { type: "string", format: "uri" }, ...currentPrice },
-                } }, next: { type: ["string", "null"] } },
+                } }, next: { type: ["string", "null"], description: "When a page reaches the requested limit, pass this product id as `after` to continue. Otherwise null." } },
               },
               {
                 title: "Batch lookup (`ids`)",

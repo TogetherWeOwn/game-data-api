@@ -32,6 +32,8 @@ interface CurrentRow {
   source_ref: string;
 }
 
+type DisplayPriceRow = Pick<CurrentRow, "status" | "currency" | "initial_minor" | "final_minor" | "discount_percent" | "changed_at" | "sale_ends_at">;
+
 interface StoredCurrentRow extends CurrentRow {
   first_seen_at: number;
   low_currency: string | null;
@@ -90,7 +92,7 @@ function checkedAgoSeconds(checkedAt: number, now: number): number {
   return Math.max(0, Math.floor((now - checkedAt) / 1000));
 }
 
-function currentPrice(adapter: StoreAdapter, row: CurrentRow, confirmed: number, now: number) {
+function currentPrice(adapter: StoreAdapter, row: DisplayPriceRow, confirmed: number, now: number) {
   // An unchanged live read can confirm the price without writing a new snapshot.
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const expiresAt = staleAt(adapter, row, confirmedAt);
@@ -517,6 +519,82 @@ export function priceHistory(c: RouteContext) {
 
 export type PriceHistory = Awaited<ReturnType<typeof getProductHistory>>["body"];
 
+interface ConfirmationGroup {
+  prefix: string;
+  ids: readonly string[];
+  children: ConfirmationGroup[];
+}
+
+function confirmationGroup(ids: readonly string[], depth = 0): ConfirmationGroup {
+  const blockSize = 12;
+  const first = ids[0];
+  const last = ids[ids.length - 1];
+  let common = 0;
+  while (common < first.length && first[common] === last[common]) common++;
+  // A JSON string prefix cannot end halfway through a supplementary Unicode character.
+  if (first.charCodeAt(common - 1) >= 0xd800 && first.charCodeAt(common - 1) <= 0xdbff) common--;
+  const prefix = first.slice(0, common);
+  if (ids.length <= blockSize) return { prefix, ids, children: [] };
+
+  const groups = new Map<string, string[]>();
+  for (const id of ids) {
+    const next = id.codePointAt(common) ?? 0;
+    const key = id.slice(0, common + (next > 0xffff ? 2 : 1));
+    const group = groups.get(key) ?? [];
+    group.push(id);
+    groups.set(key, group);
+  }
+  const children: ConfirmationGroup[] = [];
+  if (depth === 8 || groups.size > 32) {
+    // Bound SQLite's expression depth and function argument count even for irregular IDs.
+    for (let i = 0; i < ids.length; i += blockSize) children.push(confirmationGroup(ids.slice(i, i + blockSize)));
+  } else {
+    for (const group of groups.values()) children.push(confirmationGroup(group, depth + 1));
+  }
+  return { prefix, ids: [], children };
+}
+
+function confirmationProjection(group: ConfirmationGroup, sqlText: (value: string) => string): string {
+  const children = group.children.map((child) => confirmationProjection(child, sqlText));
+  const paths = group.ids.map((id) => sqlText("$." + JSON.stringify(id)));
+  // A multi-path lookup preserves JSON types, including booleans and missing values.
+  if (paths.length === 1) paths.push(paths[0]);
+  const result = children.length
+    ? `jsonb_array(${children.join(",")})`
+    : `jsonb_extract(canonical, ${paths.join(",")})`;
+  if (group.prefix === "" || group.ids.length === 1) return result;
+  const prefix = sqlText(JSON.stringify(group.prefix).slice(0, -1));
+  return `CASE WHEN escaped OR instr(confirmed, ${prefix}) > 0 THEN ${result} END`;
+}
+
+function listingCheckStatement(db: D1Reader, store: string, region: string, group: ConfirmationGroup) {
+  // Scalar lookups avoid expanding every JSON member into a billable D1 row.
+  let projection = confirmationProjection(group, (value) => "'" + value.replaceAll("'", "''") + "'");
+  const paths: string[] = [];
+  if (new TextEncoder().encode(projection).byteLength > 90_000) {
+    // Bind long IDs together to stay below D1's SQL length and parameter limits.
+    projection = confirmationProjection(group, (value) => `(?3 ->> ${paths.push(value) - 1})`);
+  }
+  // The simple case has one timestamp for the entire check. For partial checks, normalize
+  // duplicate keys with merge-patch so the last value wins, just as on the full-map read.
+  // Keep the subquery as a co-routine so each map is normalized once without another row scan.
+  return db.prepare(`SELECT json(${projection}) AS confirmed FROM (
+    SELECT confirmed, instr(confirmed, char(92)) > 0 AS escaped,
+      CASE WHEN instr(replace(replace(confirmed, '":' || last_success_at || ',', ''), '":' || last_success_at || '}', ''), ':') = 0
+        THEN jsonb(confirmed) ELSE jsonb_patch('{}', confirmed) END AS canonical
+    FROM price_check WHERE store = ?1 AND region = ?2 LIMIT -1 OFFSET 0
+  )`).bind(store, region, ...(paths.length ? [JSON.stringify(paths)] : []));
+}
+
+function collectListingConfirmations(value: unknown, group: ConfirmationGroup, times: Map<string, number>) {
+  if (!Array.isArray(value)) return;
+  for (const [index, child] of group.children.entries()) collectListingConfirmations(value[index], child, times);
+  for (const [index, id] of group.ids.entries()) {
+    const at: unknown = value[index];
+    if (typeof at === "number" && Number.isSafeInteger(at)) times.set(id, Math.max(times.get(id) ?? 0, at));
+  }
+}
+
 /** GET /v1/prices/{store}?region=&after=&limit= — current prices in product-id order (keyset paged). */
 async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: StoreAdapter, now: number) {
   const region = parseRegion(adapter, url);
@@ -534,8 +612,8 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
   }
   // Page ids first; then the page's current rows and the check rows that confirm them are read
   // in one D1 batch (one snapshot), so a refresh committing in between cannot pair an old price
-  // with a newer confirmation. A batch store needs only its page's buckets; a listing store's
-  // products can sit in any page row, so it reads them all.
+  // with a newer confirmation. A batch store needs only its page's buckets; a listing store
+  // checks every refresh unit in the region because products can move between listing pages.
   const page = await db
     .prepare(
       `SELECT product_id FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
@@ -544,33 +622,40 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
     .bind(adapter.store, region, after, limit)
     .all<{ product_id: string }>();
   const pageIds = page.results.map((row) => row.product_id);
-  const pageBuckets = [...new Set(pageIds.flatMap((id) => productCheckKeys(adapter, id)))];
+  if (adapter.mode === "listing" && pageIds.length === 0) {
+    return { body: { store: adapter.store, region, items: [], next: null }, expiresAt: Infinity };
+  }
+  const idList = JSON.stringify(pageIds);
+  const group = adapter.mode === "listing" ? confirmationGroup(pageIds) : null;
   const [rows, checks] = await db.batch([
     db
       .prepare(
-        `SELECT c.*, s.slug AS product_slug FROM price_current c
+        `SELECT c.product_id, c.status, c.currency, c.initial_minor, c.final_minor,
+           c.discount_percent, c.changed_at, c.sale_ends_at, s.slug AS product_slug
+           FROM price_current c
            LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
            WHERE c.store = ?1 AND c.region = ?2
            AND c.product_id IN (SELECT value FROM json_each(?3)) ORDER BY c.product_id`,
       )
-      .bind(adapter.store, region, JSON.stringify(pageIds)),
-    adapter.mode === "batch"
+      .bind(adapter.store, region, idList),
+    group === null
       ? db
           .prepare(
             `SELECT check_key, confirmed FROM price_check
              WHERE store = ?1 AND region = ?2
              AND ${bucketChecks(adapter)}`,
           )
-          .bind(adapter.store, region, JSON.stringify(pageBuckets))
-      : db.prepare("SELECT check_key, confirmed FROM price_check WHERE store = ?1 AND region = ?2").bind(
-          adapter.store,
-          region,
-        ),
+          .bind(adapter.store, region, JSON.stringify([...new Set(pageIds.flatMap((id) => productCheckKeys(adapter, id)))]))
+      : listingCheckStatement(db, adapter.store, region, group),
   ]);
   // Latest confirmation per product across the region's check rows (bucket or listing page).
   const confirmedById = new Map<string, number>();
   const wanted = new Set(pageIds);
-  for (const row of checks.results as unknown as { check_key: string; confirmed: string }[]) {
+  for (const row of checks.results as { check_key: string; confirmed: string | null }[]) {
+    if (group !== null) {
+      if (row.confirmed !== null) collectListingConfirmations(JSON.parse(row.confirmed), group, confirmedById);
+      continue;
+    }
     for (const [id, at] of Object.entries(parseConfirmed(row.confirmed))) {
       if (wanted.has(id) && canConfirmProduct(adapter, row.check_key, id)) {
         confirmedById.set(id, Math.max(confirmedById.get(id) ?? 0, at));
@@ -578,12 +663,12 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
     }
   }
   let expiresAt = Infinity;
-  const items = (rows.results as unknown as CurrentRow[]).map((row) => {
+  const items = (rows.results as (DisplayPriceRow & Pick<CurrentRow, "product_id" | "product_slug">)[]).map((row) => {
     const price = currentPrice(adapter, row, confirmedById.get(row.product_id) ?? 0, now);
     expiresAt = Math.min(expiresAt, price[priceExpiry]);
     return {
       productId: row.product_id,
-      storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
+      storeUrl: adapter.productUrl(row.product_id, region, row.product_slug),
       ...price,
     };
   });
