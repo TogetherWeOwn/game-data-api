@@ -13,7 +13,7 @@ import { execFile } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { allowedHost as hostIn, pageReadMoved, readSpaced, storeAnswer } from "./collector-lib.mjs";
+import { allowedHost as hostIn, humbleSearchLoading, isSearchUrl, pageReadMoved, readSpaced, storeAnswer } from "./collector-lib.mjs";
 
 /** Battle.net's regional shops: plain browser GETs of public pages, never signed in. */
 const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.battle.net", "tw.shop.battle.net"];
@@ -206,6 +206,11 @@ function read(entry) {
         if (answer !== null && answer.status === 200 && SAME_PAGE_PRODUCTS.has(store) && String(entry.key).includes(":product:") && pageReadMoved(stderr, entry.url)) {
           answer = { status: 404, body: "" };
           problem = "product_moved";
+        }
+        // A Humble search page captured before its results rendered is no store answer either.
+        if (answer !== null && answer.status === 200 && store === "humble" && isSearchUrl(entry.url) && humbleSearchLoading(answer.body)) {
+          answer = null;
+          problem = "unrendered_page";
         }
         if (problem !== null) {
           // A fixed code only, never a store body or page-read's verdict text (it can carry

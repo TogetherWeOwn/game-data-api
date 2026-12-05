@@ -51,7 +51,10 @@ export async function humbleCanary(read: (entry: PlanEntry) => Promise<string>, 
   try {
     const search = parseSearchCards(await read(searchEntry(us, "bestselling", 1)));
     storeCalls += 1;
-    if (search.slugs.length < CANARY_MIN_SEARCH_CARDS) failures.push(`search page 1: only ${search.slugs.length} products`);
+    // A page captured before its results rendered is a bad read, not a thin store: the home-line
+    // collector re-reads it after a pause and never relays it, so one that arrives says so.
+    if (search.placeholders > 0) failures.push(`search page 1: still loading (${search.placeholders} placeholder cards)`);
+    else if (search.slugs.length < CANARY_MIN_SEARCH_CARDS) failures.push(`search page 1: only ${search.slugs.length} products`);
   } catch (error) {
     if (mustPropagate(error)) throw error;
     storeCalls += 1;
