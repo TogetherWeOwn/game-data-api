@@ -36,7 +36,7 @@ export function signupPage(options: {
   );
 }
 
-export function linkSentPage(email: string, link: string | null): Response {
+export function linkSentPage(email: string, link: string | null, retryUrl: string): Response {
   return page(
     { title: "Check your email · Game Data API", path: "/signup", cache: "no-store" },
     html`<h1>Check your email</h1>
@@ -44,6 +44,7 @@ export function linkSentPage(email: string, link: string | null): Response {
       ? html`<p>Your sign-in link for <strong>${email}</strong> is ready. Open it in this browser: it works only here, once, for 30 minutes.</p>`
       : html`<p>If <strong>${email}</strong> can receive a sign-in link, it is on its way. Open it in this browser: it works only here, once, for 30 minutes.</p>
     <p class="muted">No email after a few minutes? Check spam, then try again in an hour. Links are limited per address and per network, so a request can be refused without notice. If it still doesn't arrive, <a href="/contact">contact us</a>.</p>`}
+    <p><a href="${retryUrl}">Ask for a new link</a></p>
     ${link
       ? html`<p class="notice" role="note"><strong>Test environment:</strong> email delivery is off here, so the link is shown instead.</p>
     <p><a class="button" href="${link}">Open the sign-in link</a></p>`
@@ -52,29 +53,30 @@ export function linkSentPage(email: string, link: string | null): Response {
 }
 
 /** The token arrives in the URL fragment (never sent to the server); the script copies it into the form. */
-export function confirmPage(nonce: string, billing = false): Response {
+export function confirmPage(nonce: string, billing = false, signupQuery = ""): Response {
   const path = billing ? "/dashboard/billing" : "/signup";
+  const query = billing ? "" : signupQuery;
   return page(
     { title: billing ? "Confirm billing access · Game Data API" : "Confirm sign-in · Game Data API", path, cache: "no-store", script: "/assets/signup.js" },
     html`<h1>Confirm</h1>
     <p>${billing ? "Confirm to open a secure Stripe session for your subscription." : "Continue to create your account, or sign in, and see your API key."}</p>
-    <form method="post" action="${path}/verify" id="confirm-form">
+    <form method="post" action="${path}/verify${query}" id="confirm-form">
       <input type="hidden" name="token" id="token">
       <input type="hidden" name="nonce" value="${nonce}">
       <button class="button" type="submit" id="confirm-button" disabled>${billing ? "Confirm billing access" : "Show my API key"}</button>
     </form>
-    <p class="muted" id="no-token" hidden>This link is incomplete. Open the full link from your email, or <a href="${path}">ask for a new one</a>.</p>
+    <p class="muted" id="no-token" hidden>This link is incomplete. Open the full link from your email, or <a href="${path}${query}">ask for a new one</a>.</p>
     <noscript><p class="notice">This step needs JavaScript, so the link's secret never leaves your browser until you confirm.</p></noscript>`,
   );
 }
 
-export function replaceKeyPage(formId: string, nonce: string, keys: RecoveryKey[], selectionChanged: boolean): Response {
+export function replaceKeyPage(formId: string, nonce: string, keys: RecoveryKey[], selectionChanged: boolean, signupQuery: string): Response {
   return page(
     { title: "Replace an API key · Game Data API", path: "/signup", status: 409, cache: "no-store" },
     html`<h1>Replace an API key</h1>
     <p>Your account is at its active key limit. Choose a key to revoke and receive a replacement.</p>
     ${selectionChanged && html`<p role="alert">That key is no longer available to replace. Choose a key from the updated list.</p>`}
-    <form class="stack" method="post" action="/signup/verify">
+    <form class="stack" method="post" action="/signup/verify${signupQuery}">
       <input type="hidden" name="recovery" value="${formId}">
       <input type="hidden" name="nonce" value="${nonce}">
       <div>
@@ -141,10 +143,10 @@ export function keyIssuedPage(options: { origin: string; secret: string; account
   );
 }
 
-export function messagePage(title: string, message: string, status: number, headers: Record<string, string> = {}, path = "/signup"): Response {
+export function messagePage(title: string, message: string, status: number, headers: Record<string, string> = {}, path = "/signup", retryUrl = path): Response {
   const response = page(
     { title: `${title} · Game Data API`, path, status, cache: "no-store" },
-    html`<h1>${title}</h1><p role="alert">${message}</p><p><a href="${path}">Ask for a new link</a> or <a href="/contact">contact us</a>.</p>`,
+    html`<h1>${title}</h1><p role="alert">${message}</p><p><a href="${retryUrl}">Ask for a new link</a> or <a href="/contact">contact us</a>.</p>`,
   );
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
   return response;

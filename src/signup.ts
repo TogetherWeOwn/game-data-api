@@ -135,6 +135,19 @@ export function paidPlan(value: unknown): PaidPlan | null {
   return value === "starter" || value === "pro" || value === "business" ? value : null;
 }
 
+/** Public form choices that can travel with the link even when redemption fails. */
+export function signupQuery(plan: PaidPlan | null, source: SignupSource | null): string {
+  const params = new URLSearchParams();
+  if (source) params.set("source", source);
+  if (plan) params.set("plan", plan);
+  return params.size ? `?${params}` : "";
+}
+
+export function signupVerificationLink(origin: string, token: string, plan: PaidPlan | null, source: SignupSource | null): string {
+  // The fragment keeps the token out of HTTP request URLs.
+  return `${origin}/signup/verify${signupQuery(plan, source)}#token=${token}`;
+}
+
 /** Reads an urlencoded form body (bounded). */
 export async function readForm(request: Request): Promise<URLSearchParams> {
   const type = request.headers.get("Content-Type") ?? "";
@@ -345,7 +358,7 @@ export async function issueEmailedLink(
   try {
     const networks = await clientNetworkHashes(env, ip);
     const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks, source);
-    await sendSignupEmail(env, email, `${origin}/signup/verify#token=${token}`, token, openingAttempt(source, now));
+    await sendSignupEmail(env, email, signupVerificationLink(origin, token, plan, source), token, openingAttempt(source, now));
   } catch (error) {
     if (error instanceof HttpError && QUIET_REFUSALS.has(error.code)) return;
     if (!(error instanceof HttpError && error.code === "email_unavailable")) {

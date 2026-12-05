@@ -429,7 +429,8 @@ function start() {
 
 /** Confirm-page script: copies the link's token from the URL fragment into the form. */
 export const SIGNUP_JS = `const match = /^#token=((?:acct_[a-z2-7]{16}\\.)?[A-Za-z0-9_-]{43}(?:\\.pro)?)$/.exec(location.hash);
-history.replaceState(null, "", location.pathname);
+// The server-rendered action keeps the allowlisted signup context after the fragment is scrubbed.
+history.replaceState(null, "", document.getElementById("confirm-form").getAttribute("action"));
 if (match) {
   document.getElementById("token").value = match[1];
   document.getElementById("confirm-button").disabled = false;
