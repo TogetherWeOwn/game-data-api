@@ -195,6 +195,7 @@ describe("batch current prices", () => {
        FROM seq`,
     ).bind(id, now).run();
     const body = await (await get(`/v1/prices/steam?ids=${id}&region=us`)).json<BatchBody>();
+    // The later 100 would win both windows if the per-pair LIMIT were missing.
     const low = { finalMinor: 500, since: new Date(now - 2).toISOString(), sinceExact: true };
     expect(body.items[0].prices?.[0].lows).toMatchObject({ months12: low, months3: low });
   });

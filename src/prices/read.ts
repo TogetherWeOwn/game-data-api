@@ -349,8 +349,10 @@ function parseCurrentPrices(
   const historyByPair = new Map<string, HistoryPoint[]>();
   for (const result of histories) {
     for (const row of result.results as unknown as PairHistoryRow[]) {
-      const points = (JSON.parse(row.points) as HistoryTuple[]).map(([observed_at, status, currency, final_minor]) =>
-        ({ observed_at, status, currency, final_minor }));
+      // The query caps the earliest rows. The low calculator needs them in observation order.
+      const points = (JSON.parse(row.points) as HistoryTuple[])
+        .sort(([leftAt], [rightAt]) => leftAt - rightAt)
+        .map(([observed_at, status, currency, final_minor]) => ({ observed_at, status, currency, final_minor }));
       historyByPair.set(pairKey(row.product_id, row.region), points);
     }
   }
