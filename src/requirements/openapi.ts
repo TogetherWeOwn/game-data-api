@@ -1,0 +1,88 @@
+import { REQUIREMENTS_PATH } from "./route";
+
+const text = { type: "string", minLength: 1 };
+const positive = { type: "number", exclusiveMinimum: 0 };
+const positiveInteger = { type: "integer", minimum: 1 };
+const object = <T>(properties: T, required: readonly string[] = []) => ({
+  type: "object",
+  additionalProperties: false,
+  properties,
+  ...(required.length && { required }),
+});
+
+const source = object({
+  publisher: text,
+  url: { type: "string", format: "uri", pattern: "^https://" },
+  checked_at: { type: "string", format: "date-time" },
+}, ["publisher", "url", "checked_at"]);
+
+const fact = (value: object) => object({ value, source }, ["value", "source"]);
+const alternatives = (value: object) => ({
+  type: "array",
+  minItems: 1,
+  items: fact(value),
+  description: "Publisher-stated alternatives. Display each value with its own source.",
+});
+const capacity = {
+  amount: positive,
+  unit: { type: "string", enum: ["MB", "GB"] },
+};
+
+const profile = object({
+  tier: fact({ type: "string", enum: ["minimum", "recommended"] }),
+  os: alternatives(object({
+    family: { type: "string", enum: ["Windows", "macOS", "Linux"] },
+    distribution: text,
+    version: text,
+    bits: { type: "integer", enum: [32, 64] },
+    or_later: { type: "boolean", const: true },
+  }, ["family"])),
+  cpu: alternatives({
+    ...object({ model: text, clock_ghz: positive, cores: positiveInteger }),
+    minProperties: 1,
+  }),
+  gpu: alternatives({
+    ...object({ model: text, vram: object(capacity, ["amount", "unit"]), shader_model: text }),
+    minProperties: 1,
+  }),
+  gpu_vram: {
+    ...fact(object(capacity, ["amount", "unit"])),
+    description: "A video-memory threshold stated for the whole tier.",
+  },
+  ram: fact(object(capacity, ["amount", "unit"])),
+  storage: fact(object({ ...capacity, medium: { type: "string", enum: ["HDD", "SSD", "NVMe"] } }, ["amount", "unit"])),
+}, ["tier"]);
+
+export const systemRequirementsSchema = object({
+  data: object({
+    steam_app_id: { type: "string", pattern: "^[1-9][0-9]{0,20}$" },
+    profiles: { type: "array", items: profile },
+  }, ["steam_app_id", "profiles"]),
+}, ["data"]);
+
+type KeyOperation = (
+  summary: string, schema: unknown, extra: Record<string, unknown>, okStatus?: string, more?: Record<string, unknown>,
+) => object;
+
+export function requirementsOpenApiPaths(keyOp: KeyOperation) {
+  return {
+    [REQUIREMENTS_PATH]: {
+      get: keyOp("Get publisher system requirements", systemRequirementsSchema, {
+        description: "Requires Starter, Pro or Business. Looks up one game by its Steam app ID. " +
+          "Each fact includes the publisher, source URL and UTC time checked. " +
+          "Missing fields have no published fact in the pilot. An empty profiles array means this pilot game has no verified requirements available. " +
+          "The publisher defines each tier and its targets. Refer to the source for the conditions that apply.",
+        parameters: [{
+          name: "appId", in: "path", required: true,
+          description: "Steam app ID identifying the pilot game.",
+          schema: { type: "string", pattern: "^[1-9][0-9]{0,20}$" },
+        }],
+      }, "200", {
+        "404": {
+          description: "The Steam app ID is outside the pilot.",
+          content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+        },
+      }),
+    },
+  };
+}

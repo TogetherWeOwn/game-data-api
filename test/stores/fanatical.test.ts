@@ -1,7 +1,10 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { classifyFanatical, fanaticalAdapter, fanaticalCanary } from "../../src/stores/fanatical/adapter";
 import { parseKeyResponse } from "../../src/stores/fanatical/parse";
 import {
+  FANATICAL_KEY_URL,
   FANATICAL_QUERIES_URL,
   FANATICAL_REGIONS,
   QUERIES_PER_REQUEST,
@@ -13,7 +16,8 @@ import {
   sweepQueries,
 } from "../../src/stores/fanatical/plan";
 import { queueBatches } from "../../src/prices/listing";
-import type { PlanEntry, Region } from "../../src/prices/types";
+import type { PlanEntry, PriceListingMessage, Region } from "../../src/prices/types";
+import { handleQueue } from "../../src/queue";
 import caCases from "../fixtures/fanatical/ca_cases.json";
 import key from "../fixtures/fanatical/key.json";
 import usFullPage0 from "../fixtures/fanatical/us_full_page0.json";
@@ -27,13 +31,9 @@ const fixtureEntry = (fixture: { entry: unknown }) => fixture.entry as PlanEntry
 const body = (fixture: { body: unknown }) => JSON.stringify(fixture.body);
 
 describe("fanatical plan", () => {
-  it("starts every sweep with a fresh key read", () => {
-    expect(fanaticalAdapter.listingPlan(region("us"))).toEqual([
-      { key: "fanatical:us:full:key", url: "https://www.fanatical.com/api/algolia/key" },
-    ]);
-    expect(fanaticalAdapter.hotListingPlan!(region("gb"))).toEqual([
-      { key: "fanatical:gb:hot:key", url: "https://www.fanatical.com/api/algolia/key" },
-    ]);
+  it("schedules the full and hot query pages directly", () => {
+    expect(fanaticalAdapter.listingPlan(region("us"))).toEqual(queryEntries(region("us"), "full"));
+    expect(fanaticalAdapter.hotListingPlan!(region("gb"))).toEqual(queryEntries(region("gb"), "hot"));
   });
 
   it("plans every page of contiguous half-year slices, independent of the data", () => {
@@ -61,22 +61,22 @@ describe("fanatical plan", () => {
     expect(JSON.parse(new URLSearchParams(queryParams(region("us"), "full", { lo: 0, hi: 1, page: 0 })).get("facetFilters")!)).toHaveLength(2);
   });
 
-  it("batches the sweep into POST requests with stable keys carrying the key", () => {
-    const entries = queryEntries(region("de"), "full", "k3y");
+  it("batches the sweep into POST requests without queuing search credentials", () => {
+    const entries = queryEntries(region("de"), "full");
     expect(entries).toHaveLength(Math.ceil(sweepQueries().length / QUERIES_PER_REQUEST));
     expect(entries.map((entry) => entry.key)).toEqual(entries.map((_, index) => `fanatical:de:full:q${index}`));
     expect(entries[0]).toMatchObject({
       url: FANATICAL_QUERIES_URL,
-      init: { method: "POST", headers: { "x-algolia-api-key": "k3y", "x-algolia-application-id": "W2M9492DDV" } },
+      init: { method: "POST", headers: { "x-algolia-application-id": "W2M9492DDV" } },
     });
+    expect(entries.every((entry) => !entry.init?.headers?.["x-algolia-api-key"])).toBe(true);
     expect(JSON.parse(entries[0].init!.body!).requests).toHaveLength(QUERIES_PER_REQUEST);
   });
 });
 
 describe("fanatical queue messages", () => {
   it("fit Cloudflare Queues' 256 KB sendBatch and 128 KB message limits", () => {
-    // A live key is ~950 characters of base64.
-    const entries = queryEntries(region("us"), "full", "k".repeat(1000));
+    const entries = queryEntries(region("us"), "full");
     const messages = entries.map((entry) => ({
       kind: "price.listing", store: "fanatical", region: "us", entry, sweep: "full", sweepAt: Date.UTC(2026, 11, 3), first: false,
     }));
@@ -88,15 +88,60 @@ describe("fanatical queue messages", () => {
     for (const batch of batches) expect(size(batch)).toBeLessThan(256_000);
     for (const message of messages) expect(size(message)).toBeLessThan(128_000);
   });
+
+  it("replaces a delayed legacy query's key, reuses the fresh key, and refreshes it before expiry", async () => {
+    await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+    const sweepAt = Date.UTC(2026, 11, 3);
+    let now = sweepAt + 18 * 60_000;
+    await env.DB.prepare("INSERT INTO store_canary (store, enabled_at, last_run_at) VALUES ('fanatical', ?1, ?1)").bind(sweepAt).run();
+    const legacy = fixtureEntry(usFullPage0);
+    const slices = (JSON.parse(legacy.init!.body!).requests as { params: string }[]).map(({ params }) => sliceOf(params));
+    const [planned] = queryEntries(region("us"), "full", slices);
+    const fresh = ["A".repeat(80), "B".repeat(80)];
+    const sent: string[] = [];
+    let keyReads = 0;
+    let acks = 0;
+    let retries = 0;
+    const messages = [legacy, { ...planned, key: "fanatical:us:full:q1" }, { ...planned, key: "fanatical:us:full:q2" }]
+      .map((entry) => ({
+        body: { kind: "price.listing", store: "fanatical", region: "us", entry, sweep: "full", sweepAt, first: false } satisfies PriceListingMessage,
+        ack: () => { acks += 1; },
+        retry: () => { retries += 1; },
+      }));
+    const batch = { messages } as unknown as MessageBatch<PriceListingMessage>;
+    await handleQueue(batch, env, {
+      now: () => now,
+      fetcher: () => { throw new Error("unexpected price refresh"); },
+      fetchEntry: async (entry) => {
+        if (entry.url === FANATICAL_KEY_URL) {
+          return Response.json({ key: fresh[keyReads++], validUntil: now + 360_000 });
+        }
+        const apiKey = entry.init?.headers?.["x-algolia-api-key"] ?? "";
+        sent.push(apiKey);
+        if (sent.length === 2) now += 350_000;
+        if (!fresh.includes(apiKey)) return Response.json({ message: "expired key" }, { status: 400 });
+        return Response.json(usFullPage0.body);
+      },
+    });
+    expect(sent).toEqual([fresh[0], fresh[0], fresh[1]]);
+    expect(keyReads).toBe(2);
+    expect(acks).toBe(3);
+    expect(retries).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'fanatical' AND last_error IS NULL").first("n")).toBe(3);
+    expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'fanatical' AND product_id = ?")
+      .bind("game/18-wheels-of-steel-american-long-haul").first("final_minor")).toBeGreaterThan(0);
+    expect(await env.DB.prepare("SELECT store_calls FROM price_refresh_day WHERE store = 'fanatical'").first("store_calls")).toBe(5);
+  });
 });
 
 describe("fanatical parse", () => {
-  it("turns the key response into every request of the sweep", () => {
+  it("continues a legacy key entry with unsigned query pages", () => {
     expect(parseKeyResponse(JSON.stringify(key)).key).toBe(key.key);
-    const parsed = fanaticalAdapter.parseListing(JSON.stringify(key), region("us"), fanaticalAdapter.listingPlan(region("us"))[0]);
+    const legacyEntry = { key: "fanatical:us:full:key", url: FANATICAL_KEY_URL };
+    const parsed = fanaticalAdapter.parseListing(JSON.stringify(key), region("us"), legacyEntry);
     expect(parsed.offers).toEqual([]);
-    expect(parsed.next).toEqual(queryEntries(region("us"), "full", key.key));
-    expect(() => fanaticalAdapter.parseListing('{"message":"nope"}', region("us"), fanaticalAdapter.listingPlan(region("us"))[0])).toThrow();
+    expect(parsed.next).toEqual(queryEntries(region("us"), "full"));
+    expect(() => fanaticalAdapter.parseListing('{"message":"nope"}', region("us"), legacyEntry)).toThrow();
   });
 
   it("reads a live multi-query response with each slice's size", () => {
@@ -182,8 +227,12 @@ describe("fanatical classify and canary", () => {
     expect(at(400, '{"message":"bad filter","status":400}')).toBe("broken");
   });
 
-  const reader = (listing: string) => async (entry: PlanEntry) => (entry.url.endsWith("/api/algolia/key") ? JSON.stringify(key) : listing);
   const now = Date.UTC(2026, 11, 3);
+  const reader = (listing: string, at = now) => async (entry: PlanEntry) => {
+    if (entry.url === FANATICAL_KEY_URL) return JSON.stringify({ ...key, validUntil: at + 360_000 });
+    expect(entry.init?.headers?.["x-algolia-api-key"]).toBe(key.key);
+    return listing;
+  };
 
   it("passes on the live on-sale page", async () => {
     const result = await fanaticalCanary(reader(body(usHotCanary)), now);
@@ -195,7 +244,8 @@ describe("fanatical classify and canary", () => {
     thin.body.results[0].hits = thin.body.results[0].hits.slice(0, 10);
     expect((await fanaticalCanary(reader(body(thin)), now)).failures).toEqual(["only 10 priced on-sale products on page 1"]);
 
-    const late = await fanaticalCanary(reader(body(usHotCanary)), Date.UTC(2030, 0, 1));
+    const lateAt = Date.UTC(2030, 0, 1);
+    const late = await fanaticalCanary(reader(body(usHotCanary), lateAt), lateAt);
     expect(late.failures[0]).toMatch(/sale ended/);
 
     // A sub-1% discount still has to have a future end.
@@ -204,7 +254,8 @@ describe("fanatical classify and canary", () => {
     for (const other of tiny.body.results[0].hits) if (other !== hit) other.available_valid_until = 32_535_216_000;
     hit.fullPrice = { USD: 100 };
     hit.price = { USD: 99.99 };
-    const failures = (await fanaticalCanary(reader(body(tiny)), hit.available_valid_until * 1000 + 1)).failures;
+    const tinyAt = hit.available_valid_until * 1000 + 1;
+    const failures = (await fanaticalCanary(reader(body(tiny), tinyAt), tinyAt)).failures;
     expect(failures).toEqual([expect.stringMatching(new RegExp(`^${hit.type}/${hit.slug}: sale ended`))]);
 
     const bad = structuredClone(usHotCanary);

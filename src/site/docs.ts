@@ -88,7 +88,7 @@ function exampleGameUrls(value: unknown): string[] {
   return [...(typeof igdb_url === "string" ? [igdb_url] : []), ...Object.values(fields).flatMap(exampleGameUrls)];
 }
 
-function renderOperation(op: DocOperation, origin: string, first: boolean): SafeHtml {
+function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAvailable: boolean): SafeHtml {
   const params = op.operation.parameters ?? [];
   const statuses = Object.entries(op.operation.responses ?? {});
   const examples = requestExamples(op, origin);
@@ -103,6 +103,7 @@ function renderOperation(op: DocOperation, origin: string, first: boolean): Safe
         )}</tbody></table>`
       : ""}
     ${op.operation.description ? html`<p>${inlineCode(op.operation.description)}</p>` : ""}
+    ${sdkAvailable && op.operation.operationId === "listDeals" ? html`<p><a href="#typescript-deals">TypeScript SDK deals pagination example</a></p>` : ""}
     ${statuses.length
       ? html`<p class="muted">Responses: ${statuses.map(([status, response], i) => html`${i ? "; " : ""}<code>${status}</code> ${inlineCode(response.description ?? "")}`)}</p>`
       : ""}
@@ -155,6 +156,9 @@ function errorsAndData(): SafeHtml {
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
   <h3 id="store-availability">Store availability</h3>
   <p>Every keyed plan can <a href="#get-v1-games-id-platforms">discover store-observed platforms</a>. Starter, Pro and Business can <a href="#get-v1-games-id-availability">look up release states and dates</a> by storefront, market and platform. Each result links to its official source.</p>
+  <h3 id="system-requirements">Publisher system requirements</h3>
+  <p>Starter, Pro and Business can <a href="#get-v1-games-external-steam-appid-system-requirements">look up one game's system requirements by Steam app ID</a>. The pilot tracks 20 selected games. Each available fact includes the publisher, the source URL and the UTC time we checked it. Keep this credit with the fact when you display it.</p>
+  <p>OS, CPU and GPU lists include verified publisher-stated alternatives within a profile. Omitted fields indicate unavailable facts. An empty <code>profiles</code> list means the pilot has no verified facts available for the game. Games outside the pilot return <code>404</code>. Follow the source link for details on the publisher’s tier and performance targets. Response examples use fictional facts.</p>
   <h3>Game prices and deals</h3>
   <p><code>GET /v1/games/{id}/prices</code> returns every resellable store offer for a game with its checked time, lows and store link, and per region and currency the cheapest offer and lowest recorded price. <code>POST /v1/games/prices</code> looks up to 100 games in one region in one request. <code>GET /v1/deals</code> lists current discounts, filtered by store, region, currency, minimum discount or maximum price and paged with <code>cursor</code>. These responses carry no IGDB data beyond the credit.</p>
   <h3 id="price-history">Price history and historical lows</h3>
@@ -253,7 +257,11 @@ function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdk
     <p>In a Node.js 24 project, install the package from its release URL.</p>
     ${codeBlock("Install the TypeScript client", `npm install ${origin}${tarball}`)}
     <p>Set <code>GDA_KEY</code> as above. Save this example as <code>lookup.mts</code> and run <code>node lookup.mts</code>. For staging, set <code>GDA_URL</code> to the staging origin and use a test key.</p>
-    ${codeBlock("Look up a Steam game with the TypeScript client", sdkQuickstart(EXAMPLE_GAME.steamAppId))}`;
+    ${codeBlock("Look up a Steam game with the TypeScript client", sdkQuickstart(EXAMPLE_GAME.steamAppId))}
+    <h3 id="typescript-deals">Page through current deals</h3>
+    <p>After installing the client above, set <code>GDA_KEY</code>, copy the bundled example into your project, and run it on Node.js 24.</p>
+    ${codeBlock("Run the bundled deals example", "cp node_modules/@togetherweown/game-data-client/examples/deals.mts ./deals.mts\nnode deals.mts")}
+    <p>The example walks Steam's US deals in USD with discounts of 50% or more. It keeps the filters fixed and follows <code>next</code> as <code>cursor</code> even after empty pages, until <code>next</code> is <code>null</code>. It prints the request count and request IDs. Press Ctrl+C to cancel. On an API error, it stops and reports when to try again if the response includes <code>Retry-After</code>.</p>`;
 }
 
 export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument(), sdk?: ReturnType<typeof sdkRelease>): Response {
@@ -274,7 +282,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>
     ${[...groups.entries()].map(
-      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId"))}`,
+      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
     )}
     ${errorsAndData()}`,
   );

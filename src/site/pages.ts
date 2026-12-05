@@ -77,6 +77,7 @@ function planComparison(options: PricingOptions, plans: readonly Plan[], upgrade
         <tr><th scope="row">Requests per account per month</th>${plans.map((plan) => html`<td>${number.format(plan.monthlyQuota)}</td>`)}</tr>
         <tr><th scope="row">Requests per key per minute</th>${plans.map((plan) => html`<td>${number.format(plan.requestsPerMinute)}</td>`)}</tr>
         <tr><th scope="row"><a href="/docs#price-history">Price history</a></th>${plans.map((plan) => html`<td>${plan.priceHistoryDays === null ? "All recorded history" : `${plan.priceHistoryDays} days`}</td>`)}</tr>
+        <tr><th scope="row"><a href="/docs#system-requirements">System requirements pilot</a></th>${plans.map((plan) => html`<td>${plan.entitlements.includes("system_requirements") ? "Included" : "Unavailable"}</td>`)}</tr>
         <tr><th scope="row"><a href="/docs#price-alerts">Price-drop webhooks</a></th>${plans.map((plan) => html`<td>${priceAlertAllowance(plan)}</td>`)}</tr>
         <tr><th scope="row">Get started</th>${plans.map((plan) => html`<td>${planCta(plan, options, upgrade)}</td>`)}</tr>
       </tbody>

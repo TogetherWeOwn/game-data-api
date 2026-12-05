@@ -5,6 +5,7 @@ import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model"
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS, publicPlans } from "./plans";
 import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
+import { REQUIREMENTS_PATH } from "./requirements/route";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
@@ -95,6 +96,7 @@ const metered: ErrorExample[] = [
   limiter,
 ];
 const badGame: ErrorExample = ["invalid_game_id", "id must be a catalog game ID"];
+const exampleRequirementsSource = { publisher: "Example Publisher", url: "https://example.com/game-requirements", checked_at: at };
 const noGame: ErrorExample = ["game_not_found", "Game not found"];
 const noChart: ErrorExample = ["chart_not_found", "No data for this chart yet"];
 const badLimit: ErrorExample = ["invalid_limit", "limit must be an integer from 1 to 100"];
@@ -114,6 +116,23 @@ const examples: Record<string, Example> = {
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
   "GET /v1/plans": { operationId: "listPlans", response: { data: publicPlans() } },
+  [`GET ${REQUIREMENTS_PATH}`]: {
+    operationId: "getSystemRequirements",
+    params: { appId: "1091500" },
+    response: { data: { steam_app_id: "1091500", profiles: [{
+      tier: { value: "minimum", source: exampleRequirementsSource },
+      os: [{ value: { family: "Windows", version: "11", bits: 64 }, source: exampleRequirementsSource }],
+      cpu: [{ value: { clock_ghz: 2.5, cores: 4 }, source: exampleRequirementsSource }],
+      gpu: [{ value: { vram: { amount: 4, unit: "GB" } }, source: exampleRequirementsSource }],
+      ram: { value: { amount: 8, unit: "GB" }, source: exampleRequirementsSource },
+      storage: { value: { amount: 50, unit: "GB", medium: "SSD" }, source: exampleRequirementsSource },
+    }] } },
+    errors: [
+      ["invalid_external_id", "Invalid Steam app ID"],
+      ["entitlement_required", "This route needs the 'system_requirements' entitlement on your plan"],
+      ["requirements_outside_pilot", "This game is outside the system requirements pilot"],
+    ],
+  },
   [`GET ${SALE_CALENDAR_PATH}`]: {
     operationId: "listSaleCalendar", params: { region, store }, response: {
       data: [{

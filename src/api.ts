@@ -11,6 +11,7 @@ import { catalogRoutes } from "./catalog/routes";
 import { subscriptionRoutes } from "./subscriptions/routes";
 import { subscriptionHealth } from "./subscriptions/refresh";
 import { ageRatingRoutes } from "./age-ratings/routes";
+import { requirementsRoute } from "./requirements/route";
 import { globalRoutes } from "./global/routes";
 import {
   accountView,
@@ -649,6 +650,7 @@ export const routes: Route[] = [
   ...subscriptionRoutes,
   ...availabilityRoutes,
   ...ageRatingRoutes,
+  requirementsRoute,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,
