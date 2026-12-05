@@ -27,6 +27,8 @@ export interface WorkerEnv {
   /** Optional classification of eligible official posts only. */
   STEAM_NEWS_AI?: string;
   PUBLISHER_NEWS?: string;
+  /** Enables management and dispatch after the paid-news release gate. */
+  NEWS_WEBHOOKS?: "on";
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
 import { router } from "../src/index";
 import { isStoreSaleActive, SALE_CALENDAR_PATH } from "../src/prices/sale-calendar";
-import { call, createAccount, migrate } from "./helpers";
+import { BASE, call, createAccount, migrate } from "./helpers";
 import announcement from "./fixtures/steam/sale-announcement.json";
 
 let starter: string;
@@ -18,7 +18,13 @@ const request = (query: string, key = starter) => call(`${SALE_CALENDAR_PATH}?${
 
 it("requires a Starter+ key, validates the requested region and interval, and can be switched off", async () => {
   expect((await call(SALE_CALENDAR_PATH)).status).toBe(401);
-  expect((await request("region=us", free)).status).toBe(403);
+  const denied = await request("region=us", free);
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toMatchObject({ error: {
+    code: "entitlement_required",
+    message: "This route needs the 'historical_lows' entitlement on your plan",
+    help: `${BASE}/docs#data`,
+  } });
   for (const query of ["", "region=zz", "region=us&store=constructor", "region=us&state=planned",
     "region=us&from=2027-02-29", "region=us&from=2026-03-08T10:00:00-07:00",
     "region=us&from=2026-12-01&to=2028-01-01", "region=us&from=2026-12-01&to=2026-12-01"]) {

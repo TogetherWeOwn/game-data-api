@@ -79,7 +79,7 @@ def provision(cf, key):
     return resources
 
 
-def worker_config(key, commit, bundle, resources, *, paid_news=False):
+def worker_config(key, commit, bundle, resources, *, paid_news=False, news_webhooks=False):
     source = json.loads(Path("wrangler.jsonc").read_text())
     staging = source["env"]["staging"]
     site = PREFIX + key
@@ -115,7 +115,8 @@ def worker_config(key, commit, bundle, resources, *, paid_news=False):
             "BUILD_COMMIT": commit,
             "KEY_ENV": "test",
             "BILLING": "off",
-            "NEWS_PAID_READ": "on" if paid_news else "off",
+            "NEWS_PAID_READ": "on" if paid_news or news_webhooks else "off",
+            **({"NEWS_WEBHOOKS": "on"} if news_webhooks else {}),
             "SIGNUP_DELIVERY": "response",
             "METERING_DATASET": "",
         },
@@ -148,7 +149,8 @@ def main():
         print(f"url=https://{PREFIX}{key}-api.{account_subdomain}.workers.dev", file=out)
     resources = provision(cf, key)
     paid_news = os.environ.get("TEST_SITE_PAID_NEWS") == "true"
-    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources, paid_news=paid_news)))
+    news_webhooks = os.environ.get("NEWS_WEBHOOK_PROOF") == "true"
+    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources, paid_news=paid_news, news_webhooks=news_webhooks)))
 
 
 if __name__ == "__main__":

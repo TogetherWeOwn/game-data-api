@@ -88,3 +88,9 @@ export type ApiErrorCode = keyof typeof API_ERRORS;
 export function apiErrorDoc(code: string): string {
   return Object.hasOwn(API_ERRORS, code) ? `/docs#error-${code}` : "/docs#errors";
 }
+
+export const HISTORICAL_LOWS_UPGRADE_ANCHOR = "historical-lows-upgrade";
+export const HISTORICAL_LOWS_DENIAL = {
+  message: "Dedicated historical lows require Starter or higher. Upgrade your account, then retry with the same API key.",
+  help: `/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}`,
+};
