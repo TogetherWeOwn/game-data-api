@@ -83,16 +83,16 @@ describe("per-store production ingest gate", () => {
     const issued = (await ingest("gmg", { type: "due" }, staging)).body as Work;
     expect(issued.canary?.ticket).toEqual(expect.any(String));
     const reply = await ingest("gmg", { type: "canary", ticket: issued.canary!.ticket, responses: {} }, live);
-    expect(reply.status).toBeGreaterThanOrEqual(400);
-    expect(reply.status).toBeLessThan(500);
+    expect(reply).toMatchObject({ status: 400, body: { error: { code: "bad_ticket" } } });
   });
 
   it("rejects a staging-issued ticket on live even when both use the same secret", async () => {
     const sameSecret = { ...staging, INGEST_TICKET_SECRET_GMG: live.INGEST_TICKET_SECRET_GMG };
     const issued = (await ingest("gmg", { type: "due" }, sameSecret)).body as Work;
     const reply = await ingest("gmg", { type: "canary", ticket: issued.canary!.ticket, responses: {} }, live);
-    expect(reply.status).toBeGreaterThanOrEqual(400);
-    expect(reply.status).toBeLessThan(500);
+    expect(reply).toMatchObject({ status: 400, body: { error: { code: "bad_ticket" } } });
+    const home = await ingest("gmg", { type: "canary", ticket: issued.canary!.ticket, responses: {} }, sameSecret);
+    expect(home.body).not.toMatchObject({ error: { code: "bad_ticket" } });
   });
 
   it("keeps staging on its shared ticket secret without an allowlist", async () => {
