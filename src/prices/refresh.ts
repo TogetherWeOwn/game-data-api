@@ -5,7 +5,7 @@ import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
-import { steamCheckKeys } from "./heat";
+import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
 import { FetchFailure, MissingRelayBody, type BatchAdapter, type FetchStep, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
 
 export type Fetcher = (url: string, conditional?: Validators) => Promise<Response>;
@@ -691,6 +691,8 @@ export async function refreshBucket(
   options: { requireOpenGate?: boolean; recordDay?: RecordRefreshDay } = {},
 ): Promise<RefreshOutcome> {
   const db = env.DB;
+  const opening = adapter.store === "steam" && message.bucket === STEAM_OPENING_BUCKET;
+  if (opening && !isSteamOpeningRefresh(message)) throw new Error("Invalid Steam sale opening refresh");
   const region = adapter.regions.find((candidate) => candidate.code === message.region);
   if (region === undefined) {
     throw new Error(`Unknown region ${message.region} for ${adapter.store}`);
@@ -774,11 +776,18 @@ export async function refreshBucket(
     rejected.push({ productId: "*", reason: "unparseable_body" });
   }
   outcome.rejected = rejected.length;
-  if (offers.length < MIN_PARSE_RATE * message.productIds.length) {
+  // With two paid apps, one valid price is evidence for that app even if its neighbor is missing.
+  // Total parse failure still trips the standard block guard.
+  const validOpeningPrice = opening && offers.some((offer) => offer.status === "priced");
+  if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * message.productIds.length) {
     const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
     await recordFailure(env, adapter.store, region.code, checkKey, outcome, signal, fetchedAt, true, options.recordDay);
     await recordBlock(db, adapter.store, signal, fetchedAt);
     return { ...outcome, result: "blocked" };
+  }
+  if (validOpeningPrice && rejected.length > 0) {
+    // Below the normal parse rate: the runbook records the rejected app-market as a source failure.
+    console.warn({ event: "steam_sale_opening_partial", region: region.code, rejected });
   }
   if (rejected.length > 0) {
     console.warn({
@@ -807,7 +816,7 @@ export async function refreshBucket(
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
-  await recordRecovery(db, health, fetchedAt);
+  if (!opening || rejected.length === 0) await recordRecovery(db, health, fetchedAt);
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
   await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,

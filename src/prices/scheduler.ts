@@ -13,7 +13,8 @@ import {
 } from "./engine";
 import { checkArchiveMarker, listArchiveMarkers, promoteArchiveMarker } from "./archive";
 import { getStoreHealth, isBackingOff } from "./health";
-import { dueSteamHeatMessages, STEAM_DAILY_HOURS } from "./heat";
+import { dueSteamHeatMessages, STEAM_DAILY_HOURS, STEAM_OPENING_APP_IDS, STEAM_OPENING_BUCKET,
+  STEAM_OPENING_MARKETS, STEAM_OPENING_SLOT } from "./heat";
 import { acquireLease } from "./lease";
 import { queueBatches, wakeListingDispatch } from "./listing-dispatch";
 import { resumeStalledSeed } from "./seed";
@@ -165,6 +166,38 @@ interface ArchivePromotion {
   day: string;
 }
 
+async function scheduleSteamOpening(
+  env: WorkerEnv, adapter: StoreAdapter, manifest: ProductManifest | null, backingOff: boolean,
+): Promise<number> {
+  const log = { event: "steam_sale_opening_dispatch", scheduledAt: STEAM_OPENING_SLOT };
+  // Queued even during back-off: the consumer waits for the back-off to end if that still meets
+  // the deadline, and otherwise records the opening as skipped.
+  if (!manifest || !await canaryGateOpen(env.DB, adapter)) {
+    console.warn({ ...log, result: !manifest ? "manifest_missing" : "canary_gate_closed" });
+    return 0;
+  }
+  const productIds = STEAM_OPENING_APP_IDS.filter((id) => manifest.productIds.includes(id));
+  const untracked = STEAM_OPENING_APP_IDS.filter((id) => !productIds.includes(id));
+  if (productIds.length === 0) {
+    console.warn({ ...log, result: "not_tracked", untracked });
+    return 0;
+  }
+  const lease = `steam-sale-opening:${STEAM_OPENING_SLOT}`;
+  if (!await acquireLease(env.DB, lease, STEAM_OPENING_SLOT, HOUR_MS)) return 0;
+  const messages = STEAM_OPENING_MARKETS.map((region): PriceRefreshMessage => ({
+    kind: "price.refresh", store: "steam", region, bucket: STEAM_OPENING_BUCKET, productIds, scheduledAt: STEAM_OPENING_SLOT,
+  }));
+  try {
+    await env.REFRESH_QUEUE.sendBatch(messages.map((body) => ({ body, contentType: "json" })));
+  } catch (error) {
+    await releaseLeases(env.DB, [lease]);
+    throw error;
+  }
+  console.log({ ...log, result: "queued", backingOff, productIds, untracked, markets: STEAM_OPENING_MARKETS,
+    appMarketChecks: productIds.length * messages.length });
+  return messages.length;
+}
+
 function scheduleError(error: unknown): string {
   if (!(error instanceof Error)) return "UnknownError: scheduler operation rejected";
   const name = ["AbortError", "RangeError", "SyntaxError", "TimeoutError", "TypeError"].includes(error.name)
@@ -219,6 +252,15 @@ async function scheduleStore(
   // Listing stores have no top list: their sweeps cover the whole catalog.
   const manifest = adapter.mode === "batch" ? await readManifest(env, adapter.store) : null;
   summary.backingOff = isBackingOff(await getStoreHealth(env.DB, adapter.store), now);
+  let openingDispatchFailed = false;
+  if (adapter.store === "steam" && now === STEAM_OPENING_SLOT) {
+    try {
+      summary.refreshQueued += await scheduleSteamOpening(env, adapter, manifest, summary.backingOff);
+    } catch (error) {
+      openingDispatchFailed = true;
+      console.error({ event: "steam_sale_opening_dispatch_failed", scheduledAt: now, error: scheduleError(error) });
+    }
+  }
   if (!summary.backingOff) {
     // Canary, full and HOT sweeps for whichever hooks the store has (any mode).
     const listing = await dueListingMessages(env, adapter, now);
@@ -341,5 +383,6 @@ async function scheduleStore(
     console.error({ event: "price_stale_alert", store: adapter.store, regions: summary.staleRegions });
   }
   console.log({ event: "price_schedule", ...summary });
+  if (openingDispatchFailed) throw new Error("Steam sale opening dispatch failed");
   return summary;
 }

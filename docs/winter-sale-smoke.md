@@ -40,10 +40,31 @@ For escalation, keep the market, check, UTC run time, HTTP status, API error cod
 
 Exit `0` means all checks met the selected mode's expectations. Exit `1` means at least one check failed. Exit `2` means invocation, key or mode validation failed before any GETs.
 
+## Opening price cohort (18:07–18:30 UTC)
+
+The 18:07 UTC cron queues one extra Steam refresh per market (US, GB) for the two published example apps, `1245620` and `620`, through the normal refresh path. The scheduler skips this refresh only if the Steam canary gate is closed or neither app is in the tracked list. It logs `steam_sale_opening_dispatch` with the result, including whether Steam was in block back-off. A cron delivered twice queues it once. The consumer logs every opening job as `queue_done` or `queue_failed` with a `steamSaleOpening` field. If Steam is in back-off when the job runs, or blocks its read, the job retries once just after the back-off ends, but only if `blocked_until` is early enough for the retry to finish by 18:27 UTC. Each further block lengthens the back-off (15 minutes, then 1 hour, then 6 hours). If other Steam reads at 18:07 are blocked too, the back-off usually runs past 18:27 and the job is acknowledged without a retry. In that case the Steam entry in `/v1/health` (`state: "blocked"` and `blocked_until`) and the `store_blocked` log, which carries the signal, are the only record of the source failure.
+
+From 18:10 UTC, and again before 18:30 UTC, run the command below. The script refuses to run outside 18:07–19:00 UTC on the opening day:
+
+```sh
+node --env-file=/path/to/private/smoke-keys.env scripts/smoke-winter-sale.ts production opening-cohort
+```
+
+Only `GDA_SMOKE_FREE_KEY` is required, and the mode runs against production only, because staging never queues the opening read. The report has four checks (two apps × US/GB). A check passes with `priced` only when the current price was checked between 18:07 and 18:30 UTC through the direct Steam store API, in the market's currency. Each result includes `checkedAt`, `source` (the Steam store URL) and the request ID.
+
+| Result | Meaning |
+|---|---|
+| `outside_opening_slot` | The last check predates 18:07 UTC. Look for the `steam_sale_opening_dispatch` and `queue_*` logs |
+| `steam_reported_no_price` / `steam_reported_unavailable` | Steam answered for that app and market without a price. This is a recorded source result |
+| `outside_opening_slot` for one app while the other app in the same market passed | Look for `steam_sale_opening_partial` in the logs. It lists the app Steam's response rejected and the reason |
+| `stale_current_price`, `unexpected_price_source` | Check the Steam entry in `/v1/health` for a block and its `blocked_until`, and the `store_blocked` log for the signal |
+
+At 18:30 UTC, record each check as confirmed (`priced`) or as a source failure, using the health block state, the `store_blocked` signal or the Steam response outcome.
+
 ## Local opening rehearsal
 
 ```sh
-npx vitest run test/winter-sale-smoke.test.ts
+npx vitest run test/winter-sale-smoke.test.ts test/steam-sale-opening.test.ts
 ```
 
 The Workers test uses local D1 and R2, real Free and Starter route admission, and synthetic observations in both currencies. It exercises one millisecond before opening, the exact opening when the older discount expires without qualifying, and a discount seeded one millisecond after opening. It also checks how the run reports an absent event at opening.
