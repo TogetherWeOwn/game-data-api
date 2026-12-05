@@ -8,6 +8,8 @@ import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
 import { availabilityRoutes } from "./availability/routes";
 import { catalogRoutes } from "./catalog/routes";
+import { subscriptionRoutes } from "./subscriptions/routes";
+import { subscriptionHealth } from "./subscriptions/refresh";
 import { globalRoutes } from "./global/routes";
 import {
   accountView,
@@ -144,14 +146,15 @@ async function health(c: BaseContext): Promise<Response> {
     if (schemaVersion === null) {
       return errorResponse(503, "schema_unavailable", "Database schema is unavailable", {}, c.requestId, c.url.origin + apiErrorDoc("schema_unavailable"));
     }
-    const [catalog, igdbDump, prices, billing] = await Promise.all([
+    const [catalog, igdbDump, prices, billing, subscriptions] = await Promise.all([
       catalogHealth(c.env),
       igdbDumpHealth(c.env),
       cachedPriceHealth(c.env, Date.now()),
       billingHealth(c.env),
+      subscriptionHealth(c.env.DB),
     ]);
     return json({
-      version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing,
+      version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing, subscriptions,
       battlenetIngestEnabled: battleNetIngestEnabled(c.env),
     });
   } catch (error) {
@@ -630,6 +633,7 @@ export const routes: Route[] = [
   ...mcpRoutes,
   ...portalRoutes({ syncLimiter, webhookProven, propagateKeyEnd }),
   ...catalogRoutes,
+  ...subscriptionRoutes,
   ...availabilityRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,
