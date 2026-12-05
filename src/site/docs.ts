@@ -184,7 +184,7 @@ function errorsAndData(): SafeHtml {
   <ul>
     <li><code>prices</code> gives observed Steam storefront price drops from the last seven days. Each row gives the store name, product URL, region, observation time, previous and latest amounts, and the difference in currency minor units. Use per-game prices to check current offers.</li>
     <li><code>ranks</code> gives our Global top chart with 24-hour and 7-day rank and score changes where available. <code>as_of</code> is the ranking snapshot time.</li>
-    <li><code>mappings</code> gives store product IDs joined by our <code>game_id</code>. The file contains store and Game Data API identifiers only.</li>
+    <li><code>mappings</code> gives store product IDs joined by our <code>game_id</code>. See the <a href="/docs/coverage#mapping-import">local import example and Starter request comparison</a>.</li>
   </ul>
   <p>Files contain one JSON object per line. Price and mapping exports refresh on demand after 20 hours and can be served for up to 24 hours. Rank exports check for a new snapshot hourly. Credit “Game data: Together We Own” and keep each store name and link when displaying prices.</p>
   <h4 id="steam-price-export">Steam price export recipe</h4>
