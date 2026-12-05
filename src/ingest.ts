@@ -535,6 +535,8 @@ export async function handleIngest(
   }
   const key = env[`INGEST_KEY_${store.toUpperCase().replaceAll("-", "_")}`];
   const ticketSecret = ingestTicketSecret(env, store);
+  // Snapshot collectors have no switch and optional keys: an unprovisioned key is their closed gate.
+  if (!key && snapshotCollector) return fail(403, "ingest_disabled", "Ingest is not enabled for this collector");
   if (!key || (!snapshotCollector && !ticketSecret)) {
     return fail(503, "ingest_disabled", "Ingest is not configured");
   }
