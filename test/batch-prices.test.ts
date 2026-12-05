@@ -384,6 +384,33 @@ describe("batch current prices", () => {
     }
   });
 
+  it("confirms a full page of spread-out IDs through the grouped fallback", async () => {
+    // Random base-36 IDs make more than 32 prefix groups, which takes the block-split branch.
+    let seed = 12345;
+    const ids = new Set<string>();
+    while (ids.size < 1000) {
+      let id = "";
+      for (let i = 0; i < 12; i++) {
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        id += "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[(seed >>> 16) % 36];
+      }
+      ids.add(id);
+    }
+    const sorted = [...ids].sort();
+    const checkedAt = now - HOUR_MS;
+    await env.DB.prepare(`INSERT INTO price_current
+        (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
+         state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
+      SELECT 'zapagames', value, 'us', 'priced', 'USD', 1000, 500, 50,
+        'fixture', ?2, 'store_api', 'direct', 1, 'fixture', ?2 FROM json_each(?1)`)
+      .bind(JSON.stringify(sorted), now - 80 * HOUR_MS).run();
+    await check("zapagames", "us", "page:spread-ids", Object.fromEntries(sorted.map((id) => [id, checkedAt])));
+
+    const { body } = await handled<ListingBody>("/v1/prices/zapagames?region=us&limit=1000");
+    expect(body.items.map((item) => item.productId)).toEqual(sorted);
+    expect(body.items.every((item) => item.status === "priced" && item.checkedAt === new Date(checkedAt).toISOString())).toBe(true);
+  });
+
   it("merges repeated ids parameters in request order", async () => {
     const body = (await (await get("/v1/prices/steam?ids=9100002&ids=9100001,9100002&region=us")).json()) as BatchBody;
     expect(body.items.map((item) => item.productId)).toEqual(["9100002", "9100001"]);

@@ -546,7 +546,8 @@ function confirmationGroup(ids: readonly string[], depth = 0): ConfirmationGroup
   }
   const children: ConfirmationGroup[] = [];
   if (depth === 8 || groups.size > 32) {
-    // Bound SQLite's expression depth and function argument count even for irregular IDs.
+    // Bound SQLite's expression depth even for irregular IDs. A 1,000-ID page makes at most
+    // 84 blocks, so the jsonb_array call stays under D1's 127-argument limit.
     for (let i = 0; i < ids.length; i += blockSize) children.push(confirmationGroup(ids.slice(i, i + blockSize)));
   } else {
     for (const group of groups.values()) children.push(confirmationGroup(group, depth + 1));
