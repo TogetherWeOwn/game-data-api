@@ -31,6 +31,10 @@ on:
         description: Verify paid official news reads with synthetic data, then delete the site
         type: boolean
         default: false
+      verify_news_webhooks:
+        description: Verify signed official-news webhook fixtures, then delete the site
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -66,6 +70,7 @@ jobs:
           PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
           AGE_RATING_PROOF: ${{ inputs.verify_age_ratings }}
           PAID_NEWS_PROOF: ${{ inputs.verify_paid_news }}
+          NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
         run: |
           set -euo pipefail
           [[ "$PRICE_ALERT_PROOF" != true || "$CLEANUP" == true ]] || {
@@ -78,6 +83,10 @@ jobs:
           }
           [[ "$PAID_NEWS_PROOF" != true || "$CLEANUP" == true ]] || {
             echo '::error::The paid-news proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$NEWS_WEBHOOK_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The news webhook proof requires cleanup_after_smoke'
             exit 1
           }
           [[ "$KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
@@ -151,6 +160,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
           TEST_SITE_PAID_NEWS: ${{ inputs.verify_paid_news }}
+          NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
         run: bash .github/scripts/test-site-deploy.sh "$SITE_KEY" "$SITE_SHA" "$RUNNER_TEMP/test-site-bundle"
       - name: Verify the exact head on workers.dev
         env:
@@ -181,6 +191,14 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: python3 -B .github/scripts/test_site_news_paid_read.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify the official-news webhooks on workers.dev
+        if: inputs.verify_news_webhooks
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_news_webhooks.py "$SITE_KEY" "$SITE_URL"
       - name: Delete the site after the proof
         if: always() && inputs.cleanup_after_smoke && steps.deploy.outputs.url != ''
         env:

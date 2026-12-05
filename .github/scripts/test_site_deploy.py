@@ -83,6 +83,7 @@ def worker_config(key, commit, bundle, resources, *, paid_news=False):
     source = json.loads(Path("wrangler.jsonc").read_text())
     staging = source["env"]["staging"]
     site = PREFIX + key
+    news_webhook_proof = os.environ.get("NEWS_WEBHOOK_PROOF") == "true"
     queue_names = {f"game-data-api-staging-{role}": f"{site}-{role}"
                    for role, path, _, _ in RESOURCES if path == "queues"}
     producers = [{**binding, "queue": queue_names[binding["queue"]]}
@@ -115,7 +116,8 @@ def worker_config(key, commit, bundle, resources, *, paid_news=False):
             "BUILD_COMMIT": commit,
             "KEY_ENV": "test",
             "BILLING": "off",
-            "NEWS_PAID_READ": "on" if paid_news else "off",
+            "NEWS_PAID_READ": "on" if paid_news or news_webhook_proof else "off",
+            **({"NEWS_WEBHOOKS": "on"} if news_webhook_proof else {}),
             "SIGNUP_DELIVERY": "response",
             "METERING_DATASET": "",
         },
