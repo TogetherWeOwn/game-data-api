@@ -1,5 +1,87 @@
-import { EXAMPLE_GAME } from "../public-api";
+import { EXAMPLE_GAME, PUBLIC_API_ORIGIN } from "../public-api";
 import { html, page } from "./html";
+
+const staging = "https://game-data-api-staging.5150.workers.dev";
+const starter = `${PUBLIC_API_ORIGIN}/dashboard?plan=starter`;
+
+export const firstOfferExample = `const key = process.env.GDA_KEY ?? "";
+const origin = key.startsWith("gda_test_") ? "${staging}"
+  : key.startsWith("gda_live_") ? "${PUBLIC_API_ORIGIN}" : null;
+const appId = process.argv[2] ?? "${EXAMPLE_GAME.steamAppId}";
+const region = process.argv[3] ?? "us";
+
+async function firstOffer() {
+  if (!origin) throw new Error("Set GDA_KEY to your Game Data API test or live key.");
+  const start = performance.now();
+  const signal = AbortSignal.timeout(15_000);
+  const headers = {
+    Authorization: "Bearer " + key,
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  let posts = 0;
+
+  async function post(method, params, notification = false) {
+    posts += 1;
+    const message = { jsonrpc: "2.0", method, params };
+    if (!notification) message.id = posts;
+    const response = await fetch(origin + "/mcp", {
+      method: "POST", headers, body: JSON.stringify(message), signal, redirect: "manual",
+    });
+    console.error("POST", posts, params?.name ? method + " " + params.name : method, response.status,
+      "quota remaining:", response.headers.get("X-Quota-Remaining") ?? "unknown");
+    if (response.status === 429) {
+      const retryAfter = response.headers.get("Retry-After");
+      throw new Error("Rate or quota limit reached. Retry-After: " + (retryAfter ?? "see account usage"));
+    }
+    if (notification && response.status === 202) return;
+    const reply = await response.json().catch(() => null);
+    if (response.status === 403 && reply?.error?.code === "mcp_paid_plan_required") {
+      throw new Error("Live MCP starts at Starter. Upgrade at ${starter}");
+    }
+    if (!response.ok || !reply?.result) throw new Error(method + " failed (HTTP " + response.status + ").");
+    return reply.result;
+  }
+
+  async function tool(name, args) {
+    const result = await post("tools/call", { name, arguments: args });
+    if (result.isError && name === "game_mappings" &&
+        JSON.parse(result.content[0].text).code === "game_not_found") {
+      throw new Error("No mapping for Steam app " + appId + ". Try another Steam app ID.");
+    }
+    if (result.isError || !result.structuredContent) throw new Error(name + " did not return data.");
+    return result.structuredContent;
+  }
+
+  const { protocolVersion } = await post("initialize", {
+    protocolVersion: "2025-11-25", capabilities: {},
+    clientInfo: { name: "gda-first-offer", version: "1.0.0" },
+  });
+  headers["MCP-Protocol-Version"] = protocolVersion;
+  await post("notifications/initialized", undefined, true);
+  const { tools } = await post("tools/list");
+  if (!["game_mappings", "current_prices"].every((name) => tools.some((tool) => tool.name === name))) {
+    throw new Error("This endpoint lacks the mapping or current-price tool.");
+  }
+  const { game_id } = await tool("game_mappings", { provider: "steam", product_id: appId });
+  const { offers, igdb_url } = await tool("current_prices", { game_id, region });
+  const offer = offers.find((item) => item.status === "priced" && Number.isInteger(item.price?.finalMinor));
+  if (!offer) throw new Error("No priced offer for Steam app " + appId + " in " + region + ". Try another region or app ID.");
+  console.log(JSON.stringify({
+    game_id, region, store: offer.storeName, storeUrl: offer.storeUrl,
+    finalMinor: offer.price.finalMinor, currency: offer.price.currency,
+    discountPercent: offer.price.discountPercent,
+    ...(igdb_url ? { "View on IGDB.com": igdb_url } : {}),
+    posts, timeToFirstOfferMs: Math.round(performance.now() - start),
+  }, null, 2));
+}
+
+try {
+  await firstOffer();
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}`;
 
 export function mcpDocsPage(origin: string): Response {
   const config = JSON.stringify({
@@ -24,6 +106,19 @@ export function mcpDocsPage(origin: string): Response {
     </ol>
     <p>Example configuration for clients that use an <code>mcpServers</code> object.</p>
     <pre><code>${config}</code></pre>
+    <h2>Find your first regional offer</h2>
+    <p><a href="${staging}/signup">Create a Free test key on staging</a>. Open the sign-up link shown on the page in the same browser and copy the key shown after confirmation.</p>
+    <p>Save the Node.js 24 example as <code>first-offer.mjs</code>. In Bash, set <code>GDA_KEY</code> with a hidden prompt, then run the example on your server.</p>
+    <pre><code>read -rsp 'Game Data API key: ' GDA_KEY
+printf '\\n'
+export GDA_KEY
+node first-offer.mjs</code></pre>
+    <p>The example discovers the tools, maps Elden Ring (Steam app <code>${EXAMPLE_GAME.steamAppId}</code>) to a game UUID, then prints a current US offer in currency minor units. Pass a different Steam app ID and region as arguments, for example <code>node first-offer.mjs ${EXAMPLE_GAME.steamAppId} gb</code>.</p>
+    <p>A successful run uses five metered POSTs. The script logs each response and remaining quota, then reports elapsed time from initialization to the first priced offer. It stops on a missing mapping, unavailable offers or HTTP <code>429</code>. For a limit, wait for the returned <code>Retry-After</code> interval before running it again.</p>
+    <pre role="region" aria-label="Node.js first offer example" tabindex="0"><code>${firstOfferExample}</code></pre>
+    <h3>Run on live with Starter</h3>
+    <p>A test key runs on staging. For production, <a href="${PUBLIC_API_ORIGIN}/signup">create a live account</a> if you need one, then open the <a href="${starter}">Starter upgrade in the production dashboard</a>, load your live key and choose Starter. If Checkout is unavailable, <a href="${PUBLIC_API_ORIGIN}/contact">contact support to upgrade</a>.</p>
+    <p>When the dashboard shows Starter, set <code>GDA_KEY</code> to the same live key and rerun the example. Live Free keys receive <code>403 mcp_paid_plan_required</code>.</p>
     <h2>Tools</h2>
     <dl>
       <dt><code>game_mappings</code></dt>

@@ -6,9 +6,13 @@ import { beforeAll, expect, it } from "vitest";
 import { snapshotWrites } from "../src/global/blend";
 import worker from "../src/index";
 import { DAY_MS } from "../src/prices/engine";
+import { EXAMPLE_GAME, PUBLIC_API_ORIGIN } from "../src/public-api";
+import { escapeHtml } from "../src/site/html";
+import { firstOfferExample } from "../src/site/mcp";
 import { ADMIN_TOKEN, BASE, call, createAccount, migrate } from "./helpers";
 
 const gameId = "00000000-0000-4000-8000-000000000043";
+const steamAppId = EXAMPLE_GAME.steamAppId;
 const igdbUrl = "https://www.igdb.com/games/example-game";
 const hidden = "fixture-display-only";
 const headers = { Accept: "application/json, text/event-stream", "Content-Type": "application/json" };
@@ -21,21 +25,22 @@ beforeAll(async () => {
     env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, display_metadata)
       VALUES (?, ?, ?, ?, 'igdb', ?)`)
       .bind(gameId, hidden, hidden, hidden, JSON.stringify({ igdb_game_url: igdbUrl, genres: [hidden] })),
-    env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', '730', ?1), ('igdb', '1942', ?1)").bind(gameId),
+    env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?2, ?1), ('igdb', '1942', ?1)").bind(gameId, steamAppId),
     env.DB.prepare(`INSERT INTO price_current
       (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent, state_key,
        changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
-      VALUES ('steam', '730', 'us', 'priced', 'USD', 2000, 1000, 50, 'k', ?1, 'store_api', 'direct', 1, ?2, ?1)`)
-      .bind(now - 100, hidden),
+      VALUES ('steam', ?3, 'us', 'priced', 'USD', 2000, 1000, 50, 'k', ?1, 'store_api', 'direct', 1, ?2, ?1),
+             ('steam', ?3, 'gb', 'unavailable', NULL, NULL, NULL, NULL, 'unavailable', ?1, 'store_api', 'direct', 1, ?2, ?1)`)
+      .bind(now - 100, hidden, steamAppId),
     env.DB.prepare(`INSERT INTO game_price_snapshot
       (store, product_id, region, observed_at, status, currency, initial_minor, final_minor, discount_percent,
        state_key, source_route, fetch_step, api_sellable, source_ref)
-      VALUES ('steam', '730', 'us', ?1, 'priced', 'USD', 2000, 1000, 50, 'k', 'store_api', 'direct', 1, ?3),
-             ('steam', '730', 'us', ?2, 'priced', 'USD', 2000, 1, 99, 'p', 'store_api', 'direct', 0, ?3),
-             ('steam', '730', 'us', ?4, 'priced', 'USD', 2000, 1200, 40, 'old', 'store_api', 'direct', 1, ?3)`)
-      .bind(now - 100, now - 50, hidden, now - 10 * DAY_MS),
+      VALUES ('steam', ?5, 'us', ?1, 'priced', 'USD', 2000, 1000, 50, 'k', 'store_api', 'direct', 1, ?3),
+             ('steam', ?5, 'us', ?2, 'priced', 'USD', 2000, 1, 99, 'p', 'store_api', 'direct', 0, ?3),
+             ('steam', ?5, 'us', ?4, 'priced', 'USD', 2000, 1200, 40, 'old', 'store_api', 'direct', 1, ?3)`)
+      .bind(now - 100, now - 50, hidden, now - 10 * DAY_MS, steamAppId),
   ]);
-  const rank = { rank: 1, subject: `game:${gameId}`, game_id: gameId, steam_appid: 730, score: 40 };
+  const rank = { rank: 1, subject: `game:${gameId}`, game_id: gameId, steam_appid: Number(steamAppId), score: 40 };
   await env.DB.batch(await snapshotWrites(env.DB, now - DAY_MS, [rank]));
   await env.DB.batch(await snapshotWrites(env.DB, now, [{ ...rank, score: 70 }]));
 });
@@ -51,11 +56,11 @@ it("lists and calls every tool through a Streamable HTTP client, sharing REST qu
   }));
   try {
     const fixtures = [
-      ["game_mappings", { provider: "steam", product_id: "730" }, { game_id: gameId, external_ids: { steam: ["730"], igdb: ["1942"] }, igdb_url: igdbUrl }],
+      ["game_mappings", { provider: "steam", product_id: steamAppId }, { game_id: gameId, external_ids: { steam: [steamAppId], igdb: ["1942"] }, igdb_url: igdbUrl }],
       ["current_prices", { game_id: gameId, region: "us" }, { game_id: gameId, igdb_url: igdbUrl, offers: [
         expect.objectContaining({ storeName: "Steam", price: expect.objectContaining({ finalMinor: 1000 }) }),
       ] }],
-      ["price_history", { store: "steam", product_id: "730", region: "us", limit: 1 }, { game_id: gameId, igdb_url: igdbUrl,
+      ["price_history", { store: "steam", product_id: steamAppId, region: "us", limit: 1 }, { game_id: gameId, igdb_url: igdbUrl,
         changes: [expect.objectContaining({ price: expect.objectContaining({ finalMinor: 1000 }) })], next: null }],
       ["global_ranks", {}, { data: { chart: "global-top", entries: [expect.objectContaining({ game_id: gameId, igdb_url: igdbUrl, score: 70 })] } }],
       ["global_trends", {}, { data: { chart: "global-trending", entries: [expect.objectContaining({ game_id: gameId, score_change_24h: 30 })] } }],
@@ -106,20 +111,86 @@ it("rejects unsafe transport inputs and establishes a shared free-tier minute li
   expect(await denied.json()).toMatchObject({ error: { code: "rate_limited" } });
 });
 
-it("requires a paid plan for live keys", async () => {
+async function runExample(key: string, workerEnv = env, args: string[] = []) {
+  const process = { env: { GDA_KEY: key }, argv: ["node", "first-offer.mjs", ...args], exitCode: 0 };
+  const output: string[] = [];
+  const errors: string[] = [];
+  const metered: AnalyticsEngineDataPoint[] = [];
+  const fixture = { ...workerEnv, METERING: { writeDataPoint: (point: AnalyticsEngineDataPoint) => { metered.push(point); } } };
+  const fetcher: typeof fetch = (input, init) => {
+    expect(input).toBe(workerEnv.KEY_ENV === "live" ? `${PUBLIC_API_ORIGIN}/mcp` : "https://game-data-api-staging.5150.workers.dev/mcp");
+    return worker.fetch(new Request(input, init), fixture, createExecutionContext());
+  };
+  // Run the exact code shown in the docs against the real Worker and test bindings.
+  const run = new Function("process", "fetch", "console", `return (async () => {\n${firstOfferExample}\n})();`);
+  await run(process, fetcher, {
+    log: (line: string) => output.push(line),
+    error: (...args: unknown[]) => errors.push(args.join(" ")),
+  });
+  expect([...output, ...errors].join("\n")).not.toContain(key);
+  const posts = errors.filter((line) => line.startsWith("POST "));
+  expect(posts).toHaveLength(metered.length);
+  return { exitCode: process.exitCode, output, errors, posts, metered };
+}
+
+function expectFirstOffer(result: Awaited<ReturnType<typeof runExample>>) {
+  expect(result.exitCode, result.errors.join("\n")).toBe(0);
+  expect(result.output).toHaveLength(1);
+  expect(JSON.parse(result.output[0])).toMatchObject({
+    game_id: gameId, region: "us", store: "Steam", finalMinor: 1000, currency: "USD", discountPercent: 50,
+    "View on IGDB.com": igdbUrl, posts: 5, timeToFirstOfferMs: expect.any(Number),
+  });
+  expect(result.posts.map((line) => line.split(" quota remaining:")[0])).toEqual([
+    "POST 1 initialize 200",
+    "POST 2 notifications/initialized 202",
+    "POST 3 tools/list 200",
+    "POST 4 tools/call game_mappings 200",
+    "POST 5 tools/call current_prices 200",
+  ]);
+  expect(result.metered.map((point) => point.doubles?.[3])).toEqual([1, 1, 1, 1, 1]);
+}
+
+it("runs the documented walkthrough with a Free test key", async () => {
+  const { key } = await createAccount({ plan: "free" });
+  expectFirstOffer(await runExample(key));
+});
+
+it.each([
+  { args: ["99999999"], remaining: 10, posts: 4, error: "No mapping for Steam app 99999999" },
+  { args: [steamAppId, "gb"], remaining: 10, posts: 5, error: `No priced offer for Steam app ${steamAppId} in gb` },
+  { args: [], remaining: 3, posts: 4, error: /Retry-After: [1-9]\d*/ },
+])("stops the walkthrough after $posts POSTs on $error", async ({ args, remaining, posts, error }) => {
+  const { key } = await createAccount({ plan: "free", monthlyQuota: remaining });
+  const result = await runExample(key, env, args);
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toEqual([]);
+  expect(result.posts).toHaveLength(posts);
+  if (typeof error === "string") expect(result.errors.at(-1)).toContain(error);
+  else {
+    expect(result.errors.at(-1)).toMatch(error);
+    expect(result.metered.at(-1)?.doubles).toEqual([1, 429, expect.any(Number), 0]);
+  }
+});
+
+it("offers the live Starter path for Free and runs the walkthrough for Starter", async () => {
   const live = { ...env, KEY_ENV: "live" as const };
   const fetchLive = (path: string, init: RequestInit) =>
     worker.fetch(new Request(`${BASE}${path}`, init), live, createExecutionContext());
-  for (const [plan, status] of [["free", 403], ["starter", 200], ["internal", 403]] as const) {
+  for (const plan of ["free", "starter", "internal"]) {
     const created = await fetchLive("/v1/admin/accounts", {
       method: "POST", headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
       body: JSON.stringify({ plan, name: "Live MCP test" }),
     });
     expect(created.status).toBe(201);
     const { key } = await created.json<{ key: { secret: string } }>();
-    expect((await fetchLive("/mcp", {
-      method: "POST", headers: { ...headers, Authorization: `Bearer ${key.secret}` }, body: JSON.stringify(rpc("ping")),
-    })).status).toBe(status);
+    const result = await runExample(key.secret, live);
+    if (plan === "starter") expectFirstOffer(result);
+    else {
+      expect(result.exitCode).toBe(1);
+      expect(result.output).toEqual([]);
+      expect(result.posts).toEqual([expect.stringContaining("initialize 403")]);
+      expect(result.errors.at(-1)).toContain(`${PUBLIC_API_ORIGIN}/dashboard?plan=starter`);
+    }
   }
 });
 
@@ -131,4 +202,6 @@ it("links the MCP documentation from the API docs and describes shared plan limi
   expect(body).toContain(`${BASE}/mcp`);
   expect(body).toContain("Starter, Pro or Business");
   expect(body).toContain("Each admitted MCP POST");
+  expect(body).toContain(`<code>${escapeHtml(firstOfferExample)}</code>`);
+  expect(body).toContain(`href="${PUBLIC_API_ORIGIN}/dashboard?plan=starter"`);
 });
