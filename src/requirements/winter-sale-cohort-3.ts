@@ -43,12 +43,6 @@ export const winterSaleCohort3Sources = {
     checked_at: "2026-12-05T12:28:38Z",
     enabled: true,
   },
-  enshrouded: {
-    publisher: "Keen Games",
-    url: "https://enshrouded.zendesk.com/hc/en-us/articles/9223643120541-System-Requirements",
-    checked_at: "2026-12-05T12:31:24Z",
-    enabled: true,
-  },
   heartsOfIron4: {
     publisher: "Paradox Interactive",
     url: "https://www.paradoxinteractive.com/games/hearts-of-iron-iv/buy",
@@ -59,6 +53,12 @@ export const winterSaleCohort3Sources = {
     publisher: "Bethesda Softworks",
     url: "https://help.bethesda.net/#en/answer/60442",
     checked_at: "2026-12-05T12:27:18Z",
+    enabled: true,
+  },
+  fallout76: {
+    publisher: "Bethesda Softworks",
+    url: "https://help.bethesda.net/#en/answer/43433",
+    checked_at: "2026-12-05T12:43:53Z",
     enabled: true,
   },
 } satisfies Record<string, PublisherSource>;
@@ -226,32 +226,6 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 12, unit: "GB", medium: "HDD" },
     },
   ],
-  "1203620": [ // Enshrouded
-    {
-      source: "enshrouded", tier: "minimum", edition: "Base game", game_version: "Early Access",
-      os: windows10,
-      cpu: [
-        { model: "Intel Core i5-6400", clock_ghz: 2.7, cores: 4 },
-        { model: "AMD Ryzen 5 1500X", clock_ghz: 3.5, cores: 4 },
-      ],
-      gpu: [{ model: "NVIDIA GeForce GTX 1060" }, { model: "AMD Radeon RX 580" }],
-      gpu_vram: { amount: 6, unit: "GB" },
-      ram: { amount: 16, unit: "GB" },
-      storage: { amount: 60, unit: "GB" },
-    },
-    {
-      source: "enshrouded", tier: "recommended", edition: "Base game", game_version: "Early Access",
-      os: windows10,
-      cpu: [
-        { model: "Intel Core i7-8700", clock_ghz: 3.7, cores: 6 },
-        { model: "AMD Ryzen 7 2700X", clock_ghz: 3.7, cores: 8 },
-      ],
-      gpu: [{ model: "NVIDIA GeForce RTX 2070 Super" }, { model: "AMD Radeon RX 6700 XT" }],
-      gpu_vram: { amount: 6, unit: "GB" },
-      ram: { amount: 16, unit: "GB" },
-      storage: { amount: 60, unit: "GB" },
-    },
-  ],
   "394360": [ // Hearts of Iron IV
     {
       source: "heartsOfIron4", tier: "minimum", edition: "Base game",
@@ -289,6 +263,30 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       gpu: [{ model: "AMD Radeon RX 6800 XT" }, { model: "NVIDIA GeForce RTX 2080" }],
       ram: { amount: 16, unit: "GB" },
       storage: { amount: 125, unit: "GB", medium: "SSD" },
+    },
+  ],
+  "1151340": [ // Fallout 76
+    {
+      source: "fallout76", tier: "minimum", edition: "Base game",
+      os: windows7Or8Or10,
+      cpu: [{ model: "Intel Core i5-6600K", clock_ghz: 3.5 }, { model: "AMD Ryzen 3 1300X", clock_ghz: 3.5 }],
+      gpu: [
+        { model: "NVIDIA GeForce GTX 780", vram: { amount: 3, unit: "GB" } },
+        { model: "AMD Radeon R9 285", vram: { amount: 2, unit: "GB" } },
+      ],
+      ram: { amount: 8, unit: "GB" },
+      storage: { amount: 96, unit: "GB" },
+    },
+    {
+      source: "fallout76", tier: "recommended", edition: "Base game",
+      os: windows7Or81Or10,
+      cpu: [{ model: "Intel Core i7-4790", clock_ghz: 3.6 }, { model: "AMD Ryzen 5 1500X", clock_ghz: 3.5 }],
+      gpu: [
+        { model: "NVIDIA GeForce GTX 970", vram: { amount: 4, unit: "GB" } },
+        { model: "AMD Radeon R9 290X", vram: { amount: 4, unit: "GB" } },
+      ],
+      ram: { amount: 8, unit: "GB" },
+      storage: { amount: 96, unit: "GB" },
     },
   ],
 };

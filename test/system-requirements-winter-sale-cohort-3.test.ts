@@ -9,11 +9,11 @@ import { call, createAccount, migrate } from "./helpers";
 
 const appIds = [
   "289070", "377160", "394360", "489830", "990080",
-  "1203620", "1222140", "1716740", "2344520", "4080220",
+  "1151340", "1222140", "1716740", "2344520", "4080220",
 ];
 const publisherHosts = [
   "help.bethesda.net", "help.ea.com", "portkeygamessupport.wbgames.com",
-  "enshrouded.zendesk.com", "support.civilization.com", "us.support.blizzard.com",
+  "support.civilization.com", "us.support.blizzard.com",
   "www.paradoxinteractive.com", "www.quanticdream.com",
 ];
 const pathFor = (app: string) => REQUIREMENTS_PATH.replace("{appId}", app);
@@ -65,6 +65,7 @@ it("adds ten tracked games with two complete, publisher-attributed Windows tiers
     expect(await excluded.json()).toMatchObject({ error: { code: "entitlement_required" } });
   }
   expect((await call(pathFor("72850"), { key: starter })).status).toBe(404);
+  expect((await call(pathFor("1203620"), { key: starter })).status).toBe(404);
   expect((await call(pathFor("4080220"))).status).toBe(401);
 });
 
