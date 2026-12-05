@@ -80,9 +80,17 @@ export interface Grant {
 export interface UsageSnapshot {
   accountRevision: number;
   period: string;
-  /** Units charged this month, including `reserved`. */
+  /**
+   * Units spent this month: counted units that can no longer be handed back. It never
+   * decreases within a period. A lease moves its units out of `reserved` and into `used`
+   * (less anything returned) once it is returned or leaves the ledger.
+   */
   used: number;
-  /** Units in live leases that isolates may still hand back (an upper bound). */
+  /**
+   * Units in leases that isolates may still hand back, whether or not they were spent
+   * (an upper bound on spend not yet settled). `used + reserved` is what the limiter
+   * counts against the monthly cap, so it never exceeds `monthlyQuota`.
+   */
   reserved: number;
   monthlyQuota: number;
   quotaRemaining: number;
@@ -301,17 +309,23 @@ export class AccountLimiter extends DurableObject<unknown> {
     if (this.mergeKeyHint(keyId, key, now)) writes[`k:${keyId}`] = this.keyEnds.get(keyId);
     if (Object.keys(writes).length) await this.ctx.storage.put(writes);
 
+    // Entries past retention can no longer be returned, so their units are spent. Pruning here
+    // gives the same view the next acquire would, even for an idle account.
+    await this.prune(now);
     const { limits, status, revision } = this.config as AccountState;
     const quotaResetsAt = monthEnd(now);
-    let reserved = 0;
+    // A lease stays reserved until it is returned or dropped from the ledger, expired or not:
+    // a late return still credits the month, so counting it as spent earlier would let `used` fall.
+    let leased = 0;
     for (const entry of this.ledger.values()) {
-      if (!entry.returned && entry.grant.expiresAt > now && entry.grant.period === this.period) reserved += entry.grant.granted;
+      if (!entry.returned && entry.grant.period === this.period) leased += entry.grant.granted;
     }
+    const reserved = Math.min(leased, this.monthUsed);
     const snapshot: UsageSnapshot = {
       accountRevision: revision,
       period: this.period,
-      used: this.monthUsed,
-      reserved: Math.min(reserved, this.monthUsed),
+      used: this.monthUsed - reserved,
+      reserved,
       monthlyQuota: limits.monthlyQuota,
       quotaRemaining: Math.max(0, limits.monthlyQuota - this.monthUsed),
       quotaResetsAt,

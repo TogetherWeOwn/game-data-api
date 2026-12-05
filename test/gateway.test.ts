@@ -641,8 +641,10 @@ describe("rate limits and quotas", () => {
     const limited = responses.filter((r) => r.status === 429).length;
     expect(ok).toBe(40);
     expect(limited).toBe(260);
-    const usage = (await (await call("/v1/usage", { key: account.key })).json()) as { quota: { used: number; remaining: number; limit: number } };
-    expect(usage.quota).toMatchObject({ used: 40, remaining: 0, limit: 40 });
+    const usage = (await (await call("/v1/usage", { key: account.key })).json()) as { quota: { used: number; reserved: number; remaining: number; limit: number } };
+    // Served units sit in unsettled leases (`reserved`) until they expire; the cap counts both.
+    expect(usage.quota).toMatchObject({ remaining: 0, limit: 40 });
+    expect(usage.quota.used + usage.quota.reserved).toBe(40);
   });
 
   it("plan and override changes apply through the limiter", async () => {
@@ -793,7 +795,7 @@ describe("usage readout", () => {
       key: { revoked: false, expiresAt: null },
     });
     expect(grant.granted).toBe(8);
-    await expectQuota(8, 8, 249_992);
+    await expectQuota(0, 8, 249_992);
     await stub.returnUnits(keyId, { leaseId, units: 5 });
     await expectQuota(3, 0, 249_997);
   });
@@ -805,7 +807,9 @@ describe("usage readout", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("RateLimit-Limit")).toBeNull();
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ accountId: account.accountId, plan: "free", quota: { used: 3, remaining: 0, limit: 3 }, breakdown: { available: false } });
+    expect(body).toMatchObject({ accountId: account.accountId, plan: "free", quota: { remaining: 0, limit: 3 }, breakdown: { available: false } });
+    const quota = body.quota as { used: number; reserved: number };
+    expect(quota.used + quota.reserved).toBe(3);
     const breakdown = await call("/v1/usage?breakdown=true", { key: account.key });
     expect(breakdown.status).toBe(503);
     expect(await errorCode(breakdown)).toBe("analytics_unavailable");
@@ -839,7 +843,7 @@ describe("usage readout", () => {
       expect(await send(`/v1/keys/${other.keyId}${suffix}`, method, 404, replacement)).toMatchObject({ error: { code: "key_not_found" } });
     }
     expect(await send(DATA_PATH, "GET", 429, replacement)).toMatchObject({ error: { code: "quota_exceeded" } });
-    expect(await send("/v1/usage", "GET", 200, replacement)).toMatchObject({ quota: { limit: 1, remaining: 0, used: 1 } });
+    expect(await send("/v1/usage", "GET", 200, replacement)).toMatchObject({ quota: { limit: 1, remaining: 0 } });
     const billable = probe.points.filter((point) => point.doubles?.[3] === 1);
     expect(billable).toHaveLength(1);
     expect(billable[0].blobs?.[2]).toBe("/v1/prices/:store");

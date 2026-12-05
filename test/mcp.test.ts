@@ -80,7 +80,9 @@ it("lists and calls every tool through a Streamable HTTP client, sharing REST qu
     expect(denied.status).toBe(429);
     expect(denied.headers.get("Retry-After")).not.toBeNull();
     expect(await denied.json()).toMatchObject({ error: { code: "quota_exceeded" } });
-    expect(await (await call("/v1/usage", { key })).json()).toMatchObject({ quota: { used: 10 } });
+    const { quota } = (await (await call("/v1/usage", { key })).json()) as { quota: { used: number; reserved: number; remaining: number } };
+    expect(quota.used + quota.reserved).toBe(10);
+    expect(quota.remaining).toBe(0);
     expect(metered.slice(0, -1)).toHaveLength(9);
     expect(metered.slice(0, -1).every(({ blobs, doubles }) => blobs?.[2] === "/mcp" && doubles?.[3] === 1)).toBe(true);
     expect(metered.at(-1)).toMatchObject({ blobs: expect.arrayContaining(["/mcp", "quota_exceeded"]), doubles: [1, 429, expect.any(Number), 0] });

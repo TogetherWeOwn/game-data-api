@@ -95,14 +95,15 @@ it("denies Free without spending quota and meters each admitted paid request onc
   expect((await http.fetch(route())).status).toBe(401);
   for (const plan of ["free", "starter", "pro", "business"] as const) {
     const token = key(plan);
-    const usage = async () => (await (await http.fetch("/v1/usage", token)).json<{ quota: { used: number } }>()).quota.used;
-    const before = await usage();
+    const usage = async () => (await (await http.fetch("/v1/usage", token)).json<{ quota: { used: number; reserved: number } }>()).quota;
+    const counted = async () => { const { used, reserved } = await usage(); return used + reserved; };
+    const before = await counted();
     const response = await http.fetch(route(), token);
     const paid = plan !== "free";
     expect(response.status).toBe(paid ? 200 : 403);
     if (paid) expect(response.headers.get("X-Quota-Remaining")).toMatch(/^\d+$/);
     else expect(await response.json()).toHaveProperty("error.code", "entitlement_required");
-    expect(await usage()).toBe(before + Number(paid));
+    expect(await counted()).toBe(before + Number(paid));
     const event = http.events.filter((point) => point.indexes?.[0] === plans.get(plan)!.accountId && point.blobs?.[2] === newsPath);
     expect(event).toHaveLength(1);
     expect(event[0].blobs?.slice(0, 5)).toEqual([
