@@ -56,7 +56,7 @@ async function readEvents(account, token, worker, timeframe, request) {
   });
 }
 
-async function readPrevious(path, worker) {
+async function readPrevious(path, worker, observability) {
   let previous;
   try {
     previous = JSON.parse(await readFile(path, "utf8"));
@@ -64,8 +64,8 @@ async function readPrevious(path, worker) {
     if (error.code === "ENOENT") return [];
     throw new Error("Could not read the previous billing report");
   }
-  if (previous?.worker !== worker || !Array.isArray(previous.exceptions)) {
-    throw new Error("The previous billing report has an invalid format or Worker");
+  if (previous?.worker !== worker || previous.observability !== observability || !Array.isArray(previous.exceptions)) {
+    throw new Error("The previous billing report has an invalid format, account or Worker");
   }
   return previous.exceptions.map((event) => {
     const { fingerprint, code, timestamp } = event ?? {};
@@ -96,7 +96,8 @@ export async function pollBilling({ worker, path, account, token, dryRun = false
   }
   const to = now - ingestionLag;
   const from = to - day;
-  const previous = await readPrevious(path, worker);
+  const observability = `https://dash.cloudflare.com/${account}/workers/services/view/${worker}/production/observability`;
+  const previous = await readPrevious(path, worker, observability);
   const events = await readEvents(account, token, worker, { from, to }, request);
   const windowStart = iso(from);
   const seen = new Map(previous.filter((event) => event.timestamp >= windowStart).map((event) => [event.fingerprint, event]));
@@ -116,7 +117,7 @@ export async function pollBilling({ worker, path, account, token, dryRun = false
   const overview = {
     worker,
     window: { from: windowStart, to: windowEnd },
-    observability: `https://dash.cloudflare.com/${account}/workers/services/view/${worker}/production/observability`,
+    observability,
     signals,
   };
   if (!dryRun) await saveReport(path, { ...overview, exceptions });

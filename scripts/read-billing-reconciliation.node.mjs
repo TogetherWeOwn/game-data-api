@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { pollBilling } from "./read-billing-reconciliation.mjs";
 
 const code = "billing_failed_checkout_needs_reconciliation";
+const codes = ["billing_unlinked_paid_subscription", code, "billing_unmapped_price", "webhook_proof_rejected"];
 const now = Date.parse("2026-12-05T07:30:00Z");
 const timestamp = now - 900_000;
 const worker = "game-data-api-staging";
@@ -32,13 +33,10 @@ test("a test-mode billing exception appears once across overlapping polls and le
     const body = JSON.parse(init.body);
     assert.equal(body.dry, true);
     assert.equal(body.view, "events");
-    assert.deepEqual(body.parameters.filters.map(({ key, value }) => [key, value]).slice(0, 2), [
-      ["$metadata.service", worker], ["$metadata.type", "cf-worker"],
-    ]);
-    const group = body.parameters.filters[2];
-    assert.equal(group.filterCombination, "or");
-    assert.deepEqual(group.filters.map(({ value }) => value), [
-      "billing_unlinked_paid_subscription", code, "billing_unmapped_price", "webhook_proof_rejected",
+    assert.deepEqual(body.parameters.filters, [
+      { key: "$metadata.service", value: worker, type: "string", operation: "eq" },
+      { key: "$metadata.type", value: "cf-worker", type: "string", operation: "eq" },
+      { kind: "group", filterCombination: "or", filters: codes.map((value) => ({ key: "code", value, type: "string", operation: "eq" })) },
     ]);
     assert.equal(body.timeframe.to - body.timeframe.from, 86_400_000);
     return envelope([event, event]);
@@ -47,7 +45,7 @@ test("a test-mode billing exception appears once across overlapping polls and le
   const evidence = { code, timestamp: new Date(timestamp).toISOString() };
   assert.deepEqual(first.new_exceptions, [evidence]);
   assert.deepEqual(first.signals[code], { count: 1, oldest_at: evidence.timestamp, oldest_age_seconds: 900 });
-  assert.match(first.observability, /game-data-api-staging\/production\/observability$/);
+  assert.equal(first.observability, `https://dash.cloudflare.com/${account}/workers/services/view/game-data-api-staging/production/observability`);
   const next = await pollBilling({ worker, path, account, token, now: now + 60_000, request });
   assert.deepEqual(next.new_exceptions, []);
   assert.equal(next.signals[code].count, 1);
@@ -63,7 +61,7 @@ test("an empty dry-run reports zeroes and leaves the private report untouched", 
   const production = "game-data-api-production";
   const report = await pollBilling({ worker: production, path, account, token, now, dryRun: true, request: async () => envelope([]) });
   assert.deepEqual(report.new_exceptions, []);
-  assert.ok(Object.values(report.signals).every(({ count, oldest_at }) => count === 0 && oldest_at === null));
+  assert.deepEqual(report.signals, Object.fromEntries(codes.map((code) => [code, { count: 0, oldest_at: null, oldest_age_seconds: null }])));
   await assert.rejects(stat(path), { code: "ENOENT" });
 });
 
@@ -75,12 +73,15 @@ test("failed, partial or out-of-scope logs cannot replace the last successful re
   const failures = [
     async () => new Response("secret upstream body", { status: 503 }),
     async () => Response.json({ success: true, result: { events: { count: 2, events: [event] } } }),
+    async () => envelope(Array(100).fill(event)),
     async () => envelope([{ ...event, $metadata: { ...event.$metadata, service: "other-worker" } }]),
   ];
   for (const request of failures) {
     await assert.rejects(pollBilling({ ...options, request }), /Workers Logs|invalid billing log/);
     assert.equal(await readFile(path, "utf8"), saved);
   }
+  await assert.rejects(pollBilling({ ...options, account: "b".repeat(32), request: async () => assert.fail("unexpected query") }), /invalid format, account or Worker/);
+  assert.equal(await readFile(path, "utf8"), saved);
   const later = await pollBilling({ ...options, now: now + 86_400_000, request: async () => envelope([]) });
   assert.equal(later.signals[code].count, 0);
   assert.deepEqual(JSON.parse(await readFile(path, "utf8")).exceptions, []);

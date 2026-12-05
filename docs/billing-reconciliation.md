@@ -23,7 +23,11 @@ node --env-file=/home/ubuntu/secure-drop/t3-trace-workers-observability-read.env
 The dry-run shows the result without saving a report or marking exceptions seen. Schedule the
 normal command hourly on the ops host with `flock`, using the same report path for each poll.
 For example, after creating `/home/ubuntu/.local/state/game-data-api/billing-reconciliation` with
-mode 0700, use the released copy of the script under `/home/ubuntu/.local/lib/game-data-api`.
+mode 0700, install the script from the verified release checkout.
+
+```sh
+install -m 0644 scripts/read-billing-reconciliation.mjs /home/ubuntu/.local/lib/game-data-api/read-billing-reconciliation.mjs
+```
 
 ```cron
 11 * * * * /usr/bin/flock -n /home/ubuntu/.local/state/game-data-api/billing-reconciliation/production.lock /usr/bin/node --env-file=/home/ubuntu/secure-drop/t3-trace-workers-observability-read.env /home/ubuntu/.local/lib/game-data-api/read-billing-reconciliation.mjs game-data-api-production /home/ubuntu/.local/state/game-data-api/billing-reconciliation/production.json >>/home/ubuntu/.local/state/game-data-api/billing-reconciliation/production.log 2>&1
