@@ -110,8 +110,13 @@ describe.each(Object.entries(replays))("observed sale window (%s store)", (_kind
     expect(await canaryEveryHours(adapter, t)).toBe(6);
 
     // A false-positive spike: one sweep reads the whole page discounted and its prices stay in
-    // price_current for hours. Samples keep seeing it, but no later refresh agrees, so no window.
+    // price_current for hours. Samples keep seeing it, but no later read re-confirms the discounts,
+    // so no window. Another page of the region that succeeds after the first raised sample (here
+    // confirming a product that is not on this page) does not count as that re-read.
     await sweep(replay, replay.storeWide, t - 10 * 60_000);
+    await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
+      VALUES (?1, ?2, 'unrelated:page', ?3, ?3, json_object('other-product', ?3), 1)`)
+      .bind(adapter.store, adapter.regions[0].code, t + 20 * 60_000).run();
     for (const at of [t, t + 28 * 60_000, t + HOUR_MS, t + HOUR_MS + 28 * 60_000, t + 2 * HOUR_MS]) {
       expect(await observeSaleWindows(env.DB, at)).toMatchObject({ sampled: 1, opened: [], closed: [] });
     }

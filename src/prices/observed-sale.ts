@@ -4,8 +4,9 @@ import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
 /**
  * Observed store-wide sale windows: every half hour, the share of each canary store's priced
  * products in its default region that are discounted, against that store's trailing 7-day
- * baseline. A window opens when consecutive samples sit OPEN_RISE above the baseline across a
- * later successful refresh, and closes when the share falls back within CLOSE_RISE of the
+ * baseline. A window opens when consecutive samples sit OPEN_RISE above the baseline and the
+ * discounted products re-confirmed since the first of them are enough on their own to clear the
+ * threshold, and closes when the share falls back within CLOSE_RISE of the
  * baseline it opened on. While a window is open the store's canary runs hourly (dueListingWork).
  * Kept apart from price_sale_event, which stays the Steamworks calendar.
  */
@@ -83,9 +84,20 @@ export interface ObservationSummary {
 interface StoreCounts {
   priced: number;
   discounted: number;
-  /** The latest successful refresh of any unit in the default region. */
-  refreshed_at: number | null;
 }
+
+/**
+ * Discounted products in a store's region whose price a successful read confirmed after `since`:
+ * a check row's per-product confirmation time, or a signal-only store's product page read.
+ */
+const RECONFIRMED_DISCOUNTED = `WITH confirmed AS (
+    SELECT p.key AS product_id FROM price_check AS checks, json_each(checks.confirmed) AS p
+    WHERE checks.store = ?1 AND checks.region = ?2 AND checks.last_success_at > ?3 AND p.value > ?3
+    UNION
+    SELECT product_id FROM listing_signal WHERE store = ?1 AND region = ?2 AND read_at > ?3
+  )
+  SELECT COUNT(*) AS reconfirmed FROM price_current AS current JOIN confirmed USING (product_id)
+  WHERE current.store = ?1 AND current.region = ?2 AND current.status = 'priced' AND current.discount_percent > 0`;
 
 /**
  * Start of the unbroken run of elevated samples before `now` (each at most one sample interval
@@ -104,8 +116,9 @@ export function elevatedSince(samples: readonly Sample[], now: number): number |
 
 /**
  * Takes one sample per canary store and opens or closes its window. A rise opens a window only
- * once a refresh that finished after the first elevated sample still leaves the share elevated,
- * so one sweep or partial refresh whose prices sit in price_current for hours cannot open it.
+ * once the discounted products that reads re-confirmed after the first elevated sample clear the
+ * threshold by themselves. Rows one sweep, partial refresh or rotating deals page left in
+ * price_current, and reads of other pages, add nothing to that count.
  * The half-hour sample (`confirmOnly`) reads prices only for stores with an elevated last sample
  * or an open window. Each store is its own small statement, so no single read holds the database
  * for a whole-table scan. Idempotent per `now`: a retried cron finds its own sample and changes
@@ -139,11 +152,10 @@ export async function observeSaleWindows(
     if (confirmOnly && !openBy.has(store) && latest(store)?.elevated !== 1) continue;
     const samples = samplesBy.get(store) ?? [];
     if (samples.some((sample) => sample.sampled_at === now)) continue;
-    const result = await db.prepare(`SELECT COUNT(*) AS priced, COUNT(*) FILTER (WHERE discount_percent > 0) AS discounted,
-        (SELECT MAX(last_success_at) FROM price_check WHERE store = ?1 AND region = ?2) AS refreshed_at
+    const result = await db.prepare(`SELECT COUNT(*) AS priced, COUNT(*) FILTER (WHERE discount_percent > 0) AS discounted
       FROM price_current WHERE store = ?1 AND region = ?2 AND status = 'priced'`).bind(store, region).all<StoreCounts>();
     reads.push(result);
-    const { priced, discounted, refreshed_at: refreshedAt } = result.results[0];
+    const { priced, discounted } = result.results[0];
     const window = openBy.get(store);
     if (priced < MIN_PRICED) {
       // A store that lost its prices cannot show a sale: its window closes rather than staying open.
@@ -166,7 +178,13 @@ export async function observeSaleWindows(
       const baseline = baselineShare(samples, now);
       elevated = baseline !== null && isElevated(priced, discounted, baseline);
       const since = elevatedSince(samples, now);
-      if (baseline !== null && elevated && since !== null && refreshedAt !== null && refreshedAt > since) {
+      let reconfirmed = 0;
+      if (baseline !== null && elevated && since !== null) {
+        const confirmed = await db.prepare(RECONFIRMED_DISCOUNTED).bind(store, region, since).all<{ reconfirmed: number }>();
+        reads.push(confirmed);
+        reconfirmed = confirmed.results[0].reconfirmed;
+      }
+      if (baseline !== null && since !== null && isElevated(priced, reconfirmed, baseline)) {
         writes.push(db.prepare(`INSERT INTO store_observed_sale (store, opened_at, baseline_share, opened_share)
           VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING`).bind(store, now, baseline, share));
         summary.opened.push(store);
