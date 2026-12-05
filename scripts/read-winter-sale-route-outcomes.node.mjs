@@ -58,17 +58,20 @@ test("an empty SQL result reports zero for every route", async () => {
   }
 });
 
-for (const [reason, request] of [
+for (const [reason, request, description = reason] of [
   ["analytics_http_429", async () => new Response(env.CF_ANALYTICS_TOKEN, { status: 429 })],
   ["analytics_http_502", async () => new Response(env.CF_ANALYTICS_TOKEN, { status: 502 })],
   ["invalid_json", async () => new Response(env.CF_ANALYTICS_TOKEN)],
   ["request_failed", async () => { throw new Error(env.CF_ANALYTICS_TOKEN); }],
-  ["invalid_analytics_result", async () => Response.json({ success: false, data: [] })],
-  ["invalid_analytics_result", async () => Response.json({})],
-  ["invalid_analytics_result", async () => Response.json({ data: [deals, deals] })],
-  ["invalid_analytics_result", async () => Response.json({ data: [{ ...deals, gatewayOverheadP95Ms: null }] })],
+  ["invalid_analytics_result", async () => Response.json({ success: false, data: [] }), "query error"],
+  ["invalid_analytics_result", async () => Response.json({}), "missing data"],
+  ["invalid_analytics_result", async () => Response.json({ data: [deals, deals] }), "duplicate route"],
+  ["invalid_analytics_result", async () => Response.json({ data: [{ ...deals, route: "/v1/usage" }] }), "unexpected route"],
+  ["invalid_analytics_result", async () => Response.json({ data: [{ ...deals, billableUnits: 21 }] }), "units above requests"],
+  ["invalid_analytics_result", async () => Response.json({ data: [deals], rows: 2 }), "row count mismatch"],
+  ["invalid_analytics_result", async () => Response.json({ data: [{ ...deals, gatewayOverheadP95Ms: null }] }), "missing route p95"],
 ]) {
-  test(`reports ${reason} without returning measurements or provider details`, async () => {
+  test(`reports analytics unavailable for ${description} without returning measurements or provider details`, async () => {
     const report = await readWinterSaleRouteOutcomes("baseline", env, { now, request });
     assert.equal(report.status, "unavailable");
     assert.equal(report.reason, reason);

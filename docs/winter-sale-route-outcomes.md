@@ -43,7 +43,8 @@ authentication, entitlement and admission up to the point recorded by the gatewa
 execution, response download and client network time fall outside this measurement.
 
 `rate_limited` and `quota_exceeded` show keyed throttling and exhausted quotas respectively.
-`server_error` covers metered HTTP 5xx outcomes. The enum has no upstream cause attribution.
+`server_error` covers metered HTTP 5xx outcomes, including limiter-unavailable 503s during
+admission and handler failures. The enum has no upstream cause attribution.
 `other` preserves counts if the gateway introduces new outcome labels. A successful query
 with no observed events for a route reports zero counts and a null p95. A failed or invalid
 Analytics Engine response reports `unavailable`, with null routes and a nonzero exit status.
