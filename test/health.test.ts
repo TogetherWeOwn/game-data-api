@@ -5,9 +5,11 @@ import { version } from "../package.json";
 import worker from "../src/index";
 import { ADAPTERS, DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { cachedPriceHealth, priceHealth, PRICE_HEALTH_TTL_MS, snapshotPriceFreshness } from "../src/prices/overview";
+import { readCurrentPrices } from "../src/prices/read";
 import { addRefreshDay, applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
 import { operatorStoreStatus } from "../src/prices/store-status";
+import { discoverAdapter } from "../src/stores/discover/adapter";
 
 const healthUrl = "https://game-data-api.test/v1/health";
 
@@ -163,6 +165,53 @@ describe("GET /v1/health", () => {
     const lastSuccess = new Date(now - HOUR_MS).toISOString();
     expect((await cachedPriceHealth(env, now)).steam).toMatchObject({ price_freshness: "fresh", last_success_at: lastSuccess });
     expect((await cachedPriceHealth(env, now + 2 * HOUR_MS)).steam).toMatchObject({ price_freshness: "unknown", last_success_at: lastSuccess });
+  });
+
+  it("counts a signal listing's confirmed prices and expires them at the 24-hour boundary", async () => {
+    const now = Date.UTC(2026, 11, 5, 12);
+    const checkedAt = now - HOUR_MS;
+    const detailAt = now - 2 * DAY_MS;
+    const offer = { productId: "mad-metal", status: "priced", currency: "EUR", initialMinor: 999, finalMinor: 999, discountPercent: 0 } as const;
+    const check = (fetchedAt: number, confirmedIds: string[]) => applyOffers(env, discoverAdapter, {
+      region: "de", checkKey: "discover:de:page:0", fetchedAt, confirmedIds,
+      offers: [], unconfirmedIds: [], rawResponses: [], bodyHash: "listing",
+    });
+    const store = async (at: number) => (await operatorStoreStatus(env, at)).stores.find((row) => row.store === "discover");
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO store_canary (store, last_run_at, last_pass_at, enabled_at) VALUES ('discover', ?1, ?1, ?1)").bind(detailAt),
+      env.DB.prepare(`INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since, read_at)
+                      VALUES ('discover', 'de', ?1, 'signal', ?2, ?2)`).bind(offer.productId, detailAt),
+    ]);
+    try {
+      await applyOffers(env, discoverAdapter, {
+        region: "de", checkKey: "discover:de:product:mad-metal", recordCheck: false, fetchedAt: detailAt,
+        offers: [offer], unconfirmedIds: [], rawResponses: [], bodyHash: "detail",
+      });
+      await check(checkedAt - 1, []);
+      expect(await store(now)).toMatchObject({ price_freshness: "stale" });
+
+      await check(checkedAt, [offer.productId]);
+      const prices = await readCurrentPrices(env, discoverAdapter, [offer.productId], ["de"], now, false, undefined, false);
+      expect(prices.get(offer.productId)?.[0]).toMatchObject({ status: "priced", checkedAt: new Date(checkedAt).toISOString() });
+      expect(await store(checkedAt + DAY_MS - 1)).toMatchObject({ price_freshness: "fresh" });
+      await snapshotPriceFreshness(env, checkedAt + DAY_MS - 1);
+      expect((await cachedPriceHealth(env, checkedAt + DAY_MS - 1)).discover.price_freshness).toBe("fresh");
+      expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "stale" });
+      await snapshotPriceFreshness(env, checkedAt + DAY_MS);
+      expect((await cachedPriceHealth(env, checkedAt + DAY_MS - 1 + PRICE_HEALTH_TTL_MS)).discover.price_freshness).toBe("stale");
+
+      await env.DB.prepare("UPDATE listing_signal SET read_at = ?1 WHERE store = 'discover'").bind(checkedAt + DAY_MS).run();
+      expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "fresh" });
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_check WHERE store = 'discover'"),
+        env.DB.prepare("DELETE FROM price_current WHERE store = 'discover'"),
+        env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'discover'"),
+        env.DB.prepare("DELETE FROM listing_signal WHERE store = 'discover'"),
+        env.DB.prepare("DELETE FROM store_canary WHERE store = 'discover'"),
+      ]);
+      await env.DATA.delete("store-health/price-freshness.json");
+    }
   });
 
   it("lists every adapter for operators and computes today's refresh success rate without seed work", async () => {

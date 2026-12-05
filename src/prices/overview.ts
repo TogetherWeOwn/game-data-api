@@ -37,22 +37,24 @@ interface HealthRow {
   blocked_until: number | null;
 }
 
-const stores = Object.values(ADAPTERS);
-const signalOnly = JSON.stringify(stores.filter((adapter) =>
+const stores = JSON.stringify(Object.keys(ADAPTERS));
+const signalOnly = JSON.stringify(Object.values(ADAPTERS).filter((adapter) =>
   adapter.mode === "listing" && adapter.listingIsSignalOnly === true,
-).map((adapter) => adapter.store));
-const storesWithChecks = JSON.stringify(stores.filter((adapter) =>
-  adapter.mode !== "listing" || adapter.listingIsSignalOnly !== true,
 ).map((adapter) => adapter.store));
 
 /**
- * A fresh price can be unchanged. Empty listing pages, unpriced offers and index-only
- * signals cannot satisfy freshness. Stop at the first qualifying confirmation per store.
+ * Count a direct product read or a check that confirmed a current price. A signal listing
+ * records a confirmation only when it matches the signal already validated by a product read.
  */
 function storesWithFreshPrices(db: D1Database, cutoff: number): D1PreparedStatement {
   return db.prepare(
     `SELECT value AS store FROM json_each(?1) AS stores
-     WHERE EXISTS (
+     WHERE (stores.value IN (SELECT value FROM json_each(?2)) AND EXISTS (
+       SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
+       WHERE signal.store = stores.value AND signal.read_at > ?3
+         AND current.store = signal.store AND current.region = signal.region
+         AND current.product_id = signal.product_id AND current.status = 'priced'
+     )) OR EXISTS (
        SELECT 1 FROM price_check AS checks
        WHERE checks.store = stores.value AND checks.last_success_at > ?3 AND checks.confirmed_count > 0
          AND EXISTS (
@@ -61,16 +63,8 @@ function storesWithFreshPrices(db: D1Database, cutoff: number): D1PreparedStatem
            WHERE confirmed.value > ?3 AND current.store = checks.store AND current.region = checks.region
              AND current.product_id = confirmed.key AND current.status = 'priced'
          )
-     )
-     UNION ALL
-     SELECT value AS store FROM json_each(?2) AS stores
-     WHERE EXISTS (
-       SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
-       WHERE signal.store = stores.value AND signal.read_at > ?3
-         AND current.store = signal.store AND current.region = signal.region
-         AND current.product_id = signal.product_id AND current.status = 'priced'
      )`,
-  ).bind(storesWithChecks, signalOnly, cutoff);
+  ).bind(stores, signalOnly, cutoff);
 }
 
 interface PriceSnapshot {
