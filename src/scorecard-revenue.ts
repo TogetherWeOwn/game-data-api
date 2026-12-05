@@ -101,9 +101,12 @@ export async function stripeRevenue(env: WorkerEnv) {
         for (;;) {
           if (++pages > MAX_PAGES_PER_PLAN) throw new Error("Subscription page budget exhausted");
           const response = await stripeHttp.fetch(`https://api.stripe.com/v1/subscriptions?${query}`, {
-            headers, signal, redirect: "error",
+            headers, signal, redirect: "manual",
           });
-          if (!response.ok) throw new Error("Stripe subscriptions unavailable");
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error("Stripe subscriptions unavailable");
+          }
           const page = pageSchema.parse(await response.json());
           for (const sub of page.data) {
             if (sub.livemode !== (mode === "live") || seen.has(sub.id)) throw new Error("Unexpected subscription");

@@ -55,6 +55,7 @@ it("reconciles Stripe fixtures and reports a weekly cohort and dated cost window
     expect(url.origin + url.pathname).toBe("https://api.stripe.com/v1/subscriptions");
     expect(url.searchParams.get("limit")).toBe("100");
     expect(init?.method ?? "GET").toBe("GET");
+    expect(init?.redirect).toBe("manual");
     expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${env.STRIPE_SECRET_KEY}`);
     if (id === price("starter") && !url.searchParams.has("starting_after")) {
       return page([
@@ -115,7 +116,7 @@ it("requires the existing operator token before reading Stripe", async () => {
   expect(stripe).not.toHaveBeenCalled();
 });
 
-it.each(["wrong mode", "failed page", "repeated page", "truncated items", "non-USD"])("marks the whole Stripe total unavailable for %s", async (failure) => {
+it.each(["wrong mode", "redirect", "failed page", "repeated page", "truncated items", "non-USD"])("marks the whole Stripe total unavailable for %s", async (failure) => {
   stripeHttp.fetch = async (input) => {
     const url = new URL(String(input));
     const id = url.searchParams.get("price")!;
@@ -123,6 +124,7 @@ it.each(["wrong mode", "failed page", "repeated page", "truncated items", "non-U
     const subscription = sub("failure", id, 2_900);
     switch (failure) {
       case "wrong mode": return page([{ ...subscription, livemode: true }]);
+      case "redirect": return Response.redirect("https://redirect.invalid/");
       case "repeated page": return page([subscription], true);
       case "truncated items": return page([{ ...subscription, items: { ...subscription.items, has_more: true } }]);
       case "non-USD": return page([{ ...subscription, currency: "eur" }]);

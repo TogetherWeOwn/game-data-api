@@ -1,5 +1,5 @@
 import { IGDB_URL } from "./attribution";
-import { PROVIDERS } from "./model";
+import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS, PROVIDERS } from "./model";
 
 const text = { type: "string" };
 const names = { type: "array", items: text };
@@ -23,7 +23,7 @@ const credit = {
   required: ["label", "url"],
   properties: { label: text, url: { type: "string", format: "uri" } },
 };
-const game = {
+const mapping = {
   type: "object",
   required: ["id", "slug", "external_ids"],
   properties: {
@@ -34,6 +34,12 @@ const game = {
       type: "object", propertyNames: { enum: PROVIDERS }, additionalProperties: names,
       description: "Cross-store identifier mapping. The optional igdb key is an identifier reference only.",
     },
+  },
+};
+const game = {
+  ...mapping,
+  properties: {
+    ...mapping.properties,
     attribution: { ...igdbAttributionRef, "x-internal": true, description: "Present in the entitled display view when the game has IGDB data." },
     display: {
       "x-internal": true,
@@ -57,6 +63,12 @@ const game = {
       },
     },
   },
+};
+
+const storeId = {
+  type: "object",
+  required: ["provider", "external_id"],
+  properties: { provider: { type: "string", enum: PROVIDERS.filter((provider) => provider !== "igdb") }, external_id: text },
 };
 
 const pathParam = (name: string, schema: object = text) => ({ name, in: "path", required: true, schema });
@@ -102,6 +114,35 @@ export function catalogOpenApiPaths(keyOp: KeyOperation) {
       }),
     },
     "/v1/games/{id}": lookup("Find a game by catalog ID", [pathParam("id", { type: "string", format: "uuid" })]),
+    "/v1/games/mappings": {
+      post: keyOp("Resolve a batch of store product IDs to game mappings", {
+        type: "object", required: ["items"],
+        properties: {
+          items: {
+            type: "array", minItems: 1, maxItems: MAX_MAPPING_BATCH_IDS,
+            description: "One item per submitted ID, in input order, including duplicates. Hits use the current canonical game.",
+            items: {
+              ...storeId,
+              required: [...storeId.required, "mapping"],
+              properties: {
+                ...storeId.properties,
+                mapping: { oneOf: [mapping, { type: "null" }], description: "Null when the product has no mapping." },
+                error: { type: "string", const: "game_not_found", description: "Present when mapping is null." },
+              },
+            },
+          },
+        },
+      }, {
+        description: `One metered request on any plan. Submit store IDs only. The JSON body may be up to ${MAX_MAPPING_BATCH_BYTES} bytes. Credit identifiers to IGDB.com when a mapping includes an IGDB reference.`,
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: {
+            type: "object", required: ["ids"],
+            properties: { ids: { type: "array", minItems: 1, maxItems: MAX_MAPPING_BATCH_IDS, items: storeId } },
+          } } },
+        },
+      }),
+    },
     "/v1/games/slug/{slug}": lookup("Find a game by slug", [pathParam("slug")], true),
     "/v1/games/external/{provider}/{externalId}": lookup("Find a game by store or IGDB ID", [
       { ...pathParam("provider", { type: "string", enum: PROVIDERS, "x-internal-enum": ["igdb"] }), description: "Direct lookup by IGDB ID requires the display entitlement." },

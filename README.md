@@ -51,6 +51,7 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 |---|---|
 | `GET /v1/prices/steam/{appid}[?region=us]` | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount. |
 | `GET /v1/prices/steam/{appid}/history?region=us` | Recorded public price changes, newest first, up to the plan's history depth. Pass `next` as `before` until `next` is null. |
+| `GET /v1/prices/sale-calendar?region=us&store=steam` | Starter+. Official Steamworks seasonal sales with UTC windows, event IDs, states and source links. |
 | `GET /v1/prices/{store}/{productId}/lows?region=us` | Paid. All-time, rolling 90-day and store sale-event lows per currency. |
 | `GET /v1/games/{id}/prices/lows?region=us` | Paid. The same lows for all mapped store products and the best across stores in each currency. |
 | `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
@@ -62,7 +63,9 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 
 Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all recorded public changes on Business. History excludes affiliate feeds and returns an empty page when a tracked product has no public changes in the plan window. The same depth applies in MCP.
 
-Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started calendar event per store by default. Pass its event ID with `event` to select an earlier event. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
+Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started sale per store and region by default. Pass an active or historical calendar ID with `event` to select that sale. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
+
+The sale calendar requires a region and accepts optional `store`, `state`, `from` and `to` filters. Events overlap a UTC date range starting 90 days ago by default and spanning at most 366 days. Narrow the date range or filters when `truncated` is true. An event with `region: null` applies to every region supported by its store. Its state is `upcoming` before the opening instant, `active` from opening until close, `historical` from close onward, or `cancelled` if withdrawn. A sale window describes store timing. The lows routes report only tracked observations in the requested region and currency.
 
 For cross-store prices, resolve a catalog ID with one of the catalog routes below.
 
@@ -142,7 +145,10 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
 | `GET /v1/games/external/{provider}/{externalId}` | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
+| `POST /v1/games/mappings` | Resolve 1–100 store product IDs across providers in one metered request on any plan. |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
+
+Send `{"ids":[{"provider":"steam","external_id":"620"},{"provider":"gog","external_id":"1207658691"}]}`. The response has an `items` array in submission order, including duplicates. Each item echoes the submitted `provider` and `external_id` and supplies the same canonical `mapping` as single-ID lookup. An unmapped product has `mapping: null` and `error: "game_not_found"`. Invalid input, including a submitted `igdb` provider, returns HTTP 400.
 
 Each provider maps to an array of strings so a game can have several app or product IDs. Stores IGDB has no IDs for link their products from their own listings: an ID the store lists (Steam app ID, IGDB ID) decides; otherwise the title, then the title without marks and store tags, then without its edition (an edition maps to its game; add-ons never do). When several games share the name, only one on the store's platform is taken; anything still ambiguous is left unmapped and listed for review. Each hour, while undecided review rows exist, a queue job asks a Workers AI decision model (Clef, at most 40 rows per run) to pick among a row's candidates; a pick with probability of at least 0.9 is applied, everything else stays on the review list. A decision is dropped when the product's title or candidates change. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
 

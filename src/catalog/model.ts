@@ -1,4 +1,7 @@
 export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve", "gamesporium", "zoom", "fireflower", "playsum", "rockstar", "zapagames", "ubisoft", "ea", "battlenet"] as const;
+export const MAX_MAPPING_BATCH_IDS = 100;
+// Fits 100 maximum-length store IDs even when astral characters are escaped as surrogate pairs.
+export const MAX_MAPPING_BATCH_BYTES = 320 * 1024;
 /** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
 export const STORE_LINKED_PROVIDERS = ["humble", "fanatical", "allyouplay", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg"] as const;
 export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
@@ -46,23 +49,37 @@ export interface IgdbGame {
     igdb_game_url?: string;
   };
   external_ids: ExternalId[];
+  app_store_ids?: string[];
 }
 
 export function isProvider(value: string): value is Provider {
   return PROVIDERS.some((provider) => provider === value);
 }
 
-export function normalizeExternalId(provider: Provider, value: unknown): string | null {
+export function normalizeNumericExternalId(value: unknown): string | null {
   const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
   if (typeof id !== "string") return null;
   const trimmed = id.trim();
-  if (provider === "igdb" || provider === "steam" || provider === "gog") {
-    return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
-  }
+  return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
+}
+
+export function normalizeExternalId(provider: Provider, value: unknown): string | null {
+  if (provider === "igdb" || provider === "steam" || provider === "gog") return normalizeNumericExternalId(value);
+  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
   // Shopify handles keep the title's symbols ("darkest-dungeon®-the-crimson-court") and run to
   // 255 characters: the same rule as GAMESPORIUM_PRODUCT_ID, so every priced product can link.
   if (provider === "gamesporium") return /^[^\s/?#%]{1,255}$/u.test(trimmed) ? trimmed : null;
   return /^[\w][\w.:/-]{0,199}$/.test(trimmed) ? trimmed : null;
+}
+
+/** App Store pages identify the exact app, including separate Arcade and Mac editions. */
+export function appStoreIdFromUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const url = URL.parse(value);
+  if (url?.protocol !== "https:" || !["apps.apple.com", "itunes.apple.com"].includes(url.hostname)) return null;
+  return /^\/(?:[a-z]{2}\/)?app\/(?:[^/]+\/)?id([1-9][0-9]{0,20})\/?$/.exec(url.pathname)?.[1] ?? null;
 }
 
 export function externalKey(id: ExternalId): string {
