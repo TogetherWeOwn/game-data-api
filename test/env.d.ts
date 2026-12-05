@@ -6,6 +6,7 @@ declare global {
     interface Env extends WorkerEnv {
       TEST_MIGRATIONS: D1Migration[];
       UNMIGRATED_DB: D1Database;
+      STEAM_OPENING_REPLAY: string;
     }
 
     interface GlobalProps {
