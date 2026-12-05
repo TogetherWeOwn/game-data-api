@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, expect, it } from "vitest";
 import { DAY_MS, HOUR_MS, stateKey } from "../../src/prices/engine";
 import { dueListingMessages, refreshListingEntry, runCanary, type EntryFetcher } from "../../src/prices/listing";
 import { readCurrentPrices } from "../../src/prices/read";
+import { runScheduler } from "../../src/prices/scheduler";
 import type { PriceGogHotMessage, PriceListingMessage } from "../../src/prices/types";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../../src/stores/gog/adapter";
 import { planGogPilot, refreshGogHot } from "../../src/stores/gog/pilot";
@@ -86,11 +87,11 @@ async function plan(hour: number, day: string | undefined = pilotEnv().GOG_US_HO
 
 async function loadSweep() {
   const message: PriceListingMessage = {
-    kind: "price.listing", store: "gog", region: "us", sweep: "full", first: true, sweepAt: at(6),
+    kind: "price.listing", store: "gog", region: "us", sweep: "full", first: true, sweepAt: at(7),
     entry: { key: gogListingKey(US, "game", 1), url: gogListingUrl(US, "game", 1) },
   };
   const queue = { sendBatch: async () => {} } as unknown as Queue;
-  await refreshListingEntry({ ...env, REFRESH_QUEUE: queue }, gogAdapter, message, async () => json(catalog), () => at(6));
+  await refreshListingEntry({ ...env, REFRESH_QUEUE: queue }, gogAdapter, message, async () => json(catalog), () => at(7));
   const saleEndsAt = at(25);
   await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1, state_key = ?2 WHERE store = 'gog' AND product_id = ?3")
     .bind(saleEndsAt, stateKey({
@@ -100,15 +101,21 @@ async function loadSweep() {
     const page = index + 2;
     const first = (page - 1) * 100;
     const count = Math.min(100, TOTAL - first);
-    const confirmed = Object.fromEntries(Array.from({ length: count }, (_, offset) => [PRODUCT_ID + first + offset, at(6)]));
+    const confirmed = Object.fromEntries(Array.from({ length: count }, (_, offset) => [PRODUCT_ID + first + offset, at(7)]));
     return env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
-      VALUES ('gog', 'us', ?1, ?2, ?2, ?3, ?4)`).bind(gogListingKey(US, "game", page), at(6), JSON.stringify(confirmed), count);
+      VALUES ('gog', 'us', ?1, ?2, ?2, ?3, ?4)`).bind(gogListingKey(US, "game", page), at(7), JSON.stringify(confirmed), count);
   }));
+}
+
+async function proveMorningCoverage() {
+  await loadSweep();
+  const morning = (await plan(8)).find((message) => message.kind === "price.gog-hot")!;
+  expect(await refreshGogHot(pilotEnv(), morning, officialFeed().fetcher, () => at(8) + 1)).toMatchObject({ result: "confirmed" });
 }
 
 async function replacement(): Promise<PriceGogHotMessage> {
   await warmup();
-  await loadSweep();
+  await proveMorningCoverage();
   const job = (await plan(12)).find((message) => message.kind === "price.gog-hot");
   expect(job).toMatchObject({ replacesSweep: true });
   return job!;
@@ -134,24 +141,77 @@ it("replaces only the noon US game sweep and budgets at least 15% fewer fixture 
     const listings = messages.filter((message) => message.kind === "price.listing");
     const hot = messages.find((message) => message.kind === "price.gog-hot");
     if (hot) hotHours.push(hour);
-    if (listings.some(({ entry }) => entry.key === "gog:us:game:1")) fullHours.push(hour);
+    const gameListing = listings.find(({ entry }) => entry.key === "gog:us:game:1");
+    if (gameListing) fullHours.push(Math.floor((gameListing.sweepAt - DAY) / HOUR_MS));
     if (hour % 6 === 0) {
       expect(listings.filter(({ entry }) => /^gog:us:(dlc|pack):1$/.test(entry.key))).toHaveLength(2);
       expect(listings.filter(({ region }) => region !== "us")).toHaveLength(15);
     }
     canaryCalls += 2 * messages.filter((message) => message.kind === "price.canary").length;
-    // Let the scheduler see proof of the successful noon replacement on subsequent ticks.
-    if (hot?.replacesSweep) {
-      await loadSweep();
+    if (hour === 7) await loadSweep();
+    if (hot && (hour === 8 || hot.replacesSweep)) {
       expect(await refreshGogHot(pilotEnv(), hot, officialFeed().fetcher, () => at(hour) + 1)).toMatchObject({ result: "confirmed" });
     }
   }
-  expect(fullHours).toEqual([0, 6, 18]);
+  expect(fullHours).toEqual([0, 7, 18]);
   expect(hotHours).toEqual([0, 4, 8, 12, 16, 20]);
-  expect(Math.max(fullHours[1] - fullHours[0], fullHours[2] - fullHours[1], 24 - fullHours[2])).toBe(12);
+  expect(Math.max(fullHours[1] - fullHours[0], fullHours[2] - fullHours[1], 24 - fullHours[2])).toBe(11);
   const baseline = 4 * PAGES + 8;
   const boundedPilot = fullHours.length * PAGES + canaryCalls + hotHours.length * 2 + warmupCalls - 2;
   expect((baseline - boundedPilot) / baseline).toBeGreaterThanOrEqual(0.15);
+});
+
+it("delays only the eligible morning US game message at the queue boundary", async () => {
+  await warmup();
+  const sent: { body: PriceListingMessage; delaySeconds?: number }[] = [];
+  const queue = {
+    sendBatch: async (batch: typeof sent) => { sent.push(...batch.filter(({ body }) => body.kind === "price.listing" && body.store === "gog")); },
+  } as unknown as Queue;
+  await runScheduler({ ...pilotEnv(), REFRESH_QUEUE: queue }, at(6));
+  expect(sent).toHaveLength(18);
+  expect(sent.filter(({ delaySeconds }) => delaySeconds !== undefined)).toEqual([
+    expect.objectContaining({ body: expect.objectContaining({ entry: expect.objectContaining({ key: "gog:us:game:1" }), sweepAt: at(7) }), delaySeconds: 3600 }),
+  ]);
+});
+
+it("releases the noon replacement on queue send failure so the slot can be retried", async () => {
+  await warmup();
+  await proveMorningCoverage();
+  const queue = {
+    sendBatch: async (batch: { body: { kind: string } }[]) => {
+      if (batch.some(({ body }) => body.kind === "price.gog-hot")) throw new Error("queue down");
+    },
+  } as unknown as Queue;
+  await expect(runScheduler({ ...pilotEnv(), REFRESH_QUEUE: queue }, at(12))).rejects.toThrow(/gog/);
+  expect(await env.DB.prepare("SELECT name FROM job_lease WHERE name = ?").bind(`gog:pilot:replaced:${DAY}`).first()).toBeNull();
+  expect(await plan(12)).toContainEqual(expect.objectContaining({ kind: "price.gog-hot", replacesSweep: true }));
+});
+
+it("keeps the normal noon sweep if the 08:07 read found a missing morning page", async () => {
+  await warmup();
+  await loadSweep();
+  await env.DB.prepare("DELETE FROM price_check WHERE check_key = 'gog:us:game:2'").run();
+  const morning = (await plan(8)).find((message) => message.kind === "price.gog-hot")!;
+  expect(await refreshGogHot(pilotEnv(), morning, officialFeed().fetcher, () => at(8) + 1))
+    .toMatchObject({ signal: "gog pilot: incomplete preceding sweep", storeCalls: 1 });
+  const noon = await plan(12);
+  expect(noon).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
+  expect(noon.some(({ kind }) => kind === "price.gog-hot")).toBe(false);
+});
+
+it("leaves a late warm-up pass unrecorded and keeps the normal sweep", async () => {
+  await warmup(-1);
+  const before = await env.DB.prepare("SELECT * FROM store_canary WHERE store = 'gog'").first();
+  const official = officialFeed();
+  let now = at(-1);
+  const result = await runCanary(pilotEnv(), gogAdapter, { kind: "price.canary", store: "gog", scheduledAt: now }, async (entry) => {
+    const response = await official.fetcher(entry);
+    if (official.calls.length === 2) now = DAY;
+    return response;
+  }, () => now);
+  expect(result).toMatchObject({ passed: false, failures: ["stale_slot"], storeCalls: 2 });
+  expect(await env.DB.prepare("SELECT * FROM store_canary WHERE store = 'gog'").first()).toEqual(before);
+  expect(await plan(12)).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
 });
 
 it("confirms unchanged tracked quotes without changing prices, sale ends, snapshots, or provenance", async () => {
@@ -187,6 +247,7 @@ it.each(["mismatch", "missing", "currency", "duplicate", "block"] as const)("rec
 
 it("keeps full coverage when an official sale overlaps the day", async () => {
   await warmup();
+  await proveMorningCoverage();
   await env.DB.prepare("INSERT INTO price_sale_event (id, store, starts_at, ends_at) VALUES ('gog-event-fixture', 'gog', ?1, ?2)")
     .bind(at(13), DAY + DAY_MS).run();
   expect(await plan(12)).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
@@ -200,6 +261,7 @@ it("keeps the US pilot eligible during cancelled and other-region events", async
     env.DB.prepare("INSERT INTO price_sale_event (id, store, starts_at, ends_at, cancelled_at) VALUES ('gog-cancelled', 'gog', ?1, ?2, ?3)")
       .bind(at(13), DAY + DAY_MS, at(7)),
   ]);
+  await proveMorningCoverage();
   expect(await plan(12)).toContainEqual(expect.objectContaining({ kind: "price.gog-hot", replacesSweep: true }));
 });
 

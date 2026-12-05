@@ -270,7 +270,12 @@ async function scheduleStore(
 
   try {
     for (const batch of queueBatches(outgoing)) {
-      await env.REFRESH_QUEUE.sendBatch(batch.map((body) => ({ body, contentType: "json" })));
+      await env.REFRESH_QUEUE.sendBatch(batch.map((body) => {
+        if (body.kind === "price.listing" && body.sweepAt > now) {
+          return { body, contentType: "json", delaySeconds: Math.ceil((body.sweepAt - now) / 1000) };
+        }
+        return { body, contentType: "json" };
+      }));
     }
   } catch (error) {
     // Unsent canary and sweep work must not stay leased for a whole period.

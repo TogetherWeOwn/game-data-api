@@ -937,8 +937,9 @@ async function probeAndRecord(
   }
   const at = now();
   const slot = Math.floor(message.scheduledAt / HOUR_MS);
-  if (pilotDay !== null && Math.floor(at / HOUR_MS) !== slot) {
-    failures.push("stale_slot");
+  // A late pass cannot qualify the pilot. Preserve genuine failures and block back-off.
+  if (pilotDay !== null && Math.floor(at / HOUR_MS) !== slot && failures.length === 0) {
+    return { passed: false, failures: ["stale_slot"], storeCalls, productsChecked, enabledAt: previous?.enabled_at ?? null };
   }
   const passed = failures.length === 0;
   const failure = passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000);
