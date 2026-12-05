@@ -9,7 +9,7 @@ import { recoverNewsWebhooks } from "./news-webhooks/outbox";
 import { escalateTakedowns } from "./news/takedowns";
 import { escalatePublisherTakedowns } from "./news/publisher-takedowns";
 import { scheduleGlobal } from "./global/schedule";
-import { isHalfHourSample, observeSaleWindows } from "./prices/observed-sale";
+import { D1_LOAD_WINDOW_MS, isHalfHourSample, observeSaleWindows, PACE_AFTER_ROWS } from "./prices/observed-sale";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { scheduleStagingPrices } from "./prices/staging";
@@ -53,9 +53,12 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
     ["signup_opening_tracking", () => markOpeningSignupTracking(env.DB, Date.now())],
     ...(!sample ? [["map_decisions", () => scheduleMapDecisions(env)]] as const : []),
-    // The paged coverage scan reads ~1M rows; with the store-wide reads of sale_windows it overloads D1.
+    // The paged coverage scan reads ~1M rows; inside D1's ten-second load window of the store-wide reads
+    // of sale_windows (or of their failure) it overloads D1. Both wait out sale_windows; the scan then
+    // waits out the window too, unless sale_windows read too little to matter.
     ["mapping_status", async () => {
-      await saleWindows.catch(() => undefined);
+      const observed = await saleWindows.catch(() => undefined);
+      if (observed === undefined || observed.d1_rows_read >= PACE_AFTER_ROWS) await new Promise((resolve) => setTimeout(resolve, D1_LOAD_WINDOW_MS));
       return snapshotMappingStatus(env, scheduledTime);
     }],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],

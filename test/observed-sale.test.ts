@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingWork, refreshListingEntry, releaseLeases } from "../src/prices/listing";
 import {
@@ -282,6 +282,83 @@ describe("observed sale cron", () => {
       { store: "dreamgame", sampled_at: T0 + HOUR_MS + 28 * 60_000 },
       { store: "nuuvem", sampled_at: T0 + HOUR_MS + 28 * 60_000 },
     ]);
+  });
+});
+
+/** D1 whose store-wide count reads fail as overloaded `overloaded` times, then report `rowsRead` rows read. */
+function strainedDb(overloaded: number, rowsRead = 0) {
+  const state = { attempts: 0, left: overloaded };
+  const db = {
+    batch: (statements: D1PreparedStatement[]) => env.DB.batch(statements),
+    prepare: (sql: string) => {
+      const statement = env.DB.prepare(sql);
+      if (!sql.includes("COUNT(*) AS priced")) return statement;
+      return { bind: (...values: unknown[]) => ({ all: async () => {
+        state.attempts += 1;
+        if (state.left-- > 0) throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+        const result = await statement.bind(...values).all();
+        return { ...result, meta: { ...result.meta, rows_read: rowsRead } };
+      } }) };
+    },
+  } as unknown as Parameters<typeof observeSaleWindows>[0];
+  return { db, state };
+}
+
+describe("observed sale D1 pacing", () => {
+  const stores = () => Object.keys(replays).length;
+  const seed = async () => {
+    await sweep(replays.direct, replays.direct.usual, T0);
+    await sweep(replays.home_line, replays.home_line.usual, T0);
+  };
+
+  it("retries an overloaded store read after the wait, then samples as usual", async () => {
+    await seed();
+    const { db, state } = strainedDb(2);
+    const waits = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const summary = await observeSaleWindows(db, T0, { pauseMs: 0, retryWaitMs: 7 });
+      expect(summary.sampled).toBeGreaterThanOrEqual(stores());
+      expect(state.attempts).toBeGreaterThanOrEqual(2 + stores());
+      expect(waits.mock.calls.filter(([, ms]) => ms === 7)).toHaveLength(2);
+    } finally {
+      waits.mockRestore();
+    }
+  });
+
+  it("rejects once an overload outlasts the retries, and writes nothing", async () => {
+    await seed();
+    const { db, state } = strainedDb(10);
+    await expect(observeSaleWindows(db, T0, { pauseMs: 0, retryWaitMs: 0 })).rejects.toThrow(/overloaded/);
+    expect(state.attempts).toBe(3);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM store_discount_sample").first<{ n: number }>())?.n).toBe(0);
+  });
+
+  it("surfaces other D1 errors at once", async () => {
+    await seed();
+    const { db, state } = strainedDb(0);
+    const failing = { ...db, prepare: (sql: string) => {
+      if (sql.includes("COUNT(*) AS priced")) { state.attempts += 1; throw new Error("D1_ERROR: no such table: price_current"); }
+      return db.prepare(sql);
+    } } as typeof db;
+    await expect(observeSaleWindows(failing, T0, { pauseMs: 0, retryWaitMs: 0 })).rejects.toThrow(/no such table/);
+    expect(state.attempts).toBe(1);
+  });
+
+  it("pauses after a heavy store read and not after a light one", async () => {
+    await seed();
+    const pauses = async (rowsRead: number) => {
+      const { db } = strainedDb(0, rowsRead);
+      const waits = vi.spyOn(globalThis, "setTimeout");
+      try {
+        await observeSaleWindows(db, T0 + (rowsRead + 1) * HOUR_MS, { pauseMs: 9, retryWaitMs: 0 });
+        return waits.mock.calls.filter(([, ms]) => ms === 9).length;
+      } finally {
+        waits.mockRestore();
+      }
+    };
+    expect(await pauses(10)).toBe(0);
+    // The first store is read without a pause; every later one follows a heavy read.
+    expect(await pauses(5_000)).toBeGreaterThanOrEqual(1);
   });
 });
 

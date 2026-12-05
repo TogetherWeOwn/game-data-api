@@ -35,19 +35,26 @@ const KEEP_MS = BASELINE_MS + DAY_MS;
  */
 export const STORE_READ_PAUSE_MS = 250;
 export const PACE_AFTER_ROWS = 1_000;
-/** One retry of a read D1 turned away as overloaded, after this wait. */
-export const OVERLOAD_RETRY_WAIT_MS = 2_000;
+/** The window D1 measures load over: the coverage scan starts this long after a heavy sale-window read. */
+export const D1_LOAD_WINDOW_MS = 10_000;
+/**
+ * D1 measures load over a rolling ten-second window, so a read it turned away as overloaded is
+ * retried after this wait, at most OVERLOAD_RETRIES times.
+ */
+export const OVERLOAD_RETRY_WAIT_MS = 10_000;
+export const OVERLOAD_RETRIES = 2;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Runs a read, and once more after `waitMs` if D1 reports it overloaded. Other errors surface at once. */
+/** Runs a read, and again after `waitMs` (up to OVERLOAD_RETRIES times) while D1 reports it overloaded. Other errors surface at once. */
 async function retryOverloaded<T>(read: () => Promise<T>, waitMs: number): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    if (!isD1BusyError(error)) throw error;
-    await sleep(waitMs);
-    return read();
+  for (let retried = 0; ; retried += 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (retried >= OVERLOAD_RETRIES || !isD1BusyError(error)) throw error;
+      await sleep(waitMs);
+    }
   }
 }
 
@@ -147,8 +154,8 @@ export function elevatedSince(samples: readonly Sample[], now: number): number |
  * The half-hour sample (`confirmOnly`) reads prices only for stores with an elevated last sample
  * or an open window. Each store is its own small statement, so no single read holds the database
  * for a whole-table scan. Idempotent per `now`: a retried cron finds its own sample and changes
- * nothing. Each heavy store read is followed by a `pauseMs` pause, and each is retried once after `retryWaitMs` when
- * D1 reports itself overloaded; any other error, or a second overload, rejects the job.
+ * nothing. Each heavy store read is followed by a `pauseMs` pause, and each is retried up to OVERLOAD_RETRIES times, `retryWaitMs` apart,
+ * while D1 reports itself overloaded; any other error, or an overload that outlasts the retries, rejects the job.
  */
 export async function observeSaleWindows(
   db: D1Reader, now: number,
