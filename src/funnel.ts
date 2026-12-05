@@ -42,7 +42,12 @@ export async function signupFunnel(db: D1Database) {
        FROM signup_funnel_days d LEFT JOIN accounts a ON a.funnel_day = d.day
        WHERE d.day >= date('now', '-89 days') GROUP BY d.day ORDER BY d.day DESC`,
   ).all<Cohort>();
-  return { windowDays: 90, cohort: "signup link creation day (UTC)", data: results };
+  const upgrades = await db.prepare(
+    `SELECT period, plan, threshold, count(*) AS nudgesShown, count(checkout_ref) AS checkoutStarted, sum(paid) AS paid
+       FROM quota_upgrade_funnel WHERE period >= strftime('%Y-%m', 'now', '-89 days')
+       GROUP BY period, plan, threshold ORDER BY period DESC, plan, threshold`,
+  ).all<{ period: string; plan: string; threshold: number; nudgesShown: number; checkoutStarted: number; paid: number }>();
+  return { windowDays: 90, cohort: "signup link creation day (UTC)", data: results, quotaUpgrades: upgrades.results };
 }
 
 export const funnelRoute: Route = {

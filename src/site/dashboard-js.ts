@@ -1,9 +1,12 @@
+import { PLANS } from "../plans";
+
 /**
  * Dashboard script, served as /assets/dashboard.js (CSP: script-src 'self'). It calls the
  * public API with the customer's own key, kept in sessionStorage for this tab only. All
  * output goes through textContent; nothing is parsed as HTML.
  */
 export const DASHBOARD_JS = `const STORE = "gda.key";
+const PLAN_NAMES = ${JSON.stringify({ starter: PLANS.starter.name, pro: PLANS.pro.name })};
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
 // Bumped on sign-out and key change; responses for an older key are dropped.
@@ -86,6 +89,24 @@ async function load() {
     ["Remaining", number.format(usage.quota.remaining)],
     ["Resets", new Date(usage.quota.resetsAt).toLocaleString()],
   ]);
+  const upgrade = usage.upgrade;
+  $("limit-upgrade").hidden = !upgrade;
+  $("plan-upgrade").hidden = !upgrade || upgrade.action === "checkout";
+  if (upgrade) {
+    const name = PLAN_NAMES[upgrade.nextPlan];
+    $("limit-upgrade-message").textContent = upgrade.threshold === 100
+      ? "You've reached this month's request quota."
+      : "You've used at least 80% of this month's request quota.";
+    $("limit-upgrade-link").href = upgrade.url;
+    $("limit-upgrade-link").textContent = "See " + name + " pricing";
+    const action = $("plan-upgrade-link");
+    action.href = upgrade.action === "subscription" ? "/dashboard/billing?upgrade=pro" : "/contact";
+    action.textContent = upgrade.action === "subscription" ? "Review Pro upgrade" : "Contact us about " + name;
+  }
+  for (const choice of document.querySelectorAll("[data-checkout]")) {
+    choice.hidden = usage.plan === "starter" && choice.dataset.checkout === "starter";
+  }
+  const offer = $("upgrade-offer");
   const [{ account, keyId }, keys] = await Promise.all([api("GET", "/v1/account"), api("GET", "/v1/keys")]);
   fill($("account"), [
     ["Account ID", account.id],
@@ -94,11 +115,9 @@ async function load() {
     ["Status", account.status],
     ["Data rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
   ]);
-  const subscribed = account.billing.subscriptionActive || account.plan !== "free";
-  const offer = $("upgrade-offer");
-  if (offer) offer.hidden = subscribed;
-  $("limit-upgrade").hidden = subscribed || !offer || usage.plan !== "free" || usage.quota.remaining > 0;
-  $("plan-manage").hidden = !subscribed;
+  const canCheckout = !account.billing.subscriptionActive && (account.plan === "free" || upgrade?.action === "checkout");
+  if (offer) offer.hidden = !canCheckout;
+  $("plan-manage").hidden = canCheckout;
   const rows = keys.data.map((key) => {
     const row = document.createElement("tr");
     const cells = [key.name || "—", key.prefix + "…" + key.last4 + (key.id === keyId ? " (this tab)" : ""), key.status + (key.expiresAt ? " until " + new Date(key.expiresAt).toLocaleString() : ""), new Date(key.createdAt).toLocaleDateString()];
@@ -270,6 +289,7 @@ function signOut() {
   $("new-key-value").textContent = "";
   $("new-key").hidden = true;
   $("limit-upgrade").hidden = true;
+  $("plan-upgrade").hidden = true;
   const offer = $("upgrade-offer");
   if (offer) offer.hidden = true;
   for (const id of ["account", "usage", "keys"]) $(id).replaceChildren();
@@ -332,7 +352,7 @@ function start() {
 `;
 
 /** Confirm-page script: copies the link's token from the URL fragment into the form. */
-export const SIGNUP_JS = `const match = /^#token=((?:acct_[a-z2-7]{16}\\.)?[A-Za-z0-9_-]{43})$/.exec(location.hash);
+export const SIGNUP_JS = `const match = /^#token=((?:acct_[a-z2-7]{16}\\.)?[A-Za-z0-9_-]{43}(?:\\.pro)?)$/.exec(location.hash);
 history.replaceState(null, "", location.pathname);
 if (match) {
   document.getElementById("token").value = match[1];

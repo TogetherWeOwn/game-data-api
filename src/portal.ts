@@ -1,6 +1,6 @@
 import type { AccountRow } from "./accounts";
 import { billingConfig, checkoutEnabled, type BillingConfig } from "./billing";
-import { billingManagementAvailable, issueBillingLink, redeemBillingLink } from "./billing-portal";
+import { billingManagementAvailable, billingUpgradeAvailable, issueBillingLink, redeemBillingLink } from "./billing-portal";
 import type { WorkerEnv } from "./env";
 import { HttpError } from "./http";
 import { isKeyId } from "./keys";
@@ -142,35 +142,39 @@ export function portalRoutes(deps: PortalDeps): Route[] {
     }),
     pageRoute("GET", "/dashboard", async (c) => dashboardPage(checkoutEnabled(billingConfig(c.env)), billingManagementAvailable(c.env))),
     pageRoute("GET", "/dashboard/billing", async (c) =>
-      withNonce((nonce) => billingRequestPage(nonce, billingManagementAvailable(c.env))),
+      withNonce((nonce) => c.url.searchParams.get("upgrade") === "pro"
+        ? billingRequestPage(nonce, billingUpgradeAvailable(c.env), undefined, true)
+        : billingRequestPage(nonce, billingManagementAvailable(c.env))),
     ),
     pageRoute("POST", "/dashboard/billing", async (c) => {
-      if (!billingManagementAvailable(c.env)) return billingRequestPage("", false);
+      if (!billingManagementAvailable(c.env) && !billingUpgradeAvailable(c.env)) return billingRequestPage("", false);
       await gateSignup(c.request, c.env, "billing-request");
       const form = await readForm(c.request);
       checkFormOrigin(c.request, form, c.url.origin);
+      const upgrade = form.get("upgrade") === "pro";
+      if (upgrade ? !billingUpgradeAvailable(c.env) : !billingManagementAvailable(c.env)) return billingRequestPage("", false, undefined, upgrade);
       const email = normalizeEmail(form.get("email"));
-      if (!email) return withNonce((nonce) => billingRequestPage(nonce, true, "Enter a valid email address."));
+      if (!email) return withNonce((nonce) => billingRequestPage(nonce, true, "Enter a valid email address.", upgrade));
       const browser = browserId(c.request);
-      c.ctx.waitUntil(issueBillingLink(c.env, email, browser.id, c.url.origin, Date.now()));
+      c.ctx.waitUntil(issueBillingLink(c.env, email, browser.id, c.url.origin, Date.now(), upgrade));
       const response = billingLinkSentPage(email);
       response.headers.append("Set-Cookie", browser.cookie);
       return response;
     }),
     // Mail scanners can open the landing page without spending the link.
     pageRoute("GET", "/dashboard/billing/verify", async (c) =>
-      billingManagementAvailable(c.env) ? withNonce((nonce) => confirmPage(nonce, true)) : billingRequestPage("", false),
+      (billingManagementAvailable(c.env) || billingUpgradeAvailable(c.env)) ? withNonce((nonce) => confirmPage(nonce, true)) : billingRequestPage("", false),
     ),
     pageRoute("POST", "/dashboard/billing/verify", async (c) => {
-      if (!billingManagementAvailable(c.env)) return billingRequestPage("", false);
+      if (!billingManagementAvailable(c.env) && !billingUpgradeAvailable(c.env)) return billingRequestPage("", false);
       await gateSignup(c.request, c.env, "billing-redeem");
       const form = await readForm(c.request);
       checkFormOrigin(c.request, form, c.url.origin);
       if (!(await deps.webhookProven(c.env, billingConfig(c.env)))) {
         throw new HttpError(503, "billing_unavailable", "Billing is starting up. Try again in a few minutes.", { "Retry-After": "60" });
       }
-      const url = await redeemBillingLink(c.env, form.get("token") ?? "", requestBrowserId(c.request), c.url.origin, Date.now());
-      return stripePortalPage(url);
+      const { url, upgrade } = await redeemBillingLink(c.env, form.get("token") ?? "", requestBrowserId(c.request), c.url.origin, Date.now());
+      return stripePortalPage(url, upgrade);
     }),
     { method: "GET", pattern: "/assets/signup.js", auth: "public", handler: async () => assetResponse(SIGNUP_JS, "text/javascript; charset=utf-8") },
     { method: "GET", pattern: "/assets/dashboard.js", auth: "public", handler: async () => assetResponse(DASHBOARD_JS, "text/javascript; charset=utf-8") },
