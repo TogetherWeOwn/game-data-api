@@ -470,32 +470,37 @@ describe("dashboard first price", () => {
     }
     const baseline = await firstCalls();
     const requests: string[] = [];
-    const remaining = new Map<string, number>();
+    const quotaHeaders = new Map<string, string | null>();
+    let initialRemaining = Number.NaN;
     const tab = dashboardTab(await readScript(), async (path, init) => {
       requests.push(path);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + key);
       const response = await call(path, { method: init?.method, headers: init?.headers, body: init?.body });
-      const quota = response.headers.get("X-Quota-Remaining");
-      if (quota !== null) remaining.set(path, Number(quota));
+      quotaHeaders.set(path, response.headers.get("X-Quota-Remaining"));
+      if (path === "/v1/usage") {
+        const { quota } = await response.clone().json<{ quota: { remaining: number } }>();
+        initialRemaining = quota.remaining;
+      }
       return response;
     }, { key: key! });
-    await expect.poll(() => ({ metered: remaining.size, status: tab.get("status").textContent }))
-      .toEqual({ metered: 2, status: "" });
+    await expect.poll(() => tab.get("keys").children.length).toBe(1);
+    expect(tab.get("status").textContent).toBe("");
     expect(tab.get("first-price").hidden).toBe(false);
     expect(requests).toEqual(["/v1/usage", "/v1/account", "/v1/keys"]);
+    for (const path of requests) expect(quotaHeaders.get(path), path).toBeNull();
+    expect(initialRemaining).toBeGreaterThan(0);
     expect(await firstCalls()).toBe(baseline);
-    const before = Math.min(...remaining.values());
 
     const check = tab.click("check-price");
     await tab.click("check-price");
     await check;
     expect(requests.slice(3)).toEqual([pricePath]);
-    expect(remaining.get(pricePath)).toBe(before - 1);
+    expect(quotaHeaders.get(pricePath)).toBe(String(initialRemaining - 1));
     expect(tab.get("price-result").textContent).toMatch(/Steam US product 10 costs USD\s9\.99\. Last checked /);
     await expect.poll(firstCalls).toBe(baseline + 1);
 
     await tab.click("check-price");
-    expect(remaining.get(pricePath)).toBe(before - 2);
+    expect(quotaHeaders.get(pricePath)).toBe(String(initialRemaining - 2));
     expect(await firstCalls()).toBe(baseline + 1);
   });
 
