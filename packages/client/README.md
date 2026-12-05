@@ -37,7 +37,7 @@ cp node_modules/@togetherweown/game-data-client/examples/deals.mts ./deals.mts
 node deals.mts
 ```
 
-The example walks Steam's US deals in USD by discount. It writes one JSON offer per line to stdout and prints page request IDs and the request count to stderr. Pass a page size from 1 to 100 as an argument to change the default of 50. For staging, also set `GDA_URL` to the staging origin.
+The example walks Steam's US deals in USD with discounts of 50% or more. It writes one JSON offer per line to stdout and prints page request IDs and the request count to stderr. Pass a page size from 1 to 100 as an argument to change the default of 100. For staging, also set `GDA_URL` to the staging origin.
 
 It follows `next` as `cursor` until `next === null`, including after empty pages, and keeps the filters and page size fixed. Press Ctrl+C to cancel. On an API error it stops, prints the request ID, and reports when another attempt can be made if the response includes `Retry-After`.
 

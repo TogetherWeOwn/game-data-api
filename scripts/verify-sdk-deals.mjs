@@ -26,7 +26,7 @@ async function checkWalk(work, cursors, respond, checkOutput) {
       assert.equal(url.pathname, "/v1/deals");
       url.searchParams.delete("cursor");
       assert.deepEqual(Object.fromEntries(url.searchParams), {
-        store: "steam", region: "us", currency: "USD", sort: "discount", limit: "50",
+        store: "steam", region: "us", currency: "USD", sort: "discount", min_discount: "50", limit: "100",
       });
     }
   } finally {

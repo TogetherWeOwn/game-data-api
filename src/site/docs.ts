@@ -185,7 +185,7 @@ function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdk
     <h3 id="typescript-deals">Page through current deals</h3>
     <p>After installing the client above, set <code>GDA_KEY</code>, copy the bundled example into your project, and run it on Node.js 24.</p>
     ${codeBlock("Run the bundled deals example", "cp node_modules/@togetherweown/game-data-client/examples/deals.mts ./deals.mts\nnode deals.mts")}
-    <p>The example keeps the filters fixed and follows <code>next</code> as <code>cursor</code> even after empty pages, until <code>next</code> is <code>null</code>. It prints the request count and request IDs. Press Ctrl+C to cancel. On an API error, it stops and reports when to try again if the response includes <code>Retry-After</code>.</p>`;
+    <p>The example walks Steam's US deals in USD with discounts of 50% or more. It keeps the filters fixed and follows <code>next</code> as <code>cursor</code> even after empty pages, until <code>next</code> is <code>null</code>. It prints the request count and request IDs. Press Ctrl+C to cancel. On an API error, it stops and reports when to try again if the response includes <code>Retry-After</code>.</p>`;
 }
 
 export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument(), sdk?: ReturnType<typeof sdkRelease>): Response {

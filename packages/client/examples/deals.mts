@@ -3,7 +3,7 @@ import { createGameDataClient, GameDataError, type RequestOptions } from "@toget
 const apiKey = process.env.GDA_KEY;
 if (!apiKey) throw new Error("Set GDA_KEY to your Game Data API key.");
 
-const limit = Number(process.argv[2] ?? "50");
+const limit = Number(process.argv[2] ?? "100");
 if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
   throw new Error("Page size must be an integer from 1 to 100.");
 }
@@ -16,6 +16,7 @@ const filters: Readonly<Omit<DealsQuery, "cursor">> = {
   region: "us",
   currency: "USD",
   sort: "discount",
+  min_discount: 50,
   limit,
 };
 const controller = new AbortController();
