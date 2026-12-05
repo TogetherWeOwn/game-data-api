@@ -1,7 +1,7 @@
 import { runInThisContext } from "node:vm";
 import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccount, createKey, getAccount, MAX_ACTIVE_KEYS } from "../src/accounts";
 import { billingConfig, createBillingUpgradeSession, createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
 import worker from "../src/index";
@@ -39,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   stripeHttp.fetch = realFetch;
+  vi.restoreAllMocks();
 });
 
 async function call(path: string, init?: RequestInit, overrides: Partial<WorkerEnv> = {}) {
@@ -1146,6 +1147,7 @@ describe("signup and sign-in", () => {
   });
 
   it("answers a quietly refused new address like a sent link where links are emailed", async () => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
     const ip = { "CF-Connecting-IP": `192.0.2.${Math.floor(Math.random() * 250) + 1}` };
     for (let i = 0; i < LINKS_PER_NETWORK_PER_DAY; i += 1) expect((await postSignup({ email: uniqueEmail() }, emailDelivery, ip)).status).toBe(200);
     const before = sent.length;
@@ -1153,6 +1155,7 @@ describe("signup and sign-in", () => {
     expect(refused.status).toBe(200);
     expect(await refused.text()).toContain("Check your email");
     expect(sent.length).toBe(before);
+    expect(logs).not.toHaveBeenCalled();
   });
 
   it("counts an IPv6 /64 and /48 as networks and a missing or malformed address as one shared network", () => {
@@ -1232,6 +1235,7 @@ describe("signup and sign-in", () => {
   });
 
   it("emails the link where delivery is email, and withdraws it when the send fails", async () => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
     const email = uniqueEmail();
     const response = await postSignup({ email }, emailDelivery);
     const body = await response.text();
@@ -1242,6 +1246,7 @@ describe("signup and sign-in", () => {
     expect(sent.at(-1)!.text).toMatch(/https:\/\/game-data-api\.test\/signup\/verify#token=[A-Za-z0-9_-]{43}/);
     const token = /#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
     expect((await redeem(token)).status).toBe(200);
+    expect(logs).not.toHaveBeenCalled();
 
     const failing = uniqueEmail();
     const broken = { send: async () => { throw new Error("E_SENDER_DOMAIN_NOT_AVAILABLE"); } } as unknown as SendEmail;
@@ -1249,10 +1254,46 @@ describe("signup and sign-in", () => {
     // The send runs after the response: the page is the same, and the failed link is withdrawn.
     expect(failed.status).toBe(200);
     expect(await failed.text()).toBe(body.replaceAll(email, failing));
+    expect(logs.mock.calls).toEqual([[{ code: "signup_email_failed", name: "Error" }]]);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(failing).first("n")).toBe(0);
   });
 
+  it("logs link issuance and withdrawal failures after the successful signup response", async () => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+    const brokenSender = { send: async () => { throw new Error("email fixture"); } } as unknown as SendEmail;
+    const email = uniqueEmail();
+    const db = (overrides: Partial<D1Database>) => new Proxy(env.DB, {
+      get(target, property) {
+        if (property in overrides) return Reflect.get(overrides, property);
+        const method = Reflect.get(target, property) as unknown;
+        return typeof method === "function" ? method.bind(target) : method;
+      },
+    });
+
+    const unavailable = db({ batch: async () => { throw new Error("write fixture"); } });
+    const failed = await postSignup({ email }, { ...emailDelivery, DB: unavailable });
+    expect(failed.status).toBe(200);
+    expect(logs.mock.calls).toEqual([[{ code: "signup_link_failed", name: "Error" }]]);
+
+    logs.mockClear();
+    const blockedWithdrawal = db({ prepare(query) {
+      if (query === "DELETE FROM signup_tokens WHERE token_hash = ?") throw new Error("withdrawal fixture");
+      return env.DB.prepare(query);
+    } });
+    try {
+      const response = await postSignup({ email }, { ...emailDelivery, SIGNUP_EMAIL: brokenSender, DB: blockedWithdrawal });
+      expect(response.status).toBe(200);
+      expect(logs.mock.calls).toEqual([
+        [{ code: "signup_email_failed", name: "Error" }],
+        [{ code: "signup_link_withdraw_failed", name: "Error" }],
+      ]);
+    } finally {
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE email = ?").bind(email).run();
+    }
+  });
+
   it("answers every emailed-link request alike: per-address refusals for an account or a new address", async () => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
     const existing = uniqueEmail();
     await env.DB.prepare("INSERT INTO accounts (id, name, email, plan, created_at, updated_at) VALUES (?1, 'quiet test', ?2, 'free', ?3, ?3)")
       .bind(`acct_q${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
@@ -1272,6 +1313,7 @@ describe("signup and sign-in", () => {
       // Only the links within the cap were emailed.
       expect(sent.length - before).toBe(LINKS_PER_EMAIL_PER_HOUR);
     }
+    expect(logs).not.toHaveBeenCalled();
   });
 
   it("answers before issuing or sending the emailed link", async () => {

@@ -26,7 +26,7 @@ For example, after creating `/home/ubuntu/.local/state/game-data-api/billing-rec
 mode 0700, install the script from the verified release checkout.
 
 ```sh
-install -m 0644 scripts/read-billing-reconciliation.mjs /home/ubuntu/.local/lib/game-data-api/read-billing-reconciliation.mjs
+install -m 0644 scripts/read-billing-reconciliation.mjs scripts/check-worker-alerts.mjs /home/ubuntu/.local/lib/game-data-api/
 ```
 
 ```cron
@@ -58,3 +58,51 @@ entry and retain the private report for deduplication when monitoring resumes.
 | `billing_failed_checkout_needs_reconciliation` | Compare the Checkout invoice with newer subscription invoices. Leave a `-1` support hold in place until the billing operator confirms settlement or closes the unpaid subscription, then have the operator settle or release the hold. A `-2` reservation means cleanup was in progress. If Stripe exhausts retries and the reservation remains, check the invoice and subscription in Stripe before treating it as abandoned. |
 | `billing_unmapped_price` | Match the price to the intended plan and validate the payment. Escalate an unknown or missing mapping to the billing operator before granting access. An invoice covered entirely by credits needs a later positive collection to grant an upgrade. |
 | `webhook_proof_rejected` | Compare the current deploy attempt and `billing.webhook` in `/v1/health` with the Stripe proof job and endpoint in that environment. A stale probe can be resolved once the current attempt verifies. If the current proof fails, escalate through the protected deployment workflow. |
+
+## Signup delivery
+
+The signup page can return HTTP 200 before the link is issued and emailed. The signup
+mode reads the three signup failure codes over a 30-minute UTC window ending five minutes
+before the poll. The private report gives each code's count and oldest failure time and
+age. A failed send and its failed withdrawal appear as separate log counts.
+Billing verification emails share the same sender and failure codes, so their send and
+withdrawal failures can also appear in this report.
+
+The monitor opens one OpenMausBot incident for the Head of Engineering when it finds
+two or more `signup_email_failed` or `signup_link_failed` events at least five minutes
+apart within the window. A full window with neither code clears the incident. A failed
+Cloudflare query preserves the last report and the incident state. If the last
+successful report falls 30 minutes behind, a failed query opens a separate ops
+incident. Subsequent failed polls reuse its delivery ID until a query succeeds.
+A failed ops send for a signup delivery incident
+stays pending and retries on the next successful poll with the same delivery ID.
+Addresses, links, tokens and raw log records stay out of the report and notification.
+
+Use the same ops host, script and credential as Stripe reconciliation. Keep a separate
+report, log and lock for signup so its ten-minute schedule runs independently. Before
+installing the cron entry, read production logs with `--signup --dry-run` and the target
+report path. The dry-run writes no report and sends no incident. Check that the first
+scheduled poll advances the report window. Exercise the incident route with synthetic
+log events and an isolated report, and label the ops message as a test.
+For a manual poll that writes to the scheduled report path, use the same `flock` command.
+
+```cron
+2,12,22,32,42,52 * * * * /usr/bin/flock -n /home/ubuntu/.local/state/game-data-api/billing-reconciliation/signup.lock /usr/bin/env OMB_CLI_BIN=/home/ubuntu/.local/bin/openmausbot /usr/bin/node --env-file=/home/ubuntu/secure-drop/t3-trace-workers-observability-read.env /home/ubuntu/.local/lib/game-data-api/read-billing-reconciliation.mjs game-data-api-production /home/ubuntu/.local/state/game-data-api/billing-reconciliation/signup.json --signup >>/home/ubuntu/.local/state/game-data-api/billing-reconciliation/signup.log 2>&1
+```
+
+In the private report, match the UTC window and code to the Worker’s **Observability →
+Logs**. Filter on the exact code. Check **Email Service → Activity** for delivery or
+rejection in the same interval and confirm the configured sender domain is verified.
+A `signup_link_failed` entry points to link issuance, so check the Worker and D1.
+`signup_link_withdraw_failed` means an unsent link can still occupy a signup cap slot.
+Escalate repeated failures to the operator on the support shift.
+
+Ask the caller for the approximate UTC request time and, if needed, their address in the
+restricted support case. Ask them to check spam or quarantine. Once delivery is healthy,
+have them request a fresh link from the browser they will use to open it. The link
+expires after 30 minutes. For a per-address cap, wait up to an hour before retrying.
+The usual signup and network caps can quietly suppress delivery, so confirm those limits
+when the monitor is quiet. Keep the link and its token out of the support case.
+
+To roll back signup monitoring, remove its cron entry and retain the private report
+so deduplication can resume with the same state.

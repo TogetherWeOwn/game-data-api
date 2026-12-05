@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pollBilling } from "./read-billing-reconciliation.mjs";
+import { pollBilling, pollSignupDelivery } from "./read-billing-reconciliation.mjs";
 
 const code = "billing_failed_checkout_needs_reconciliation";
 const codes = ["billing_unlinked_paid_subscription", code, "billing_unmapped_price", "webhook_proof_rejected"];
@@ -77,7 +77,7 @@ test("failed, partial or out-of-scope logs cannot replace the last successful re
     async () => envelope([{ ...event, $metadata: { ...event.$metadata, service: "other-worker" } }]),
   ];
   for (const request of failures) {
-    await assert.rejects(pollBilling({ ...options, request }), /Workers Logs|invalid billing log/);
+    await assert.rejects(pollBilling({ ...options, request }), /Workers Logs/);
     assert.equal(await readFile(path, "utf8"), saved);
   }
   await assert.rejects(pollBilling({ ...options, account: "b".repeat(32), request: async () => assert.fail("unexpected query") }), /invalid format, account or Worker/);
@@ -85,4 +85,130 @@ test("failed, partial or out-of-scope logs cannot replace the last successful re
   const later = await pollBilling({ ...options, now: now + 86_400_000, request: async () => envelope([]) });
   assert.equal(later.signals[code].count, 0);
   assert.deepEqual(JSON.parse(await readFile(path, "utf8")).exceptions, []);
+});
+
+const signupCodes = ["signup_email_failed", "signup_link_failed", "signup_link_withdraw_failed"];
+const signupEvent = (code, timestamp, id) => ({
+  ...event, timestamp,
+  source: { code, email: "caller@example.test", link: "https://example.test/signup/verify#token=fixture_secret" },
+  $metadata: { ...event.$metadata, id },
+});
+const signupEmail = signupEvent(signupCodes[0], now - 20 * 60_000, "signup-email");
+const signupLink = signupEvent(signupCodes[1], now - 10 * 60_000, "signup-link");
+const signupWithdrawal = signupEvent(signupCodes[2], signupEmail.timestamp, "signup-withdrawal");
+
+test("signup opens one incident across overlapping polls and rearms after a quiet window", async (t) => {
+  const path = await reportPath(t);
+  const alerts = [];
+  let events = [signupEmail, signupWithdrawal];
+  const options = {
+    worker, path, account, token, now,
+    notify: async (alert) => alerts.push(alert),
+    request: async (_url, init) => {
+      const { queryId, timeframe, parameters: { filters } } = JSON.parse(init.body);
+      assert.equal(queryId, "gda-signup-delivery");
+      assert.deepEqual(filters[2].filters.map(({ value }) => value), signupCodes);
+      return envelope(events.filter((event) => event.timestamp >= timeframe.from && event.timestamp <= timeframe.to));
+    },
+  };
+  await pollSignupDelivery(options);
+  assert.equal(alerts.length, 0, "One failed attempt can emit two codes");
+
+  events = [signupEmail, signupLink, signupWithdrawal, signupEmail];
+  const before = await readFile(path, "utf8");
+  const dry = await pollSignupDelivery({ ...options, dryRun: true });
+  assert.equal(dry.alert_pending, true);
+  assert.equal(await readFile(path, "utf8"), before);
+  assert.equal(alerts.length, 0);
+
+  const first = await pollSignupDelivery(options);
+  assert.equal(first.alert_pending, false);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].title, /signup delivery failures/);
+  assert.equal(first.signals.signup_email_failed.count, 1);
+  assert.equal(first.signals.signup_email_failed.oldest_age_seconds, 1200);
+  assert.equal(first.signals.signup_link_failed.oldest_at, new Date(signupLink.timestamp).toISOString());
+  assert.equal(first.signals.signup_link_withdraw_failed.count, 1);
+  const later = await pollSignupDelivery({ ...options, now: now + 5 * 60_000 });
+  assert.equal(later.signals.signup_email_failed.oldest_age_seconds, 1500);
+  events = [signupLink];
+  const singleFailure = await pollSignupDelivery({ ...options, now: now + 10 * 60_000 });
+  assert.equal(singleFailure.incident_started_at, first.incident_started_at);
+  assert.equal(alerts.length, 1);
+  const saved = await readFile(path, "utf8");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.doesNotMatch(JSON.stringify({ first, alerts, saved }), /caller@|fixture_secret|signup-email|private-request-id/);
+
+  const quiet = await pollSignupDelivery({ ...options, now: now + 60 * 60_000 });
+  assert.equal(quiet.incident_started_at, null);
+  events = [signupEmail, signupLink].map((event) => ({ ...event, timestamp: event.timestamp + 70 * 60_000 }));
+  await pollSignupDelivery({ ...options, now: now + 70 * 60_000 });
+  assert.equal(alerts.length, 2);
+  assert.notEqual(alerts[1].id, alerts[0].id);
+});
+
+test("a failed signup query preserves the last report and a failed send retries the same incident", async (t) => {
+  const path = await reportPath(t);
+  const alerts = [];
+  const options = { worker, path, account, token, now, request: async () => envelope([signupEmail, signupLink]) };
+  await assert.rejects(pollSignupDelivery({
+    ...options,
+    notify: async (alert) => {
+      alerts.push(alert);
+      throw new Error("private ops response");
+    },
+  }), { message: "Could not deliver the signup incident to ops" });
+  assert.match(alerts[0].id, /^gda-signup-delivery-game-data-api-staging-\d+$/);
+  const pending = await readFile(path, "utf8");
+  assert.equal(JSON.parse(pending).alert_pending, true);
+  await assert.rejects(pollSignupDelivery({
+    ...options, request: async () => new Response("private query response", { status: 503 }),
+    notify: async () => assert.fail("Cannot act on a failed query"),
+  }), { message: "Could not read Cloudflare Workers Logs" });
+  assert.equal(await readFile(path, "utf8"), pending);
+  await pollSignupDelivery({ ...options, now: now + 60_000, notify: async (alert) => alerts.push(alert) });
+  assert.deepEqual(alerts, [alerts[0], alerts[0]]);
+  assert.equal(JSON.parse(await readFile(path, "utf8")).alert_pending, false);
+});
+
+test("signup query failures alert when the report goes stale and reuse the delivery ID", async (t) => {
+  const path = await reportPath(t);
+  const alerts = [];
+  const options = { worker, path, account, token, now, notify: async (alert) => alerts.push(alert) };
+  await pollSignupDelivery({ ...options, request: async () => envelope([]) });
+  const saved = await readFile(path, "utf8");
+  const failedQuery = (minutes, dryRun = false) => pollSignupDelivery({
+    ...options, now: now + minutes * 60_000, dryRun, request: async () => new Response(null, { status: 503 }),
+  });
+  await assert.rejects(failedQuery(20), /Could not read Cloudflare Workers Logs/);
+  await assert.rejects(failedQuery(30, true), /Could not read Cloudflare Workers Logs/);
+  assert.equal(alerts.length, 0);
+  await assert.rejects(failedQuery(30), /Could not read Cloudflare Workers Logs/);
+  await assert.rejects(failedQuery(40), /Could not read Cloudflare Workers Logs/);
+  assert.equal(await readFile(path, "utf8"), saved);
+  assert.match(alerts[0].title, /monitor stale/);
+  assert.deepEqual(alerts, [alerts[0], alerts[0]]);
+  await pollSignupDelivery({ ...options, now: now + 50 * 60_000, request: async () => envelope([]) });
+  await assert.rejects(failedQuery(80), /Could not read Cloudflare Workers Logs/);
+  assert.notEqual(alerts[2].id, alerts[0].id);
+});
+
+test("a capped signup log response is split and the shared boundary is counted once", async (t) => {
+  const path = await reportPath(t);
+  const boundary = signupEvent(signupCodes[0], now - 20 * 60_000, "boundary");
+  const events = Array.from({ length: 101 }, (_, index) =>
+    signupEvent(signupCodes[0], boundary.timestamp + (index - 50) * 1000, `row-${index}`));
+  events[50] = boundary;
+  let queries = 0;
+  const report = await pollSignupDelivery({
+    worker, path, account, token, now, dryRun: true,
+    request: async (_url, init) => {
+      queries += 1;
+      const { timeframe: { from, to }, limit } = JSON.parse(init.body);
+      return envelope(events.filter(({ timestamp }) => timestamp >= from && timestamp <= to).slice(0, limit));
+    },
+  });
+  assert.equal(queries, 3);
+  assert.equal(report.signals.signup_email_failed.count, 101);
+  assert.equal(report.alert_pending, false);
 });
