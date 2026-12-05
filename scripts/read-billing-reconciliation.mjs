@@ -17,6 +17,8 @@ const limit = 100;
 const equals = (key, value) => ({ key, value, type: "string", operation: "eq" });
 const iso = (time) => new Date(time).toISOString();
 
+class MonitorError extends Error {}
+
 async function readEvents(account, token, worker, timeframe, request, queryId, allowedCodes, split) {
   let payload;
   try {
@@ -37,16 +39,16 @@ async function readEvents(account, token, worker, timeframe, request, queryId, a
     if (!response.ok) throw new Error();
     payload = await response.json();
   } catch {
-    throw new Error("Could not read Cloudflare Workers Logs");
+    throw new MonitorError("Could not read Cloudflare Workers Logs");
   }
   const { count, events } = payload?.result?.events ?? {};
   if (payload?.success !== true || payload.errors?.length || !Array.isArray(events) ||
       !Number.isSafeInteger(count) || count < events.length) {
-    throw new Error("Cloudflare Workers Logs query failed or was incomplete");
+    throw new MonitorError("Cloudflare Workers Logs query failed or was incomplete");
   }
   if (count !== events.length || events.length >= limit) {
     if (split) return split(timeframe);
-    throw new Error("Cloudflare Workers Logs query failed or was incomplete");
+    throw new MonitorError("Cloudflare Workers Logs query failed or was incomplete");
   }
   return events.map((row) => {
     const code = row?.source?.code;
@@ -55,7 +57,7 @@ async function readEvents(account, token, worker, timeframe, request, queryId, a
     if (!allowedCodes.includes(code) || !Number.isSafeInteger(time) || time < timeframe.from || time > timeframe.to ||
         metadata?.service !== worker || metadata.type !== "cf-worker" ||
         typeof metadata.id !== "string" || !metadata.id || metadata.id.length > 256) {
-      throw new Error("Cloudflare returned an invalid Workers Logs record");
+      throw new MonitorError("Cloudflare returned an invalid Workers Logs record");
     }
     // The fingerprint uses only the Workers Logs record ID.
     const fingerprint = createHash("sha256").update(metadata.id).digest("hex");
@@ -69,17 +71,17 @@ async function readPrevious(path, worker, observability) {
     previous = JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return [];
-    throw new Error("Could not read the previous billing report");
+    throw new MonitorError("Could not read the previous billing report");
   }
   if (previous?.worker !== worker || previous.observability !== observability || !Array.isArray(previous.exceptions)) {
-    throw new Error("The previous billing report has an invalid format, account or Worker");
+    throw new MonitorError("The previous billing report has an invalid format, account or Worker");
   }
   return previous.exceptions.map((event) => {
     const { fingerprint, code, timestamp } = event ?? {};
     const time = Date.parse(timestamp);
     if (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint) ||
         !codes.includes(code) || !Number.isFinite(time) || timestamp !== iso(time)) {
-      throw new Error("The previous billing report has an invalid record");
+      throw new MonitorError("The previous billing report has an invalid record");
     }
     return { fingerprint, code, timestamp };
   });
@@ -92,14 +94,14 @@ async function saveReport(path, report) {
     await rename(temp, path);
   } catch {
     await unlink(temp).catch(() => {});
-    throw new Error("Could not save the private monitor report");
+    throw new MonitorError("Could not save the private monitor report");
   }
 }
 
 function monitorDashboard({ worker, path, account, token }) {
   if (!/^game-data-api-(staging|production)$/.test(worker) || !path ||
       !/^[a-f0-9]{32}$/.test(account ?? "") || !token) {
-    throw new Error("Specify a Game Data API Worker, report path and Workers Observability Read credentials");
+    throw new MonitorError("Specify a Game Data API Worker, report path and Workers Observability Read credentials");
   }
   return `https://dash.cloudflare.com/${account}/workers/services/view/${worker}/production/observability`;
 }
@@ -148,14 +150,14 @@ async function readSignupState(path, worker, observability, to) {
     previous = JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return { started: null, pending: false, lastPoll: null };
-    throw new Error("The previous signup report has an invalid format, account or Worker");
+    throw new MonitorError("The previous signup report has an invalid format, account or Worker");
   }
   const { incident_started_at: started, alert_pending: pending } = previous ?? {};
   const lastPoll = Date.parse(previous?.window?.to);
   if (previous?.worker !== worker || previous.observability !== observability ||
       !Number.isSafeInteger(lastPoll) || lastPoll > to || typeof pending !== "boolean" ||
       (started === null ? pending : !Number.isSafeInteger(started) || started <= 0 || started > lastPoll)) {
-    throw new Error("The previous signup report has an invalid format, account or Worker");
+    throw new MonitorError("The previous signup report has an invalid format, account or Worker");
   }
   return { started, pending, lastPoll };
 }
@@ -177,12 +179,12 @@ export async function pollSignupDelivery({
   const requestWithDeadline = (url, init) => request(url, { ...init, signal: AbortSignal.any([deadline, init.signal]) });
   const split = async ({ from, to }) => {
     const mid = Math.floor((from + to) / 2);
-    if (mid <= from) throw new Error("Cloudflare signup log result exceeded the poll budget");
+    if (mid <= from) throw new MonitorError("Cloudflare signup log result exceeded the poll budget");
     // Share the boundary so either inclusive or exclusive upper bounds cover it.
     return [...await query({ from, to: mid }), ...await query({ from: mid, to })];
   };
   const query = (window) => {
-    if (++queries > 15 || deadline.aborted) throw new Error("Cloudflare signup log result exceeded the poll budget");
+    if (++queries > 15 || deadline.aborted) throw new MonitorError("Cloudflare signup log result exceeded the poll budget");
     return readEvents(account, token, worker, window, requestWithDeadline, "gda-signup-delivery", signupCodes, split);
   };
   let rows;
@@ -197,7 +199,7 @@ export async function pollSignupDelivery({
           detail: `Signup failure logs could not be read. The last successful report window ended ${iso(previous.lastPoll)}. Check the private poll log and query the missed UTC interval in Workers Logs.\n${observability}`,
         });
       } catch {
-        throw new Error("Signup log query failed and the monitor alert could not be delivered");
+        throw new MonitorError("Signup log query failed and the monitor alert could not be delivered");
       }
     }
     throw error;
@@ -228,7 +230,7 @@ export async function pollSignupDelivery({
       detail: `Signup link issuance or email delivery failed repeatedly at least five minutes apart within a 30-minute window ending ${iso(started)}. See the private signup delivery report and check Workers Logs and Cloudflare Email Service.\n${observability}`,
     });
   } catch {
-    throw new Error("Could not deliver the signup incident to ops");
+    throw new MonitorError("Could not deliver the signup incident to ops");
   }
   report.alert_pending = false;
   if (failures.length === 0) report.incident_started_at = null;
@@ -239,18 +241,20 @@ export async function pollSignupDelivery({
 async function main() {
   const [worker, path, ...flags] = process.argv.slice(2);
   if (flags.some((flag) => flag !== "--dry-run" && flag !== "--signup") || flags.length !== new Set(flags).size) {
-    throw new Error("Usage: node scripts/read-billing-reconciliation.mjs WORKER REPORT_PATH [--signup] [--dry-run]");
+    throw new MonitorError("Usage: node scripts/read-billing-reconciliation.mjs WORKER REPORT_PATH [--signup] [--dry-run]");
   }
   const { CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ACCOUNT_IDS, CLOUDFLARE_API_TOKEN: token } = process.env;
   const account = CLOUDFLARE_ACCOUNT_ID ?? CLOUDFLARE_ACCOUNT_IDS;
   const poll = flags.includes("--signup") ? pollSignupDelivery : pollBilling;
-  const report = await poll({ worker, path, account, token, dryRun: flags.includes("--dry-run") });
-  console.log(JSON.stringify(report));
+  // The dashboard URL in the private report contains the Cloudflare account ID.
+  const { window, signals, new_exceptions, incident_started_at, alert_pending } =
+    await poll({ worker, path, account, token, dryRun: flags.includes("--dry-run") });
+  console.log(JSON.stringify({ worker, window, signals, new_exceptions, incident_started_at, alert_pending }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
-    console.error(error.message);
+    console.error(error instanceof MonitorError ? error.message : "Unexpected monitor failure");
     process.exitCode = 1;
   });
 }

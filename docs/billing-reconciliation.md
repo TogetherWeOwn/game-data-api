@@ -13,7 +13,9 @@ Use the released revision, Node 24, and the existing Workers Observability Read 
 Keep the report and its poll log in a mode-0700 directory on the ops host. Use a separate report
 and lock for staging. The report is published atomically with mode 0600. It contains only the
 allowlisted codes, UTC times, counts and ages, the Worker dashboard link, and hashes of Workers
-Logs record IDs used for deduplication. Keep the report and poll log private.
+Logs record IDs used for deduplication. Use the dashboard link in the saved report to triage
+exceptions. The poll log shows the Worker, UTC window, and signal summaries, plus new exceptions
+for billing or incident state for signup. Keep the report and poll log private.
 
 ```sh
 node --env-file=/home/ubuntu/secure-drop/t3-trace-workers-observability-read.env \
