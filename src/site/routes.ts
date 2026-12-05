@@ -17,6 +17,7 @@ import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-e
 import { PRICE_EXPORT_SAMPLE, PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { sdkDownload, sdkRelease } from "./sdk";
 import { statusJson, statusPage } from "./status";
+import { STEAM_WATCHLIST, STEAM_WATCHLIST_FILENAME, STEAM_WATCHLIST_PATH } from "./steam-watchlist";
 import { WINTER_SALE_PATH, winterSalePage } from "./winter-sale";
 
 /** Signup and Checkout availability, and display prices read from Stripe (cached). */
@@ -60,6 +61,11 @@ export const siteRoutes: Route[] = [
   get(PRICE_EXPORT_SAMPLE_PATH, () => {
     const response = assetResponse(PRICE_EXPORT_SAMPLE, "text/plain; charset=utf-8");
     response.headers.set("Content-Disposition", 'attachment; filename="price-export.mjs"');
+    return response;
+  }),
+  get(STEAM_WATCHLIST_PATH, () => {
+    const response = assetResponse(STEAM_WATCHLIST, "text/plain; charset=utf-8");
+    response.headers.set("Content-Disposition", `attachment; filename="${STEAM_WATCHLIST_FILENAME}"`);
     return response;
   }),
   get(WINTER_SALE_PATH, (c) => {

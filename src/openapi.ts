@@ -19,6 +19,7 @@ import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./i
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
 import { WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
 import { POSTMAN_QUICKSTART_PATH } from "./site/postman";
+import { STEAM_WATCHLIST_PATH } from "./site/steam-watchlist";
 import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
@@ -530,6 +531,19 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
       [PRICE_EXPORT_SAMPLE_PATH]: {
         get: {
           summary: "Download the Node.js Steam price export sample",
+          tags: ["site"],
+          responses: {
+            "200": {
+              description: "Node.js sample source as an attachment",
+              headers: { "Content-Disposition": { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
+      [STEAM_WATCHLIST_PATH]: {
+        get: {
+          summary: "Download the Node.js Steam watchlist example",
           tags: ["site"],
           responses: {
             "200": {

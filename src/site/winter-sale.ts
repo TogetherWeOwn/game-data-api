@@ -2,6 +2,7 @@ import { PLANS } from "../plans";
 import { WINTER_SALE_SIGNUP_SOURCE } from "../signup-source";
 import { html, page } from "./html";
 import { POSTMAN_QUICKSTART_PATH } from "./postman";
+import { STEAM_WATCHLIST_FILENAME, STEAM_WATCHLIST_PATH } from "./steam-watchlist";
 
 export const WINTER_SALE_PATH = "/steam-winter-sale";
 
@@ -41,6 +42,13 @@ export function winterSalePage(origin: string, { selfServe, checkout, live }: { 
     <pre tabindex="0" role="region" aria-label="Free Steam price curl command"><code>curl -fsS -H "Authorization: Bearer $GDA_KEY" \\
   '${origin}${pricePath}'</code></pre>
     <p><a href="/docs#get-v1-prices-store-productid">Current price endpoint reference</a></p>
+
+    <h2 id="sale-watchlist">Check a Steam watchlist on Free</h2>
+    <p><a href="${STEAM_WATCHLIST_PATH}" download>Download the Node.js Steam watchlist</a>. Run it on a server with Node.js 24 and <code>GDA_KEY</code> in its environment. Pass up to 100 distinct Steam app IDs.</p>
+    <pre tabindex="0" role="region" aria-label="Steam watchlist command"><code>node ${STEAM_WATCHLIST_FILENAME} ${appId} 620</code></pre>
+    <p>The script checks the US and Great Britain by default. It spends one quota unit per market. Set <code>GDA_MARKETS=GB</code> to check Great Britain only or <code>GDA_MARKETS=US</code> for the US only. Use <code>GDA_ORIGIN</code> to point a test key at your test API origin.</p>
+    <p>The JSON results include the Steam source link and last successful check when available. Usable amounts are in the market currency and its minor units. Stale, unavailable, no-price and untracked results have a null price. On an HTTP error, the script prints the market, status, request ID and any <code>Retry-After</code> value to stderr and exits.</p>
+    <p><a href="/docs#get-v1-prices-store">Store price batch endpoint reference</a></p>
 
     <h2 id="sale-lows">Compare observed lows with Starter</h2>
     <p><a href="/docs/coverage#sale-lows">Compare Steam lows in the US and Great Britain</a> with a Starter, Pro or Business key. The script uses two requests to preview all-recorded and rolling 90-day lows now or add the observed Winter Sale low after the sale starts.</p>
