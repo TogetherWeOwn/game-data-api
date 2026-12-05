@@ -131,13 +131,15 @@ async function recoverXboxProduct(fetcher: typeof fetch, catalog: XboxCatalog, o
     ids.add(id);
   }
   const missing = [...ids].filter((productId) => !observed.has(productId));
-  if (missing.length !== 1) return;
+  if (missing.length !== 1 || ids.size < 2) return;
   const [candidate] = missing;
+  // The scoped list can omit games, but every overlapping ID should agree with
+  // Emerald on the membership before we use the list to authorize removals.
+  if ([...ids].some((productId) => productId !== candidate && !observed.get(productId)?.membership)) return;
   const { productSummaries } = object(await read(fetcher, emeraldSubscriptionProductEntry(candidate, xboxMarket(US))));
   insist(Array.isArray(productSummaries) && productSummaries.length === 1, "xbox_subscription_product_detail");
-  const { productId, membership } = xboxProduct(productSummaries[0], catalog);
-  insist(productId === candidate, "xbox_subscription_product_detail");
-  return membership;
+  insist(object(productSummaries[0]).productId === candidate, "xbox_subscription_product_detail_identity");
+  return xboxProduct(productSummaries[0], catalog).membership;
 }
 
 async function gamePassCatalog(fetcher: typeof fetch, catalog: XboxCatalog): Promise<MembershipSnapshot> {
@@ -155,7 +157,11 @@ async function gamePassCatalog(fetcher: typeof fetch, catalog: XboxCatalog): Pro
       // replace up to one traversal, with at least two pages at this catalog size.
       if (total > EMERALD_PAGE_SIZE && observations.size === total - 1 && firstScan.count === observations.size &&
         secondScan.count === observations.size && firstScan.distinct && secondScan.distinct) {
-        const membership = await recoverXboxProduct(fetcher, catalog, observations, total);
+        const membership = await recoverXboxProduct(fetcher, catalog, observations, total).catch((error: unknown) => {
+          if (!(error instanceof CatalogSourceError) || error.code === "xbox_subscription_product_detail_identity") throw error;
+          console.warn({ event: "xbox_subscription_recovery_incomplete", platform: catalog.platform, code: error.code });
+          return undefined;
+        });
         if (membership) {
           observations.set(membership.storeId, { kind: "Game", membership });
           complete = true;
