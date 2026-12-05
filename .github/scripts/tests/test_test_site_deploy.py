@@ -40,13 +40,14 @@ class ProvisionTests(unittest.TestCase):
     def test_provision_isolated_names_and_bucket_expiry(self):
         cf = StubCloudflare()
         self.assertEqual(provision(cf, "pr42"), {"db": "db", "data": "ts-game-data-api-pr42-data",
-                                                "refresh": "queue", "alerts": "queue", "altdlq": "queue", "kv": "kv"})
+                                                "refresh": "queue", "alerts": "queue", "altdlq": "queue", "news": "queue", "kv": "kv"})
         self.assertEqual([body for method, _, body in cf.writes if method == "POST"], [
             {"name": "ts-game-data-api-pr42-db"},
             {"name": "ts-game-data-api-pr42-data"},
             {"queue_name": "ts-game-data-api-pr42-refresh"},
             {"queue_name": "ts-game-data-api-pr42-alerts"},
             {"queue_name": "ts-game-data-api-pr42-altdlq"},
+            {"queue_name": "ts-game-data-api-pr42-news"},
             {"title": "ts-game-data-api-pr42-kv"},
         ])
         self.assertEqual(cf.writes[-1][2]["rules"][0]["deleteObjectsTransition"]["condition"]["maxAge"], 604800)
@@ -67,6 +68,8 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(config["d1_databases"][0]["database_id"], "private-db")
         self.assertEqual(config["kv_namespaces"][0]["id"], "private-kv")
         self.assertEqual(config["vars"]["KEY_ENV"], "test")
+        self.assertIn({"binding": "STEAM_NEWS_QUEUE", "queue": "ts-game-data-api-pr42-news"},
+                      config["queues"]["producers"])
         self.assertIn({"binding": "PRICE_ALERT_QUEUE", "queue": "ts-game-data-api-pr42-alerts"},
                       config["queues"]["producers"])
         self.assertEqual(config["queues"]["consumers"][1]["dead_letter_queue"], "ts-game-data-api-pr42-altdlq")
