@@ -8,9 +8,11 @@ import { JOYBUGGY_PRODUCT_ID, JOYBUGGY_REGIONS, joyBuggyDetailEntry, joyBuggyPag
 const CANARY_MIN_PRICED = 100;
 
 /**
- * Two store calls: catalog page 1, then the product endpoint for the first discounted product on
- * it. Passes when the page parses cleanly with enough priced products and the product endpoint
- * shows the same regular and sale price: a second view of the same price.
+ * Two store calls: catalog page 1, then the product endpoint for one priced product on it, the
+ * first discounted one when page 1 has a sale. Passes when the page parses cleanly with enough
+ * priced products and the product endpoint shows the same regular and sale price (or no sale): a
+ * second view of the same price. Page 1 is title-sorted, so between sales it can hold no
+ * discounted US product (2026-12-04, when its last sales ended); that is not a failure.
  */
 export async function joyBuggyCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const [us] = JOYBUGGY_REGIONS;
@@ -19,17 +21,19 @@ export async function joyBuggyCanary(read: (entry: PlanEntry) => Promise<string>
   const priced = page.offers.filter((offer) => offer.status === "priced");
   if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced products on page 1`);
   if (page.rejected.length > 0) failures.push(`${page.rejected.length} rejected (${page.rejected[0].reason})`);
-  const probe = priced.find((offer) => offer.finalMinor < offer.initialMinor);
+  const probe = priced.find((offer) => offer.finalMinor < offer.initialMinor) ?? priced[0];
   if (probe === undefined) {
-    failures.push("no discounted product on page 1");
+    failures.push("no priced product on page 1");
     return { failures, storeCalls: 1, productsChecked: page.offers.length };
   }
+  const onSale = probe.finalMinor < probe.initialMinor;
   const platforms = parseJoyBuggyDetail(await read(joyBuggyDetailEntry(probe.productId)));
   const agrees = platforms.some(
     (platform) =>
       majorToMinor(platform.price, us.currency) === probe.initialMinor &&
-      platform.salePrice !== null &&
-      majorToMinor(platform.salePrice, us.currency) === probe.finalMinor,
+      (onSale
+        ? platform.salePrice !== null && majorToMinor(platform.salePrice, us.currency) === probe.finalMinor
+        : platform.salePrice === null),
   );
   if (!agrees) failures.push(`${probe.productId}: listing ${probe.initialMinor}/${probe.finalMinor}, product endpoint ${JSON.stringify(platforms)}`);
   return { failures, storeCalls: 2, productsChecked: page.offers.length };

@@ -109,6 +109,28 @@ describe("JoyBuggy canary", () => {
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]).toMatch(/^6a75218efed33f4e18c89a43: listing 999\/200/);
   });
+
+  // 2026-12-04: the last sales on title-sorted page 1 ended and the canary failed every run after.
+  describe("between sales", () => {
+    const noSales = page1.map((entry) => ({ ...entry, isSaleActive: false, salePrice: null }));
+    const first = parseJoyBuggyPage(body(noSales), us).offers.find((offer): offer is PricedOffer => offer.status === "priced")!;
+    const regular = first.initialMinor / 100;
+    const probe = (platform: Record<string, unknown>) => async (entry: PlanEntry) => {
+      if (entry.key === "joybuggy:canary:page") return body(noSales);
+      expect(entry.url).toBe(`https://joybuggy.com/api/v1/product/id/${first.productId}`);
+      return body({ platforms: [platform] });
+    };
+
+    it("checks the first priced product at full price", async () => {
+      expect(await joyBuggyCanary(probe({ price: regular, salePrice: null }))).toMatchObject({ failures: [], storeCalls: 2 });
+    });
+
+    it("fails when the product endpoint shows a sale the listing missed", async () => {
+      const result = await joyBuggyCanary(probe({ price: regular, salePrice: regular / 2 }));
+      expect(result.failures).toHaveLength(1);
+      expect(result.failures[0]).toMatch(new RegExp(`^${first.productId}: listing`));
+    });
+  });
 });
 
 describe("JoyBuggy responses", () => {
