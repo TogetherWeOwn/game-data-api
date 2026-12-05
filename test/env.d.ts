@@ -7,6 +7,7 @@ declare global {
       TEST_MIGRATIONS: D1Migration[];
       UNMIGRATED_DB: D1Database;
       STEAM_OPENING_REPLAY: string;
+      STEAM_WATCHED_REPLAY: string;
     }
 
     interface GlobalProps {
