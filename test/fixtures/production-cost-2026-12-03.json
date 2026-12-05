@@ -1,0 +1,889 @@
+{
+ "source": "Frozen inputs of the 2026-12-05 production cost ledger (Billable Usage v1 rows for the Dec 3-4 charge days; production and account analytics quantities in billed units, storage in bytes). The Dec 4 Workers Standard Requests row landed after the frozen read and comes from the 2026-12-05 re-read.",
+ "start": "2026-12-03",
+ "end": "2026-12-05",
+ "billing": [
+  {
+   "success": true,
+   "errors": [],
+   "result": [
+    {
+     "ServiceName": "Container Egress, North America + Europe, per GB (First 1 TB included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.157871578,
+     "ConsumedUnit": "Gigabytes",
+     "PricingQuantity": 0,
+     "PricingUnit": "Gigabytes",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container Disk, per GB second (First 200 GB hours included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 195001,
+     "ConsumedUnit": "",
+     "PricingQuantity": 195001,
+     "PricingUnit": "Count",
+     "BilledCost": 0.013650070000000056
+    },
+    {
+     "ServiceName": "Durable Objects Compute Requests (First 1M is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 270970,
+     "ConsumedUnit": "",
+     "PricingQuantity": 270970,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container vCPU (First 375 vCPU-minutes included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1436.47,
+     "ConsumedUnit": "vCPU-seconds",
+     "PricingQuantity": 1436,
+     "PricingUnit": "vCPU-seconds",
+     "BilledCost": 0.028739999999999953
+    },
+    {
+     "ServiceName": "KV Storage (GB, First GB is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1.1770358333333333e-05,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "D1 - Storage GB-mo (first 5GB included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.2605710776444444,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Durable Objects SQL Storage (First 5 GB-month included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.0016429909333333334,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Queues - Standard operations (First 1M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 35082,
+     "ConsumedUnit": "",
+     "PricingQuantity": 35082,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Cache Reserve Reads",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 17472,
+     "ConsumedUnit": "",
+     "PricingQuantity": 17472,
+     "PricingUnit": "Count",
+     "BilledCost": 0.36
+    },
+    {
+     "ServiceName": "Durable Objects Storage Rows Read (First 25B included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 16932764,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Cache Reserve Writes",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1,
+     "ConsumedUnit": "",
+     "PricingQuantity": 1,
+     "PricingUnit": "Count",
+     "BilledCost": 4.5
+    },
+    {
+     "ServiceName": "KV Write Operations (First 1M is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 747,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "KV Read Operations (First 10M is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 923,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "D1 - Rows Written (first 50 million included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 13886530,
+     "ConsumedUnit": "",
+     "PricingQuantity": 13886530,
+     "PricingUnit": "Count",
+     "BilledCost": 13
+    },
+    {
+     "ServiceName": "D1 - Rows Read (first 25 billion included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 2972334353,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "R2 Storage Class B Operations (First 10M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 519399,
+     "ConsumedUnit": "",
+     "PricingQuantity": 519399,
+     "PricingUnit": "Count",
+     "BilledCost": 0.36
+    },
+    {
+     "ServiceName": "Durable Objects Storage Rows Written (First 50M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 2589714,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Durable Objects Compute Duration (GB*S, First 400,000 GB*S is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 20580.633401344,
+     "ConsumedUnit": "GB-seconds",
+     "PricingQuantity": 20581,
+     "PricingUnit": "GB-seconds",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container Memory, per GiB-Second (First 25 GiB-hours included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 24375,
+     "ConsumedUnit": "",
+     "PricingQuantity": 24375,
+     "PricingUnit": "Count",
+     "BilledCost": 0.0609375
+    },
+    {
+     "ServiceName": "R2 Storage Class A Operations (First 1M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 83462,
+     "ConsumedUnit": "",
+     "PricingQuantity": 83462,
+     "PricingUnit": "Count",
+     "BilledCost": 4.5
+    },
+    {
+     "ServiceName": "Regular Twitch Neurons (RTN)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 696,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Smart Shield Argo Accelerated Gigabytes (First GB is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 2.127096692,
+     "ConsumedUnit": "Gigabytes",
+     "PricingQuantity": 2,
+     "PricingUnit": "Gigabytes",
+     "BilledCost": 0.2
+    },
+    {
+     "ServiceName": "Workers Standard Requests (first 10M are included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 191010,
+     "ConsumedUnit": "",
+     "PricingQuantity": 191010,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "R2 Data Storage (First 10GB-Month included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 71.2059611308,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 71,
+     "PricingUnit": "GB-months",
+     "BilledCost": 1.065
+    },
+    {
+     "ServiceName": "Workers CPU ms (first 30M are included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 17204198,
+     "ConsumedUnit": "",
+     "PricingQuantity": 17204198,
+     "PricingUnit": "Count",
+     "BilledCost": 0.34
+    },
+    {
+     "ServiceName": "Artifacts Operations \u2014 10,000 included",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1,
+     "ConsumedUnit": "",
+     "PricingQuantity": 1,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Observability Ingestion",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 2.332529555,
+     "ConsumedUnit": "Gigabytes",
+     "PricingQuantity": 2,
+     "PricingUnit": "Gigabytes",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Observability Storage",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.13520864033333332,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Workflow Steps (First 500k included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 798,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Workflow Storage (First 1 GB-month included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-03T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-04T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.0010508970666666666,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    }
+   ]
+  },
+  {
+   "success": true,
+   "errors": [],
+   "result": [
+    {
+     "ServiceName": "Email Service - Emails Sent (First 3,000 emails included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 4,
+     "ConsumedUnit": "",
+     "PricingQuantity": 4,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container Egress, Everywhere Else, per GB  (First 500 GB included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1.2244e-05,
+     "ConsumedUnit": "Gigabytes",
+     "PricingQuantity": 0,
+     "PricingUnit": "Gigabytes",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container Egress, North America + Europe, per GB (First 1 TB included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.176982956,
+     "ConsumedUnit": "Gigabytes",
+     "PricingQuantity": 0,
+     "PricingUnit": "Gigabytes",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container Disk, per GB second (First 200 GB hours included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 212132,
+     "ConsumedUnit": "",
+     "PricingQuantity": 212132,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Cache Reserve Storage (in GB-Month)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 5.25e-08,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0.015
+    },
+    {
+     "ServiceName": "Durable Objects Compute Requests (First 1M is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 567185,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container vCPU (First 375 vCPU-minutes included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1660.32,
+     "ConsumedUnit": "vCPU-seconds",
+     "PricingQuantity": 1660,
+     "PricingUnit": "vCPU-seconds",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "KV Storage (GB, First GB is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1.1808877777777779e-05,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "D1 - Storage GB-mo (first 5GB included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.30512324054444445,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Durable Objects SQL Storage (First 5 GB-month included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.003206633288888889,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Queues - Standard operations (First 1M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1311377,
+     "ConsumedUnit": "",
+     "PricingQuantity": 311377,
+     "PricingUnit": "Count",
+     "BilledCost": 0.4
+    },
+    {
+     "ServiceName": "Cache Reserve Reads",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 4999,
+     "ConsumedUnit": "",
+     "PricingQuantity": 4999,
+     "PricingUnit": "Count",
+     "BilledCost": 0.36
+    },
+    {
+     "ServiceName": "Stream Bundle Basic Images Delivered (in hundred thousands)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 4,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Durable Objects Storage Rows Read (First 25B included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 275212542,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Cache Reserve Writes",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 2,
+     "ConsumedUnit": "",
+     "PricingQuantity": 2,
+     "PricingUnit": "Count",
+     "BilledCost": 4.5
+    },
+    {
+     "ServiceName": "KV Write Operations (First 1M is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 789,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "KV Read Operations (First 10M is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 1236,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "D1 - Rows Written (first 50 million included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 66055646,
+     "ConsumedUnit": "",
+     "PricingQuantity": 16055646,
+     "PricingUnit": "Count",
+     "BilledCost": 17
+    },
+    {
+     "ServiceName": "D1 - Rows Read (first 25 billion included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 416945321,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "R2 Storage Class B Operations (First 10M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 493699,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Durable Objects Storage Rows Written (First 50M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 36266914,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Durable Objects Compute Duration (GB*S, First 400,000 GB*S is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 31270.771559936,
+     "ConsumedUnit": "GB-seconds",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-seconds",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Container Memory, per GiB-Second (First 25 GiB-hours included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 27121,
+     "ConsumedUnit": "",
+     "PricingQuantity": 27121,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "R2 Storage Class A Operations (First 1M included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 694879,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Regular Twitch Neurons (RTN)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 12328,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Smart Shield Argo Accelerated Gigabytes (First GB is included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 3.292190385,
+     "ConsumedUnit": "Gigabytes",
+     "PricingQuantity": 2,
+     "PricingUnit": "Gigabytes",
+     "BilledCost": 0.3
+    },
+    {
+     "ServiceName": "R2 Data Storage (First 10GB-Month included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 52.84432476873334,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 43,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0.645
+    },
+    {
+     "ServiceName": "Workers CPU ms (first 30M are included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 15140703,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Dynamic Workers (First 1,000 are included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 26,
+     "ConsumedUnit": "",
+     "PricingQuantity": 26,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Observability Ingestion",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 8.129083868,
+     "ConsumedUnit": "Gigabytes",
+     "PricingQuantity": 8,
+     "PricingUnit": "Gigabytes",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Observability Storage",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 0.4061781026,
+     "ConsumedUnit": "GB-months",
+     "PricingQuantity": 0,
+     "PricingUnit": "GB-months",
+     "BilledCost": 0
+    },
+    {
+     "ServiceName": "Workers Standard Requests (first 10M are included)",
+     "ChargeCategory": "Usage",
+     "ChargePeriodStart": "2026-12-04T00:00:00Z",
+     "ChargePeriodEnd": "2026-12-05T00:00:00Z",
+     "BillingCurrency": "USD",
+     "ConsumedQuantity": 669902,
+     "ConsumedUnit": "",
+     "PricingQuantity": 0,
+     "PricingUnit": "Count",
+     "BilledCost": 0
+    }
+   ]
+  }
+ ],
+ "usage": {
+  "2026-12-03": {
+   "d1RowsWritten": {
+    "production": 2001893,
+    "account": 13886530
+   },
+   "d1RowsRead": {
+    "production": 4136287,
+    "account": 2972334353
+   },
+   "d1Storage": {
+    "production": 111943680,
+    "account": 7984041920
+   },
+   "queueOperations": {
+    "production": 3961,
+    "account": 35082
+   },
+   "r2ClassA": {
+    "production": 239,
+    "account": 83462
+   },
+   "r2ClassB": {
+    "production": 625,
+    "account": 519400
+   },
+   "r2Storage": {
+    "production": 1830347,
+    "account": 2136178833924
+   },
+   "workerRequests": {
+    "production": 977,
+    "account": 202240
+   },
+   "workerCpuMs": {
+    "production": 27985.773,
+    "account": 17226090.527000003
+   },
+   "doRequests": {
+    "production": 7,
+    "account": 289752
+   },
+   "doDuration": {
+    "production": 0.013863296,
+    "account": 20595.074740352
+   },
+   "doRowsRead": {
+    "production": 9,
+    "account": 16139179
+   },
+   "doRowsWritten": {
+    "production": 18,
+    "account": 2294915
+   },
+   "doSqlStorage": {
+    "production": 12288,
+    "account": 70021120
+   },
+   "ai": {
+    "production": 0,
+    "account": 696.47687118
+   }
+  },
+  "2026-12-04": {
+   "d1RowsWritten": {
+    "production": 12487285,
+    "account": 66055646
+   },
+   "d1RowsRead": {
+    "production": 89403452,
+    "account": 416945321
+   },
+   "d1Storage": {
+    "production": 1198858200,
+    "account": 10838843348
+   },
+   "queueOperations": {
+    "production": 177546,
+    "account": 1311377
+   },
+   "r2ClassA": {
+    "production": 18220,
+    "account": 691696
+   },
+   "r2ClassB": {
+    "production": 29460,
+    "account": 493699
+   },
+   "r2Storage": {
+    "production": 10208867845,
+    "account": 1585329743062
+   },
+   "workerRequests": {
+    "production": 11616,
+    "account": 703273
+   },
+   "workerCpuMs": {
+    "production": 1015488.376,
+    "account": 15099701.687
+   },
+   "doRequests": {
+    "production": 748,
+    "account": 487472
+   },
+   "doDuration": {
+    "production": 5.318112640000001,
+    "account": 20886.497988608004
+   },
+   "doRowsRead": {
+    "production": 1703,
+    "account": 101653901
+   },
+   "doRowsWritten": {
+    "production": 2339,
+    "account": 27056353
+   },
+   "doSqlStorage": {
+    "production": 155648,
+    "account": 80457728
+   },
+   "ai": {
+    "production": 0,
+    "account": 12328.176804529998
+   }
+  }
+ }
+}
