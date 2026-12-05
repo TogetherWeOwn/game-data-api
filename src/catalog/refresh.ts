@@ -1,7 +1,7 @@
 import { hasIgdbCredentials, IgdbClient, type IgdbCredentials } from "./igdb";
 import { acquireCatalogLease, guardCatalogLease, releaseCatalogLease } from "./lease";
 import type { CatalogSource, IgdbGame } from "./model";
-import { importIgdbGames, importStoreGames, type CatalogCheckpoint } from "./repository";
+import { importIgdbGames, importStoreGames, publishXbox360Mappings, type CatalogCheckpoint } from "./repository";
 import { CatalogSourceError, fetchStorePage, type StorePage } from "./stores";
 
 export const CATALOG_REFRESH = "catalog.refresh";
@@ -105,6 +105,8 @@ export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch =
   try {
     state = await dueSource(env, now);
     if (!state) return;
+    // At the start of a crawl, backfill reviewed store IDs from anchors already in this database.
+    if (state.cursor === 0) await publishXbox360Mappings(env.DB, guardCatalogLease(env.DB, owner));
     if (state.source === "igdb") client = IgdbClient.fromEnv(env, fetcher);
     const pages = state.source === "igdb" ? 1 : 3;
     for (let page = 0; page < pages; page++) {

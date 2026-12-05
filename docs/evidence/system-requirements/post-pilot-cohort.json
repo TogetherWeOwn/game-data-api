@@ -1,0 +1,281 @@
+{
+  "selection": {
+    "method": "global_rank",
+    "snapshot_at": "2026-12-05T04:00:00Z",
+    "pilot_steam_app_ids": ["400", "440", "570", "620", "730", "8930", "105600", "252490", "367520", "413150", "553850", "578080", "588650", "892970", "1086940", "1091500", "1145360", "1172470", "1174180", "1245620"]
+  },
+  "titles": [
+    {
+      "global_rank": 1,
+      "steam_app_id": "271590",
+      "scope": {"game": "Grand Theft Auto V", "edition": "Legacy", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "Rockstar Games",
+        "url": "https://support.rockstargames.com/articles/lMQXeP2Z1mN3g9oZiBZFR/grand-theft-auto-v-pc-system-requirements",
+        "checked_at": "2026-12-05T05:26:45Z"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core 2 Quad Q6600", "clock_ghz": 2.4, "cores": 4}, {"model": "AMD Phenom 9850", "clock_ghz": 2.5, "cores": 4}],
+          "gpu": [{"model": "NVIDIA GeForce 9800 GT", "vram": {"amount": 1, "unit": "GB"}}, {"model": "AMD Radeon HD 4870", "vram": {"amount": 1, "unit": "GB"}}],
+          "ram": {"amount": 4, "unit": "GB"},
+          "storage": {"amount": 125, "unit": "GB", "medium": "HDD"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core i5-3470", "clock_ghz": 3.2, "cores": 4}, {"model": "AMD FX-8350", "clock_ghz": 4, "cores": 8}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 660", "vram": {"amount": 2, "unit": "GB"}}, {"model": "AMD Radeon HD 7870", "vram": {"amount": 2, "unit": "GB"}}],
+          "ram": {"amount": 8, "unit": "GB"},
+          "storage": {"amount": 125, "unit": "GB", "medium": "HDD"}
+        }
+      ]
+    },
+    {
+      "global_rank": 6,
+      "steam_app_id": "2507950",
+      "scope": {"game": "Delta Force", "edition": "Base game", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "TiMi Studio Group",
+        "url": "https://store.epicgames.com/p/delta-force-acea48?lang=en-US",
+        "checked_at": "2026-12-05T05:29:17Z",
+        "platform_holder": "Epic Games Store",
+        "product_id": "161464ebc5034c5683f4d51f1d22dfd6"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core i3-4150"}, {"model": "AMD FX-6300"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 960"}, {"model": "AMD Radeon R9 380"}, {"model": "Intel Arc A380"}],
+          "ram": {"amount": 12, "unit": "GB"},
+          "storage": {"amount": 88, "unit": "GB"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core i5-6500"}, {"model": "AMD Ryzen 5 1500X"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 1060", "vram": {"amount": 5, "unit": "GB"}}, {"model": "AMD Radeon RX 5500 XT"}, {"model": "Intel Arc A580"}],
+          "ram": {"amount": 16, "unit": "GB"},
+          "storage": {"amount": 88, "unit": "GB"}
+        }
+      ]
+    },
+    {
+      "global_rank": 9,
+      "steam_app_id": "292030",
+      "scope": {"game": "The Witcher 3: Wild Hunt", "edition": "Remastered", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "CD Projekt Red",
+        "url": "https://www.gog.com/en/game/the_witcher_3_wild_hunt_game_of_the_year_edition",
+        "checked_at": "2026-12-05T05:30:28Z",
+        "platform_holder": "GOG",
+        "product_id": "1207664643"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "11", "bits": 64}],
+          "cpu": [{"model": "Intel Core i5-8400"}, {"model": "AMD Ryzen 5 2600"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 1660"}, {"model": "AMD Radeon RX 5500 XT", "vram": {"amount": 8, "unit": "GB"}}, {"model": "Intel Arc A580"}],
+          "ram": {"amount": 12, "unit": "GB"},
+          "storage": {"amount": 60, "unit": "GB", "medium": "SSD"},
+          "gpu_vram": {"amount": 6, "unit": "GB"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "11", "bits": 64}],
+          "cpu": [{"model": "Intel Core i7-8700K"}, {"model": "AMD Ryzen 5 3600X"}],
+          "gpu": [{"model": "NVIDIA GeForce RTX 2060 Super"}, {"model": "AMD Radeon RX 6600 XT"}, {"model": "Intel Arc B580"}],
+          "ram": {"amount": 16, "unit": "GB"},
+          "storage": {"amount": 60, "unit": "GB", "medium": "SSD"},
+          "gpu_vram": {"amount": 8, "unit": "GB"}
+        }
+      ]
+    },
+    {
+      "global_rank": 10,
+      "steam_app_id": "4262460",
+      "scope": {"game": "ROB RUN", "edition": "Base game", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "Kefir",
+        "url": "https://kefirgames.helpshift.com/hc/en/14-rob-run/faq/1376-the-game-won-t-load-or-keeps-freezing-what-should-i-do/",
+        "checked_at": "2026-12-05T05:26:45Z"
+      },
+      "verdict": "unresolved",
+      "reason": "The publisher’s PC troubleshooting article supplies no labeled OS, CPU, GPU, RAM or storage thresholds.",
+      "profiles": []
+    },
+    {
+      "global_rank": 14,
+      "steam_app_id": "2767030",
+      "scope": {"game": "Marvel Rivals", "edition": "Base game", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "NetEase Games",
+        "url": "https://store.epicgames.com/p/marvel-rivals-182004?lang=en-US",
+        "checked_at": "2026-12-05T05:27:32Z",
+        "platform_holder": "Epic Games Store",
+        "product_id": "1566305f474d4b7bba1cb5a165959179"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "10", "bits": 64, "minimum_release": "1909"}],
+          "cpu": [{"model": "Intel Core i5-6600K"}, {"model": "AMD Ryzen 5 1600X"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 1060"}, {"model": "AMD Radeon RX 580"}, {"model": "Intel Arc A380"}],
+          "ram": {"amount": 12, "unit": "GB"},
+          "storage": {"amount": 70, "unit": "GB"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "10", "bits": 64, "minimum_release": "1909"}],
+          "cpu": [{"model": "Intel Core i5-10400"}, {"model": "AMD Ryzen 5 5600X"}],
+          "gpu": [{"model": "NVIDIA GeForce RTX 2060 (Super)"}, {"model": "AMD Radeon RX 5700 XT"}, {"model": "Intel Arc A750"}],
+          "ram": {"amount": 16, "unit": "GB"},
+          "storage": {"amount": 70, "unit": "GB"}
+        }
+      ]
+    },
+    {
+      "global_rank": 16,
+      "steam_app_id": "3240220",
+      "scope": {"game": "Grand Theft Auto V", "edition": "Enhanced", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "Rockstar Games",
+        "url": "https://support.rockstargames.com/articles/lMQXeP2Z1mN3g9oZiBZFR/grand-theft-auto-v-pc-system-requirements",
+        "checked_at": "2026-12-05T05:26:45Z"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "10", "minimum_release": "1909"}],
+          "cpu": [{"model": "Intel Core i7-4770"}, {"model": "AMD FX-9590"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 1630", "vram": {"amount": 4, "unit": "GB"}}, {"model": "AMD Radeon RX 6400", "vram": {"amount": 4, "unit": "GB"}}],
+          "ram": {"amount": 8, "unit": "GB"},
+          "storage": {"amount": 105, "unit": "GB", "medium": "SSD"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "11"}],
+          "cpu": [{"model": "Intel Core i5-9600K"}, {"model": "AMD Ryzen 5 3600"}],
+          "gpu": [{"model": "NVIDIA GeForce RTX 3060", "vram": {"amount": 8, "unit": "GB"}}, {"model": "AMD Radeon RX 6600 XT", "vram": {"amount": 8, "unit": "GB"}}],
+          "ram": {"amount": 16, "unit": "GB", "channels": 2},
+          "storage": {"amount": 105, "unit": "GB", "direct_storage_compatible": true}
+        }
+      ]
+    },
+    {
+      "global_rank": 17,
+      "steam_app_id": "1903340",
+      "scope": {"game": "Clair Obscur: Expedition 33", "edition": "Base game", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "Kepler Interactive",
+        "url": "https://www.gog.com/en/game/clair_obscur_expedition_33",
+        "checked_at": "2026-12-05T05:26:14Z",
+        "platform_holder": "GOG",
+        "product_id": "2125022825"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core i7-8700K"}, {"model": "AMD Ryzen 5 1600X"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 1060", "vram": {"amount": 6, "unit": "GB"}}, {"model": "AMD Radeon RX 5600 XT", "vram": {"amount": 6, "unit": "GB"}}, {"model": "Intel Arc A380", "vram": {"amount": 6, "unit": "GB"}}],
+          "ram": {"amount": 8, "unit": "GB"},
+          "storage": {"amount": 55, "unit": "GB", "medium": "SSD"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "11", "bits": 64}],
+          "cpu": [{"model": "Intel Core i7-12700K"}, {"model": "AMD Ryzen 7 5800X"}],
+          "gpu": [{"model": "NVIDIA GeForce RTX 3060 Ti", "vram": {"amount": 8, "unit": "GB"}}, {"model": "AMD Radeon RX 6800 XT", "vram": {"amount": 16, "unit": "GB"}}],
+          "ram": {"amount": 16, "unit": "GB"},
+          "storage": {"amount": 55, "unit": "GB", "medium": "SSD"}
+        }
+      ]
+    },
+    {
+      "global_rank": 18,
+      "steam_app_id": "2073620",
+      "scope": {"game": "Arena Breakout: Infinite", "edition": "Base game", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "Morefun studio",
+        "url": "https://store.epicgames.com/p/arena-breakout-infinite-cc318b?lang=en-US",
+        "checked_at": "2026-12-05T05:29:09Z",
+        "platform_holder": "Epic Games Store",
+        "product_id": "17dafc81733d4fd6a5fb2c3442954192"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "10", "bits": 64, "or_later": true}],
+          "cpu": [{"model": "Intel Core i5-7500"}, {"model": "AMD Ryzen 5 1400"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 960"}, {"model": "AMD Radeon RX 560"}, {"model": "Intel Arc A380"}],
+          "ram": {"amount": 12, "unit": "GB"},
+          "storage": {"amount": 70, "unit": "GB"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "10", "bits": 64, "or_later": true}],
+          "cpu": [{"model": "Intel Core i7-10700KF"}, {"model": "AMD Ryzen 7 3700X"}],
+          "gpu": [{"model": "NVIDIA GeForce RTX 2080"}, {"model": "AMD Radeon RX 6800 XT"}, {"model": "Intel Arc A750"}],
+          "ram": {"amount": 32, "unit": "GB"},
+          "storage": {"amount": 100, "unit": "GB"}
+        }
+      ]
+    },
+    {
+      "global_rank": 19,
+      "steam_app_id": "3419430",
+      "scope": {"game": "Bongo Cat", "edition": "Base game", "platforms": ["Windows", "macOS"]},
+      "source": {
+        "publisher": "Irox Games",
+        "url": "https://irox-games.com/wp-json/wp/v2/search?search=Bongo%20Cat",
+        "checked_at": "2026-12-05T05:27:24Z"
+      },
+      "verdict": "unresolved",
+      "reason": "The publisher’s site search returned no title page. No publisher or platform-holder source supplied labeled Windows or macOS hardware thresholds.",
+      "profiles": []
+    },
+    {
+      "global_rank": 20,
+      "steam_app_id": "1426210",
+      "scope": {"game": "It Takes Two", "edition": "Base game", "platforms": ["Windows"]},
+      "source": {
+        "publisher": "Electronic Arts",
+        "url": "https://store.epicgames.com/p/it-takes-two?lang=en-US",
+        "checked_at": "2026-12-05T05:28:40Z",
+        "platform_holder": "Epic Games Store",
+        "product_id": "9923fc7ef1604036802a61d4dc0b5cf7"
+      },
+      "verdict": "qualified",
+      "profiles": [
+        {
+          "tier": "Minimum",
+          "os": [{"family": "Windows", "version": "8.1", "bits": 64}, {"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core i3-2100T"}, {"model": "AMD FX-6100"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 660"}, {"model": "AMD Radeon R7 260X"}],
+          "ram": {"amount": 8, "unit": "GB"},
+          "storage": {"amount": 50, "unit": "GB"}
+        },
+        {
+          "tier": "Recommended",
+          "os": [{"family": "Windows", "version": "8.1", "bits": 64}, {"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core i5-3570K"}, {"model": "AMD Ryzen 3 1300X"}],
+          "gpu": [{"model": "NVIDIA GeForce GTX 980"}, {"model": "AMD Radeon R9 290X"}],
+          "ram": {"amount": 16, "unit": "GB"},
+          "storage": {"amount": 50, "unit": "GB"}
+        }
+      ]
+    }
+  ]
+}

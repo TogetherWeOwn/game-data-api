@@ -1,4 +1,5 @@
 """Run keyed release-availability acceptance on one disposable workers.dev site."""
+from datetime import datetime
 import hashlib
 import hmac
 from http.client import HTTPSConnection
@@ -13,11 +14,59 @@ from test_site_sweep import Cloudflare, SITE_KEY
 
 GAME_ID = "b8a60000-1000-4000-8000-000000000001"
 UNMAPPED_ID = "b8a60000-1000-4000-8000-000000000002"
+STEAM_DATE_APPS = ("1245620", "1888160", "782330")
+STEAM_DATE_CONTROL = "289070"
 
 
 def require(condition, label):
     if not condition:
         raise RuntimeError(label)
+
+
+def verify_steam_date_evidence(query, api, starter):
+    manifest = json.loads(Path("test/fixtures/catalog/steam-date-evidence.json").read_text())
+    coordinates = {(app, market) for app in STEAM_DATE_APPS for market in ("jp", "us")}
+    require(len(manifest) == len(coordinates) and
+            {(row["product_id"], row["market"]) for row in manifest} == coordinates,
+            "Expected the six reviewed Steam app and market pairs")
+
+    game_ids = {}
+    for index, app in enumerate((*STEAM_DATE_APPS, STEAM_DATE_CONTROL), start=10):
+        game_id = f"b8a60000-1000-4000-8000-{index:012d}"
+        name = f"steam-date-proof-{app}"
+        query("""INSERT INTO games (id, slug, display_name, search_name, display_source)
+                 VALUES (?, ?, ?, ?, 'steam')""", game_id, name, name, name)
+        query("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)", app, game_id)
+        mapped = api(f"/v1/games/external/steam/{app}", starter)["data"]["id"]
+        require(mapped == game_id, f"Steam app {app} resolved to a different game")
+        game_ids[app] = mapped
+
+    expected = {app: [] for app in game_ids}
+    for row in manifest:
+        app, market = row["product_id"], row["market"]
+        require((row["store"], row["namespace"], row["platform"]) == ("steam", "app", "windows") and
+                row["source_url"] == f"https://store.steampowered.com/api/appdetails?appids={app}&cc={market}&l=en",
+                f"Invalid Steam evidence source for {app}/{market}")
+        checked_at = datetime.fromisoformat(row["checked_at"])
+        query("""INSERT INTO release_availability
+                 (store, namespace, product_id, market, platform, observation, checked_at, release_date)
+                 VALUES ('steam', 'app', ?, ?, 'windows', 'listed', ?, ?)""",
+              app, market, round(checked_at.timestamp() * 1000), row["release_date"])
+
+        source = {"name": "Steam", "url": f"https://store.steampowered.com/app/{app}/?cc={market}"}
+        expected[app].append({
+            "product": {"store": "steam", "namespace": "app", "id": app},
+            "market": market, "platform": "windows", "status": "unknown", "checked_at": row["checked_at"],
+            "source": source, "release": {"date": row["release_date"], "source": {"kind": "store", **source}},
+        })
+
+    for app, game_id in game_ids.items():
+        path = f"/v1/games/{game_id}/availability?store=steam&platform=windows"
+        data = api(path, starter)["data"]
+        require(data["game_id"] == game_id and data["coverage"] == ("observed" if expected[app] else "unknown") and
+                data["availability"] == sorted(expected[app], key=lambda row: row["market"]),
+                f"Steam Starter availability differs from the reviewed evidence for app {app}")
+    print("Steam release-date manifest passed: six source-linked US and JP observations and the mapped negative control.")
 
 
 def main(key, url):
@@ -31,10 +80,13 @@ def main(key, url):
     admin = hmac.new(seed.encode(), f"game-data-api/test-site/v1/{key}/admin-token".encode(),
                      hashlib.sha256).hexdigest()
 
+    def query(sql, *params):
+        return d1(cf, database, sql, *params)
+
     fixture = Path("test/fixtures/catalog/release-availability.sql").read_text()
     for statement in fixture.split(";"):
         if statement.strip():
-            d1(cf, database, statement.strip())
+            query(statement.strip())
 
     def api(path, token=None, expected=200, account=None):
         headers = {"User-Agent": SMOKE_USER_AGENT, "Content-Type": "application/json"}
@@ -84,6 +136,7 @@ def main(key, url):
     unknown = api(f"/v1/games/{UNMAPPED_ID}/availability?store=steam&market=us&platform=windows", paid)["data"]
     require(unknown["coverage"] == "unknown" and unknown["availability"] == [], "Unmapped coverage must stay unknown")
     print("Release availability passed on workers.dev: Free and Starter projections, four states, regional dates, source links.")
+    verify_steam_date_evidence(query, api, paid)
 
 
 if __name__ == "__main__":
