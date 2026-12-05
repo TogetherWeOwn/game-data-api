@@ -787,3 +787,16 @@ any of them, so no store change is made. PlanetPlay is the largest byte loss (ab
 173 pages every 3 h) and cannot be fixed on our side. The Xbox `ms-documentversions` header is a
 possible change signal for a later design. Re-run the readout with a status file once the counter
 has a full UTC day.
+
+## Workers Logs and Traces volume (OBS-LOGS-TRACES-LIVE-VOLUME, 2026-12-05)
+
+Status: **WAITING-TIME**. The 24-hour production window on #168's sampling (2026-12-05 09:00 UTC
+to 2026-12-06 09:00 UTC) can be measured after 2026-12-06 09:05 UTC.
+
+The partial window 09:00 to 21:45 UTC on production gives **1.07 GB/day, 32.06 GB and $8.76 per
+30 days** at marginal rates, inside the $1.45–$13.00 range. Spans are 96% of the bytes and queue
+consumers drive most of them. One HTTP request retains about 28 KB, or $7.66 per million requests.
+Sustaining the 1,100 requests/minute planning rate for Dec 17–20 projects to about $50 and the
+2,200/minute headroom rate to about $98, 1–2% of the $5,000/month cost story. Billable Usage has no
+completed day on this setting yet, and the read-only token cannot read billing. The full readout
+and method are in [Worker observability](worker-observability.md#production-readout-under-168-partial-window).
