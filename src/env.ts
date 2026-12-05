@@ -106,6 +106,8 @@ export interface WorkerEnv {
   ESHOP_PRICE_INGEST?: "on" | "off";
   /** One explicitly selected non-sale UTC day (YYYY-MM-DD) for the GOG US pricing pilot. */
   GOG_US_HOT_PILOT_DAY?: string;
+  /** Opt-in to writing only membership changes on complete US EA Play refreshes. */
+  EA_SUBSCRIPTION_WRITE_PILOT?: "on" | "off";
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
   [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
 }
