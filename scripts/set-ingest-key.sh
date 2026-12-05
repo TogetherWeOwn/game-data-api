@@ -14,7 +14,7 @@ set -euo pipefail
 store="${1:?store id, e.g. macgamestore}"
 env_name="${2:?staging or production}"
 env_file="${3:?collector env file}"
-[[ "$store" =~ ^[a-z0-9]+$ || "$store" == age-ratings ]] || { echo "bad store id: $store" >&2; exit 1; }
+[[ "$store" =~ ^[a-z0-9]+$ || "$store" == age-ratings || "$store" == steam-sale-calendar ]] || { echo "bad store id: $store" >&2; exit 1; }
 [[ "$env_name" == staging || "$env_name" == production ]] || { echo "bad environment: $env_name" >&2; exit 1; }
 [[ -f "$env_file" ]] || { echo "no such env file: $env_file" >&2; exit 1; }
 

@@ -1,4 +1,4 @@
-import { API_ERRORS, apiErrorDoc, HISTORICAL_LOWS_DENIAL, type ApiErrorCode } from "./api-errors";
+import { API_ERRORS, apiErrorDoc, HISTORICAL_LOWS_DENIAL, SALE_CALENDAR_DENIAL, type ApiErrorCode } from "./api-errors";
 import { ATTRIBUTION, BOARDS, MARKETS, PLATFORM, boardLookupUrl } from "./age-ratings/boards";
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model";
@@ -143,7 +143,7 @@ const examples: Record<string, Example> = {
       }],
       truncated: false,
     },
-    errors: [["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"],
+    errors: [["entitlement_required", SALE_CALENDAR_DENIAL.message, SALE_CALENDAR_DENIAL.help],
       ["region_required", "The sale calendar needs a region"],
       ["invalid_region", "region is not priced by any store"],
       ["invalid_request", "from and to must be UTC dates in YYYY-MM-DD format"],

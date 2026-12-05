@@ -1,4 +1,4 @@
-import { apiErrorDoc, HISTORICAL_LOWS_DENIAL } from "./api-errors";
+import { apiErrorDoc, HISTORICAL_LOWS_DENIAL, SALE_CALENDAR_DENIAL } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
 import { redriveNewsWebhookRoute } from "./news-webhooks/delivery";
 import { newsWebhookRoutes } from "./news-webhooks/routes";
@@ -681,7 +681,10 @@ export const routes: Route[] = [
   },
   // Prices. Literal paths come before /v1/prices/:store.
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
-  { method: "GET", pattern: SALE_CALENDAR_PATH, auth: "key", replicaRead: true, entitlement: "historical_lows", handler: saleCalendar },
+  {
+    method: "GET", pattern: SALE_CALENDAR_PATH, auth: "key", replicaRead: true, entitlement: "historical_lows",
+    entitlementDenial: SALE_CALENDAR_DENIAL, handler: saleCalendar,
+  },
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", replicaRead: true, handler: priceHandlers.list },
   { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", replicaRead: true, handler: priceHandlers.product },
   { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", replicaRead: true, handler: priceHandlers.history },

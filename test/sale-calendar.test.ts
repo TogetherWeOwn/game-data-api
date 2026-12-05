@@ -22,8 +22,8 @@ it("requires a Starter+ key, validates the requested region and interval, and ca
   expect(denied.status).toBe(403);
   expect(await denied.json()).toMatchObject({ error: {
     code: "entitlement_required",
-    message: "This route needs the 'historical_lows' entitlement on your plan",
-    help: `${BASE}/docs#data`,
+    message: "The sale calendar requires Starter or higher. Upgrade your account, then retry with the same API key.",
+    help: `${BASE}/docs#historical-lows-upgrade`,
   } });
   for (const query of ["", "region=zz", "region=us&store=constructor", "region=us&state=planned",
     "region=us&from=2027-02-29", "region=us&from=2026-03-08T10:00:00-07:00",

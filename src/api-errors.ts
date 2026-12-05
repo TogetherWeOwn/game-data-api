@@ -95,3 +95,8 @@ export const HISTORICAL_LOWS_DENIAL = {
   message: "Dedicated historical lows require Starter or higher. Upgrade your account, then retry with the same API key.",
   help: `/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}`,
 };
+
+export const SALE_CALENDAR_DENIAL = {
+  message: "The sale calendar requires Starter or higher. Upgrade your account, then retry with the same API key.",
+  help: HISTORICAL_LOWS_DENIAL.help,
+};

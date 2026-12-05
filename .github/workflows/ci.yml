@@ -248,6 +248,7 @@ jobs:
           INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
           INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
           INGEST_KEY_AGE_RATINGS: ${{ secrets.INGEST_KEY_AGE_RATINGS }}
+          INGEST_KEY_STEAM_SALE_CALENDAR: ${{ secrets.INGEST_KEY_STEAM_SALE_CALENDAR }}
           SALE_CALENDAR: ${{ vars.SALE_CALENDAR }}
           # Production only: checked before any production change. Empty in staging.
           GH_TOKEN: ${{ github.token }}
