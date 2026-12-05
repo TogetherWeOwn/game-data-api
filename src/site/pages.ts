@@ -24,7 +24,12 @@ export interface PricingOptions {
   checkout: boolean;
 }
 
-function planCta(plan: Plan, options: PricingOptions): SafeHtml {
+function planCta(plan: Plan, options: PricingOptions, upgrade?: string | null): SafeHtml {
+  if (plan.id === upgrade && (upgrade === "starter" || upgrade === "pro")) {
+    return options.checkout
+      ? html`<a id="plan-${plan.id}" class="button" href="/dashboard?plan=${plan.id}#upgrade">Upgrade to ${plan.name}</a>`
+      : html`<a id="plan-${plan.id}" class="button" href="/contact">Ask about upgrading to ${plan.name}</a>`;
+  }
   if (plan.id === "free" && options.selfServe) return html`<a class="button" href="/signup">Get a free key</a>`;
   if (!options.selfServe || !options.checkout) return html`<a class="button secondary" href="/contact">Contact us</a>`;
   return html`<a class="button" href="/signup?plan=${plan.id}">Choose ${plan.name}</a>`;
@@ -62,7 +67,7 @@ function planCards(options: PricingOptions): SafeHtml {
   )}</div>`;
 }
 
-function planComparison(options: PricingOptions, plans: readonly Plan[]): SafeHtml {
+function planComparison(options: PricingOptions, plans: readonly Plan[], upgrade?: string | null): SafeHtml {
   return html`<div class="plan-comparison" tabindex="0" role="region" aria-labelledby="plan-comparison">
     <table>
       <caption id="plan-comparison">Compare plans</caption>
@@ -73,7 +78,7 @@ function planComparison(options: PricingOptions, plans: readonly Plan[]): SafeHt
         <tr><th scope="row">Requests per key per minute</th>${plans.map((plan) => html`<td>${number.format(plan.requestsPerMinute)}</td>`)}</tr>
         <tr><th scope="row"><a href="/docs#price-history">Price history</a></th>${plans.map((plan) => html`<td>${plan.priceHistoryDays === null ? "All recorded history" : `${plan.priceHistoryDays} days`}</td>`)}</tr>
         <tr><th scope="row"><a href="/docs#price-alerts">Price-drop webhooks</a></th>${plans.map((plan) => html`<td>${priceAlertAllowance(plan)}</td>`)}</tr>
-        <tr><th scope="row">Get started</th>${plans.map((plan) => html`<td>${planCta(plan, options)}</td>`)}</tr>
+        <tr><th scope="row">Get started</th>${plans.map((plan) => html`<td>${planCta(plan, options, upgrade)}</td>`)}</tr>
       </tbody>
     </table>
   </div>`;
@@ -160,13 +165,13 @@ export function landingPage(origin: string, options: PricingOptions): Response {
   );
 }
 
-export function pricingPage(options: PricingOptions, billingAvailable = false): Response {
+export function pricingPage(options: PricingOptions, billingAvailable = false, upgrade?: string | null): Response {
   const plans = publicPlans();
   return page(
     { title: "Pricing · Game Data API", description: "Game Data API plans and limits.", path: "/pricing" },
     html`<h1>Pricing</h1>
     <p class="lead">Start free with an email address. Paid plans include price-drop webhooks and raise your monthly quota and per-key rate limit. Pro and Business include bulk exports. Paid plans renew monthly and can be cancelled at any time.</p>
-    ${planComparison(options, plans)}
+    ${planComparison(options, plans, upgrade)}
     <p>All plans include store prices, ranks and cross-store ID mappings. Paid plans include <a href="/docs#price-history">dedicated historical lows and sale events</a>.</p>
     <p>Starter, Pro and Business include <a href="/docs/mcp">MCP access for AI agents</a>. REST and MCP share your plan's request limits.</p>
     ${planExamples(plans)}
@@ -174,10 +179,10 @@ export function pricingPage(options: PricingOptions, billingAvailable = false): 
     <p><strong>Is the free plan enough to evaluate?</strong> Yes. Try prices, price history, ranks and store ID lookups with ${number.format(PLANS.free.monthlyQuota)} requests a month and no card.</p>
     <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
     <p><strong>What counts as a request?</strong> Data calls count toward the monthly quota and per-key rate limit. Account, usage, key management and checkout calls are free and share a separate limit of 120 requests per minute per account.</p>
-    <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>; over the monthly quota it is <code>quota_exceeded</code>. The error's <code>help</code> link points to your next step: ${options.selfServe && options.checkout ? "the upgrade in your dashboard on the Free plan, or our contact page on a paid plan" : "our contact page"}. Requests over a limit are refused, never billed.</p>
+    <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>, and over the monthly quota it is <code>quota_exceeded</code>. Starting at 80% of monthly quota, Free and Starter data responses include <code>X-Quota-Upgrade</code>. For those plans, the <code>quota_exceeded</code> error links to pricing for the next plan. Requests over a limit are refused and incur no charge.</p>
     <p id="upgrade-from-free"><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
     <p><strong>How do I manage my subscription?</strong> ${billingAvailable
-      ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. <a href="/contact">Contact us</a> for plan changes or help with billing.`
+      ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. If a Starter-to-Pro upgrade is available for your account, the dashboard offers it when you reach 80% of your monthly quota. <a href="/contact">Contact us</a> for other plan changes or help with billing.`
       : html`<a href="/contact">Contact us</a> to update your payment method, change plans, or cancel your renewal.`}
     Your paid access continues through the end of the current billing period, then your account moves to Free.</p>
     <p><strong>What data is included?</strong> Store prices and price history, our Global ranks and trend scores, and cross-store game ID mappings. IGDB's own data (names, descriptions, images, ratings) is not part of any plan; see <a href="/about">About</a>.</p>
