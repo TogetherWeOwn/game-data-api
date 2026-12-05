@@ -87,11 +87,11 @@ export function parseMacGameStoreListing(body: string, region: Region, entry: Pl
   return { offers, rejected, total, next };
 }
 
-/** The JSON-LD Product block, or null. */
-function productData(html: string): Record<string, unknown> | null {
+/** A JSON-LD block of the requested type, or null. */
+function structuredData(html: string, type: "Product" | "OnlineStore"): Record<string, unknown> | null {
   for (const [, json] of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
     const data = parseJson(json);
-    if (isRecord(data) && data["@type"] === "Product") return data;
+    if (isRecord(data) && data["@type"] === type) return data;
   }
   return null;
 }
@@ -104,7 +104,7 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
   // Mature products ask for a birth date before showing the price (product 10148, 2026-12-03). We
   // never submit it: the product stays pending and the store is not backed off.
   if (/name="gate_submit"|class="ageform\b/.test(html)) return fail(AGE_GATE);
-  const data = productData(html);
+  const data = structuredData(html, "Product");
   // The collector's browser follows redirects: a removed product (a 302 to the home page) arrives as
   // the home page, and an unknown id as the "Game Not Found" product (sku "0").
   if (/<body id="home-page"/.test(html) || (data?.sku === "0" && data.name === "Game Not Found")) {
@@ -159,7 +159,11 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
 export function classifyMacGameStore(response: { status: number; location: string | null; body: string }): ResponseClass {
   const { status, location, body } = response;
   if (status === 302 && (location === "/" || location === `${MACGAMESTORE_ORIGIN}/`)) return "empty";
-  if (status === 200) return body.includes("macgamestore.com") && body.includes("</html>") ? "ok" : "blocked";
+  if (status === 200 && body.includes("</html>")) {
+    // The collector checks the destination. This identifies the storefront template in its reply.
+    const url = structuredData(body, "OnlineStore")?.url;
+    if (url === MACGAMESTORE_ORIGIN || url === `${MACGAMESTORE_ORIGIN}/`) return "ok";
+  }
   if (status === 404 || status === 410) return "empty";
   return "blocked";
 }
