@@ -51,6 +51,7 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 |---|---|
 | `GET /v1/prices/steam/{appid}[?region=us]` | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount. |
 | `GET /v1/prices/steam/{appid}/history?region=us` | Recorded public price changes, newest first, up to the plan's history depth. Pass `next` as `before` until `next` is null. |
+| `GET /v1/prices/sale-calendar?region=us&store=steam` | Starter+. Official Steamworks seasonal sales with UTC windows, event IDs, states and source links. |
 | `GET /v1/prices/{store}/{productId}/lows?region=us` | Paid. All-time, rolling 90-day and store sale-event lows per currency. |
 | `GET /v1/games/{id}/prices/lows?region=us` | Paid. The same lows for all mapped store products and the best across stores in each currency. |
 | `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
@@ -62,7 +63,9 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 
 Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all recorded public changes on Business. History excludes affiliate feeds and returns an empty page when a tracked product has no public changes in the plan window. The same depth applies in MCP.
 
-Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started calendar event per store by default. Pass its event ID with `event` to select an earlier event. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
+Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started sale per store and region by default. Pass an active or historical calendar ID with `event` to select that sale. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
+
+The sale calendar requires a region and accepts optional `store`, `state`, `from` and `to` filters. Events overlap a UTC date range starting 90 days ago by default and spanning at most 366 days. Narrow the date range or filters when `truncated` is true. An event with `region: null` applies to every region supported by its store. Its state is `upcoming` before the opening instant, `active` from opening until close, `historical` from close onward, or `cancelled` if withdrawn. A sale window describes store timing. The lows routes report only tracked observations in the requested region and currency.
 
 For cross-store prices, resolve a catalog ID with one of the catalog routes below.
 

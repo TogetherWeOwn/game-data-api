@@ -39,6 +39,8 @@ export interface WorkerEnv {
   DEPLOY_ID?: string;
   /** "on" only when the deploy carries Stripe secrets; anything else closes new Checkout. */
   BILLING?: string;
+  /** Enables Starter+ sale calendar responses. */
+  SALE_CALENDAR?: "on" | "off";
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";
   /** Analytics Engine dataset bound to METERING, for SQL readback. */
