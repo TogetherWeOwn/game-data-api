@@ -6,7 +6,9 @@ import { PLANS } from "../plans";
  * output goes through textContent; nothing is parsed as HTML.
  */
 export const DASHBOARD_JS = `const STORE = "gda.key";
-const PLAN_NAMES = ${JSON.stringify({ starter: PLANS.starter.name, pro: PLANS.pro.name })};
+const CHECKOUT_PLAN = "gda.checkoutPlan";
+const PLAN_NAMES = ${JSON.stringify({ starter: PLANS.starter.name, pro: PLANS.pro.name, business: PLANS.business.name })};
+const CHECKOUT_RETRY_DELAYS = [0, 2000, 4000, 8000, 16000];
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
 // Bumped on sign-out and key change; responses for an older key are dropped.
@@ -16,9 +18,13 @@ const issued = $("issued-key");
 // Browsers can copy sessionStorage when a new tab has an opener.
 if (window.opener) {
   sessionStorage.removeItem(STORE);
+  sessionStorage.removeItem(CHECKOUT_PLAN);
   window.opener = null;
 }
-if (issued && issued.dataset.key) sessionStorage.setItem(STORE, issued.dataset.key);
+if (issued && issued.dataset.key) {
+  sessionStorage.removeItem(CHECKOUT_PLAN);
+  sessionStorage.setItem(STORE, issued.dataset.key);
+}
 if ($("key-form")) start();
 
 function currentKey() {
@@ -81,8 +87,22 @@ function button(label, onClick) {
   return element;
 }
 
-async function load() {
-  const usage = await api("GET", "/v1/usage");
+function planName(plan) {
+  return plan.charAt(0).toUpperCase() + plan.slice(1);
+}
+
+function showAccount(account) {
+  fill($("account"), [
+    ["Account ID", account.id],
+    ["Email", account.email || "—"],
+    ["Plan", planName(account.plan)],
+    ["Status", account.status],
+    ["Data rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
+  ]);
+}
+
+async function load(verified, signal) {
+  const usage = await api("GET", "/v1/usage", undefined, signal);
   $("first-price").hidden = usage.plan !== "free";
   const { used, limit, reserved, remaining, resetsAt } = usage.quota;
   fill($("usage"), [
@@ -109,14 +129,11 @@ async function load() {
     choice.hidden = usage.plan === "starter" && choice.dataset.checkout === "starter";
   }
   const offer = $("upgrade-offer");
-  const [{ account, keyId }, keys] = await Promise.all([api("GET", "/v1/account"), api("GET", "/v1/keys")]);
-  fill($("account"), [
-    ["Account ID", account.id],
-    ["Email", account.email || "—"],
-    ["Plan", account.plan.charAt(0).toUpperCase() + account.plan.slice(1)],
-    ["Status", account.status],
-    ["Data rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
+  const [{ account, keyId }, keys] = await Promise.all([
+    verified ?? api("GET", "/v1/account"),
+    api("GET", "/v1/keys", undefined, signal),
   ]);
+  if (!verified) showAccount(account);
   const canCheckout = !account.billing.subscriptionActive && (account.plan === "free" || upgrade?.action === "checkout");
   if (offer) offer.hidden = !canCheckout;
   $("plan-manage").hidden = canCheckout;
@@ -230,7 +247,8 @@ async function rotate(id, isCurrent) {
     }
     showNewKey(key.secret);
     say("Key rotated.");
-    await load();
+    if (isCurrent && new URLSearchParams(location.search).get("checkout") === "success") await checkCheckoutReturn();
+    else await load();
   });
 }
 
@@ -276,6 +294,7 @@ async function checkout(choice, replaceSessionId) {
         throw error;
       });
       if (typeof checkoutUrl !== "string" || !checkoutUrl.startsWith("https://checkout.stripe.com/")) throw new Error("Unexpected checkout address");
+      sessionStorage.setItem(CHECKOUT_PLAN, choice.dataset.checkout);
       location.assign(checkoutUrl);
     });
   } finally {
@@ -283,10 +302,65 @@ async function checkout(choice, replaceSessionId) {
   }
 }
 
+async function checkCheckoutReturn() {
+  const started = generation;
+  const target = sessionStorage.getItem(CHECKOUT_PLAN);
+  const name = Object.hasOwn(PLAN_NAMES, target) ? PLAN_NAMES[target] : null;
+  const status = $("checkout-status");
+  const actions = $("checkout-check-again");
+  $("checkout-return").hidden = false;
+  actions.hidden = true;
+  status.textContent = name ? "Checking whether " + name + " is active…" : "Checking your current plan…";
+  let shownPlan;
+  let detailsError;
+  let message;
+  for (const delay of name ? CHECKOUT_RETRY_DELAYS : [0]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (started !== generation) return;
+    let result;
+    try {
+      result = await api("GET", "/v1/account", undefined, AbortSignal.timeout(5000));
+    } catch (error) {
+      if (started !== generation) return;
+      if (error.status === 401) throw error;
+      message = withRequestId("We couldn't check your plan. Please try again.", error.requestId);
+      continue;
+    }
+
+    const { account } = result;
+    const active = name && account.plan === target && account.status === "active";
+    message = active ? name + " is active. Keep using your existing API key."
+      : (name ? name + " is pending. " : "") + "Current plan: " + planName(account.plan) + ".";
+    showAccount(account);
+    if (status.textContent !== message) status.textContent = message;
+    if (active) sessionStorage.removeItem(CHECKOUT_PLAN);
+    if (shownPlan !== account.plan) {
+      await run(async () => {
+        await load(result, AbortSignal.timeout(5000));
+        if (started !== generation) return;
+        shownPlan = account.plan;
+        if (detailsError && $("status").textContent === detailsError) say("");
+        detailsError = undefined;
+      }, (error) => {
+        if (started !== generation) return;
+        detailsError = error;
+        say(error);
+      });
+      if (started !== generation) return;
+    }
+    if (active) return;
+  }
+  if (status.textContent !== message) status.textContent = message;
+  actions.hidden = false;
+}
+
 function signOut() {
   generation++;
   sessionStorage.removeItem(STORE);
+  sessionStorage.removeItem(CHECKOUT_PLAN);
   resetPriceCheck();
+  $("checkout-return").hidden = true;
+  $("checkout-status").textContent = "";
   $("checkout-switch")?.replaceChildren();
   $("new-key-value").textContent = "";
   $("new-key").hidden = true;
@@ -303,8 +377,13 @@ function signOut() {
 function open() {
   $("signin").hidden = true;
   $("app").hidden = false;
+  const params = new URLSearchParams(location.search);
+  if (params.get("checkout") === "success") return run(checkCheckoutReturn);
   return run(load).then(() => {
-    const plan = new URLSearchParams(location.search).get("plan");
+    if (params.get("checkout") === "cancel" && !$("status").textContent) {
+      say("You can resume Checkout or choose a different plan.");
+    }
+    const plan = params.get("plan");
     const chosen = plan && document.querySelector('[data-checkout="' + CSS.escape(plan) + '"]');
     const offer = $("upgrade-offer");
     if (chosen && offer && !offer.hidden) {
@@ -316,10 +395,12 @@ function open() {
 
 function start() {
   const params = new URLSearchParams(location.search);
+  if (params.get("checkout") === "cancel") sessionStorage.removeItem(CHECKOUT_PLAN);
   $("key-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const field = $("key");
     generation++;
+    sessionStorage.removeItem(CHECKOUT_PLAN);
     sessionStorage.setItem(STORE, field.value.trim());
     resetPriceCheck();
     field.value = "";
@@ -342,14 +423,7 @@ function start() {
   for (const element of document.querySelectorAll("[data-checkout]")) {
     element.addEventListener("click", () => checkout(element));
   }
-  if (!currentKey()) return;
-  open().then(() => {
-    if (params.get("checkout") === "success") {
-      say("Payment received. Your plan updates within a few seconds.");
-      setTimeout(() => run(load), 4000);
-    }
-    if (params.get("checkout") === "cancel") say("You can resume Checkout or choose a different plan.");
-  });
+  if (currentKey()) open();
 }
 `;
 
