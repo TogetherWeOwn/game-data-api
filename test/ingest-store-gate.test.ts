@@ -64,8 +64,21 @@ describe("per-store production ingest gate", () => {
   it.each([undefined, "", "humble", "gmgx", "off"])("refuses GMG on live when the allowlist is %j", async (list) => {
     const bindings = { ...live, INGEST_STORES: list };
     expect(storeIngestEnabled(bindings, "gmg")).toBe(false);
-    expect(await ingest("gmg", { type: "due" }, bindings)).toMatchObject({ status: 503, body: { error: { code: "ingest_disabled" } } });
+    expect(await ingest("gmg", { type: "due" }, bindings)).toMatchObject({ status: 403, body: { error: { code: "ingest_disabled" } } });
     expect(await env.DATA.head("ingest/outstanding-canary/gmg.json")).toBeNull();
+  });
+
+  it("answers a deliberately closed store with 403 ingest_disabled, never a 5xx, while an open store succeeds", async () => {
+    // Probing production with default-off stores must not trip the 5xx error-rate alert.
+    const closed = { ...live, INGEST_STORES: "humble" };
+    const refused = await ingest("gmg", { type: "due" }, closed);
+    expect(refused).toEqual({ status: 403, body: { error: expect.objectContaining({ code: "ingest_disabled" }) } });
+    const unsigned = await handleIngest(new Request("https://game-data-api.test/v1/ingest/gmg", { method: "POST" }), closed, "gmg", t0);
+    expect(unsigned.status).toBe(403);
+    expect(unsigned.headers.get("Retry-After")).toBeNull();
+    const open = await ingest("humble", { type: "due" }, closed);
+    expect(open.status).toBeGreaterThanOrEqual(200);
+    expect(open.status).toBeLessThan(300);
   });
 
   it("refuses a listed live store without its dedicated ticket secret, even with a shared one", async () => {
