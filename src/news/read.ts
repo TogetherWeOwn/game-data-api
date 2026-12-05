@@ -82,8 +82,7 @@ const currentItems = (filtered: boolean, paged: boolean) => `
          item.summary, item.changed_value
   FROM steam_news_items item
   JOIN apps ON apps.appid = item.appid
-  WHERE item.game_id IN (SELECT id FROM members)
-    AND item.source_url = ?7 || '/news/app/' || item.appid || '/view/' || item.event_id
+  WHERE item.source_url = ?7 || '/news/app/' || item.appid || '/view/' || item.event_id
     AND NOT EXISTS (SELECT 1 FROM steam_news_tombstones removed
       WHERE removed.appid = item.appid AND removed.event_id = item.event_id)
     AND NOT EXISTS (SELECT 1 FROM members JOIN publisher_news_tombstones removed ON removed.game_id = members.id
@@ -148,6 +147,7 @@ const removedPublishers = (paged: boolean) => `
 export async function readGameNews(db: D1Database, { id, kind, limit, cursor }: PageContext, now: number) {
   // Use the requested ID to scope the cursor so an alias can continue after a catalog merge.
   const [stamp, event, appid] = cursor === null ? [null, null, null] : decode(cursor, id, kind);
+  // The current Steam app mapping owns the history even when an older post kept its original game ID.
   // One primary statement gives history, removal state and coverage the same database snapshot.
   const { results } = await db.withSession("first-primary").prepare(`
     WITH RECURSIVE chain(id, hops) AS (

@@ -128,6 +128,34 @@ it("resolves merged IDs, follows tied event IDs across apps and scopes cursors t
   expect((await http.fetch(`${route(3)}?kind=event&cursor=${first.next}`, key())).status).toBe(400);
 });
 
+it("keeps existing history with a Steam app when its catalog mapping changes", async () => {
+  const http = client("on");
+  const reassign = (id: string) => env.DB.prepare(`UPDATE game_external_ids SET game_id = ?
+    WHERE provider = 'steam' AND external_id = '90102'`).bind(id).run();
+  await reassign(game(4));
+  try {
+    const newGame = await http.page(`${route(4)}?kind=patch`);
+    expect(newGame.coverage.status).toBe("fresh");
+    expect(newGame.data.map((item) => item.source_url)).toEqual([source(90102, 808), source(90102, 806)]);
+    expect((await http.page(`${route()}?kind=patch`)).data).toEqual([clear]);
+  } finally {
+    await reassign(game(3));
+  }
+});
+
+it("uses the independently established kind for reserved posts and kind filtering", async () => {
+  const http = client("on");
+  const setDerivedKind = (kind: string) => env.DB.prepare(`UPDATE steam_news_items SET kind = ?
+    WHERE appid = 90102 AND event_id = '807'`).bind(kind).run();
+  await setDerivedKind("news");
+  try {
+    expect((await http.page(`${route()}?kind=hotfix`)).data).toEqual([reserved]);
+    expect((await http.page(`${route()}?kind=news`)).data.map((item) => item.source_url)).not.toContain(reserved.source_url);
+  } finally {
+    await setDerivedKind("hotfix");
+  }
+});
+
 it("reports untracked, pending, verified empty and stale coverage independently of the filter", async () => {
   const http = client("on");
   for (const [suffix, status] of [[4, "untracked"], [5, "fresh"], [6, "stale"], [7, "pending"]] as const) {

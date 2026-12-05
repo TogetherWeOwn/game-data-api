@@ -280,7 +280,7 @@ const managementUnavailable = {
 const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "200", more = {}) =>
   keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
-export function openApiDocument(publicStatus = true, newsPaidRead = true) {
+export function openApiDocument(publicStatus = true, newsPaidRead = false) {
   const document = {
     openapi: "3.1.0",
     info: {
