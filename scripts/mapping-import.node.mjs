@@ -35,6 +35,9 @@ test("the published mapping importer matches Starter batches and retains its pre
       SELECT 'steam', substr(slug, 6), id FROM games`),
     DB.prepare(`INSERT INTO game_external_ids (provider, external_id, game_id)
       VALUES ('gog', '8000', ?), ('gamesporium', 'game®', ?)`).bind(gameId(8001), gameId(8000)),
+    DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, merged_into)
+      VALUES (?, 'merged-game', 'Merged game', 'merged game', 'steam', ?)`).bind(gameId(9999), gameId(8000)),
+    DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', '9999', ?)").bind(gameId(9999)),
   ]);
 
   const counts = new Map();
@@ -87,7 +90,11 @@ test("the published mapping importer matches Starter batches and retains its pre
   const entities = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
   const source = encoded.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => entities[entity]);
   const dir = await mkdtemp(join(tmpdir(), "gda-mapping-import-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let db;
+  t.after(async () => {
+    db?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   const script = join(dir, "import-mappings.mjs");
   const metadata = join(dir, "mappings-link.json");
   const data = join(dir, "mappings.ndjson");
@@ -109,8 +116,7 @@ test("the published mapping importer matches Starter batches and retains its pre
   assert.equal(report.as_of, manifest.as_of);
   assert.ok(report.age_hours >= 0 && report.age_hours < 1);
 
-  const db = new DatabaseSync(index, { readOnly: true });
-  t.after(() => db.close());
+  db = new DatabaseSync(index, { readOnly: true });
   const lookup = db.prepare("SELECT game_id FROM mappings WHERE store = ? AND store_product_id = ?");
   const ids = [
     ...Array.from({ length: 247 }, (_, i) => ({ provider: "steam", external_id: String(8000 + i) })),
@@ -146,10 +152,26 @@ test("the published mapping importer matches Starter batches and retains its pre
   assert.deepEqual([small, full], [1, 3]);
   assert.ok(page.includes(`<tr><th scope="row">20</th><td>${small}</td><td>${proRequests} for a fresh import</td></tr>`));
   assert.ok(page.includes(`<tr><th scope="row">250</th><td>${full}</td><td>${proRequests} for a fresh import</td></tr>`));
+  assert.equal(local.filter(Boolean).length, 249);
+  assert.ok(page.includes(`${manifest.rows} mapped products`));
+  assert.ok(page.includes(`one request (${Math.round(100 * (full - proRequests) / full)}%)`));
 
+  // Batch resolves this merged identity. It is outside the matched 250-ID comparison.
+  await compare([{ provider: "steam", external_id: "9999" }], [gameId(8000)]);
+  assert.equal(lookup.get("steam", "9999"), undefined);
+
+  async function checkRejectedImport(content, overrides, error) {
+    await Promise.all([writeFile(data, content), writeFile(metadata, JSON.stringify({ ...manifest, ...overrides }))]);
+    await assert.rejects(runImport(), error);
+    assert.deepEqual(ids.map(({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null), local);
+  }
   // Drop the final complete row so parsing alone cannot detect truncation.
-  await writeFile(data, file.subarray(0, file.lastIndexOf(10, file.length - 2) + 1));
-  await assert.rejects(runImport(), /Mapping export is incomplete/);
-  assert.deepEqual(ids.map(({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null), local);
+  const truncated = file.subarray(0, file.lastIndexOf(10, file.length - 2) + 1);
+  await checkRejectedImport(truncated, {}, /Mapping export is incomplete/);
+  const duplicate = Buffer.concat([file, file.subarray(0, file.indexOf(10) + 1)]);
+  await checkRejectedImport(duplicate, { rows: 250, bytes: duplicate.length }, /UNIQUE constraint failed/);
+  const invalid = Buffer.concat([file, Buffer.from('{}\n')]);
+  await checkRejectedImport(invalid, { rows: 250, bytes: invalid.length }, /Invalid mapping row 250/);
+  await checkRejectedImport(file, { status: "preparing" }, /Expected the ready version 1 mapping export metadata/);
   console.info(`Mapping proof: Starter ${small} request for 20 IDs and ${full} for 250. Pro ${proRequests} requests for 249 snapshot rows. Local lookups 0 requests.`);
 });

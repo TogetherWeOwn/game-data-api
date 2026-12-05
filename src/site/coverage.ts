@@ -181,7 +181,7 @@ export function coveragePage(origin: string): Response {
     <pre role="region" aria-labelledby="mapping-import-script" tabindex="0"><code>${MAPPING_IMPORT_SCRIPT}</code></pre>
   </figure>
   <p>The importer streams rows into one transaction and checks the downloaded byte and row counts against the ready response. A malformed row, duplicate store key or truncated download rolls back the import and preserves the previous index. On success it prints the snapshot's <code>as_of</code> and <code>age_hours</code>.</p>
-  <p>For example, query the <code>mappings</code> table for a Steam product in SQLite. Bind both values when looking up IDs from your application.</p>
+  <p>For example, query the <code>mappings</code> table for a Steam product in SQLite. Bind both values when looking up IDs from your application. Trim whitespace and use the exact store ID as a string. Steam and GOG IDs use positive decimal strings without leading zeros.</p>
   <pre role="region" aria-label="Look up a local mapping in SQLite" tabindex="0"><code>SELECT game_id FROM mappings WHERE store = 'steam' AND store_product_id = '${EXAMPLE_GAME.steamAppId}';</code></pre>
   <div class="plan-comparison" role="region" aria-labelledby="mapping-requests-caption" tabindex="0">
     <table>
@@ -194,5 +194,6 @@ export function coveragePage(origin: string): Response {
     </table>
   </div>
   <p>Both methods returned the same game IDs for 249 mapped products and reported one absent ID in the 250-ID run. Pro saved one request (33%) with a ready snapshot, counting the link and file download. Each preparation poll adds one request. Once imported, repeat joins use zero API requests until you refresh the file.</p>
-  <p>Mapping snapshots contain store and Game Data API identifiers only. They refresh on demand after 20 hours and can be served for up to 24 hours. Use batch lookup when you need changes newer than <code>as_of</code> or want its additional mapping fields. See <a href="/pricing">plan limits</a> or <a href="/contact">contact us to move from Starter to Pro</a>.</p>`);
+  <p>Mapping snapshots contain store and Game Data API identifiers only. They refresh on demand after 20 hours and can be served for up to 24 hours. The snapshot omits IDs still attached to merged catalog games. Batch lookup follows those merges and can resolve a product missing from the snapshot. Use batch lookup for those misses, changes newer than <code>as_of</code>, or additional mapping fields.</p>
+  <p>Check <a href="/pricing">plan limits</a> and look for the Pro upgrade in your <a href="/dashboard">dashboard</a>. If the upgrade is unavailable there, <a href="/contact">contact us to change plans</a>.</p>`);
 }
