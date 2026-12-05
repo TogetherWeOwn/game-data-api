@@ -106,8 +106,8 @@ async function load(verified, signal) {
   $("first-price").hidden = usage.plan !== "free";
   const { used, limit, reserved, remaining, resetsAt } = usage.quota;
   fill($("usage"), [
-    ["Accounted allocation", number.format(used) + " of " + number.format(limit) + " requests"],
-    ["Lease reservations (included above)", number.format(reserved) + " requests"],
+    ["Requests used", number.format(used) + " of " + number.format(limit) + " requests"],
+    ["Lease reservations (not in used)", number.format(reserved) + " requests"],
     ["Available quota", number.format(remaining) + " requests"],
     ["Resets", new Date(resetsAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC"],
   ]);

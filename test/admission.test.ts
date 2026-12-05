@@ -27,8 +27,13 @@ async function setup(limits = { requestsPerMinute: 6_000, monthlyQuota: 1_000_00
   });
   const input: AdmissionInput = { accountId, keyId: "key-a", account: { limits, status: "active", revision: 1 }, key: { revoked: false, expiresAt: null } };
   const isolate = (options: ConstructorParameters<typeof Admission>[1] = {}) => new Admission(lookup as never, { clock: () => now, ...options });
-  const used = async () => (await stub.usage("probe", input.account, input.key)).used;
-  return { stub, calls, returns, isolate, input, used, advance: (ms: number) => (now += ms) };
+  /** Units the limiter counts against the cap: spent plus still-returnable. */
+  const used = async () => {
+    const snap = await stub.usage("probe", input.account, input.key);
+    return snap.used + snap.reserved;
+  };
+  const snapshot = () => stub.usage("probe", input.account, input.key);
+  return { stub, calls, returns, isolate, input, used, snapshot, advance: (ms: number) => (now += ms) };
 }
 
 function fakeGrant(overrides: Partial<Grant> = {}): Grant {
@@ -216,6 +221,48 @@ describe("Admission (per-isolate leases)", () => {
     expect(returns.length).toBe(before + 1);
     expect(await used()).toBe(4 + 2 + 1);
     expect(returns.length).toBe(2);
+  });
+
+  it("two isolates: reported spend never decreases across expiry, forget, late return and month rollover", async () => {
+    const { isolate, input, snapshot, advance } = await setup({ requestsPerMinute: 6_000, monthlyQuota: 2_000 });
+    const a = isolate({ sleep: () => new Promise<void>(() => {}) });
+    const b = isolate({ sleep: () => new Promise<void>(() => {}) });
+    let lastUsed = -1;
+    let lastPeriod = "";
+    const read = async () => {
+      const snap = await snapshot();
+      if (snap.period === lastPeriod) expect(snap.used).toBeGreaterThanOrEqual(lastUsed);
+      expect(snap.used + snap.reserved).toBeLessThanOrEqual(snap.monthlyQuota);
+      expect(snap.quotaRemaining).toBe(snap.monthlyQuota - snap.used - snap.reserved);
+      lastUsed = snap.used;
+      lastPeriod = snap.period;
+      return snap;
+    };
+    await read();
+    for (let i = 0; i < 30; i++) {
+      await a.admit(input);
+      if (i % 3 === 0) await b.admit({ ...input, keyId: "key-b" });
+      if (i % 5 === 0) await read();
+    }
+    // Both leases expire; A refills (returning its leftovers), B forgets and returns after expiry.
+    advance(11_000);
+    await read();
+    await a.admit(input);
+    await read();
+    const returning: Promise<unknown>[] = [];
+    b.forget("key-b", (work) => returning.push(work));
+    await Promise.all(returning);
+    await read();
+    advance(135_000);
+    // A third isolate's first lease is the next acquire, which drops A's lost lease from the ledger.
+    await isolate().admit({ ...input, keyId: "key-c" });
+    const settled = await read();
+    // The 40 requests served before expiry are spent, plus A's unreturned refill lease.
+    expect(settled.used).toBeGreaterThanOrEqual(41);
+    expect(settled.reserved).toBe(1);
+    // Rollover restarts the month: stale leases are neither spent nor reserved.
+    advance(Date.UTC(2027, 0, 1, 0, 0, 1) - (Date.UTC(2026, 11, 15, 12, 0, 5) + 11_000 + 135_000));
+    expect(await read()).toMatchObject({ period: "2027-01", used: 0, reserved: 0 });
   });
 
   it("a refill waits for a pending return and still halves after leftovers", async () => {
