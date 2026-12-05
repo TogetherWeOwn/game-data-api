@@ -8,7 +8,6 @@ export interface StagingPriceSample {
   everyHours: number;
   regions: readonly string[];
   products: Readonly<Partial<Record<string, readonly string[]>>>;
-  collectorCanaries?: readonly string[];
 }
 
 export interface WorkerEnv {
