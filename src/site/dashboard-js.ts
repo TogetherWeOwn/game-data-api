@@ -15,16 +15,26 @@ let generation = 0;
 
 const issued = $("issued-key");
 if (issued && issued.dataset.key) sessionStorage.setItem(STORE, issued.dataset.key);
-if ($("key-form")) start();
+if ($("key-form")) {
+  // Browsers can copy sessionStorage when a new tab has an opener.
+  if (window.opener) {
+    sessionStorage.removeItem(STORE);
+    window.opener = null;
+  }
+  start();
+}
 
 function currentKey() {
   return sessionStorage.getItem(STORE);
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, signal) {
   const started = generation;
   const response = await fetch(path, {
     method,
+    mode: "same-origin",
+    redirect: "error",
+    signal,
     headers: { Authorization: "Bearer " + currentKey(), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -78,6 +88,7 @@ async function load() {
   // Usage never spends quota; account and key reads do. Show usage and the upgrade offer
   // even when the month's quota is used up.
   const usage = await api("GET", "/v1/usage");
+  $("first-price").hidden = usage.plan !== "free";
   fill($("usage"), [
     ["Used", number.format(usage.quota.used) + " of " + number.format(usage.quota.limit)],
     ["Remaining", number.format(usage.quota.remaining)],
@@ -136,11 +147,12 @@ async function load() {
   $("keys").replaceChildren(...rows);
 }
 
-async function run(action) {
+async function run(action, report = say) {
+  const started = generation;
   try {
     await action();
   } catch (error) {
-    if (error.stale) return;
+    if (error.stale || started !== generation) return;
     const message = withRequestId(error.message, error.requestId);
     if (error.status === 401) {
       signOut();
@@ -149,8 +161,61 @@ async function run(action) {
       alert(message + (error.help ? "\\n" + error.help : ""));
       return;
     }
-    say(message);
+    report(message);
   }
+}
+
+function priceResult(data) {
+  if (data?.store !== "steam" || data.region !== "us" || !Array.isArray(data.items)) {
+    throw new Error("Steam US returned an unexpected response. Try again.");
+  }
+  const [item] = data.items;
+  if (!item) return "Your key worked. No Steam US price was returned.";
+
+  const checkedAt = new Date(item.checkedAt);
+  const checked = typeof item.checkedAt === "string" && Number.isFinite(checkedAt.getTime())
+    ? " Last checked " + checkedAt.toLocaleString() + "."
+    : "";
+  if (item.status === "stale") return "Your key worked. The Steam US price is stale." + checked;
+  if (item.status === "unavailable" || item.status === "no_price") {
+    return "Your key worked. No Steam US price is available for this item." + checked;
+  }
+  const price = item.price;
+  if (item.status !== "priced" || !price || !Number.isSafeInteger(price.finalMinor) || price.finalMinor < 0 ||
+      typeof price.currency !== "string" || !/^[A-Z]{3}$/.test(price.currency) ||
+      !Number.isInteger(price.exponent) || price.exponent < 0 || price.exponent > 3 || !checked) {
+    throw new Error("Steam US returned an incomplete price. Try again.");
+  }
+  const amount = new Intl.NumberFormat("en-US", {
+    style: "currency", currency: price.currency, currencyDisplay: "code",
+    minimumFractionDigits: price.exponent, maximumFractionDigits: price.exponent,
+  }).format(price.finalMinor / 10 ** price.exponent);
+  return "Your key worked. Steam US game " + item.productId + " costs " + amount + "." + checked;
+}
+
+async function checkPrice() {
+  const control = $("check-price");
+  if (control.disabled || $("first-price").hidden || !currentKey()) return;
+  const started = generation;
+  const report = (message) => { $("price-result").textContent = message; };
+  control.disabled = true;
+  report("Checking Steam US…");
+  try {
+    await run(async () => {
+      const signal = AbortSignal.timeout(15000);
+      const data = await api("GET", "/v1/prices/steam?region=us&limit=1", undefined, signal);
+      if (signal.aborted) throw signal.reason;
+      report(priceResult(data));
+    }, report);
+  } finally {
+    if (started === generation) control.disabled = false;
+  }
+}
+
+function resetPriceCheck() {
+  $("first-price").hidden = true;
+  $("check-price").disabled = false;
+  $("price-result").textContent = "";
 }
 
 async function rotate(id, isCurrent) {
@@ -160,6 +225,7 @@ async function rotate(id, isCurrent) {
     if (isCurrent) {
       generation++;
       sessionStorage.setItem(STORE, key.secret);
+      resetPriceCheck();
     }
     showNewKey(key.secret);
     say("Key rotated.");
@@ -219,6 +285,7 @@ async function checkout(choice, replaceSessionId) {
 function signOut() {
   generation++;
   sessionStorage.removeItem(STORE);
+  resetPriceCheck();
   $("checkout-switch")?.replaceChildren();
   $("new-key-value").textContent = "";
   $("new-key").hidden = true;
@@ -252,10 +319,12 @@ function start() {
     const field = $("key");
     generation++;
     sessionStorage.setItem(STORE, field.value.trim());
+    resetPriceCheck();
     field.value = "";
     open();
   });
   $("signout").addEventListener("click", signOut);
+  $("check-price").addEventListener("click", checkPrice);
   $("key-submit").disabled = false;
   $("create-key").addEventListener("submit", (event) => {
     event.preventDefault();
