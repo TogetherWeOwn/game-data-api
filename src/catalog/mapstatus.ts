@@ -1,35 +1,109 @@
+import type { WorkerEnv } from "../env";
 import { HttpError, json } from "../http";
 import type { Route } from "../routes";
 
 const REVIEW_PAGE = 200;
+const COVERAGE_PAGE = 8_000;
+const COVERAGE_PAUSE_MS = 175;
+const STATUS_KEY = "catalog/mapping-status.json";
 
-/**
- * Operator view of cross-store mapping coverage (GDA-MAP): per store, the products priced in any
- * region, how many of them are linked to a catalog game, and how many wait on the review list.
- * Reads every priced row once, so it is an admin route, never on a customer path.
- */
-async function status(db: D1Database) {
-  const [coverage, review] = await db.batch<{ store: string; priced: number; mapped: number } | { provider: string; pending: number }>([
-    db.prepare(
-      `SELECT c.store, count(*) AS priced, count(ids.game_id) AS mapped
-       FROM (SELECT DISTINCT store, product_id FROM price_current WHERE status = 'priced') AS c
-       LEFT JOIN game_external_ids AS ids ON ids.provider = c.store AND ids.external_id = c.product_id
-       GROUP BY c.store ORDER BY c.store`,
-    ),
-    db.prepare("SELECT provider, count(*) AS pending FROM catalog_map_review GROUP BY provider"),
-  ]);
-  const pending = new Map((review.results as { provider: string; pending: number }[]).map((row) => [row.provider, row.pending]));
-  const stores = (coverage.results as { store: string; priced: number; mapped: number }[]).map((row) => ({
+interface Coverage {
+  store: string;
+  priced: number;
+  mapped: number;
+}
+
+interface MappingStatus {
+  computed_at: string | null;
+  stores: (Coverage & { mappedPercent: number | null; reviewPending: number })[];
+}
+
+interface CoverageProduct {
+  store: string;
+  product_id: string;
+  last_region: string;
+  regions: number;
+  priced: 0 | 1;
+  mapped: 0 | 1;
+}
+
+/** Leave room for live reads between bounded primary-key ranges. */
+async function readCoverage(db: D1Database, pageSize: number) {
+  const counts = new Map<string, Coverage>();
+  let after: CoverageProduct | undefined;
+  let lastPriced: CoverageProduct | undefined;
+  let rowsRead = 0;
+  for (;;) {
+    const lower = after ? "WHERE (store, product_id, region) > (?2, ?3, ?4)" : "";
+    const cursor = after ? [after.store, after.product_id, after.last_region] : [];
+    const { results, meta } = await db.prepare(
+      `SELECT p.store, p.product_id, max(p.region) AS last_region, count(*) AS regions,
+         max(p.status = 'priced') AS priced, CASE WHEN max(p.status = 'priced') THEN EXISTS (
+         SELECT 1 FROM game_external_ids WHERE provider = p.store AND external_id = p.product_id
+       ) ELSE 0 END AS mapped
+       FROM (
+         SELECT store, product_id, region, status FROM price_current ${lower}
+         ORDER BY store, product_id, region LIMIT ?1
+       ) AS p GROUP BY p.store, p.product_id ORDER BY p.store, p.product_id`,
+    ).bind(pageSize, ...cursor).all<CoverageProduct>();
+    rowsRead += meta.rows_read;
+    let regions = 0;
+    for (const row of results) {
+      regions += row.regions;
+      // The boundary product can span pages, including pages with no priced region.
+      if (!row.priced || (row.store === lastPriced?.store && row.product_id === lastPriced.product_id)) continue;
+      const current = counts.get(row.store) ?? { store: row.store, priced: 0, mapped: 0 };
+      current.priced += 1;
+      current.mapped += row.mapped;
+      counts.set(row.store, current);
+      lastPriced = row;
+    }
+    if (regions < pageSize) return { coverage: [...counts.values()], rowsRead };
+    after = results.at(-1);
+    // One scan per page leaves room to shorten the pause within D1's shared ten-second window.
+    await new Promise<void>((resolve) => setTimeout(resolve, COVERAGE_PAUSE_MS));
+  }
+}
+
+/** Publish a complete snapshot once per cron slot, keeping the previous one if a page fails. */
+export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">, at: number, pageSize = COVERAGE_PAGE) {
+  const usage = { d1_rows_read: 0, r2_heads: 1, r2_puts: 0 };
+  const previous = await env.DATA.head(STATUS_KEY);
+  if (Number(previous?.customMetadata?.at ?? 0) >= at) return usage;
+  const { coverage, rowsRead } = await readCoverage(env.DB, pageSize);
+  const review = await env.DB.prepare("SELECT provider, count(*) AS pending FROM catalog_map_review GROUP BY provider ORDER BY provider")
+    .all<{ provider: string; pending: number }>();
+  usage.d1_rows_read = rowsRead + review.meta.rows_read;
+  const pending = new Map(review.results.map((row) => [row.provider, row.pending]));
+  const stores: MappingStatus["stores"] = coverage.map((row) => ({
     store: row.store,
     priced: row.priced,
     mapped: row.mapped,
-    mappedPercent: row.priced === 0 ? null : Math.round((1000 * row.mapped) / row.priced) / 10,
+    mappedPercent: Math.round((1000 * row.mapped) / row.priced) / 10,
     reviewPending: pending.get(row.store) ?? 0,
   }));
   for (const [store, count] of pending) {
     if (!stores.some((row) => row.store === store)) stores.push({ store, priced: 0, mapped: 0, mappedPercent: null, reviewPending: count });
   }
-  return { stores };
+  const payload = JSON.stringify({ computed_at: new Date(at).toISOString(), stores } satisfies MappingStatus);
+  const put = (object: R2Object | null) => {
+    usage.r2_puts++;
+    return env.DATA.put(STATUS_KEY, payload, {
+      customMetadata: { at: String(at) },
+      onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" },
+    });
+  };
+  if (await put(previous)) return usage;
+  usage.r2_heads++;
+  const current = await env.DATA.head(STATUS_KEY);
+  if (Number(current?.customMetadata?.at ?? 0) < at && !(await put(current))) {
+    throw new Error("Mapping status snapshot changed during refresh");
+  }
+  return usage;
+}
+
+async function status(data: R2Bucket): Promise<MappingStatus> {
+  return await (await data.get(STATUS_KEY))?.json<MappingStatus>() ?? { computed_at: null, stores: [] };
 }
 
 interface ReviewRow {
@@ -65,7 +139,7 @@ async function review(db: D1Database, store: string, after: string) {
 }
 
 export const mappingRoutes: Route[] = [
-  { method: "GET", pattern: "/v1/catalog/mappings/status", auth: "admin", handler: async (c) => json(await status(c.env.DB)) },
+  { method: "GET", pattern: "/v1/catalog/mappings/status", auth: "admin", handler: async (c) => json(await status(c.env.DATA)) },
   {
     method: "GET",
     pattern: "/v1/catalog/mappings/review/:store",

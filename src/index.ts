@@ -3,8 +3,8 @@ import { schedulePriceAlerts } from "./alerts/outbox";
 import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
+import { snapshotMappingStatus } from "./catalog/mapstatus";
 import type { WorkerEnv } from "./env";
-import { pruneExports } from "./exports/storage";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
@@ -24,6 +24,7 @@ export const router = new Router(routes);
  * others' queue sends short; the failures are reported together once all have settled.
  */
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
+  const started = performance.now();
   const jobs = [
     ["prices", () => runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
@@ -33,12 +34,30 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
     ["map_decisions", () => scheduleMapDecisions(env)],
+    ["mapping_status", () => snapshotMappingStatus(env, scheduledTime)],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
-    ["export_prune", () => pruneExports(env.DATA, scheduledTime)],
   ] as const;
-  const outcomes = await Promise.allSettled(jobs.map(([, run]) => run()));
-  // Only job names leave this handler: exception text can carry fragments of stored or upstream data.
-  const failed = outcomes.flatMap((outcome, index) => outcome.status === "rejected" ? [jobs[index][0]] : []);
+  const timings = await Promise.all(jobs.map(async ([name, run]) => {
+    const jobStarted = performance.now();
+    let usage: Awaited<ReturnType<typeof snapshotMappingStatus>> | undefined;
+    let outcome: "fulfilled" | "rejected" = "fulfilled";
+    try {
+      if (name === "mapping_status") usage = await run();
+      else await run();
+    } catch {
+      // Exception text can carry fragments of stored or upstream data.
+      outcome = "rejected";
+    }
+    return { name, outcome, wall_ms: performance.now() - jobStarted, ...usage };
+  }));
+  console.log({
+    event: "cron_summary",
+    scheduled_time: scheduledTime,
+    build: env.BUILD_COMMIT,
+    wall_ms: performance.now() - started,
+    jobs: timings,
+  });
+  const failed = timings.filter(({ outcome }) => outcome === "rejected").map(({ name }) => name);
   if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
 }
 

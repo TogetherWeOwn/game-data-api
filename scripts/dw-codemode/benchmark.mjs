@@ -15,7 +15,13 @@ if (!base || !key || !snapshotFile || !resultsFile) {
 const raw = await readFile(snapshotFile);
 const snapshot = JSON.parse(raw);
 const snapshotSha256 = createHash("sha256").update(raw).digest("hex");
-const benchmark = { model, effort, snapshotSha256, startedAt: new Date().toISOString(), rows: [] };
+const benchmark = await readFile(resultsFile, "utf8").then(JSON.parse).catch((error) => {
+  if (error.code !== "ENOENT") throw error;
+  return { model, effort, snapshotSha256, startedAt: new Date().toISOString(), rows: [] };
+});
+if (benchmark.model !== model || benchmark.effort !== effort || benchmark.snapshotSha256 !== snapshotSha256) {
+  throw new Error("Resume requires the original snapshot and model");
+}
 
 const functionTool = (name, description, properties) => ({
   type: "function", name, description, strict: true,
@@ -29,7 +35,7 @@ const candidate = functionTool("run_code", "Run an async JavaScript function bod
   code: { type: "string" },
 });
 
-async function call(input, tool, toolChoice, retries = 2) {
+async function call(input, tool, toolChoice, retries = 5) {
   const response = await fetch(new URL("/v1/responses", base), {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -40,8 +46,11 @@ async function call(input, tool, toolChoice, retries = 2) {
     }),
   });
   if ([429, 502, 503, 504].includes(response.status) && retries > 0) {
-    await response.body?.cancel();
-    await delay((3 - retries) * 2_000);
+    const provider = await response.json().catch(() => ({}));
+    const hint = Number(response.headers.get("retry-after") ?? 0);
+    const seconds = Math.max(Number.isFinite(hint) ? hint : 0, (6 - retries) * 4);
+    console.log(`Sol HTTP ${response.status}${provider.error?.code ? ` (${provider.error.code})` : ""}; retry in ${Math.min(seconds, 30)}s`);
+    await delay(Math.min(seconds, 30) * 1_000);
     return call(input, tool, toolChoice, retries - 1);
   }
   if (!response.ok) throw new Error(`Sol Responses returned HTTP ${response.status}`);
@@ -113,9 +122,11 @@ async function run(question, arm) {
 }
 
 for (const [index, question] of questions.entries()) {
-  const row = { id: question.id, prompt: question.prompt, expected: question.expected(snapshot) };
-  benchmark.rows.push(row);
+  const row = benchmark.rows[index] ?? { id: question.id, prompt: question.prompt, expected: question.expected(snapshot) };
+  if (row.id !== question.id) throw new Error("Resume requires the original question order");
+  benchmark.rows[index] = row;
   for (const arm of index % 2 === 0 ? ["before", "after"] : ["after", "before"]) {
+    if (row[arm]) continue;
     row[arm] = await run(question, arm);
     const { input, output, correct, wallMs } = row[arm];
     console.log(`${question.id} ${arm}: ${input} in, ${output} out, ${wallMs} ms, ${correct ? "correct" : "incorrect"}`);

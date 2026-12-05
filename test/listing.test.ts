@@ -396,11 +396,11 @@ describe("dueListingMessages", () => {
   it("takes Steam from six-hour slots to hourly sale slots and back without pausing sweeps", async () => {
     const opens = Date.parse("2026-12-17T18:00:00Z");
     const closes = Date.parse("2027-01-04T18:00:00Z");
-    expect(isStoreSaleActive("steam", opens - 1)).toBe(false);
-    expect(isStoreSaleActive("steam", opens)).toBe(true);
-    expect(isStoreSaleActive("steam", closes - 1)).toBe(true);
-    expect(isStoreSaleActive("steam", closes)).toBe(false);
-    expect(isStoreSaleActive("gog", opens)).toBe(false);
+    expect(await isStoreSaleActive(env.DB, "steam", opens - 1)).toBe(false);
+    expect(await isStoreSaleActive(env.DB, "steam", opens)).toBe(true);
+    expect(await isStoreSaleActive(env.DB, "steam", closes - 1)).toBe(true);
+    expect(await isStoreSaleActive(env.DB, "steam", closes)).toBe(false);
+    expect(await isStoreSaleActive(env.DB, "gog", opens)).toBe(false);
 
     await env.DB.prepare(
       "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?1, ?1, 6, 6, ?1)",
@@ -735,7 +735,7 @@ describe("canary slots and scheduler leases", () => {
 
   it("frees the canary lease when the scheduler cannot send, so the next tick retries", async () => {
     const broken = { ...env, REFRESH_QUEUE: { sendBatch: async () => { throw new Error("queue down"); } } as unknown as Queue };
-    await expect(runScheduler(broken, t0)).rejects.toThrow("queue down");
+    await expect(runScheduler(broken, t0)).rejects.toThrow(/^price scheduling failed for: .*\bgog\b/);
     expect((await dueListingWork(env, gogAdapter, t0 + HOUR_MS)).canary).toBe(true);
   });
 });

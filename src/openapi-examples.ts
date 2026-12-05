@@ -3,6 +3,7 @@ import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
+import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
@@ -91,7 +92,7 @@ const tooLarge: ErrorExample = ["body_too_large", "Request bodies are limited to
 
 const examples: Record<string, Example> = {
   "GET /v1/health": {
-    operationId: "getHealth", response: { version: "0.1.0", commit: "example-build", d1Reachable: true, catalog: { steam: { status: "ready", last_completed_at: at, mapped_count: 100 } }, igdbDump: { status: "disabled: no credentials" }, prices: {}, billing: { mode: "off" } },
+    operationId: "getHealth", response: { version: "0.1.0", commit: "example-build", d1Reachable: true, catalog: { steam: { status: "ready", last_completed_at: at, mapped_count: 100 } }, igdbDump: { status: "disabled: no credentials" }, prices: {}, billing: { mode: "off" }, battlenetIngestEnabled: false },
     errors: [["database_unavailable", "Database health check failed"], ["schema_unavailable", "Database schema is unavailable"]],
   },
   "GET /v1/openapi.json": { operationId: "getOpenApi", response: { openapi: "3.1.0", info: { title: "Game Data API", version: "0.1.0" }, paths: {} } },
@@ -99,6 +100,20 @@ const examples: Record<string, Example> = {
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
   "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows") })) } },
+  [`GET ${SALE_CALENDAR_PATH}`]: {
+    operationId: "listSaleCalendar", params: { region, store }, response: {
+      data: [{
+        id: "steam-winter-2026", name: "Steam Winter Sale 2026", store, storeName: "Steam", region: null,
+        startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", state: "upcoming",
+        source: { name: "Steamworks", url: "https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale" },
+      }],
+      truncated: false,
+    },
+    errors: [paidLows, ["region_required", "The sale calendar needs a region"],
+      ["invalid_region", "region is not priced by any store"],
+      ["invalid_request", "from and to must be UTC dates in YYYY-MM-DD format"],
+      ["sale_calendar_unavailable", "The sale calendar is temporarily unavailable"]],
+  },
   "GET /v1/exports/{dataset}": {
     operationId: "getBulkExport", params: { dataset: "prices" },
     response: {

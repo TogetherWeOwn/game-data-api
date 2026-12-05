@@ -12,13 +12,26 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 ## Store health
 
-`GET /v1/health` shows the canary status, gate, current `cadence_hours`, and current or next `sale_window` per store. The window includes the start, excludes the end, and shows the cadence during and after the sale using the current gate state. Forecasting only reads the calendar and health state. Once an official announcement confirms a store-wide sale, add its UTC bounds to `src/prices/sale-calendar.ts` and register the same window and a stable event ID in `price_sale_event` via a migration. Apply the migration before the event starts so price writes populate its lows.
+`GET /v1/health` shows the canary status, gate, current `cadence_hours`, and current or next store-wide `sale_window`. The Starter+ calendar, canary cadence and sale lows use the D1 `price_sale_event` table.
+
+- Register facts from the [Steamworks calendar](https://partner.steamgames.com/doc/marketing/upcoming_events) through a migration. Use a stable ID, the event name, the official Steamworks link and UTC epoch milliseconds. Convert each confirmed Pacific boundary using its own `America/Los_Angeles` offset. At Steam's 10 a.m. Pacific changeover this is 18:00 UTC in standard time and 17:00 UTC in daylight time. Keep `region` null for a store-wide sale or set the store's lowercase region code for a scoped sale.
+- Apply date or region corrections to the same ID. Set `cancelled_at` in UTC milliseconds to withdraw an event. D1 rebuilds affected lows from public discounted observations in the corrected window or removes them on cancellation, in the same transaction. Rehearse corrections on a test site before applying them to started sales. The canary's store-wide gate uses store-wide windows.
+- Set the GitHub environment variable `SALE_CALENDAR=off` and use the protected deploy to close the public calendar with HTTP 503. Set it to `on` to reopen.
+- Record a D1 Time Travel bookmark immediately before applying the migration. On an isolated database, restore the bookmark and check the schema version, event IDs, price snapshot counts and sale and all-time minima against their pre-migration values. If price writes have landed after migration, use a forward fix to preserve them. Time Travel restores the entire database to its bookmark.
 
 `GET /v1/prices/status?view=stores` uses the operator token and returns one record per registered store. `current_route` identifies where prices are read, and `home_line_reads_today` counts Camoufox attempts reported by completed collector runs, including canaries and retries. The count resets at UTC midnight. The UTC-day refresh success rate counts successful listing, detail and batch refresh attempts over recorded attempts. It is null before the first attempt.
 
 A store becomes `stale` once it has been enabled for 24 hours and has no current price confirmed in the last 24 hours. An unchanged price confirmed by a live read is fresh. Empty, unpriced and canary-only responses leave the freshness clock running. The Worker snapshots the state each hour for `GET /v1/health`. The operator view calculates it on demand.
 
 Run `scripts/check-store-health.mjs <API URL> <state file>` on the ops host every 15 minutes under `flock`, using a separate state file per environment. It groups newly failing canaries and newly stale stores into one OpenMausBot alert to the Head of Engineering. A store can alert again after recovery. Failed canaries can alert while the freshness snapshot is unavailable. Four consecutive failed monitor checks also trigger an alert. Set `OMB_CLI_BIN` to the installed OpenMausBot CLI path if it is outside cron's PATH. Add `--dry-run` to preview alerts without sending or changing state. On rollout, deploy the Worker before enabling the production monitor and verify the first freshness snapshot. To stop the monitor, remove its cron entry.
+
+## Battle.net production collector
+
+`BATTLENET_INGEST` defaults to off. To activate after the preceding production release and its 30-minute watch, set the production GitHub environment variable to `on` and provide `INGEST_KEY_BATTLENET` and `INGEST_TICKET_SECRET` through the protected deployment. Check that `/v1/health` reports `battlenetIngestEnabled: true` and the approved commit. Use the paired collector key in the ops production ingest env file.
+
+Staging can exercise the signed collector by setting `BATTLENET_INGEST=on` in its own GitHub environment with its own keys. Scope the variable to each GitHub environment to keep staging and production switches independent.
+
+On the ops host, run `scripts/run-battlenet-production.sh pin <approved-sha>` from the reviewed build, then schedule that script with `run` once per hour. The pin uses a separate checkout from the other stores. Both commands check the live switch before accessing the checkout, and the runner requires an exact match to the healthy production commit. Advance the pin after each subsequent production deploy. The signed canary still needs six consecutive hourly passes before the first full sweep. To deactivate, stop the hourly runner and redeploy through the protected workflow with `BATTLENET_INGEST` off.
 
 ## Price scheduling
 

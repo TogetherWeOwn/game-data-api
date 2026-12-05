@@ -62,6 +62,45 @@ blend query counts. Sum reads and writes across the popularity delete, input ups
 freshness upsert and blend input lookup, and report refresh and blend counts with the totals.
 Use synthetic replay for exact parity of ranks and internal display values.
 
+## Hourly cron job timings
+
+Run the readout for a completed UTC day while the Workers Logs are still retained. Set
+`CF_ACCOUNT_ID` and the environment's `CF_ANALYTICS_TOKEN` from secure-drop. Set
+`CF_OBSERVABILITY_TOKEN` from the account's existing Workers Observability Read credential.
+
+```sh
+node scripts/read-cron-timings.mjs game-data-api-production YYYY-MM-DD
+```
+
+The readout includes nearest-rank p50 and p95 in milliseconds, sample counts, rejected counts
+per job, and the job with the highest observed p95. Jobs run concurrently, so their times overlap.
+Job and handler timers measure elapsed time visible to the Worker. Cloudflare's clocks advance
+after I/O. The independent whole-invocation wall percentiles and request count come from
+Workers Analytics for the same UTC window and include failed invocations.
+
+The hourly schedule produces 24 expected slots. Use the first production day marked `complete`
+after rollout and record the window, build, results, and slowest job in the product log. Missing
+slots, extra runs, or unequal sample counts mark the day incomplete. A Worker terminated before
+its jobs settle can appear in Analytics without a matching summary.
+
+Logging overhead is one event per completed cron and zero additional Worker requests or writes.
+The readout measures UTF-8 bytes of the structured application payload, before Cloudflare metadata
+and storage accounting. Use the payload total for the day and the event count in the next cost pass.
+
+### Mapping status coverage
+
+The hourly mapping job reads up to 8,000 regional prices per D1 keyset page. It counts a
+product once if any region has a price and publishes a complete R2 snapshot after all pages
+and review counts succeed. The snapshot keeps its existing conditional-write and tick checks.
+
+For the rollout, record the first complete, single-build production UTC day with 24 fulfilled
+mapping jobs. Use the mapping job's wall p95 and the readout's `mapping_status_usage` totals
+for D1 rows and R2 HEAD and PUT attempts. Require 24 usage samples for the comparison and
+verify that the snapshot advances during rollout. For the pre-change baseline, sum D1 Query
+Analytics for the boundary lookup, coverage range query and review count over comparable
+slots. A successful legacy publication
+without a race used one HEAD and one PUT. Record legacy R2 counts as derived from that path.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)
@@ -366,16 +405,18 @@ on their actual frequency after Release 7. [D1 pricing](https://developers.cloud
 ## Archive scheduling (2026-12-04)
 
 The hourly cron now lists R2 completion markers by date across all stores. Each existing
-per-store marker proves a complete archive and is copied into the listable prefix on first
-encounter. New exports write both marker keys after the final part, so a rollback can still
-find completed days and retries can finish publishing a marker without rereading D1.
+per-store marker proves a complete archive. If LIST misses it, the scheduler checks the legacy
+marker with HEAD. It copies at most eight legacy markers after scheduling all stores each
+hour. New exports write both marker keys after the final part, so a rollback can still find
+completed days and retries can finish publishing a marker without rereading D1.
 
 Matched local Workers replay, 24 hourly cron invocations per build, 34 stores and seven
 completed days per store. Both builds used the same seeded R2 and migrated synthetic D1.
 Queue sends were counted at the producer boundary. The replay covers the completed-day
-path. Each newly archived store-day also adds one marker PUT and two legacy GETs (one
-scheduler miss and one consumer check) on a first successful attempt. On the first tick
-after upgrading, copying up to 238 legacy markers costs one GET and PUT per marker.
+path. On a first successful attempt, a newly archived store-day adds one marker PUT to the
+legacy flow, and the consumer checks for a legacy marker with GET. Each legacy promotion costs
+one GET and one PUT, with at most eight promotions per tick. Unindexed stores continue to
+check their legacy markers until copied.
 
 | Per replayed day | Before | After |
 |---|---:|---:|

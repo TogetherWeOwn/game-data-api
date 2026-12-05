@@ -44,6 +44,7 @@ describe("GET /v1/health", () => {
       version,
       commit: "local",
       d1Reachable: true,
+      battlenetIngestEnabled: false,
       catalog: {
         steam: { status: "pending", last_completed_at: null, mapped_count: null },
         gog: { status: "pending", last_completed_at: null, mapped_count: null },
@@ -148,12 +149,13 @@ describe("GET /v1/health", () => {
     const unchanged = await observe(now - HOUR_MS);
     expect(unchanged.changes).toBe(0);
     await snapshotPriceFreshness(env, now);
-    expect((await cachedPriceHealth(env, now)).steam).toMatchObject({ price_freshness: "fresh" });
-    expect((await cachedPriceHealth(env, now + 2 * HOUR_MS)).steam).toMatchObject({ price_freshness: "unknown" });
     await env.DB.batch([
       env.DB.prepare("DELETE FROM price_check WHERE store = 'steam'"),
       env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'"),
     ]);
+    const lastSuccess = new Date(now - HOUR_MS).toISOString();
+    expect((await cachedPriceHealth(env, now)).steam).toMatchObject({ price_freshness: "fresh", last_success_at: lastSuccess });
+    expect((await cachedPriceHealth(env, now + 2 * HOUR_MS)).steam).toMatchObject({ price_freshness: "unknown", last_success_at: lastSuccess });
   });
 
   it("lists every adapter for operators and computes today's refresh success rate without seed work", async () => {
@@ -179,10 +181,13 @@ describe("GET /v1/health", () => {
   it("reads the price summary at most once per isolate per TTL", async () => {
     let batches = 0;
     const db = {
-      prepare: () => ({}),
-      batch: async () => {
+      prepare: (sql: string) => {
+        expect(sql).not.toContain("price_check");
+        return env.DB.prepare(sql);
+      },
+      batch: async (statements: D1PreparedStatement[]) => {
         batches += 1;
-        return [{ results: [] }, { results: [] }, { results: [] }];
+        return statements.map(() => ({ results: [] }));
       },
     } as unknown as D1Database;
     const t = 1_000_000_000_000;
@@ -196,11 +201,11 @@ describe("GET /v1/health", () => {
   it("never reuses a failed or in-flight read: overlapping misses each read, a failure is not cached", async () => {
     let calls = 0;
     const db = {
-      prepare: () => ({}),
-      batch: async () => {
+      prepare: (sql: string) => env.DB.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
         calls += 1;
         if (calls === 1) throw new Error("D1 down");
-        return [{ results: [] }, { results: [] }, { results: [] }];
+        return statements.map(() => ({ results: [] }));
       },
     } as unknown as D1Database;
     const t = 2_000_000_000_000;

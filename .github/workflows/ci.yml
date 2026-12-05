@@ -98,6 +98,7 @@ jobs:
           INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
           INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
           INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
+          BATTLENET_INGEST: ${{ vars.BATTLENET_INGEST }}
           INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
           INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
           INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}
@@ -112,6 +113,7 @@ jobs:
           INGEST_KEY_ROCKSTAR: ${{ secrets.INGEST_KEY_ROCKSTAR }}
           INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
           INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
+          SALE_CALENDAR: ${{ vars.SALE_CALENDAR }}
           # Production only: checked before any production change. Empty in staging.
           GH_TOKEN: ${{ github.token }}
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
