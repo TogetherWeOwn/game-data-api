@@ -696,6 +696,35 @@ describe("hot path", () => {
 });
 
 describe("usage readout", () => {
+  it("reports a paid account's lease grant and return against the same UTC reset", async () => {
+    const { accountId, key, keyId } = await createAccount({ plan: "starter" });
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(accountId));
+    await runInDurableObject(stub, (instance: AccountLimiter) => {
+      instance.clock = () => Date.UTC(2026, 11, 15, 12, 0, 10);
+    });
+    const expectQuota = async (used: number, reserved: number, remaining: number) => {
+      const response = await call("/v1/usage", { key });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        plan: "starter",
+        period: "2026-12",
+        quota: { limit: 250_000, used, reserved, remaining, resetsAt: "2027-01-01T00:00:00.000Z" },
+      });
+    };
+
+    await expectQuota(0, 0, 250_000);
+    const leaseId = crypto.randomUUID();
+    const grant = await stub.acquire({
+      leaseId, keyId, want: 8,
+      account: { limits: { requestsPerMinute: 300, monthlyQuota: 250_000 }, status: "active", revision: 1 },
+      key: { revoked: false, expiresAt: null },
+    });
+    expect(grant.granted).toBe(8);
+    await expectQuota(8, 8, 249_992);
+    await stub.returnUnits(keyId, { leaseId, units: 5 });
+    await expectQuota(3, 0, 249_997);
+  });
+
   it("reports exact counts, never spends quota, and says when analytics are off", async () => {
     const account = await createAccount({ monthlyQuota: 3 });
     for (let i = 0; i < 3; i++) await call(DATA_PATH, { key: account.key });
