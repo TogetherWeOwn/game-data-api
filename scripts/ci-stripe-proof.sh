@@ -100,13 +100,24 @@ session="$(stripe "$api/checkout/sessions" \
   --data-urlencode mode=subscription \
   --data-urlencode "line_items[0][price]=$STRIPE_PRICE_STARTER" \
   --data-urlencode "line_items[0][quantity]=1" \
+  --data-urlencode "adaptive_pricing[enabled]=false" \
+  --data-urlencode "custom_text[submit][message]=Game Data API Starter plan: 250,000 requests a month, billed monthly in the price shown. Cancel any time from your account." \
   --data-urlencode "success_url=$base/pricing" \
   --data-urlencode "cancel_url=$base/pricing" \
   --data-urlencode "metadata[purpose]=deploy_webhook_proof" \
   --data-urlencode "metadata[deploy]=$deploy_id")" # PROOF_SESSION_PURPOSE and DEPLOY_ID in src/billing.ts
 session_id="$(jq -r .id <<<"$session")"
+# What a buyer sees: the line item's product name and the presentment currency, which must be
+# the Price's own (adaptive pricing off) so Checkout matches /pricing. Names only, no secrets.
 stripe -X POST "$api/checkout/sessions/$session_id/expire" > /dev/null
-echo "Opened and expired Checkout session $session_id (never payable); waiting for Stripe's webhook."
+echo "Opened and expired Checkout session $session_id (never payable)."
+shown="$(stripe -G "$api/checkout/sessions/$session_id" --data-urlencode "expand[]=line_items")"
+echo "Checkout line item: \"$(jq -r '.line_items.data[0].description // "?"' <<<"$shown")\" in $(jq -r '.currency // "?"' <<<"$shown") ($(jq -r '.line_items.data[0].price.currency // "?"' <<<"$shown") price); adaptive pricing enabled: $(jq -r '.adaptive_pricing.enabled // "unknown"' <<<"$shown"); plan text: $(jq -r '.custom_text.submit.message // "none"' <<<"$shown" | cut -c1-60)"
+if [[ "$(jq -r '.currency' <<<"$shown")" != "$(jq -r '.line_items.data[0].price.currency' <<<"$shown")" ]] || ! jq -e '.custom_text.submit.message | test("Starter plan")' <<<"$shown" > /dev/null; then
+  echo "::error::Checkout session $session_id does not show the Starter plan text or bills in a currency other than the Price's"
+  exit 1
+fi
+echo "Waiting for Stripe's webhook."
 
 # Five minutes: if the Worker couldn't confirm the probe yet it answers 503 and Stripe
 # redelivers the event.

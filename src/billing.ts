@@ -231,6 +231,20 @@ export function httpsUrl(value: unknown, field: string): string {
   return url.toString();
 }
 
+/**
+ * What Checkout tells the buyer about the plan. The line item carries only the Stripe
+ * product name, so the plan and its quota go in the text above the pay button. Adaptive
+ * pricing stays off so Checkout bills in the Price's own currency, the one /pricing shows.
+ * scripts/ci-stripe-proof.sh sends the same fields for the Starter proof session.
+ */
+export function checkoutPresentation(plan: PlanId): Record<string, string> {
+  const { name, monthlyQuota } = PLANS[plan];
+  return {
+    "adaptive_pricing[enabled]": "false",
+    "custom_text[submit][message]": `Game Data API ${name} plan: ${monthlyQuota.toLocaleString("en-US")} requests a month, billed monthly in the price shown. Cancel any time from your account.`,
+  };
+}
+
 export interface CheckoutInput {
   accountId: string;
   stripeCustomerId: string | null;
@@ -279,6 +293,7 @@ export async function createCheckoutSession(
       client_reference_id: input.accountId,
       "line_items[0][price]": price,
       "line_items[0][quantity]": "1",
+      ...checkoutPresentation(input.plan),
       success_url: successUrl,
       ...(input.expiresAt ? { expires_at: String(input.expiresAt) } : {}),
       cancel_url: cancelUrl,

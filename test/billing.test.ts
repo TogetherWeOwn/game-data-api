@@ -179,6 +179,16 @@ describe("checkout", () => {
     expect(form.get("metadata[plan]")).toBe("pro");
   });
 
+  it("names the plan and quota at Checkout and keeps the Price's currency", async () => {
+    for (const [plan, name, quota] of [["starter", "Starter", "250,000"], ["pro", "Pro", "2,000,000"], ["business", "Business", "10,000,000"]] as const) {
+      const { requests, fetcher } = fakeStripe();
+      await createCheckoutSession({ ...config, prices: { starter: "price_s", pro: "price_p", business: "price_b" } }, { ...input, plan, stripeCustomerId: "cus_9" }, fetcher);
+      const form = new URLSearchParams(requests[0].body);
+      expect(form.get("adaptive_pricing[enabled]")).toBe("false");
+      expect(form.get("custom_text[submit][message]")).toContain(`Game Data API ${name} plan: ${quota} requests a month`);
+    }
+  });
+
   it("reuses an existing customer", async () => {
     const { requests, fetcher } = fakeStripe();
     await createCheckoutSession(config, { ...input, stripeCustomerId: "cus_9" }, fetcher);
