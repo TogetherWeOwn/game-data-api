@@ -19,6 +19,11 @@ export interface WorkerEnv {
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;
   PRICE_ALERT_QUEUE?: Queue;
+  STEAM_NEWS_QUEUE?: Queue;
+  /** "canary" admits at most 25 mapped Steam apps. Anything else disables collection. */
+  STEAM_NEWS?: string;
+  /** Optional classification of eligible official posts only. */
+  STEAM_NEWS_AI?: string;
   /** Enables management and dispatch after the paid-news release gate. */
   NEWS_WEBHOOKS?: "on";
   METERING: AnalyticsEngineDataset;
