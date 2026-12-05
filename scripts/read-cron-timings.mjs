@@ -4,6 +4,8 @@ const DAY_MS = 24 * HOUR_MS;
 const EVENT_LIMIT = 100;
 const CRON_MINUTE_MS = 7 * 60_000;
 
+class CronTimingError extends Error {}
+
 const invocationQuery = `query CronTimings($account: String!, $worker: String!, $from: Time!, $to: Time!) {
   viewer { accounts(filter: { accountTag: $account }) {
     workersInvocationsAdaptive(limit: 1, filter: { scriptName: $worker, eventType: "cron", isPreview: 0,
@@ -14,17 +16,27 @@ const invocationQuery = `query CronTimings($account: String!, $worker: String!, 
   } }
 }`;
 
-async function query(path, token, body) {
-  const response = await fetch(`${API}${path}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    redirect: "error",
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
-  const value = await response.json();
-  if (value.success === false || value.errors?.length) throw new Error(`${path}: query failed`);
+async function query(label, path, token, body) {
+  let response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    throw new CronTimingError(`${label}: request failed`);
+  }
+  if (!response.ok) throw new CronTimingError(`${label}: HTTP ${response.status}`);
+  let value;
+  try {
+    value = await response.json();
+  } catch {
+    throw new CronTimingError(`${label}: invalid JSON response`);
+  }
+  if (value?.success === false || value?.errors?.length) throw new CronTimingError(`${label}: query failed`);
   return value;
 }
 
@@ -44,17 +56,17 @@ async function main() {
   const to = from + DAY_MS;
   if (!/^game-data-api-(staging|production)$/.test(worker) || !/^\d{4}-\d{2}-\d{2}$/.test(day)
       || !Number.isFinite(from) || new Date(from).toISOString().slice(0, 10) !== day || to > Date.now() || extra) {
-    throw new Error("Usage: node scripts/read-cron-timings.mjs game-data-api-{staging|production} YYYY-MM-DD (completed UTC day)");
+    throw new CronTimingError("Usage: node scripts/read-cron-timings.mjs game-data-api-{staging|production} YYYY-MM-DD (completed UTC day)");
   }
   const { CF_ACCOUNT_ID: account, CF_ANALYTICS_TOKEN, CF_OBSERVABILITY_TOKEN } = process.env;
   if (!/^[a-f0-9]{32}$/.test(account ?? "") || !CF_ANALYTICS_TOKEN || !CF_OBSERVABILITY_TOKEN) {
-    throw new Error("Set CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN and CF_OBSERVABILITY_TOKEN");
+    throw new CronTimingError("Set CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN and CF_OBSERVABILITY_TOKEN");
   }
   const filter = (key, value) => ({ key, value, type: "string", operation: "eq" });
   const start = new Date(from).toISOString();
   const end = new Date(to).toISOString();
   const [logs, analytics] = await Promise.all([
-    query(`/accounts/${account}/workers/observability/telemetry/query`, CF_OBSERVABILITY_TOKEN, {
+    query("Workers Logs", `/accounts/${account}/workers/observability/telemetry/query`, CF_OBSERVABILITY_TOKEN, {
       queryId: "gda-cron-timings", dry: true, view: "events", limit: EVENT_LIMIT, timeframe: { from, to },
       parameters: { filters: [
         filter("$metadata.service", worker),
@@ -62,13 +74,13 @@ async function main() {
         filter("event", "cron_summary"),
       ] },
     }),
-    query("/graphql", CF_ANALYTICS_TOKEN, { query: invocationQuery, variables: { account, worker, from: start, to: end } }),
+    query("Workers Analytics", "/graphql", CF_ANALYTICS_TOKEN, { query: invocationQuery, variables: { account, worker, from: start, to: end } }),
   ]);
   const events = logs.result?.events;
   const invocations = analytics.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive;
   if (!Array.isArray(events?.events) || events.events.length >= EVENT_LIMIT || events.count > events.events.length
       || !Array.isArray(invocations) || invocations.length > 1) {
-    throw new Error("Incomplete Workers Logs or Analytics result");
+    throw new CronTimingError("Incomplete Workers Logs or Analytics result");
   }
 
   const jobs = new Map();
@@ -78,18 +90,18 @@ async function main() {
   const slots = new Set();
   const mappingUsage = { samples: 0, d1_rows_read: 0, r2_heads: 0, r2_puts: 0 };
   for (const { source, timestamp } of events.events) {
-    if (!Number.isFinite(timestamp)) throw new Error("Invalid cron log timestamp");
+    if (!Number.isFinite(timestamp)) throw new CronTimingError("Invalid cron log timestamp");
     if (timestamp < from || timestamp >= to) continue;
     if (source?.event !== "cron_summary" || typeof source.build !== "string" ||
         !Number.isInteger(source.scheduled_time) || !duration(source.wall_ms) ||
         !Array.isArray(source.jobs) || source.jobs.length === 0) {
-      throw new Error("Invalid cron summary");
+      throw new CronTimingError("Invalid cron summary");
     }
     const seen = new Set();
     for (const { name, outcome, wall_ms, d1_rows_read, r2_heads, r2_puts } of source.jobs) {
       if (typeof name !== "string" || seen.has(name) || !["fulfilled", "rejected"].includes(outcome) ||
           !duration(wall_ms) || wall_ms > source.wall_ms) {
-        throw new Error("Invalid cron job timing");
+        throw new CronTimingError("Invalid cron job timing");
       }
       seen.add(name);
       const job = jobs.get(name) ?? { walls: [], rejected: 0 };
@@ -98,7 +110,7 @@ async function main() {
       jobs.set(name, job);
       if (name === "mapping_status" && d1_rows_read !== undefined) {
         if (outcome !== "fulfilled" || ![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
-          throw new Error("Invalid mapping status resource counts");
+          throw new CronTimingError("Invalid mapping status resource counts");
         }
         mappingUsage.samples++;
         mappingUsage.d1_rows_read += d1_rows_read;
@@ -120,7 +132,7 @@ async function main() {
   const requests = invocation?.sum?.requests ?? 0;
   const { wallTimeP50, wallTimeP95 } = invocation?.quantiles ?? {};
   if (invocation && (!duration(requests) || !duration(wallTimeP50) || !duration(wallTimeP95))) {
-    throw new Error("Invalid cron invocation analytics");
+    throw new CronTimingError("Invalid cron invocation analytics");
   }
   const expectedSlots = Array.from({ length: 24 }, (_, i) => from + i * HOUR_MS + CRON_MINUTE_MS);
   const missingSlots = expectedSlots.filter((slot) => !slots.has(slot));
@@ -142,6 +154,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error.message);
+  console.error(error instanceof CronTimingError ? error.message : "Could not read cron timings");
   process.exitCode = 1;
 });

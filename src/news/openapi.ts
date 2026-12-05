@@ -8,7 +8,7 @@ const kind = { type: "string", enum: NEWS_KINDS };
 const cursor = { type: "string", minLength: 1, maxLength: NEWS_CURSOR_MAX, pattern: "^[A-Za-z0-9_-]+$" };
 const gameId = { type: "string", format: "uuid" };
 const value = { type: "string", pattern: "^\\d{1,6}(?:\\.\\d{1,3})?$" };
-const post = {
+export const officialNewsPost = {
   type: "object",
   additionalProperties: false,
   required: ["source", "source_url", "title", "kind", "published_at", "version", "build"],
@@ -50,7 +50,7 @@ export const gameNewsResponse = {
         },
       },
     },
-    data: { type: "array", items: { oneOf: [post, removed] } },
+    data: { type: "array", items: { oneOf: [officialNewsPost, removed] } },
     next: { ...cursor, type: ["string", "null"], description: "Pass this opaque value as cursor for the same requested game ID and kind. Null means the end." },
   },
 };

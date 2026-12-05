@@ -2,11 +2,8 @@ import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import worker, { type WorkerEnv } from "../src/index";
-import { newsWebhookRoutes } from "../src/news-webhooks/routes";
-import { Router } from "../src/routes";
 import { BASE, createAccount, migrate } from "./helpers";
 
-const router = new Router(newsWebhookRoutes);
 const root = "/v1/news-webhooks";
 const gameId = "00000000-0000-4000-8000-000000000730";
 const endpoint = "https://hooks.example.com/updates";
@@ -19,11 +16,11 @@ beforeAll(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 function request(key: string, method: string, path = root, body?: unknown, enabled = true) {
-  return router.handle(new Request(BASE + path, {
+  return worker.fetch(new Request(BASE + path, {
     method,
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-  }), { ...env, NEWS_WEBHOOKS: enabled ? "on" : undefined } as WorkerEnv, createExecutionContext());
+  }), { ...env, NEWS_PAID_READ: "on", NEWS_WEBHOOKS: enabled ? "on" : undefined } as WorkerEnv, createExecutionContext());
 }
 
 interface Created {
@@ -31,16 +28,6 @@ interface Created {
   signingSecret: string;
   challenge: string;
 }
-
-it("keeps subscriptions off the public Worker until delivery is wired", async () => {
-  const { key } = await createAccount({ plan: "pro" });
-  const result = await worker.fetch(new Request(BASE + root, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ endpoint, gameId }),
-  }), { ...env, NEWS_WEBHOOKS: "on" } as WorkerEnv, createExecutionContext());
-  expect(result.status).toBe(404);
-});
 
 it("keeps registration disabled by default and enforces the current paid plan", async () => {
   for (const plan of ["free", "starter", "internal"]) {
@@ -102,4 +89,43 @@ it("verifies ownership on the receiver origin and scopes management to the issui
   expect(listed).not.toContain(challenge);
   expect((await request(key, "DELETE", path)).status).toBe(204);
   expect((await request(key, "POST", verify)).status).toBe(404);
+});
+
+it("keeps a subscription unverified when its account downgrades during the challenge", async () => {
+  const { key, accountId } = await createAccount({ plan: "pro" });
+  const { data, challenge } = await (await request(key, "POST", root, { endpoint, gameId })).json<Created>();
+  const receiver = vi.fn(async () => {
+    await env.DB.prepare("UPDATE accounts SET plan = 'starter' WHERE id = ?").bind(accountId).run();
+    return new Response(null, { headers: { "X-GDA-Webhook-Challenge": challenge } });
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname === "cloudflare-dns.com") {
+      return Response.json({ Status: 0, Answer: url.searchParams.get("type") === "A"
+        ? [{ type: 1, data: "93.184.215.14" }] : [] });
+    }
+    return receiver();
+  });
+
+  expect((await request(key, "POST", `${root}/${data.id}/verify`)).status).toBe(404);
+  expect(receiver).toHaveBeenCalledOnce();
+  expect(await (await request(key, "GET")).json()).toMatchObject({
+    data: [{ id: data.id, verifiedAt: null }],
+  });
+});
+
+it.each([["pro", 25], ["business", 100]])("enforces the %s key cap on concurrent registration", async (plan, cap) => {
+  const { key, keyId } = await createAccount({ plan });
+  await env.DB.prepare(`WITH RECURSIVE fixture(n) AS (
+      SELECT 1 UNION ALL SELECT n + 1 FROM fixture WHERE n < ?3
+    )
+    INSERT INTO news_webhook_subscriptions (id, key_id, game_id, endpoint, signing_secret, challenge, created_at)
+    SELECT ?1 || '/' || n, ?1, ?2, 'https://hooks.example.com/fixture/' || n, 'fixture', 'fixture', 0 FROM fixture
+  `).bind(keyId, gameId, cap - 1).run();
+
+  const results = await Promise.all([
+    request(key, "POST", root, { endpoint: endpoint + "/one", gameId }),
+    request(key, "POST", root, { endpoint: endpoint + "/two", gameId }),
+  ]);
+  expect(results.map(({ status }) => status).sort()).toEqual([201, 409]);
 });

@@ -113,7 +113,11 @@ describe("public site pages", () => {
     }
     for (const link of ["/about", "/contact", "/terms", "/privacy"]) expect(body).toContain(`href="${link}"`);
     expect(body).toContain("TWO Gaming LLC");
-    expect(body).not.toMatch(/<script>|style="/);
+    const inlineElements: string[] = [];
+    await new HTMLRewriter().on("script:not([src]), style, [style]", {
+      element(element) { inlineElements.push(element.tagName); },
+    }).transform(new Response(body)).text();
+    expect(inlineElements).toEqual([]);
   });
 
   it("links the Winter Sale guide, its sample and the Starter entry points", async () => {

@@ -1,7 +1,6 @@
 import { HttpError } from "../http";
-import { MAX_MERGE_HOPS } from "../stores/catalog-map";
 import type { NewsKind } from "./content";
-import { projectPublisherNews, projectSteamNews, type NewsItem, type NewsRow } from "./projection";
+import { newsFamilyCtes, projectPublisherNews, projectSteamNews, PUBLISHER_REMOVED_STEAM, type NewsItem, type NewsRow } from "./projection";
 import { PUBLISHER_RELEASE_WINDOW_MS, PUBLISHER_SOURCES, publisherPostUrl, publisherSourceIds, type PublisherSourceId } from "./publisher-sources";
 import { STOREFRONT, validApp } from "./steam";
 import { SLOT_MS } from "./storage";
@@ -74,8 +73,6 @@ function coverage(row: QueryRow): Coverage {
 }
 
 const publishedKind = "CASE WHEN item.rights = 'clear' THEN item.kind ELSE item.facts_kind END";
-// A catalog merge can bring releases together after either one was removed.
-// Check fingerprints in the current family even when no alias was recorded.
 const currentItems = (filtered: boolean, paged: boolean) => `
   SELECT item.published_at AS page_at, item.appid, item.event_id, NULL AS publisher, item.source_url,
          item.title, item.published_at, ${publishedKind} AS kind, item.version, item.build, item.rights,
@@ -85,16 +82,7 @@ const currentItems = (filtered: boolean, paged: boolean) => `
   WHERE item.source_url = ?7 || '/news/app/' || item.appid || '/view/' || item.event_id
     AND NOT EXISTS (SELECT 1 FROM steam_news_tombstones removed
       WHERE removed.appid = item.appid AND removed.event_id = item.event_id)
-    AND NOT EXISTS (SELECT 1 FROM members JOIN publisher_news_tombstones removed ON removed.game_id = members.id
-      WHERE removed.published_at = item.published_at AND removed.title_hash = item.title_hash AND removed.title_hash IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_matches match
-          WHERE match.source = removed.source AND match.source_url = removed.source_url AND match.appid IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM members JOIN steam_news_items peer ON peer.game_id = members.id
-          WHERE peer.published_at = item.published_at AND peer.title_key = item.title_key
-            AND (peer.appid, peer.event_id) <> (item.appid, item.event_id)
-            AND peer.source_url = ?7 || '/news/app/' || peer.appid || '/view/' || peer.event_id)
-        AND NOT EXISTS (SELECT 1 FROM members JOIN steam_news_tombstones peer ON peer.game_id = members.id
-          WHERE peer.published_at = item.published_at AND peer.title_hash = item.title_hash AND peer.title_hash IS NOT NULL))
+    AND NOT EXISTS (${PUBLISHER_REMOVED_STEAM})
     ${filtered ? `AND ${publishedKind} = ?3` : ""}
     ${paged ? "AND (item.published_at, item.event_id, item.appid) < (?4, ?5, ?6)" : ""}
   ORDER BY item.published_at DESC, item.event_id DESC, item.appid DESC
@@ -150,19 +138,7 @@ export async function readGameNews(db: D1Database, { id, kind, limit, cursor }: 
   // The current Steam app mapping owns the history even when an older post kept its original game ID.
   // One primary statement gives history, removal state and coverage the same database snapshot.
   const { results } = await db.withSession("first-primary").prepare(`
-    WITH RECURSIVE chain(id, hops) AS (
-      SELECT id, 0 FROM games WHERE id = ?1
-      UNION ALL
-      SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
-      WHERE g.merged_into IS NOT NULL AND chain.hops < ${MAX_MERGE_HOPS}
-    ), canonical(id) AS MATERIALIZED (
-      SELECT chain.id FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
-    ), members(id, hops) AS MATERIALIZED (
-      SELECT id, 0 FROM canonical
-      UNION ALL
-      SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id
-      WHERE members.hops < ${MAX_MERGE_HOPS}
-    ), apps(appid) AS MATERIALIZED (
+    WITH RECURSIVE ${newsFamilyCtes("?1")}, apps(appid) AS MATERIALIZED (
       SELECT CAST(ids.external_id AS INTEGER)
       FROM members JOIN game_external_ids ids ON ids.game_id = members.id
       WHERE ids.provider = 'steam' AND ids.external_id = CAST(CAST(ids.external_id AS INTEGER) AS TEXT)

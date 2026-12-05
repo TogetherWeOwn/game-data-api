@@ -129,7 +129,7 @@ it("activates on the next day, streams all three CSVs and writes only changed me
   await drain(job, fetcher);
   expect(await igdbDumpHealth(job.env)).toMatchObject({ status: "ready", games: 4, changed: 2 });
   expect(log).toHaveBeenCalledWith({ event: "igdb_dump_imported", games: 4, changed: 2 });
-  expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("https://api.igdb.com"))).toHaveLength(4);
+  expect(fetcher.mock.calls.filter(([url]) => new URL(String(url)).origin === "https://api.igdb.com")).toHaveLength(4);
   expect(await getGame(env.DB, { provider: "steam", external_id: "292030" })).toMatchObject({
     id: before?.id, slug: before?.slug, display_name: 'Café, "Wild Hunt"',
   });
@@ -157,7 +157,7 @@ it("activates on the next day, streams all three CSVs and writes only changed me
 
   vi.setSystemTime(Date.now() + 86_400_000);
   await drain(job, fetcher);
-  expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("https://api.igdb.com"))).toHaveLength(5);
+  expect(fetcher.mock.calls.filter(([url]) => new URL(String(url)).origin === "https://api.igdb.com")).toHaveLength(5);
   const response = await worker.fetch(new Request("https://example.test/v1/health"), job.env, createExecutionContext());
   expect(await response.json()).toMatchObject({ igdbDump: { status: "ready", games: 4, changed: 2 } });
 }, 15_000);

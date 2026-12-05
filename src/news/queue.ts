@@ -1,4 +1,5 @@
 import type { WorkerEnv } from "../env";
+import { wakeNewsWebhooks } from "../news-webhooks/outbox";
 import type { Classify, NewsKind } from "./content";
 import { steamNewsFetch } from "./fetch";
 import { pollSteam } from "./ingest";
@@ -148,6 +149,7 @@ export async function handleNewsQueue(batch: MessageBatch<unknown>, env: WorkerE
       }
     }
     console.log({ event: "steam_news_poll", slot: job.slot, queueLagMs, attempts: message.attempts, outcomes, failed });
+    if (outcomes.ok) await wakeNewsWebhooks(env);
     if (failed) message.retry({ delaySeconds: 125 });
     else message.ack();
   }

@@ -94,7 +94,36 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
  * closing </html> after it: a read cut off before the page's content.
  */
 function truncatedDocument(body) {
-  return /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype html[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<html[\s>]/i.test(body) && /<\/head>\s*(?:<\/html>\s*)?$/i.test(body);
+  let end = body.trimEnd();
+  let tagEnd = end.length - 1;
+  if (end[tagEnd] === ">") {
+    while (tagEnd > 0 && " \t\n\f\r".includes(end[tagEnd - 1])) tagEnd--;
+    if (tagEnd >= 6 && end.slice(tagEnd - 6, tagEnd).toLowerCase() === "</html") {
+      end = end.slice(0, tagEnd - 6).trimEnd();
+    }
+  }
+  if (end.slice(-7).toLowerCase() !== "</head>") return false;
+
+  const start = skipLeadingComments(body, 0);
+  const doctype = /<!doctype html[^>]*>/iy;
+  doctype.lastIndex = start;
+  const html = /<html[\s>]/iy;
+  html.lastIndex = doctype.test(body) ? skipLeadingComments(body, doctype.lastIndex) : start;
+  return html.test(body);
+}
+
+function skipLeadingComments(body, offset) {
+  const whitespace = /\s*/y;
+  while (true) {
+    whitespace.lastIndex = offset;
+    whitespace.test(body);
+    offset = whitespace.lastIndex;
+    if (!body.startsWith("<!--", offset)) return offset;
+    // Each comment ends at its first closing delimiter; advance without revisiting it.
+    const close = body.indexOf("-->", offset + 4);
+    if (close === -1) return offset;
+    offset = close + 3;
+  }
 }
 
 /**

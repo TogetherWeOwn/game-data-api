@@ -5,6 +5,7 @@ import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import { snapshotMappingStatus } from "./catalog/mapstatus";
 import { stagingPriceSample, type WorkerEnv } from "./env";
+import { recoverNewsWebhooks } from "./news-webhooks/outbox";
 import { escalateTakedowns } from "./news/takedowns";
 import { escalatePublisherTakedowns } from "./news/publisher-takedowns";
 import { scheduleGlobal } from "./global/schedule";
@@ -77,8 +78,17 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
-    if (controller.cron === NEWS_CRON) await scheduleNews(env, controller.scheduledTime);
-    else await runScheduled(env, controller.scheduledTime);
+    if (controller.cron === NEWS_CRON) {
+      const jobs = [
+        ["news", scheduleNews(env, controller.scheduledTime)],
+        ["news_webhooks", recoverNewsWebhooks(env, controller.scheduledTime)],
+      ] as const;
+      const outcomes = await Promise.allSettled(jobs.map(([, result]) => result));
+      const failed = jobs.filter((_, index) => outcomes[index].status === "rejected").map(([name]) => name);
+      if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
+    } else {
+      await runScheduled(env, controller.scheduledTime);
+    }
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {

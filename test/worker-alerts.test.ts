@@ -6,12 +6,20 @@ import { describe, expect, it, vi } from "vitest";
 import { evaluate, evaluationEnd, readMetrics, runCheck } from "../scripts/check-worker-alerts.mjs";
 
 const end = Date.parse("2026-12-04T15:15:00Z");
+const poll = 5 * 60_000;
 const cron = end - 8 * 60_000;
 const empty = { active: {}, cron: [], failures: 0, pending: [] };
-const healthy = { requests: 250, errors: 4, p95Us: 999_999, backlog: [3499, 3499, 3499], lagMs: 2_099_999, cron: [] };
-const breached = {
-  requests: 250, errors: 5, p95Us: 1_000_000, backlog: [3500, 3600, 3700], lagMs: 2_100_000, cron: [cron, cron],
+const saleIdle = { sale: { backlog: [null, null, null], lagMs: null, deadLetters: [] } };
+const healthy = {
+  requests: 250, errors: 4, p95Us: 999_999, backlog: [3499, 3499, 3499], lagMs: 2_099_999, cron: [], ...saleIdle,
 };
+const breached = {
+  requests: 250, errors: 5, p95Us: 1_000_000, backlog: [3500, 3600, 3700], lagMs: 2_100_000, cron: [cron, cron], ...saleIdle,
+};
+
+const analytics = (row: object) => ({ data: { viewer: { accounts: [row] } } });
+const idleSaleRows = { saleBacklog: [], saleLag: [], saleDeadLetters: [] };
+const bucket = (time: number) => ({ datetimeFiveMinutes: new Date(time).toISOString() });
 
 describe("Worker alerts", () => {
   it("opens each crossed threshold and deduplicates a cron failure by invocation minute", () => {
@@ -36,7 +44,7 @@ describe("Worker alerts", () => {
     const lowTraffic = { ...healthy, requests: 29, errors: 0, p95Us: 1_500_000 };
     expect(evaluate(empty, "staging", end, lowTraffic).pending).toEqual([]);
     const open = evaluate(empty, "staging", end, breached);
-    const missing = { requests: 0, errors: 0, p95Us: null, backlog: [null, null, null], lagMs: null, cron: [] };
+    const missing = { requests: 0, errors: 0, p95Us: null, backlog: [null, null, null], lagMs: null, cron: [], ...saleIdle };
     expect(evaluate(open, "staging", end, missing).active).toEqual(open.active);
   });
 
@@ -107,7 +115,7 @@ describe("Worker alerts", () => {
     }
   });
 
-  it("queries delayed, bounded windows for the selected environment and rejects partial responses", async () => {
+  it("queries delayed, bounded windows in one request and preserves Worker alerts on sale analytics failures", async () => {
     const result = {
       fetch: [{ sum: { requests: 250 }, quantiles: { requestDurationP95: 1_000_000 } }],
       errors: [{ sum: { requests: 5 } }],
@@ -118,21 +126,85 @@ describe("Worker alerts", () => {
       ],
       lag: [{ avg: { lagTime: 2_100_000 } }],
       cron: [{ dimensions: { datetimeMinute: new Date(cron).toISOString() } }],
+      ...idleSaleRows,
     };
-    const body = { data: { viewer: { accounts: [result] } } };
+    const body = analytics(result);
     const request = vi.fn()
       .mockResolvedValueOnce(Response.json(body))
-      .mockResolvedValueOnce(Response.json({ ...body, errors: [{ message: "partial result" }] }));
+      .mockResolvedValueOnce(Response.json({ ...body, errors: [{ message: "partial result" }] }))
+      .mockResolvedValueOnce(Response.json({
+        ...body, errors: [{ message: "dead-letter dataset", path: ["viewer", "accounts", 0, "saleDeadLetters"] }],
+      }))
+      .mockResolvedValueOnce(Response.json(analytics({ ...result, saleDeadLetters: null })));
     const windowEnd = evaluationEnd(Date.parse("2026-12-04T15:24:59Z"));
     expect(windowEnd).toBe(end);
     expect(await readMetrics("production", windowEnd, "test-token", request)).toEqual({ ...breached, cron: [cron] });
-    expect(JSON.parse(request.mock.calls[0][1].body).variables).toMatchObject({
+    expect(request).toHaveBeenCalledTimes(1);
+    const { query, variables } = JSON.parse(request.mock.calls[0][1].body);
+    expect(query).toContain('queueId: $saleDelivery, actionType: "ReadMessage"');
+    expect(query).toContain('queueId: $saleDeadLetter, actionType: "WriteMessage"');
+    expect(variables).toMatchObject({
       script: "game-data-api-production",
       queue: "57914cb544d740719f094f6f9ae9d660",
+      saleDelivery: "8e86063a0b99487b8035f7b53d4e3d98",
+      saleDeadLetter: "1d9817f7210d438cbe5166c0d2550b9c",
       start: "2026-12-04T15:00:00.000Z",
       end: "2026-12-04T15:15:00.000Z",
-      cronStart: "2026-12-04T12:15:00.000Z",
+      incidentStart: "2026-12-04T12:15:00.000Z",
     });
     await expect(readMetrics("staging", end, "test-token", request)).rejects.toThrow("rejected");
+    expect(JSON.parse(request.mock.calls[1][1].body).variables).toMatchObject({
+      saleDelivery: "8bc452e87f614a6184aa090769ebcbae",
+      saleDeadLetter: "acbf6d65f63c49aca594fe5f85f4f9b4",
+    });
+    const partial = { ...breached, cron: [cron], sale: null };
+    expect(await readMetrics("production", end, "test-token", request)).toEqual(partial);
+    expect(await readMetrics("production", end, "test-token", request)).toEqual(partial);
+    const active = { ...empty, active: { "sale-stall": true }, failures: 2 };
+    const incidents = evaluate(active, "production", end, partial);
+    expect(incidents.active).toMatchObject({ "sale-stall": true, monitor: true, errors: true, backlog: true });
+  });
+
+  it("replays normal retries, stalled delivery and consumed dead letters through the monitor", async () => {
+    const defaults = { fetch: [], errors: [], backlog: [], lag: [], cron: [], ...idleSaleRows };
+    async function replay(when: number, sale: object, state: typeof empty) {
+      const request = vi.fn().mockResolvedValue(Response.json(analytics({ ...defaults, ...sale })));
+      return evaluate(state, "production", when, await readMetrics("production", when, "test-token", request));
+    }
+    const windowBacklog = (when: number) => [3, 2, 1].map((offset) => ({
+      dimensions: bucket(when - offset * poll), avg: { messages: 2 },
+    }));
+    const normal = { saleBacklog: windowBacklog(end), saleLag: [{ avg: { lagTime: 190_000 } }] };
+    expect((await replay(end, normal, empty)).pending).toEqual([]);
+
+    const stalled = await replay(end, { saleBacklog: windowBacklog(end) }, empty);
+    expect(stalled.pending).toEqual([expect.objectContaining({
+      title: expect.stringContaining("queue stalled"),
+      detail: expect.stringContaining("/queues/view/8e86063a0b99487b8035f7b53d4e3d98/metrics"),
+    })]);
+    const sparse = await replay(end + poll, { saleBacklog: windowBacklog(end + poll).slice(1) }, { ...stalled, pending: [] });
+    expect(sparse.active["sale-stall"]).toBe(true);
+    expect(sparse.pending).toEqual([]);
+
+    const terminal = { dimensions: bucket(end), sum: { billableOperations: 2 } };
+    const deadLetters = await replay(end + poll, { saleLag: normal.saleLag, saleDeadLetters: [terminal] }, sparse);
+    expect(deadLetters.active["sale-stall"]).toBe(false);
+    expect(deadLetters.pending).toEqual([expect.objectContaining({
+      title: expect.stringContaining("retries exhausted"),
+      detail: expect.stringMatching(/2 writes to the dead-letter queue.*\n.*\/queues\/view\/1d9817f7210d438cbe5166c0d2550b9c\/metrics/),
+    })]);
+    const noData = await replay(end + 2 * poll, {}, { ...deadLetters, pending: [] });
+    const sameBurst = { ...terminal, dimensions: bucket(end + 2 * poll) };
+    const repeated = await replay(end + 3 * poll, { saleDeadLetters: [sameBurst, terminal] }, noData);
+    expect(repeated.pending).toEqual([]);
+
+    const newBurst = { ...terminal, dimensions: bucket(end + 6 * poll) };
+    const nextIncident = await replay(end + 7 * poll, {
+      saleLag: [{ avg: { lagTime: 600_000 } }], saleDeadLetters: [newBurst, sameBurst, terminal],
+    }, repeated);
+    expect(nextIncident.pending.map(({ title }: { title: string }) => title)).toEqual([
+      "Game Data API production — price-drop webhook queue stalled",
+      "Game Data API production — price-drop webhook queue retries exhausted",
+    ]);
   });
 });
