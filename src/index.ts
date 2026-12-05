@@ -78,9 +78,16 @@ export default {
 
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
     if (controller.cron === NEWS_CRON) {
-      await Promise.all([scheduleSteamNews(env, controller.scheduledTime), recoverNewsWebhooks(env, controller.scheduledTime)]);
+      const jobs = [
+        ["steam_news", scheduleSteamNews(env, controller.scheduledTime)],
+        ["news_webhooks", recoverNewsWebhooks(env, controller.scheduledTime)],
+      ] as const;
+      const outcomes = await Promise.allSettled(jobs.map(([, result]) => result));
+      const failed = jobs.filter((_, index) => outcomes[index].status === "rejected").map(([name]) => name);
+      if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
+    } else {
+      await runScheduled(env, controller.scheduledTime);
     }
-    else await runScheduled(env, controller.scheduledTime);
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {

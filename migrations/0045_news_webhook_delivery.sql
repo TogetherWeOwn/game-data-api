@@ -1,7 +1,16 @@
--- NULL marks completed fan-out. A new publication gets an empty cursor.
-ALTER TABLE steam_news_publications ADD COLUMN webhook_cursor TEXT DEFAULT '';
-CREATE INDEX steam_news_publications_webhooks ON steam_news_publications(appid, event_id)
+-- Existing publications keep a NULL cursor. Only new natural publications enter fan-out.
+ALTER TABLE steam_news_publications ADD COLUMN webhook_cursor TEXT;
+ALTER TABLE steam_news_publications ADD COLUMN webhook_first_seen_at INTEGER;
+CREATE INDEX steam_news_publications_webhooks ON steam_news_publications(webhook_first_seen_at, appid, event_id)
   WHERE webhook_cursor IS NOT NULL;
+
+DROP TRIGGER steam_news_capture_publication;
+CREATE TRIGGER steam_news_capture_publication AFTER INSERT ON steam_news_items
+WHEN NEW.natural = 1
+BEGIN
+  INSERT INTO steam_news_publications (appid, event_id, webhook_cursor, webhook_first_seen_at)
+    VALUES (NEW.appid, NEW.event_id, '', NEW.first_seen_at);
+END;
 
 CREATE TABLE news_webhook_deliveries (
   id TEXT PRIMARY KEY,

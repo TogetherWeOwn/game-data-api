@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { createExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
 import type { WorkerEnv } from "../src/env";
@@ -9,7 +9,7 @@ import { NEWS_DELIVER, NEWS_DRAIN, type DeliveryMessage } from "../src/news-webh
 import { pollSteam } from "../src/news/ingest";
 import { NEWS_CRON } from "../src/news/queue";
 import { OFFICIAL_FEED, rssUrl, type Fetch } from "../src/news/steam";
-import { SLOT_MS } from "../src/news/storage";
+import { DAY_MS, SLOT_MS } from "../src/news/storage";
 import { ADMIN_TOKEN, BASE, admin, createAccount, migrate } from "./helpers";
 
 const NOW = Math.floor(Date.now() / SLOT_MS) * SLOT_MS;
@@ -19,9 +19,18 @@ const BACKFILL = "715666559007196082";
 const TITLE = "Fixture update build 715";
 const BODY = "Damage: 30 to 27. Synthetic official notice stays private.";
 const SECRET = "a".repeat(64);
+const LEGACY_APP = 971100;
 const sourceUrl = (appid: number, event = EVENT) => `https://store.steampowered.com/news/app/${appid}/view/${event}`;
 
-beforeAll(migrate);
+let legacyGame: string;
+beforeAll(async () => {
+  const deliveryMigration = env.TEST_MIGRATIONS.findIndex(({ name }) => name.endsWith("_news_webhook_delivery.sql"));
+  expect(deliveryMigration).toBeGreaterThan(0);
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.slice(0, deliveryMigration));
+  legacyGame = await fixture(LEGACY_APP);
+  expect(await poll(LEGACY_APP, NOW)).toBe("ok");
+  await migrate();
+});
 
 async function fixture(appid: number) {
   const game = crypto.randomUUID();
@@ -43,19 +52,19 @@ async function subscriber(game: string, plan = "pro", verifiedAt: number | null 
   return { id, ...account };
 }
 
-function feed(appid: number, title = TITLE, reservation = false): Fetch {
+function feed(appid: number, title = TITLE, reservation = false, publishedAt = PUBLISHED): Fetch {
   return async url => {
     if (url === rssUrl(appid)) {
       if (reservation) return new Response(null, { status: 304, headers: { "TDM-Reservation": "1" } });
       return new Response(`<rss version="2.0"><channel><link>https://store.steampowered.com/news/app/${appid}/</link>
         <language>en-us</language><generator>Steam News RSS</generator>
-        <item><title>${title}</title><link>${sourceUrl(appid)}</link><pubDate>${new Date(PUBLISHED).toUTCString()}</pubDate>
+        <item><title>${title}</title><link>${sourceUrl(appid)}</link><pubDate>${new Date(publishedAt).toUTCString()}</pubDate>
         <description>${BODY}</description></item></channel></rss>`, { headers: { "content-type": "text/xml", ETag: '"fixture"' } });
     }
     return Response.json({ appnews: { appid, newsitems: [
-      { appid, gid: "555", title, contents: BODY, date: PUBLISHED / 1_000, feedname: OFFICIAL_FEED, url: sourceUrl(appid) },
-      { appid, gid: "556", title: "Backfill", contents: BODY, date: PUBLISHED / 1_000, feedname: OFFICIAL_FEED, url: sourceUrl(appid, BACKFILL) },
-      { appid, gid: "557", title: "Press sentinel", contents: "Press body", date: PUBLISHED / 1_000, feedname: "press", url: sourceUrl(appid, "557") },
+      { appid, gid: "555", title, contents: BODY, date: publishedAt / 1_000, feedname: OFFICIAL_FEED, url: sourceUrl(appid) },
+      { appid, gid: "556", title: "Backfill", contents: BODY, date: publishedAt / 1_000, feedname: OFFICIAL_FEED, url: sourceUrl(appid, BACKFILL) },
+      { appid, gid: "557", title: "Press sentinel", contents: "Press body", date: publishedAt / 1_000, feedname: "press", url: sourceUrl(appid, "557") },
     ] } });
   };
 }
@@ -107,11 +116,15 @@ function lane() {
       work.push({ kind: NEWS_DRAIN });
     }
     const messages: DeliveryMessage[] = [];
-    for (let seen = 0; work.length; seen += 1) {
-      expect(seen).toBeLessThan(20);
+    let drains = 0;
+    while (work.length) {
       const body = work.shift()!;
       if (body.kind === NEWS_DELIVER) messages.push(body);
-      else expect((await consume(body, at)).ack).toHaveBeenCalledOnce();
+      else {
+        drains += 1;
+        expect(drains).toBeLessThan(20);
+        expect((await consume(body, at)).ack).toHaveBeenCalledOnce();
+      }
     }
     return messages;
   }
@@ -149,6 +162,56 @@ it("signs one identity-only delivery per eligible subscriber and ignores replay,
   expect(Object.keys(results[0]).sort()).toEqual([
     "appid", "attempts", "dispatch_at", "event_id", "expires_at", "id", "last_http_status", "lease_until",
     "redriven", "state", "subscription_id",
+  ]);
+});
+
+it("pages past 24 verified subscribers and includes a subscription on a merged game", async () => {
+  const appid = 971105;
+  const game = await fixture(appid);
+  const alias = await fixture(971106);
+  const subscriptions = await Promise.all([
+    ...Array.from({ length: 24 }, () => subscriber(game)),
+    subscriber(alias, "business"),
+  ]);
+  await env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?").bind(game, alias).run();
+  expect(await poll(appid, NOW)).toBe("ok");
+  const receiver = lane();
+  expect((await receiver.consume({ kind: NEWS_DRAIN }, NOW)).ack).toHaveBeenCalledOnce();
+  expect(await env.DB.prepare("SELECT count(*) AS total FROM news_webhook_deliveries WHERE appid = ?")
+    .bind(appid).first("total")).toBe(24);
+  const deliveries = await receiver.dispatch(NOW);
+  expect(deliveries.map(({ id }) => id).sort()).toEqual(
+    subscriptions.map(({ id }) => `evt_news_${appid}_${EVENT}_${id}`).sort(),
+  );
+  for (const delivery of deliveries) {
+    expect((await receiver.consume(delivery, NOW)).ack).toHaveBeenCalledOnce();
+  }
+  expect(await receiver.dispatch(NOW + 1)).toEqual([]);
+});
+
+it("skips pre-migration publications and clears an expired cursor without delaying a fresh publication", async () => {
+  const expiredApp = 971107;
+  const freshApp = 971108;
+  await subscriber(legacyGame);
+  const expired = await fixture(expiredApp);
+  const fresh = await fixture(freshApp);
+  await subscriber(expired);
+  const recipient = await subscriber(fresh);
+  expect(await poll(expiredApp, NOW)).toBe("ok");
+  const cutoff = NOW + DAY_MS;
+  expect(await poll(freshApp, cutoff, feed(freshApp, TITLE, false, PUBLISHED + DAY_MS))).toBe("ok");
+
+  const receiver = lane();
+  const deliveries = await receiver.dispatch(cutoff);
+  expect(deliveries).toEqual([
+    { kind: NEWS_DELIVER, id: `evt_news_${freshApp}_${EVENT}_${recipient.id}`, dispatchAt: expect.any(Number) },
+  ]);
+  expect((await receiver.consume(deliveries[0], cutoff)).ack).toHaveBeenCalledOnce();
+  expect(await receiver.dispatch(cutoff, true)).toEqual([]);
+  expect((await env.DB.prepare(`SELECT appid, webhook_cursor, webhook_first_seen_at FROM steam_news_publications
+    WHERE appid IN (?, ?) ORDER BY appid`).bind(LEGACY_APP, expiredApp).all()).results).toEqual([
+    { appid: LEGACY_APP, webhook_cursor: null, webhook_first_seen_at: null },
+    { appid: expiredApp, webhook_cursor: null, webhook_first_seen_at: NOW },
   ]);
 });
 
