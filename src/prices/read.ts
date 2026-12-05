@@ -47,6 +47,14 @@ interface SnapshotRow extends CurrentRow {
   observed_at: number;
 }
 
+interface PairHistoryRow {
+  product_id: string;
+  region: string;
+  points: string;
+}
+
+type HistoryTuple = [number, string, string | null, number | null];
+
 /** Per region, at most this many changes since the 12-month window opened (4 reads a day max). */
 const WINDOW_HISTORY_LIMIT = 2_000;
 /** Changes before the window start read to trace a low's period back to where it began. */
@@ -259,7 +267,7 @@ export function currentPricesRead(
   const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
   // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`);
   // only an unsellable *price* withholds the stored all-time low.
-  const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END AS status" : "g.status";
+  const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END" : "g.status";
   // A primary-key point lookup: the snapshot at the product's first_seen_at.
   const firstUnsellable = sellableOnly
     ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
@@ -270,9 +278,8 @@ export function currentPricesRead(
          AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
     : "0";
   const windowStart = now - WINDOWS.months12;
-  // `pairs` is materialized first and drives the join (CROSS JOIN fixes SQLite's loop order), so
-  // every snapshot read is a primary-key range on (store, product_id, region, observed_at)
-  // between the pair's lookback start and its PAIR_HISTORY_LIMIT-th row.
+  // One ordered, limited primary-key range read per pair, starting at its lookback bound.
+  // Pack it as tuples to avoid sending and sorting one D1 result row per snapshot.
   const history = env.DB.prepare(
     `WITH bounds AS MATERIALIZED (
        SELECT c.product_id, c.region, COALESCE((
@@ -280,18 +287,17 @@ export function currentPricesRead(
          WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
          ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
        FROM price_current c
-       WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable}),
-     pairs AS MATERIALIZED (
-       SELECT b.product_id, b.region, b.since, COALESCE((
-         SELECT h.observed_at FROM game_price_snapshot h
-         WHERE h.store = ?1 AND h.product_id = b.product_id AND h.region = b.region AND h.observed_at >= b.since
-         ORDER BY h.observed_at LIMIT 1 OFFSET ${PAIR_HISTORY_LIMIT - 1}), ${Number.MAX_SAFE_INTEGER}) AS until
-       FROM bounds b)
-     SELECT g.product_id, g.region, g.observed_at, ${historyStatus}, g.currency, g.final_minor
-     FROM pairs p CROSS JOIN game_price_snapshot g
-     WHERE g.store = ?1 AND g.product_id = p.product_id AND g.region = p.region
-       AND g.observed_at >= p.since AND g.observed_at <= p.until
-     ORDER BY g.product_id, g.region, g.observed_at`,
+       WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable})
+     SELECT b.product_id, b.region, (
+       SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
+       FROM (
+         SELECT g.observed_at, ${historyStatus} AS status, g.currency, g.final_minor
+         FROM game_price_snapshot g
+         WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
+         ORDER BY g.observed_at LIMIT ${PAIR_HISTORY_LIMIT}
+       )
+     ) AS points
+     FROM bounds b`,
   );
   const historyChunks: string[][] = [];
   for (let index = 0; index < productIds.length; index += HISTORY_IDS_PER_STATEMENT) {
@@ -342,11 +348,10 @@ function parseCurrentPrices(
 ): Map<string, ProductPrice[]> {
   const historyByPair = new Map<string, HistoryPoint[]>();
   for (const result of histories) {
-    for (const point of result.results as unknown as (HistoryPoint & { product_id: string; region: string })[]) {
-      const key = pairKey(point.product_id, point.region);
-      const points = historyByPair.get(key) ?? [];
-      historyByPair.set(key, points);
-      points.push(point);
+    for (const row of result.results as unknown as PairHistoryRow[]) {
+      const points = (JSON.parse(row.points) as HistoryTuple[]).map(([observed_at, status, currency, final_minor]) =>
+        ({ observed_at, status, currency, final_minor }));
+      historyByPair.set(pairKey(row.product_id, row.region), points);
     }
   }
   // Latest confirmation per requested (product, region) across the check rows that may confirm it.
