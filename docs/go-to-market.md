@@ -16,6 +16,14 @@ Links used below (production):
 - OpenAPI 3.1: `https://game-data-api-production.5150.workers.dev/v1/openapi.json`
 - Pricing: `https://game-data-api-production.5150.workers.dev/pricing`
 
+## Steam Winter Sale campaign
+
+Send developers to `/steam-winter-sale` for the December 17, 2026 to January 4, 2027 event. The guide links to Free signup and Starter historical lows. Its sample is a dated US storefront observation for Steam app 1245620, in USD minor units. [Production landing page](https://game-data-api-production.5150.workers.dev/steam-winter-sale) · [Steamworks dates](https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale) · [Official sample JSON](https://store.steampowered.com/api/appdetails?appids=1245620&cc=us&filters=price_overview)
+
+Use the existing Cloudflare Web Analytics site for `game-data-api-production.5150.workers.dev`. Filter `rumPageloadEventsAdaptiveGroups` by exact `requestHost`, `requestPath` `/steam-winter-sale`, and UTC start and end. Record measured page loads and label empty results as no reported observations. Prelaunch, the December 4 UTC query returned no page-load rows for the campaign, home, pricing or docs paths. This establishes the prelaunch readout and leaves the campaign without a traffic denominator until visits are observed.
+
+Read `GET /v1/admin/funnel` for accepted signup-link attempts, keys issued, first successful data calls and paid plans by UTC signup day. At the December 5 01:15 UTC baseline, all four counters were zero for December 4 and for the partial December 5 cohort. After launch, report the rollout day separately, then use full UTC days and compare cohorts at the same age. These counters cover sitewide signups. Campaign-specific visit-to-signup conversion is unavailable from the aggregate data. [Cohort definitions](./operator-scorecard.md)
+
 ## Ready-to-paste text
 
 **Name:** Game Data API

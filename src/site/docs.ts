@@ -1,4 +1,4 @@
-import { API_ERRORS } from "../api-errors";
+import { API_ERRORS, HISTORICAL_LOWS_UPGRADE_ANCHOR } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
 import type { OpenApiOperation } from "../openapi-examples";
@@ -9,6 +9,7 @@ import { PRICE_ALERT_INBOX_SCHEMA, PRICE_ALERT_RECEIVER_PATH } from "./price-ale
 import { requestExamples } from "./request-examples";
 import type { sdkRelease } from "./sdk";
 import { sdkQuickstart } from "./sdk-quickstart";
+import { WINTER_SALE_PATH } from "./winter-sale";
 
 interface ParameterSchema {
   type?: string | string[];
@@ -130,6 +131,7 @@ function quickStart(): SafeHtml {
     <li><a href="#get-v1-games-external-provider-externalid">Look up Steam app ${EXAMPLE_GAME.steamAppId}</a>, then reuse its <code>data.id</code> to fetch <a href="#get-v1-games-id-prices">cross-store prices</a>. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</li>
   </ol>
   <p><a href="/docs/coverage">Check catalog and price coverage for your own products</a> on the Free plan.</p>
+  <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a> with a one-request Free price check and the Starter sale-lows workflow.</p>
   <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam sale lows in the US and Great Britain</a>.</p>
   <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
@@ -155,6 +157,8 @@ function errorsAndData(): SafeHtml {
   <p>Current-price responses include low-price summaries on every plan. Starter, Pro and Business can also call the dedicated lows endpoints for all-time, rolling 90-day and named sale-event lows by currency. These summaries can cover observations older than your plan's change history window. “All recorded” starts with the eligible observations we have for the product, market and currency. Collection can start after release and can have gaps. Each low credits the store and links to the product. <a href="#get-v1-prices-store-productid-lows">Store product lows</a> · <a href="#get-v1-games-id-prices-lows">Cross-store game lows</a></p>
   <p>Public history and historical lows use directly collected storefront prices. Affiliate-feed and keyed Steam Web API prices are excluded.</p>
   <p>Sale lows use the most recent started event for each store by default. To choose a started event, send its ID as <code>event</code>, for example <code>steam-winter-2026</code> from December 17, 2026 at 18:00 UTC. A price carries into the start of a window if we last saw it in effect there and its known sale end has yet to pass. An unavailable or restricted observation ends that carryover.</p>
+  <h4 id="${HISTORICAL_LOWS_UPGRADE_ANCHOR}">Unlock historical lows on Starter</h4>
+  <p>On Free, open the <a href="/dashboard?plan=starter">Starter upgrade in the dashboard</a>, load your existing API key and choose Starter. If Checkout is unavailable, <a href="/contact">contact support to upgrade</a>. When the dashboard shows Starter, retry the same request with your existing API key.</p>
   <h3 id="price-alerts">Price-drop webhooks</h3>
   <ol>
     <li>On Starter, Pro or Business, send <code>POST /v1/price-alerts</code> with your public HTTPS <code>endpoint</code>, <code>region</code>, <code>currency</code>, and a <code>gameId</code>, <code>store</code>, or both. Choose a minimum percentage drop from the previous observed price (<code>dropPercent</code>) or a crossing from above to at or below your target (<code>targetMinor</code>, in currency minor units).</li>
