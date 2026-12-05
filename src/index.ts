@@ -53,7 +53,11 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
     ["signup_opening_tracking", () => markOpeningSignupTracking(env.DB, Date.now())],
     ...(!sample ? [["map_decisions", () => scheduleMapDecisions(env)]] as const : []),
-    ["mapping_status", () => snapshotMappingStatus(env, scheduledTime)],
+    // The paged coverage scan reads ~1M rows; with the store-wide reads of sale_windows it overloads D1.
+    ["mapping_status", async () => {
+      await saleWindows.catch(() => undefined);
+      return snapshotMappingStatus(env, scheduledTime);
+    }],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
   ] as const;
   const timings = await Promise.all(jobs.map(async ([name, run]) => {
