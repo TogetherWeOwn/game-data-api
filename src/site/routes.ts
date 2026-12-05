@@ -1,3 +1,4 @@
+import { listingSource, signupSource } from "../signup-source";
 import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
 import { billingManagementAvailable } from "../billing-portal";
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled } from "../env";
@@ -43,9 +44,9 @@ const siteOpenApi = (env: BaseContext["env"]) => openApiDocument(statusEnabled(e
 
 /** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
-  get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
+  get("/", async (c) => landingPage(c.url.origin, await pricing(c), listingSource(signupSource(c.url.searchParams)))),
   get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env), c.url.searchParams.get("upgrade"))),
-  get("/docs", (c) => docsPage(c.url.origin, siteOpenApi(c.env), sdkRelease(c.env.SDK_RELEASE))),
+  get("/docs", (c) => docsPage(c.url.origin, siteOpenApi(c.env), sdkRelease(c.env.SDK_RELEASE), listingSource(signupSource(c.url.searchParams)))),
   get(POSTMAN_QUICKSTART_PATH, (c) => postmanQuickstart(c.env.KEY_ENV === "live" ? PUBLIC_API_ORIGIN : STAGING_API_ORIGIN, siteOpenApi(c.env))),
   get("/sitemap.xml", (c) => {
     if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");

@@ -4,10 +4,43 @@ GDA-CUSTOMER1. Where to list the Game Data API for free so developers find it, w
 
 ## Before submitting
 
-1. **Wait for release 3 to reach 100%.** Until live Stripe is on, production `/pricing` shows "Contact us for pricing" for paid plans. Lists require a working free tier and reviewers click through, so list once signup → key → upgrade works on production.
-2. **Run the docs quick start against production** with a `gda_live_` key (the release-3 gate covers this).
-3. **Optional but worth it: a custom domain** such as `api.togetherweown.com`. A `*.workers.dev` URL looks temporary in a directory, a later move breaks every listing's link, and on a zone we control Browser Integrity Check can be turned off for `/v1/*` so Python's default `urllib` client isn't refused (see `docs/funnel-run-2026-12-04.md`). If the domain comes later, update the links below first.
-4. **Data rules for all listing text:** we sell only our own data (prices, price history, ranks and trend scores, cross-store ID mappings). Never describe IGDB names, descriptions, images or ratings as part of the API. Say "official stores", never keyshops. Don't name a store as a partner.
+**Owner checklist:** [listing-submission-checklist.md](./listing-submission-checklist.md) covers every submission below in one sitting.
+
+Prerequisites, verified on production on 2026-12-05 (commit `7a766b0`, live Stripe, webhook verified) with an operator-created Free account whose `gda_live_` key was revoked and the account suspended afterwards:
+
+| Check | Result |
+|---|---|
+| Docs quick start in Node.js 24 (`fetch`, copied from `/docs`) | 200: Steam app 1245620 lookup, then `/v1/games/{id}/prices?region=us` |
+| Docs quick start in Python with `requests` | 200 on both calls; quota and `RateLimit-*` headers present |
+| Postman collection (`/docs/game-data-api-steam-sale.postman_collection.json`, run with newman 6) | Free current price 200. Starter sale lows 403 `entitlement_required` with the upgrade message, as expected on Free |
+| Starter Checkout from a Free key (`POST /v1/billing/checkout`) | 201 with a `cs_live_` session; the Stripe page "Subscribe to Game Data API" opened. Nothing was paid and the session expires unused |
+| `/pricing` | Free $0, Starter $29, Pro $99, Business $299 a month |
+
+Known gap: Python's built-in `urllib` with its default User-Agent is refused at the `workers.dev` edge (403, error 1010). `requests`, Node, curl and Postman work. Queue row CEIL-FIRST-CALL-PYTHON-STDLIB tracks the fix. The paste text below doesn't promise stdlib examples.
+
+The `workers.dev` links stay valid if a custom domain is added later (`workers_dev` stays on), so listing now doesn't create a broken link.
+
+**Data rules for all listing text:** we sell only our own data (prices, price history, ranks and trend scores, cross-store ID mappings). Never describe IGDB names, descriptions, images or ratings as part of the API. Say "official stores", never keyshops. Don't name a store as a partner.
+
+## Tagged links per channel
+
+Every listing links with `?source=<channel>`. `/docs` and `/` carry the tag into their "Get a free key" links, and `/signup` keeps it through the emailed link. The funnel (`GET /v1/admin/funnel`, `listingSignups`) then counts new-account link requests, keys issued, first data calls, Checkout reached and paid plans per channel over 90 days. Only the channels in `LISTING_SIGNUP_SOURCES` (`src/signup-source.ts`) are recorded; any other value is ignored. Add a channel there before listing on a new site. Sign-in links for existing accounts are never counted.
+
+| Channel | `source` | Link to submit |
+|---|---|---|
+| public-apis/public-apis | `public-apis` | `https://game-data-api-production.5150.workers.dev/docs?source=public-apis` |
+| public-api-lists/public-api-lists | `public-api-lists` | `https://game-data-api-production.5150.workers.dev/docs?source=public-api-lists` |
+| marcelscruz/public-apis (publicapis.dev) | `publicapis-dev` | `https://game-data-api-production.5150.workers.dev/docs?source=publicapis-dev` |
+| APIs.guru | `apis-guru` | Spec URL `https://game-data-api-production.5150.workers.dev/v1/openapi.json` (untagged); website field `https://game-data-api-production.5150.workers.dev/docs?source=apis-guru` |
+| Postman Public API Network | `postman` | `https://game-data-api-production.5150.workers.dev/docs?source=postman` |
+| RapidAPI Hub | `rapidapi` | `https://game-data-api-production.5150.workers.dev/?source=rapidapi` |
+| APILayer | `apilayer` | `https://game-data-api-production.5150.workers.dev/?source=apilayer` |
+| Free Public APIs | `freepublicapis` | `https://game-data-api-production.5150.workers.dev/docs?source=freepublicapis` (test URL: `/v1/plans`) |
+| Product Hunt | `product-hunt` | `https://game-data-api-production.5150.workers.dev/?source=product-hunt` |
+| Hacker News (Show HN) | `hacker-news` | `https://game-data-api-production.5150.workers.dev/docs?source=hacker-news` |
+| Reddit | `reddit` | `https://game-data-api-production.5150.workers.dev/docs?source=reddit` |
+| dev.to | `dev-to` | `https://game-data-api-production.5150.workers.dev/docs?source=dev-to` |
+| Hashnode | `hashnode` | `https://game-data-api-production.5150.workers.dev/docs?source=hashnode` |
 
 Links used below (production):
 
@@ -48,7 +81,7 @@ Run the production keyed route report from 20:02 UTC on December 17 and compare 
 
 **Short (≈ 300 characters):**
 
-> Game Data API is a REST API for game developers and deal, catalog and analytics sites. Get current prices and full price history from official stores (Steam, GOG, Epic and more), our Global popularity ranks and trend scores, and one ID that maps a game across stores. Free plan with 10,000 requests a month, no card.
+> Game Data API is a REST API for game developers and deal, catalog and analytics sites. Get current prices and price history from official stores (Steam, GOG, Epic and more), our Global popularity ranks and trend scores, and one ID that maps a game across stores. Free plan with 10,000 requests a month, no card.
 
 **Long (directories with a description field):**
 
@@ -58,7 +91,7 @@ Run the production keyed route report from 20:02 UTC on December 17 and compare 
 > - **Ranks and trends.** Our own Global popularity ranks with 24-hour and 7-day changes and trend scores.
 > - **Cross-store IDs.** Look a game up by any store's ID and get its IDs on every other store we match (Steam, GOG, Epic, PlayStation, Xbox and more).
 >
-> Free plan: 10,000 requests a month and 60 a minute for price, rank and store ID lookups, no card. Paid plans from Starter (250,000 a month) to Business (10 million a month) through Stripe. Pro and Business include bulk exports. OpenAPI 3.1 spec, copy-paste curl, JavaScript and Python examples, `RateLimit-*` and quota headers on metered calls, and JSON errors with a link to the fix.
+> Free plan: 10,000 requests a month, 60 a minute and 7 days of price history, no card. Paid plans through Stripe: Starter ($29 a month, 250,000 requests, 90 days of history and historical lows), Pro ($99, 2 million, a year of history and bulk exports) and Business ($299, 10 million, full history). OpenAPI 3.1 spec, a Postman collection, copy-paste curl, JavaScript and Python examples, `RateLimit-*` and quota headers on metered calls, and JSON errors with a link to the fix.
 >
 > Run by TWO Gaming LLC.
 
@@ -66,15 +99,15 @@ Run the production keyed route report from 20:02 UTC on December 17 and compare 
 
 **Auth:** API key (`Authorization: Bearer <key>`). **HTTPS:** Yes. **CORS:** No (keys are server-side only).
 
-**GitHub-list table row** (public-apis format):
+**GitHub-list table row** (public-apis format; for the other lists swap the `source` value from the table above):
 
 ```
-| [Game Data API](https://game-data-api-production.5150.workers.dev/docs) | Official-store game prices and price history, popularity ranks, and cross-store game ID mappings | `apiKey` | Yes | No |
+| [Game Data API](https://game-data-api-production.5150.workers.dev/docs?source=public-apis) | Official-store game prices and price history, popularity ranks, and cross-store game ID mappings | `apiKey` | Yes | No |
 ```
 
 ## Where to list
 
-Priority: **1** = do first (free, developer audience, little effort). Account column: what the owner needs. Checked 2026-12-04; re-read each site's current rules before submitting.
+Priority: **1** = do first (free, developer audience, little effort). Account column: what the owner needs. Checked 2026-12-04, links tagged 2026-12-05; re-read each site's current rules before submitting.
 
 | Pri | Listing | How to submit | Owner account needed | Notes |
 |---|---|---|---|---|

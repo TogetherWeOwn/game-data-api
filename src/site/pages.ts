@@ -1,3 +1,4 @@
+import type { ListingSource } from "../signup-source";
 import { IGDB_URL } from "../catalog/attribution";
 import { PRICE_ALERT_LIMITS } from "../alerts/limits";
 import { PLANS, type Plan, type PlanId } from "../plans";
@@ -134,7 +135,8 @@ function sampleMapping(origin: string): SafeHtml {
   </section>`;
 }
 
-export function landingPage(origin: string, options: PricingOptions): Response {
+export function landingPage(origin: string, options: PricingOptions, listing: ListingSource | null = null): Response {
+  const tag = listing ? `?source=${listing}` : "";
   return page(
     {
       title: "Game Data API: official-store prices, ranks and cross-store IDs",
@@ -144,8 +146,8 @@ export function landingPage(origin: string, options: PricingOptions): Response {
     html`<h1>Game prices, ranks and store IDs in one API</h1>
     <p class="lead">Current prices and price history read from each store's own public pages, our Global popularity ranks and trend scores, and one ID that maps a game across Steam, GOG, Epic and more. JSON over HTTPS with a single API key.</p>
     <div class="actions">
-      ${options.selfServe ? html`<a class="button" href="/signup">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
-      <a class="button secondary" href="/docs">Read the docs</a>
+      ${options.selfServe ? html`<a class="button" href="/signup${tag}">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
+      <a class="button secondary" href="/docs${tag}">Read the docs</a>
     </div>
     <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a></p>
 
