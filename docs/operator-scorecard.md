@@ -41,3 +41,49 @@ npx wrangler r2 object put game-data-api-production-data/operator/scorecard-cost
 ```
 
 `cost` shows the published amounts with their window and basis. Missing data is unavailable, including for coverage when either component is missing. `costCoverage` converts complete window spend to a 30-day run rate and shows the gap between gross MRR and that rate when both are available. This is a comparable planning estimate. MRR is a current subscription snapshot and a cost window can include unusual one-time work.
+
+## Add the scorecard to the Cost / Performance / CX Optloop
+
+`scripts/optloop-scorecard.mjs` takes the existing `t3-optloop` report as its Markdown base and writes the combined report to stdout. Its weekly section covers the seven completed UTC signup days as of the report timestamp. MRR is dated at capture time. The shared Optloop's rolling measurements retain their original scope.
+
+Run the fixture report with the current Optloop base from the handoff directory.
+
+```sh
+node scripts/optloop-scorecard.mjs \
+  --report /home/ubuntu/t3-handoff/progress/optloop/REPORT.md \
+  --scorecard test/fixtures/optloop-scorecard.json \
+  --measurements test/fixtures/optloop-operations.json \
+  --at 2026-12-05T07:00:00Z
+```
+
+### Production readback after PR #182
+
+When production serves the #182 fix, use the existing operator credential to capture the scorecard and funnel together on the report day. The report reconciles the weekly totals, their denominators and each in-window daily cohort. A late activation or payment between captures can legitimately change a closed signup day's counts. Capture the pair again if the report flags a mismatch.
+
+Keep the inputs and combined output in a private directory. Use the existing header file and save successful responses without printing them.
+
+```sh
+umask 077
+gda_url=https://game-data-api-production.5150.workers.dev
+curl -fsS --header @operator-auth-header.txt "$gda_url/v1/admin/scorecard" -o scorecard.json &&
+curl -fsS --header @operator-auth-header.txt "$gda_url/v1/admin/funnel" -o funnel.json &&
+node scripts/optloop-scorecard.mjs \
+  --report /home/ubuntu/t3-handoff/progress/optloop/REPORT.md \
+  --source operator --scorecard scorecard.json --funnel funnel.json \
+  --measurements operations.json > gda-weekly-optloop.md
+```
+
+Run the script from the Game Data API checkout with private file paths as needed. `--at` defaults to the current UTC time. Use it to reproduce a report with its original report timestamp. Operator mode requires a live capture from the first UTC day after the seven-day window, less than 24 hours old at the report timestamp. An unavailable source or a mismatched measurement window displays a gap. The cost coverage calculation requires both cost components from the same closed-week window. A first production proof requires a report with the independent funnel reconciliation and a current-build operations comparison.
+
+### Prepare the operations aggregate
+
+Use the shape in [the operations fixture](../test/fixtures/optloop-operations.json). Each block contains only production aggregates scoped to its exact, end-exclusive UTC timestamps. The `week` block matches the scorecard's seven completed UTC days. The optional `currentBuild` block names the full deployed commit and spans at most 24 hours, ending within 24 hours of report generation. Use a period in which that commit served the whole window.
+
+| Field | Source and mapping |
+|---|---|
+| `cron` | Count unique hourly scheduled timestamps from retained `cron_summary` logs for `observedSlots`. At each `:07` the report expects one slot. Use the Workers Analytics cron request count for `invocations` and the window's whole-invocation p95 in milliseconds for `wallP95Ms`. The [daily timing script](cost-performance.md#hourly-cron-job-timings) already provides these sources for a completed day. For a weekly p95, query that whole week. |
+| `d1` | Total D1 Analytics rows read and rows written for the production database. |
+| `r2` | Total R2 Analytics requests by verb for the production DATA bucket. |
+| `logs` | Workers Observability retained invocation and application log counts and estimated UTF-8 payload bytes by class, using the same scope per class. These figures measure retained payloads. |
+
+Use `null` or omit a group when its aggregate is unavailable. Use `null` for an unavailable field within an observed group, including p95 when the invocation count is zero. Use zero only for a confirmed zero. Keep provider receipts privately with the corresponding window. The report inserts only allowlisted aggregate fields and leaves account data, provider IDs and raw logs in their source systems.
