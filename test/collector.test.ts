@@ -158,6 +158,8 @@ describe("collector: redirects off the store's hosts", () => {
     const { stderr } = stub("https://www.nuuvem.com/us-en/catalog/page/2");
     const cut = '<!DOCTYPE html><html lang="en"><head>\n<title>Deals</title>\n<script src="/bundles/site.min.js"></script></head></html>';
     expect(storeAnswer(false, cut, stderr, hosts)).toEqual({ answer: null, problem: "truncated_document" });
+    expect(storeAnswer(false, cut.replace("</html>", "</HTML \t>"), stderr, hosts))
+      .toEqual({ answer: null, problem: "truncated_document" });
     expect(storeAnswer(false, "<html><head></head><body class=x>ok</body></html>", stderr, hosts).problem).toBeNull();
     // A complete document whose <body> tag is omitted still has content after its head.
     expect(storeAnswer(false, "<!doctype html><html><head><title>x</title></head><main>ok</main></html>", stderr, hosts).problem).toBeNull();

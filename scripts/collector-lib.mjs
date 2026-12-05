@@ -95,7 +95,13 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
  */
 function truncatedDocument(body) {
   let end = body.trimEnd();
-  if (end.slice(-7).toLowerCase() === "</html>") end = end.slice(0, -7).trimEnd();
+  let tagEnd = end.length - 1;
+  if (end[tagEnd] === ">") {
+    while (tagEnd > 0 && " \t\n\f\r".includes(end[tagEnd - 1])) tagEnd--;
+    if (tagEnd >= 6 && end.slice(tagEnd - 6, tagEnd).toLowerCase() === "</html") {
+      end = end.slice(0, tagEnd - 6).trimEnd();
+    }
+  }
   if (end.slice(-7).toLowerCase() !== "</head>") return false;
 
   const start = skipLeadingComments(body, 0);
