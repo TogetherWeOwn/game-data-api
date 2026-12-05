@@ -133,6 +133,7 @@ jobs:
         env: &worker-env
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_PLANNED_MIGRATION_ATTEMPT: ${{ vars.D1_PLANNED_MIGRATION_ATTEMPT }}
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           STEAM_NEWS: ${{ vars.STEAM_NEWS }}
           ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}

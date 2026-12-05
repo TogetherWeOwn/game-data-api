@@ -155,6 +155,21 @@ describe("official store data", () => {
 });
 
 describe("catalog persistence", () => {
+  it("does not rewrite an IGDB game when only its metadata key order changes", async () => {
+    const original = {
+      external_id: "87654321",
+      name: "Tracked catalog fixture",
+      metadata: { first_release_date: null, genres: ["Adventure"], platforms: ["PC"] },
+      external_ids: [],
+    };
+    await importIgdbGames(env.DB, [original], {}, { observedAt: 1 });
+    await importIgdbGames(env.DB, [{
+      ...original, metadata: { platforms: ["PC"], genres: ["Adventure"], first_release_date: null },
+    }], {}, { observedAt: 2 });
+    expect(await env.DB.prepare("SELECT igdb_metadata_at FROM games WHERE display_name = ?")
+      .bind(original.name).first("igdb_metadata_at")).toBe(1);
+  });
+
   it("preserves stable IDs and slug history when a store renames a game", async () => {
     await importStoreGames(env.DB, "steam", [{ external_id: "10001", name: "A & B: Old Name" }]);
     const id = await resolveExternalGameId(env.DB, "steam", "10001");
