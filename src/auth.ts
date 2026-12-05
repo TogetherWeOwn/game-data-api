@@ -36,6 +36,11 @@ export interface Principal {
 
 /** How long an isolate trusts a key row read from D1. Revocation also goes through the limiter. */
 export const KEY_CACHE_TTL_MS = 30_000;
+/**
+ * A cached key row younger than this is not reloaded when a request is denied for a missing
+ * entitlement, which caps those primary reads at one per key per second in each isolate.
+ */
+export const ENTITLEMENT_RELOAD_MIN_AGE_MS = 1_000;
 const MAX_CACHED_KEYS = 10_000;
 
 const WWW_AUTHENTICATE = { "WWW-Authenticate": 'Bearer realm="game-data-api"' };
@@ -99,6 +104,7 @@ export function presentedKey(request: Request): string | null {
 
 export class KeyResolver {
   private readonly cache = new Map<string, CacheEntry>();
+  private readonly reloading = new Map<string, Promise<boolean>>();
 
   constructor(
     private readonly load: (keyId: string) => Promise<KeyRecord | null>,
@@ -108,6 +114,38 @@ export class KeyResolver {
 
   forget(keyId: string): void {
     this.cache.delete(keyId);
+  }
+
+  /**
+   * Reloads a cached key row from D1 so a plan change that another isolate settled shows up
+   * before this one denies a request for a missing entitlement. Returns whether the row is
+   * newly loaded, so the caller can authenticate again; false when the cached row is younger
+   * than ENTITLEMENT_RELOAD_MIN_AGE_MS or the gate or the load failed (the denial then stands).
+   * If another lookup or forget() replaced the entry during the load, that newer state is kept
+   * and the result is true so the caller authenticates against it.
+   * @param beforeLoad rate limits the primary read, like the one in authenticate().
+   * Concurrent callers for one key share a single load.
+   */
+  refresh(keyId: string, beforeLoad?: () => Promise<void>): Promise<boolean> {
+    const pending = this.reloading.get(keyId);
+    if (pending) return pending;
+    const cached = this.cache.get(keyId);
+    if (!cached || this.clock() - cached.fetchedAt < ENTITLEMENT_RELOAD_MIN_AGE_MS) return Promise.resolve(false);
+    const reload = (async () => {
+      try {
+        await beforeLoad?.();
+        const startedAt = this.clock();
+        const record = await this.load(keyId);
+        // A forget() or lookup() that ran during the load wins: this row may be older than theirs.
+        if (this.cache.get(keyId) !== cached) return true;
+        this.store(keyId, record, startedAt);
+        return true;
+      } catch {
+        return false;
+      }
+    })().finally(() => this.reloading.delete(keyId));
+    this.reloading.set(keyId, reload);
+    return reload;
   }
 
   /**
@@ -167,12 +205,16 @@ export class KeyResolver {
     if (cached && now - cached.fetchedAt < KEY_CACHE_TTL_MS) return cached.record;
     await beforeLoad?.();
     const record = await this.load(keyId);
+    this.store(keyId, record, now);
+    return record;
+  }
+
+  private store(keyId: string, record: KeyRecord | null, fetchedAt: number): void {
     this.cache.delete(keyId);
-    this.cache.set(keyId, { record, fetchedAt: now });
+    this.cache.set(keyId, { record, fetchedAt });
     while (this.cache.size > this.maxCachedKeys) {
       this.cache.delete(this.cache.keys().next().value as string);
     }
-    return record;
   }
 }
 

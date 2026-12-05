@@ -1,6 +1,6 @@
 import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../src/http";
 import worker, { router } from "../src/index";
 import { formatKey, issueKey, parseKey } from "../src/keys";
@@ -181,6 +181,79 @@ describe("authentication", () => {
     const response = await call(DATA_PATH, { key: account.key });
     expect(response.status).toBe(403);
     expect(await errorCode(response)).toBe("account_suspended");
+  });
+});
+
+describe("plan change in another isolate", () => {
+  const keyReads = (statements: string[]) => statements.filter((sql) => sql.includes("FROM api_keys k JOIN accounts a")).length;
+
+  it("reloads a stale cached principal before denying on entitlement, bounded per key", async () => {
+    const account = await createAccount();
+    const lows = `/v1/games/${crypto.randomUUID()}/prices/lows`;
+    // This probe's env is a second isolate: its own key cache, separate from the one `admin` settles in.
+    const other = instrumentedEnv();
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const denied = await other.fetch(lows, { key: account.key });
+      expect(denied.status).toBe(403);
+      expect(await errorCode(denied)).toBe("entitlement_required");
+      expect(keyReads(other.statements)).toBe(1);
+
+      // Same-second denials of a Free key add no primary reads.
+      expect((await other.fetch(lows, { key: account.key })).status).toBe(403);
+      expect(keyReads(other.statements)).toBe(1);
+
+      expect((await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { plan: "starter" })).status).toBe(200);
+      // Still inside the bound: the cached Free row stands.
+      expect((await other.fetch(lows, { key: account.key })).status).toBe(403);
+
+      now += 1_500;
+      const paid = await other.fetch(lows, { key: account.key });
+      expect(paid.status).not.toBe(403);
+      expect(keyReads(other.statements)).toBe(2);
+      // The reloaded Starter principal is cached: no further reads for later calls.
+      expect((await other.fetch(lows, { key: account.key })).status).not.toBe(403);
+      expect(keyReads(other.statements)).toBe(2);
+      expect(other.sessions.some((session) => session.constraint === "first-primary" && session.statements.some((sql) => sql.includes("FROM api_keys k JOIN accounts a")))).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("reloads once per second for a key that stays on Free, and shares concurrent reloads", async () => {
+    const account = await createAccount();
+    const lows = `/v1/games/${crypto.randomUUID()}/prices/lows`;
+    const other = instrumentedEnv();
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      expect((await other.fetch(lows, { key: account.key })).status).toBe(403);
+      now += 1_500;
+      const burst = await Promise.all(Array.from({ length: 5 }, () => other.fetch(lows, { key: account.key })));
+      expect(burst.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
+      expect(keyReads(other.statements)).toBe(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("applies a revocation found by the reload instead of serving the paid plan", async () => {
+    const account = await createAccount();
+    const lows = `/v1/games/${crypto.randomUUID()}/prices/lows`;
+    const other = instrumentedEnv();
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      expect((await other.fetch(lows, { key: account.key })).status).toBe(403);
+      await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { plan: "starter", status: "suspended" });
+      now += 1_500;
+      const response = await other.fetch(lows, { key: account.key });
+      expect(response.status).toBe(403);
+      expect(await errorCode(response)).toBe("account_suspended");
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
