@@ -35,9 +35,10 @@ async function firstOffer() {
       throw new Error("Rate or quota limit reached. Retry-After: " + (retryAfter ?? "see account usage"));
     }
     if (notification && response.status === 202) return;
+    if (response.status === 401) throw new Error("Check that GDA_KEY contains a valid key from your dashboard.");
     const reply = await response.json().catch(() => null);
     if (response.status === 403 && reply?.error?.code === "mcp_paid_plan_required") {
-      throw new Error("Live MCP starts at Starter. Upgrade at ${starter}");
+      throw new Error("Live MCP requires Starter, Pro or Business. Free live accounts can upgrade at ${starter}");
     }
     if (!response.ok || !reply?.result) throw new Error(method + " failed (HTTP " + response.status + ").");
     return reply.result;
@@ -45,9 +46,16 @@ async function firstOffer() {
 
   async function tool(name, args) {
     const result = await post("tools/call", { name, arguments: args });
-    if (result.isError && name === "game_mappings" &&
-        JSON.parse(result.content[0].text).code === "game_not_found") {
-      throw new Error("No mapping for Steam app " + appId + ". Try another Steam app ID.");
+    if (result.isError && name === "game_mappings") {
+      let code;
+      try {
+        code = JSON.parse(result.content?.[0]?.text ?? "null")?.code;
+      } catch {
+        // Plain-text tool errors use the generic message below.
+      }
+      if (code === "game_not_found") {
+        throw new Error("No mapping for Steam app " + appId + ". Try another Steam app ID.");
+      }
     }
     if (result.isError || !result.structuredContent) throw new Error(name + " did not return data.");
     return result.structuredContent;

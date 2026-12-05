@@ -147,6 +147,7 @@ function expectFirstOffer(result: Awaited<ReturnType<typeof runExample>>) {
     "POST 4 tools/call game_mappings 200",
     "POST 5 tools/call current_prices 200",
   ]);
+  for (const post of result.posts) expect(post).toMatch(/ quota remaining: \d+$/);
   expect(result.metered.map((point) => point.doubles?.[3])).toEqual([1, 1, 1, 1, 1]);
 }
 
