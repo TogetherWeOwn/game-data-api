@@ -186,10 +186,17 @@ describe("Worker alerts", () => {
       detail: expect.stringMatching(/2 writes to the dead-letter queue.*\n.*\/queues\/view\/1d9817f7210d438cbe5166c0d2550b9c\/metrics/),
     })]);
     const noData = await replay(end + 2 * poll, {}, { ...deadLetters, pending: [] });
-    const repeated = await replay(end + 3 * poll, { saleDeadLetters: [terminal] }, noData);
+    const sameBurst = { ...terminal, dimensions: bucket(end + 2 * poll) };
+    const repeated = await replay(end + 3 * poll, { saleDeadLetters: [sameBurst, terminal] }, noData);
     expect(repeated.pending).toEqual([]);
 
-    const lateRead = await replay(end + 4 * poll, { saleLag: [{ avg: { lagTime: 600_000 } }] }, repeated);
-    expect(lateRead.pending[0].title).toContain("queue stalled");
+    const newBurst = { ...terminal, dimensions: bucket(end + 6 * poll) };
+    const nextIncident = await replay(end + 7 * poll, {
+      saleLag: [{ avg: { lagTime: 600_000 } }], saleDeadLetters: [newBurst, sameBurst, terminal],
+    }, repeated);
+    expect(nextIncident.pending.map(({ title }: { title: string }) => title)).toEqual([
+      "Game Data API production — price-drop webhook queue stalled",
+      "Game Data API production — price-drop webhook queue retries exhausted",
+    ]);
   });
 });

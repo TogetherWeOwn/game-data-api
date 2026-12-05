@@ -202,17 +202,20 @@ export function evaluate(state, environment, end, metrics) {
   const stalled = metrics.saleLagMs !== null ? metrics.saleLagMs >= saleLagMs
     : saleBacklogHeld ? true : saleBacklogLow ? false : null;
   const saleDetail = metrics.saleLagMs === null
-    ? `No reads recorded. Five-minute average backlog samples were ${metrics.saleBacklog.join(", ")} messages.`
+    ? `No reads recorded. Five-minute average backlog samples were ${metrics.saleBacklog.map(Math.round).join(", ")} messages.`
     : `Reads lagged by ${(metrics.saleLagMs / minute).toFixed(1)} minutes on average.`;
   incident("sale-stall", stalled, "price-drop webhook queue stalled", saleDetail,
     `${saleLagMs / minute} minutes of mean read lag or 15 minutes of sustained backlog without reads`,
     queueMetrics(saleDelivery), metricsWindow);
 
-  for (const { time, writes } of metrics.saleDeadLetters) {
+  for (const { time, writes } of [...metrics.saleDeadLetters].sort((a, b) => a.time - b.time)) {
     if (writes < 1 || next.saleDeadLetterAt.includes(time)) continue;
-    enqueue("sale-dead-letter", time + poll, "price-drop webhook retries exhausted",
-      `Cloudflare counted ${writes} writes to the dead-letter queue.`,
-      "one dead-letter write in a five-minute bucket", queueMetrics(saleDeadLetter), poll);
+    // Include later buckets already seen when Cloudflare reports an earlier bucket late.
+    if (!next.saleDeadLetterAt.some((seen) => Math.abs(time - seen) <= metricsWindow)) {
+      enqueue("sale-dead-letter", time + poll, "price-drop webhook queue retries exhausted",
+        `Cloudflare counted ${writes} writes to the dead-letter queue.`,
+        "one dead-letter write after three quiet five-minute buckets", queueMetrics(saleDeadLetter), poll);
+    }
     next.saleDeadLetterAt.push(time);
   }
 

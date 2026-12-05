@@ -12,7 +12,7 @@ separate 24-hour price freshness alert.
 | Refresh queue backlog | Each of three consecutive five-minute averages is at least 3,500 queued messages. | 15 minutes |
 | Refresh queue lag | Mean time from enqueue to delivery of at least 35 minutes. This includes deliberately delayed messages, including the 30-minute Global sampling delay. Backlog covers stalls with no deliveries. | 15 minutes |
 | Price-drop webhook stall | Mean read lag of at least 10 minutes, or no recorded reads with at least one queued message on average in each of three consecutive five-minute samples. | 15 minutes |
-| Price-drop webhook retries exhausted | Any message written to the dedicated dead-letter queue. Each five-minute bucket alerts once. | 3-hour search to catch late analytics |
+| Price-drop webhook queue retries exhausted | Any message written to the dedicated dead-letter queue. One alert per burst, with three quiet five-minute buckets between alerts. | 3-hour search to catch late analytics |
 | Failed cron | Any failed scheduled invocation, grouped by the invocation minute. | 3-hour search to catch late analytics |
 | Monitor failure | Three consecutive failed reads of Cloudflare analytics. | Three polls |
 
@@ -31,7 +31,7 @@ of 30, 60 and 90 seconds plus time to process each attempt. The 10-minute lag th
 room for that retry sequence. A measured lag below 10 minutes rearms the stall alert. With no
 lag measurement, a backlog sample below one queued message rearms it. Sparse backlog and no
 lag leave its state intact. The dead-letter consumer drains messages, so the monitor counts
-writes and remembers each alerted bucket across overlapping polls and restarts.
+writes and remembers each bucket with writes across overlapping polls and restarts.
 
 The production baseline from November 28 at 07:00 UTC through December 5 at 07:00 UTC had no
 reported delivery reads, backlog samples, or dead-letter writes. The retry schedule sets the
@@ -61,9 +61,12 @@ For error and latency alerts, open the affected Worker’s Metrics and Observabi
 filter to the UTC window in the alert. For backlog and lag, check the refresh queue’s consumer
 health, retries and throughput. For a webhook stall, check the dedicated delivery consumer’s
 reads and backlog. For exhausted retries, check the dead-letter writes in the alert window and
-the corresponding `price_alert_queue_retry` events in Workers Logs. For a cron failure, check the
-scheduled invocation in Workers Logs. For a monitor failure, check its ops log and whether the read-only token still has Analytics
-Read access. If the state is unreadable or OpenMausBot is down, the monitor exits nonzero and records
+the corresponding `price_alert_queue_retry` events in Workers Logs. The queue also carries outbox
+drain jobs, which can exhaust retries during a database outage. For delivery jobs, check the
+delivery records for `last_error` and `last_http_status` in the same window. For a cron failure,
+check the scheduled invocation in Workers Logs. For a monitor failure, check its ops log and
+whether the read-only token still has Analytics Read access. If the state is unreadable or
+OpenMausBot is down, the monitor exits nonzero and records
 the failure in `production.log`. Check this log during rollout and when investigating missing pages.
 Preserve an unreadable state file before rebuilding it, since it can contain pending deliveries.
 
