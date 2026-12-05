@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { smokeOpeningCohort } from "../scripts/smoke-winter-sale";
 import { handleQueue } from "../src/queue";
 import { bucketOf, HOUR_MS, manifestKey } from "../src/prices/engine";
@@ -19,6 +19,8 @@ function message(region: string, productIds = appIds, bucket = STEAM_OPENING_BUC
 }
 
 beforeAll(migrate);
+// Restores console spies even when an assertion fails before the test reaches its cleanup.
+afterEach(() => vi.restoreAllMocks());
 
 beforeEach(async () => {
   await env.DB.batch([
@@ -142,7 +144,6 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
       expect(retry).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith({ event: "steam_sale_opening_partial", region: "us",
         rejected: [{ productId: portal, reason: "missing" }] });
-      warn.mockRestore();
     } finally {
       resume.resolve();
       expect((await normal).changes).toBe(0);
