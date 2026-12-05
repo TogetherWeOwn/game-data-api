@@ -22,17 +22,12 @@ else
         worker=full sdk=true migrations=true ;;
       docs/*|*.md)
         ;;
-      src/catalog/*.ts|src/requirements/*.ts|src/availability/*.ts|src/stores/*.ts)
-        # These areas have dedicated tests and static import paths. All shared
-        # and release-sensitive code still runs the full coverage suite.
-        [[ "$worker" == full ]] || worker=related
-        [[ "$status" == A || "$status" == M ]] || worker=full
-        sdk=true ;;
       src/*)
-        # SDK generation loads the Worker's OpenAPI code.
+        # Tests can reach source code through the Worker entry point without a
+        # static import. SDK generation also loads the Worker's OpenAPI code.
         worker=full sdk=true ;;
       test/catalog*.test.ts|test/system-requirements*.test.ts|test/*evidence.test.ts|test/release-availability.test.ts|test/xbox360-mappings.test.ts)
-        [[ "$worker" == full ]] || worker=related
+        [[ "$worker" == full ]] || worker=changed-tests
         [[ "$status" == A || "$status" == M ]] || worker=full ;;
       test/*)
         worker=full ;;
