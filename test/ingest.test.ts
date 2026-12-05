@@ -382,7 +382,7 @@ describe("ingest pages (Epic)", () => {
       canary: { ticket: expect.any(String) }, pages: [],
     });
     const page = { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) };
-    expect((await ingest(page, { target: staging, at: t0 + HOUR_MS })).status).toBe(503);
+    expect((await ingest(page, { target: staging, at: t0 + HOUR_MS })).status).toBe(403);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM price_current").first("n")).toBe(0);
   });
 

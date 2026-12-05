@@ -79,7 +79,7 @@ it("paces a single per-board lease and serves only permitted facts after signed 
     }), active ? collectorEnv : env, "age-ratings", now);
   }
   expect((await send({ type: "due", board: "USK" }, "wrong")).status).toBe(401);
-  expect((await send({ type: "due", board: "USK" }, collector, false)).status).toBe(503);
+  expect((await send({ type: "due", board: "USK" }, collector, false)).status).toBe(403);
   expect((await send({ type: "due", board: "other" })).status).toBe(400);
   expect((await send({ type: "due", board: "other" }, collector, true, timestamp)).status).toBe(409);
   expect((await send({ type: "due", board: "USK", prose: "x".repeat(3000) })).status).toBe(413);

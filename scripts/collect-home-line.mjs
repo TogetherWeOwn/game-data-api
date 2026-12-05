@@ -173,7 +173,7 @@ async function postOnce(body) {
     throw new Error("reply_truncated");
   }
   if (!response.ok) {
-    throw Object.assign(new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`), { status: response.status });
+    throw Object.assign(new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`), { status: response.status, code: reply?.error?.code });
   }
   return reply;
 }
@@ -245,7 +245,17 @@ const readWithRetries = (entry, waitsMs) =>
   );
 
 const summary = { store, reads: 0, pages: 0, changes: 0, blocked: null, canary: null, failures: 0, skipped: 0 };
-const due = await post({ type: "due" });
+let due;
+try {
+  due = await post({ type: "due" });
+} catch (error) {
+  // A deliberately closed ingest gate (403 ingest_disabled) is a clean skip, not a failure or a retry.
+  if (error?.status === 403 && error?.code === "ingest_disabled") {
+    console.log(JSON.stringify({ event: "collector_skipped", at: new Date().toISOString(), store, reason: "ingest_disabled" }));
+    process.exit(0);
+  }
+  throw error;
+}
 
 async function collectCanary() {
   if (due.canary?.ticket) {
