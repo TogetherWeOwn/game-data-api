@@ -1049,7 +1049,7 @@ describe("scheduler", () => {
     const [degraded] = await runScheduler({ ...scheduledEnv, DATA: failingList }, dayLater + HOUR_MS);
     expect(degraded.store).toBe("steam");
     expect(degraded.staleRegions).toEqual(steamAdapter.regions.map((region) => region.code));
-  });
+  }, 30_000); // Replays the scheduler for every store across nine ticks.
 });
 
 describe("listing snapshot", () => {

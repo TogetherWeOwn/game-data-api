@@ -22,6 +22,24 @@ what was measured, what changed (with before and after numbers) and the next can
   by database. Pin join order (`CROSS JOIN`, `INDEXED BY`) where it matters and assert the plan in
   a test.
 
+## Catalog mapping batch (10X-MAPPING-BATCH)
+
+`npx vitest run test/batch-mappings.test.ts --reporter=verbose` compares 100 sequential keyed
+single-ID requests with one keyed batch for the same 100 store IDs. The local Worker and D1
+fixture covers 30 canonical games with three store IDs each, including merged aliases, and
+10 misses. Authentication is warm and the single-ID catalog responses are uncached.
+
+| Local run | HTTP requests and metered units | Catalog D1 statements | D1 rows read | Elapsed |
+|---|---:|---:|---:|---:|
+| Single-ID lookups | 100 | 100 | 1,434 | 367 ms |
+| Batch | 1 | 1 | 788 | 5 ms |
+
+Elapsed time covers routing and response parsing in the local Worker harness, using the same D1
+read session setup on both paths. The batch binds
+one JSON value and drives primary-key seeks from at most 100 unique submitted IDs. It groups
+hits by canonical game and uses the existing indexes for merged aliases and their mapping
+rows. Work grows with the submitted IDs and the mappings attached to their games.
+
 ## Global popularity refresh writes
 
 Migration 0031 is additive. The new Worker reads the existing per-row timestamps at cutover.
@@ -506,3 +524,110 @@ consistency. Each request starts a new session. The API has no cross-request boo
 contract, and response cache entries carry no session state. The gateway reads account and
 key state from the primary when its auth cache misses. Existing writes use the original D1
 binding.
+
+## Winter Sale paid-read load test (SALE-LOAD-READY, 2026-12-04)
+
+Cloudflare Workers Analytics reported a peak of **110 production fetches in one UTC minute**
+(15:18 UTC, December 4), using one-minute buckets from December 3 at 20:00 UTC through
+December 4 at 18:28 UTC. This includes public fetches, giving the paid-read mix a conservative
+target of **1,100 requests/minute (18.3 requests/s)**. All load went to
+`ts-game-data-api-saleload-api.5150.workers.dev`, using its own D1, R2, queue, KV and Durable
+Objects. Its initial build was the exact `f6109bb` commit.
+[Isolated baseline deploy](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47399000263)
+
+The same synthetic fixture held 2,500 games, 20,000 price offers across six stores and two
+regions, 363,200 historical price changes and 250 Global rankings. Each three-minute run paced
+3,300 requests independently of response completion through eight synthetic Pro accounts. The mix
+was 15% each deals, offers, history and multi-game batches, 10% single-store batches, and 5%
+each of the six MCP tools. Three of every four requests per route drew from the same small pool
+of popular inputs. The fourth rotated inputs and exercised 100-item pages/batches where
+supported. The other batch sizes were 25 IDs. The runner verified response contents and counted
+MCP tool errors separately from HTTP status. Client timings cover full response bodies and
+include network transit from the ops server through AMS, CDG and occasional LHR Cloudflare
+locations. The isolated Worker ran without collector activity or an Analytics Engine binding.
+
+### Results at 1,100 requests/minute
+
+The baseline ran at 18:38 UTC and the candidate `660487c` ran at 18:53 UTC. The client sent
+all 3,300 scheduled requests in each run. The baseline returned 3,300 valid results. The
+candidate returned 3,299 and one HTTP 503 `limiter_unavailable` from gateway admission
+with `Retry-After: 1`. Latency percentiles use validated responses.
+Both runs had zero HTTP 429 responses, client timeouts or MCP tool errors.
+[Candidate deploy](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47401232053)
+
+| Read | Requests per run | Before p50 / p95 | After p50 / p95 |
+|---|---:|---:|---:|
+| `GET /v1/deals` | 495 | 82 / 601 ms | 42 / 471 ms |
+| `GET /v1/games/{id}/prices` | 495 | 60 / 623 ms | 38 / 426 ms |
+| `GET /v1/prices/steam/{id}/history` | 495 | 64 / 270 ms | 33 / 226 ms |
+| `POST /v1/games/prices` | 495 | 368 / 810 ms | 44 / 726 ms |
+| `GET /v1/prices/steam?ids=…` | 330 | 64 / 431 ms | 44 / 315 ms |
+| `current_prices` (MCP) | 165 | 56 / 471 ms | 45 / 397 ms |
+| `price_history` (MCP) | 165 | 168 / 318 ms | 142 / 263 ms |
+| `search_deals` (MCP) | 165 | 56 / 515 ms | 53 / 432 ms |
+| `game_mappings` (MCP) | 165 | 160 / 313 ms | 131 / 262 ms |
+| `global_ranks` (MCP) | 165 | 377 / 542 ms | 348 / 461 ms |
+| `global_trends` (MCP) | 165 | 379 / 517 ms | 357 / 486 ms |
+| All reads | 3,300 | 172 / 581 ms | 123 / 455 ms |
+
+Cloudflare's adaptive D1 analytics estimated **4.59 million → 2.45 million rows read**
+(46% fewer) and **17,489 → 10,936 statements** (37% fewer). Worker CPU p95 went from
+25.8 to 18.5 ms. The two most expensive query families in the baseline were offer hydration
+and the bounded history reads behind price lows.
+
+The fix caches multi-game batches after quota admission, keyed by region and normalized
+IDs in request order. Of 372 requests for 25-game batches in the candidate run, 326 hit
+cache (180 isolate, 146 edge) and 46 missed. All 123 requests for 100-game batches missed.
+Those responses were about 526 kB, above the cache cutoff. The baseline sent every multi-game
+batch to D1.
+
+Five sequential calls per shape, using different Pro keys with identical inputs, measured the
+following cache hits. The five-call probe was repeated after an HTTP 503 interrupted the first
+candidate probe. All 30 calls in the repeat returned valid data.
+
+| Shape | Approximate response | Before hits | After hits |
+|---|---:|---:|---:|
+| 50 deals | 50 kB | 4/5 | 4/5 |
+| 100 deals | 100 kB | 0/5 | 4/5 |
+| 25-game batch | 132 kB | 0/5 | 4/5 |
+| 100-game batch | 527 kB | 0/5 | 0/5 |
+| 25-ID Steam batch | 22 kB | 4/5 | 4/5 |
+| 100-ID Steam batch | 86 kB | 0/5 | 4/5 |
+
+A 90-second headroom run at **2,200 requests/minute (36.7 requests/s)** returned all 3,300
+expected results on each build with zero 5xx, throttles, tool errors or client drops. Overall
+p50 / p95 went from 144 / 529 ms to 76 / 442 ms. This was a shorter run of the same read mix.
+
+An earlier candidate attempt was excluded from the paired comparison. The load driver fell
+61 seconds behind its schedule and tried to catch up in a burst, causing 908 client-side
+drops and HTTP/transport errors. The valid rerun aborted on a schedule stall over 500 ms and
+observed a maximum delay of 10 ms.
+
+In each limiter probe, one Starter key sent 450 requests in a UTC minute, alternating
+between REST deals and MCP current prices. Both builds admitted exactly 300 and returned
+150 HTTP 429 responses with `rate_limited` and a `Retry-After` header. A separate baseline
+probe with five monthly units left admitted five requests and returned five HTTP 429
+`quota_exceeded` responses with the monthly reset delay. One transient limiter 503 occurred
+in the paired candidate load run. The limiter probe and the higher-rate run did not
+reproduce it.
+
+### Operating limits
+
+- Use 1,100 requests/minute as the tested aggregate planning rate for this read mix. Production
+  also runs store refresh and catalog jobs against D1. Changes in write activity, response size,
+  cache locality or traffic mix can move the latency and capacity observed here.
+- Pace REST and MCP together against the per-key minute window and the account's UTC monthly
+  quota. Starter allows 300/minute and 250,000/month. Pro allows 1,200/minute and
+  2,000,000/month. Business allows 3,000/minute and 10,000,000/month. These are service plan
+  limits. Each admitted call spends one unit, including a cached batch or MCP tool call.
+  Respect `Retry-After` on HTTP 429. A minute limit resets at the next UTC minute, and an exhausted
+  account quota resets on the first day of the next UTC month.
+- For sale polling, use one region, up to 25 IDs per batch and deals pages of 50. Use the same
+  filters and ordered IDs when polling the same view to reuse a cache entry. Both batch routes
+  accept up to 100 distinct IDs. Multi-game batches also cap the response at 3,000 offers per
+  region. Use the returned cursors to continue deals and history pages. The sale mix tested
+  history pages of 50 and 100 observations per product.
+- Successful cache entries live for up to 60 seconds and expire at the earliest applicable
+  price freshness or sale deadline. Requests with some stale offers can bypass reuse. The cache
+  admits JSON bodies of up to 256 Ki UTF-16 code units and caps per-isolate storage at 128 entries
+  and 8 Mi code units including keys. Heavy 100-game reads can exceed the response-size cutoff.

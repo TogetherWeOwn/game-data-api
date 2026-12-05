@@ -1,4 +1,5 @@
 import { ALL_REGIONS } from "../offers/stores";
+import { EXAMPLE_GAME } from "../public-api";
 import { html, page } from "./html";
 
 function recipe(origin: string): string {
@@ -80,10 +81,45 @@ console.log("Data requests: " + requests);
 `;
 }
 
+function saleRecipe(origin: string): string {
+  return `const origin = ${JSON.stringify(origin)};
+const key = process.env.GDA_KEY;
+const [appId, event] = process.argv.slice(2);
+if (!key || !appId || !event) {
+  throw new Error("Set GDA_KEY and pass a Steam app ID and sale event ID.");
+}
+
+const report = [];
+for (const region of ["us", "gb"]) {
+  const query = new URLSearchParams({ region, event });
+  const response = await fetch(origin + "/v1/prices/steam/" + encodeURIComponent(appId) + "/lows?" + query, {
+    headers: { Authorization: "Bearer " + key },
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  const body = await response.json().catch(() => null);
+  if (response.status === 404 && body?.error?.code === "not_tracked") {
+    report.push({ region, status: "not_tracked" });
+    continue;
+  }
+  if (!response.ok || body === null) {
+    const detail = body?.error ? body.error.code + ": " + body.error.message : "Unable to read price lows";
+    throw new Error("HTTP " + response.status + " " + detail +
+      " (request " + response.headers.get("X-Request-Id") + ")");
+  }
+  report.push({ region, currencies: body.currencies.map(({ currency, exponent, allTime, days90, saleEvent }) => ({
+    currency, exponent, allTime, days90, saleEvent,
+    saleMinusAllTimeMinor: saleEvent?.low == null ? null : saleEvent.low.finalMinor - allTime.finalMinor,
+  })) });
+}
+console.log(JSON.stringify({ appId, event, markets: report }, null, 2));
+`;
+}
+
 export function coveragePage(origin: string): Response {
   return page({
     title: "Check catalog and price coverage · Game Data API",
-    description: "Measure Game Data API coverage for your store product IDs and markets with a Free key.",
+    description: "Check catalog and price coverage with a Free key, or compare observed sale lows in two markets with a paid key.",
     path: "/docs/coverage",
   }, html`<h1>Check catalog and price coverage</h1>
   <p class="lead">Use a Free key to see which of your store products map to the catalog and which have current prices in your target markets.</p>
@@ -108,5 +144,17 @@ export function coveragePage(origin: string): Response {
     <dt>Untracked</dt><dd>The price batch returned no observation for that product in that market. This includes markets the store does not cover.</dd>
   </dl>
   <p>Invalid IDs, auth failures, rate limits and other unexpected errors stop the script so they cannot appear as coverage gaps.</p>
-  <p>API reference for <a href="/docs#get-v1-games-external-provider-externalid">external-ID lookup</a> and <a href="/docs#get-v1-prices-store">store price batches</a>.</p>`);
+  <p>API reference for <a href="/docs#get-v1-games-external-provider-externalid">external-ID lookup</a> and <a href="/docs#get-v1-prices-store">store price batches</a>.</p>
+  <h2 id="sale-lows">Compare observed lows during a sale</h2>
+  <p>Use a Starter, Pro or Business key as <code>GDA_KEY</code>. Run the coverage check above with <code>us,gb steam:${EXAMPLE_GAME.steamAppId}</code> to see which markets have a usable current price. Historical lows can still be available when today's price is stale or unavailable.</p>
+  <p>Save the script as <code>sale-lows.mjs</code>. Run it on Node.js 24 or later once Steam's Winter Sale opens on December 17, 2026 at 18:00 UTC. It makes one <a href="/docs#get-v1-prices-store-productid-lows">product lows</a> request for each of the US and Great Britain. You can substitute another Steam app ID or a started Steam sale event ID.</p>
+  <pre role="region" aria-label="Run the sale comparison" tabindex="0"><code>node sale-lows.mjs ${EXAMPLE_GAME.steamAppId} steam-winter-2026</code></pre>
+  <figure>
+    <figcaption id="sale-lows-script">sale-lows.mjs</figcaption>
+    <pre role="region" aria-labelledby="sale-lows-script" tabindex="0"><code>${saleRecipe(origin)}</code></pre>
+  </figure>
+  <p>Read each market and currency as its own comparison. A zero <code>saleMinusAllTimeMinor</code> means the observed sale low matches the all-recorded low. A positive value shows how far above it the sale low is. Compare <code>saleEvent.low</code> with <code>days90</code> in the same row when a 90-day low is available. Both history benchmarks include qualifying observations from the current sale. Keep the currency and exponent with the amount. US prices are in USD and Great Britain prices are in GBP, with no conversion or ranking across markets.</p>
+  <p>Keep each low's <code>storeName</code>, untagged <code>storeUrl</code> and <code>observedAt</code> when you display it. We use prices collected directly from public storefronts and exclude affiliate-feed and keyed Steam Web API prices. An observation can predate the sale if its discount was still in effect at the opening. During an active sale the low reflects observations collected so far.</p>
+  <p><code>saleEvent.low: null</code> means we have no qualifying discount in that currency for the event. An empty <code>currencies</code> array means the product has public history in that market but no qualifying priced observation. <code>not_tracked</code> means there is no public history for that product in that market. An unknown or future event returns <code>sale_event_not_found</code> and stops the script.</p>
+  <p>For the changes behind an observation, use <a href="/docs#get-v1-prices-store-productid-history">price history</a> for the same product and region. See <a href="/docs#price-history">history windows and all-recorded lows</a> for the difference between the changes your plan returns and the periods the lows summarize.</p>`);
 }
