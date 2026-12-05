@@ -6,7 +6,7 @@ import { bucketCheckKey, bucketOf, BUCKETS, DAY_MS, HOUR_MS, sha256Hex } from ".
 import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
 import { priceHandlers } from "../src/prices/read";
-import { applyOffers, KeyedSteamWebApiRead, MAX_BATCH_READ_BYTES, refreshBucket, type Fetcher } from "../src/prices/refresh";
+import { applyOffers, collectRefreshDays, KeyedSteamWebApiRead, MAX_BATCH_READ_BYTES, refreshBucket, type Fetcher } from "../src/prices/refresh";
 import type { PricedOffer } from "../src/prices/types";
 import { dueBucketMessages, runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
@@ -447,8 +447,11 @@ describe("refreshBucket", () => {
     }
     expect(await env.DB.prepare("SELECT changed_at, low_since FROM price_current WHERE store = 'steam' AND region = 'gb' AND product_id = ?").bind(productId).first())
       .toMatchObject({ changed_at: beforeMidnight, low_since: beforeMidnight });
-    expect(await env.DB.prepare("SELECT store_calls, changes, price_rows_written FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-11'").first())
-      .toMatchObject({ store_calls: 2, changes: 0, price_rows_written: 0 });
+    expect(await env.DB.prepare("SELECT store_calls, changes, price_rows_written, not_modified_reads FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-11'").first())
+      .toMatchObject({ store_calls: 2, changes: 0, price_rows_written: 0, not_modified_reads: 2 });
+    // The full-body read on the 10th is a call with no 304.
+    expect(await env.DB.prepare("SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-10'").first())
+      .toMatchObject({ store_calls: 1, not_modified_reads: 0 });
 
     const expiresAt = beforeMidnight + DAY_MS;
     const fullRead = await refreshBucket(env, steamAdapter, work, async (_url, headers) => {
@@ -1205,10 +1208,23 @@ describe("read path", () => {
 
   it("reports refresh volume and D1 writes", async () => {
     const response = await admin("/v1/prices/status");
-    const status = await response.json<{ days: { store: string; storeCalls: number; d1RowsWritten: number }[] }>();
+    const status = await response.json<{ days: { store: string; storeCalls: number; notModifiedReads: number; d1RowsWritten: number }[] }>();
     expect(status.days.find((day) => day.store === "steam")?.storeCalls).toBeGreaterThan(0);
+    expect(status.days.every((day) => Number.isInteger(day.notModifiedReads) && day.notModifiedReads <= day.storeCalls)).toBe(true);
     const freshness = (status as unknown as { freshness: { productsTracked: number }[] }).freshness;
     expect(freshness.some((row) => Number(row.productsTracked) > 0)).toBe(true);
+  });
+
+  it("adds up 304 reads when a queue batch coalesces its day counters", async () => {
+    const counters = { storeCalls: 1, productsChecked: 1, unchangedBodies: 0, changes: 0, rejected: 0, failures: 0, priceRowsWritten: 0, checkRowsWritten: 0, bookkeepingBatches: 1 };
+    const batch = collectRefreshDays(env.DB);
+    await batch.record("2026-12-30", "steam", "ca", counters);
+    await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
+    await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
+    await batch.record("2026-12-30", "steam", "ca", counters);
+    await batch.flush();
+    expect(await env.DB.prepare("SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE day = '2026-12-30' AND store = 'steam' AND region = 'ca'").first())
+      .toMatchObject({ store_calls: 4, not_modified_reads: 2 });
   });
 
   it("shows operators each store's canary with its last failure text", async () => {

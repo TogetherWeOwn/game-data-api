@@ -75,7 +75,9 @@ it("runs the downloaded script on a two-market Free fixture with single-read par
   expect(rows.map((row: { status: string }) => row.status)).toEqual([
     "priced", "stale", "not_tracked", "not_tracked", "priced", "unavailable", "no_price", "not_tracked",
   ]);
-  expect(await (await call("/v1/usage", { key })).json()).toMatchObject({ plan: "free", quota: { used: 2, remaining: 0 } });
+  const { quota } = (await (await call("/v1/usage", { key })).json()) as { quota: { used: number; reserved: number; remaining: number } };
+  expect(quota.used + quota.reserved).toBe(2);
+  expect(quota.remaining).toBe(0);
 
   const singleAccount = await createAccount({ plan: "free" });
   const expected = [];

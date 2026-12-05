@@ -17,7 +17,7 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
-import { WINTER_SALE_OPENING, WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
+import { LISTING_SIGNUP_SOURCES, WINTER_SALE_OPENING, WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
 import { POSTMAN_QUICKSTART_PATH } from "./site/postman";
 import { STEAM_WATCHLIST_PATH } from "./site/steam-watchlist";
 import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
@@ -149,6 +149,12 @@ const funnelProperties = {
         paidConversionRate: { ...rate, description: "Accounts with a first paid conversion divided by issued accounts. Omitted until a key is issued." },
       } } },
     },
+  },
+  listingSignups: { type: "array", description: "New-account signups tagged with a developer listing channel (`?source=` on the listing link), totalled over the 90-day window and included in the overall totals. A channel appears after its first tagged link.",
+    items: { type: "object", properties: {
+      source: { enum: [...LISTING_SIGNUP_SOURCES] }, signupAttempts: count, keysIssued: count, firstCalls: count,
+      checkoutReached: { ...count, description: "Issued accounts with at least one recorded Checkout session." }, paidPlans: count,
+    } },
   },
   quotaUpgrades: { type: "array", description: "Monthly UTC cohorts for months overlapping the 90-day report window. Each checkout is attributed to the highest threshold shown when it started. Starter subscriptions use Stripe's hosted upgrade confirmation.",
     items: { type: "object", properties: {
@@ -311,7 +317,7 @@ const low = {
 };
 const currentPrice = {
   status: priceStatus, price: ref("Money"), changedAt: dateTime,
-  checkedAt: { ...dateTime, description: "UTC time of the last successful confirmation for this product and region." },
+  checkedAt: { ...dateTime, description: "UTC time of the latest successful confirmation for this product and region." },
   ...priceAgeProperties,
 };
 const currentPriceDisplay =
@@ -480,12 +486,12 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
               required: ["limit", "used", "reserved", "remaining", "resetsAt"],
               properties: {
                 limit: { type: "integer" },
-                used: { type: "integer", description: "Accounted allocation for the month, including live lease reservations. Grants increase this value and unused units returned from leases decrease it." },
+                used: { type: "integer", description: "Requests spent this month. These are counted requests that can no longer be handed back, so the figure only grows within a month. Requests in leases that may still be returned are in `reserved` until the lease settles." },
                 reserved: {
                   type: "integer",
-                  description: "Part of `used` allocated to live leases, including any units already spent from those leases. Only returned unused units are credited back.",
+                  description: "Requests in leases that may still be returned, including any already served from them. Not part of `used`. A lease usually settles within seconds of its expiry, moving its served requests into `used` and crediting back the rest. A lease that is never returned moves into `used` about two minutes after expiry, once the account next makes a data request. Reserved requests count against the monthly cap.",
                 },
-                remaining: { type: "integer", description: "Available quota: `limit` minus `used`, with a minimum of zero." },
+                remaining: { type: "integer", description: "Available quota: `limit` minus `used` minus `reserved`, with a minimum of zero. A returned lease makes its unused requests available again." },
                 resetsAt: { type: "string", format: "date-time", description: "Start of the next calendar month in UTC." },
               },
             },
@@ -620,6 +626,9 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
       "/assets/signup.js": { get: { summary: "Sign-in confirm script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/dashboard.js": { get: { summary: "Dashboard script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
+      "/assets/share.png": { get: { summary: "Link preview image", tags: ["site"], responses: { "200": { description: "PNG", content: { "image/png": { schema: { type: "string", format: "binary" } } } } } } },
+      "/favicon.svg": { get: { summary: "Site icon", tags: ["site"], responses: { "200": { description: "SVG", content: { "image/svg+xml": { schema: { type: "string" } } } } } } },
+      "/favicon.ico": { get: { summary: "Site icon for older browsers", tags: ["site"], responses: { "200": { description: "ICO", content: { "image/x-icon": { schema: { type: "string", format: "binary" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
       ...subscriptionOpenApiPaths(keyOp),
       ...availabilityOpenApiPaths(keyOp),
@@ -770,7 +779,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
       "/v1/usage": {
         get: {
           summary: "Read monthly quota without spending it, with optional per-route metering.",
-          description: "`quota.used` is the accounted allocation, including `quota.reserved` for live leases. Grants raise the allocation, and returning unused units lowers it. `quota.remaining` is the available quota, calculated as `quota.limit` minus `quota.used` with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC.",
+          description: "`quota.used` is requests spent this month and never decreases within a month. `quota.reserved` is requests in leases that may still be returned; they count against the cap but are not yet in `used`. `used` plus `reserved` does not exceed `quota.limit`, unless the limit was lowered this month. `quota.remaining` is `quota.limit` minus `quota.used` minus `quota.reserved`, with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC, when all three restart.",
           security: [{ apiKey: [] }],
           parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
           responses: {
@@ -871,7 +880,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                 properties: { store: { type: "string" }, region: { type: "string" }, items: { type: "array", items: {
                   type: "object", required: ["productId", "storeUrl", ...Object.keys(currentPrice)],
                   properties: { productId: { type: "string" }, storeUrl: { type: "string", format: "uri" }, ...currentPrice },
-                } }, next: { type: ["string", "null"] } },
+                } }, next: { type: ["string", "null"], description: "When a page reaches the requested limit, pass this product id as `after` to continue. Otherwise null." } },
               },
               {
                 title: "Batch lookup (`ids`)",

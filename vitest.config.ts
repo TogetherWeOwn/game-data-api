@@ -11,6 +11,8 @@ export default defineConfig({
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
           // `STEAM_OPENING_REPLAY=on npx vitest run test/steam-opening-replay.test.ts` runs the opening-day budget replay.
           STEAM_OPENING_REPLAY: process.env.STEAM_OPENING_REPLAY ?? "off",
+          // `STEAM_WATCHED_REPLAY=on npx vitest run test/steam-watched-replay.test.ts` runs the watched-app budget replay.
+          STEAM_WATCHED_REPLAY: process.env.STEAM_WATCHED_REPLAY ?? "off",
           SALE_CALENDAR: "on",
           // Tests authenticate as admin with the literal token "test-admin-token".
           ADMIN_TOKEN_SHA256: createHash("sha256").update("test-admin-token").digest("hex"),

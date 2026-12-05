@@ -7,6 +7,7 @@ import { winterSaleProfiles, winterSaleSources } from "../src/requirements/winte
 import { winterSaleCohort3Profiles, winterSaleCohort3Sources } from "../src/requirements/winter-sale-cohort-3";
 import { winterSaleCohort4Profiles, winterSaleCohort4Sources } from "../src/requirements/winter-sale-cohort-4";
 import { winterSaleCohort5Profiles, winterSaleCohort5Sources } from "../src/requirements/winter-sale-cohort-5";
+import { winterSaleCohort6Profiles, winterSaleCohort6Sources } from "../src/requirements/winter-sale-cohort-6";
 import { call, createAccount, migrate } from "./helpers";
 
 const appIds = [
@@ -25,9 +26,11 @@ beforeAll(migrate);
 it("serves ten distinct tracked Windows games with complete, attributed tiers on Starter", async () => {
   const priorAppIds = {
     ...pilot, ...postPilot, ...winterSaleProfiles, ...winterSaleCohort3Profiles, ...winterSaleCohort4Profiles,
+    ...winterSaleCohort6Profiles,
   };
   const priorSources = {
     ...publisherSources, ...postPilotSources, ...winterSaleSources, ...winterSaleCohort3Sources, ...winterSaleCohort4Sources,
+    ...winterSaleCohort6Sources,
   };
   expect(Object.keys(winterSaleCohort5Profiles)).toEqual(appIds);
   expect(appIds.filter((app) => Object.hasOwn(priorAppIds, app))).toEqual([]);

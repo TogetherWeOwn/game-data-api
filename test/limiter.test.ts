@@ -21,6 +21,12 @@ async function atTime(stub: DurableObjectStub<AccountLimiter>, now: number) {
   });
 }
 
+/** Units the limiter counts against the cap: spent plus still-returnable. */
+async function counted(stub: DurableObjectStub<AccountLimiter>): Promise<number> {
+  const snap = await stub.usage("k1", state(), liveKey);
+  return snap.used + snap.reserved;
+}
+
 describe("AccountLimiter", () => {
   it("grants what was asked, capped at an eighth of what remains, and counts it", async () => {
     const stub = freshLimiter();
@@ -54,7 +60,7 @@ describe("AccountLimiter", () => {
       return fresh.acquire(request);
     });
     expect(replay).toEqual(first);
-    expect((await stub.usage("k1", state(), liveKey)).used).toBe(5);
+    expect(await counted(stub)).toBe(5);
   });
 
   it("never grants past the per-minute rate and tells when to retry", async () => {
@@ -97,7 +103,7 @@ describe("AccountLimiter", () => {
       const third = await stub.acquire(req({ want: 1, returned: { leaseId: first.leaseId, units: 7 } }));
       expect(third.quotaRemaining).toBe(second.quotaRemaining - 1);
       await stub.returnUnits("k1", { leaseId: first.leaseId, units: 7 });
-      expect((await stub.usage("k1", state(), liveKey)).used).toBe(10 - 7 + 1 + 1);
+      expect(await counted(stub)).toBe(10 - 7 + 1 + 1);
     });
 
     it("ignores returns for unknown leases, other keys, more units than granted, or bad numbers", async () => {
@@ -107,17 +113,17 @@ describe("AccountLimiter", () => {
       await stub.acquire(lease);
       await stub.returnUnits("k1", { leaseId: crypto.randomUUID(), units: 4 });
       await stub.returnUnits("k2", { leaseId: lease.leaseId, units: 4 });
-      expect((await stub.usage("k1", state(), liveKey)).used).toBe(4);
+      expect(await counted(stub)).toBe(4);
       await stub.returnUnits("k1", { leaseId: lease.leaseId, units: 1_000 });
-      expect((await stub.usage("k1", state(), liveKey)).used).toBe(0);
+      expect(await counted(stub)).toBe(0);
 
       const other = req({ want: 4 });
       await stub.acquire(other);
       await stub.returnUnits("k1", { leaseId: other.leaseId, units: Number.NaN });
-      expect((await stub.usage("k1", state(), liveKey)).used).toBe(4);
+      expect(await counted(stub)).toBe(4);
       // The NaN return used up the lease's one return.
       await stub.returnUnits("k1", { leaseId: other.leaseId, units: 4 });
-      expect((await stub.usage("k1", state(), liveKey)).used).toBe(4);
+      expect(await counted(stub)).toBe(4);
     });
 
     it("credits only the month when the lease's window has passed, and nothing from an old month", async () => {
@@ -257,12 +263,135 @@ describe("AccountLimiter", () => {
     await atTime(stub, T0);
     const lease = req({ want: 8 });
     await stub.acquire(lease);
-    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 8, reserved: 8 });
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 0, reserved: 8, quotaRemaining: 992 });
     await stub.returnUnits("k1", { leaseId: lease.leaseId, units: 5 });
-    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 0 });
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 0, quotaRemaining: 997 });
     await stub.acquire(req({ want: 2 }));
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
+    // Expired but unreturned: still returnable, so still reserved until it leaves the ledger.
     await atTime(stub, T0 + LEASE_TTL_MS);
-    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 5, reserved: 0 });
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
+    await atTime(stub, T0 + LEASE_TTL_MS + 120_001);
+    // Reads never prune: the lost lease stays reserved until the next acquire drops it.
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
+    await stub.acquire(req({ keyId: "k2", want: 1 }));
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 5, reserved: 1, quotaRemaining: 994 });
+  });
+
+  it("a usage read never changes what a later carried return credits", async () => {
+    const stub = freshLimiter();
+    await atTime(stub, T0);
+    const lease = req({ want: 9 });
+    await stub.acquire(lease);
+    await atTime(stub, T0 + LEASE_TTL_MS + 130_000);
+    await stub.usage("k1", state(), liveKey);
+    const next = await stub.acquire(req({ want: 1, returned: { leaseId: lease.leaseId, units: 5 } }));
+    expect(next.quotaRemaining).toBe(1_000 - 9 + 5 - 1);
+  });
+
+  describe("usage never goes down", () => {
+    type Snap = { used: number; reserved: number; monthlyQuota: number; quotaRemaining: number; period: string };
+    async function reader(stub: DurableObjectStub<AccountLimiter>, account = state()) {
+      let last = -1;
+      let lastPeriod = "";
+      return async (): Promise<Snap> => {
+        const snap = await stub.usage("k1", account, liveKey);
+        if (snap.period === lastPeriod) expect(snap.used).toBeGreaterThanOrEqual(last);
+        expect(snap.used + snap.reserved).toBeLessThanOrEqual(snap.monthlyQuota);
+        last = snap.used;
+        lastPeriod = snap.period;
+        return snap;
+      };
+    }
+
+    it("holds across two isolates through lease expiry, a late forget-and-return and the ledger prune", async () => {
+      const stub = freshLimiter();
+      await atTime(stub, T0);
+      const wide = state({ limits: { requestsPerMinute: 1_000, monthlyQuota: 1_000 } });
+      const read = await reader(stub, wide);
+      const a = req({ keyId: "k1", want: 20, account: wide });
+      const b = req({ keyId: "k2", want: 10, account: wide });
+      await stub.acquire(a);
+      await stub.acquire(b);
+      expect(await read()).toMatchObject({ used: 0, reserved: 30 });
+      // Isolate B refills early and hands back 4 of its 10.
+      await stub.returnUnits("k2", { leaseId: b.leaseId, units: 4 });
+      expect(await read()).toMatchObject({ used: 6, reserved: 20 });
+      // Both leases expire; isolate A forgets its key and returns 7 late, after expiry.
+      await atTime(stub, T0 + LEASE_TTL_MS + 5_000);
+      expect(await read()).toMatchObject({ used: 6, reserved: 20 });
+      await stub.returnUnits("k1", { leaseId: a.leaseId, units: 7 });
+      expect(await read()).toMatchObject({ used: 19, reserved: 0 });
+      // A second return of the same lease credits nothing.
+      await stub.returnUnits("k1", { leaseId: a.leaseId, units: 7 });
+      expect(await read()).toMatchObject({ used: 19, reserved: 0 });
+    });
+
+    it("moves a lost lease into used once its ledger entry is gone, never out", async () => {
+      const stub = freshLimiter();
+      await atTime(stub, T0);
+      const read = await reader(stub);
+      await stub.acquire(req({ want: 9 }));
+      expect(await read()).toMatchObject({ used: 0, reserved: 9 });
+      await atTime(stub, T0 + LEASE_TTL_MS + 120_001);
+      await stub.acquire(req({ keyId: "k2", want: 1 }));
+      expect(await read()).toMatchObject({ used: 9, reserved: 1, quotaRemaining: 990 });
+    });
+
+    it("keeps the cap decision unchanged: used plus reserved is what admission counts", async () => {
+      const stub = freshLimiter();
+      await atTime(stub, T0);
+      const small = state({ limits: { requestsPerMinute: 1_000, monthlyQuota: 10 } });
+      const read = await reader(stub, small);
+      const returned: Array<{ leaseId: string; units: number }> = [];
+      let grantedTotal = 0;
+      for (let i = 0; i < 12; i++) {
+        const lease = req({ want: 4, account: small });
+        const grant = await stub.acquire(lease);
+        grantedTotal += grant.granted;
+        if (grant.granted > 1 && i % 2 === 0) returned.push({ leaseId: lease.leaseId, units: 1 });
+        const snap = await read();
+        expect(snap.used + snap.reserved).toBe(snap.monthlyQuota - snap.quotaRemaining);
+      }
+      expect(grantedTotal).toBe(10);
+      expect(await stub.acquire(req({ account: small }))).toMatchObject({ granted: 0, deny: { code: "quota_exceeded" } });
+      expect(await read()).toMatchObject({ used: 0, reserved: 10, quotaRemaining: 0 });
+      for (const unit of returned) await stub.returnUnits("k1", unit);
+      await read();
+    });
+
+    it("resets at a month rollover and ignores a lease returned from the old month", async () => {
+      const stub = freshLimiter();
+      await atTime(stub, Date.UTC(2026, 11, 31, 23, 59, 55));
+      const read = await reader(stub);
+      const lease = req({ want: 10 });
+      await stub.acquire(lease);
+      await stub.returnUnits("k1", { leaseId: lease.leaseId, units: 3 });
+      expect(await read()).toMatchObject({ period: "2026-12", used: 7, reserved: 0 });
+      const open = req({ want: 5 });
+      await stub.acquire(open);
+      await atTime(stub, Date.UTC(2027, 0, 1, 0, 0, 5));
+      expect(await read()).toMatchObject({ period: "2027-01", used: 0, reserved: 0, quotaRemaining: 1_000 });
+      await stub.returnUnits("k1", { leaseId: open.leaseId, units: 5 });
+      expect(await read()).toMatchObject({ period: "2027-01", used: 0, reserved: 0, quotaRemaining: 1_000 });
+      await stub.acquire(req({ want: 6 }));
+      expect(await read()).toMatchObject({ used: 0, reserved: 6 });
+    });
+
+    it("stays exact for an account at its limit", async () => {
+      const stub = freshLimiter();
+      await atTime(stub, T0);
+      const tiny = state({ limits: { requestsPerMinute: 100, monthlyQuota: 1 } });
+      const read = await reader(stub, tiny);
+      const lease = req({ want: 1, account: tiny });
+      expect((await stub.acquire(lease)).granted).toBe(1);
+      expect(await read()).toMatchObject({ used: 0, reserved: 1, quotaRemaining: 0 });
+      await atTime(stub, T0 + LEASE_TTL_MS);
+      await stub.returnUnits("k1", { leaseId: lease.leaseId, units: 0 });
+      expect(await read()).toMatchObject({ used: 1, reserved: 0, quotaRemaining: 0 });
+      expect((await stub.acquire(req({ account: tiny }))).deny?.code).toBe("quota_exceeded");
+      expect(await read()).toMatchObject({ used: 1, reserved: 0, quotaRemaining: 0 });
+    });
   });
 
   it("deletes more than 128 stale entries in supported batches", async () => {

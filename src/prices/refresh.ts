@@ -327,6 +327,8 @@ export interface DayCounters {
   priceRowsWritten: number;
   checkRowsWritten: number;
   bookkeepingBatches: number;
+  /** Upstream 304 responses used by this refresh. Absent means none. */
+  notModifiedReads?: number;
 }
 
 function refreshDayStatement(
@@ -339,14 +341,16 @@ function refreshDayStatement(
   return db
     .prepare(
       `INSERT INTO price_refresh_day (day, store, region, store_calls, products_checked, unchanged_bodies,
-         changes, rejected, failures, price_rows_written, bookkeeping_batches, check_rows_written, counter_rows_saved)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11 - 1)
+         changes, rejected, failures, price_rows_written, bookkeeping_batches, check_rows_written, counter_rows_saved,
+         not_modified_reads)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11 - 1, ?13)
        ON CONFLICT (day, store, region) DO UPDATE SET
          store_calls = store_calls + ?4, products_checked = products_checked + ?5,
          unchanged_bodies = unchanged_bodies + ?6, changes = changes + ?7, rejected = rejected + ?8,
          failures = failures + ?9, price_rows_written = price_rows_written + ?10,
          bookkeeping_batches = bookkeeping_batches + ?11, check_rows_written = check_rows_written + ?12,
-         counter_rows_saved = counter_rows_saved + excluded.counter_rows_saved`,
+         counter_rows_saved = counter_rows_saved + excluded.counter_rows_saved,
+         not_modified_reads = not_modified_reads + ?13`,
     )
     .bind(
       day,
@@ -361,6 +365,7 @@ function refreshDayStatement(
       counters.priceRowsWritten,
       counters.bookkeepingBatches,
       counters.checkRowsWritten,
+      counters.notModifiedReads ?? 0,
     );
 }
 
@@ -377,7 +382,7 @@ export function collectRefreshDays(db: D1Database) {
     const key = JSON.stringify([day, store, region]);
     const entry = pending.get(key);
     if (entry === undefined) pending.set(key, { day, store, region, counters: { ...counters } });
-    else for (const field of Object.keys(counters) as (keyof DayCounters)[]) entry.counters[field] += counters[field];
+    else for (const field of Object.keys(counters) as (keyof DayCounters)[]) entry.counters[field] = (entry.counters[field] ?? 0) + (counters[field] ?? 0);
     return Promise.resolve();
   };
   return {
@@ -828,6 +833,7 @@ export async function refreshBucket(
     priceRowsWritten: outcome.priceRowsWritten,
     checkRowsWritten: applied.checkRowsWritten,
     bookkeepingBatches: 1,
+    notModifiedReads,
   });
   return outcome;
 }

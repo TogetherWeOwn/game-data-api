@@ -1,3 +1,4 @@
+import type { ListingSource } from "../signup-source";
 import { EXAMPLE_GAME, PUBLIC_API_ORIGIN, STAGING_API_ORIGIN } from "../public-api";
 import { html, page } from "./html";
 
@@ -90,7 +91,7 @@ try {
   process.exitCode = 1;
 }`;
 
-export function mcpDocsPage(origin: string): Response {
+export function mcpDocsPage(origin: string, listing: ListingSource | null = null): Response {
   const config = JSON.stringify({
     mcpServers: {
       "game-data-api": {
@@ -124,7 +125,7 @@ node first-offer.mjs</code></pre>
     <p>A successful run uses five metered POSTs. The script logs each response and remaining quota, then reports elapsed time from initialization to the first priced offer. It stops on a missing mapping, unavailable offers or HTTP <code>429</code>. For a limit, wait for the returned <code>Retry-After</code> interval before running it again.</p>
     <pre role="region" aria-label="Node.js first offer example" tabindex="0"><code>${firstOfferExample}</code></pre>
     <h3>Run on live with Starter</h3>
-    <p>A test key runs on staging. For production, <a href="${PUBLIC_API_ORIGIN}/signup">create a live account</a> if you need one, then open the <a href="${starter}">Starter upgrade in the production dashboard</a>, load your live key and choose Starter. If Checkout is unavailable, <a href="${PUBLIC_API_ORIGIN}/contact">contact support to upgrade</a>.</p>
+    <p>A test key runs on staging. For production, <a href="${PUBLIC_API_ORIGIN}/signup${listing ? `?source=${listing}` : ""}">create a live account</a> if you need one, then open the <a href="${starter}">Starter upgrade in the production dashboard</a>, load your live key and choose Starter. If Checkout is unavailable, <a href="${PUBLIC_API_ORIGIN}/contact">contact support to upgrade</a>.</p>
     <p>When the dashboard shows Starter, set <code>GDA_KEY</code> to the same live key and rerun the example. Live Free keys receive <code>403 mcp_paid_plan_required</code>.</p>
     <h2>Tools</h2>
     <dl>

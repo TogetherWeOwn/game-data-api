@@ -65,13 +65,13 @@ describe("Battle.net through the signed home-line ingest", () => {
   it("keeps other stores disabled when only the Battle.net ticket secret is set", async () => {
     const request = new Request("https://game-data-api.test/v1/ingest/allyouplay", { method: "POST" });
     const reply = await handleIngest(request, { ...ingestEnv, INGEST_KEY_ALLYOUPLAY: "test-other-store-key" }, "allyouplay", t0);
-    expect(reply.status).toBe(503);
+    expect(reply.status).toBe(403);
     expect(await reply.json()).toMatchObject({ error: { code: "ingest_disabled" } });
   });
 
   it.each([undefined, "off"] as const)("refuses signed collector work with activation %s", async (flag) => {
     const reply = await ingest({ type: "due" }, t0, { ...ingestEnv, BATTLENET_INGEST: flag });
-    expect(reply.status).toBe(503);
+    expect(reply.status).toBe(403);
     expect(reply.body).toMatchObject({ error: { code: "ingest_disabled" } });
     expect(await env.DATA.head("ingest/outstanding-canary/battlenet.json")).toBeNull();
   });

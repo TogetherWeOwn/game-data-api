@@ -79,6 +79,17 @@ export async function signupFunnel(db: D1Database, now = Date.now()) {
        FROM quota_upgrade_funnel WHERE period >= strftime('%Y-%m', 'now', '-89 days')
        GROUP BY period, plan, threshold ORDER BY period DESC, plan, threshold`,
   ).all<{ period: string; plan: string; threshold: number; nudgesShown: number; checkoutStarted: number; paid: number }>();
+  // Developer listing channels, totalled over the same 90 days (docs/go-to-market.md).
+  const listings = await db.prepare(
+    `SELECT d.source, d.signupAttempts, count(a.id) AS keysIssued,
+         coalesce(sum(a.funnel_activated), 0) AS firstCalls,
+         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM checkout_sessions s WHERE s.account_id = a.id)) AS checkoutReached,
+         coalesce(sum(a.funnel_paid), 0) AS paidPlans
+       FROM (SELECT source, sum(attempts) AS signupAttempts FROM signup_listing_days
+             WHERE day >= date('now', '-89 days') GROUP BY source) d
+       LEFT JOIN accounts a ON a.listing_source = d.source AND a.funnel_day >= date('now', '-89 days')
+       GROUP BY d.source ORDER BY d.source`,
+  ).all<{ source: string; signupAttempts: number; keysIssued: number; firstCalls: number; checkoutReached: number; paidPlans: number }>();
   const data: Cohort[] = [];
   const saleDays = [];
   for (const { ageDays, saleAttempts, saleKeys, saleCheckoutReached, saleCalls, salePaid, saleActivatedAndPaid, ...day } of results) {
@@ -102,6 +113,7 @@ export async function signupFunnel(db: D1Database, now = Date.now()) {
     cohort: "signup link creation day (UTC)",
     data,
     saleSignupCohort: { source: WINTER_SALE_SIGNUP_SOURCE, data: saleDays, openingHours: await openingSignups(db, now) },
+    listingSignups: listings.results,
     quotaUpgrades: upgrades.results,
   };
 }

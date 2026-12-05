@@ -600,7 +600,7 @@ describe("signup pages", () => {
     expect(page.headers.get("Cache-Control")).toBe("no-store");
     const body = await page.text();
     expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
-    expect(body).toContain("Returning 5 unused requests lowers the allocation by 5 and makes those 5 available again.");
+    expect(body).toContain("When the lease settles with 5 unused, 3 move into requests used and 5 become available again.");
     expect(body).toContain('href="/docs#get-v1-usage"');
     expect(body).toContain('data-checkout="business"');
     expect(body).toContain('<p id="limit-upgrade" class="notice" hidden>');
@@ -1578,6 +1578,40 @@ describe("test-mode purchase end to end", () => {
     const scorecard = await admin("/v1/admin/scorecard");
     expect(scorecard.status).toBe(200);
     expect(await scorecard.json()).toMatchObject({ funnel: { saleSignupCohort: report.saleSignupCohort } });
+  });
+
+  it("attributes new accounts to an allowlisted listing channel from the docs and landing links", async () => {
+    type Listing = { source: string; signupAttempts: number; keysIssued: number; firstCalls: number; checkoutReached: number; paidPlans: number };
+    const listing = async (source: string) =>
+      (await (await admin("/v1/admin/funnel")).json<{ listingSignups: Listing[] }>()).listingSignups.find((row) => row.source === source);
+    const before = (await listing("public-apis")) ?? { signupAttempts: 0, keysIssued: 0 };
+    const baseline = await funnelCounts();
+
+    const docs = load(await (await call("/docs?source=public-apis")).text());
+    const signupPath = docs("#quick-start + ol a").first().attr("href")!;
+    expect(signupPath).toBe("/signup?source=public-apis");
+    const home = load(await (await call("/?source=public-apis", undefined, emailDelivery)).text());
+    expect(home(".actions a").map((_, a) => home(a).attr("href")).get()).toEqual(["/signup?source=public-apis", "/docs?source=public-apis"]);
+    const planLinks = home(".plan a.button").map((_, a) => home(a).attr("href")).get();
+    expect(planLinks.filter((href) => href?.startsWith("/signup"))).not.toHaveLength(0);
+    for (const href of planLinks.filter((link) => link?.startsWith("/signup"))) expect(href).toContain("source=public-apis");
+    for (const other of ["/docs?source=steam-winter-sale-2026", "/docs?source=Public-APIs", "/docs?source=public-apis&source=reddit"]) {
+      expect(load(await (await call(other)).text())("#quick-start + ol a").first().attr("href")).toBe("/signup");
+    }
+    expect(await (await call(signupPath)).text()).toContain('name="source" value="public-apis"');
+
+    const email = uniqueEmail();
+    const link = await emailLink(email, undefined, "public-apis");
+    expect(latestSignupLink().search).toBe("?source=public-apis");
+    expect((await redeem(link)).status).toBe(200);
+    // A later sign-in link for the same address is not a new listing signup.
+    expect((await redeem(await emailLink(email, undefined, "public-apis"))).status).toBe(200);
+    expect(await env.DB.prepare("SELECT listing_source, funnel_source FROM accounts WHERE email = ?").bind(email).first())
+      .toEqual({ listing_source: "public-apis", funnel_source: null });
+    expect(await listing("public-apis")).toMatchObject({
+      signupAttempts: before.signupAttempts + 1, keysIssued: before.keysIssued + 1, firstCalls: 0, paidPlans: 0,
+    });
+    expect((await funnelCounts()).map((value, i) => value - baseline[i])).toEqual([1, 1, 0, 0, 0]);
   });
 
   it("opens Starter Checkout for a new account attributed to the Winter Sale landing", async () => {

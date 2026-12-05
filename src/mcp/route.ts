@@ -6,6 +6,9 @@ import { PLANS } from "../plans";
 import type { BaseContext, Route, RouteContext } from "../routes";
 import { gameTools, toolsByName } from "./tools";
 
+/** Name and version the registry manifest in docs/mcp-registry/server.json must match. */
+export const MCP_SERVER_INFO = { name: "game-data-api", version: "1.0.0" } as const;
+
 function validateOrigin({ request, url }: BaseContext) {
   const origin = request.headers.get("Origin");
   if (origin !== null && origin !== url.origin) {
@@ -31,7 +34,7 @@ async function post(c: RouteContext): Promise<Response> {
     return json({ jsonrpc: "2.0", error: { code: ErrorCode.InvalidRequest, message: "Send one MCP message per POST" } }, 400);
   }
 
-  const server = new Server({ name: "game-data-api", version: "1.0.0" }, {
+  const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: "For each game with an igdb_url, present it as View on IGDB.com. Credit IGDB IDs as IDs: IGDB.com.",
   });

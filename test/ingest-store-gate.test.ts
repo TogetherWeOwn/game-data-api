@@ -64,8 +64,43 @@ describe("per-store production ingest gate", () => {
   it.each([undefined, "", "humble", "gmgx", "off"])("refuses GMG on live when the allowlist is %j", async (list) => {
     const bindings = { ...live, INGEST_STORES: list };
     expect(storeIngestEnabled(bindings, "gmg")).toBe(false);
-    expect(await ingest("gmg", { type: "due" }, bindings)).toMatchObject({ status: 503, body: { error: { code: "ingest_disabled" } } });
+    expect(await ingest("gmg", { type: "due" }, bindings)).toMatchObject({ status: 403, body: { error: { code: "ingest_disabled" } } });
     expect(await env.DATA.head("ingest/outstanding-canary/gmg.json")).toBeNull();
+  });
+
+  it("answers a deliberately closed store with 403 ingest_disabled, never a 5xx, while an open store succeeds", async () => {
+    // Probing production with default-off stores must not trip the 5xx error-rate alert.
+    const closed = { ...live, INGEST_STORES: "humble" };
+    const refused = await ingest("gmg", { type: "due" }, closed);
+    expect(refused).toEqual({ status: 403, body: { error: expect.objectContaining({ code: "ingest_disabled" }) } });
+    const unsigned = await handleIngest(new Request("https://game-data-api.test/v1/ingest/gmg", { method: "POST" }), closed, "gmg", t0);
+    expect(unsigned.status).toBe(403);
+    expect(unsigned.headers.get("Retry-After")).toBeNull();
+    const open = await ingest("humble", { type: "due" }, closed);
+    expect(open.status).toBeGreaterThanOrEqual(200);
+    expect(open.status).toBeLessThan(300);
+  });
+
+  it("answers 403 for a switched-off eShop and sale calendar, and 503 for an opened eShop without credentials", async () => {
+    const eshop = async (bindings: WorkerEnv) => {
+      const text = "{}";
+      const headers = { "X-GDA-Timestamp": String(t0), "X-GDA-Signature": await signIngest("k", t0, "eshop", text) };
+      return handleIngest(new Request("https://game-data-api.test/v1/ingest/eshop", { method: "POST", headers, body: text }), bindings, "eshop", t0);
+    };
+    const creds = { INGEST_KEY_ESHOP: "k", INGEST_TICKET_SECRET_ESHOP: "s" };
+    expect((await eshop({ ...live, ...creds, ESHOP_PRICE_INGEST: "off" })).status).toBe(403);
+    expect((await eshop({ ...live, ...creds, ESHOP_PRICE_INGEST: undefined })).status).toBe(403);
+    expect((await eshop({ ...live, ESHOP_PRICE_INGEST: "on", INGEST_KEY_ESHOP: undefined })).status).toBe(503);
+
+    const calendar = (bindings: WorkerEnv) => handleIngest(
+      new Request("https://game-data-api.test/v1/ingest/steam-sale-calendar", { method: "POST" }), bindings, "steam-sale-calendar", t0);
+    expect((await calendar({ ...live, SALE_CALENDAR: "off", INGEST_KEY_STEAM_SALE_CALENDAR: "k" })).status).toBe(403);
+    expect((await calendar({ ...live, SALE_CALENDAR: "on", INGEST_KEY_STEAM_SALE_CALENDAR: undefined })).status).toBe(403);
+  });
+
+  it("keeps /v1/health ingest fields unchanged by the 403 gate", () => {
+    expect(enabledIngestStores({ ...live, INGEST_STORES: "gmg" })).toEqual(["gmg"]);
+    expect(enabledIngestStores({ ...live, INGEST_STORES: undefined })).toEqual([]);
   });
 
   it("refuses a listed live store without its dedicated ticket secret, even with a shared one", async () => {

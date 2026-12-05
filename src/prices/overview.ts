@@ -3,6 +3,7 @@ import { gogPilotWarmupDay } from "../stores/gog/pilot-window";
 import { ESHOP_EXACT_CHECK_PREFIX } from "../stores/eshop/adapter";
 import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
 import { canaryCadenceMs, type CanaryState } from "./listing";
+import { OBSERVED_SALE_SOURCE, observedSaleWindows, type ObservedSaleRow } from "./observed-sale";
 import { storeSaleWindows, type SaleWindow } from "./sale-calendar";
 
 const iso = (epochMs: number | null | undefined): string | null =>
@@ -138,12 +139,30 @@ export function priceHealth(env: Pick<WorkerEnv, "DB" | "GOG_US_HOT_PILOT_DAY">,
   return loadPriceHealth(env.DB, now, observePrices(env.DB, now).then(({ snapshot }) => snapshot), env.GOG_US_HOT_PILOT_DAY);
 }
 
-/** Forecasts the two sale boundaries using the current ship gate and the dispatch cadence. */
-function canarySchedule(sales: readonly SaleWindow[], gateOpen: boolean, now: number, pilotWarmup: boolean) {
+const share = (value: number | null) => value === null ? null : Math.round(value * 1000) / 1000;
+
+/**
+ * Forecasts the two calendar sale boundaries using the current ship gate and the dispatch cadence,
+ * and shows the store's latest observed window (open, or closed within 7 days).
+ */
+function canarySchedule(
+  sales: readonly SaleWindow[], observed: ObservedSaleRow | undefined, gateOpen: boolean, now: number, pilotWarmup: boolean,
+) {
   const sale = sales[0];
+  const observedOpen = observed !== undefined && observed.closed_at === null;
   return {
-    cadence_hours: canaryCadenceMs(gateOpen, pilotWarmup || (sale !== undefined && sale.starts_at <= now)) / HOUR_MS,
+    cadence_hours: canaryCadenceMs(gateOpen, pilotWarmup || observedOpen || (sale !== undefined && sale.starts_at <= now)) / HOUR_MS,
+    observed_sale_window: observed === undefined ? null : {
+      source: OBSERVED_SALE_SOURCE,
+      state: observedOpen ? "open" : "closed",
+      opened_at: iso(observed.opened_at),
+      closed_at: iso(observed.closed_at),
+      baseline_share: share(observed.baseline_share),
+      opened_share: share(observed.opened_share),
+      closed_share: share(observed.closed_share),
+    },
     sale_window: sale === undefined ? null : {
+      source: "steamworks_calendar",
       starts_at: iso(sale.starts_at),
       ends_at: iso(sale.ends_at),
       during_hours: canaryCadenceMs(gateOpen, true) / HOUR_MS,
@@ -156,20 +175,24 @@ function canarySchedule(sales: readonly SaleWindow[], gateOpen: boolean, now: nu
 /**
  * Public price-route health for GET /v1/health, per store: when a refresh unit last succeeded,
  * the live canary and its ship gate (6 passing runs in a row), and block back-off. Public
- * requests use the hourly refresh summary and read the small canary, health and calendar tables in D1.
+ * requests use the hourly refresh summary and read the small canary, health, calendar and observed
+ * sale tables in D1.
  */
 async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<PriceSnapshot | null>, pilotDay?: string) {
-  const [[canaries, health, sales], observation] = await Promise.all([
+  const [[canaries, health, sales, observedRows], observation] = await Promise.all([
     db.batch([
       db.prepare("SELECT * FROM store_canary"),
       db.prepare("SELECT store, state, blocked_until FROM store_health"),
       storeSaleWindows(db, now),
+      observedSaleWindows(db, now),
     ]),
     snapshot,
   ]);
   const checkBy = new Map(observation?.checks?.map((row) => [row.store, row]));
   const canaryBy = new Map((canaries.results as CanaryState[]).map((row) => [row.store, row]));
   const healthBy = new Map((health.results as HealthRow[]).map((row) => [row.store, row]));
+  // Ordered by opened_at, so each store keeps its latest window.
+  const observedBy = new Map((observedRows.results as ObservedSaleRow[]).map((row) => [row.store, row]));
   const recent = observation !== null && now - observation.at < 2 * HOUR_MS ? observation : null;
   const freshStores = new Set(recent?.stores);
 
@@ -207,7 +230,7 @@ async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<Pr
                   streak_runs: canary?.streak_runs ?? 0,
                   gate_opened_at: iso(canary?.enabled_at),
                   ...canarySchedule((sales.results as SaleWindow[]).filter(({ store }) => store === adapter.store),
-                    canary?.enabled_at != null, now, adapter.store === "gog" && gogPilotWarmupDay(pilotDay, now) !== null),
+                    observedBy.get(adapter.store), canary?.enabled_at != null, now, adapter.store === "gog" && gogPilotWarmupDay(pilotDay, now) !== null),
                 },
         },
       ] as const;

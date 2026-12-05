@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error plain ESM module of the ops-server collector, no type declarations
-import { allowedHost, pageReadAnswer, pageReadMoved, storeAnswer } from "../scripts/collector-lib.mjs";
+import { allowedHost, pageReadAnswer, pageReadMoved, readSpaced, storeAnswer } from "../scripts/collector-lib.mjs";
 // @ts-expect-error plain ESM module of the ops-server monitor, no type declarations
 import { checkStoreHealth } from "../scripts/check-store-health.mjs";
 
@@ -229,5 +229,42 @@ describe("collector: page-read's final URL", () => {
     expect(pageReadMoved(diagnostic, asked)).toBe(true);
     const verdict = "[page-read] ok tier=home status=200 final=https://www.gamebillet.com/samurai-maiden :: home: final=https://www.gamebillet.com/hackgu";
     expect(pageReadMoved(verdict, asked)).toBe(true);
+  });
+});
+
+describe("collector: spaced read retries", () => {
+  const answer = { status: 200, body: "<html>store</html>" };
+
+  it("tries again after each wait until the read has a store answer", async () => {
+    const attempt = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(answer);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    await expect(readSpaced(attempt, true, [20, 60, 120], sleep)).resolves.toBe(answer);
+    expect(attempt).toHaveBeenCalledTimes(3);
+    expect(sleep.mock.calls).toEqual([[20], [60]]);
+  });
+
+  it("gives up with no answer once every wait is spent", async () => {
+    const attempt = vi.fn().mockResolvedValue(null);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    await expect(readSpaced(attempt, true, [20, 60, 120], sleep)).resolves.toBeNull();
+    expect(attempt).toHaveBeenCalledTimes(4);
+    expect(sleep).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns a store's own block at once, without waiting", async () => {
+    const block = { status: 403, body: "" };
+    const attempt = vi.fn().mockResolvedValue(block);
+    const sleep = vi.fn();
+    await expect(readSpaced(attempt, true, [20, 60], sleep)).resolves.toBe(block);
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("reads an entry the collector never retries once", async () => {
+    const attempt = vi.fn().mockResolvedValue(null);
+    const sleep = vi.fn();
+    await expect(readSpaced(attempt, false, [20, 60], sleep)).resolves.toBeNull();
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 });

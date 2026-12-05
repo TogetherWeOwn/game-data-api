@@ -167,7 +167,7 @@ it("refuses exact ingest and queues no work when the protected deploy has switch
     kind: "price.listing", store: "eshop", region: gb.code, sweep: "full",
     entry: solrRequest(gb, "all", 0), sweepAt: sweep, first: true,
   }, async () => Response.json({ response: { numFound: 1, start: 0, docs: [group] } }), () => sweep, { requireOpenGate: true });
-  await ingest({ type: "due" }, sweep + 1, 503, worker);
+  await ingest({ type: "due" }, sweep + 1, 403, worker);
   expect(await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'eshop' AND sweep_at = ?")
     .bind(sweep).first("name")).toBeNull();
 });

@@ -8,11 +8,18 @@ import { winterSaleProfiles, winterSaleSources } from "./winter-sale";
 import { winterSaleCohort3Profiles, winterSaleCohort3Sources } from "./winter-sale-cohort-3";
 import { winterSaleCohort4Profiles, winterSaleCohort4Sources } from "./winter-sale-cohort-4";
 import { winterSaleCohort5Profiles, winterSaleCohort5Sources } from "./winter-sale-cohort-5";
+import { winterSaleCohort6Profiles, winterSaleCohort6Sources } from "./winter-sale-cohort-6";
 
 export const REQUIREMENTS_PATH = "/v1/games/external/steam/{appId}/system-requirements";
 
-const catalog = { ...pilot, ...postPilot, ...winterSaleProfiles, ...winterSaleCohort3Profiles, ...winterSaleCohort4Profiles, ...winterSaleCohort5Profiles };
-const sources = { ...publisherSources, ...postPilotSources, ...winterSaleSources, ...winterSaleCohort3Sources, ...winterSaleCohort4Sources, ...winterSaleCohort5Sources };
+const catalog = {
+  ...pilot, ...postPilot, ...winterSaleProfiles, ...winterSaleCohort3Profiles, ...winterSaleCohort4Profiles,
+  ...winterSaleCohort5Profiles, ...winterSaleCohort6Profiles,
+};
+const sources = {
+  ...publisherSources, ...postPilotSources, ...winterSaleSources, ...winterSaleCohort3Sources, ...winterSaleCohort4Sources,
+  ...winterSaleCohort5Sources, ...winterSaleCohort6Sources,
+};
 
 export const requirementsRoute: Route = {
   method: "GET",

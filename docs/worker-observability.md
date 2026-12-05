@@ -103,6 +103,65 @@ At staging's traffic mix, one production Worker would be sized at 47.56 GB and
 $13.00/month at marginal rates. Check Billable Usage after the first full UTC day
 and remeasure as customer traffic changes.
 
+### Production readout under #168 (partial window)
+
+Production has run #168's sampling since the `8d130f05` deploy succeeded at 2026-12-05
+08:45:04 UTC. Every later production deploy kept the same `observability` block. The
+24-hour window on that setting runs **2026-12-05 09:00 UTC to 2026-12-06 09:00 UTC**.
+It can be measured after **2026-12-06 09:05 UTC**, which leaves the five-minute
+ingestion margin. No UTC day is complete on #168 yet, so Billable Usage has no row to
+reconcile. The Observability Read token also cannot read billing (HTTP 403).
+
+Measured now: 2026-12-05 09:00 to 21:45 UTC (12.75 h, builds `8d130f05` through
+`f0349d99`), scaled linearly to 24 h. The window is not diurnally complete, so treat the
+figures as provisional.
+
+| Metric | Measured 12.75 h | Per day | Doc production projection |
+| --- | ---: | ---: | ---: |
+| Invocation log events | 5,697 | 10,724 | 12,044 |
+| Application log events | 9,019 | 16,977 | 60,538 |
+| Trace spans | 250,237 | 471,034 | 420,610 |
+| Approximate distinct traces | 5,343 | 10,057 | 12,770 |
+| Estimated ingestion | 0.568 GB | 1.069 GB | |
+| Estimated ingestion GB/30 days | | 32.06 | 33.51 |
+| Estimated storage GB-month | | 7.48 | 7.82 |
+| Estimated monthly charge at marginal rates | | $8.76 | $9.16 |
+
+The estimate sits inside the $1.45–$13.00 range and 4% under the projection. Spans are 96%
+of the bytes. Application logs are 3.6 times below the projection because the 10% sampling
+of routine price completion lines is live (858 retained lines in the window, about 1,615 a
+day). Over the window, queue consumers produced 3,015 of the 5,697 invocations and HTTP
+produced 2,185. In the three sampled hours below, queue consumers produced 49.2k of 62.7k
+spans and HTTP 10.8k, so background work, not customer traffic, sets today's volume.
+
+### Sale projection (Dec 17-20)
+
+The marginal cost of an HTTP request comes from three production hours (12:00, 16:00 and
+20:00 UTC), which held 933 HTTP traces and 10,811 spans, or 11.6 spans per request. At
+the measured 2,185 bytes per span, 2,523 bytes per invocation event and 0.24 application
+logs per request, one request retains about **28.0 KB**. That is **28 GB and $7.66 per
+million requests** at marginal rates (ingestion plus seven-day storage). The mix is whatever
+production served in those hours, including health probes, and may under-represent keyed
+routes with admission and D1 spans, which can cost more per request. Remeasure it during the first sale hour.
+
+The load fixture plans for 1,100 requests/minute, ten times the 110 fetches in the busiest
+production minute so far (2026-12-04 15:18 UTC). The 2,200/minute headroom run is twenty
+times. Sustaining those rates for all 24 hours is a ceiling, not a forecast. It adds the
+measured background volume of 1.07 GB/day.
+
+| Four-day sale window | HTTP requests | Retained GB | Charge at marginal rates |
+| --- | ---: | ---: | ---: |
+| 110/min sustained (observed peak) | 0.63 M | 22.0 | $6.02 |
+| 1,100/min sustained (planning rate) | 6.34 M | 181.8 | $49.69 |
+| 2,200/min sustained (headroom run) | 12.67 M | 359.3 | $98.21 |
+
+The ceilings are 1–2% of the $5,000/month cost story. The planning ceiling exceeds the
+$13.00 range. The sampling decision waits for the complete window. A head rate below 100%
+cannot keep error traces, because Cloudflare picks the sample before the status is known,
+so the option set is: keep 100% and accept the ceiling, or lower the trace rate and rely on
+invocation logs, which stay at 100% and carry the request ID and status. The 10% routine
+price log rate stays either way.
+
 ### Isolated before and after
 
 On 2026-12-04, the workers.dev test site replayed 24 successful HTTP requests,

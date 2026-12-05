@@ -32,6 +32,15 @@ async function collect() {
     method: "POST", body, redirect: "error", signal: AbortSignal.timeout(30_000),
     headers: { "content-type": "application/json", "x-gda-timestamp": timestamp, "x-gda-signature": signature },
   }).catch(() => { throw new Error("calendar_ingest_unavailable"); });
+  if (response.status === 403) {
+    const reply = await response.json().catch(() => null);
+    if (reply?.error?.code === "ingest_disabled") {
+      // The calendar is deliberately closed (SALE_CALENDAR=off): a clean skip, not a failure.
+      console.log(JSON.stringify({ event: "steam_sale_calendar_skipped", reason: "ingest_disabled" }));
+      return;
+    }
+    throw new Error("calendar_ingest_http_403");
+  }
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(`calendar_ingest_http_${response.status}`);

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -107,6 +108,16 @@ def find_drop(cf, staging):
     raise RuntimeError("No current Steam US price confirms a drop from the previous staging observation")
 
 
+def heat_bucket(product_id):
+    """The Steam HOT shard job src/prices/heat.ts plans for a watched app: BUCKETS + hour * 2 + shard."""
+    value = 0x811C9DC5
+    for char in product_id:
+        value = ((value ^ ord(char)) * 0x01000193) & 0xFFFFFFFF
+    base = value % 128
+    hour = (base + 4) % 24  # the first HOT hour after the app's own daily slot
+    return 128 + hour * 2 + (base // 24) % 2
+
+
 def wait_for(predicate, description, seconds=100):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -143,6 +154,12 @@ def main(key, url):
       VALUES ('steam', ?, 'us', 'priced', 'USD', ?, ?, ?, ?, ?, 'store_api', 'direct', 1, 'staging-observation', ?)""",
        product, drop["initial_minor"], drop["final_minor"], drop["discount_percent"], drop["state_key"],
        drop["observed_at"], drop["observed_at"])
+    # A game rule watches the app, as the HOT planner reads it: the rule is on the catalog game that owns the Steam id.
+    game = str(uuid.uuid4())
+    shard = heat_bucket(product)
+    d1(cf, database, """INSERT INTO games (id, slug, display_name, search_name, display_source)
+      VALUES (?, ?, 'Watched proof', 'watched proof', 'steam')""", game, f"watched-proof-{product}")
+    d1(cf, database, "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)", product, game)
     now = int(time.time() * 1000)
     d1(cf, database, """INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at)
       VALUES ('steam', ?, ?, 6, 6, ?)""", now, now, now)
@@ -159,7 +176,7 @@ def main(key, url):
 
     customer_key = api("POST", "/v1/admin/accounts", admin, {"name": "Price alert proof", "plan": "starter"}, 201)["key"]["secret"]
     alert = api("POST", "/v1/price-alerts", customer_key, {
-        "endpoint": target, "store": "steam", "region": "us", "currency": "USD", "targetMinor": drop["live_minor"],
+        "endpoint": target, "gameId": game, "region": "us", "currency": "USD", "targetMinor": drop["live_minor"],
     }, 201)
     alert_id = alert["data"]["id"]
     inbox_name = f"{site}-hookdb"
@@ -193,7 +210,7 @@ def main(key, url):
 
     def refresh():
         request(cf, "POST", f"queues/{queue}/messages", {"content_type": "json", "body": {
-            "kind": "price.refresh", "store": "steam", "region": "us", "bucket": 0,
+            "kind": "price.refresh", "store": "steam", "region": "us", "bucket": shard,
             "productIds": [product], "scheduledAt": int(time.time() * 1000),
         }})
 
@@ -214,7 +231,7 @@ def main(key, url):
 
     def checked():
         rows = d1(cf, database, """SELECT last_success_at FROM price_check
-          WHERE store = 'steam' AND region = 'us' AND check_key = 'bucket:0'""")
+          WHERE store = 'steam' AND region = 'us' AND check_key = ?""", f"bucket:{shard}")
         return rows[0]["last_success_at"] if rows else 0
 
     first = checked()

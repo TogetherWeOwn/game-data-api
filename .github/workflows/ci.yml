@@ -377,3 +377,10 @@ jobs:
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+      - name: Report deploy-token rights for a custom API hostname
+        if: steps.release.outputs.deploy == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/ci-edge-rights.mjs

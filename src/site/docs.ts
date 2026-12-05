@@ -1,3 +1,4 @@
+import type { ListingSource } from "../signup-source";
 import { API_ERRORS, HISTORICAL_LOWS_UPGRADE_ANCHOR } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
@@ -9,7 +10,7 @@ import { POSTMAN_QUICKSTART_PATH } from "./postman";
 import { STEAM_WATCHLIST_PATH } from "./steam-watchlist";
 import { PRICE_ALERT_INBOX_SCHEMA, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
-import { requestExamples } from "./request-examples";
+import { EXAMPLE_USER_AGENT, requestExamples } from "./request-examples";
 import type { sdkRelease } from "./sdk";
 import { sdkQuickstart } from "./sdk-quickstart";
 import { WINTER_SALE_PATH } from "./winter-sale";
@@ -116,6 +117,7 @@ function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAv
       <h4>curl</h4>${codeBlock("curl request", examples.curl)}
       <h4>TypeScript (fetch)</h4>${codeBlock("TypeScript fetch request", examples.typescript)}
       <h4>Python (requests)</h4>${codeBlock("Python requests example", examples.python)}
+      <h4>Python (standard library)</h4>${codeBlock("Python standard library example", examples.pythonStdlib)}
     `)}
     ${Object.entries(Object.values(media ?? {})[0]?.examples ?? {}).map(([name, { value }]) => {
       const label = `${success?.[0]} response example${name === "default" ? "" : ` (${name})`}`;
@@ -127,10 +129,10 @@ function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAv
   </section>`;
 }
 
-function quickStart(): SafeHtml {
+function quickStart(listing: ListingSource | null): SafeHtml {
   return html`<h2 id="quick-start">Quick start</h2>
   <ol>
-    <li><a href="/signup">Get a free key</a> without a card. Keep it secret and make authenticated calls from your server.</li>
+    <li><a href="/signup${listing ? `?source=${listing}` : ""}">Get a free key</a> without a card. Keep it secret and make authenticated calls from your server.</li>
     <li>Set <code>GDA_KEY</code> in your shell with <code>export GDA_KEY='your key'</code>.</li>
     <li><a href="#get-v1-games-external-provider-externalid">Look up Steam app ${EXAMPLE_GAME.steamAppId}</a>, then reuse its <code>data.id</code> to fetch <a href="#get-v1-games-id-prices">cross-store prices</a>. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</li>
   </ol>
@@ -139,7 +141,8 @@ function quickStart(): SafeHtml {
   <p><a href="${POSTMAN_QUICKSTART_PATH}" download>Download the Steam Sale Postman collection</a>. Import it in Postman and set <code>apiKey</code> locally to try the Free current price or Starter sale lows.</p>
   <p><a href="${STEAM_WATCHLIST_PATH}" download>Download the Node.js Steam watchlist</a> or <a href="${WINTER_SALE_PATH}#sale-watchlist">see how to check up to 100 Steam apps in the US and Great Britain on Free</a>.</p>
   <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam lows in the US and Great Britain</a> before and during the Winter Sale.</p>
-  <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
+  <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>, or use the standard-library <code>urllib</code> example with no install).</p>
+  <p>Send a descriptive <code>User-Agent</code> header such as <code>${EXAMPLE_USER_AGENT}</code>. <a href="#troubleshooting-1010">Python's default <code>urllib</code> User-Agent is refused with 403 error 1010</a>.</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
   <h3 id="authentication">Authentication</h3>
   <p>Send <code>Authorization: Bearer &lt;key&gt;</code> on endpoints marked API key. Manage keys in the <a href="/dashboard">dashboard</a>, or with <code>/v1/keys</code>: create up to 10 per account, rotate with a grace period, revoke. Production keys start with <code>gda_live_</code>, staging keys with <code>gda_test_</code>; neither works on the other.</p>
@@ -150,11 +153,14 @@ function errorsAndData(): SafeHtml {
   return html`<h2 id="errors">Limits and errors</h2>
   <p>Every response includes an <code>X-Request-Id</code> header. API errors contain an <code>error</code> object with a stable <code>code</code>, an actionable <code>message</code>, a matching <code>referenceId</code>, and a <code>help</code> link. Use <code>code</code> for branching and show <code>message</code> to people. Quote the request ID when you contact us.</p>
   <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
+  <p><code>GET /v1/usage</code> reports <code>quota.used</code> as requests spent this month; it only grows until the monthly reset. Requests held in leases that may still be returned appear in <code>quota.reserved</code> and count against the cap until the lease settles. <code>quota.remaining</code> is the limit minus <code>used</code> and <code>reserved</code>.</p>
   <p>Account, usage, key management and checkout requests are free and available at zero data quota. They share a limit of 120 requests per minute across all keys on the account.</p>
   <p>Free and Starter accounts get <code>X-Quota-Upgrade</code> on metered responses when their monthly quota reaches 80% or the cap. The header includes a pricing URL, the next plan and the threshold. Thresholds use the gateway’s quota view, which can include units reserved by other Workers. On <code>429 quota_exceeded</code>, <code>error.message</code> names that plan and <code>error.help</code> gives its pricing URL. View the same guidance in the dashboard or in <code>GET /v1/usage</code>.</p>
   <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(API_ERRORS).map(
     ([code, [status, fix]]) => html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
   )}</tbody></table>
+  <h3 id="troubleshooting-1010">403 with <code>error code: 1010</code></h3>
+  <p>A plain-text <code>403</code> body of <code>error code: 1010</code> comes from Cloudflare before the request reaches the API, so it has no <code>X-Request-Id</code> and spends no quota. Cloudflare refuses some default client signatures, including Python's <code>urllib</code> (<code>Python-urllib/3.x</code>). Set your own <code>User-Agent</code> header, for example <code>User-Agent: ${EXAMPLE_USER_AGENT}</code>, as in the Python standard library examples. curl, Node.js <code>fetch</code> and Python <code>requests</code> work with their defaults.</p>
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
@@ -268,7 +274,12 @@ function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdk
     <p>The example walks Steam's US deals in USD with discounts of 50% or more. It keeps the filters fixed and follows <code>next</code> as <code>cursor</code> even after empty pages, until <code>next</code> is <code>null</code>. It prints the request count and request IDs. Press Ctrl+C to cancel. On an API error, it stops and reports when to try again if the response includes <code>Retry-After</code>.</p>`;
 }
 
-export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument(), sdk?: ReturnType<typeof sdkRelease>): Response {
+export function docsPage(
+  origin: string,
+  document: ReturnType<typeof openApiDocument> = openApiDocument(),
+  sdk?: ReturnType<typeof sdkRelease>,
+  listing: ListingSource | null = null,
+): Response {
   const operations = customerOperations(document);
   const groups = new Map<string, DocOperation[]>();
   for (const op of operations) {
@@ -281,7 +292,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     <p class="lead">Version ${document.info.version}. REST over HTTPS with JSON responses and NDJSON file downloads. This page uses the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>.</p>
     <p><a href="/docs/mcp">Connect an MCP client</a></p>
     ${"/v1/status" in document.paths && html`<p><a href="/status">Service status</a></p>`}
-    ${quickStart()}
+    ${quickStart(listing)}
     ${sdk && typescriptClient(origin, sdk)}
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>

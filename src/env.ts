@@ -157,10 +157,19 @@ export function ingestStoreListed(env: WorkerEnv, store: string): boolean {
  * production work. Test deployments keep the shared ticket secret; Battle.net always needs its switch.
  */
 export function storeIngestEnabled(env: WorkerEnv, store: string): boolean {
+  if (!ingestGateOpen(env, store)) return false;
   if (store === "eshop") return eshopPriceIngestEnabled(env);
-  const gated = store === "battlenet" || env.KEY_ENV !== "test";
-  if (gated && !ingestStoreListed(env, store)) return false;
   return Boolean(env[`INGEST_KEY_${envSuffix(store)}`] && ingestTicketSecret(env, store));
+}
+
+/**
+ * Whether the deployment's switches open a store's ingest, ignoring credentials. A closed gate is a
+ * deliberate refusal; an open gate without its credentials is a broken deployment.
+ */
+export function ingestGateOpen(env: WorkerEnv, store: string): boolean {
+  if (store === "eshop") return env.ESHOP_PRICE_INGEST === "on";
+  const gated = store === "battlenet" || env.KEY_ENV !== "test";
+  return !gated || ingestStoreListed(env, store);
 }
 
 export function eshopPriceIngestEnabled(env: WorkerEnv): boolean {

@@ -525,6 +525,29 @@ contract, and response cache entries carry no session state. The gateway reads a
 key state from the primary when its auth cache misses. Existing writes use the original D1
 binding.
 
+### Where production D1 serves keyed reads
+
+Production logs one `d1_serve` event for at most 1 in 100 keyed replica reads
+(`src/d1-serve.ts`). The route handler's own D1 results already carry `served_by_primary`,
+`served_by_region` and `served_by_colo`, so the log adds no D1 query or write. A sampled
+request's `first()` runs as `all()` to expose that metadata. The event holds the build, route
+pattern, Worker colo, status, handler milliseconds, the first reporting round trip's serving
+location, and counts of D1 round trips and replica round trips. It carries no key, account,
+path or query. A response-cache hit makes no D1 read and logs nothing.
+
+Read a completed UTC day with Workers Observability read credentials:
+
+```
+node scripts/read-d1-serve.mjs game-data-api-production YYYY-MM-DD
+```
+
+The report groups successful sampled reads into deals, offers, games, ids and rank, then splits
+each by Cloudflare location: sample count, replica share, handler p50/p95 and the D1 regions
+that served them. `single_build` is true only when every event in the day came from one build,
+which is what to compare with the December 4 isolated table above. Those values are Worker
+handler times from production traffic, not the isolated probes' client timings, so compare the
+direction and the rank route per location rather than absolute milliseconds.
+
 ## Winter Sale paid-read load test (SALE-LOAD-READY, 2026-12-04)
 
 Cloudflare Workers Analytics reported a peak of **110 production fetches in one UTC minute**
@@ -724,3 +747,56 @@ confirmation timestamps. Require at least 15% fewer calls, no increase in writes
 rate, a measured cold gap of at most 12 hours and all six warm-up passes. Abandon the result if a
 window is incomplete or a recovery sweep runs. To stop an active pilot, use the protected deploy
 with the setting absent or `off`. The next tick restores a skipped noon sweep when it is still due.
+
+## Conditional GET hit rate (OPT-CHANGE-DETECT-HITRATE, 2026-12-05)
+
+`scripts/read-change-detect.mjs` is a read-only readout. It reads the daily confirmation records and
+the validator objects (`raw/validators/v1/<store>/`) from R2 with a read-only R2 token, and
+optionally the saved JSON of `GET /v1/prices/status?days=N`:
+
+```sh
+CF_ACCOUNT_ID=... CF_R2_TOKEN=... node scripts/read-change-detect.mjs production 2026-12-05 \
+  --sample 100 [--min-reads 20] [--status prices-status.json]
+```
+
+A confirmation holds only the first read of each scope each UTC day, and that read follows the
+24 hour forced full read, so its `notModifiedReads` under-reports. Steam shows 0 of 100 sampled
+confirmations with a 304, yet its validator objects have a median age of 10.1 h (p90 19.1 h), so
+reads kept revalidating for hours. A record from before the field existed reads as unknown, not
+zero. Migration 0048 adds a per-day `not_modified_reads` counter to `price_refresh_day`, reported as
+`notModifiedReads` next to `storeCalls` in `/v1/prices/status`. It rides the existing counter upsert,
+so it adds no D1 rows written. The share and the bytes avoided (cached body size per avoided read) are
+reported from it. Days before the deploy have no counter and stay unknown.
+
+### Dec 5 readout (production, first-read sample, 100 records per store)
+
+| Store | Confirmed units | Validators in R2 | What the store sends | 304 possible |
+| --- | ---: | --- | --- | --- |
+| ea | 2,300 | none | strong `ETag` (unquoted), `max-age=600`; ignores `If-None-Match` in every form | no, 200 every time |
+| xbox | 1,361 | none | `Cache-Control: no-store, no-cache`, no `ETag` or `Last-Modified` | no |
+| gog | 796 | none | `Cache-Control: no-cache, private`, no validators | no |
+| steam | 831 | 1,814 (`Last-Modified`), median 16 KB | `Last-Modified` on the hour | yes; sample 0 of 100 is the bias above |
+| psn | 434 | none | `ETag` but `no-store` and `Set-Cookie`; bodies 0.4-1 KB | blocked by a rule we keep, nothing to save |
+| 2game | 384 | none | `307`, `private, no-store` | no |
+| planetplay | 167 | 173 (`ETag`), median 590 KB | weak `ETag` that changes between identical-size reads (array order varies) | works on back-to-back reads; validators are rewritten at every 3 h sweep |
+
+The three stores with the most full-body reads and zero 304s are **ea, xbox and gog**. None is
+blocked by a `Vary` or `Cache-Control` rule we can honour. Xbox and GOG send no validators, and EA
+answers every conditional request with a 200. The 24 hour forced full read is not the cause for
+any of them, so no store change is made. PlanetPlay is the largest byte loss (about 590 KB per page,
+173 pages every 3 h) and cannot be fixed on our side. The Xbox `ms-documentversions` header is a
+possible change signal for a later design. Re-run the readout with a status file once the counter
+has a full UTC day.
+
+## Workers Logs and Traces volume (OBS-LOGS-TRACES-LIVE-VOLUME, 2026-12-05)
+
+Status: **WAITING-TIME**. The 24-hour production window on #168's sampling (2026-12-05 09:00 UTC
+to 2026-12-06 09:00 UTC) can be measured after 2026-12-06 09:05 UTC.
+
+The partial window 09:00 to 21:45 UTC on production gives **1.07 GB/day, 32.06 GB and $8.76 per
+30 days** at marginal rates, inside the $1.45–$13.00 range. Spans are 96% of the bytes and queue
+consumers drive most of them. One HTTP request retains about 28 KB, or $7.66 per million requests.
+Sustaining the 1,100 requests/minute planning rate for Dec 17–20 projects to about $50 and the
+2,200/minute headroom rate to about $98, 1–2% of the $5,000/month cost story. Billable Usage has no
+completed day on this setting yet, and the read-only token cannot read billing. The full readout
+and method are in [Worker observability](worker-observability.md#production-readout-under-168-partial-window).

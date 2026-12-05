@@ -1,13 +1,15 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { load } from "cheerio/slim";
 import { decodeHTML } from "entities";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { version as clientVersion } from "../packages/client/package.json";
 import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
 import worker from "../src/index";
+import { migrate } from "./helpers";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
-import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
+import { decoratePage, escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
 import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "../src/site/price-alert-example";
 
@@ -40,9 +42,11 @@ async function runSaleRecipe(fetcher: (input: string, init: RequestInit) => Prom
 
 describe("search discovery", () => {
   const production = "https://game-data-api-production.5150.workers.dev";
-  const acquisition = ["/", "/docs", "/pricing", "/docs/coverage", "/docs/mcp", "/steam-winter-sale"];
-  const fetchSite = (url: string, keyEnv: "live" | "test") =>
-    worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined }, createExecutionContext());
+  const acquisition = ["/", "/docs", "/pricing", "/docs/coverage", "/docs/mcp", "/steam-winter-sale", "/status", "/about", "/terms"];
+  // The status page answers 503 until the database has its tables.
+  beforeAll(migrate);
+  const fetchSite = (url: string, keyEnv: "live" | "test", extra: Partial<typeof env> = { PUBLIC_STATUS: "on" }) =>
+    worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined, ...extra }, createExecutionContext());
 
   it("serves a production sitemap with exactly the public acquisition canonicals", async () => {
     const sitemap = await fetchSite(`${production}/sitemap.xml`, "live");
@@ -62,10 +66,20 @@ describe("search discovery", () => {
       expect(head.match(/<link rel="canonical"[^>]+>/g)).toEqual([`<link rel="canonical" href="${url}">`]);
     }
 
-    for (const path of ["/signup", "/signup/verify", "/dashboard"]) {
+    for (const path of ["/signup", "/signup/verify", "/dashboard", "/contact", "/privacy"]) {
       const page = await fetchSite(production + path, "live");
-      expect(await page.text()).not.toContain('rel="canonical"');
+      const body = await page.text();
+      expect(body).not.toContain('rel="canonical"');
+      expect(body).not.toContain('property="og:');
     }
+  });
+
+  it("leaves /status out of the production sitemap while the status page is closed", async () => {
+    const closed = { PUBLIC_STATUS: "off" } as const;
+    const xml = await (await fetchSite(`${production}/sitemap.xml`, "live", closed)).text();
+    const urls = Array.from(xml.matchAll(/<loc>(.*?)<\/loc>/g), (match) => match[1]);
+    expect(urls).toEqual(acquisition.filter((path) => path !== "/status").map((path) => production + path));
+    expect((await fetchSite(`${production}/status`, "live", closed)).status).toBe(404);
   });
 
   it("preserves the production request reference on an unknown route", async () => {
@@ -87,11 +101,118 @@ describe("search discovery", () => {
       const page = await fetchSite(host + path, keyEnv);
       expect(page.status).toBe(200);
       expect(page.headers.get("X-Robots-Tag")).toBe("noindex");
-      expect(await page.text()).not.toContain('rel="canonical"');
+      const body = await page.text();
+      expect(body).not.toContain('rel="canonical"');
+      // A preview on a test site names that site, never production.
+      const card = load(body);
+      expect(card('meta[property="og:url"]').attr("content")).toBe(host + path);
+      expect(card('meta[property="og:image"]').attr("content")).toBe(`${host}/assets/share.png`);
+      expect(card('meta[name="twitter:image"]').attr("content")).toBe(`${host}/assets/share.png`);
+      if (host !== production) expect(body.split("</head>")[0]).not.toContain("game-data-api-production");
     }
     const sitemap = await fetchSite(`${host}/sitemap.xml`, keyEnv);
     expect(sitemap.status).toBe(404);
     expect(sitemap.headers.get("X-Robots-Tag")).toBe("noindex");
+  });
+});
+
+describe("link previews and icons", () => {
+  const production = "https://game-data-api-production.5150.workers.dev";
+  beforeAll(migrate);
+  const previewed = ["/", "/pricing", "/docs", "/steam-winter-sale", "/docs/coverage", "/docs/mcp", "/status", "/about", "/terms"];
+  const fetchProduction = (path: string) =>
+    worker.fetch(new Request(production + path), { ...env, KEY_ENV: "live", PUBLIC_STATUS: "on", CF_WEB_ANALYTICS_TOKEN: undefined }, createExecutionContext());
+
+  it.each(previewed)("gives %s a titled card with an image, its canonical URL and icons", async (path) => {
+    const response = await fetchProduction(`${path}?utm_source=card`);
+    expect(response.status).toBe(200);
+    const page = load(await response.text());
+    const meta = (selector: string) => page(selector).map((_, tag) => page(tag).attr("content")).get();
+    const title = page("title").text();
+    const description = page('meta[name="description"]').attr("content");
+    expect(title).toMatch(/Game Data API/);
+    expect(description).toBeTruthy();
+    expect(meta('meta[property="og:title"]')).toEqual([title]);
+    expect(meta('meta[name="twitter:title"]')).toEqual([title]);
+    expect(meta('meta[property="og:description"]')).toEqual([description]);
+    expect(meta('meta[name="twitter:description"]')).toEqual([description]);
+    expect(meta('meta[property="og:url"]')).toEqual([production + path]);
+    expect(page('link[rel="canonical"]').attr("href")).toBe(production + path);
+    expect(meta('meta[property="og:image"]')).toEqual([`${production}/assets/share.png`]);
+    expect(meta('meta[name="twitter:image"]')).toEqual([`${production}/assets/share.png`]);
+    expect(meta('meta[property="og:type"]')).toEqual(["website"]);
+    expect(meta('meta[property="og:site_name"]')).toEqual(["Game Data API"]);
+    expect(meta('meta[name="twitter:card"]')).toEqual(["summary_large_image"]);
+    expect(meta('meta[property="og:image:width"]')).toEqual(["1200"]);
+    expect(meta('meta[property="og:image:height"]')).toEqual(["630"]);
+    expect(meta('meta[property="og:image:alt"]')).toHaveLength(1);
+    expect(page('link[rel="icon"]').map((_, tag) => page(tag).attr("href")).get()).toEqual(["/favicon.svg", "/favicon.ico"]);
+    // Every tag sits in the head and nothing points off this origin except the production URLs above.
+    expect(page('head meta[property^="og:"]').length).toBe(page('meta[property^="og:"]').length);
+  });
+
+  it("keeps the CSP and cache headers of the pages unchanged", async () => {
+    const csp = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    for (const path of previewed) {
+      const response = await fetchProduction(path);
+      expect(response.headers.get("Content-Security-Policy")).toBe(csp);
+      expect(response.headers.get("Cache-Control")).toBe(path === "/status" ? "no-store" : "public, max-age=300");
+      expect(response.headers.has("X-Robots-Tag")).toBe(false);
+    }
+  });
+
+  it("serves the favicon from the Worker", async () => {
+    const svg = await fetchProduction("/favicon.svg");
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get("Content-Type")).toBe("image/svg+xml");
+    expect(svg.headers.get("Cache-Control")).toBe("public, max-age=86400");
+    expect(svg.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(await svg.text()).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 32 32">/);
+
+    const ico = await fetchProduction("/favicon.ico");
+    expect(ico.status).toBe(200);
+    expect(ico.headers.get("Content-Type")).toBe("image/x-icon");
+    expect(ico.headers.get("Cache-Control")).toBe("public, max-age=86400");
+    expect(ico.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    const bytes = new DataView(await ico.arrayBuffer());
+    expect([bytes.getUint16(0, true), bytes.getUint16(2, true), bytes.getUint16(4, true)]).toEqual([0, 1, 3]);
+  });
+
+  it("serves one static share image at the size the cards declare", async () => {
+    const response = await fetchProduction("/assets/share.png");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("image/png");
+    expect(response.headers.get("Cache-Control")).toBe("public, max-age=86400");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    const bytes = new DataView(await response.arrayBuffer());
+    expect(bytes.getUint32(0)).toBe(0x89504e47);
+    expect([bytes.getUint32(16), bytes.getUint32(20)]).toEqual([1200, 630]);
+    expect(bytes.byteLength).toBeLessThan(100_000);
+  });
+
+  it("keeps icons and the share image out of indexing on a test site", async () => {
+    for (const path of ["/favicon.svg", "/favicon.ico", "/assets/share.png"]) {
+      const response = await worker.fetch(new Request(`https://game-data-api-staging.5150.workers.dev${path}`), { ...env, KEY_ENV: "test" }, createExecutionContext());
+      expect(response.status).toBe(200);
+      expect(response.headers.get("X-Robots-Tag")).toBe("noindex");
+    }
+  });
+
+  it("copies the page's title and description once, without double escaping", async () => {
+    const source = new Response('<!doctype html><html><head><title>Tom &amp; Jerry · &lt;Game&gt;</title><meta name="description" content="Say &quot;hi&quot; &amp; it&#39;s fine"></head><body></body></html>', {
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+    const decorated = decoratePage(source, "request", undefined, false, undefined, { url: "https://example.test/a", image: "https://example.test/share.png" });
+    const page = load(await decorated.text());
+    expect(page('meta[property="og:title"]').attr("content")).toBe("Tom & Jerry · <Game>");
+    expect(page('meta[property="og:description"]').attr("content")).toBe('Say "hi" & it\'s fine');
+    expect(page('link[rel="canonical"]')).toHaveLength(0);
+  });
+
+  it("falls back to the site description for a page without one", async () => {
+    const source = new Response("<!doctype html><html><head><title>Plain</title></head><body></body></html>", { headers: { "Content-Type": "text/html" } });
+    const page = load(await decoratePage(source, "request", undefined, false, undefined, { url: "https://example.test/", image: "https://example.test/share.png" }).text());
+    expect(page('meta[property="og:description"]').attr("content")).toMatch(/^Official-store game prices/);
   });
 });
 
@@ -291,7 +412,8 @@ describe("public site pages", () => {
     const body = await (await get("/")).text();
     expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
     expect(body).toContain(`${origin}/v1/games/external/steam/1245620`);
-    expect(body).not.toMatch(/summary|genres|cover_url/);
+    // The head names the card type "summary_large_image"; the page itself has no catalog fields.
+    expect(body.split("</head>")[1]).not.toMatch(/summary|genres|cover_url/);
   });
 
   it("prices every public plan from the plan catalog and hides the internal plan", async () => {
@@ -441,7 +563,7 @@ describe("docs page", () => {
     ]);
   });
 
-  it("renders quickstarts in all three languages for every customer OpenAPI operation", async () => {
+  it("renders curl, TypeScript and both Python quickstarts for every customer OpenAPI operation", async () => {
     const response = await get("/docs");
     const body = await response.text();
     expect(body).toContain("<h2 id=\"quick-start\">Quick start</h2>");
@@ -454,6 +576,8 @@ describe("docs page", () => {
       expect(section).toContain("curl --fail-with-body");
       expect(section).toContain("await fetch(");
       expect(section).toContain("response = requests.");
+      expect(section).toContain("urlopen(request, timeout=");
+      expect(section).toContain('&quot;User-Agent&quot;: &quot;my-game-app/1.0&quot;');
       if (section.startsWith(' id="get-v1-charts-chart">')) {
         expect(section).toContain("<code>410</code>");
         expect(section).toContain("Use GET /v1/games/{id}/rank and read data.charts");
@@ -475,6 +599,8 @@ describe("docs page", () => {
     expect(body).toContain('<h3 id="authentication">Authentication</h3>');
     expect(body).toContain('id="error-quota_exceeded"');
     expect(body).toContain('id="error-chart_list_retired"');
+    expect(body).toContain('<h3 id="troubleshooting-1010">');
+    expect(body).toContain('href="#troubleshooting-1010"');
     expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');
     expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
     expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');

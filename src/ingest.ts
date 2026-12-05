@@ -1,5 +1,5 @@
 import { claimRating, collectionRequest, saveRating } from "./age-ratings/repository";
-import { battleNetIngestEnabled, eshopPriceIngestEnabled, ingestTicketSecret, stagingPriceSample, storeIngestEnabled, type WorkerEnv } from "./env";
+import { ingestGateOpen, ingestTicketSecret, stagingPriceSample, storeIngestEnabled, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { ADAPTERS, adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
@@ -521,18 +521,23 @@ export async function handleIngest(
   if (!snapshotCollector && (adapter === null || (adapter.fetchStep !== "home_proxy" && store !== "eshop"))) {
     return fail(404, "not_found", "No collector ingest for this store");
   }
-  if (store === "battlenet" && !battleNetIngestEnabled(env)) {
-    return fail(503, "ingest_disabled", "Battle.net ingest is disabled");
+  // A deliberately closed gate is a client-side refusal (403), so probes and default-off
+  // collectors never count as server errors. A gate that is open but missing its credentials
+  // is a broken deployment and stays a 503.
+  if (!snapshotCollector && !ingestGateOpen(env, store)) {
+    return fail(403, "ingest_disabled", "Ingest is not enabled for this store");
   }
-  if (store === "eshop" && !eshopPriceIngestEnabled(env)) {
-    return fail(503, "ingest_disabled", "eShop price ingest is disabled");
+  if (saleCalendar && env.SALE_CALENDAR !== "on") {
+    return fail(403, "ingest_disabled", "Sale calendar ingest is disabled");
   }
   if (!snapshotCollector && !storeIngestEnabled(env, store)) {
     return fail(503, "ingest_disabled", "Ingest is not configured");
   }
   const key = env[`INGEST_KEY_${store.toUpperCase().replaceAll("-", "_")}`];
   const ticketSecret = ingestTicketSecret(env, store);
-  if (!key || (!snapshotCollector && !ticketSecret) || (saleCalendar && env.SALE_CALENDAR !== "on")) {
+  // Snapshot collectors have no switch and optional keys: an unprovisioned key is their closed gate.
+  if (!key && snapshotCollector) return fail(403, "ingest_disabled", "Ingest is not enabled for this collector");
+  if (!key || (!snapshotCollector && !ticketSecret)) {
     return fail(503, "ingest_disabled", "Ingest is not configured");
   }
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
@@ -601,7 +606,7 @@ export async function handleIngest(
   // Shared staging hands every collector its canary only, so canary gates keep evaluating while
   // sweeps (and pages issued before cutover) stay off the home line.
   if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now, sample !== undefined);
-  if (sample && body?.type === "page") return fail(503, "ingest_disabled", "Collector sweeps are paused on shared staging");
+  if (sample && body?.type === "page") return fail(403, "ingest_disabled", "Collector sweeps are paused on shared staging");
   if (body?.type === "usage") {
     if (!(await recordHomeLineUsage(env.DATA, store, body, now))) {
       return fail(400, "bad_body", "Invalid home-line usage report");
