@@ -1,9 +1,9 @@
 import { CURRENCY_EXPONENT } from "../../prices/money";
 import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
 import { isRecord, parseJson } from "../shared";
-import { MAX_PAGES, NUUVEM_PRODUCT_ID, PLATFORMS, batchOf, isSlug, listingEntry, locale, nextBatch, type Listing, type SweepKind } from "./plan";
+import { NUUVEM_PRODUCT_ID, campaignEntries, homeEntry, isSlug, sellersEntry } from "./plan";
 
-/** A listing page holds 20 cards; more is not a store listing page. */
+/** The best-seller widget normally holds 12 cards and campaigns hold four. */
 const MAX_CARDS = 60;
 /** Product types that are not games: store credit and gift cards. */
 const NOT_GAMES = /\b(?:gift ?card|coins?|subscription)\b/i;
@@ -13,8 +13,6 @@ const NOT_GAMES = /\b(?:gift ?card|coins?|subscription)\b/i;
  */
 const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Pack|Upgrade|Add-?On)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection|Trilogy|Anthology|Double Pack|Triple Pack)\b|^Complete\b/i;
-/** A full sweep's publisher list is no smaller than this (637 in Brazil on 2026-12-03). */
-export const MIN_PUBLISHERS = 100;
 
 const ENTITIES: Readonly<Record<string, string>> = { "&quot;": '"', "&amp;": "&", "&lt;": "<", "&gt;": ">", "&#39;": "'" };
 const unescape = (text: string) => text.replace(/&(?:quot|amp|lt|gt|#39);/g, (entity) => ENTITIES[entity]);
@@ -81,15 +79,15 @@ export function parseCards(html: string, region: Region): ParseResult & { cards:
   if (cards.length > MAX_CARDS) throw new FetchFailure(`nuuvem page with ${cards.length} cards`, true);
   const offers = new Map<string, Offer>();
   const rejected: ParseResult["rejected"] = [];
-  cards.forEach((card, index) => {
+  cards.forEach((card) => {
     const productId = card[2];
     if (!NUUVEM_PRODUCT_ID.test(productId)) {
       // A fixed placeholder: the store's text never reaches the logs.
       rejected.push({ productId: "?", reason: "bad_id" });
       return;
     }
-    const end = index + 1 < cards.length ? cards[index + 1].index : html.length;
-    const parsed = parseCard(card[1], productId, html.slice(card.index, Math.min(end, card.index + 40_000)), region);
+    const end = html.indexOf("</article>", card.index);
+    const parsed = parseCard(card[1], productId, end === -1 ? "" : html.slice(card.index, Math.min(end, card.index + 40_000)), region);
     if (parsed === null) return;
     if ("reason" in parsed) rejected.push(parsed);
     else if (!offers.has(parsed.productId)) offers.set(parsed.productId, parsed);
@@ -97,81 +95,27 @@ export function parseCards(html: string, region: Region): ParseResult & { cards:
   return { offers: [...offers.values()], rejected, cards: cards.length };
 }
 
-/**
- * The listing's own pager (`data-pager`): the page it answered and the listing's page count. A
- * page without it, or answering another page (a redirect to page 1), is not the page asked for.
- */
-export function pager(html: string, page: number): { totalPages: number; totalCount: number } {
-  const value = attribute(html, "data-pager");
-  const current = value?.current_page;
-  const totalPages = value?.total_pages;
-  const totalCount = value?.total_count;
-  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000;
-  if (!count(current) || !count(totalPages) || !count(totalCount)) throw new FetchFailure("nuuvem page without its pager", true);
-  if (current !== page) throw new FetchFailure(`nuuvem page ${page} answered as another page`, true);
-  return { totalPages, totalCount };
-}
-
-/** The publisher filter's values, in the store's order. */
-export function publishers(html: string): string[] {
-  const found = [...html.matchAll(/<input type="radio" name="publishers" id="[^"]*" value="([^"]{1,200})"/g)].map((match) => match[1]);
-  return [...new Set(found)].filter(isSlug);
-}
-
-/** Further pages 2..last of a listing, within robots.txt's 30. */
-function pagesOf(region: Region, sweep: SweepKind, listing: Listing, last: number): PlanEntry[] {
-  return Array.from({ length: Math.min(last, MAX_PAGES) - 1 }, (_, index) => listingEntry(region, sweep, listing, index + 2));
-}
-
-/** The store's page size. */
-const PAGE_SIZE = 20;
-
-/**
- * Reads one listing page. Page 1 of a publisher or promo listing plans the rest of it; each read
- * of the catalog's page 1 (whose own pages the publishers cover) plans one batch of publishers
- * and the next batch of its chain. A publisher past 30 pages is split by platform once; past that its tail is
- * an anomaly.
- */
-export function parseListingPage(html: string, region: Region, sweep: SweepKind, listing: Listing, page: number, entry: PlanEntry): ListingParse & { next: PlanEntry[] } {
-  if (!html.includes(`/${locale(region)}/`)) throw new FetchFailure("nuuvem page without the region's store links", true);
-  const { totalPages, totalCount } = pager(html, page);
-  if (totalPages !== Math.ceil(totalCount / PAGE_SIZE)) throw new FetchFailure("nuuvem pager with a page count that does not match its product count", true);
-  const { cards, ...parsed } = parseCards(html, region);
-  // The pager and the cards must agree: a page inside the listing holds cards (none is a block or
-  // a broken render), a page past its end holds none (the listing shrank mid-sweep: empty by
-  // right). The promo listing is never empty.
-  if (page > totalPages) {
-    if (cards > 0) throw new FetchFailure(`nuuvem ${listing.kind} page ${page} with products past the listing's end`, true);
-    // Only a publisher may have nothing (in a region, or left after a shrink): the catalog and the
-    // promo listing never do.
-    if (listing.kind !== "publisher") throw new FetchFailure(`nuuvem ${listing.kind} listing without products`, true);
-    return { offers: [], rejected: [], next: [], confirmedEmpty: true };
-  }
-  if (cards === 0) throw new FetchFailure(`nuuvem ${listing.kind} page ${page} without products`, true);
-  if (cards > Math.min(PAGE_SIZE, totalCount - PAGE_SIZE * (page - 1))) {
-    throw new FetchFailure(`nuuvem ${listing.kind} page ${page} with more products than its pager counts`, true);
-  }
-  if (page !== 1) return { ...parsed, next: [] };
-  const last = totalPages;
-  const next: PlanEntry[] = [];
-  if (listing.kind === "promo") {
-    // HOT reads the first 30 pages of what is on sale; the full sweep covers the rest.
-    next.push(...pagesOf(region, sweep, listing, last));
-  } else if (listing.kind === "publisher") {
-    if (listing.platform === undefined && last > MAX_PAGES) {
-      next.push(...PLATFORMS.map((platform) => listingEntry(region, sweep, { ...listing, platform }, 1)));
-    } else {
-      if (last > MAX_PAGES) parsed.rejected.push({ productId: entry.key, reason: `over_cap_${last - MAX_PAGES}_pages_unreachable` });
-      next.push(...pagesOf(region, sweep, listing, last));
+/** Fastly can still serve cards after their stated end. Leave those offers unconfirmed. */
+export function parseNuuvemListing(body: string, region: Region, entry: PlanEntry, fetchedAt = Date.now()): ListingParse {
+  if (entry.key === homeEntry(region).key) {
+    if (!body.includes(`data-nuuvem-lazy-load-url="${sellersEntry(region).url}"`)) {
+      throw new FetchFailure("nuuvem homepage without its regional widgets", true);
     }
-  } else if (listing.kind === "index" && sweep === "full") {
-    // The catalog's filter is the one list of publishers; a thin one would leave publishers out.
-    const all = publishers(html);
-    if (all.length < MIN_PUBLISHERS) throw new FetchFailure(`nuuvem catalog with only ${all.length} publishers`, true);
-    const batch = listing.batch ?? 0;
-    next.push(...all.filter((slug) => batchOf(slug) === batch).map((publisher) => listingEntry(region, sweep, { kind: "publisher", publisher }, 1)));
-    const following = nextBatch(batch);
-    if (following !== null) next.push(listingEntry(region, sweep, { kind: "index", batch: following }, 1));
+    return { offers: [], rejected: [], next: campaignEntries(body, region), confirmedEmpty: true };
   }
-  return { ...parsed, next };
+
+  const sellers = entry.key === sellersEntry(region).key;
+  if (!sellers && body.trim() === "") return { offers: [], rejected: [], confirmedEmpty: true };
+  // A retired campaign may return a different highlight, including a non-product banner.
+  const widget = sellers
+    ? /^\s*<section id="home-products-best-sellers"(?=[\s>])/
+    : /^\s*<section id="(?:campaign|banner)-[0-9a-f]{24}"(?=[\s>])/;
+  if (!widget.test(body)) throw new FetchFailure("nuuvem response without its widget", true);
+
+  const { cards, offers, rejected } = parseCards(body, region);
+  if (cards === 0 && (sellers || body.trimStart().startsWith('<section id="campaign-'))) {
+    throw new FetchFailure("nuuvem product widget without cards", true);
+  }
+  const current = offers.filter((offer) => offer.status !== "priced" || offer.saleEndsAt == null || offer.saleEndsAt > fetchedAt);
+  return { offers: current, rejected, confirmedEmpty: current.length === 0 ? true : undefined };
 }

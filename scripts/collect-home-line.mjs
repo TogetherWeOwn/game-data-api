@@ -28,7 +28,6 @@ const READ_HOSTS = {
   humble: ["www.humblebundle.com"],
   allyouplay: ["allyouplay.com"],
   dreamgame: ["www.dreamgame.com"],
-  nuuvem: ["www.nuuvem.com"],
   newegg: ["www.newegg.com"],
   macgamestore: ["www.macgamestore.com"],
   wingamestore: ["www.wingamestore.com"],
@@ -53,7 +52,6 @@ const HOME_LINE_HOSTS = {
   humble: ["www.humblebundle.com"],
   allyouplay: ["allyouplay.com"],
   dreamgame: ["www.dreamgame.com"],
-  nuuvem: ["www.nuuvem.com"],
   newegg: ["www.newegg.com"],
   macgamestore: ["www.macgamestore.com"],
   wingamestore: ["www.wingamestore.com"],
@@ -67,7 +65,7 @@ const HOME_LINE_HOSTS = {
 /** page-read caller per store (the job names on the owner's queue). */
 const CALLER_JOB = {
   epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
-  dreamgame: "PRICE-DREAMGAME", nuuvem: "PRICE-NUUVEM", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
+  dreamgame: "PRICE-DREAMGAME", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
   wingamestore: "PRICE-WINGAMESTORE", gamersgate: "PRICE-GAMERSGATE", gamebillet: "PRICE-GAMEBILLET",
   gamesporium: "PRICE-GAMESPORIUM", fireflower: "PRICE-FIREFLOWER", playsum: "PRICE-PLAYSUM",
   rockstar: "PRICE-ROCKSTAR", zapagames: "PRICE-ZAPAGAMES",
