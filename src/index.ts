@@ -9,6 +9,7 @@ import { recoverNewsWebhooks } from "./news-webhooks/outbox";
 import { escalateTakedowns } from "./news/takedowns";
 import { escalatePublisherTakedowns } from "./news/publisher-takedowns";
 import { scheduleGlobal } from "./global/schedule";
+import { isHalfHourSample, observeSaleWindows } from "./prices/observed-sale";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { scheduleStagingPrices } from "./prices/staging";
@@ -32,8 +33,14 @@ export const router = new Router(routes);
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
   const started = performance.now();
   const sample = stagingPriceSample(env);
+  // Sampled before prices are scheduled, so a window that opens now sets this hour's canary cadence.
+  const saleWindows = observeSaleWindows(env.DB, scheduledTime);
   const jobs = [
-    ["prices", () => sample ? scheduleStagingPrices(env, sample, scheduledTime) : runScheduler(env, scheduledTime)],
+    ["sale_windows", () => saleWindows],
+    ["prices", async () => {
+      await saleWindows.catch(() => undefined);
+      return sample ? scheduleStagingPrices(env, sample, scheduledTime) : runScheduler(env, scheduledTime);
+    }],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
     ["news_takedowns", () => Promise.all([escalateTakedowns(env.DB, scheduledTime), escalatePublisherTakedowns(env.DB, scheduledTime)])],
@@ -51,11 +58,12 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
   ] as const;
   const timings = await Promise.all(jobs.map(async ([name, run]) => {
     const jobStarted = performance.now();
-    let usage: Awaited<ReturnType<typeof snapshotMappingStatus | typeof snapshotPriceFreshness>> | undefined;
+    let usage: Awaited<ReturnType<typeof snapshotMappingStatus | typeof snapshotPriceFreshness | typeof observeSaleWindows>> | undefined;
     let outcome: "fulfilled" | "rejected" = "fulfilled";
     try {
       if (name === "mapping_status") usage = await run();
       else if (name === "price_freshness") usage = await run();
+      else if (name === "sale_windows") usage = await run();
       else await run();
     } catch {
       // Exception text can carry fragments of stored or upstream data.
@@ -84,8 +92,15 @@ export default {
       const jobs = [
         ["news", scheduleNews(env, controller.scheduledTime)],
         ["news_webhooks", recoverNewsWebhooks(env, controller.scheduledTime)],
+        ...(isHalfHourSample(controller.scheduledTime)
+          ? [["sale_windows", observeSaleWindows(env.DB, controller.scheduledTime, { confirmOnly: true })]] as const : []),
       ] as const;
       const outcomes = await Promise.allSettled(jobs.map(([, result]) => result));
+      const saleWindows = jobs.findIndex(([name]) => name === "sale_windows");
+      const observed = outcomes[saleWindows];
+      if (observed?.status === "fulfilled") {
+        console.log({ event: "sale_windows_confirm", scheduled_time: controller.scheduledTime, ...observed.value });
+      }
       const failed = jobs.filter((_, index) => outcomes[index].status === "rejected").map(([name]) => name);
       if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
     } else {

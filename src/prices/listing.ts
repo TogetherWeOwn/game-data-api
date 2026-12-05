@@ -25,6 +25,7 @@ import {
   type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
+import { isObservedSaleOpen } from "./observed-sale";
 import { isStoreSaleActive } from "./sale-calendar";
 import {
   FetchFailure,
@@ -1096,8 +1097,8 @@ export interface DueListingWork {
 }
 
 /**
- * The canary runs hourly during a store-wide sale or while its gate is closed, and every 6 h
- * otherwise. Once the canary gate is open, listing stores run a full sweep every `sweepEveryMs`
+ * The canary runs hourly during a store-wide sale (the Steamworks calendar or an observed window,
+ * src/prices/observed-sale.ts) or while its gate is closed, and every 6 h otherwise. Once the canary gate is open, listing stores run a full sweep every `sweepEveryMs`
  * and stores with HOT hooks run a HOT sweep every `hotSweepEveryMs`. Each job is handed out
  * once per period (job_lease), whoever asks.
  */
@@ -1108,7 +1109,8 @@ export async function dueListingWork(
   if (adapter.canary !== undefined) {
     const gateOpen = await canaryGateOpen(env.DB, adapter);
     const pilotWarmup = adapter.store === "gog" && gogPilotWarmupDay(env.GOG_US_HOT_PILOT_DAY, now) !== null;
-    const saleActive = gateOpen && await isStoreSaleActive(env.DB, adapter.store, now);
+    const saleActive = gateOpen && (
+      await isStoreSaleActive(env.DB, adapter.store, now) || await isObservedSaleOpen(env.DB, adapter.store));
     const everyMs = canaryCadenceMs(gateOpen, pilotWarmup || saleActive);
     const lease = `canary:${adapter.store}:${everyMs}:${Math.floor(now / everyMs)}`;
     work.canary = await acquireLease(env.DB, lease, now, everyMs);
