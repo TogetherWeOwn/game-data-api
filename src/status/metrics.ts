@@ -5,8 +5,10 @@ import { customerOperations } from "../site/docs";
 const KEY = "status/endpoints-v1.json";
 const HOUR = 60 * 60 * 1000;
 const PATH = "$workers.event.path";
+const METHOD = "$workers.event.request.method";
 const STATUS = "$workers.event.response.status";
 const OUTCOME = "$workers.outcome";
+const MAX_ACTIVE_QUERIES = 4;
 
 interface EndpointMetrics {
   method: string;
@@ -48,19 +50,25 @@ function routeFilters(operation: { method: string; path: string }, routes: Route
     segment.startsWith("{") ? "[^/]+" : segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   ).join("/");
   return [
-    filter("$workers.event.request.method", "eq", operation.method),
+    filter(METHOD, "eq", operation.method),
     filter(PATH, "regex", `^${regex}$`),
     ...exclusions.map((path) => filter(PATH, "neq", path)),
   ];
 }
 
+interface Aggregate {
+  value: number;
+  count: number;
+  groups?: { key: string; value: unknown }[];
+}
+
 interface Calculation {
   alias: string;
-  aggregates: { value: number; count: number }[];
+  aggregates: Aggregate[];
 }
 
 async function query(config: { account: string; token: string }, timeframe: { from: number; to: number },
-  filters: object[], latency: boolean, deadline: number, fetcher: typeof fetch) {
+  filters: object[], latency: boolean, deadline: number, fetcher: typeof fetch, groupLimit?: number) {
   const calculations = [
     { operator: "count", alias: "requests" },
     ...(latency ? [{ operator: "p95", alias: "latency", key: "$workers.wallTimeMs", keyType: "number" }] : []),
@@ -72,8 +80,9 @@ async function query(config: { account: string; token: string }, timeframe: { fr
     return fetcher(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ queryId: "gda-public-status", dry: true, view: "calculations", chartType: "aggregate",
-        limit: 1, timeframe, parameters: { filters, calculations } }),
+      body: JSON.stringify({ queryId: "gda-public-status", dry: true, view: "calculations", chartType: "aggregate", ignoreSeries: true,
+        limit: groupLimit ?? 1, timeframe,
+        parameters: { filters, calculations, groupBys: groupLimit ? [{ value: PATH, type: "string" }] : undefined } }),
       signal: AbortSignal.timeout(Math.min(10_000, remaining)),
     });
   };
@@ -90,9 +99,13 @@ async function query(config: { account: string; token: string }, timeframe: { fr
   const rows = body.result?.calculations;
   if (!body.success || !rows) throw new Error("Status log query failed");
   return calculations.map(({ alias }) => {
-    const result = rows.find((row) => row.alias === alias)?.aggregates[0];
-    if (!result || !Number.isFinite(result.value) || result.value < 0) throw new Error("Invalid status log aggregate");
-    return result;
+    const aggregates = rows.find((row) => row.alias === alias)?.aggregates;
+    const results = groupLimit ? aggregates : aggregates?.slice(0, 1);
+    if (!results || (!groupLimit && results.length === 0) ||
+      results.some((result) => !result || !Number.isFinite(result.value) || result.value < 0)) {
+      throw new Error("Invalid status log aggregate");
+    }
+    return results;
   });
 }
 
@@ -113,29 +126,75 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     filter("$workers.eventType", "eq", "fetch"),
   ];
   const successful = [filter(STATUS, "gte", 200), filter(STATUS, "lt", 400), filter(OUTCOME, "eq", "ok")];
-  const failed = [
+  const unsuccessful = [
     { kind: "group", filterCombination: "or", filters: [filter(STATUS, "gte", 500), filter(OUTCOME, "neq", "ok")] },
     filter(OUTCOME, "neq", "canceled"),
     filter(OUTCOME, "neq", "responseStreamDisconnected"),
   ];
   const operations = statusOperations();
-  const endpoints: EndpointMetrics[] = [];
-  for (let i = 0; i < operations.length; i += 2) {
-    const batch = await Promise.all(operations.slice(i, i + 2).map(async (operation) => {
-      const filters = [...base, ...routeFilters(operation, routes)];
-      const [[ok, latency], [errors]] = await Promise.all([
-        query(config, timeframe, [...filters, ...successful], true, deadline, fetcher),
-        query(config, timeframe, [...filters, ...failed], false, deadline, fetcher),
-      ]);
-      const requests = ok.value + errors.value;
-      return {
-        ...operation,
-        uptime_pct: requests > 0 ? 100 * ok.value / requests : null,
-        p95_latency_ms: latency.count > 0 ? latency.value : null,
-      };
-    }));
-    endpoints.push(...batch);
+  const successes: { count: number; latency: Aggregate }[] = [];
+  const failures: number[] = [];
+  const queries: (() => Promise<void>)[] = [];
+  const fixedRoutes = new Map<string, { path: string; index: number }[]>();
+  const read = (filters: object[], latency: boolean, groupLimit?: number) =>
+    query(config, timeframe, [...base, ...filters], latency, deadline, fetcher, groupLimit);
+  for (const [index, operation] of operations.entries()) {
+    const filters = routeFilters(operation, routes);
+    queries.push(async () => {
+      const [[ok], [latency]] = await read([...filters, ...successful], true);
+      successes[index] = { count: ok.value, latency };
+    });
+    // Keep variable paths, exclusions and paths with set delimiters on individual queries.
+    if (operation.path.includes("{") || operation.path.includes(",") || filters.length > 2) {
+      queries.push(async () => {
+        const [[errors]] = await read([...filters, ...unsuccessful], false);
+        failures[index] = errors.value;
+      });
+    } else {
+      const group = fixedRoutes.get(operation.method) ?? [];
+      group.push({ path: operation.path, index });
+      fixedRoutes.set(operation.method, group);
+    }
   }
+  for (const [method, group] of fixedRoutes) {
+    // Each possible group has one literal path. Missing groups counted zero requests.
+    const indexes = new Map(group.map(({ path, index }) => [path, index]));
+    const paths = group.map(({ path }) => path).join(",");
+    queries.push(async () => {
+      const [counts] = await read([filter(METHOD, "eq", method), filter(PATH, "in", paths), ...unsuccessful], false, group.length);
+      const seen = new Set<number>();
+      for (const { groups, value } of counts) {
+        const path = groups?.find(({ key }) => key === PATH)?.value;
+        const index = typeof path === "string" ? indexes.get(path) : undefined;
+        if (index === undefined || seen.has(index)) throw new Error("Invalid grouped status log aggregate");
+        seen.add(index);
+        failures[index] = value;
+      }
+      for (const { index } of group) failures[index] ??= 0;
+    });
+  }
+  let next = 0;
+  let failed = false;
+  // Refill each slot independently. A query keeps its slot through Retry-After.
+  await Promise.all(Array.from({ length: MAX_ACTIVE_QUERIES }, async () => {
+    try {
+      while (!failed && next < queries.length) {
+        await queries[next++]();
+      }
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+  }));
+  const endpoints: EndpointMetrics[] = operations.map((operation, i) => {
+    const { count, latency } = successes[i];
+    const requests = count + failures[i];
+    return {
+      ...operation,
+      uptime_pct: requests > 0 ? 100 * count / requests : null,
+      p95_latency_ms: latency.count > 0 ? latency.value : null,
+    };
+  });
   const payload = JSON.stringify({ start, end, endpoints } satisfies Snapshot);
   const put = (object: R2Object | null) => env.DATA.put(KEY, payload, {
     customMetadata: { end: String(end) },

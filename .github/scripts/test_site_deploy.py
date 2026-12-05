@@ -115,6 +115,7 @@ def worker_config(key, commit, bundle, resources):
             "BUILD_COMMIT": commit,
             "KEY_ENV": "test",
             "BILLING": "off",
+            **({"NEWS_WEBHOOKS": "on", "NEWS_PAID_READ": "on"} if os.environ.get("NEWS_WEBHOOK_PROOF") == "true" else {}),
             "SIGNUP_DELIVERY": "response",
             "METERING_DATASET": "",
         },
