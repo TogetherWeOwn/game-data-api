@@ -10,6 +10,7 @@ import { availabilityRoutes } from "./availability/routes";
 import { catalogRoutes } from "./catalog/routes";
 import { subscriptionRoutes } from "./subscriptions/routes";
 import { subscriptionHealth } from "./subscriptions/refresh";
+import { requirementsRoute } from "./requirements/route";
 import { globalRoutes } from "./global/routes";
 import {
   accountView,
@@ -140,6 +141,7 @@ function plansView() {
     priceHistoryDays: plan.priceHistoryDays,
     historicalLows: plan.entitlements.includes("historical_lows"),
     regionalAvailability: plan.entitlements.includes("regional_availability"),
+    systemRequirements: plan.entitlements.includes("system_requirements"),
   }));
 }
 
@@ -662,6 +664,7 @@ export const routes: Route[] = [
   ...catalogRoutes,
   ...subscriptionRoutes,
   ...availabilityRoutes,
+  requirementsRoute,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,
