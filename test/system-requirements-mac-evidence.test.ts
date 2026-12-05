@@ -61,10 +61,14 @@ describe("Cyberpunk 2077 macOS requirements evidence", () => {
     expect(shared).toStrictEqual({
       os: { family: "macOS", version: "15.5", or_later: true },
       storage: {
-        "apple-app-store": { amount: 159, unit: "GB", medium: "SSD" },
+        "apple-app-store": { amount: 159, unit: "GB", medium: "SSD", includes_all_voiceovers: true },
         epic: { amount: 92, unit: "GB", medium: "SSD" },
         gog: { amount: 92, unit: "GB", medium: "SSD" },
         steam: { amount: 92, unit: "GB", medium: "SSD" },
+      },
+      installation_space: {
+        allow_additional_space: true,
+        varies_by: ["files", "storefront", "install_or_update"],
       },
     });
     expect(profiles).toStrictEqual([
