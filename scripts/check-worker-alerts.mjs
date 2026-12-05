@@ -5,26 +5,37 @@ import { promisify } from "node:util";
 
 const account = "209cf7dd678adfb683947dd7874d05af";
 const queues = {
-  staging: "91a0d927004a4d5ba13ebc5f2bc2d384",
-  production: "57914cb544d740719f094f6f9ae9d660",
+  staging: {
+    refresh: "91a0d927004a4d5ba13ebc5f2bc2d384",
+    saleDelivery: "8bc452e87f614a6184aa090769ebcbae",
+    saleDeadLetter: "acbf6d65f63c49aca594fe5f85f4f9b4",
+  },
+  production: {
+    refresh: "57914cb544d740719f094f6f9ae9d660",
+    saleDelivery: "8e86063a0b99487b8035f7b53d4e3d98",
+    saleDeadLetter: "1d9817f7210d438cbe5166c0d2550b9c",
+  },
 };
 const minute = 60_000;
 const poll = 5 * minute;
 const metricsWindow = 15 * minute;
 const backlogBuckets = metricsWindow / poll;
-const cronLookback = 3 * 60 * minute;
+const incidentLookback = 3 * 60 * minute;
+const deadLetterBuckets = incidentLookback / poll;
 const fetchSample = 30;
 const minErrors = 5;
 const errorRate = 0.02;
 const latencyUs = 1_000_000;
 const backlogMessages = 3_500;
 const lagMs = 35 * minute;
+const saleLagMs = 10 * minute;
 const failuresBeforeAlert = 3;
 const deliver = promisify(execFile);
 
 const query = `
-query WorkerAlerts($account: String!, $script: String!, $queue: String!, $start: Time!,
-                   $end: Time!, $cronStart: Time!) {
+query WorkerAlerts($account: String!, $script: String!, $queue: String!,
+                   $saleDelivery: String!, $saleDeadLetter: String!,
+                   $start: Time!, $end: Time!, $incidentStart: Time!) {
   viewer { accounts(filter: {accountTag: $account}) {
     fetch: workersInvocationsAdaptive(limit: 1, filter: {
       scriptName: $script, eventType: "fetch", isPreview: 0, datetime_geq: $start, datetime_lt: $end
@@ -40,9 +51,18 @@ query WorkerAlerts($account: String!, $script: String!, $queue: String!, $start:
     lag: queueMessageOperationsAdaptiveGroups(limit: 1, filter: {
       queueId: $queue, actionType: "ReadMessage", datetime_geq: $start, datetime_lt: $end
     }) { avg { lagTime } }
+    saleBacklog: queueBacklogAdaptiveGroups(limit: ${backlogBuckets}, filter: {
+      queueId: $saleDelivery, datetime_geq: $start, datetime_lt: $end
+    }) { dimensions { datetimeFiveMinutes } avg { messages } }
+    saleLag: queueMessageOperationsAdaptiveGroups(limit: 1, filter: {
+      queueId: $saleDelivery, actionType: "ReadMessage", datetime_geq: $start, datetime_lt: $end
+    }) { avg { lagTime } }
+    saleDeadLetters: queueMessageOperationsAdaptiveGroups(limit: ${deadLetterBuckets}, filter: {
+      queueId: $saleDeadLetter, actionType: "WriteMessage", datetime_geq: $incidentStart, datetime_lt: $end
+    }) { dimensions { datetimeFiveMinutes } sum { billableOperations } }
     cron: workersInvocationsAdaptive(limit: 120, filter: {
       scriptName: $script, eventType: "cron", status_neq: "success", isPreview: 0,
-      datetime_geq: $cronStart, datetime_lt: $end
+      datetime_geq: $incidentStart, datetime_lt: $end
     }) { dimensions { datetimeMinute } }
   } }
 }`;
@@ -73,8 +93,23 @@ function backlogSamples(rows, end) {
   return samples;
 }
 
+function deadLetterSamples(rows, end) {
+  if (!Array.isArray(rows) || rows.length > deadLetterBuckets) throw new Error("Missing Cloudflare dead-letter result");
+  const seen = new Set();
+  return rows.map((row) => {
+    const time = Date.parse(row?.dimensions?.datetimeFiveMinutes);
+    if (!Number.isInteger(time / poll) || time < end - incidentLookback || time >= end || seen.has(time)) {
+      throw new Error("Invalid Cloudflare dead-letter bucket");
+    }
+    seen.add(time);
+    // Queue payloads are small delivery pointers, each billed as one write operation.
+    return { time, writes: measured([row], "sum", "billableOperations") };
+  });
+}
+
 export async function readMetrics(environment, end, token, request = fetch) {
   if (!Object.hasOwn(queues, environment) || !token) throw new Error("Cloudflare analytics configuration is missing");
+  const { refresh, saleDelivery, saleDeadLetter } = queues[environment];
   const iso = (when) => new Date(when).toISOString();
   const response = await request("https://api.cloudflare.com/client/v4/graphql", {
     method: "POST",
@@ -82,8 +117,8 @@ export async function readMetrics(environment, end, token, request = fetch) {
     redirect: "error",
     signal: AbortSignal.timeout(15_000),
     body: JSON.stringify({ query, variables: {
-      account, script: `game-data-api-${environment}`, queue: queues[environment],
-      start: iso(end - metricsWindow), end: iso(end), cronStart: iso(end - cronLookback),
+      account, script: `game-data-api-${environment}`, queue: refresh, saleDelivery, saleDeadLetter,
+      start: iso(end - metricsWindow), end: iso(end), incidentStart: iso(end - incidentLookback),
     } }),
   });
   if (!response.ok) throw new Error(`Cloudflare analytics returned HTTP ${response.status}`);
@@ -93,7 +128,7 @@ export async function readMetrics(environment, end, token, request = fetch) {
   const row = accounts[0];
   const cron = row.cron?.map(({ dimensions }) => Date.parse(dimensions?.datetimeMinute));
   if (!cron || cron.length >= 120 || cron.some((time) => !Number.isInteger(time) ||
-    time < end - cronLookback || time >= end)) {
+    time < end - incidentLookback || time >= end)) {
     throw new Error("Invalid Cloudflare cron result");
   }
   return {
@@ -102,6 +137,9 @@ export async function readMetrics(environment, end, token, request = fetch) {
     p95Us: measured(row.fetch, "quantiles", "requestDurationP95"),
     backlog: backlogSamples(row.backlog, end),
     lagMs: measured(row.lag, "avg", "lagTime"),
+    saleBacklog: backlogSamples(row.saleBacklog, end),
+    saleLagMs: measured(row.saleLag, "avg", "lagTime"),
+    saleDeadLetters: deadLetterSamples(row.saleDeadLetters, end),
     cron,
   };
 }
@@ -111,11 +149,13 @@ export function evaluate(state, environment, end, metrics) {
   const dashboard = `https://dash.cloudflare.com/${account}/workers`;
   const worker = `${dashboard}/services/view/game-data-api-${environment}/production`;
   const workerMetrics = `${worker}/metrics`;
-  const queueMetrics = `${dashboard}/queues/view/${queues[environment]}/metrics`;
+  const queueMetrics = (id) => `${dashboard}/queues/view/${id}/metrics`;
+  const { refresh, saleDelivery, saleDeadLetter } = queues[environment];
   const next = {
     environment,
     active: { ...active }, pending: [...pending],
-    cron: state.cron.filter((time) => time >= end - cronLookback),
+    cron: state.cron.filter((time) => time >= end - incidentLookback),
+    saleDeadLetterAt: (state.saleDeadLetterAt ?? []).filter((time) => time >= end - incidentLookback),
     failures: metrics ? 0 : Math.min(state.failures + 1, failuresBeforeAlert),
   };
 
@@ -152,10 +192,29 @@ export function evaluate(state, environment, end, metrics) {
   incident("backlog", backlogBelowThreshold ? false : fullBacklogWindow ? true : null,
     "refresh queue backlog", `Five-minute averages were ${availableBacklog.map(Math.round).join(", ")} queued messages.`,
     `${backlogMessages} queued messages in each of ${backlogBuckets} consecutive five-minute averages`,
-    queueMetrics, metricsWindow);
+    queueMetrics(refresh), metricsWindow);
   incident("lag", metrics.lagMs === null ? null : metrics.lagMs >= lagMs,
     "refresh queue lag", `Delivered messages waited an average of ${(metrics.lagMs / minute).toFixed(1)} minutes.`,
-    `${lagMs / minute} minutes on average`, queueMetrics, metricsWindow);
+    `${lagMs / minute} minutes on average`, queueMetrics(refresh), metricsWindow);
+
+  const saleBacklogHeld = metrics.saleBacklog.every((messages) => messages !== null && messages >= 1);
+  const saleBacklogLow = metrics.saleBacklog.some((messages) => messages !== null && messages < 1);
+  const stalled = metrics.saleLagMs !== null ? metrics.saleLagMs >= saleLagMs
+    : saleBacklogHeld ? true : saleBacklogLow ? false : null;
+  const saleDetail = metrics.saleLagMs === null
+    ? `No reads recorded. Five-minute average backlog samples were ${metrics.saleBacklog.join(", ")} messages.`
+    : `Reads lagged by ${(metrics.saleLagMs / minute).toFixed(1)} minutes on average.`;
+  incident("sale-stall", stalled, "price-drop webhook queue stalled", saleDetail,
+    `${saleLagMs / minute} minutes of mean read lag or 15 minutes of sustained backlog without reads`,
+    queueMetrics(saleDelivery), metricsWindow);
+
+  for (const { time, writes } of metrics.saleDeadLetters) {
+    if (writes < 1 || next.saleDeadLetterAt.includes(time)) continue;
+    enqueue("sale-dead-letter", time + poll, "price-drop webhook retries exhausted",
+      `Cloudflare counted ${writes} writes to the dead-letter queue.`,
+      "one dead-letter write in a five-minute bucket", queueMetrics(saleDeadLetter), poll);
+    next.saleDeadLetterAt.push(time);
+  }
 
   for (const time of [...new Set(metrics.cron)].sort((a, b) => a - b)) {
     if (next.cron.includes(time)) continue;
@@ -179,6 +238,8 @@ export async function runCheck(environment, statePath, end, getMetrics, notify, 
   try {
     state = JSON.parse(await readFile(statePath, "utf8"));
     if (state?.environment !== environment || !state.active || !Array.isArray(state.cron) ||
+      (state.saleDeadLetterAt !== undefined && (!Array.isArray(state.saleDeadLetterAt) ||
+        state.saleDeadLetterAt.some((time) => !Number.isInteger(time / poll)))) ||
       !Array.isArray(state.pending) || !Number.isInteger(state.failures) || state.failures < 0) {
       throw new Error("Invalid Worker alert state");
     }
@@ -199,7 +260,7 @@ export async function runCheck(environment, statePath, end, getMetrics, notify, 
 
   const next = evaluate(state, environment, end, metrics);
   if (dryRun) {
-    console.log(JSON.stringify({ metrics, alerts: next.pending }));
+    console.log(JSON.stringify({ queues: queues[environment], metrics, alerts: next.pending }));
     return true;
   }
 
@@ -228,7 +289,12 @@ if (import.meta.main) {
     const end = evaluationEnd(Date.now());
     await runCheck(environment, statePath, end,
       () => readMetrics(environment, end, process.env.CF_ANALYTICS_TOKEN), sendAlert, mode === "--dry-run")
-      .then((ok) => { if (!ok) process.exitCode = 1; })
+      .then((ok) => {
+        if (!ok) process.exitCode = 1;
+        else if (mode !== "--dry-run") console.log(JSON.stringify({
+          event: "worker_alert_poll", environment, end: new Date(end).toISOString(), queues: queues[environment],
+        }));
+      })
       .catch(() => {
         // The API and delivery client can attach private response bodies to errors.
         console.error("Worker alert check failed");
