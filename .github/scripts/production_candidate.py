@@ -59,9 +59,9 @@ class ProductionCandidate:
                 key = (run_id, attempt)
                 if key in seen or old_sha == self.sha:
                     continue
-                seen.add(key)
                 if not self.awaiting_production(run_id, attempt):
                     continue
+                seen.add(key)
                 # Status lists can change while we read them. An ancestor
                 # comparison prevents an older candidate cancelling a newer push.
                 if self.get(f"{self.repo}/compare/{old_sha}...{self.sha}")["status"] != "ahead":
@@ -97,6 +97,10 @@ class ProductionCandidate:
 
     def plan(self, retire=False):
         if not self.on_main():
+            if not retire:
+                # This job already has an environment deployment record.
+                # A successful skip would report the old SHA as live.
+                sys.exit("::error::A newer main commit superseded this approved production release")
             print("::notice::A newer main commit superseded this production release")
             return {}
         verified, published_attempt = self.previous_deploy()

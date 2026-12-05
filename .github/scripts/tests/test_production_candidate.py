@@ -31,6 +31,7 @@ class Fixture:
         self.cancelled = []
         self.attempt_jobs = []
         self.on_read = {}
+        self.on_jobs = {}
 
     def add_run(self, run_id, sha, status, *jobs):
         self.runs[run_id] = {"id": run_id, "head_sha": sha, "status": status, "run_attempt": 1}
@@ -54,7 +55,10 @@ class Fixture:
             self.runs[run_id]["status"] = "completed"
             return ""
         if endpoint.endswith("/jobs?per_page=100"):
-            return json.dumps([{"jobs": self.jobs[run_id]}])
+            response = json.dumps([{"jobs": self.jobs[run_id]}])
+            if run_id in self.on_jobs:
+                self.on_jobs.pop(run_id)()
+            return response
         if run_id in self.on_read:
             self.on_read.pop(run_id)()
         return json.dumps(self.runs[run_id])
@@ -69,8 +73,12 @@ class ProductionCandidateTests(unittest.TestCase):
         self.api.main = NEWER
         self.api.add_run(10, OLD, "waiting", job("production", "waiting"))
         self.assertEqual(self.candidate.plan(retire=True), {})
-        self.assertEqual(self.candidate.plan(), {})
         self.assertEqual(self.api.cancelled, [])
+
+    def test_superseded_approval_cannot_report_a_successful_deployment(self):
+        self.api.main = NEWER
+        with self.assertRaisesRegex(SystemExit, "superseded this approved production release"):
+            self.candidate.plan()
 
     def test_current_staged_run_retires_waiters_but_keeps_deploys_in_progress(self):
         self.api.add_run(10, OLD, "waiting", staged(), job("production", "waiting"))
@@ -91,6 +99,17 @@ class ProductionCandidateTests(unittest.TestCase):
         self.api.on_read[11] = lambda: self.api.runs[11].update(run_attempt=2)
         self.assertEqual(self.candidate.plan(retire=True), {"deploy": "true"})
         self.assertEqual(self.api.cancelled, [])
+
+    def test_run_becoming_a_production_waiter_during_scan_is_rechecked(self):
+        self.api.add_run(10, OLD, "queued", job("staging", "queued"))
+
+        def finish_staging():
+            self.api.runs[10]["status"] = "waiting"
+            self.api.jobs[10] = [staged(), job("production", "waiting")]
+
+        self.api.on_jobs[10] = finish_staging
+        self.assertEqual(self.candidate.plan(retire=True), {"deploy": "true"})
+        self.assertEqual(self.api.cancelled, [10])
 
     def test_main_moving_during_cleanup_prevents_production_approval(self):
         self.api.add_run(10, OLD, "waiting", staged(), job("production", "waiting"))
