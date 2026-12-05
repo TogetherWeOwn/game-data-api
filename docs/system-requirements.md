@@ -2,7 +2,7 @@
 
 Starter, Pro and Business can call `GET /v1/games/external/steam/{appId}/system-requirements` to read one of the catalog pilot games. Use the same bearer key as other game routes. Each minimum or recommended tier and every OS, CPU, GPU, RAM and storage fact carries a `source` with `publisher`, `url` and `checked_at` in UTC. Keep those three fields with the fact when displaying it. The Steam app ID selects the game.
 
-Each profile describes a publisher-stated hardware tier on one platform. OS, CPU and GPU arrays hold the stated alternatives for that field. Capacities preserve the stated unit. `gpu_vram` is a tier-wide threshold, and an alternative can also specify the capacity of that model. Follow the source link for any version, preset, performance target or other conditions the publisher associates with the tier.
+Each profile describes a publisher-stated hardware tier on one platform. OS, CPU and GPU arrays include the verified alternatives for that field. Capacities preserve the stated unit. `gpu_vram` is a tier-wide threshold, and an alternative can also specify the capacity of that model. Follow the source link for any version, preset, performance target or other conditions the publisher associates with the tier.
 
 `200` with an empty `profiles` array means a game is in the pilot and no verified profiles are available. An individual profile can omit unverified fields. An app outside this cohort returns `404` with `requirements_outside_pilot`. Free keys receive `403` with `entitlement_required`.
 
