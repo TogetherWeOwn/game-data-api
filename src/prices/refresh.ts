@@ -227,7 +227,10 @@ const SNAPSHOT_SQL = `WITH incoming AS (
         AND json_extract(checks.confirmed, '$."' || i.product_id || '"') >= ?4
     ))
     AND (?10 IS NULL OR NOT EXISTS (
-      SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id AND read_at > ?10
+      SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id
+        AND (read_at > ?10 OR (
+          ?12 IS NOT NULL AND signal_key GLOB 'uuid:*' AND signal_key NOT GLOB ('uuid:' || ?12 || '|*')
+        ))
     )) END
 )
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
@@ -279,7 +282,7 @@ WHERE price_current.state_key != excluded.state_key AND price_current.changed_at
 // committed at that moment, even one a concurrent read wrote; products outside both drop out.
 const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
     SELECT json_group_object(id, at), COUNT(*) FROM (
-      SELECT value AS id, CAST(?4 AS INTEGER) AS at FROM json_each(?6)
+      SELECT id, CAST(?4 AS INTEGER) AS at FROM fresh
       UNION ALL
       SELECT rejected.value, json_extract(price_check.confirmed, '$."' || rejected.value || '"')
       FROM json_each(?7) AS rejected
@@ -287,16 +290,25 @@ const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
     )
   )`;
 
-const checkSuccessSql = (hasRejections: boolean) => `
+const checkSuccessSql = (hasRejections: boolean, matchSignals: boolean) => `
+WITH fresh(id) AS (
+  SELECT value FROM json_each(?6) AS candidate
+  ${matchSignals ? `WHERE EXISTS (
+    SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
+      AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
+      AND signal.signal_key = (?8 ->> candidate.value)
+  )` : ""}
+)
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
   confirmed_count, last_error)
-VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(value, CAST(?4 AS INTEGER)) FROM json_each(?6)),
-  json_array_length(?6), NULL)
+VALUES (?1, ?2, ?3, ?4, ?4, ?5, (SELECT json_group_object(id, CAST(?4 AS INTEGER)) FROM fresh),
+  ${matchSignals ? "(SELECT COUNT(*) FROM fresh)" : "json_array_length(?6)"}, NULL)
 ON CONFLICT (store, region, check_key) DO UPDATE SET
   checked_at = MAX(price_check.checked_at, ?4), last_success_at = ?4, body_hash = ?5,
   ${hasRejections ? MERGE_REJECTED_CONFIRMATIONS : "confirmed = excluded.confirmed, confirmed_count = excluded.confirmed_count"},
   last_error = CASE WHEN price_check.checked_at > ?4 THEN price_check.last_error ELSE NULL END
-WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?4`;
+WHERE price_check.last_success_at IS NULL OR price_check.last_success_at < ?4
+${matchSignals ? "RETURNING confirmed" : ""}`;
 
 const CHECK_FAILURE_SQL = `
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, last_error)
@@ -469,6 +481,10 @@ export interface ApplyInput {
    * recorded in `listing_signal`, checked at commit time.
    */
   pageReadAt?: number;
+  /** Detail UUID must still agree with the accepted listing when the transaction commits. */
+  pageProductUuid?: string;
+  /** Confirm only while these exact listing signals still have a validated detail. */
+  confirmedSignalKeys?: Record<string, string>;
   /**
    * Bookkeeping that must commit with the prices or not at all, run in the same D1 transaction
    * before (`before`) and after (`after`) the price and check statements.
@@ -569,6 +585,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
           input.checkKey,
           input.pageReadAt ?? null,
           JSON.stringify(otherCheckKeys),
+          input.pageProductUuid ?? null,
         ),
         upsert.bind(JSON.stringify(group.map((offer) => offer.productId)), adapter.store, input.region, input.fetchedAt, sourceRef),
       );
@@ -576,10 +593,12 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   }
   const confirmedIds = input.confirmedIds ?? offers.map((offer) => offer.productId);
   const recordCheck = input.recordCheck !== false;
-  const rejectedBindings = input.unconfirmedIds.length > 0 ? [JSON.stringify(input.unconfirmedIds)] : [];
+  const hasRejections = input.unconfirmedIds.length > 0;
+  const matchSignals = input.confirmedSignalKeys !== undefined;
+  const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(input.unconfirmedIds)] : [];
   if (recordCheck) statements.push(
     db
-      .prepare(checkSuccessSql(rejectedBindings.length > 0))
+      .prepare(checkSuccessSql(hasRejections, matchSignals))
       .bind(
         adapter.store,
         input.region,
@@ -588,6 +607,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         input.bodyHash,
         JSON.stringify(confirmedIds),
         ...rejectedBindings,
+        ...(matchSignals ? [JSON.stringify(input.confirmedSignalKeys)] : []),
       ),
   );
   const checkIndex = recordCheck ? statements.length - 1 : -1;
@@ -599,7 +619,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   // a read already in flight when a late canary failure closes the gate commits nothing.
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
-  let results: D1Result<{ product_id: string }>[];
+  let results: D1Result<{ product_id: string; confirmed: string }>[];
   try {
     results = await db.batch(statements);
   } catch (error) {
@@ -609,10 +629,11 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     }
     throw error;
   }
+  const check = checkIndex === -1 ? undefined : results[checkIndex + (gated ? 1 : 0)];
   const result: ApplyResult = {
     changes: 0,
     priceRowsWritten: 0,
-    checkRowsWritten: checkIndex === -1 ? 0 : (results[checkIndex + (gated ? 1 : 0)].meta.rows_written ?? 0),
+    checkRowsWritten: check?.meta.rows_written ?? 0,
     changedProductIds: [],
   };
   const priceStart = before.length + (gated ? 1 : 0);
@@ -627,7 +648,9 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     }
   }
   if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0) await notifyPriceDrop(env);
-  if (result.checkRowsWritten > 0 && confirmedIds.length > 0 && input.rawResponses.length > 0) {
+  const committed = matchSignals ? parseConfirmed(check?.results[0]?.confirmed) : null;
+  const archivedIds = committed === null ? confirmedIds : confirmedIds.filter((id) => committed[id] === input.fetchedAt);
+  if (result.checkRowsWritten > 0 && archivedIds.length > 0 && input.rawResponses.length > 0) {
     // Rejected entries can retain an earlier confirmation in D1 but have no evidence today.
     try {
       // PSN details usually confirm distinct products in a burst. The conditional PUT
@@ -637,7 +660,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         region: input.region,
         checkKey: input.checkKey,
         fetchedAt: input.fetchedAt,
-        productIds: confirmedIds,
+        productIds: archivedIds,
         sourceRoute: adapter.route,
         fetchStep: input.observationFetchStep ?? adapter.fetchStep,
         apiSellable: adapter.apiSellable,

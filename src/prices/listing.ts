@@ -60,18 +60,18 @@ class RetiredListing extends FetchFailure {
 }
 
 /** Sends one plan entry: its method, headers and body, never following a redirect. */
-export type EntryFetcher = (entry: PlanEntry) => Promise<Response>;
+export type EntryFetcher = (entry: PlanEntry, signal?: AbortSignal) => Promise<Response>;
 type EntryReader = (entry: PlanEntry) => Promise<string | null>;
 /** Prepares a listing request at consumption time, with any prerequisite reads counted. */
 export type EntryAuthorizer = (entry: PlanEntry, read: EntryReader) => Promise<PlanEntry>;
 
-export const defaultEntryFetcher: EntryFetcher = (entry) =>
+export const defaultEntryFetcher: EntryFetcher = (entry, signal) =>
   fetch(entry.url, {
     method: entry.init?.method ?? "GET",
     headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...entry.init?.headers },
     body: entry.init?.body,
     redirect: "manual",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal: signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
 
 /**
@@ -79,8 +79,8 @@ export const defaultEntryFetcher: EntryFetcher = (entry) =>
  * off, `broken` fails without back-off, `empty` is a valid page without offers, returned as null);
  * without it, core's fetchStoreBody rules apply (any non-200, redirect or non-JSON body is a block).
  */
-export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher, entry: PlanEntry): Promise<string | null> {
-  return readEntryResponse(adapter, await fetchStoreResponse(() => fetchEntry(entry)), entry.url);
+export async function readEntry(adapter: StoreAdapter, fetchEntry: EntryFetcher, entry: PlanEntry, signal?: AbortSignal): Promise<string | null> {
+  return readEntryResponse(adapter, await fetchStoreResponse(() => fetchEntry(entry, signal)), entry.url);
 }
 
 async function readEntryResponse(adapter: StoreAdapter, response: Response, url: string): Promise<string | null> {
@@ -159,6 +159,8 @@ export async function refreshListingEntry(
   }
   const signalOnly = adapter.mode === "listing" && adapter.listingIsSignalOnly === true;
   const productPage = signalOnly && message.kind === "price.detail";
+  const identityListing = signalOnly && !productPage && adapter.resolveLegacyDetail !== undefined;
+  const resolveLegacyDetail = productPage && entry.productUuid === undefined ? adapter.resolveLegacyDetail : undefined;
   // A signal-only store's product pages write no check row (their products are confirmed by the
   // listing rows), so the store keeps one row per index slice for every price read to scan.
   const checkKey = productPage ? null : entry.key;
@@ -195,13 +197,17 @@ export async function refreshListingEntry(
   // PSN details confirm a listing's new price or membership offer. Read the small body
   // directly so large fan-outs do not need a separate R2 lookup for every product.
   const psnDetail = adapter.store === "psn" && message.kind === "price.detail";
+  // Old Discover jobs share one ordinary fetch budget across the lookup and product read.
+  const legacyDeadline = resolveLegacyDetail === undefined ? undefined : AbortSignal.timeout(FETCH_TIMEOUT_MS);
   let observed: { body: string | null; fetchedAt: number; notModifiedReads: number };
   let observedEntry = entry;
   const readPrerequisite: EntryReader = (request) => {
+    legacyDeadline?.throwIfAborted();
     outcome.storeCalls += 1;
-    return readEntry(adapter, fetchEntry, request);
+    return readEntry(adapter, fetchEntry, request, legacyDeadline);
   };
   const read = async (request: PlanEntry) => {
+    legacyDeadline?.throwIfAborted();
     outcome.storeCalls += 1;
     const direct = adapter.fetchStep === "direct" || adapter.readsDirectly?.(entry) === true;
     const readResponse = async (response: Response) => {
@@ -217,14 +223,17 @@ export async function refreshListingEntry(
           env.DATA, adapter.store, region.code, request.url, new Headers(request.init?.headers),
           (conditional) => fetchStoreResponse(() => fetchEntry(conditional
             ? { ...request, init: { ...request.init, headers: { ...request.init?.headers, ...conditional } } }
-            : request)),
+            : request, legacyDeadline)),
           readResponse,
           now,
         )
-      : { body: await readResponse(await fetchStoreResponse(() => fetchEntry(request))), fetchedAt: now(), notModifiedReads: 0 };
+      : { body: await readResponse(await fetchStoreResponse(() => fetchEntry(request, legacyDeadline))), fetchedAt: now(), notModifiedReads: 0 };
   };
   try {
-    const request = options.authorizeEntry === undefined ? entry : await options.authorizeEntry(entry, readPrerequisite);
+    if (resolveLegacyDetail) {
+      observedEntry = await resolveLegacyDetail(entry, region, readPrerequisite);
+    }
+    const request = options.authorizeEntry === undefined ? observedEntry : await options.authorizeEntry(observedEntry, readPrerequisite);
     try {
       observed = await read(request);
     } catch (error) {
@@ -233,6 +242,10 @@ export async function refreshListingEntry(
       observed = await read(observedEntry);
     }
   } catch (error) {
+    if (legacyDeadline?.aborted) {
+      // Ack the spent compatibility job. The next listing supplies the UUID directly.
+      return fail(new FetchFailure("broken_detail_identity_lookup_deadline", false), now());
+    }
     return fail(error, now());
   }
   const { body, fetchedAt } = observed;
@@ -299,37 +312,54 @@ export async function refreshListingEntry(
   // after a commit the same offers look unchanged and would produce no detail reads.
   const dispatchName =
     message.kind === "price.listing" ? `listing:${adapter.store}:${region.code}:${message.sweep}:${entry.key}:${message.sweepAt}` : null;
-  if (message.kind === "price.listing" && dispatchName !== null) {
+  const before: D1PreparedStatement[] = [];
+  if (message.kind === "price.listing" && dispatchName !== null && (!identityListing || !signals?.superseded)) {
     const detailRequest = adapter.mode === "listing" ? adapter.detailRequest?.bind(adapter) : undefined;
     const next = parsed.next ?? [];
     // One read per detail key: products of one game map to the same detail, and a detail this
     // entry is (a recheck reading details as listing pages) or already queues as `next` is skipped.
     const planned = new Set([entry.key, ...next.map((page) => page.key)]);
-    const details = detailRequest
-      ? [
-          ...new Map(
-            (signals !== null ? signals.pending : await detailCandidates(db, adapter.store, region.code, parsed))
-              .map((id) => detailRequest(id, region))
-              .filter((detail) => !planned.has(detail.key))
-              .map((detail) => [detail.key, detail]),
-          ).values(),
-        ]
-      : [];
+    let details: PlanEntry[] = [];
+    if (detailRequest) {
+      const metaByProduct = new Map(parsed.offers.map((offer) => [offer.productId, offer.meta]));
+      const candidates = signals !== null ? signals.pending : await detailCandidates(db, adapter.store, region.code, parsed);
+      details = [...new Map(candidates
+        .map((id) => detailRequest(id, region, metaByProduct.get(id)))
+        .filter((detail) => !planned.has(detail.key))
+        .map((detail) => [detail.key, detail])).values()];
+    }
     if (next.length > 0 || details.length > 0) {
-      // Merged into any unsent payload of this page and sweep: an earlier read that failed before
-      // committing keeps its intents, and this read adds its own.
+      // Merge unsent work on retries. UUID-bound plans stage with the signal transaction so losing
+      // an ordering race also loses the proposed detail identity. A newer UUID can reopen a claim.
       const pending = await db
         .prepare("SELECT payload FROM listing_dispatch WHERE name = ?1 AND sent_at IS NULL")
         .bind(dispatchName)
         .first<string>("payload");
       const merged = mergePlanned(pending === null ? null : (JSON.parse(pending) as Planned), { next, details });
-      await db
+      const stage = db
         .prepare(
-          `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
-           ON CONFLICT (name) DO UPDATE SET payload = excluded.payload WHERE listing_dispatch.sent_at IS NULL`,
+          identityListing
+            ? `INSERT INTO listing_dispatch (name, payload, created_at)
+               SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
+                 SELECT 1 FROM price_check WHERE store = ?4 AND region = ?5 AND check_key = ?6 AND last_success_at >= ?3
+               )
+               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at, sent_at = NULL
+               WHERE listing_dispatch.created_at < excluded.created_at AND (
+                 listing_dispatch.sent_at IS NULL OR EXISTS (
+                   SELECT 1 FROM json_each(excluded.payload, '$.details') AS detail
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM json_each(listing_dispatch.payload, '$.details') AS sent
+                     WHERE sent.value->>'key' = detail.value->>'key'
+                       AND sent.value->>'productUuid' = detail.value->>'productUuid'
+                   )
+                 )
+               )`
+            : `INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)
+               ON CONFLICT (name) DO UPDATE SET payload = excluded.payload WHERE listing_dispatch.sent_at IS NULL`,
         )
-        .bind(dispatchName, JSON.stringify(merged), fetchedAt)
-        .run();
+        .bind(dispatchName, JSON.stringify(merged), fetchedAt, ...(identityListing ? [adapter.store, region.code, entry.key] : []));
+      if (identityListing) before.push(stage);
+      else await stage.run();
     }
   }
 
@@ -337,11 +367,16 @@ export async function refreshListingEntry(
   // other.
   const signalsDue = signals !== null && !signals.superseded;
   const readAt = readStart(message, fetchedAt);
-  const after = signalsDue
-    ? [signalsStatement(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt)]
+  const signalWrite = signalsDue
+    ? signalsStatement(db, adapter.store, region.code, entry.key, parsed.offers, fetchedAt, identityListing)
+    : null;
+  if (identityListing && signalWrite !== null) before.push(signalWrite);
+  const after = signalWrite !== null && !identityListing
+    ? [signalWrite]
     : productPage
-      ? [pageReadStatement(db, adapter.store, region.code, entry, parsed.offers, readAt)]
+      ? [pageReadStatement(db, adapter.store, region.code, observedEntry, parsed.offers, readAt)]
       : [];
+  const confirmedSignals = identityListing && signals?.confirmed.length ? new Set(signals.confirmed) : null;
   const rawResponses = [{ url: observedEntry.url, body: body ?? "" }];
   const applied = await applyOffers(env, adapter, {
     region: region.code,
@@ -351,8 +386,14 @@ export async function refreshListingEntry(
     // A signal-only listing writes no price: it confirms the products its pages already validated.
     offers: signals === null ? parsed.offers : [],
     confirmedIds: signals?.confirmed,
+    confirmedSignalKeys: confirmedSignals !== null
+      ? Object.fromEntries(parsed.offers.filter((offer) => confirmedSignals.has(offer.productId))
+        .map((offer) => [offer.productId, listingSignalKey(offer)]))
+      : undefined,
     // A product page writes only while no newer read of its product is recorded.
     ...(productPage && { pageReadAt: readAt }),
+    ...(productPage && { pageProductUuid: observedEntry.productUuid }),
+    before,
     after: after.filter((statement) => statement !== null),
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
@@ -403,15 +444,15 @@ export async function refreshListingEntry(
     const direct = adapter.fetchStep === "direct";
     const paceDetails = direct && adapter.store === "psn";
     const canPacePages = direct && !paceDetails;
-    const results = await db.batch<{ payload: string }>([
+    const results = await db.batch<{ payload: string; created_at: number }>([
       ...followups,
       ...(canPacePages ? [stageListingPages(db, dispatchName, message, fetchedAt)] : []),
       ...(paceDetails ? [stagePsnDetails(db, dispatchName, message, fetchedAt)] : []),
-      db.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload").bind(dispatchName, fetchedAt),
+      db.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload, created_at").bind(dispatchName, fetchedAt),
     ]);
-    const claim = results.at(-1)?.results[0]?.payload ?? null;
-    if (claim !== null) {
-      const planned = JSON.parse(claim) as Planned;
+    const claim = results.at(-1)?.results[0];
+    if (claim !== undefined) {
+      const planned = JSON.parse(claim.payload) as Planned;
       outcome.next = planned.next;
       outcome.details = planned.details;
       if (direct) {
@@ -436,13 +477,13 @@ export async function refreshListingEntry(
             console.log({ event: "price_listing_paced", store: adapter.store, region: region.code, pages: planned.next.length });
           }
         } catch (error) {
-          await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatchName).run();
+          await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1 AND created_at = ?2 AND sent_at = ?3")
+            .bind(dispatchName, claim.created_at, fetchedAt).run();
           throw error;
         }
       }
       if (signalOnly) {
-        const asked = planned.details.map(productOfPage).filter((id): id is string => id !== undefined);
-        await recordAttempts(db, adapter.store, region.code, asked, fetchedAt);
+        await recordAttempts(db, adapter.store, region.code, planned.details, identityListing ? claim.created_at : fetchedAt);
       }
     }
   }
@@ -581,6 +622,11 @@ interface SignalRow {
   sale_ends_at: number | null;
 }
 
+function listingSignalKey(offer: Offer): string {
+  const key = stateKey(offer);
+  return offer.meta?.productUuid === undefined ? key : `uuid:${offer.meta.productUuid}|${key}`;
+}
+
 /**
  * Compares a signal-only listing page with the stored signals and picks the product pages to read.
  * Due: a new or changed entry, an ended stored sale, a read getting old, and anything never
@@ -628,7 +674,7 @@ async function listingSignals(
   const firstReads: { id: string; rank: number; readAt?: number }[] = [];
   for (const offer of offers) {
     const row = known.get(offer.productId);
-    const changed = row === undefined || row.signal_key !== stateKey(offer);
+    const changed = row === undefined || row.signal_key !== listingSignalKey(offer);
     const validated = !changed && row.read_at !== null && row.read_at >= row.signal_since;
     const saleEnded = row?.sale_ends_at != null && row.sale_ends_at <= at;
     if (validated && !saleEnded && at - row.read_at! <= SIGNAL_CONFIRM_MAX_AGE_MS) confirmed.push(offer.productId);
@@ -666,6 +712,7 @@ function signalsStatement(
   pageKey: string,
   offers: readonly Offer[],
   observedAt: number,
+  beforeCheck: boolean,
 ): D1PreparedStatement | null {
   if (offers.length === 0) return null;
   // Exact offers are signalled too, so a later change to one (a sale starting) is a change.
@@ -674,25 +721,32 @@ function signalsStatement(
       `INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since)
        SELECT ?1, ?2, json_extract(value, '$[0]'), json_extract(value, '$[1]'), ?4 FROM json_each(?3)
        WHERE NOT EXISTS (
-         SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5 AND last_success_at > ?4
+         SELECT 1 FROM price_check WHERE store = ?1 AND region = ?2 AND check_key = ?5
+           AND last_success_at ${beforeCheck ? ">=" : ">"} ?4
        )
        ON CONFLICT (store, region, product_id) DO UPDATE SET
          signal_key = excluded.signal_key, signal_since = excluded.signal_since, attempts = 0, attempted_at = NULL
        WHERE listing_signal.signal_key <> excluded.signal_key AND listing_signal.signal_since < excluded.signal_since`,
     )
-    .bind(store, region, JSON.stringify(offers.map((offer) => [offer.productId, stateKey(offer)])), observedAt, pageKey);
+    .bind(store, region, JSON.stringify(offers.map((offer) => [offer.productId, listingSignalKey(offer)])), observedAt, pageKey);
 }
 
 /** Counts a page read as asked for, so the product waits before it is asked for again. */
-async function recordAttempts(db: D1Database, store: string, region: string, productIds: readonly string[], at: number): Promise<void> {
-  if (productIds.length === 0) return;
+async function recordAttempts(db: D1Database, store: string, region: string, details: readonly PlanEntry[], at: number): Promise<void> {
+  if (details.length === 0) return;
   await db
     .prepare(
       `UPDATE listing_signal SET attempts = attempts + 1, attempted_at = ?4
-       WHERE store = ?1 AND region = ?2 AND product_id IN (SELECT value FROM json_each(?3))
-         AND (attempted_at IS NULL OR attempted_at < ?4)`,
+       WHERE store = ?1 AND region = ?2 AND (attempted_at IS NULL OR attempted_at < ?4)
+         AND product_id IN (SELECT key FROM json_each(?3))
+         AND (signal_key NOT GLOB 'uuid:*' OR (
+           signal_since <= ?4 AND signal_key GLOB ('uuid:' || (?3 ->> product_id) || '|*')
+         ))`,
     )
-    .bind(store, region, JSON.stringify(productIds), at)
+    .bind(store, region, JSON.stringify(Object.fromEntries(details.flatMap((entry) => {
+      const id = productOfPage(entry);
+      return id === undefined ? [] : [[id, entry.productUuid ?? null]];
+    }))), at)
     .run();
 }
 
@@ -726,17 +780,18 @@ function pageReadStatement(
   const productId = productOfPage(entry);
   if (productId === undefined) return null;
   const validated = offers.some((offer) => offer.productId === productId);
-  // The price statements' own guard (`?22`): a page overtaken by a newer read of its product, which
-  // wrote nothing, records nothing either.
+  // Match the snapshot's guard: a superseded read cannot validate or withdraw the current signal.
   return db
     .prepare(
       validated
         ? `UPDATE listing_signal SET read_at = ?4, attempts = 0, attempted_at = NULL
-           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) <= ?4`
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND COALESCE(read_at, 0) <= ?4
+             AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`
         : `UPDATE listing_signal SET signal_since = ?4 + 1
-           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at < ?4 AND signal_since <= ?4`,
+           WHERE store = ?1 AND region = ?2 AND product_id = ?3 AND read_at < ?4 AND signal_since <= ?4
+             AND (?5 IS NULL OR signal_key NOT GLOB 'uuid:*' OR signal_key GLOB ('uuid:' || ?5 || '|*'))`,
     )
-    .bind(store, region, productId, readAt);
+    .bind(store, region, productId, readAt, entry.productUuid ?? null);
 }
 
 export interface CanaryState {
