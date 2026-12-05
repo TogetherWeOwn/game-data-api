@@ -163,7 +163,12 @@ function operationLines(label, receipt, permitted) {
   const invocations = cron?.invocations;
   const validSlots = slots != null && slots <= expected && (invocations == null || slots <= invocations);
   const cronP95 = invocations > 0 && cron.wallP95Ms !== null ? `${fmt(cron.wallP95Ms)} ms` : "Unavailable";
-  const log = (type) => `${fmt(logs?.[type]?.events)} events / ${fmt(logs?.[type]?.bytes)} bytes`;
+  const log = (type) => {
+    const reading = logs?.[type];
+    const events = reading?.events == null ? "Event count unavailable" : `${fmt(reading.events)} events`;
+    const bytes = reading?.bytes == null ? "bytes unavailable" : `${fmt(reading.bytes)} bytes`;
+    return `${events} / ${bytes}`;
+  };
   return [
     ...lines,
     "| Signal | Source | Measurement |",
@@ -221,27 +226,33 @@ function section(scorecard, funnel, measurements, at, source) {
   ].join("\n");
 }
 
-async function readJson(path, label) {
+async function readJson(path, label, source) {
   if (!path) return null;
+  let input;
   try {
-    return JSON.parse(await readFile(path, "utf8"));
+    input = JSON.parse(await readFile(path, "utf8"));
   } catch {
     throw new Error(`Could not read ${label} input as JSON.`);
   }
+  if (source === "fixture" && input?.fixture !== true) throw new Error(`Mark the synthetic ${label} input with "fixture": true.`);
+  if (source === "operator" && input?.fixture !== undefined) throw new Error(`Operator mode requires an unmarked ${label} aggregate.`);
+  return input;
 }
 
 async function main() {
   const { values } = parseArgs({ options: {
     report: { type: "string" }, scorecard: { type: "string" }, funnel: { type: "string" },
     measurements: { type: "string" }, at: { type: "string", default: iso(Date.now()) },
-    source: { type: "string", default: "fixture" },
+    source: { type: "string" },
   } });
   if (!values.report || !instant.safeParse(values.at).success || !["fixture", "operator"].includes(values.source)) {
-    throw new Error("Usage: node scripts/optloop-scorecard.mjs --report REPORT.md [--scorecard FILE] [--funnel FILE] [--measurements FILE] [--at UTC_TIMESTAMP] [--source fixture|operator]");
+    throw new Error("Usage: node scripts/optloop-scorecard.mjs --report REPORT.md --source fixture|operator [--scorecard FILE] [--funnel FILE] [--measurements FILE] [--at UTC_TIMESTAMP]");
   }
   const report = await readFile(values.report, "utf8").catch(() => { throw new Error("Could not read the Optloop report."); });
   const [scorecard, funnel, measurements] = await Promise.all([
-    readJson(values.scorecard, "scorecard"), readJson(values.funnel, "funnel"), readJson(values.measurements, "measurements"),
+    readJson(values.scorecard, "scorecard", values.source),
+    readJson(values.funnel, "funnel", values.source),
+    readJson(values.measurements, "measurements", values.source),
   ]);
   process.stdout.write(`${report.trimEnd()}\n\n${section(scorecard, funnel, measurements, values.at, values.source)}\n`);
 }

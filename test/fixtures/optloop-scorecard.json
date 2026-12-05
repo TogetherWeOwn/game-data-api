@@ -1,7 +1,9 @@
 {
+  "fixture": true,
   "asOf": "2026-12-05T06:00:00.000Z",
   "mode": "live",
   "funnel": {
+    "fixture": true,
     "windowDays": 90,
     "cohort": "signup link creation day (UTC)",
     "data": [

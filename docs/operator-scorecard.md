@@ -51,6 +51,7 @@ Run the fixture report with the current Optloop base from the handoff directory.
 ```sh
 node scripts/optloop-scorecard.mjs \
   --report /home/ubuntu/t3-handoff/progress/optloop/REPORT.md \
+  --source fixture \
   --scorecard test/fixtures/optloop-scorecard.json \
   --measurements test/fixtures/optloop-operations.json \
   --at 2026-12-05T07:00:00Z
@@ -73,7 +74,7 @@ node scripts/optloop-scorecard.mjs \
   --measurements operations.json > gda-weekly-optloop.md
 ```
 
-Run the script from the Game Data API checkout with private file paths as needed. `--at` defaults to the current UTC time. Use it to reproduce a report with its original report timestamp. Operator mode requires a live capture from the first UTC day after the seven-day window, less than 24 hours old at the report timestamp. An unavailable source or a mismatched measurement window displays a gap. The cost coverage calculation requires both cost components from the same closed-week window. A first production proof requires a report with the independent funnel reconciliation and a current-build operations comparison.
+Run the script from the Game Data API checkout with private file paths as needed. Choose `--source fixture` for JSON inputs marked with a top-level `"fixture": true`. `--source operator` rejects that marker and requires a live scorecard capture from the first UTC day after the seven-day window, less than 24 hours old at the report timestamp. `--at` defaults to the current UTC time. Use it to reproduce a report with its original report timestamp. An unavailable source or a mismatched measurement window displays a gap. The cost coverage calculation requires both cost components from the same closed-week window. A first production proof requires a report with the independent funnel reconciliation and a current-build operations comparison.
 
 ### Prepare the operations aggregate
 

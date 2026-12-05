@@ -14,7 +14,8 @@ const report = join(tmp, "REPORT.md");
 writeFileSync(report, `${base}\n`);
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
-function run({ card = fixture("scorecard"), ops = fixture("operations"), funnel = null, source, at = "2026-12-05T07:00:00Z" } = {}) {
+function invoke({ card = fixture("scorecard"), ops = fixture("operations"), funnel = null, source = "fixture",
+  at = "2026-12-05T07:00:00Z" } = {}) {
   const args = ["--report", report, "--at", at];
   if (source) args.push("--source", source);
   for (const [label, value] of [["scorecard", card], ["measurements", ops], ["funnel", funnel]]) {
@@ -23,7 +24,11 @@ function run({ card = fixture("scorecard"), ops = fixture("operations"), funnel 
     writeFileSync(path, JSON.stringify(value));
     args.push(`--${label}`, path);
   }
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL("scripts/optloop-scorecard.mjs", root)), ...args], { encoding: "utf8" });
+  return spawnSync(process.execPath, [fileURLToPath(new URL("scripts/optloop-scorecard.mjs", root)), ...args], { encoding: "utf8" });
+}
+
+function run(options) {
+  const result = invoke(options);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   return result.stdout;
@@ -59,7 +64,7 @@ test("appends the fixture scorecard to the existing Optloop report", () => {
   assert.match(report, /69,578 events \/ 12,048,722 bytes/);
   assert.match(report, /build `0123456789abcdef0123456789abcdef01234567`/);
   assert.match(report, /1 observed \/ 1 expected/);
-  assert.match(report, /200 events \/ Unavailable bytes/);
+  assert.match(report, /200 events \/ bytes unavailable/);
   assert.doesNotMatch(report, /private.marker/);
 });
 
@@ -72,7 +77,7 @@ test("renders confirmed zero counts and zero MRR with undefined rates", () => {
   card.revenue.totalMrrUsdCents = 0;
   card.target.remainingUsdCents = 500000;
   card.costCoverage.grossMrrLessMonthlyCostUsdCents = -1800;
-  const report = run({ card, funnel: { data: [] } });
+  const report = run({ card, funnel: { fixture: true, data: [] } });
   assert.match(report, /Accepted signup attempts \| 0/);
   assert.match(report, /Activated accounts \| 0 \| 0 issued \| —/);
   assert.match(report, /Total · \$0\.00/);
@@ -104,7 +109,9 @@ test("keeps unavailable revenue and partial cost separate from funnel results", 
 
 test("gates production values on a recent live capture", () => {
   const card = fixture("scorecard");
-  const production = { card, source: "operator" };
+  delete card.fixture;
+  delete card.funnel.fixture;
+  const production = { card, ops: null, source: "operator" };
   assert.match(run(production), /private operator aggregates/);
   assert.match(run(production), /Starter · \$29\.00/);
   card.mode = "test";
@@ -117,6 +124,24 @@ test("gates production values on a recent live capture", () => {
   assert.match(run(production), /capture and report window mismatch/);
   card.asOf = "2026-12-05T07:00:01Z";
   assert.match(run(production), /capture is in the future/);
+});
+
+test("requires explicit provenance and rejects fixtures in operator mode", () => {
+  const card = fixture("scorecard");
+  const ops = fixture("operations");
+  const funnel = card.funnel;
+  for (const [options, message] of [
+    [{ source: null }, /--source fixture\|operator/],
+    [{ source: "operator", card, ops: null }, /unmarked scorecard aggregate/],
+    [{ source: "operator", card: null, ops }, /unmarked measurements aggregate/],
+    [{ source: "operator", card: null, ops: null, funnel }, /unmarked funnel aggregate/],
+    [{ card: { ...card, fixture: undefined }, ops: null }, /Mark the synthetic scorecard input/],
+  ]) {
+    const result = invoke(options);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, message);
+  }
 });
 
 test("rejects mismatched windows independently", () => {
@@ -143,9 +168,37 @@ test("keeps measured cron slots when invocation analytics is unavailable", () =>
   assert.match(report, /Workers Analytics \| Unavailable across Unavailable invocations/);
 });
 
+test("leaves implausible cron slots unavailable", () => {
+  const ops = fixture("operations");
+  ops.week.cron.observedSlots = 170;
+  ops.currentBuild.cron.invocations = 0;
+  ops.currentBuild.cron.wallP95Ms = null;
+  const report = run({ ops });
+  assert.match(report, /Unavailable observed \/ 168 expected/);
+  assert.match(report, /Unavailable observed \/ 1 expected/);
+});
+
+test("rejects a future, old, reversed or oversized current-build window and an invalid commit", () => {
+  for (const fields of [
+    { end: "2026-12-05T07:01:00Z" },
+    { start: "2026-12-04T05:00:00Z", end: "2026-12-04T06:00:00Z" },
+    { start: "2026-12-05T01:00:01Z" },
+    { start: "2026-12-04T00:00:00Z" },
+    { commit: "f4ae415" },
+  ]) {
+    const ops = fixture("operations");
+    Object.assign(ops.currentBuild, fields);
+    const report = run({ ops });
+    assert.match(report, /95,000 ms across 168 invocations/);
+    assert.match(report, /#### Current-build operations[\s\S]*Measurements unavailable/);
+    assert.doesNotMatch(report, /34,546 ms|f4ae415/);
+  }
+});
+
 test("requires both daily reconciliation and valid scorecard totals", () => {
   const card = fixture("scorecard");
   const funnel = fixture("scorecard").funnel;
+  assert.match(run({ card, funnel: { fixture: true, data: "invalid" } }), /operator funnel and scorecard do not reconcile/);
   // The totals still match when accepted attempts move between two measured days.
   funnel.data[1].signupAttempts++;
   funnel.data[2].signupAttempts--;
