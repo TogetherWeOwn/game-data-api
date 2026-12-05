@@ -72,9 +72,14 @@ describe("public site pages", () => {
     const path = `/sdk/${revision}`;
     const docs = await worker.fetch(new Request(`${origin}/docs`), { ...env, SDK_RELEASE: revision }, createExecutionContext());
     const body = await docs.text();
-    expect(await (await get("/docs")).text()).not.toContain('id="typescript-client"');
+    const noSdk = await (await get("/docs")).text();
+    expect(noSdk).not.toContain('id="typescript-client"');
+    expect(noSdk).not.toContain('href="#typescript-deals"');
     expect(body).toContain(`npm install ${origin}${path}/${filename}`);
     expect(body).toContain("getGameByExternalId");
+    expect(body).toContain('id="typescript-deals"');
+    expect(body).toContain("cp node_modules/@togetherweown/game-data-client/examples/deals.mts ./deals.mts\nnode deals.mts");
+    expect(body.match(/<section class="endpoint" id="get-v1-deals">[\s\S]*?<\/section>/)?.[0]).toContain('href="#typescript-deals"');
 
     for (const [file, type] of [
       [filename, "application/gzip"], ["openapi.json", "application/json"], ["SHA256SUMS", "text/plain; charset=utf-8"],

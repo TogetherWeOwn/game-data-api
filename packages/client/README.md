@@ -28,4 +28,17 @@ try {
 
 Use a production `gda_live_` key with the default base URL. For staging, set `baseUrl` to the staging Worker origin and use a `gda_test_` key. Keep API keys on your server. `getHealth`, `listPlans` and `getOpenApi` also work without a key.
 
+## Page through current deals
+
+After installing the client, set `GDA_KEY` and run this bundled example from your Node.js 24 project.
+
+```sh
+cp node_modules/@togetherweown/game-data-client/examples/deals.mts ./deals.mts
+node deals.mts
+```
+
+The example walks Steam's US deals in USD by discount. It writes one JSON offer per line to stdout and prints page request IDs and the request count to stderr. Pass a page size from 1 to 100 as an argument to change the default of 50. For staging, also set `GDA_URL` to the staging origin.
+
+It follows `next` as `cursor` until `next === null`, including after empty pages, and keeps the filters and page size fixed. Press Ctrl+C to cancel. On an API error it stops, prints the request ID, and reports when another attempt can be made if the response includes `Retry-After`.
+
 From a repository checkout, run `npm ci` and `npm pack ./packages/client` to build a local tarball. The build validates examples and includes the customer OpenAPI snapshot used to generate the types. To build against a deployed version of the contract, run `node scripts/build-client.mjs https://YOUR-WORKER` from the repository root and then `npx tsc -p packages/client/tsconfig.json`. The deployed contract must include customer operation IDs.
