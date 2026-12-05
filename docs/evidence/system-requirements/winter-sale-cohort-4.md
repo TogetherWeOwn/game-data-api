@@ -23,4 +23,5 @@ Dead by Daylight and FINAL FANTASY XIV Online were ranks 32 and 100 in the [Dece
 
 - Behaviour's article provides the complete minimum profile. [Dead by Daylight support](https://support.deadbydaylight.com/hc/en-us/articles/360054830831-What-are-the-minimum-requirements-to-run-Dead-by-Daylight)
 - FINAL FANTASY XIV Online uses the November 4, 2026 Windows minimum and standard recommended tiers. [Square Enix](https://na.finalfantasyxiv.com/system_requirements/)
+- The recommended Crusader Kings III tier specifies a 64-bit OS for both Windows alternatives. The Victoria 3 page specifies bitness alongside Windows 10 in its recommended tier. [Crusader Kings III](https://www.paradoxinteractive.com/games/crusader-kings-iii/buy) · [Victoria 3](https://www.paradoxinteractive.com/games/victoria-3/buy)
 - The XCOM 2 records describe the publisher’s base-game Windows tiers. War of the Chosen has its own specification. [Base game](https://support.2k.com/hc/en-us/articles/215908468-XCOM-2-System-Requirements) · [War of the Chosen](https://support.2k.com/hc/en-us/articles/115011672907--XCOM-2-War-of-the-Chosen-System-Requirements)

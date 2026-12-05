@@ -34,7 +34,7 @@ export const winterSaleCohort4Sources = {
   crusaderKings3: {
     publisher: "Paradox Interactive",
     url: "https://www.paradoxinteractive.com/games/crusader-kings-iii/buy",
-    checked_at: "2026-12-05T13:25:21Z",
+    checked_at: "2026-12-05T13:40:38Z",
     enabled: true,
   },
   victoria3: {
@@ -186,7 +186,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
     },
     {
       source: "crusaderKings3", tier: "recommended", edition: "Base game",
-      os: [windows10[0], { family: "Windows", version: "11" }],
+      os: windows10Or11,
       cpu: [{ model: "Intel Core i5-8400" }, { model: "AMD Ryzen 5 1600X" }],
       gpu: [{ model: "NVIDIA GeForce GTX 970" }, { model: "AMD Radeon RX 480" }, { model: "Intel Arc A580" }],
       ram: { amount: 16, unit: "GB" },

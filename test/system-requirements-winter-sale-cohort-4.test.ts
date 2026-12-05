@@ -78,3 +78,10 @@ it("withdraws the Borderlands 4 document independently of the Borderlands 3 docu
   expect(publishProfiles(winterSaleCohort4Profiles["397540"], withdrawn))
     .toEqual(publishProfiles(winterSaleCohort4Profiles["397540"], winterSaleCohort4Sources));
 });
+
+it("applies Crusader Kings III's tier-wide OS architecture to both recommended alternatives", () => {
+  expect(winterSaleCohort4Profiles["1158310"][1].os).toEqual([
+    { family: "Windows", version: "10", bits: 64 },
+    { family: "Windows", version: "11", bits: 64 },
+  ]);
+});
