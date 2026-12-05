@@ -562,8 +562,9 @@ export async function handleIngest(
     if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
       return fail(409, "replayed", "This signed request was already received");
     }
-    const results = await env.DB.batch(changes);
-    return json({ changed: results.reduce((sum, { meta }) => sum + meta.changes, 0), review });
+    const results = await env.DB.batch(changes.map(({ statement }) => statement));
+    const skipped = changes.filter((_, index) => results[index].meta.changes === 0);
+    return json({ changed: changes.length - skipped.length, review: [...review, ...skipped.map(({ id }) => id)] });
   }
   const sample = ratings ? undefined : stagingPriceSample(env);
   const paused = sample !== undefined && !sample.collectorCanaries?.includes(store);

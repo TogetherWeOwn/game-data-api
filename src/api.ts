@@ -1,4 +1,4 @@
-import { apiErrorDoc, HISTORICAL_LOWS_DENIAL } from "./api-errors";
+import { apiErrorDoc, HISTORICAL_LOWS_DENIAL, SALE_CALENDAR_DENIAL } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
 import { redriveNewsWebhookRoute } from "./news-webhooks/delivery";
 import { newsWebhookRoutes } from "./news-webhooks/routes";
@@ -683,11 +683,7 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
   {
     method: "GET", pattern: SALE_CALENDAR_PATH, auth: "key", replicaRead: true, entitlement: "historical_lows",
-    entitlementDenial: {
-      ...HISTORICAL_LOWS_DENIAL,
-      message: "The sale calendar requires Starter or higher. Upgrade your account, then retry with the same API key.",
-    },
-    handler: saleCalendar,
+    entitlementDenial: SALE_CALENDAR_DENIAL, handler: saleCalendar,
   },
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", replicaRead: true, handler: priceHandlers.list },
   { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", replicaRead: true, handler: priceHandlers.product },

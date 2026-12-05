@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { readSteamSalePage } from "../scripts/steam-sale-calendar-page";
 import { handleIngest, signIngest } from "../src/ingest";
+import { planSteamSaleRefresh } from "../src/prices/steam-sale-ingest";
 import { STEAM_SALE_COLLECTOR, STEAM_SALE_SOURCE, steamSaleFacts } from "../src/prices/steam-sale-source";
 import { migrate } from "./helpers";
 
@@ -68,4 +69,23 @@ it("refreshes only changed upcoming events and retains missing, started and canc
   await env.DB.prepare("UPDATE price_sale_event SET cancelled_at = ?1 WHERE id = ?2").bind(now, id).run();
   expect(await (await post([event], now + 4)).json()).toEqual({ changed: 0, review: [id] });
   expect(await stored()).toMatchObject({ ends_at: Date.parse("2027-11-08T18:00Z") });
+});
+
+it("keeps a row changed after planning and refuses a window that has started at write time", async () => {
+  const now = Date.now();
+  const day = 86_400_000;
+  const event = { id: "steam-refresh-race", name: "Steam race test", starts_at: now + day, ends_at: now + 2 * day };
+  const first = await planSteamSaleRefresh(env.DB, [event], now);
+  expect((await first.changes[0].statement.run()).meta.changes).toBe(1);
+
+  const stale = await planSteamSaleRefresh(env.DB, [{ ...event, ends_at: now + 3 * day }], now);
+  const current = await planSteamSaleRefresh(env.DB, [{ ...event, ends_at: now + 4 * day }], now);
+  expect((await current.changes[0].statement.run()).meta.changes).toBe(1);
+  expect((await stale.changes[0].statement.run()).meta.changes).toBe(0);
+  expect(await env.DB.prepare("SELECT ends_at FROM price_sale_event WHERE id = ?1").bind(event.id).first("ends_at"))
+    .toBe(now + 4 * day);
+
+  const late = await planSteamSaleRefresh(env.DB, [{ ...event, id: "steam-refresh-started", starts_at: now - 1 }], now - 100);
+  expect(late.changes).toHaveLength(1);
+  expect((await late.changes[0].statement.run()).meta.changes).toBe(0);
 });

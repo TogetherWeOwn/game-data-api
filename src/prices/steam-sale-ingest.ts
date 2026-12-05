@@ -19,15 +19,18 @@ export async function planSteamSaleRefresh(db: D1Database, events: OfficialSteam
       review.push(event.id);
       continue;
     }
-    changes.push(db.prepare(`INSERT INTO price_sale_event (id, store, starts_at, ends_at, name, source_url)
-      VALUES (?1, 'steam', ?2, ?3, ?4, ?5)
+    // Check D1's clock and the row we read again inside the write statement.
+    const statement = db.prepare(`INSERT INTO price_sale_event (id, store, starts_at, ends_at, name, source_url)
+      SELECT ?1, 'steam', ?2, ?3, ?4, ?5 WHERE ?2 > unixepoch('subsec') * 1000
       ON CONFLICT(id) DO UPDATE SET starts_at = excluded.starts_at, ends_at = excluded.ends_at,
         name = excluded.name, source_url = excluded.source_url
       WHERE price_sale_event.store = 'steam' AND price_sale_event.region IS NULL
-        AND price_sale_event.cancelled_at IS NULL AND price_sale_event.starts_at > ?6
-        AND (price_sale_event.starts_at != excluded.starts_at OR price_sale_event.ends_at != excluded.ends_at
-          OR price_sale_event.name IS NOT excluded.name OR price_sale_event.source_url IS NULL)`)
-      .bind(event.id, event.starts_at, event.ends_at, event.name, STEAM_SALE_SOURCE, now));
+        AND price_sale_event.cancelled_at IS NULL AND price_sale_event.starts_at > unixepoch('subsec') * 1000
+        AND price_sale_event.starts_at IS ?6 AND price_sale_event.ends_at IS ?7
+        AND price_sale_event.name IS ?8 AND price_sale_event.source_url IS ?9`)
+      .bind(event.id, event.starts_at, event.ends_at, event.name, STEAM_SALE_SOURCE,
+        row?.starts_at ?? null, row?.ends_at ?? null, row?.name ?? null, row?.source_url ?? null);
+    changes.push({ id: event.id, statement });
   }
   return { changes, review };
 }
