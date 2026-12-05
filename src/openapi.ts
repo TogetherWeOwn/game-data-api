@@ -419,6 +419,17 @@ export function openApiDocument(publicStatus = true) {
       },
       "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
+      "/steam-winter-sale": { get: sitePage("Steam Winter Sale developer guide") },
+      "/sitemap.xml": {
+        get: {
+          summary: "Production sitemap for public site pages",
+          tags: ["site"],
+          responses: {
+            "200": { description: "XML sitemap", content: { "application/xml": { schema: { type: "string" } } } },
+            "404": { description: "Sitemap unavailable outside production", content: jsonContent(ref("Error")) },
+          },
+        },
+      },
       "/pricing": { get: sitePage("Plans and limits") },
       "/about": { get: sitePage("About and data sources") },
       "/contact": { get: sitePage("Contact") },
