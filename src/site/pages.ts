@@ -218,7 +218,7 @@ export function contactPage(): Response {
 
 /** Update each effective date when its document changes. */
 export const TERMS_EFFECTIVE = "2026-12-04";
-export const PRIVACY_EFFECTIVE = "2026-12-04";
+export const PRIVACY_EFFECTIVE = "2026-12-05";
 const contactLink = html`<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>`;
 
 export function termsPage(): Response {
@@ -253,10 +253,10 @@ export function privacyPage(): Response {
     <ul>
       <li><strong>Email address</strong>: to send sign-in links and service, security and billing notices. We do not send marketing email. Kept while your account exists.</li>
       <li><strong>Account and keys</strong>: plan, status, limits, key names and the last 4 characters of each key. Keys are stored only as a one-way hash; we cannot show a key again. Kept while your account exists.</li>
-      <li><strong>Sign-in links</strong>: the address, and one-way hashes of the link, of a random browser ID and (keyed, so they can't be reversed from a database copy) of your IP address and its network, used to cap sign-ups per network. Links expire after 30 minutes; records are deleted from our database by the first hourly cleanup after they are 2 days old (database backups keep them up to 30 days longer).</li>
+      <li><strong>Sign-in links</strong>: the address, and one-way hashes of the link, of a random browser ID and (keyed, so they can't be reversed from a database copy) of your IP address and its network, used to cap sign-ups per network. Links expire after 30 minutes; records are deleted from our database by the first hourly cleanup after they are 2 days old (database backups keep them up to 30 days longer). If you came to sign up through a link tagged with a developer listing channel, the link record also holds that channel and is deleted with it at the same cleanup.</li>
       <li><strong>Usage counters</strong>: data requests per key in the current minute, data requests per account in the current month, and management requests per account per minute, to enforce your plan's limits and prevent abuse. They reset each minute and each month.</li>
       <li><strong>Usage records</strong> for each request made with an API key: account and key ID, time, method, route, result and HTTP status, request ID, our gateway's processing time, whether it counted toward your quota, and the Cloudflare location that served it, to show your usage and detect abuse. Kept up to 3 months.</li>
-      <li><strong>Signup analytics</strong>: your account records the signup day, whether you signed up from the Steam Winter Sale guide, and whether you made a successful data request or started a paid plan. We use these details to measure and improve sign-up and keep them while your account exists. We also keep anonymous daily counts of signup attempts.</li>
+      <li><strong>Signup analytics</strong>: your account records the signup day, whether you signed up from the Steam Winter Sale guide, the developer listing channel you signed up from (only when you came through a tagged link), and whether you made a successful data request or started a paid plan. We use these details to measure and improve sign-up and keep them while your account exists. We also keep anonymous daily counts of signup attempts, in total and for each listing channel; they are not linked to any email address or account.</li>
       <li><strong>IP address</strong>: used to rate-limit sign-up and requests. We do not store the address itself in our database, only the keyed hashes on sign-in link records described above; Cloudflare's logs, including our Worker request logs, may hold it for up to 7 days.</li>
       <li><strong>Site performance</strong>: Cloudflare Web Analytics measures page visits and browser performance using a cookie-free beacon.</li>
       <li><strong>Billing</strong>: Stripe handles payment. When you start a checkout we send Stripe your email address and account ID to set up your Stripe customer. We keep the Stripe customer and subscription IDs and a record of each checkout and billing event, never card details. Stripe uses your payment details under its own privacy policy (<a href="https://stripe.com/privacy">stripe.com/privacy</a>). We keep billing records while your account exists. When you ask us to close your account, we delete them except what tax law requires us to keep.</li>
