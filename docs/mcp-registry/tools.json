@@ -1,0 +1,324 @@
+{
+  "tools": [
+    {
+      "name": "current_prices",
+      "description": "Get sellable current offers and price lows for a game in a store region.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "game_id": {
+            "type": "string",
+            "pattern": "^[\\da-f]{8}-(?:[\\da-f]{4}-){3}[\\da-f]{12}$",
+            "description": "Game Data API game UUID from game_mappings, search_deals or a Global chart."
+          },
+          "region": {
+            "type": "string",
+            "pattern": "^[a-z]{2}$",
+            "description": "Two-letter lowercase store region, for example us or gb."
+          }
+        },
+        "required": [
+          "game_id",
+          "region"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "price_history",
+      "description": "Get sellable observed price changes for one store product and region, newest first. Pass next as before to continue.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "store": {
+            "type": "string",
+            "enum": [
+              "steam",
+              "gog",
+              "2game",
+              "gmg",
+              "fanatical",
+              "epic",
+              "ubisoft",
+              "ea",
+              "xbox",
+              "eshop",
+              "battlenet",
+              "psn",
+              "humble",
+              "allyouplay",
+              "dreamgame",
+              "gamesplanet",
+              "indiegala",
+              "joybuggy",
+              "planetplay",
+              "nuuvem",
+              "macgamestore",
+              "newegg",
+              "wingamestore",
+              "gamersgate",
+              "gamebillet",
+              "fortuna",
+              "discover",
+              "muve",
+              "gamesporium",
+              "fireflower",
+              "playsum",
+              "rockstar",
+              "zapagames",
+              "zoom"
+            ]
+          },
+          "product_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "region": {
+            "type": "string",
+            "pattern": "^[a-z]{2}$",
+            "description": "Two-letter lowercase store region, for example us or gb."
+          },
+          "limit": {
+            "default": 50,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "before": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "store",
+          "product_id",
+          "region"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "global_ranks",
+      "description": "List games by Game Data API Global popularity score, including rank and score changes over 24 hours and 7 days.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "limit": {
+            "default": 20,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 999
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "global_trends",
+      "description": "List games with the biggest increases in our Global popularity score over 24 hours or 7 days.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "limit": {
+            "default": 20,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "window": {
+            "type": "string",
+            "enum": [
+              "24h",
+              "7d"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "game_mappings",
+      "description": "Look up a game by store product ID and return its Game Data API UUID and cross-store product IDs. IGDB IDs are credited to IGDB.com.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "steam",
+              "gog",
+              "epic",
+              "xbox",
+              "psn",
+              "eshop",
+              "humble",
+              "fanatical",
+              "gmg",
+              "2game",
+              "allyouplay",
+              "dreamgame",
+              "gamesplanet",
+              "indiegala",
+              "joybuggy",
+              "planetplay",
+              "nuuvem",
+              "macgamestore",
+              "newegg",
+              "wingamestore",
+              "gamersgate",
+              "gamebillet",
+              "fortuna",
+              "discover",
+              "muve",
+              "gamesporium",
+              "zoom",
+              "fireflower",
+              "playsum",
+              "rockstar",
+              "zapagames",
+              "ubisoft",
+              "ea",
+              "battlenet"
+            ]
+          },
+          "product_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "provider",
+          "product_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_deals",
+      "description": "Find current sellable discounts. Use next as cursor with the same filters to continue, even when a page is empty.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "store": {
+            "type": "string",
+            "enum": [
+              "steam",
+              "gog",
+              "2game",
+              "gmg",
+              "fanatical",
+              "epic",
+              "ubisoft",
+              "ea",
+              "xbox",
+              "eshop",
+              "battlenet",
+              "psn",
+              "humble",
+              "allyouplay",
+              "dreamgame",
+              "gamesplanet",
+              "indiegala",
+              "joybuggy",
+              "planetplay",
+              "nuuvem",
+              "macgamestore",
+              "newegg",
+              "wingamestore",
+              "gamersgate",
+              "gamebillet",
+              "fortuna",
+              "discover",
+              "muve",
+              "gamesporium",
+              "fireflower",
+              "playsum",
+              "rockstar",
+              "zapagames",
+              "zoom"
+            ]
+          },
+          "region": {
+            "type": "string",
+            "pattern": "^[a-z]{2}$",
+            "description": "Two-letter lowercase store region, for example us or gb."
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "min_discount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "max_price": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Maximum price in currency minor units. Requires currency."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "discount",
+              "price",
+              "recent"
+            ],
+            "description": "Price order requires currency."
+          },
+          "limit": {
+            "default": 20,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

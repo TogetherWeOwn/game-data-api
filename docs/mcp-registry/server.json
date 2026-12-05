@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.TogetherWeOwn/game-data-api",
+  "title": "Game Data API",
+  "description": "Official-store game prices, price history, deals, popularity ranks and cross-store IDs.",
+  "version": "1.0.0",
+  "websiteUrl": "https://game-data-api-production.5150.workers.dev/docs/mcp?source=mcp-registry",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://game-data-api-production.5150.workers.dev/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <your Game Data API key>. A gda_live_ key on a Starter, Pro or Business plan is required on production.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
