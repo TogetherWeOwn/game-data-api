@@ -201,7 +201,9 @@ const storeHistoryLows = {
   properties: { ...historyStore, ...historyCurrency, saleEvent: { anyOf: [ref("HistoricalSaleLow"), { type: "null" }] } },
 };
 const historyLowsDescription =
-  "Requires Starter, Pro or Business. Amounts are in currency minor units. All-time covers the full recorded history. " +
+  "Requires Starter, Pro or Business. Each currency uses its own minor units and observations for the requested region. " +
+  "All-time means all eligible observations we have recorded, including observations older than your plan's change history window. Collection can start after release and can have gaps. " +
+  "Only directly collected public storefront prices qualify. Affiliate-feed and keyed Steam Web API prices are excluded. " +
   "The 90-day window is rolling and includes a price still in effect at its start. Sale lows cover discounted prices during the named event, " +
   "including a discount still in effect at its opening. Ties use the most recent observation. A missing low is null.";
 const exportDataset = { type: "string", enum: EXPORT_KINDS };
@@ -422,6 +424,17 @@ export function openApiDocument(publicStatus = true) {
       },
       "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
+      "/steam-winter-sale": { get: sitePage("Steam Winter Sale developer guide") },
+      "/sitemap.xml": {
+        get: {
+          summary: "Production sitemap for public site pages",
+          tags: ["site"],
+          responses: {
+            "200": { description: "XML sitemap", content: { "application/xml": { schema: { type: "string" } } } },
+            "404": { description: "Sitemap unavailable outside production", content: jsonContent(ref("Error")) },
+          },
+        },
+      },
       "/pricing": { get: sitePage("Plans and limits") },
       "/about": { get: sitePage("About and data sources") },
       "/contact": { get: sitePage("Contact") },
@@ -766,7 +779,9 @@ export function openApiDocument(publicStatus = true) {
             },
           },
           {
-            description: "Free includes 7 days, Starter 90 days, Pro 365 days and Business all stored changes. Pass `next` as `before` to fetch the next page. A tracked product with no changes in the plan window returns an empty list.",
+            description: "Free includes 7 days, Starter 90 days, Pro 365 days and Business all recorded changes for the product and region. " +
+              "History starts with our first eligible observation and can have gaps. Affiliate-feed and keyed Steam Web API prices are excluded. Pass `next` as `before` to fetch the next page. " +
+              "A tracked product with no changes in the plan window returns an empty list. An unavailable observation has `price: null`.",
             parameters: [storeParam, productIdParam, regionParam(true), { name: "before", in: "query", schema: { type: "integer", minimum: 0 } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000, default: 1000 } }],
           },
           "200",
@@ -803,7 +818,8 @@ export function openApiDocument(publicStatus = true) {
             store: { type: "string" }, productId: { type: "string" }, region: { type: "string" },
             currencies: { type: "array", items: ref("StoreHistoricalLows") },
           } },
-          { description: historyLowsDescription, parameters: [storeParam, productIdParam, regionParam(true), saleEventParam] },
+          { description: historyLowsDescription + " An empty currencies list means public history exists without a qualifying priced observation in the requested region.",
+            parameters: [storeParam, productIdParam, regionParam(true), saleEventParam] },
           "200",
           { ...priceErrors, "404": { description: "Unknown store, untracked product or no matching started sale event.", content: jsonContent(ref("Error")) } },
         ),
