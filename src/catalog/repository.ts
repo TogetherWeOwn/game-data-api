@@ -299,6 +299,29 @@ export async function getGame(db: D1Reader, selector: Selector): Promise<Catalog
   return game ? decodeGame(game) : null;
 }
 
+export async function getGamesByExternalIds(db: D1Reader, inputs: ExternalId[]): Promise<Map<string, CatalogGame>> {
+  const ids = [...new Map(inputs.map((id) => [externalKey(id), id])).values()];
+  // Drive the joins from submitted IDs and aggregate mappings once per canonical game.
+  const { results } = await db.prepare(`
+    WITH matches AS (
+      SELECT coalesce(identity.merged_into, identity.id) AS canonical_id,
+        json_group_array(json_object('provider', ids.provider, 'external_id', ids.external_id)) AS matched_ids_json
+      FROM (${keyRows}) AS keys
+      CROSS JOIN game_external_ids AS ids ON ids.provider = keys.provider AND ids.external_id = keys.external_id
+      CROSS JOIN games AS identity ON identity.id = ids.game_id
+      GROUP BY canonical_id
+    )
+    SELECT ${withMappings}, matches.matched_ids_json FROM matches
+    CROSS JOIN games AS canonical ON canonical.id = matches.canonical_id
+  `).bind(JSON.stringify(ids)).all<GameResult & { matched_ids_json: string }>();
+  const games = new Map<string, CatalogGame>();
+  for (const { matched_ids_json, ...row } of results) {
+    const game = decodeGame(row);
+    for (const id of JSON.parse(matched_ids_json) as ExternalId[]) games.set(externalKey(id), game);
+  }
+  return games;
+}
+
 /** Upper bound for normalized prefixes in SQLite NOCASE order. */
 function afterPrefix(prefix: string): string | null {
   const characters = Array.from(prefix);

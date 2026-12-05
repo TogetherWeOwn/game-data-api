@@ -20,7 +20,7 @@ export const API_ERRORS = {
   invalid_product_id: [400, "Use a product ID in the selected store's format."],
   invalid_view: [400, "Omit `view` to request the public response."],
   ids_required: [400, "Supply at least one product or catalog ID in `ids`."],
-  too_many_ids: [400, "Split the IDs into batches of at most 100 distinct IDs."],
+  too_many_ids: [400, "Split the IDs into batches of at most 100 IDs each."],
   too_many_offers: [400, "Split your game IDs into smaller batches."],
   invalid_store: [400, "Choose a store from the endpoint's supported stores."],
   invalid_currency: [400, "Use an uppercase ISO 4217 currency code such as `USD`."],

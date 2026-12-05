@@ -1,5 +1,6 @@
 import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
+import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
 import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
@@ -30,6 +31,8 @@ const offer = { region, ...current, lows: { currency: "USD", trackedSince: at, a
 const storeOffer = { ...product, storeName: "Steam", storeUrl, ...offer };
 const retail = { ...product, prices: [offer] };
 const game = { data: { id, slug: "elden-ring", external_ids: { steam: [productId] }, igdb_url } };
+const mappingHit = { provider: store, external_id: productId };
+const mappingMiss = { provider: "gog", external_id: "9999999999" };
 const gamePrices = {
   id, igdb_url, offers: [storeOffer], summary: [{
     region, currency: "USD", exponent: 2,
@@ -185,6 +188,14 @@ const examples: Record<string, Example> = {
   "GET /v1/games/external/{provider}/{externalId}": {
     operationId: "getGameByExternalId", params: { provider: store, externalId: productId }, response: game,
     errors: [["invalid_provider", "Unknown external ID provider"], ["invalid_external_id", "Invalid external ID for this provider"], noGame],
+  },
+  "POST /v1/games/mappings": {
+    operationId: "batchGameMappings", body: { ids: [mappingHit, mappingMiss] },
+    response: { items: [{ ...mappingHit, mapping: game.data }, { ...mappingMiss, mapping: null, error: "game_not_found" }] },
+    errors: [["invalid_request", "ids must be a non-empty array of store identifiers"],
+      ["too_many_ids", `ids accepts at most ${MAX_MAPPING_BATCH_IDS} store identifiers`],
+      ["invalid_provider", "Unknown store ID provider"], ["invalid_external_id", "Invalid external ID for this provider"],
+      badJson, ["body_too_large", `Request bodies are limited to ${MAX_MAPPING_BATCH_BYTES} bytes`]],
   },
   "GET /v1/games/{id}/prices": { operationId: "getGamePrices", params: { id, region }, response: { data: { ...gamePrices, region } }, errors: [badGame, noGame] },
   "GET /v1/games/{id}/prices/lows": {
