@@ -669,9 +669,14 @@ read 3,102 rows per call. The same calls performed no rolling-low history reads.
 whole load mix, rolling lows in deals, single-game offers and Steam batches accounted for the
 largest query family by rows read (756,982).
 
-1. Profile the existing current-offer query at 25 and 100 IDs with D1 metadata and
-   `EXPLAIN QUERY PLAN`. Compare its current plan against a query driven by the requested
-   product and region keys. Preserve the existing sellability and historical-low checks,
+For 100 Steam IDs, `EXPLAIN QUERY PLAN` showed that the current read already seeks the
+price and first-observation primary keys and the partial unsellable-history index. An explicit
+join from the requested IDs and region returned identical rows and read 400 instead of 401.
+It added a temporary sort.
+
+1. Time current-offer hydration, catalog resolution and response serialization separately at
+   25 and 100 IDs. Test a narrower current-price projection and skip the slug lookup where
+   stores use ID-based URLs. Preserve the existing sellability and historical-low checks,
    and include cases with merged IDs, hidden observations and stale prices.
 2. Keep the existing response fields, request order, metering and cache deadlines. Compare
    response parity and the 100-game p95 in three paired local runs at 1,100 requests/minute.
