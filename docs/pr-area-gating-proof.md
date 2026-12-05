@@ -1,1 +1,0 @@
-# Docs-only CI proof
