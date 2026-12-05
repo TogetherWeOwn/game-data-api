@@ -68,4 +68,4 @@ WHERE NOT EXISTS (
 -- Give the App Store ID importer a first pass at launch, preserving in-progress and retry state.
 UPDATE catalog_refresh SET next_at = 0 WHERE source = 'igdb' AND cursor = 0 AND failures = 0;
 
-INSERT INTO schema_version (version) VALUES (32);
+INSERT INTO schema_version (version) VALUES (33);
