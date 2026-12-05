@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -11,6 +11,7 @@ const fixture = (name) => JSON.parse(readFileSync(new URL(`test/fixtures/optloop
 const tmp = mkdtempSync(join(tmpdir(), "gda-optloop-"));
 const base = "# Cost / Performance / CX loop\n\n| Project | TTFB ms |\n|---|---:|\n| game-data-api | 179 |";
 const report = join(tmp, "REPORT.md");
+const script = fileURLToPath(new URL("scripts/optloop-scorecard.mjs", root));
 writeFileSync(report, `${base}\n`);
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -24,7 +25,7 @@ function invoke({ card = fixture("scorecard"), ops = fixture("operations"), funn
     writeFileSync(path, JSON.stringify(value));
     args.push(`--${label}`, path);
   }
-  return spawnSync(process.execPath, [fileURLToPath(new URL("scripts/optloop-scorecard.mjs", root)), ...args], { encoding: "utf8" });
+  return spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
 }
 
 function run(options) {
@@ -32,6 +33,13 @@ function run(options) {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   return result.stdout;
+}
+
+function winterSale() {
+  const card = fixture("scorecard");
+  card.asOf = "2026-12-21T07:45:00Z";
+  card.funnel = fixture("winter-sale");
+  return { card, funnel: fixture("winter-sale"), ops: null, at: "2026-12-21T07:50:00Z" };
 }
 
 test("appends the fixture scorecard to the existing Optloop report", () => {
@@ -50,6 +58,8 @@ test("appends the fixture scorecard to the existing Optloop report", () => {
   assert.match(report, /Issued accounts \| 4 \| 8 attempts \| 50\.0%/);
   assert.match(report, /Activated accounts \| 3 \| 4 issued \| 75\.0%/);
   assert.match(report, /Paid accounts \| 1 \| 4 issued \| 25\.0%/);
+  assert.match(report, /No tagged signups in the closed UTC week/);
+  assert.match(report, /Closed-week total\*\* \| — \| 0 \| 0 \/ 0 \(—\) \| 0 \/ 0 \(—\) \| 0 \/ 0 \(—\)/);
   assert.match(report, /Starter · \$29\.00/);
   assert.match(report, /monthly target · \$4,971\.00/);
   assert.match(report, /Infrastructure · \$3\.50 \(billing attribution\)/);
@@ -66,6 +76,118 @@ test("appends the fixture scorecard to the existing Optloop report", () => {
   assert.match(report, /1 observed \/ 1 expected/);
   assert.match(report, /200 events \/ bytes unavailable/);
   assert.doesNotMatch(report, /private.marker/);
+});
+
+test("renders reconciled sale cohorts with exact denominators and a partial opening day", () => {
+  const inputs = winterSale();
+  inputs.card.funnel.saleSignupCohort.data[2].account = "private-tagged-marker";
+  const report = run(inputs);
+  assert.match(report, /Accepted signup attempts \| 16/);
+  assert.match(report, /Daily tagged counts reconcile with the independent operator funnel/);
+  assert.match(report, /2026-12-17T18:00:00Z.*partial sale day.*before and after opening/);
+  assert.match(report, /\| 2026-12-17 \| 4 \| 3 \| 2 \/ 3 \(66\.7%\) \| 2 \/ 2 \(100\.0%\) \| 1 \/ 2 \(50\.0%\) \|/);
+  assert.match(report, /\| 2026-12-20 \| 1 \| 2 \| 0 \/ 2 \(0\.0%\) \| 0 \/ 0 \(—\) \| 0 \/ 0 \(—\) \|/);
+  assert.match(report, /Closed-week total\*\* \| — \| 6 \| 3 \/ 6 \(50\.0%\) \| 2 \/ 3 \(66\.7%\) \| 1 \/ 3 \(33\.3%\)/);
+  assert.doesNotMatch(report, /\| 2026-12-(13|21) \||private-tagged-marker/);
+  assert.match(report, /Gross list MRR below measures current subscriptions across all sources/);
+  assert.match(report, /Remaining to the \$5,000\.00 monthly target/);
+  assert.match(report, /Latest published cost window 2026-11-28.*2026-12-05/);
+  assert.match(report, /Infrastructure · \$3\.50/);
+  assert.match(report, /Coverage unavailable \(window mismatch\)/);
+});
+
+test("keeps a late first payment on its original signup day", () => {
+  const inputs = winterSale();
+  const paidLine = /\| 2026-12-17 \| 4 \| 3 \| 2 \/ 3 .* \| 2 \/ 2 .* \| 1 \/ 2 \(50\.0%\) \|/;
+  for (const funnel of [inputs.card.funnel, inputs.funnel]) {
+    Object.assign(funnel.saleSignupCohort.data[2], { paidPlans: 0, activatedAndPaid: 0, paidConversionRate: 0 });
+    Object.assign(funnel.data[3], { paidPlans: 1, activatedAndPaid: 1 });
+    Object.assign(funnel.week.counts, { paidPlans: 2, activatedAndPaid: 2 });
+    funnel.week.paidConversionRate = 0.25;
+  }
+  assert.doesNotMatch(run(inputs), paidLine);
+  assert.match(run(winterSale()), paidLine);
+});
+
+test("withholds missing or inconsistent tagged cohorts independently of other figures", () => {
+  const missing = winterSale();
+  delete missing.funnel.saleSignupCohort;
+  const missingReport = run(missing);
+  assert.match(missingReport, /Tagged conversion unavailable \(tagged aggregate missing or invalid/);
+  assert.match(missingReport, /Paid accounts \| 3 \| 8 issued/);
+  assert.match(missingReport, /Total · \$29\.00/);
+  assert.doesNotMatch(missingReport, /No tagged signups|Closed-week total\*\*/);
+
+  const shifted = winterSale();
+  shifted.funnel.saleSignupCohort.data[1].signupAttempts++;
+  shifted.funnel.saleSignupCohort.data[2].signupAttempts--;
+  shifted.funnel.saleSignupCohort.data[2].keyIssuanceRate = 1;
+  assert.match(run(shifted), /Tagged conversion unavailable \(daily tagged counts disagree/);
+
+  const exceedsSitewide = winterSale();
+  for (const source of [exceedsSitewide.card.funnel, exceedsSitewide.funnel]) {
+    source.saleSignupCohort.data[1].signupAttempts = 4;
+  }
+  assert.match(run(exceedsSitewide), /Tagged conversion unavailable \(tagged stages do not reconcile/);
+});
+
+function scheduledReport(mode) {
+  const { card, funnel, at } = winterSale();
+  delete card.fixture;
+  delete funnel.fixture;
+  const output = join(tmp, `production-${mode}.md`);
+  writeFileSync(output, "Previous report\n", { mode: 0o600 });
+  const mockFetch = `
+    Date.now = () => Date.parse(${JSON.stringify(at)});
+    const card = ${JSON.stringify(card)};
+    const funnel = ${JSON.stringify(funnel)};
+    const mode = ${JSON.stringify(mode)};
+    let funnelReads = 0;
+    globalThis.fetch = async (url, { headers }) => {
+      if (url.endsWith("/scorecard")) {
+        return Response.json(mode === "malformed" ? { invalid: headers.Authorization } : card);
+      }
+      funnelReads++;
+      if (mode === "unavailable" || (mode === "recovers" && funnelReads === 1)) {
+        return new Response(headers.Authorization, { status: 503 });
+      }
+      const current = structuredClone(funnel);
+      if (mode === "mismatch" || (mode === "recovers" && funnelReads === 2)) {
+        current.saleSignupCohort.data[2].signupAttempts++;
+      }
+      return Response.json(current);
+    };
+  `;
+  const preload = "data:text/javascript;base64," + Buffer.from(mockFetch).toString("base64");
+  const result = spawnSync(process.execPath, ["--import", preload, script,
+    "--report", report, "--source", "operator", "--fetch-production", "--output", output], {
+    encoding: "utf8", timeout: 10_000, env: { GDA_ADMIN_TOKEN: "synthetic-optloop-credential" },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.stdout, "");
+  assert.equal(statSync(output).mode & 0o777, 0o600);
+  return { status: result.status, stderr: result.stderr, markdown: readFileSync(output, "utf8") };
+}
+
+test("the scheduled report recovers after a transient failure and a mismatched pair", () => {
+  const { status, stderr, markdown } = scheduledReport("recovers");
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, "");
+  assert.match(markdown, /Daily tagged counts reconcile with the independent operator funnel/);
+  assert.match(markdown, /2026-12-17T18:00:00Z.*partial sale day/);
+});
+
+test("persistent scheduled failures leave the previous private report intact", () => {
+  for (const [mode, reason] of [
+    ["unavailable", "Could not read the production funnel aggregate."],
+    ["malformed", "Could not read the production scorecard aggregate."],
+    ["mismatch", "Could not reconcile the production Optloop aggregates (daily tagged counts disagree with the independent funnel or are invalid)."],
+  ]) {
+    const { status, stderr, markdown } = scheduledReport(mode);
+    assert.equal(status, 1);
+    assert.equal(stderr, `${reason}\n`);
+    assert.equal(markdown, "Previous report\n");
+  }
 });
 
 test("renders confirmed zero counts and zero MRR with undefined rates", () => {
@@ -165,6 +287,7 @@ test("rejects mismatched windows independently", () => {
   ops.week.end = "2026-12-05T01:00:00Z";
   const report = run({ card, ops });
   assert.match(report, /Conversion unavailable \(cohort window mismatch\)/);
+  assert.match(report, /#### Winter Sale signup conversion\n\nTagged conversion unavailable \(sitewide conversion is unavailable\)/);
   assert.match(report, /Coverage unavailable \(window mismatch\)/);
   assert.match(report, /Measurements unavailable \(window mismatch\)/);
   assert.doesNotMatch(report, /\$18\.00|95,000 ms/);

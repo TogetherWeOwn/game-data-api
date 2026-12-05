@@ -60,8 +60,8 @@ const BODYLESS = [204, 205, 304];
 const MAX_CANARY_RESPONSES = 16;
 /**
  * A listing follow-up page is handed out at most this many times in all (its first ticket and its
- * re-issues), and never after this long: a page lost to an expired ticket, a dead run, or a broken,
- * blocked or deferred read is re-issued by later `due` requests within these bounds.
+ * re-issues), and never after this long. Later `due` requests can re-issue an unsettled page
+ * after its ticket expires, such as after a dead run, a block or a deferred read.
  */
 const MAX_FOLLOWUP_ISSUES = 4;
 const FOLLOWUP_MAX_AGE_MS = 24 * 3_600_000;

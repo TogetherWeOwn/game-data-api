@@ -14,6 +14,11 @@ const namePrefix = (store: string, region: string, sweep: SweepKind, sweepAt: nu
 
 export const followupName = (store: string, job: FollowupJob) => namePrefix(store, job.region, job.sweep, job.sweepAt) + job.entry.key;
 
+export function settleFollowup(db: D1Database, store: string, job: FollowupJob, now: number): D1PreparedStatement {
+  return db.prepare("UPDATE ingest_followup SET settled_at = ?2 WHERE name = ?1 AND settled_at IS NULL")
+    .bind(followupName(store, job), now);
+}
+
 /** A newer sweep of the same store, region and kind exists (bind ?2 store, ?3 region, ?4 sweep, ?5 sweepAt). */
 const NEWER_SWEEP = "EXISTS (SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?2 AND newer.region = ?3 AND newer.sweep = ?4 AND newer.sweep_at > ?5)";
 
@@ -76,8 +81,6 @@ export function followupClaimStatements(
          ON CONFLICT (name) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at), issues = issues + 1 WHERE settled_at IS NULL`,
       )
       .bind(namePrefix(store, job.region, job.sweep, job.sweepAt), store, job.region, job.sweep, job.sweepAt, now + PAGE_TICKET_MS, dispatchName),
-    db
-      .prepare("UPDATE ingest_followup SET settled_at = ?2 WHERE name = ?1 AND settled_at IS NULL")
-      .bind(followupName(store, { ...job, entry: parent }), now),
+    settleFollowup(db, store, { ...job, entry: parent }, now),
   ];
 }
