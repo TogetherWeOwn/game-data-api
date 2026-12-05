@@ -23,14 +23,18 @@ afterAll(() => {
 
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
-async function runSaleRecipe(fetcher: (input: string, init: RequestInit) => Promise<Response>) {
+async function runSaleRecipe(fetcher: (input: string, init: RequestInit) => Promise<Response>, now = Date.now()) {
   const guide = await (await get("/docs/coverage")).text();
   const source = guide.match(/aria-labelledby="sale-lows-script"[^>]*><code>([\s\S]*?)<\/code>/)?.[1];
   expect(source).toBeDefined();
-  const run = new Function("process", "fetch", "console", `return (async () => {\n${decodeHTML(source!)}\n})();`);
+  const run = new Function("process", "fetch", "console", "Date", `return (async () => {\n${decodeHTML(source!)}\n})();`);
+  // The script sees a fixed clock so sale-opening messages don't depend on the test date.
+  const FixedDate = class extends Date {
+    static now() { return now; }
+  };
   const output: string[] = [];
   const process = { env: { GDA_KEY: "fixture-key" }, argv: ["node", "sale-lows.mjs", "1245620", "steam-winter-2026"] };
-  await run(process, fetcher, { log: (line: string) => output.push(line) });
+  await run(process, fetcher, { log: (line: string) => output.push(line) }, FixedDate);
   return JSON.parse(output[0]);
 }
 
@@ -399,20 +403,22 @@ describe("docs page", () => {
   });
 
   it.each([
-    [403, "entitlement_required", `Upgrade to Starter and rerun this command with the same GDA_KEY: ${origin}/docs#historical-lows-upgrade`],
-    [404, "sale_event_not_found", "The Steam Winter Sale opens at 2026-12-17T18:00:00.000Z."],
-    [429, "rate_limited", null],
-  ] as const)("reports sale lows failures for HTTP %s %s and stops before the next market", async (status, code, advice) => {
+    [403, "entitlement_required", `Upgrade to Starter and rerun this command with the same GDA_KEY: ${origin}/docs#historical-lows-upgrade`, "2026-12-17T17:59:59Z"],
+    [404, "sale_event_not_found", "The Steam Winter Sale opens at 2026-12-17T18:00:00.000Z.", "2026-12-17T17:59:59Z"],
+    [404, "sale_event_not_found", "The Steam Winter Sale opened at 2026-12-17T18:00:00.000Z and is not available yet.", "2026-12-17T18:00:00Z"],
+    [429, "rate_limited", null, "2026-12-17T17:59:59Z"],
+  ] as const)("reports sale lows failures for HTTP %s %s and stops before the next market (%#)", async (status, code, advice, at) => {
     const calls: string[] = [];
     const run = runSaleRecipe(async (url) => {
       calls.push(url);
       return Response.json({ error: { code, message: "Details" } }, {
         status, headers: { "X-Request-Id": "ref-us", ...(status === 429 ? { "Retry-After": "12" } : {}) },
       });
-    });
+    }, Date.parse(at));
     await expect(run).rejects.toThrow(`US HTTP ${status} ${code}: Details (X-Request-Id=ref-us${status === 429 ? ", Retry-After=12" : ""})`);
     if (advice) await expect(run).rejects.toThrow(advice);
     else await expect(run).rejects.not.toThrow("Upgrade to Starter");
+    if (code !== "sale_event_not_found") await expect(run).rejects.not.toThrow("Steam Winter Sale");
     expect(calls).toEqual([`${origin}/v1/prices/steam/1245620/lows?region=us&event=steam-winter-2026`]);
   });
 

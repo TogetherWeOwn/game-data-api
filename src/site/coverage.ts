@@ -106,7 +106,7 @@ for (const region of ["us", "gb"]) {
   const requestId = response.headers.get("X-Request-Id");
   const retryAfter = response.headers.get("Retry-After");
   if (response.status === 404 && code === "not_tracked") {
-    report.push({ region, status: code, ...(requestId ? { requestId } : {}), ...(retryAfter ? { retryAfter } : {}) });
+    report.push({ region, status: code, ...(requestId ? { requestId } : {}) });
     continue;
   }
   if (!response.ok || body === null) {
@@ -118,7 +118,9 @@ for (const region of ["us", "gb"]) {
       message += "\\nUpgrade to Starter and rerun this command with the same GDA_KEY: " + origin + "/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}";
     }
     if (response.status === 404 && code === "sale_event_not_found" && event === "${STEAM_WINTER_SALE_2026.id}") {
-      message += "\\nThe Steam Winter Sale opens at ${STEAM_WINTER_SALE_2026.startsAt}. Omit the event ID to preview historical lows.";
+      message += Date.now() < Date.parse("${STEAM_WINTER_SALE_2026.startsAt}")
+        ? "\\nThe Steam Winter Sale opens at ${STEAM_WINTER_SALE_2026.startsAt}. Omit the event ID to preview historical lows."
+        : "\\nThe Steam Winter Sale opened at ${STEAM_WINTER_SALE_2026.startsAt} and is not available yet. Retry in a few minutes.";
     }
     throw new Error(message);
   }
