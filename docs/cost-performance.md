@@ -525,6 +525,29 @@ contract, and response cache entries carry no session state. The gateway reads a
 key state from the primary when its auth cache misses. Existing writes use the original D1
 binding.
 
+### Where production D1 serves keyed reads
+
+Production logs one `d1_serve` event for at most 1 in 100 keyed replica reads
+(`src/d1-serve.ts`). The route handler's own D1 results already carry `served_by_primary`,
+`served_by_region` and `served_by_colo`, so the log adds no D1 query or write. A sampled
+request's `first()` runs as `all()` to expose that metadata. The event holds the build, route
+pattern, Worker colo, status, handler milliseconds, the first reporting round trip's serving
+location, and counts of D1 round trips and replica round trips. It carries no key, account,
+path or query. A response-cache hit makes no D1 read and logs nothing.
+
+Read a completed UTC day with Workers Observability read credentials:
+
+```
+node scripts/read-d1-serve.mjs game-data-api-production YYYY-MM-DD
+```
+
+The report groups successful sampled reads into deals, offers, games, ids and rank, then splits
+each by Cloudflare location: sample count, replica share, handler p50/p95 and the D1 regions
+that served them. `single_build` is true only when every event in the day came from one build,
+which is what to compare with the December 4 isolated table above. Those values are Worker
+handler times from production traffic, not the isolated probes' client timings, so compare the
+direction and the rank route per location rather than absolute milliseconds.
+
 ## Winter Sale paid-read load test (SALE-LOAD-READY, 2026-12-04)
 
 Cloudflare Workers Analytics reported a peak of **110 production fetches in one UTC minute**
