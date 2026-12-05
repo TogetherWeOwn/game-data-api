@@ -1,7 +1,7 @@
 // Reconciles game-data-api-production's attributable Cloudflare cost for whole UTC charge days
 // (docs/operator-scorecard.md) and optionally publishes the private scorecard cost window.
 import { createHash, createHmac } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -24,7 +24,8 @@ const r2ClassA = new Set(["ListBuckets", "PutBucket", "ListObjects", "PutObject"
 const r2ClassB = new Set(["HeadBucket", "HeadObject", "GetObject", "UsageSummary", "GetBucketEncryption", "GetBucketLocation",
   "GetBucketCors", "GetBucketLifecycleConfiguration"]);
 
-// Billed lines production consumes and the analytics metric measured in the billed unit.
+// Billed lines production consumes and the analytics metric measured in the billed unit (storage lines: bytes vs GB-months).
+const storageLines = new Set(["D1 - Storage", "R2 Data Storage", "Durable Objects SQL Storage"]);
 export const meteredLines = [
   ["D1 - Rows Written", "d1RowsWritten"],
   ["D1 - Rows Read", "d1RowsRead"],
@@ -61,6 +62,7 @@ export function indexBilling(receipts, days) {
   const wanted = new Set(days);
   const rows = new Map();
   for (const receipt of receipts) {
+    const seen = new Set();
     if (receipt?.success !== true || receipt.errors?.length || !Array.isArray(receipt.result)) {
       throw new Error("Use successful Cloudflare v1 Billable Usage receipts");
     }
@@ -73,6 +75,8 @@ export function indexBilling(receipts, days) {
         throw new Error(`Unsupported billing row on ${charged}: ${row.ServiceName}`);
       }
       const key = `${charged}|${row.ServiceName}`;
+      if (seen.has(key)) throw new Error(`Duplicate billing row for ${key}`);
+      seen.add(key);
       const prior = rows.get(key);
       if (prior && (prior.BilledCost !== row.BilledCost || prior.ConsumedQuantity !== row.ConsumedQuantity)) {
         throw new Error(`Conflicting billing rows for ${key}`);
@@ -90,6 +94,8 @@ function share(row, measured, convert) {
   const { production, account } = measured;
   if (!(production >= 0 && account >= production)) return { usd: null, reason: "invalid_measurement" };
   if (row.BilledCost === 0) return { usd: 0, reason: "billed_zero" };
+  // A paid line needs measured account usage before zero production usage counts; an empty analytics read must stay a gap.
+  if (!(account > 0)) return { usd: null, reason: "no_account_usage_measured" };
   if (production === 0) return { usd: 0, reason: "no_production_usage" };
   if (Math.abs(account - billed) > tolerance * Math.max(billed, account)) return { usd: null, reason: "account_usage_differs_from_billed" };
   return { usd: row.BilledCost * production / account, reason: "split_by_production_share" };
@@ -113,7 +119,7 @@ export function reconcileCost({ start, end, billing, usage }) {
       const measured = measuredDay[metric];
       if (!measured) throw new Error(`Missing ${metric} usage for ${charged}`);
       const row = rows.find((item) => item.ServiceName.startsWith(prefix));
-      const result = row ? share(row, measured, prefix.includes("Storage") && !prefix.includes("Operations"))
+      const result = row ? share(row, measured, storageLines.has(prefix))
         : measured.production === 0 ? { usd: 0, reason: "no_billed_row_no_production_usage" } : { usd: null, reason: "absent_billed_row" };
       add(charged, row, row?.ServiceName ?? prefix, measured, result, "infrastructure");
     }
@@ -173,6 +179,8 @@ async function paged(path, token, request) {
 }
 
 export function billingCycles(anchorDay, start, end) {
+  // Anchors past day 28 would need month-end clamping rules this account does not use.
+  if (!Number.isInteger(anchorDay) || anchorDay < 1 || anchorDay > 28) throw new Error(`Unsupported billing cycle anchor day ${anchorDay}`);
   const cycles = [];
   const first = new Date(dayStart(start));
   let cursor = Date.UTC(first.getUTCFullYear(), first.getUTCMonth() - (first.getUTCDate() < anchorDay ? 1 : 0), anchorDay);
@@ -323,7 +331,7 @@ export async function r2({ account, tokenId, token, method, key, body, request =
     method, body, redirect: "error", signal: AbortSignal.timeout(30_000),
     headers: { ...Object.fromEntries(Object.entries(headers).filter(([name]) => name !== "host")), authorization: `AWS4-HMAC-SHA256 Credential=${tokenId}/${scope}, SignedHeaders=${names.join(";")}, Signature=${createHmac("sha256", signingKey).update(toSign).digest("hex")}` },
   });
-  if (method === "GET" && response.status === 404) return null;
+  if ((method === "GET" || method === "DELETE") && response.status === 404) return null;
   if (!response.ok) throw new Error(`R2 ${method} ${key} failed (${response.status})`);
   return method === "GET" ? response.text() : "";
 }
@@ -332,6 +340,7 @@ const sameWindow = (a, b) => ["start", "end", "infrastructure", "infrastructureS
   .every((field) => JSON.stringify(a?.[field] ?? null) === JSON.stringify(b?.[field] ?? null));
 
 export async function publish({ scorecard, out, env, request = fetch }) {
+  if (!env.GDA_URL || !env.GDA_ADMIN_TOKEN) throw new Error("Set GDA_URL and GDA_ADMIN_TOKEN to verify a publication");
   const access = { account: env.CF_ACCOUNT_ID, tokenId: env.CF_TOKEN_ID, token: env.CF_COST_TOKEN, request };
   const body = `${JSON.stringify(scorecard, null, 2)}\n`;
   const prior = await r2({ ...access, method: "GET", key: costKey });
@@ -345,8 +354,13 @@ export async function publish({ scorecard, out, env, request = fetch }) {
     const card = response.ok ? await response.json() : null;
     if (card?.mode !== "live" || !sameWindow(card.cost?.window, scorecard)) throw new Error("Scorecard readback does not match");
   } catch (error) {
-    if (prior !== null) await r2({ ...access, method: "PUT", key: costKey, body: prior });
-    throw new Error(`${error.message}; restored the prior cost window`);
+    try {
+      if (prior !== null) await r2({ ...access, method: "PUT", key: costKey, body: prior });
+      else await r2({ ...access, method: "DELETE", key: costKey });
+    } catch (rollback) {
+      throw new Error(`${error.message}; rollback failed: ${rollback.message}`);
+    }
+    throw new Error(`${error.message}; ${prior !== null ? "restored the prior cost window" : "removed the unverified first publication"}`);
   }
   return "published";
 }
@@ -377,6 +391,8 @@ async function main() {
   const env = process.env;
   if (!env.CF_ACCOUNT_ID || !env.CF_COST_TOKEN || !env.CF_TOKEN_ID) throw new Error("Set CF_ACCOUNT_ID, CF_COST_TOKEN and CF_TOKEN_ID");
   await mkdir(values.out, { recursive: true, mode: 0o700 });
+  await chmod(values.out, 0o700);
+  if (values.publish && (!env.GDA_URL || !env.GDA_ADMIN_TOKEN)) throw new Error("Set GDA_URL and GDA_ADMIN_TOKEN to verify a publication");
   const access = { account: env.CF_ACCOUNT_ID, token: env.CF_COST_TOKEN };
   const probe = await readBilling(access.account, access.token, values.start, values.until, fetch);
   const days = latestLanded(probe, values.start, values.until, Date.now());

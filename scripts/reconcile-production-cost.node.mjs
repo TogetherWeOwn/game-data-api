@@ -88,6 +88,7 @@ test("a day whose billing has not landed is refused", () => {
 
 test("billing cycles start on the account anchor day", () => {
   assert.deepEqual(billingCycles(4, "2026-12-05", "2026-12-12"), [{ from: "2026-12-04", to: "2027-01-04" }]);
+  assert.throws(() => billingCycles(31, "2026-12-05", "2026-12-12"), /anchor day 31/);
   assert.deepEqual(billingCycles(4, "2026-12-03", "2026-12-05"),
     [{ from: "2026-11-04", to: "2026-12-04" }, { from: "2026-12-04", to: "2027-01-04" }]);
 });
@@ -138,7 +139,7 @@ function publishFixture({ current, readback }) {
     calls.push({ url: String(url), method: init.method ?? "GET", body: init.body });
     if (String(url).endsWith("/v1/admin/scorecard")) return Response.json(readback());
     if ((init.method ?? "GET") === "GET") return current === null ? new Response("", { status: 404 }) : new Response(current);
-    current = init.body;
+    current = init.method === "DELETE" ? null : init.body;
     return new Response("");
   };
   const env = { CF_ACCOUNT_ID: "0".repeat(32), CF_TOKEN_ID: "id", CF_COST_TOKEN: "token", GDA_URL: "https://gda.example", GDA_ADMIN_TOKEN: "admin" };
@@ -159,4 +160,36 @@ test("publishing saves the prior window, writes once and restores it when the re
   const bad = publishFixture({ current: prior, readback: () => ({ mode: "live", cost: { window: null } }) });
   await assert.rejects(publish({ scorecard, out, env: bad.env, request: bad.request }), /restored the prior cost window/);
   assert.equal(bad.current(), prior);
+});
+
+test("an empty analytics read on a paid line is a gap, not a confirmed zero", () => {
+  const input = clone();
+  input.usage["2026-12-04"].queueOperations = { production: 0, account: 0 };
+  const { scorecard, summary } = reconcileCost(input);
+  assert.equal(scorecard.infrastructure, null);
+  assert.deepEqual(summary.gaps.map((gap) => gap.reason), ["no_account_usage_measured"]);
+});
+
+test("Durable Object row counts are compared as rows, not storage bytes", () => {
+  const input = clone();
+  const rows = input.billing[1].result.find((item) => item.ServiceName.startsWith("Durable Objects Storage Rows Written"));
+  Object.assign(rows, { BilledCost: 1, ConsumedQuantity: 1000 });
+  input.usage["2026-12-04"].doRowsWritten = { production: 100, account: 1000 };
+  assert.equal(reconcileCost(input).scorecard.infrastructure.usdCents, 526);
+});
+
+test("a first publication that fails verification is removed", async () => {
+  const out = await mkdtemp(join(tmpdir(), "gda-cost-"));
+  const { scorecard } = reconcileCost(fixture);
+  const bad = publishFixture({ current: null, readback: () => ({ mode: "live", cost: { window: null } }) });
+  await assert.rejects(publish({ scorecard, out, env: bad.env, request: bad.request }), /removed the unverified first publication/);
+  assert.equal(bad.calls.at(-1).method, "DELETE");
+  await assert.rejects(publish({ scorecard, out, env: { ...bad.env, GDA_ADMIN_TOKEN: "" }, request: bad.request }), /GDA_ADMIN_TOKEN/);
+});
+
+test("production has no binding for a service treated as unused", async () => {
+  const config = await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  for (const binding of ["kv_namespaces", "containers", "workflows", "vectorize", "hyperdrive", "browser", "images", "pipelines", "dispatch_namespaces"]) {
+    assert.ok(!config.includes(`"${binding}"`), `${binding} is bound; attribute its charges before treating them as zero`);
+  }
 });
