@@ -96,6 +96,11 @@ export default {
           ? [["sale_windows", observeSaleWindows(env.DB, controller.scheduledTime, { confirmOnly: true })]] as const : []),
       ] as const;
       const outcomes = await Promise.allSettled(jobs.map(([, result]) => result));
+      const saleWindows = jobs.findIndex(([name]) => name === "sale_windows");
+      const observed = outcomes[saleWindows];
+      if (observed?.status === "fulfilled") {
+        console.log({ event: "sale_windows_confirm", scheduled_time: controller.scheduledTime, ...observed.value });
+      }
       const failed = jobs.filter((_, index) => outcomes[index].status === "rejected").map(([name]) => name);
       if (failed.length > 0) throw new Error(`scheduled jobs failed: ${failed.join(", ")}`);
     } else {

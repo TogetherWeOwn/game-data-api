@@ -109,29 +109,38 @@ describe.each(Object.entries(replays))("observed sale window (%s store)", (_kind
     const t = await warmBaseline(replay);
     expect(await canaryEveryHours(adapter, t)).toBe(6);
 
-    // A false-positive spike: one sweep reads the whole page discounted, the next one does not.
+    // A false-positive spike: one sweep reads the whole page discounted and its prices stay in
+    // price_current for hours. Samples keep seeing it, but no later refresh agrees, so no window.
     await sweep(replay, replay.storeWide, t - 10 * 60_000);
-    expect(await observeSaleWindows(env.DB, t)).toMatchObject({ opened: [], closed: [] });
-    await sweep(replay, replay.usual, t + 10 * 60_000);
-    expect(await observeSaleWindows(env.DB, t + 28 * 60_000)).toMatchObject({ opened: [], closed: [] });
+    for (const at of [t, t + 28 * 60_000, t + HOUR_MS, t + HOUR_MS + 28 * 60_000, t + 2 * HOUR_MS]) {
+      expect(await observeSaleWindows(env.DB, at)).toMatchObject({ sampled: 1, opened: [], closed: [] });
+    }
+    // The next sweep reads the usual prices.
+    await sweep(replay, replay.usual, t + 2 * HOUR_MS + 20 * 60_000);
+    expect(await observeSaleWindows(env.DB, t + 2 * HOUR_MS + 28 * 60_000)).toMatchObject({ opened: [] });
 
     // A partial refresh: two more products on sale stay under the threshold.
-    await sweep(replay, replay.usual + 2, t + HOUR_MS);
-    expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [] });
-    expect(await observeSaleWindows(env.DB, t + HOUR_MS + 35 * 60_000)).toMatchObject({ opened: [] });
+    await sweep(replay, replay.usual + 2, t + 3 * HOUR_MS);
+    await sweep(replay, replay.usual + 2, t + 3 * HOUR_MS + 20 * 60_000);
+    expect(await observeSaleWindows(env.DB, t + 3 * HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [] });
+    expect(await observeSaleWindows(env.DB, t + 3 * HOUR_MS + 35 * 60_000)).toMatchObject({ opened: [] });
 
-    // The store-wide sale starts at 18:00 and the sweep after it reads it. The 19:07 hourly sample
-    // sees the rise and the 19:35 half-hour sample confirms it, so health shows it before 20:00.
+    // The store-wide sale starts at 18:00 and the sweep after it reads it. The 19:07 sample sees the
+    // rise; the 19:35 and 20:07 samples still wait for a refresh after 19:07. The 20:15 refresh
+    // still reads the sale, so the 20:35 half-hour sample opens the window.
     const opening = t + 18 * HOUR_MS;
-    const opened = opening + HOUR_MS + 35 * 60_000;
+    const opened = opening + 2 * HOUR_MS + 35 * 60_000;
     await sweep(replay, replay.storeWide, opening + 20 * 60_000);
     expect(await observeSaleWindows(env.DB, opening + 35 * 60_000, { confirmOnly: true })).toMatchObject({ sampled: 0 });
     expect(await observeSaleWindows(env.DB, opening + HOUR_MS + 7 * 60_000)).toMatchObject({ sampled: 1, opened: [] });
+    expect(await observeSaleWindows(env.DB, opening + HOUR_MS + 35 * 60_000, { confirmOnly: true })).toMatchObject({ sampled: 1, opened: [] });
+    expect(await observeSaleWindows(env.DB, opening + 2 * HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [] });
+    await sweep(replay, replay.storeWide, opening + 2 * HOUR_MS + 15 * 60_000);
     expect(await observeSaleWindows(env.DB, opened, { confirmOnly: true })).toMatchObject({ opened: [adapter.store] });
     // A retried cron at the same time changes nothing.
     expect(await observeSaleWindows(env.DB, opened)).toMatchObject({ sampled: 0, opened: [] });
     expect(await canaryEveryHours(adapter, opened + 60_000)).toBe(1);
-    const during = (await priceHealth(env, opening + 2 * HOUR_MS - 60_000))[adapter.store].canary;
+    const during = (await priceHealth(env, opened + 60_000))[adapter.store].canary;
     expect(during).toMatchObject({
       cadence_hours: 1,
       observed_sale_window: {
@@ -168,6 +177,50 @@ describe.each(Object.entries(replays))("observed sale window (%s store)", (_kind
   });
 });
 
+/** Warms the baseline, then reads a store-wide sale in two sweeps; returns when the window opened. */
+async function openWindow(replay: Replay): Promise<number> {
+  const t = await warmBaseline(replay);
+  await sweep(replay, replay.storeWide, t + 10 * 60_000);
+  await observeSaleWindows(env.DB, t + 35 * 60_000);
+  await sweep(replay, replay.storeWide, t + 50 * 60_000);
+  expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [replay.adapter.store] });
+  return t + HOUR_MS + 7 * 60_000;
+}
+
+describe("observed sale window lifetime", () => {
+  const replay = replays.direct;
+  const openRow = () => env.DB.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL").first();
+
+  it("closes after 28 days even if the share never falls back", async () => {
+    const opened = await openWindow(replay);
+    expect(await observeSaleWindows(env.DB, opened + 27 * DAY_MS)).toMatchObject({ closed: [] });
+    expect(await observeSaleWindows(env.DB, opened + 28 * DAY_MS)).toMatchObject({ closed: ["nuuvem"] });
+    expect(await openRow()).toBeNull();
+    // Its raised samples stay out of the baseline, so it does not reopen on the same share.
+    expect(await observeSaleWindows(env.DB, opened + 28 * DAY_MS + HOUR_MS)).toMatchObject({ opened: [] });
+  });
+
+  it("closes a window whose store lost its prices instead of leaving it open", async () => {
+    const opened = await openWindow(replay);
+    await env.DB.prepare(`UPDATE price_current SET status = 'unavailable', currency = NULL, initial_minor = NULL,
+      final_minor = NULL, discount_percent = NULL, sale_ends_at = NULL WHERE store = 'nuuvem'`).run();
+    expect(await observeSaleWindows(env.DB, opened + 30 * 60_000, { confirmOnly: true })).toMatchObject({ sampled: 0, closed: ["nuuvem"] });
+    expect(await env.DB.prepare("SELECT closed_share FROM store_observed_sale").first()).toEqual({ closed_share: 0 });
+  });
+
+  it("reopens for the next sale once the share has fallen back", async () => {
+    const opened = await openWindow(replay);
+    await sweep(replay, replay.usual, opened + HOUR_MS);
+    expect(await observeSaleWindows(env.DB, opened + HOUR_MS + 28 * 60_000)).toMatchObject({ closed: ["nuuvem"] });
+    const next = opened + 3 * DAY_MS;
+    await sweep(replay, replay.storeWide, next);
+    await observeSaleWindows(env.DB, next + 7 * 60_000);
+    await sweep(replay, replay.storeWide, next + 20 * 60_000);
+    expect(await observeSaleWindows(env.DB, next + 35 * 60_000, { confirmOnly: true })).toMatchObject({ opened: ["nuuvem"] });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS windows FROM store_observed_sale").first()).toEqual({ windows: 2 });
+  });
+});
+
 describe("observed sale window with a closed gate or a Steam event", () => {
   it("keeps the closed gate's hourly canary and opens from the data alone", async () => {
     const replay = replays.home_line;
@@ -175,6 +228,7 @@ describe("observed sale window with a closed gate or a Steam event", () => {
     expect(await canaryEveryHours(replay.adapter, t)).toBe(1);
     await sweep(replay, replay.storeWide, t + 10 * 60_000);
     await observeSaleWindows(env.DB, t + 35 * 60_000);
+    await sweep(replay, replay.storeWide, t + 50 * 60_000);
     expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({ opened: ["dreamgame"] });
     expect(await canaryEveryHours(replay.adapter, t + HOUR_MS + 8 * 60_000)).toBe(1);
     // The gate check comes first: sweeps stay off until the canary passes again.
@@ -214,12 +268,13 @@ describe("observed sale cron", () => {
     await run(T0 + 28 * 60_000);
     expect(await samples()).toEqual([]);
     await observeSaleWindows(env.DB, T0 + HOUR_MS);
-    await env.DB.prepare("UPDATE store_discount_sample SET elevated = 1 WHERE store = 'nuuvem'").run();
+    await env.DB.prepare("UPDATE store_discount_sample SET elevated = 1").run();
     await run(T0 + HOUR_MS + 23 * 60_000);
     await run(T0 + HOUR_MS + 28 * 60_000);
     expect(await samples()).toEqual([
       { store: "dreamgame", sampled_at: T0 + HOUR_MS },
       { store: "nuuvem", sampled_at: T0 + HOUR_MS },
+      { store: "dreamgame", sampled_at: T0 + HOUR_MS + 28 * 60_000 },
       { store: "nuuvem", sampled_at: T0 + HOUR_MS + 28 * 60_000 },
     ]);
   });
