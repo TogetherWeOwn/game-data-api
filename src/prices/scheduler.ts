@@ -16,6 +16,7 @@ import { getStoreHealth, isBackingOff } from "./health";
 import { dueSteamHeatMessages, STEAM_DAILY_HOURS, STEAM_OPENING_APP_IDS, STEAM_OPENING_BUCKET,
   STEAM_OPENING_MARKETS, STEAM_OPENING_SLOT } from "./heat";
 import { acquireLease } from "./lease";
+import { dueSteamOpeningMessages } from "./opening";
 import { queueBatches, wakeListingDispatch } from "./listing-dispatch";
 import { resumeStalledSeed } from "./seed";
 import { canaryGateOpen, dueListingMessages, releaseLeases } from "./listing";
@@ -306,6 +307,18 @@ async function scheduleStore(
           refresh.push(...messages);
         } catch (error) {
           console.error({ event: "price_heat_schedule_failed", store: adapter.store, error: String(error) });
+        }
+        try {
+          const { messages, ...counts } = await dueSteamOpeningMessages(env.DB, manifest.productIds, regions, now);
+          if (counts.slot !== null) {
+            console.log({
+              event: "price_opening_schedule", store: adapter.store, ...counts, messages: messages.length,
+              storeCallsPlanned: messages.reduce((total, message) => total + Math.ceil(message.productIds.length / adapter.maxBatch), 0),
+            });
+          }
+          refresh.push(...messages);
+        } catch (error) {
+          console.error({ event: "price_opening_schedule_failed", store: adapter.store, error: scheduleError(error) });
         }
       }
       outgoing.push(...refresh);

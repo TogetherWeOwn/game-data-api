@@ -362,9 +362,10 @@ export class Router {
   private async handleKeyRoute(route: Extract<Route, { auth: "key" }>, base: BaseContext): Promise<Response> {
     const { request, env, requestId } = base;
     const started = performance.now();
+    const gate = () => gateKeyLookup(request, env);
     let principal: Principal;
     try {
-      principal = await resolverFor(env).authenticate(request, env.KEY_ENV, () => gateKeyLookup(request, env));
+      principal = await resolverFor(env).authenticate(request, env.KEY_ENV, gate);
     } catch (error) {
       // Unauthenticated: nothing to meter against.
       return toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
@@ -380,6 +381,17 @@ export class Router {
       colo,
     };
 
+    if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
+      // A plan change settled in another isolate is not visible here until the cache expires.
+      // Reload before denying, then authenticate again (also when another request's reload just
+      // landed) so revocation and suspension still apply.
+      await resolverFor(env).refresh(principal.keyId, gate);
+      try {
+        principal = await resolverFor(env).authenticate(request, env.KEY_ENV, gate);
+      } catch (error) {
+        return toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
+      }
+    }
     if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
       const { message, help } = route.entitlementDenial ?? {
         message: `This route needs the '${route.entitlement}' entitlement on your plan`,

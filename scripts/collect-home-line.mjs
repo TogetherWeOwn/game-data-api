@@ -13,7 +13,7 @@ import { execFile } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { allowedHost as hostIn, pageReadMoved, storeAnswer } from "./collector-lib.mjs";
+import { allowedHost as hostIn, pageReadMoved, readSpaced, storeAnswer } from "./collector-lib.mjs";
 
 /** Battle.net's regional shops: plain browser GETs of public pages, never signed in. */
 const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.battle.net", "tw.shop.battle.net"];
@@ -219,6 +219,26 @@ function read(entry) {
   });
 }
 
+/**
+ * Pauses before each further try of a read that had no store answer. DreamGame cut a page off
+ * after its <head> in about one read of ten (29 of ~300, 2026-12-04/05) and did it to the same
+ * page twice within 15 s on 2026-12-05 16:37; the store's origin recovers within a minute or two,
+ * so an immediate second try is not enough for the canary, which gates a store's sweeps.
+ */
+const CANARY_RETRY_WAITS_MS = [20_000, 60_000, 120_000];
+const PAGE_RETRY_WAITS_MS = [10_000, 45_000];
+
+const readWithRetries = (entry, waitsMs) =>
+  readSpaced(
+    () => {
+      summary.reads += 1;
+      return read(entry);
+    },
+    !entry?.init && allowedHost(entry?.url) !== null,
+    waitsMs,
+    sleep,
+  );
+
 const summary = { store, reads: 0, pages: 0, changes: 0, blocked: null, canary: null, failures: 0, skipped: 0 };
 const due = await post({ type: "due" });
 
@@ -228,13 +248,7 @@ async function collectCanary() {
     for (let round = 0; round < 16; round += 1) {
       const reply = await post({ type: "canary", ticket: due.canary.ticket, responses });
       if (reply.need) {
-        summary.reads += 1;
-        let answer = await read(reply.need);
-        if (answer === null) {
-          // One more try: a page-read hiccup is not a failed canary.
-          summary.reads += 1;
-          answer = await read(reply.need);
-        }
+        const answer = await readWithRetries(reply.need, CANARY_RETRY_WAITS_MS);
         if (answer === null) {
           summary.canary = { passed: false, failures: ["no store answer for a canary read"] };
           summary.failures += 1;
@@ -283,13 +297,7 @@ async function worker() {
         }
         continue;
       }
-      summary.reads += 1;
-      let answer = await read(page.entry);
-      if (answer === null && !page.entry?.init && allowedHost(page.entry?.url)) {
-        // page-read or the home line hiccuped (not the store): one more try.
-        summary.reads += 1;
-        answer = await read(page.entry);
-      }
+      const answer = await readWithRetries(page.entry, PAGE_RETRY_WAITS_MS);
       if (answer === null) {
         // No store answer (page-read or the home line is down): the run reports failure.
         summary.skipped += 1;

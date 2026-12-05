@@ -168,6 +168,16 @@ export async function smokeWinterSale(mode: Mode, keys: Keys, send: Send) {
   return results;
 }
 
+/** Returns why the mode cannot run at `now`, or null when it can. */
+export function modeTimeError(mode: PriceMode, now: number): string | null {
+  if (mode === "opening-cohort") {
+    return now >= cohortSlot && now < cohortLatestRun ? null
+      : "Run opening-cohort between 18:07 and 19:00 UTC on the opening day.";
+  }
+  return (mode === "pre-opening") === (now < Date.parse(event.startsAt)) ? null
+    : `Choose the mode for the current UTC time. Winter Sale starts at ${event.startsAt}.`;
+}
+
 async function main() {
   const [environment, mode, ...extra] = process.argv.slice(2);
   if ((environment !== "production" && environment !== "staging") ||
@@ -188,11 +198,9 @@ async function main() {
     return 2;
   }
   const startedAt = new Date().toISOString();
-  const cohortWindow = Date.parse(startedAt) >= cohortSlot && Date.parse(startedAt) < cohortLatestRun;
-  if (mode === "opening-cohort" ? !cohortWindow : (mode === "pre-opening") !== (startedAt < event.startsAt)) {
-    console.error(mode === "opening-cohort"
-      ? "Run opening-cohort between 18:07 and 19:00 UTC on the opening day."
-      : `Choose the mode for the current UTC time. Winter Sale starts at ${event.startsAt}.`);
+  const timeError = modeTimeError(mode, Date.parse(startedAt));
+  if (timeError) {
+    console.error(timeError);
     return 2;
   }
   const send: Send = (path, key) => fetch(origins[environment] + path, {

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
-import { smokeWinterSale } from "../scripts/smoke-winter-sale";
+import { modeTimeError, smokeWinterSale } from "../scripts/smoke-winter-sale";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
 import { EXAMPLE_GAME, STEAM_WINTER_SALE_2026 } from "../src/public-api";
@@ -76,4 +76,17 @@ it("rehearses the bounded guide smoke on both sides of the Winter Sale opening",
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("runs each smoke mode only in its UTC window", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const cohort = (iso: string) => modeTimeError("opening-cohort", at(iso));
+  expect(cohort("2026-12-17T18:06:59.999Z")).toMatch(/18:07 and 19:00/);
+  expect(cohort("2026-12-17T18:07:00.000Z")).toBeNull();
+  expect(cohort("2026-12-17T18:59:59.999Z")).toBeNull();
+  expect(cohort("2026-12-17T19:00:00.000Z")).toMatch(/18:07 and 19:00/);
+  expect(modeTimeError("pre-opening", at("2026-12-17T17:59:59.999Z"))).toBeNull();
+  expect(modeTimeError("pre-opening", at("2026-12-17T18:00:00.000Z"))).toMatch(/Choose the mode/);
+  expect(modeTimeError("opening", at("2026-12-17T17:59:59.999Z"))).toMatch(/Choose the mode/);
+  expect(modeTimeError("opening", at("2026-12-17T18:00:00.000Z"))).toBeNull();
 });

@@ -1,5 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { decodeHTML } from "entities";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { version as clientVersion } from "../packages/client/package.json";
 import { stripeHttp } from "../src/billing";
@@ -21,6 +22,21 @@ afterAll(() => {
 });
 
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
+
+async function runSaleRecipe(fetcher: (input: string, init: RequestInit) => Promise<Response>, now = Date.now()) {
+  const guide = await (await get("/docs/coverage")).text();
+  const source = guide.match(/aria-labelledby="sale-lows-script"[^>]*><code>([\s\S]*?)<\/code>/)?.[1];
+  expect(source).toBeDefined();
+  const run = new Function("process", "fetch", "console", "Date", `return (async () => {\n${decodeHTML(source!)}\n})();`);
+  // The script sees a fixed clock so sale-opening messages don't depend on the test date.
+  const FixedDate = class extends Date {
+    static now() { return now; }
+  };
+  const output: string[] = [];
+  const process = { env: { GDA_KEY: "fixture-key" }, argv: ["node", "sale-lows.mjs", "1245620", "steam-winter-2026"] };
+  await run(process, fetcher, { log: (line: string) => output.push(line) }, FixedDate);
+  return JSON.parse(output[0]);
+}
 
 describe("search discovery", () => {
   const production = "https://game-data-api-production.5150.workers.dev";
@@ -374,6 +390,8 @@ describe("docs page", () => {
     const guide = await (await get("/docs/coverage")).text();
     expect(guide).toContain(`const origin = &quot;${origin}&quot;`);
     expect(guide).toContain('id="sale-lows"');
+    expect(guide).toContain('href="/dashboard?plan=starter">Starter upgrade in the dashboard');
+    expect(guide).toContain('href="/docs#historical-lows-upgrade"');
     expect(guide).toContain('href="/steam-winter-sale">Steam Winter Sale developer guide');
     expect(guide).toContain('<code>node sale-lows.mjs 1245620</code>');
     expect(guide).toContain('<code>node sale-lows.mjs 1245620 steam-winter-2026</code>');
@@ -382,6 +400,45 @@ describe("docs page", () => {
       expect(docs).toContain(`id="${id}"`);
     }
     expect(guide).toContain('href="/pricing"');
+  });
+
+  it.each([
+    [403, "entitlement_required", `Upgrade to Starter and rerun this command with the same GDA_KEY: ${origin}/docs#historical-lows-upgrade`, "2026-12-17T17:59:59Z"],
+    [404, "sale_event_not_found", "The Steam Winter Sale opens at 2026-12-17T18:00:00.000Z.", "2026-12-17T17:59:59Z"],
+    [404, "sale_event_not_found", "The Steam Winter Sale opened at 2026-12-17T18:00:00.000Z and is not available yet.", "2026-12-17T18:00:00Z"],
+    [429, "rate_limited", null, "2026-12-17T17:59:59Z"],
+  ] as const)("reports sale lows failures for HTTP %s %s and stops before the next market (%#)", async (status, code, advice, at) => {
+    const calls: string[] = [];
+    const run = runSaleRecipe(async (url) => {
+      calls.push(url);
+      return Response.json({ error: { code, message: "Details" } }, {
+        status, headers: { "X-Request-Id": "ref-us", ...(status === 429 ? { "Retry-After": "12" } : {}) },
+      });
+    }, Date.parse(at));
+    await expect(run).rejects.toThrow(`US HTTP ${status} ${code}: Details (X-Request-Id=ref-us${status === 429 ? ", Retry-After=12" : ""})`);
+    if (advice) await expect(run).rejects.toThrow(advice);
+    else await expect(run).rejects.not.toThrow("Upgrade to Starter");
+    if (code !== "sale_event_not_found") await expect(run).rejects.not.toThrow("Steam Winter Sale");
+    expect(calls).toEqual([`${origin}/v1/prices/steam/1245620/lows?region=us&event=steam-winter-2026`]);
+  });
+
+  it("keeps untracked markets distinct from a sale without a qualifying low", async () => {
+    const calls: string[] = [];
+    const report = await runSaleRecipe(async (url, init) => {
+      const region = new URL(url).searchParams.get("region")!;
+      calls.push(region);
+      expect(init.headers).toEqual({ Authorization: "Bearer fixture-key" });
+      if (region === "us") return Response.json({ error: { code: "not_tracked" } }, {
+        status: 404, headers: { "X-Request-Id": "ref-us" },
+      });
+      return Response.json({ currencies: [{ currency: "GBP", exponent: 2, allTime: { finalMinor: 1499 }, days90: null,
+        saleEvent: { id: "steam-winter-2026", low: null } }] });
+    });
+    expect(calls).toEqual(["us", "gb"]);
+    expect(report.markets).toMatchObject([
+      { region: "us", status: "not_tracked", requestId: "ref-us" },
+      { region: "gb", currencies: [{ currency: "GBP", saleEvent: { low: null }, saleMinusAllTimeMinor: null, saleMinusDays90Minor: null }] },
+    ]);
   });
 
   it("renders quickstarts in all three languages for every customer OpenAPI operation", async () => {

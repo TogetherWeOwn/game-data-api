@@ -51,3 +51,76 @@ describe("KeyResolver cache", () => {
     expect(loads.at(-1)).toBe(unknown.id);
   });
 });
+
+describe("KeyResolver entitlement refresh", () => {
+  it("reloads a cached row only once it is a second old and shares a concurrent reload", async () => {
+    const key = await issueKey("test");
+    let plan: "free" | "starter" = "free";
+    let loads = 0;
+    let now = 0;
+    const resolver = new KeyResolver(async (id) => {
+      loads++;
+      return { keyId: id, accountId: "acct_x", keyHash: key.hash, keyStatus: "active", expiresAt: null, plan, accountStatus: "active", limits: { requestsPerMinute: 1, monthlyQuota: 1 }, revision: loads, activationPending: false };
+    }, () => now);
+    const request = new Request("https://x/", { headers: { Authorization: `Bearer ${key.plaintext}` } });
+    expect(await resolver.refresh(key.id)).toBe(false);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("free");
+    plan = "starter";
+    now = 999;
+    expect(await resolver.refresh(key.id)).toBe(false);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("free");
+    now = 1_000;
+    expect(await Promise.all([resolver.refresh(key.id), resolver.refresh(key.id)])).toEqual([true, true]);
+    expect(loads).toBe(2);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("starter");
+    expect(await resolver.refresh(key.id)).toBe(false);
+  });
+
+  it("keeps the cached row when the reload fails", async () => {
+    const key = await issueKey("test");
+    let fail = false;
+    let now = 0;
+    const resolver = new KeyResolver(async (id) => {
+      if (fail) throw new Error("D1 busy");
+      return { keyId: id, accountId: "acct_x", keyHash: key.hash, keyStatus: "active", expiresAt: null, plan: "free", accountStatus: "active", limits: { requestsPerMinute: 1, monthlyQuota: 1 }, revision: 1, activationPending: false };
+    }, () => now);
+    const request = new Request("https://x/", { headers: { Authorization: `Bearer ${key.plaintext}` } });
+    await resolver.authenticate(request, "test");
+    fail = true;
+    now = 5_000;
+    expect(await resolver.refresh(key.id)).toBe(false);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("free");
+  });
+
+  it("does not load when the gate refuses, and keeps a newer entry written during the load", async () => {
+    const key = await issueKey("test");
+    let plan: "free" | "starter" = "free";
+    let loads = 0;
+    let release: (() => void) | undefined;
+    let hold = false;
+    let now = 0;
+    const resolver = new KeyResolver(async (id) => {
+      loads++;
+      const row = { keyId: id, accountId: "acct_x", keyHash: key.hash, keyStatus: "active" as const, expiresAt: null, plan, accountStatus: "active" as const, limits: { requestsPerMinute: 1, monthlyQuota: 1 }, revision: loads, activationPending: false };
+      if (hold) await new Promise<void>((resolve) => (release = resolve));
+      return row;
+    }, () => now);
+    const request = new Request("https://x/", { headers: { Authorization: `Bearer ${key.plaintext}` } });
+    await resolver.authenticate(request, "test");
+    now = 2_000;
+    expect(await resolver.refresh(key.id, () => Promise.reject(new Error("gated")))).toBe(false);
+    expect(loads).toBe(1);
+
+    // forget() and a newer lookup land while the reload is still reading an older row.
+    hold = true;
+    const reload = resolver.refresh(key.id);
+    await Promise.resolve();
+    resolver.forget(key.id);
+    hold = false;
+    plan = "starter";
+    expect((await resolver.authenticate(request, "test")).plan).toBe("starter");
+    release?.();
+    expect(await reload).toBe(true);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("starter");
+  });
+});
