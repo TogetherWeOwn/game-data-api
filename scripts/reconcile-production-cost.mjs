@@ -158,21 +158,22 @@ export function reconcileCost({ start, end, billing, usage }) {
   };
 }
 
-async function cf(path, token, request, body) {
+// `label` is a fixed endpoint name so error logs never carry the account ID or other environment values.
+async function cf(label, path, token, request, body) {
   const response = await request(`${api}${path}`, {
     method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(60_000),
     headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const payload = await response.json().catch(() => null);
-  if (!response.ok || !payload || payload.errors?.length) throw new Error(`Cloudflare API ${path.split("?")[0].replace(/[a-f0-9]{32}/, ":account")} failed (${response.status})`);
+  if (!response.ok || !payload || payload.errors?.length) throw new Error(`Cloudflare API ${label} failed (${Number(response.status)})`);
   return payload;
 }
 
-async function paged(path, token, request) {
+async function paged(label, path, token, request) {
   const items = [];
   for (let page = 1; ; page++) {
-    const payload = await cf(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`, token, request);
+    const payload = await cf(label, `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`, token, request);
     items.push(...payload.result);
     if (payload.result.length < 100) return items;
   }
@@ -194,13 +195,13 @@ export function billingCycles(anchorDay, start, end) {
 }
 
 async function readBilling(account, token, start, end, request) {
-  const info = await cf(`/accounts/${account}/billable-usage/info`, token, request);
+  const info = await cf("billable-usage/info", `/accounts/${account}/billable-usage/info`, token, request);
   const anchors = new Set(info.result?.subscriptions?.map((item) => new Date(item.billing_cycle_anchor_timestamp).getUTCDate()));
   if (anchors.size !== 1) throw new Error("Expected one billing cycle anchor");
   const [anchorDay] = anchors;
   // v1 Billable Usage returns whole billing cycles only when a request starts on the cycle anchor.
   return Promise.all(billingCycles(anchorDay, start, end).map(({ from, to }) =>
-    cf(`/accounts/${account}/billable-usage?from=${from}&to=${to}`, token, request)));
+    cf("billable-usage", `/accounts/${account}/billable-usage?from=${from}&to=${to}`, token, request)));
 }
 
 const datasets = {
@@ -218,7 +219,7 @@ const graphLimit = 9_000;
 
 async function graph(account, token, request, name, fields, from, to, extra = "") {
   const query = `{viewer{accounts(filter:{accountTag:"${account}"}){${name}(limit:${graphLimit},filter:{datetime_geq:"${from}",datetime_lt:"${to}"${extra}}){${fields}}}}}`;
-  const payload = await cf("/graphql", token, request, { query });
+  const payload = await cf("graphql", "/graphql", token, request, { query });
   const rows = payload.data?.viewer?.accounts?.[0]?.[name];
   if (!Array.isArray(rows) || rows.length >= graphLimit) throw new Error(`GraphQL ${name} returned an incomplete result`);
   return rows;
@@ -286,8 +287,8 @@ export async function collect({ account, token, start, end, billing: read, reque
   const to = `${end}T00:00:00Z`;
   const [billing, queues, namespaces] = await Promise.all([
     read ?? readBilling(account, token, start, end, request),
-    paged(`/accounts/${account}/queues`, token, request),
-    paged(`/accounts/${account}/workers/durable_objects/namespaces`, token, request),
+    paged("queues", `/accounts/${account}/queues`, token, request),
+    paged("durable_objects/namespaces", `/accounts/${account}/workers/durable_objects/namespaces`, token, request),
   ]);
   const production = {
     queues: queues.filter((queue) => queue.queue_name.startsWith(`${worker}-`)).map((queue) => queue.queue_id).sort(),
