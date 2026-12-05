@@ -6,6 +6,7 @@ CREATE TABLE subscription_refreshes (
   run_token TEXT NOT NULL,
   counts TEXT NOT NULL CHECK (json_valid(counts)),
   last_verified INTEGER NOT NULL,
+  complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
   pending_digest TEXT,
   pending_at INTEGER,
   pending_slot INTEGER,

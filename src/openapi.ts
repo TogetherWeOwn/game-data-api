@@ -489,7 +489,7 @@ export function openApiDocument(publicStatus = true) {
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
             subscriptions: { type: "object", additionalProperties: {
               type: "object", required: ["status", "last_verified"], properties: {
-                status: { enum: ["pending", "ready", "pending_confirmation"] },
+                status: { enum: ["pending", "ready", "pending_confirmation", "incomplete"] },
                 last_verified: { type: ["string", "null"], format: "date-time" },
               },
             } },

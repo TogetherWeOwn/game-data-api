@@ -7,7 +7,7 @@ import { PSN_PRODUCT_ID } from "../stores/psn/plan";
 import { extractUbisoftSearchConfig, ubisoftIndexEntries, UBISOFT_CONFIG_ENTRY } from "../stores/ubisoft/plan";
 import { UBISOFT_ALGOLIA_APP_ID, UBISOFT_PRODUCT_ID } from "../stores/ubisoft/sites";
 import {
-  EMERALD_PAGE_SIZE, emeraldSubscriptionEntry, entrySkip, nextContinuation, PRODUCT_ID, XBOX_SUBSCRIPTION_SKU,
+  EMERALD_PAGE_SIZE, emeraldSubscriptionEntry, entrySkip, nextContinuation, PRODUCT_ID, XBOX_SUBSCRIPTION_ORDERS, XBOX_SUBSCRIPTION_SKU,
   xboxMarket, type EmeraldContinuation,
 } from "../stores/xbox/plan";
 import type { Membership, Service } from "./model";
@@ -29,20 +29,28 @@ const XBOX_CATALOGS = [
 const XBOX_SUBSCRIPTION_PRODUCT_LIMIT = 1_000;
 const XBOX_EA_PLAY_SKU = "CFQ7TTC0K5DH";
 const XBOX_UNVERIFIED_GAME_LIMIT = 2;
-const XBOX_HIDDEN_ROW_LIMIT = 4;
+const XBOX_MAX_CONTINUATION_GAP = 4;
+const XBOX_MAX_UNACCOUNTED_PRODUCTS = 1;
 
-async function gamePassCatalog(fetcher: typeof fetch, { plan, platform, filter, availableOn: device }: (typeof XBOX_CATALOGS)[number]): Promise<Membership[]> {
+export interface MembershipSnapshot {
+  rows: Membership[];
+  complete: boolean;
+}
+
+type XboxCatalog = (typeof XBOX_CATALOGS)[number];
+type XboxObservation = { kind: string; membership?: Membership };
+
+async function scanXboxCatalog(
+  fetcher: typeof fetch, { plan, platform, filter, availableOn: device }: XboxCatalog,
+  order: (typeof XBOX_SUBSCRIPTION_ORDERS)[number], observations: Map<string, XboxObservation>, total?: number,
+): Promise<number> {
   const market = xboxMarket(US);
-  const seen = new Set<string>();
-  const memberships: Membership[] = [];
   let continuation: EmeraldContinuation | undefined;
-  let total: number | undefined;
-  let unverifiedGames = 0;
-  let hiddenRows = 0;
+  let unverifiedGames = [...observations.values()].filter(({ kind, membership }) => kind === "Game" && !membership).length;
   // Xbox reports inherited access in per-pass metadata and gives bundled EA Play its own SKU.
   const passes = [XBOX_SUBSCRIPTION_SKU[plan], XBOX_EA_PLAY_SKU];
   do {
-    const entry = emeraldSubscriptionEntry(plan, filter, market, continuation);
+    const entry = emeraldSubscriptionEntry(plan, filter, market, continuation, order);
     const body = object(await read(fetcher, entry));
     const channel = object(object(body.channels).BROWSE);
     const skip = entrySkip(entry);
@@ -58,42 +66,59 @@ async function gamePassCatalog(fetcher: typeof fetch, { plan, platform, filter, 
     for (const raw of productSummaries) {
       const { productId, productKind, availableOn, includedWithPassesProductIds, passMetadataByPassProductId } = object(raw);
       insist(typeof productId === "string" && PRODUCT_ID.test(productId) && pageIds.delete(productId) &&
-        !seen.has(productId) && typeof productKind === "string" && Array.isArray(availableOn) &&
+        typeof productKind === "string" && Array.isArray(availableOn) &&
         availableOn.every((platform) => typeof platform === "string"), "xbox_subscription_product");
-      seen.add(productId);
-      if (productKind !== "Game") continue;
-      insist(availableOn.includes(device), "xbox_subscription_platform_mismatch");
-      insist(Array.isArray(includedWithPassesProductIds) && includedWithPassesProductIds.every((id) => typeof id === "string"),
-        "xbox_subscription_pass_ids");
-      if (!passes.some((id) => includedWithPassesProductIds.includes(id) || Object.hasOwn(object(passMetadataByPassProductId), id))) {
-        // Emerald can return game shells without any per-title entitlement, even in a filtered list.
-        insist(++unverifiedGames <= XBOX_UNVERIFIED_GAME_LIMIT, "xbox_subscription_membership_mismatch");
-        continue;
+      let membership: Membership | undefined;
+      if (productKind === "Game") {
+        insist(availableOn.includes(device), "xbox_subscription_platform_mismatch");
+        insist(Array.isArray(includedWithPassesProductIds) && includedWithPassesProductIds.every((id) => typeof id === "string"),
+          "xbox_subscription_pass_ids");
+        if (passes.some((id) => includedWithPassesProductIds.includes(id) || Object.hasOwn(object(passMetadataByPassProductId), id))) {
+          membership = { plan, platform, storeId: productId, sourceUrl: "https://www.xbox.com/en-US/xbox-game-pass/games",
+            ...(plan === "ultimate" ? { streamingSupported: availableOn.includes("XCloud") } : {}) };
+        }
       }
-      memberships.push({ plan, platform, storeId: productId,
-        sourceUrl: "https://www.xbox.com/en-US/xbox-game-pass/games",
-        ...(plan === "ultimate" ? { streamingSupported: availableOn.includes("XCloud") } : {}) });
+      const previous = observations.get(productId);
+      insist(!previous || (previous.kind === productKind && Boolean(previous.membership) === Boolean(membership) &&
+        previous.membership?.streamingSupported === membership?.streamingSupported), "xbox_subscription_conflicting_product");
+      if (!previous && productKind === "Game" && !membership) {
+        insist(++unverifiedGames <= XBOX_UNVERIFIED_GAME_LIMIT, "xbox_subscription_membership_mismatch");
+      }
+      observations.set(productId, { kind: productKind, membership });
     }
+    insist(observations.size <= total, "xbox_subscription_unstable_total");
     const next = nextContinuation(encodedCT, continuation?.page ?? 0, skip, { returned: products.length, total });
     insist(next !== "invalid" && next !== "page_cap", "xbox_subscription_continuation");
     if (next === null) {
-      // The channel total includes hidden rows even on the final page. Require explicit end
-      // within one page of that total and reject a short result with a larger unexplained gap.
       const gap = total - skip - products.length;
-      insist(total - skip <= EMERALD_PAGE_SIZE && gap <= 2 && hiddenRows + gap <= XBOX_HIDDEN_ROW_LIMIT,
+      insist(total - skip <= EMERALD_PAGE_SIZE && gap <= XBOX_MAX_CONTINUATION_GAP,
         "xbox_subscription_truncated");
     } else {
-      const nextSkip = entrySkip(emeraldSubscriptionEntry(plan, filter, market, next));
-      // Emerald's continuation can count one hidden entry after a returned page.
+      const nextSkip = entrySkip(emeraldSubscriptionEntry(plan, filter, market, next, order));
       insist(nextSkip !== null, "xbox_subscription_skip");
       const gap = nextSkip - skip - products.length;
-      hiddenRows += gap;
-      insist(gap >= 0 && gap <= 1 && hiddenRows <= XBOX_HIDDEN_ROW_LIMIT, "xbox_subscription_skip");
+      insist(gap >= 0 && gap <= XBOX_MAX_CONTINUATION_GAP, "xbox_subscription_skip");
     }
     continuation = next ?? undefined;
   } while (continuation);
-  insist(memberships.length > 0, "xbox_subscription_empty");
-  return memberships;
+  return total;
+}
+
+async function gamePassCatalog(fetcher: typeof fetch, catalog: XboxCatalog): Promise<MembershipSnapshot> {
+  const observations = new Map<string, XboxObservation>();
+  const [first, ...recoveryOrders] = XBOX_SUBSCRIPTION_ORDERS;
+  let total = await scanXboxCatalog(fetcher, catalog, first, observations);
+  // A continuation can skip a real game when sort boundaries shift. Reconcile using
+  // different orders. Publication may update known facts with one unresolved product,
+  // but it may remove previously observed rows only when every product is accounted for.
+  for (const order of recoveryOrders) {
+    if (observations.size === total) break;
+    total = await scanXboxCatalog(fetcher, catalog, order, observations, total);
+  }
+  insist(total - observations.size <= XBOX_MAX_UNACCOUNTED_PRODUCTS, "xbox_subscription_incomplete");
+  const rows = [...observations.values()].flatMap(({ membership }) => membership ? [membership] : []);
+  insist(rows.length > 0, "xbox_subscription_empty");
+  return { rows, complete: observations.size === total };
 }
 
 async function eaPlayPlan(fetcher: typeof fetch, plan: EaSubscriptionLevel): Promise<Membership[]> {
@@ -209,13 +234,16 @@ async function appleArcade(fetcher: typeof fetch): Promise<Membership[]> {
   return catalogs.flat();
 }
 
-export async function collectMemberships(service: Service, fetcher: typeof fetch): Promise<Membership[]> {
+export async function collectMemberships(service: Service, fetcher: typeof fetch): Promise<MembershipSnapshot> {
   switch (service) {
-    case "game-pass": return (await Promise.all(XBOX_CATALOGS.map((catalog) => gamePassCatalog(fetcher, catalog)))).flat();
-    case "ea-play": return (await Promise.all([eaPlayPlan(fetcher, "ea-play"), eaPlayPlan(fetcher, "ea-play-pro")])).flat();
-    case "ubisoft-plus": return ubisoftPlus(fetcher);
-    case "ps-plus": return (await Promise.all(["plus-games-list", "ubisoft-classics-list", "plus-classics-list"]
-      .map((catalog) => psPlusCatalog(fetcher, catalog)))).flat();
-    case "apple-arcade": return appleArcade(fetcher);
+    case "game-pass": {
+      const platforms = await Promise.all(XBOX_CATALOGS.map((catalog) => gamePassCatalog(fetcher, catalog)));
+      return { rows: platforms.flatMap(({ rows }) => rows), complete: platforms.every(({ complete }) => complete) };
+    }
+    case "ea-play": return { rows: (await Promise.all([eaPlayPlan(fetcher, "ea-play"), eaPlayPlan(fetcher, "ea-play-pro")])).flat(), complete: true };
+    case "ubisoft-plus": return { rows: await ubisoftPlus(fetcher), complete: true };
+    case "ps-plus": return { rows: (await Promise.all(["plus-games-list", "ubisoft-classics-list", "plus-classics-list"]
+      .map((catalog) => psPlusCatalog(fetcher, catalog)))).flat(), complete: true };
+    case "apple-arcade": return { rows: await appleArcade(fetcher), complete: true };
   }
 }

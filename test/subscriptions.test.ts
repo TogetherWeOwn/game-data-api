@@ -154,18 +154,21 @@ it("queues Game Pass on a six-hour boundary and the other catalogs on a daily bo
   expect(other.every(({ body }: { body: { slot: number } }) => body.slot === START + 4 * DAY)).toBe(true);
 });
 
-it("reads Xbox continuation tokens and preserves the filtered console and PC platforms", async () => {
-  const ids = Array.from({ length: 26 }, (_, i) => String(i).padStart(12, "0"));
-  const feed = (skip: number): typeof fetch => async (_url, init) => {
-    const total = skip + 1;
-    const next = btoa(JSON.stringify({ HasMore: true, SkipCount: skip, TotalCount: total }));
+it("recovers real Xbox games skipped by continuation tokens and retains the snapshot if coverage is incomplete", async () => {
+  const ids = Array.from({ length: 27 }, (_, i) => String(i).padStart(12, "0"));
+  const feed = (recover: boolean, catalog = ids): typeof fetch => async (_url, init) => {
+    const total = catalog.length;
     const request = JSON.parse(String(init?.body));
-    const { PlayWith, IncludedInSubscription } = JSON.parse(atob(request.Filters));
+    const { PlayWith, IncludedInSubscription, orderby } = JSON.parse(atob(request.Filters));
+    const reversed = recover && orderby.choices[0].id === "Title Desc";
+    const ordered = reversed ? catalog.toReversed() : catalog;
+    const skip = reversed ? 25 : Math.min(26, total - 1);
+    const next = btoa(JSON.stringify({ HasMore: true, SkipCount: skip, TotalCount: total }));
     const filter = PlayWith.choices[0].id;
     const platform = filter === "XboxSeriesX|S" ? "XboxSeriesX" : filter;
     expect(IncludedInSubscription.choices[0].id).toBe(platform === "PC" ? "CFQ7TTC0KGQ8" : "CFQ7TTC0KHS0");
     if (request.EncodedCT) expect(request.EncodedCT).toBe(next);
-    const products = (request.EncodedCT ? ids.slice(25) : ids.slice(0, 25)).map((productId) => ({ productId }));
+    const products = (request.EncodedCT ? ordered.slice(skip) : ordered.slice(0, 25)).map((productId) => ({ productId }));
     return Response.json({
       channels: { BROWSE: { products, totalItems: total, encodedCT: request.EncodedCT ? undefined : next } },
       productSummaries: products.map((product) => ({ ...product, productKind: "Game", availableOn: [platform, "XCloud"],
@@ -174,16 +177,30 @@ it("reads Xbox continuation tokens and preserves the filtered console and PC pla
       })),
     });
   };
-  const pages = vi.fn(feed(26));
-  const rows = await collectMemberships("game-pass", pages);
-  expect(pages).toHaveBeenCalledTimes(6);
-  expect(rows).toHaveLength(78);
+  const pages = vi.fn(feed(true));
+  const { rows, complete } = await collectMemberships("game-pass", pages);
+  expect(complete).toBe(true);
+  expect(pages).toHaveBeenCalledTimes(12);
+  expect(rows).toHaveLength(81);
   expect(rows).toEqual(expect.arrayContaining([
     expect.objectContaining({ storeId: ids[25], plan: "pc", platform: "pc" }),
     expect.objectContaining({ storeId: ids[25], plan: "ultimate", platform: "xbox-one", streamingSupported: true }),
     expect.objectContaining({ storeId: ids[25], plan: "ultimate", platform: "xbox-series", streamingSupported: true }),
   ]));
-  await expect(collectMemberships("game-pass", feed(27))).rejects.toMatchObject({ code: "xbox_subscription_skip" });
+  const message = { kind: SUBSCRIPTION_REFRESH, service: "game-pass", slot: START } as const;
+  await refreshSubscriptions(env, message, feed(true), () => START + 10);
+  const next = START + 6 * HOUR;
+  expect(await refreshSubscriptions(env, { ...message, slot: next }, feed(false), () => next + 20))
+    .toMatchObject({ result: "published_partial", observed: 78 });
+  expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM subscription_memberships WHERE last_verified = ?").bind(START + 10).first("n")).toBe(3);
+  const counts = await env.DB.prepare("SELECT counts FROM subscription_refreshes WHERE service = 'game-pass'").first<string>("counts");
+  expect(JSON.parse(counts!)).toEqual({ "pc/pc": 27, "ultimate/xbox-one": 27, "ultimate/xbox-series": 27 });
+  expect(await (await call("/v1/health")).json()).toMatchObject({ subscriptions: { "game-pass": { status: "incomplete" } } });
+  const finalSlot = next + 6 * HOUR;
+  const remaining = ids.filter((id) => id !== ids[25]);
+  expect(await refreshSubscriptions(env, { ...message, slot: finalSlot }, feed(true, remaining), () => finalSlot + 30))
+    .toMatchObject({ result: "published", observed: 78 });
+  expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM subscription_memberships WHERE store_id = ?").bind(ids[25]).first("n")).toBe(0);
 });
 
 it("keeps explicit Ultimate and bundled EA Play entitlements and rejects an unfiltered Xbox catalog", async () => {
@@ -196,7 +213,7 @@ it("keeps explicit Ultimate and bundled EA Play entitlements and rejects an unfi
       ...product, productKind: "Game", availableOn: [device], includedWithPassesProductIds: index === 0 ? ["CFQ7TTC0K5DH"] : [],
     })) });
   };
-  expect(await collectMemberships("game-pass", feed(1))).toHaveLength(3);
+  expect((await collectMemberships("game-pass", feed(1))).rows).toHaveLength(3);
   await expect(collectMemberships("game-pass", feed(3))).rejects.toMatchObject({ code: "xbox_subscription_membership_mismatch" });
   await expect(collectMemberships("game-pass", feed(1, 1001))).rejects.toMatchObject({ code: "xbox_subscription_page" });
 });
@@ -257,7 +274,7 @@ it("uses Ubisoft's exhaustive US PC index to distinguish Premium and Classics", 
     expect(new Headers(init?.headers).get("X-Algolia-API-Key")).toBe("a".repeat(32));
     return Response.json({ hits, nbHits: hits.length, nbPages, exhaustiveNbHits: true });
   };
-  expect(await collectMemberships("ubisoft-plus", fetcher(1))).toEqual([
+  expect((await collectMemberships("ubisoft-plus", fetcher(1))).rows).toEqual([
     expect.objectContaining({ plan: "premium", platform: "pc", storeId: premium }),
     expect.objectContaining({ plan: "classics", platform: "pc", storeId: classics }),
   ]);
@@ -281,7 +298,7 @@ it("builds PS Plus tiers from all three validated lists and rejects missing grou
     }));
     return Response.json(variant === "missing" && i === 2 ? groups.slice(0, -1) : groups);
   };
-  const memberships = await collectMemberships("ps-plus", feed());
+  const { rows: memberships } = await collectMemberships("ps-plus", feed());
   expect(memberships.map(({ plan, storeId, conceptId, streamingSupported }) => [plan, storeId, conceptId, streamingSupported])).toEqual([
     ["extra", ids[0], "1", false], ["premium", ids[0], "1", false],
     ["extra", ids[1], "2", true], ["premium", ids[1], "2", true], ["premium", ids[2], "3", true],
