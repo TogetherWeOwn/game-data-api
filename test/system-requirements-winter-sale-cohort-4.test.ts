@@ -1,0 +1,87 @@
+import { beforeAll, expect, it } from "vitest";
+import { publishProfiles } from "../src/requirements/model";
+import { pilot, publisherSources } from "../src/requirements/pilot";
+import { postPilot, postPilotSources } from "../src/requirements/post-pilot";
+import { REQUIREMENTS_PATH } from "../src/requirements/route";
+import { winterSaleProfiles, winterSaleSources } from "../src/requirements/winter-sale";
+import { winterSaleCohort3Profiles, winterSaleCohort3Sources } from "../src/requirements/winter-sale-cohort-3";
+import { winterSaleCohort4Profiles, winterSaleCohort4Sources } from "../src/requirements/winter-sale-cohort-4";
+import { call, createAccount, migrate } from "./helpers";
+
+const appIds = [
+  "39210", "268500", "381210", "397540", "529340",
+  "949230", "1158310", "1285190", "1295660", "1941540",
+];
+const publisherHosts = [
+  "na.finalfantasyxiv.com", "support.2k.com", "support.borderlands.com",
+  "support.civilization.com", "support.deadbydaylight.com", "www.paradoxinteractive.com",
+];
+const pathFor = (app: string) => REQUIREMENTS_PATH.replace("{appId}", app);
+
+beforeAll(migrate);
+
+it("serves ten distinct tracked Windows games with complete, attributed tiers on Starter", async () => {
+  const priorAppIds = { ...pilot, ...postPilot, ...winterSaleProfiles, ...winterSaleCohort3Profiles };
+  const priorSources = { ...publisherSources, ...postPilotSources, ...winterSaleSources, ...winterSaleCohort3Sources };
+  expect(Object.keys(winterSaleCohort4Profiles)).toEqual(appIds);
+  expect(appIds.filter((app) => Object.hasOwn(priorAppIds, app))).toEqual([]);
+  expect(Object.keys(winterSaleCohort4Sources).filter((source) => Object.hasOwn(priorSources, source))).toEqual([]);
+
+  const { key: starter } = await createAccount({ plan: "starter" });
+  const { key: free } = await createAccount({ plan: "free" });
+  for (const appId of appIds) {
+    const response = await call(pathFor(appId), { key: starter });
+    expect(response.status, appId).toBe(200);
+    expect(response.headers.get("Cache-Control"), appId).toBe("no-store");
+    const { data } = await response.json<{ data: { steam_app_id: string; profiles: ReturnType<typeof publishProfiles> } }>();
+    expect(data.steam_app_id).toBe(appId);
+    expect(data.profiles.map(({ tier }) => tier.value)).toEqual(appId === "381210" ? ["minimum"] : ["minimum", "recommended"]);
+    expect(data.profiles).toEqual(publishProfiles(winterSaleCohort4Profiles[appId], winterSaleCohort4Sources));
+
+    for (const [index, profile] of data.profiles.entries()) {
+      const expected = winterSaleCohort4Profiles[appId][index];
+      const { publisher, url, checked_at } = winterSaleCohort4Sources[expected.source];
+      const sourceUrl = new URL(url);
+      expect(sourceUrl.protocol).toBe("https:");
+      expect(publisherHosts).toContain(sourceUrl.hostname);
+      expect(new Date(checked_at).toISOString()).toBe(checked_at.replace(/Z$/, ".000Z"));
+      expect(Object.keys(profile).filter((field) => ![
+        "tier", "edition", "os", "cpu", "gpu", "gpu_vram", "ram", "storage",
+      ].includes(field))).toEqual([]);
+      for (const alternatives of [profile.os, profile.cpu, profile.gpu]) {
+        expect(alternatives?.length).toBeGreaterThan(0);
+      }
+      expect(profile.os?.every(({ value }) => value.family === "Windows")).toBe(true);
+      expect(profile.ram?.value.amount).toBeGreaterThan(0);
+      expect(profile.storage?.value.amount).toBeGreaterThan(0);
+      for (const field of Object.values(profile)) {
+        for (const fact of Array.isArray(field) ? field : [field]) {
+          expect(fact.source).toEqual({ publisher, url, checked_at });
+        }
+      }
+    }
+
+    const excluded = await call(pathFor(appId), { key: free });
+    expect(excluded.status).toBe(403);
+    expect(await excluded.json()).toMatchObject({ error: { code: "entitlement_required" } });
+  }
+  expect((await call(pathFor("312060"), { key: starter })).status).toBe(404);
+  expect((await call(pathFor("381210"))).status).toBe(401);
+});
+
+it("withdraws the Borderlands 4 document independently of the Borderlands 3 document", () => {
+  const withdrawn = {
+    ...winterSaleCohort4Sources,
+    borderlands4: { ...winterSaleCohort4Sources.borderlands4, enabled: false },
+  };
+  expect(publishProfiles(winterSaleCohort4Profiles["1285190"], withdrawn)).toEqual([]);
+  expect(publishProfiles(winterSaleCohort4Profiles["397540"], withdrawn))
+    .toEqual(publishProfiles(winterSaleCohort4Profiles["397540"], winterSaleCohort4Sources));
+});
+
+it("applies Crusader Kings III's tier-wide OS architecture to both recommended alternatives", () => {
+  expect(winterSaleCohort4Profiles["1158310"][1].os).toEqual([
+    { family: "Windows", version: "10", bits: 64 },
+    { family: "Windows", version: "11", bits: 64 },
+  ]);
+});
