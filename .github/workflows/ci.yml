@@ -151,6 +151,7 @@ jobs:
           STRIPE_PRICE_PRO: ${{ secrets.STRIPE_PRICE_PRO }}
           STRIPE_PRICE_BUSINESS: ${{ secrets.STRIPE_PRICE_BUSINESS }}
           INGEST_TICKET_SECRET: ${{ secrets.INGEST_TICKET_SECRET }}
+          INGEST_TICKET_SECRET_BATTLENET: ${{ secrets.INGEST_TICKET_SECRET_BATTLENET }}
           INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
           INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
           INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}

@@ -87,11 +87,8 @@ function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor
   };
 }
 
-function priceAge(fetchedAt: number, checkedAt: number, now: number) {
-  return {
-    fetched_at: iso(fetchedAt),
-    checked_ago_seconds: Math.max(0, Math.floor((now - checkedAt) / 1000)),
-  };
+function checkedAgoSeconds(checkedAt: number, now: number): number {
+  return Math.max(0, Math.floor((now - checkedAt) / 1000));
 }
 
 function currentPrice(adapter: StoreAdapter, row: CurrentRow, confirmed: number, now: number) {
@@ -99,23 +96,25 @@ function currentPrice(adapter: StoreAdapter, row: CurrentRow, confirmed: number,
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const expiresAt = staleAt(adapter, row, confirmedAt);
   const stale = expiresAt <= now;
+  const changedAt = iso(row.changed_at);
   return {
     [priceExpiry]: expiresAt,
     status: stale ? "stale" : row.status,
     price: stale ? null : money(row),
-    changedAt: iso(row.changed_at),
-    checkedAt: iso(confirmedAt),
-    ...priceAge(row.changed_at, confirmedAt, now),
+    changedAt,
+    checkedAt: confirmedAt === row.changed_at ? changedAt : iso(confirmedAt),
+    fetched_at: changedAt,
+    checked_ago_seconds: checkedAgoSeconds(confirmedAt, now),
   };
 }
 
-function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: number) {
+function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: string | null) {
   return {
     store: adapter.store,
     storeUrl: adapter.productUrl(row.product_id, row.region, row.product_slug),
     route: row.source_route,
     fetchStep: row.fetch_step,
-    fetchedAt: iso(fetchedAt),
+    fetchedAt,
     apiSellable: row.api_sellable === 1,
     sourceRef: row.source_ref,
   };
@@ -171,9 +170,10 @@ function productPrice(
         ? computeLows(history, lowCurrency, now, history.length > 0 && history[0].observed_at === row.first_seen_at)
         // Without history reads (batch game lookups) only the stored all-time low is known.
         : { months12: null, months3: null };
+  const current = currentPrice(adapter, row, confirmed, now);
   return {
     region: row.region,
-    ...currentPrice(adapter, row, confirmed, now),
+    ...current,
     lows:
       lows === null
         ? null
@@ -189,7 +189,7 @@ function productPrice(
             months12: lowJson(lows.months12),
             months3: lowJson(lows.months3),
           },
-    provenance: provenance(adapter, row, row.changed_at),
+    provenance: provenance(adapter, row, current.fetched_at),
   };
 }
 
@@ -306,8 +306,13 @@ export function currentPricesRead(
   const statements = [
     env.DB
       .prepare(
-        `SELECT c.*, s.slug AS product_slug, ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable FROM price_current c
-           LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id
+        `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
+           c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
+           c.first_seen_at, c.low_currency, c.low_minor, c.low_since,
+           ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
+           ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
+           FROM price_current c
+           ${adapter.productUrlById ? "" : "LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id"}
            WHERE c.store = ?1 AND ${scope("?2", "?3", "?4")} ${sellable} ORDER BY c.product_id, c.region`,
       )
       .bind(adapter.store, JSON.stringify(productIds), regionList, ...pairsFor(productIds)),
@@ -471,13 +476,17 @@ async function getProductHistory({ db, url, principal }: RouteContext, adapter: 
       store: adapter.store,
       productId,
       region,
-      changes: page.map((row) => ({
-        observedAt: iso(row.observed_at),
-        ...priceAge(row.observed_at, row.observed_at, now),
-        status: row.status,
-        price: money(row),
-        provenance: provenance(adapter, row, row.observed_at),
-      })),
+      changes: page.map((row) => {
+        const observedAt = iso(row.observed_at);
+        return {
+          observedAt,
+          fetched_at: observedAt,
+          checked_ago_seconds: checkedAgoSeconds(row.observed_at, now),
+          status: row.status,
+          price: money(row),
+          provenance: provenance(adapter, row, observedAt),
+        };
+      }),
       next: result.results.length > limit ? page[limit - 1].observed_at : null,
     },
     expiresAt: days === null || oldest === undefined ? undefined : oldest + days * DAY_MS + 1,

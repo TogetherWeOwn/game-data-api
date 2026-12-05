@@ -115,6 +115,8 @@ interface AdapterBase {
    * `slug` is the store's URL slug where a listing reported one (`OfferMeta.slug`).
    */
   productUrl(productId: string, region: string, slug?: string | null): string;
+  /** The product URL uses the ID and region alone, so current reads can skip the slug lookup. */
+  productUrlById?: true;
   /** Largest response body a read accepts (default MAX_BODY_BYTES, 8 MB): whole-store feeds run larger. */
   maxBodyBytes?: number;
   /** Optional store-specific block detection; runners fall back to fetchStoreBody's rules. */

@@ -1,0 +1,71 @@
+[
+  {
+    "case": "Ultimate Edition Mac bundle",
+    "edition": "Ultimate Edition",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "bundle", "id": "32470" },
+    "matches": true
+  },
+  {
+    "case": "base app advertised for Mac",
+    "edition": "Base Game",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "app", "id": "1091500" },
+    "matches": false
+  },
+  {
+    "case": "base app with Ultimate Edition label",
+    "edition": "Ultimate Edition",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "app", "id": "1091500" },
+    "matches": false
+  },
+  {
+    "case": "bundle ID in app namespace",
+    "edition": "Ultimate Edition",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "app", "id": "32470" },
+    "matches": false
+  },
+  {
+    "case": "different Steam bundle",
+    "edition": "Ultimate Edition",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "bundle", "id": "32471" },
+    "matches": false
+  },
+  {
+    "case": "same product ID from another store",
+    "edition": "Ultimate Edition",
+    "platform": "macOS",
+    "product": { "store": "gog", "namespace": "bundle", "id": "32470" },
+    "matches": false
+  },
+  {
+    "case": "bundle with base game label",
+    "edition": "Base Game",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "bundle", "id": "32470" },
+    "matches": false
+  },
+  {
+    "case": "Phantom Liberty app with Ultimate Edition label",
+    "edition": "Ultimate Edition",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "app", "id": "2138330" },
+    "matches": false
+  },
+  {
+    "case": "bundle on Windows",
+    "edition": "Ultimate Edition",
+    "platform": "Windows",
+    "product": { "store": "steam", "namespace": "bundle", "id": "32470" },
+    "matches": false
+  },
+  {
+    "case": "bundle with no platform evidence",
+    "edition": "Ultimate Edition",
+    "product": { "store": "steam", "namespace": "bundle", "id": "32470" },
+    "matches": false
+  }
+]
