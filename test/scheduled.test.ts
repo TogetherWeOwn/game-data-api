@@ -65,6 +65,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     ["price_freshness", "fulfilled"],
     ["price_alerts", "fulfilled"],
     ["catalog", "fulfilled"],
+    ["subscriptions", "fulfilled"],
     ["global", "fulfilled"],
     ["igdb_dump", "fulfilled"],
     ["signup_prune", "rejected"],
