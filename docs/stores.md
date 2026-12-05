@@ -112,7 +112,7 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 ⁶ PlayerLand (rechecked 2026-12-04): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
 
 
-⁸ Nuuvem publishes BRL and USD prices in the storefront's anonymous best-seller and campaign widgets. The Worker reads the featured selection every three hours, including timed sale prices. Catalog, product and search routes returned empty 403s on direct checks. Availability follows the products shown in those widgets, so catalog-wide coverage is unavailable.
+⁸ The Worker reads Nuuvem's anonymous best-seller and campaign widgets over HTTP every three hours for BRL and USD featured prices, including timed sales. The payloads are HTML fragments, so price provenance is `scrape` with fetch step `direct`. Catalog, product and search routes returned empty 403s on direct checks. Availability follows the products shown in the widgets.
 
 ⁹ MacGameStore charges USD only. Its 18 genre categories list 4,813 of the 5,451 products in its sitemap; products in no genre are not swept. Category pages show the price now and the discount but not the regular price, so they only signal changes, and the product page (regular price, sale-end countdown, JSON-LD) is what gets written. It has no price feed or API, so the home-line collector reads the pages, with at most 2 product pages per category page per sweep; product pages behind its age gate stay pending.
 

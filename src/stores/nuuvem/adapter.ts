@@ -35,13 +35,13 @@ export function classifyNuuvem({ status }: { status: number }): ResponseClass {
 }
 
 /**
- * The public storefront's best-seller and campaign widgets publish exact BRL/USD prices.
+ * The storefront's public HTTP widgets publish exact BRL/USD prices in HTML fragments.
  * One three-hour pass refreshes the featured selection, including sale highlights.
  */
 export const nuuvemAdapter: ListingAdapter = {
   store: "nuuvem",
   mode: "listing",
-  route: "store_api",
+  route: "scrape",
   fetchStep: "direct",
   apiSellable: true,
   regions: NUUVEM_REGIONS,

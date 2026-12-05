@@ -27,7 +27,7 @@ const parse = (body: string, entry: PlanEntry, region = br, fetchedAt = now) => 
 describe("nuuvem storefront", () => {
   it("uses only the direct regional homepage and best-seller endpoints as roots", () => {
     expect(adapterFor("nuuvem")).toBe(nuuvemAdapter);
-    expect(nuuvemAdapter).toMatchObject({ route: "store_api", fetchStep: "direct", apiSellable: true });
+    expect(nuuvemAdapter).toMatchObject({ route: "scrape", fetchStep: "direct", apiSellable: true });
     expect(nuuvemAdapter.listingPlan(br).map((entry) => entry.url)).toEqual([
       "https://www.nuuvem.com/br-en",
       "https://www.nuuvem.com/br-en/home/best-sellers",
