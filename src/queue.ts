@@ -185,6 +185,16 @@ const HANDLERS: Record<string, Handler> = {
 
 const RETRY_DELAY_SECONDS = 120;
 const MAX_PENDING_PSN_DETAILS = 6;
+const UNCHANGED_PRICE_LOG_RATE = 0.1;
+
+function isRoutineCompletion(kind: unknown, attempts: number, outcome: unknown): boolean {
+  // Keep retries, changed prices, rejections, and every blocked or broken read.
+  return attempts === 1
+    && (kind === "price.refresh" || kind === "price.listing" || kind === "price.detail")
+    && outcome !== null && typeof outcome === "object"
+    && "result" in outcome && outcome.result === "unchanged"
+    && "rejected" in outcome && outcome.rejected === 0;
+}
 
 async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueBatchDeps) {
   const kind = (message.body as { kind?: unknown } | null)?.kind;
@@ -202,7 +212,9 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
   }
   try {
     const outcome = await handler(message.body as never, env, deps);
-    console.log({ event: "queue_done", kind, attempts: message.attempts, outcome });
+    if (!isRoutineCompletion(kind, message.attempts, outcome) || Math.random() < UNCHANGED_PRICE_LOG_RATE) {
+      console.log({ event: "queue_done", kind, attempts: message.attempts, outcome });
+    }
     message.ack();
   } catch (error) {
     console.error({

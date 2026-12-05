@@ -9,8 +9,8 @@
   "observability": {
     "enabled": true,
     "redact_query_string": true,
-    "logs": { "enabled": true, "invocation_logs": true },
-    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+    "logs": { "enabled": true, "invocation_logs": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
   },
   "vars": { "BUILD_COMMIT": "local", "BILLING": "on", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_local_metering", "SIGNUP_DELIVERY": "response" },
   "triggers": { "crons": ["7 * * * *", "*/5 * * * *"] },
