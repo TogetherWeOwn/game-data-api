@@ -23,6 +23,8 @@ import {
   redeemSignupToken,
   requestBrowserId,
   signupDelivery,
+  signupQuery,
+  signupVerificationLink,
 } from "./signup";
 import { assetResponse } from "./site/assets";
 import { DASHBOARD_JS, SIGNUP_JS } from "./site/dashboard-js";
@@ -41,6 +43,11 @@ function withNonce(render: (nonce: string) => Response): Response {
   return response;
 }
 
+function verificationQuery(url: URL): string {
+  const plans = url.searchParams.getAll("plan");
+  return signupQuery(plans.length === 1 ? paidPlan(plans[0]) : null, signupSource(url.searchParams));
+}
+
 /** Form routes answer with pages, not JSON: HttpErrors become a message page. */
 function pageRoute(method: "GET" | "POST", pattern: string, handler: (c: BaseContext) => Promise<Response>): Route {
   return {
@@ -53,7 +60,8 @@ function pageRoute(method: "GET" | "POST", pattern: string, handler: (c: BaseCon
       } catch (error) {
         if (!(error instanceof HttpError)) throw error;
         const requestLink = pattern.startsWith("/dashboard/billing") ? "/dashboard/billing" : "/signup";
-        return messagePage(TITLES[error.status] ?? "Something went wrong", error.message, error.status, error.headers, requestLink);
+        const query = pattern === "/signup/verify" ? verificationQuery(c.url) : "";
+        return messagePage(TITLES[error.status] ?? "Something went wrong", error.message, error.status, error.headers, requestLink, requestLink + query);
       }
     },
   };
@@ -91,6 +99,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       }
       const browser = browserId(c.request);
       const ip = c.request.headers.get("CF-Connecting-IP");
+      const retryUrl = "/signup" + signupQuery(plan, source);
       if (delivery === "email") {
         // Emailed links (production): the response is built before any account-dependent work,
         // and the same for every request. Issuing the link (whose caps differ for an account and
@@ -99,20 +108,19 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         // the link, or the send failed.
         const now = Date.now();
         c.ctx.waitUntil(issueEmailedLink(c.env, email, plan, browser.id, now, ip, c.url.origin, source));
-        const response = linkSentPage(email, null);
+        const response = linkSentPage(email, null, retryUrl);
         response.headers.append("Set-Cookie", browser.cookie);
         return response;
       }
       const networks = await clientNetworkHashes(c.env, ip);
       const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks, source);
-      // The token rides in the fragment: browsers never send it, so no log records it.
-      const link = `${c.url.origin}/signup/verify#token=${token}`;
-      const response = linkSentPage(email, link);
+      const link = signupVerificationLink(c.url.origin, token, plan, source);
+      const response = linkSentPage(email, link, retryUrl);
       response.headers.append("Set-Cookie", browser.cookie);
       return response;
     }),
     // No database read here: mail scanners open links, and only the POST spends one.
-    pageRoute("GET", "/signup/verify", async () => withNonce((nonce) => confirmPage(nonce))),
+    pageRoute("GET", "/signup/verify", async (c) => withNonce((nonce) => confirmPage(nonce, false, verificationQuery(c.url)))),
     pageRoute("POST", "/signup/verify", async (c) => {
       await gateSignup(c.request, c.env, "redeem");
       const form = await readForm(c.request);
@@ -128,7 +136,7 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       if (redeemed.kind === "choose_key") {
         // Keep the nonce so multiple open forms in this browser do not invalidate each other.
         const recovery = await recoveryForm(token);
-        const response = replaceKeyPage(recovery.formId, nonce, redeemed.keys, redeemed.selectionChanged);
+        const response = replaceKeyPage(recovery.formId, nonce, redeemed.keys, redeemed.selectionChanged, verificationQuery(c.url));
         response.headers.append("Set-Cookie", recovery.cookie);
         return response;
       }

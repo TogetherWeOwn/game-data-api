@@ -53,12 +53,13 @@ async function call(path: string, init?: RequestInit, overrides: Partial<WorkerE
 }
 
 /** Loads a form page like a browser: returns its nonce and the cookie binding it. */
-async function formSession(path: string, overrides: Partial<WorkerEnv> = {}): Promise<{ nonce: string; cookie: string }> {
+async function formSession(path: string, overrides: Partial<WorkerEnv> = {}) {
   const response = await call(path, undefined, overrides);
   const cookie = (response.headers.get("Set-Cookie") ?? "").split(";")[0];
-  const nonce = /name="nonce" value="([A-Za-z0-9_-]{43})"/.exec(await response.text())?.[1] ?? "";
+  const body = await response.text();
+  const nonce = /name="nonce" value="([A-Za-z0-9_-]{43})"/.exec(body)?.[1] ?? "";
   expect(cookie).toBe(`__Host-gda_form=${nonce}`);
-  return { nonce, cookie };
+  return { nonce, cookie, body };
 }
 
 /** A same-origin form POST with this browser's cookie and nonce. */
@@ -78,6 +79,7 @@ function post(fields: Record<string, string>, session: { nonce: string; cookie: 
 }
 
 const uniqueEmail = () => `dev-${crypto.randomUUID().slice(0, 8)}@example.com`;
+const signupTokenFromUrl = /^#token=([A-Za-z0-9_-]{43})$/;
 
 /** The browser cookie set by the last link request, and the cookie that asked for each token. */
 let lastBrowser = "";
@@ -93,7 +95,9 @@ async function postSignup(fields: Record<string, string>, overrides: Partial<Wor
 async function requestLink(email: string, plan?: string, source?: string): Promise<string> {
   const response = await postSignup({ email, ...(plan ? { plan } : {}), ...(source ? { source } : {}) });
   expect(response.status).toBe(200);
-  const match = /href="https:\/\/game-data-api\.test\/signup\/verify#token=([A-Za-z0-9_-]{43})"/.exec(await response.text());
+  const body = load(await response.text());
+  const href = body('a[href^="https://game-data-api.test/signup/verify"]').attr("href");
+  const match = signupTokenFromUrl.exec(new URL(href!).hash);
   expect(match).not.toBeNull();
   browsers.set(match![1], lastBrowser);
   return match![1];
@@ -103,11 +107,15 @@ const sent: { to: string; from: { email: string }; subject: string; text: string
 const mailer = { send: async (message: (typeof sent)[number]) => (sent.push(message), { messageId: "m1" }) } as unknown as SendEmail;
 const emailDelivery = { SIGNUP_DELIVERY: "email" as const, SIGNUP_EMAIL: mailer, EMAIL_FROM: "no-reply@example.com" };
 
+function latestSignupLink(): URL {
+  return new URL(/https:\/\/game-data-api\.test\/signup\/verify[^\s]+/.exec(sent.at(-1)!.text)![0]);
+}
+
 /** A link delivered by email (the only kind that may sign in to an existing account). */
 async function emailLink(email: string, plan?: string, source?: string): Promise<string> {
   const response = await postSignup({ email, ...(plan ? { plan } : {}), ...(source ? { source } : {}) }, emailDelivery);
   expect(response.status).toBe(200);
-  const token = /\/signup\/verify#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
+  const token = signupTokenFromUrl.exec(latestSignupLink().hash)![1];
   browsers.set(token, lastBrowser);
   return token;
 }
@@ -1427,20 +1435,23 @@ describe("signup and sign-in", () => {
       .bind(`acct_q${crypto.randomUUID().slice(0, 8)}`, existing, Date.now())
       .run();
     const fresh = uniqueEmail();
+    const pages = [];
     for (const email of [existing, fresh]) {
       const before = sent.length;
-      const pages = [];
       for (let i = 0; i <= LINKS_PER_EMAIL_PER_HOUR; i += 1) {
-        const response = await postSignup({ email }, emailDelivery);
-        pages.push(`${response.status} ${(await response.text()).includes("Check your email")}`);
+        const response = await postSignup({ email, plan: "starter" }, emailDelivery);
+        expect(response.status).toBe(200);
+        const body = await response.text();
+        expect(body).toContain("Check your email");
+        pages.push(body.replaceAll(email, "fixture@example.com"));
       }
-      expect(pages).toEqual(Array(LINKS_PER_EMAIL_PER_HOUR + 1).fill("200 true"));
       // The refused request still sets the browser cookie, like a sent link.
-      const refused = await postSignup({ email }, emailDelivery);
+      const refused = await postSignup({ email, plan: "starter" }, emailDelivery);
       expect(refused.headers.get("Set-Cookie")).toMatch(/__Host-gda_browser=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
       // Only the links within the cap were emailed.
       expect(sent.length - before).toBe(LINKS_PER_EMAIL_PER_HOUR);
     }
+    expect(new Set(pages).size).toBe(1);
     expect(logs).not.toHaveBeenCalled();
   });
 
@@ -1543,7 +1554,7 @@ describe("test-mode purchase end to end", () => {
 
     const email = uniqueEmail();
     const link = await emailLink(email, undefined, saleSource);
-    expect(sent.at(-1)!.text).not.toContain(saleSource);
+    expect(latestSignupLink().search).toBe(`?source=${saleSource}`);
     const day = new Date().toISOString().slice(0, 10);
     const saleDay = (await funnelReport()).saleSignupCohort.data.find((row) => row.day === day);
     expect(saleDay).toEqual({ day, ageDays: 0, signupAttempts: 1, keysIssued: 0, firstCalls: 0,
@@ -1553,9 +1564,12 @@ describe("test-mode purchase end to end", () => {
     expect((await redeem(link)).status).toBe(400);
     expect((await redeem(await emailLink(email, undefined, saleSource))).status).toBe(200);
 
-    const untagged = await requestLink(uniqueEmail());
+    const ordinaryEmail = uniqueEmail();
+    const untagged = await requestLink(ordinaryEmail);
     const invalidSource = await requestLink(uniqueEmail(), undefined, "someone@example.com");
     expect((await redeem(untagged)).status).toBe(200);
+    expect((await redeem(await emailLink(ordinaryEmail, "starter", saleSource))).status).toBe(200);
+    expect(await env.DB.prepare("SELECT funnel_source FROM accounts WHERE email = ?").bind(ordinaryEmail).first("funnel_source")).toBeNull();
     expect((await redeem(invalidSource)).status).toBe(200);
     expect((await funnelCounts()).map((value, i) => value - baseline[i])).toEqual([3, 3, 0, 0, 0]);
     expect((await funnelCounts(true)).map((value, i) => value - saleBaseline[i])).toEqual([1, 1, 0, 0, 0]);
@@ -1580,7 +1594,7 @@ describe("test-mode purchase end to end", () => {
     const requested = await call("/signup", post({ ...fields, email }, session), emailDelivery);
     expect(requested.status).toBe(200);
     expect(sent.at(-1)?.to).toBe(email);
-    const token = /\/signup\/verify#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
+    const token = signupTokenFromUrl.exec(latestSignupLink().hash)![1];
     browsers.set(token, /__Host-gda_browser=[A-Za-z0-9_-]{43}/.exec(requested.headers.get("Set-Cookie")!)![0]);
     const issued = await redeem(token);
     expect(issued.status).toBe(200);
@@ -1608,6 +1622,89 @@ describe("test-mode purchase end to end", () => {
     expect(await env.DB.prepare(`SELECT s.plan, a.funnel_source
       FROM checkout_sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ?`)
       .bind(sessionId).first()).toEqual({ plan: "starter", funnel_source: saleSource });
+  });
+
+  it.each([
+    [undefined, "expired"],
+    [undefined, "wrong browser"],
+    ["starter", "expired"],
+    ["starter", "wrong browser"],
+  ] as const)("retries the Winter Sale signup (%s, %s)", async (plan, failure) => {
+    const context: Record<string, string> = { source: saleSource };
+    if (plan) context.plan = plan;
+    const query = new URLSearchParams(context).toString();
+    const retryUrl = `/signup?${query}`;
+    const email = uniqueEmail();
+    const first = await formSession(retryUrl, emailDelivery);
+    const request = (session: typeof first) => call("/signup", post({ email, ...context }, session), emailDelivery);
+    const retryLink = (body: string) => {
+      const $ = load(body);
+      return $("main a").filter((_, link) => $(link).text() === "Ask for a new link").attr("href");
+    };
+    const requested = await request(first);
+    const browser = requested.headers.get("Set-Cookie")!.split(";")[0];
+    const original = latestSignupLink();
+    const token = signupTokenFromUrl.exec(original.hash)![1];
+    expect(original.search).toBe(`?${query}`);
+    const sentPage = await requested.text();
+    expect(sentPage).not.toContain(token);
+    expect(retryLink(sentPage)).toBe(retryUrl);
+
+    const verify = await formSession(original.pathname + original.search, emailDelivery);
+    const confirm = load(verify.body);
+    const action = confirm("#confirm-form").attr("action")!;
+    expect(action).toBe(original.pathname + original.search);
+    expect(confirm("#no-token a").attr("href")).toBe(retryUrl);
+    if (failure === "expired") {
+      await env.DB.prepare("UPDATE signup_tokens SET expires_at = ? WHERE token_hash = ?").bind(Date.now() - 1, await sha256Hex(token)).run();
+    }
+    const cookie = failure === "expired" ? `${verify.cookie}; ${browser}` : verify.cookie;
+    const rejected = await call(action, post({ token }, verify, { Cookie: cookie }), emailDelivery);
+    expect(rejected.status).toBe(failure === "expired" ? 400 : 403);
+    const rejectedBody = await rejected.text();
+    expect(retryLink(rejectedBody)).toBe(retryUrl);
+    expect(rejectedBody).not.toContain(token);
+    expect(rejectedBody).not.toContain(email);
+    expect((await tokenRow(token))?.used_at).toBeNull();
+
+    const retry = await formSession(retryLink(rejectedBody)!, emailDelivery);
+    expect(retry.nonce).not.toBe(first.nonce);
+    const form = load(retry.body)('form[action="/signup"]');
+    const fields = Object.fromEntries(form.serializeArray().map(({ name, value }) => [name, value]));
+    expect(fields).toEqual({ email: "", nonce: retry.nonce, ...context });
+    const fresh = await call("/signup", post({ ...fields, email }, retry), emailDelivery);
+    expect(fresh.status).toBe(200);
+    const freshLink = latestSignupLink();
+    const freshToken = signupTokenFromUrl.exec(freshLink.hash)![1];
+    expect(freshToken).not.toBe(token);
+    const freshPath = freshLink.pathname + freshLink.search;
+    const redeemSession = await formSession(freshPath, emailDelivery);
+    const freshBrowser = fresh.headers.get("Set-Cookie")!.split(";")[0];
+    const submit = post({ token: freshToken }, redeemSession, { Cookie: `${redeemSession.cookie}; ${freshBrowser}` });
+    const issued = await call(freshPath, submit, emailDelivery);
+    expect(issued.status).toBe(200);
+    const issuedPage = load(await issued.text());
+    const dashboard = new URL(issuedPage("#to-dashboard").attr("href")!, origin);
+    expect(dashboard.searchParams.get("plan")).toBe(plan ?? null);
+    expect((await call(freshPath, submit, emailDelivery)).status).toBe(400);
+    expect(await env.DB.prepare("SELECT funnel_source FROM accounts WHERE email = ?").bind(email).first("funnel_source")).toBe(saleSource);
+  });
+
+  it.each([
+    ["", ""],
+    ["?plan=starter", "?plan=starter"],
+    ["?source=other&plan=starter", "?plan=starter"],
+    [`?source=${saleSource}&source=${saleSource}&plan=starter&plan=pro&token=secret&email=hidden`, ""],
+    [`?source=${saleSource}&plan=unknown`, `?source=${saleSource}`],
+  ])("restricts verification retry context from %s", async (query, expected) => {
+    const path = `/signup/verify${query}`;
+    const session = await formSession(path);
+    const confirm = load(session.body);
+    expect(confirm("#confirm-form").attr("action")).toBe(`/signup/verify${expected}`);
+    expect(confirm("#no-token a").attr("href")).toBe(`/signup${expected}`);
+    const response = await call(path, post({ token: "invalid" }, session));
+    expect(response.status).toBe(400);
+    expect(load(await response.text())('main a').first().attr("href")).toBe(`/signup${expected}`);
   });
 
   it.each([false, true])("counts the Free nudge when Checkout settles (deferred: %s)", async (deferred) => {
