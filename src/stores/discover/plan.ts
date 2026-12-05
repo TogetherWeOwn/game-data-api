@@ -47,7 +47,7 @@ export function discoverProductEntry(region: Region, productId: string, productU
     key: `discover:${region.code}:product:${productId}`,
     url: `${API}/game-prospects/${productId}`,
     init: { headers: regionHeaders(region) },
-    known: { [productUuid.toLowerCase()]: { id: productId } },
+    productUuid: productUuid.toLowerCase(),
   };
 }
 

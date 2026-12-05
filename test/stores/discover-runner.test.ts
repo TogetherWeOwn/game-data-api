@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAY_MS, HOUR_MS } from "../../src/prices/engine";
 import { getStoreHealth, isBackingOff } from "../../src/prices/health";
 import { refreshListingEntry, type EntryFetcher } from "../../src/prices/listing";
@@ -117,7 +117,7 @@ describe("discover signal-only sweeps", () => {
   });
 
   it("looks up a pre-change queued detail's exact alias on an official listing page", async () => {
-    const legacy = { ...saleEntry, known: undefined };
+    const legacy = { ...saleEntry, productUuid: undefined };
     const secondPage = discoverListingEntry(de, 1);
     const reads: PlanEntry[] = [];
     const result = await refreshListingEntry(env, discoverAdapter, detail(t0, legacy), async (entry) => {
@@ -133,13 +133,79 @@ describe("discover signal-only sweeps", () => {
   });
 
   it("never fetches a legacy detail if the listing cannot verify its UUID", async () => {
-    const legacy = { ...saleEntry, known: undefined };
+    const legacy = { ...saleEntry, productUuid: undefined };
     const read = async (entry: PlanEntry) => {
       expect(entry).toEqual(pageEntry);
       return Response.json({ content: [{ ...sale, productId: undefined }], totalPages: 1 });
     };
     const result = await refreshListingEntry(env, discoverAdapter, detail(t0, legacy), read, () => t0);
     expect(result).toMatchObject({ result: "broken", storeCalls: 1, priceRowsWritten: 0 });
+  });
+
+  it("stops a legacy lookup when its shared fetch deadline expires", async () => {
+    const legacy = { ...saleEntry, productUuid: undefined };
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(controller.signal);
+    try {
+      const result = await refreshListingEntry(env, discoverAdapter, detail(t0, legacy), async (entry, signal) => {
+        expect(entry.key).toBe(pageEntry.key);
+        expect(signal).toBe(controller.signal);
+        controller.abort();
+        return Response.json({ content: [page0.content[1]], totalPages: 50 });
+      }, () => t0);
+      expect(result).toMatchObject({ result: "broken", storeCalls: 1, priceRowsWritten: 0 });
+      expect(isBackingOff(await getStoreHealth(env.DB, "discover"), t0 + 1)).toBe(false);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("queues a new UUID at the same discount and ignores an older matching detail", async () => {
+    await refreshListingEntry(env, discoverAdapter, listing(t0), serve(page0), () => t0);
+    await refreshListingEntry(env, discoverAdapter, detail(t0), serve(product), () => t0 + 1);
+    const sweep = t0 + HOUR_MS;
+    await refreshListingEntry(env, discoverAdapter, listing(sweep), serve(page0), () => sweep);
+    expect(await confirmed()).toBe(sweep);
+
+    const newUuid = "d34db33f-0000-4000-8000-0123456789ab";
+    const replacement = discoverProductEntry(de, SALE_ID, newUuid);
+    const reboundPage = { ...page0, content: [{ ...sale, productId: newUuid }, ...page0.content.slice(1)] };
+    const olderPage = { ...page0, content: [{ ...sale, pricing: { ...sale.pricing, discount: 40 } }, ...page0.content.slice(1)] };
+    let batches = 0;
+    const interleaved = new Proxy(env.DB, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target);
+        if (property !== "batch") return typeof value === "function" ? value.bind(target) : value;
+        return async (statements: D1PreparedStatement[]) => {
+          // Interleave after the older page plans its detail, at the batch after slug bookkeeping.
+          batches += 1;
+          if (batches === 2) {
+            const rebound = await refreshListingEntry(env, discoverAdapter, listing(sweep), serve(reboundPage), () => sweep + 10);
+            expect(rebound).toMatchObject({ storeCalls: 1, details: [replacement] });
+          }
+          return target.batch(statements);
+        };
+      },
+    });
+    const replay = await refreshListingEntry({ ...env, DB: interleaved }, discoverAdapter, listing(sweep), serve(olderPage), () => sweep + 5);
+    expect(replay.details).toEqual([]);
+    expect(await confirmed()).toBeNull();
+
+    const readSignal = () => env.DB.prepare("SELECT * FROM listing_signal WHERE store = 'discover' AND product_id = ?").bind(SALE_ID).first();
+    const pending = await readSignal();
+    const oldStock = { ...product.sellableProductDetail, isOutOfStock: true };
+    const stale = await refreshListingEntry(env, discoverAdapter, detail(t0), serve({ sellableProductDetail: oldStock }), () => sweep + 20);
+    expect(stale).toMatchObject({ changes: 0, storeCalls: 1, priceRowsWritten: 0 });
+    expect(await readSignal()).toEqual(pending);
+    expect(await env.DB.prepare("SELECT status, final_minor FROM price_current WHERE store = 'discover'").first())
+      .toEqual({ status: "priced", final_minor: 349 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM game_price_snapshot WHERE store = 'discover'").first("count")).toBe(1);
+
+    const matched = await refreshListingEntry(env, discoverAdapter, detail(sweep, replacement),
+      serve({ sellableProductDetail: { ...product.sellableProductDetail, productId: newUuid } }), () => sweep + 30);
+    expect(matched).toMatchObject({ storeCalls: 1, changes: 0 });
+    await refreshListingEntry(env, discoverAdapter, listing(sweep + HOUR_MS), serve(reboundPage), () => sweep + HOUR_MS);
+    expect(await confirmed()).toBe(sweep + HOUR_MS);
   });
 
   it("fails a listing page that gets the not-found answer as broken, without backing the store off", async () => {

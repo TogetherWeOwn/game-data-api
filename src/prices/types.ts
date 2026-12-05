@@ -198,6 +198,8 @@ export interface BatchAdapter extends AdapterBase {
 export interface PlanEntry {
   key: string;
   url: string;
+  /** Product UUID from the listing that planned this detail, when the public key is a slug. */
+  productUuid?: string;
   /** Request options (PSN GraphQL headers, Xbox POST browse, Battle.net RSC header). Default GET. */
   init?: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string };
   /**
@@ -244,8 +246,8 @@ export interface ListingAdapter extends AdapterBase {
    * `changedProductIds`), for data the listing lacks: every edition, add-ons, sale end.
    */
   detailRequest?(productId: string, region: Region, meta?: OfferMeta): PlanEntry;
-  /** Prepare a queued detail before fetching, with any prerequisite store reads counted. */
-  resolveDetailRequest?(entry: PlanEntry, region: Region, read: (entry: PlanEntry) => Promise<string | null>): Promise<PlanEntry>;
+  /** Recover an older queued detail without an identity, with any prerequisite store reads counted. */
+  resolveLegacyDetail?(entry: PlanEntry, region: Region, read: (entry: PlanEntry) => Promise<string | null>): Promise<PlanEntry>;
   /**
    * Detail checks and other optional refreshes can use this prefix to stay out of the
    * stale-region alert, which tracks regularly scheduled coverage.

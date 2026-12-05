@@ -110,12 +110,18 @@ describe("discover canary", () => {
       ...sale, alias: `game-${n}`, productId: `12345678-0000-4000-8000-${String(n).padStart(12, "0")}`,
     }));
     const page = { ...page0, content: [sale, ...cards], totalElements: 300, totalPages: 6, size: 50 };
-    const canary = (wrongIdentity: boolean) => discoverCanary(async ({ key }) => {
-      if (key === discoverListingEntry(de).key) return JSON.stringify(page);
-      const card = page.content.find(({ alias }) => key.endsWith(`:product:${alias}`))!;
-      const productId = card.alias === SALE_ID && wrongIdentity ? cards[0].productId : card.productId;
-      return JSON.stringify({ sellableProductDetail: { ...product.sellableProductDetail, productId } });
-    }, SALE_ENDS - 1);
+    const canary = async (wrongIdentity: boolean) => {
+      let calls = 0;
+      const result = await discoverCanary(async ({ key }) => {
+        calls += 1;
+        if (key === discoverListingEntry(de).key) return JSON.stringify(page);
+        const card = page.content.find(({ alias }) => key.endsWith(`:product:${alias}`))!;
+        const productId = card.alias === SALE_ID && wrongIdentity ? cards[0].productId : card.productId;
+        return JSON.stringify({ sellableProductDetail: { ...product.sellableProductDetail, productId } });
+      }, SALE_ENDS - 1);
+      expect(calls).toBe(4);
+      return result;
+    };
     expect(await canary(false)).toMatchObject({ failures: [], storeCalls: 4 });
     expect(await canary(true)).toMatchObject({ failures: [`${SALE_ID} product: broken_discover_detail_identity_mismatch`], storeCalls: 4 });
   });

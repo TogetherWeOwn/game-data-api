@@ -93,7 +93,7 @@ export const discoverAdapter: ListingAdapter = {
   listingIsSignalOnly: true,
   signalRevalidateAfterMs: 2 * DAY_MS,
   detailRequest: (productId, region, meta) => discoverProductEntry(region, productId, meta?.productUuid),
-  resolveDetailRequest: resolveDiscoverDetail,
+  resolveLegacyDetail: resolveDiscoverDetail,
   detailKeyPrefix: DISCOVER_DETAIL_PREFIX,
   parseDetail: (body, region, entry, fetchedAt) => parseDiscoverDetail(body, region, entry, fetchedAt ?? Date.now()),
   catalogHint(productId, meta) {

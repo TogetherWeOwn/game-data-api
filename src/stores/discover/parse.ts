@@ -133,7 +133,6 @@ export async function resolveDiscoverDetail(
 ): Promise<PlanEntry> {
   const productId = discoverProductOf(entry, region);
   if (!DISCOVER_PRODUCT_ID.test(productId)) throw new FetchFailure("broken_discover_detail_key", false);
-  if (entry.known !== undefined) return entry;
 
   let pages = 1;
   for (let page = 0; page < pages; page += 1) {
@@ -168,7 +167,7 @@ export function parseDiscoverDetail(body: string, region: Region, entry: PlanEnt
   const uuid = productUuid(detail?.productId);
   // An identity failure must skip all writes, including the withdrawal of a prior confirmation.
   if (detail === null || uuid === undefined) throw new FetchFailure("broken_discover_detail_identity_missing", false);
-  if (!DISCOVER_PRODUCT_ID.test(productId) || entry.known?.[uuid]?.id !== productId) {
+  if (!DISCOVER_PRODUCT_ID.test(productId) || entry.productUuid !== uuid) {
     throw new FetchFailure("broken_discover_detail_identity_mismatch", false);
   }
   if (detail.isOutOfStock === true) return { offers: [{ productId, status: "unavailable", meta: { slug: productId } }], rejected: [] };
