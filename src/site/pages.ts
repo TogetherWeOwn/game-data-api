@@ -195,7 +195,7 @@ export function pricingPage(options: PricingOptions, billingAvailable = false, u
 
 export function aboutPage(): Response {
   return page(
-    { title: "About · Game Data API", path: "/about" },
+    { title: "About · Game Data API", description: "Where Game Data API prices, ranks and game ID mappings come from, and how we credit IGDB.", path: "/about" },
     html`<h1>About</h1>
     <p>The Game Data API is run by ${COMPANY}, a Texas company. It sells data we build ourselves: store prices read from each store's own public pages, our price history and lows, our popularity ranks and trend scores, and our cross-store game ID mappings.</p>
     <h2>Sources and attribution</h2>
@@ -223,7 +223,7 @@ const contactLink = html`<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>`
 
 export function termsPage(): Response {
   return page(
-    { title: "API Terms · Game Data API", path: "/terms" },
+    { title: "API Terms · Game Data API", description: "The terms for Game Data API accounts, API keys, plans and use of the data.", path: "/terms" },
     html`<h1>Game Data API Terms</h1>
     <p class="muted">Effective ${TERMS_EFFECTIVE}.</p>
     <p>These terms are between you and ${COMPANY}, a Texas limited liability company (“we”). By creating an account, using an API key or paying for a plan, you accept them on your own behalf or for the organisation you represent, and you confirm you are at least 18 and may bind it. The service is for businesses and developers, not for personal, family or household use. Our <a href="/privacy">Privacy Notice</a> explains how we handle account data.</p>

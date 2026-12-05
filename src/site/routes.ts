@@ -7,7 +7,7 @@ import { openApiDocument } from "../openapi";
 import { PUBLIC_API_ORIGIN, STAGING_API_ORIGIN } from "../public-api";
 import type { BaseContext, Route } from "../routes";
 import { signupDelivery } from "../signup";
-import { assetResponse, SITE_CSS } from "./assets";
+import { assetResponse, FAVICON_ICO, FAVICON_ICO_PATH, FAVICON_SVG, FAVICON_SVG_PATH, IMAGE_CACHE_SECONDS, SHARE_IMAGE, SHARE_IMAGE_PATH, SITE_CSS } from "./assets";
 import { coveragePage } from "./coverage";
 import { isProductionSite, sitemapResponse } from "./discovery";
 import { docsPage } from "./docs";
@@ -50,7 +50,7 @@ export const siteRoutes: Route[] = [
   get(POSTMAN_QUICKSTART_PATH, (c) => postmanQuickstart(c.env.KEY_ENV === "live" ? PUBLIC_API_ORIGIN : STAGING_API_ORIGIN, siteOpenApi(c.env))),
   get("/sitemap.xml", (c) => {
     if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");
-    return sitemapResponse();
+    return sitemapResponse(statusEnabled(c.env));
   }),
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
@@ -85,4 +85,7 @@ export const siteRoutes: Route[] = [
   get("/terms", () => termsPage()),
   get("/privacy", () => privacyPage()),
   get("/assets/site.css", () => assetResponse(SITE_CSS, "text/css; charset=utf-8")),
+  get(SHARE_IMAGE_PATH, () => assetResponse(SHARE_IMAGE, "image/png", IMAGE_CACHE_SECONDS)),
+  get(FAVICON_SVG_PATH, () => assetResponse(FAVICON_SVG, "image/svg+xml", IMAGE_CACHE_SECONDS)),
+  get(FAVICON_ICO_PATH, () => assetResponse(FAVICON_ICO, "image/x-icon", IMAGE_CACHE_SECONDS)),
 ];

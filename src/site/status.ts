@@ -64,7 +64,7 @@ function statusTable(caption: string, columns: string[], rows: SafeHtml[]) {
 
 export async function statusPage(c: BaseContext): Promise<Response> {
   const { stores, endpoints, window_start, window_end } = await statusData(c);
-  return page({ title: "Status · Game Data API", path: "/status", cache: "no-store",
+  return page({ title: "Status · Game Data API", description: "Endpoint uptime and latency and store price freshness for Game Data API.", path: "/status", cache: "no-store",
     status: stores === null && window_end === null ? 503 : 200 }, html`
     <h1>Game Data API status</h1>
     <p><a href="/v1/status">Status JSON</a></p>
