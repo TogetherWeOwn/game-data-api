@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Typed fetch client for the Game Data API",
   "type": "module",
-  "files": ["dist"],
+  "files": ["dist", "examples/deals.mts"],
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {

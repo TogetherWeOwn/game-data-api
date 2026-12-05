@@ -12,7 +12,7 @@ import { adapterFor } from "./prices/engine";
 import { storeHealthQuery, type StoreHealth } from "./prices/health";
 import {
   canaryGateOpen, canaryStateQuery, defaultEntryFetcher, refreshListingEntry, runCanary,
-  type CanaryState, type EntryFetcher, type ListingOutcome,
+  type CanaryState, type EntryAuthorizer, type EntryFetcher, type ListingOutcome,
 } from "./prices/listing";
 import { collectRefreshDays, defaultFetcher, refreshBucket, type Fetcher, type RecordRefreshDay } from "./prices/refresh";
 import { dispatchPsnDetails, PSN_DETAIL_DISPATCH } from "./prices/psn-dispatch";
@@ -29,6 +29,7 @@ import type {
   StoreAdapter,
 } from "./prices/types";
 import { defaultSlugFetcher, readSlugRedirects, type SlugFetcher } from "./prices/slugs";
+import { fanaticalEntryAuthorizer } from "./stores/fanatical/adapter";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
 import { refreshGogHot } from "./stores/gog/pilot";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
@@ -47,6 +48,8 @@ export interface QueueDeps {
   psnDetailRead?: PsnDetailRead;
   recordDay?: RecordRefreshDay;
 }
+
+type QueueBatchDeps = QueueDeps & { authorizeFanaticalEntry: EntryAuthorizer };
 
 /** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
 function counts({ next, details, ...rest }: ListingOutcome) {
@@ -78,13 +81,17 @@ async function readPsnGuard(db: D1Database) {
  * One sweep page or detail read. A page queued while the gate was open (or redelivered) is
  * dropped if the gate has closed since: a late canary failure must stop the sweep it started.
  */
-async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: WorkerEnv, deps: QueueDeps) {
+async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: WorkerEnv, deps: QueueBatchDeps) {
   const adapter = directAdapter(body.store);
   const psn = deps.psnDetailRead;
   const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
   if (!psn) {
     if (!(await canaryGateOpen(env.DB, adapter))) return { result: "skipped_canary_gate" };
-    const options = { requireOpenGate: true, recordDay: deps.recordDay };
+    const options = {
+      requireOpenGate: true,
+      recordDay: deps.recordDay,
+      ...(body.store === "fanatical" && { authorizeEntry: deps.authorizeFanaticalEntry }),
+    };
     if (body.kind === "price.listing" && body.store === "gog" && body.region === "us" && body.entry.key.startsWith("gog:us:game:")) {
       return counts(await refreshListingEntry(env, adapter, body,
         countGogUsCalls(fetchEntry, "game", body.sweepAt), deps.now, options));
@@ -118,7 +125,7 @@ const globalDeps = (deps: QueueDeps) => ({
   now: deps.now,
 });
 
-type Handler = (body: never, env: WorkerEnv, deps: QueueDeps) => Promise<unknown>;
+type Handler = (body: never, env: WorkerEnv, deps: QueueBatchDeps) => Promise<unknown>;
 
 /**
  * Every REFRESH_QUEUE message is `{ kind, ... }`. Add a feature's jobs as one entry here.
@@ -178,7 +185,7 @@ const HANDLERS: Record<string, Handler> = {
 const RETRY_DELAY_SECONDS = 120;
 const MAX_PENDING_PSN_DETAILS = 6;
 
-async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueDeps) {
+async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueBatchDeps) {
   const kind = (message.body as { kind?: unknown } | null)?.kind;
   const handler = typeof kind === "string" && Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
   if (handler === undefined) {
@@ -210,7 +217,11 @@ export async function handleQueue(
   deps: QueueDeps = { fetcher: defaultFetcher, now: Date.now },
 ): Promise<void> {
   const refreshDays = collectRefreshDays(env.DB);
-  const batchDeps = { ...deps, recordDay: refreshDays.record };
+  const batchDeps = {
+    ...deps,
+    recordDay: refreshDays.record,
+    authorizeFanaticalEntry: fanaticalEntryAuthorizer(deps.now),
+  };
   // Keep the upstream reads sequential. For PSN detail runs, let the next read overlap the
   // current read's R2 and D1 writes. Other jobs wait for those writes before they start.
   const pending = new Set<Promise<void>>();
