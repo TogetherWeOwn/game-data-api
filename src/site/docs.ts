@@ -88,7 +88,7 @@ function exampleGameUrls(value: unknown): string[] {
   return [...(typeof igdb_url === "string" ? [igdb_url] : []), ...Object.values(fields).flatMap(exampleGameUrls)];
 }
 
-function renderOperation(op: DocOperation, origin: string, first: boolean): SafeHtml {
+function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAvailable: boolean): SafeHtml {
   const params = op.operation.parameters ?? [];
   const statuses = Object.entries(op.operation.responses ?? {});
   const examples = requestExamples(op, origin);
@@ -103,6 +103,7 @@ function renderOperation(op: DocOperation, origin: string, first: boolean): Safe
         )}</tbody></table>`
       : ""}
     ${op.operation.description ? html`<p>${inlineCode(op.operation.description)}</p>` : ""}
+    ${sdkAvailable && op.operation.operationId === "listDeals" ? html`<p><a href="#typescript-deals">TypeScript SDK deals pagination example</a></p>` : ""}
     ${statuses.length
       ? html`<p class="muted">Responses: ${statuses.map(([status, response], i) => html`${i ? "; " : ""}<code>${status}</code> ${inlineCode(response.description ?? "")}`)}</p>`
       : ""}
@@ -253,7 +254,11 @@ function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdk
     <p>In a Node.js 24 project, install the package from its release URL.</p>
     ${codeBlock("Install the TypeScript client", `npm install ${origin}${tarball}`)}
     <p>Set <code>GDA_KEY</code> as above. Save this example as <code>lookup.mts</code> and run <code>node lookup.mts</code>. For staging, set <code>GDA_URL</code> to the staging origin and use a test key.</p>
-    ${codeBlock("Look up a Steam game with the TypeScript client", sdkQuickstart(EXAMPLE_GAME.steamAppId))}`;
+    ${codeBlock("Look up a Steam game with the TypeScript client", sdkQuickstart(EXAMPLE_GAME.steamAppId))}
+    <h3 id="typescript-deals">Page through current deals</h3>
+    <p>After installing the client above, set <code>GDA_KEY</code>, copy the bundled example into your project, and run it on Node.js 24.</p>
+    ${codeBlock("Run the bundled deals example", "cp node_modules/@togetherweown/game-data-client/examples/deals.mts ./deals.mts\nnode deals.mts")}
+    <p>The example walks Steam's US deals in USD with discounts of 50% or more. It keeps the filters fixed and follows <code>next</code> as <code>cursor</code> even after empty pages, until <code>next</code> is <code>null</code>. It prints the request count and request IDs. Press Ctrl+C to cancel. On an API error, it stops and reports when to try again if the response includes <code>Retry-After</code>.</p>`;
 }
 
 export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument(), sdk?: ReturnType<typeof sdkRelease>): Response {
@@ -274,7 +279,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>
     ${[...groups.entries()].map(
-      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId"))}`,
+      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
     )}
     ${errorsAndData()}`,
   );
