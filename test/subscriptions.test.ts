@@ -156,11 +156,15 @@ it("queues Game Pass on a six-hour boundary and the other catalogs on a daily bo
 
 it("recovers real Xbox games skipped by continuation tokens and retains the snapshot if coverage is incomplete", async () => {
   const ids = Array.from({ length: 27 }, (_, i) => String(i).padStart(12, "0"));
-  const feed = (recover: boolean, catalog = ids): typeof fetch => async (_url, init) => {
+  const feed = (recover: boolean, catalog = ids): typeof fetch => async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "catalog.gamepass.com") {
+      return Response.json([{ siglId: url.searchParams.get("id") }, { id: catalog[0] }]);
+    }
     const total = catalog.length;
     const request = JSON.parse(String(init?.body));
     const { PlayWith, IncludedInSubscription, orderby } = JSON.parse(atob(request.Filters));
-    const reversed = recover && orderby.choices[0].id === "Title Desc";
+    const reversed = recover && orderby.choices[0].id === "MostPopular desc";
     const ordered = reversed ? catalog.toReversed() : catalog;
     const skip = reversed ? 25 : Math.min(26, total - 1);
     const next = btoa(JSON.stringify({ HasMore: true, SkipCount: skip, TotalCount: total }));
@@ -201,6 +205,91 @@ it("recovers real Xbox games skipped by continuation tokens and retains the snap
   expect(await refreshSubscriptions(env, { ...message, slot: finalSlot }, feed(true, remaining), () => finalSlot + 30))
     .toMatchObject({ result: "published", observed: 78 });
   expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM subscription_memberships WHERE store_id = ?").bind(ids[25]).first("n")).toBe(0);
+});
+
+it("reconciles an identical one-ID gap with the scoped Game Pass list and exact Emerald product detail", async () => {
+  const candidates = { pc: "9NK9K07FDPJV", ConsoleGen8: "BZKZFMQG2K2K", ConsoleGen9: "BZKZFMQG2K2K" } as const;
+  const devices = { pc: "PC", ConsoleGen8: "XboxOne", ConsoleGen9: "XboxSeriesX" } as const;
+  const previous = Array.from({ length: 27 }, (_, i) => String(i).padStart(12, "0"));
+  const current = previous.slice(1);
+  const passId = (device: string) => device === "PC" ? "CFQ7TTC0KGQ8" : "CFQ7TTC0KHS0";
+  const product = (productId: string, device: string, entitlement = passId(device)) => ({
+    productId, productKind: "Game", availableOn: [device], includedWithPassesProductIds: [entitlement],
+  });
+
+  const feed = (mode: "baseline" | "complete" | "ambiguous" | "wrong-pass" | "wrong-id" | "changed-total" | "churn" | "failed-page"): typeof fetch =>
+    async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "catalog.gamepass.com") {
+        const context = url.searchParams.get("platformContext") as keyof typeof devices;
+        const list = url.searchParams.get("id");
+        expect(url.pathname).toBe("/sigls/v3");
+        expect(url.searchParams.get("market")).toBe("US");
+        expect(url.searchParams.get("language")).toBe("en-us");
+        expect(url.searchParams.get("subscriptionContext")).toBe(passId(devices[context]).toLowerCase());
+        expect(list).toBe(context === "pc" ? "609d944c-d395-4c0a-9ea4-e9f39b52c1ad" : "97c6c862-d28a-4907-a3d5-c401f2296a53");
+        return Response.json([{ siglId: list }, { id: current[0] }, { id: candidates[context] },
+          ...(mode === "ambiguous" ? [{ id: previous[0] }] : [])]);
+      }
+      if (url.pathname.startsWith("/xboxcomfd/products/")) {
+        const candidate = url.pathname.split("/").at(-1)!;
+        const summaries = candidate === candidates.pc ? [product(candidate, "PC")] : [{ ...product(candidate, "XboxOne", "CFQ7TTC0K5DH"),
+          availableOn: ["XboxOne", "XboxSeriesX", "XCloud"] }];
+        expect(url.hostname).toBe("emerald.xboxservices.com");
+        expect(url.searchParams.get("locale")).toBe("en-US");
+        expect(new Headers(init?.headers).get("x-ms-api-version")).toBe("1.0");
+        if (mode === "wrong-pass") summaries[0].includedWithPassesProductIds = [];
+        if (mode === "wrong-id") summaries[0].productId = previous[0];
+        return Response.json({ productSummaries: summaries });
+      }
+      const { Filters, EncodedCT } = JSON.parse(String(init?.body));
+      const filters = JSON.parse(atob(Filters));
+      const device = filters.PlayWith.choices[0].id.replace("|S", "");
+      const order = filters.orderby.choices[0].id;
+      const totalItems = mode === "changed-total" && order === "MostPopular desc" ? 28 : 27;
+      const catalog = mode === "baseline" ? previous : mode === "churn" && order === "MostPopular desc" ? previous.slice(0, -1) : current;
+      const products = catalog.slice(EncodedCT ? 25 : 0, EncodedCT ? undefined : 25);
+      if (mode === "failed-page" && EncodedCT) return new Response(null, { status: 503 });
+      return Response.json({ channels: { BROWSE: { totalItems, products: products.map((productId) => ({ productId })),
+        encodedCT: EncodedCT ? undefined : btoa(JSON.stringify({ HasMore: true, SkipCount: 25, TotalCount: totalItems })) } },
+      productSummaries: products.map((id) => product(id, device)) });
+    };
+
+  const message = { kind: SUBSCRIPTION_REFRESH, service: "game-pass", slot: START } as const;
+  expect(await refreshSubscriptions(env, message, feed("baseline"), () => START + 10)).toMatchObject({ result: "published", observed: 81 });
+  const next = START + 6 * HOUR;
+  const nextMessage = { ...message, slot: next };
+  for (const [mode, code] of [["wrong-id", "xbox_subscription_product_detail"], ["changed-total", "xbox_subscription_page"],
+    ["failed-page", "upstream_http_503"]] as const) {
+    await expect(refreshSubscriptions(env, nextMessage, feed(mode), () => next + 20)).rejects.toMatchObject({ code });
+  }
+  expect(await env.DB.prepare("SELECT last_verified FROM subscription_refreshes WHERE service = 'game-pass'").first("last_verified")).toBe(START + 10);
+  for (const mode of ["ambiguous", "wrong-pass"] as const) {
+    const slot = mode === "ambiguous" ? next : next + 6 * HOUR;
+    expect(await refreshSubscriptions(env, { ...message, slot }, feed(mode), () => slot + 20))
+      .toMatchObject({ result: "published_partial", observed: 78 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM subscription_memberships WHERE store_id = ? AND last_verified = ?")
+      .bind(previous[0], START + 10).first("n")).toBe(3);
+    expect(await (await call("/v1/health")).json()).toMatchObject({ subscriptions: { "game-pass": { status: "incomplete" } } });
+  }
+  const slot = next + 12 * HOUR;
+  const churn = vi.fn(feed("churn"));
+  expect(await refreshSubscriptions(env, { ...message, slot }, churn, () => slot + 20))
+    .toMatchObject({ result: "published_partial", observed: 81 });
+  expect(churn).toHaveBeenCalledTimes(18);
+  expect(await (await call("/v1/health")).json()).toMatchObject({ subscriptions: { "game-pass": { status: "incomplete" } } });
+  const pages = vi.fn(feed("complete"));
+  const finalSlot = slot + 6 * HOUR;
+  expect(await refreshSubscriptions(env, { ...message, slot: finalSlot }, pages, () => finalSlot + 30)).toMatchObject({ result: "published", observed: 81 });
+  expect(pages).toHaveBeenCalledTimes(18);
+  const { results } = await env.DB.prepare("SELECT platform, store_id, streaming_supported FROM subscription_memberships WHERE store_id IN (?, ?, ?) ORDER BY platform")
+    .bind(previous[0], candidates.pc, candidates.ConsoleGen8).all();
+  expect(results).toEqual([
+    { platform: "pc", store_id: candidates.pc, streaming_supported: null },
+    { platform: "xbox-one", store_id: candidates.ConsoleGen8, streaming_supported: 1 },
+    { platform: "xbox-series", store_id: candidates.ConsoleGen9, streaming_supported: 1 },
+  ]);
+  expect(await (await call("/v1/health")).json()).toMatchObject({ subscriptions: { "game-pass": { status: "ready" } } });
 });
 
 it("keeps explicit Ultimate and bundled EA Play entitlements and rejects an unfiltered Xbox catalog", async () => {
