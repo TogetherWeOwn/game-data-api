@@ -1,4 +1,4 @@
-import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
+import { API_ERRORS, apiErrorDoc, HISTORICAL_LOWS_DENIAL, type ApiErrorCode } from "./api-errors";
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
@@ -21,9 +21,14 @@ const provenance = { store, storeUrl, route: "store_api", fetchStep: "direct", f
 const low = { finalMinor: price.finalMinor, since: at, sinceExact: true };
 const lowStore = { ...product, storeName: "Steam", storeUrl };
 const historicalLow = { ...lowStore, finalMinor: price.finalMinor, observedAt: at };
-const historicalCurrency = { currency: "USD", exponent: 2, allTime: historicalLow, days90: historicalLow };
+const historicalCurrency = {
+  currency: "USD", exponent: 2, allTime: { ...historicalLow, finalMinor: 2999, observedAt: "2025-11-28T12:00:00.000Z" }, days90: historicalLow,
+};
 const historicalStore = { ...lowStore, ...historicalCurrency, saleEvent: null };
-const paidLows: ErrorExample = ["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"];
+const winterSaleWithoutLow = {
+  id: "steam-winter-2026", startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", low: null,
+};
+const paidLows: ErrorExample = ["entitlement_required", HISTORICAL_LOWS_DENIAL.message, HISTORICAL_LOWS_DENIAL.help];
 const unknownSale: ErrorExample = ["sale_event_not_found", "No started sale event matches that ID"];
 const priceAge = { fetched_at: at, checked_ago_seconds: 900 };
 const current = { status: "priced", price, changedAt: at, checkedAt: at, ...priceAge };
@@ -109,7 +114,8 @@ const examples: Record<string, Example> = {
       }],
       truncated: false,
     },
-    errors: [paidLows, ["region_required", "The sale calendar needs a region"],
+    errors: [["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"],
+      ["region_required", "The sale calendar needs a region"],
       ["invalid_region", "region is not priced by any store"],
       ["invalid_request", "from and to must be UTC dates in YYYY-MM-DD format"],
       ["sale_calendar_unavailable", "The sale calendar is temporarily unavailable"]],
@@ -215,10 +221,22 @@ const examples: Record<string, Example> = {
     errors: [["region_required", "listing needs a region"], ["unknown_store", "Unknown store example"]],
   },
   "GET /v1/prices/{store}/{productId}": { operationId: "getPrice", params: { ...product, region }, response: retail, errors: [["invalid_product_id", "Invalid steam product id"], ["not_tracked", "No steam prices are tracked for 123"]] },
-  "GET /v1/prices/{store}/{productId}/history": { operationId: "getPriceHistory", params: { ...product, region, limit: 1 }, response: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }], next: Date.parse(at) }, errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]] },
+  "GET /v1/prices/{store}/{productId}/history": {
+    operationId: "getPriceHistory", params: { ...product, region, limit: 1 },
+    response: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }], next: Date.parse(at) },
+    additionalResponses: {
+      noChangesInWindow: { ...product, region, changes: [], next: null },
+      unavailable: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: "unavailable", price: null, provenance }], next: null },
+    },
+    errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]],
+  },
   "GET /v1/prices/{store}/{productId}/lows": {
     operationId: "getProductHistoricalLows", params: { ...product, region },
     response: { ...product, region, currencies: [historicalStore] },
+    additionalResponses: {
+      noObservedSaleLow: { ...product, region, currencies: [{ ...historicalStore, saleEvent: winterSaleWithoutLow }] },
+      noPricedObservations: { ...product, region, currencies: [] },
+    },
     errors: [["region_required", "lows needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"], paidLows, unknownSale],
   },
 };

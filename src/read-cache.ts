@@ -4,8 +4,11 @@ import type { BaseContext, Principal } from "./routes";
 const CACHE_NAME = "game-data-api-reads-v1";
 const TTL_MS = 60_000;
 const MAX_ENTRIES = 128;
-const MAX_BODY_LENGTH = 64 * 1024;
-const MAX_KEY_LENGTH = 1024;
+const MAX_BODY_LENGTH = 256 * 1024;
+// Cap the combined string lengths as well as entry count. Larger pages share the old
+// total budget of 128 × 64 Ki characters with smaller reads.
+const MAX_CACHE_LENGTH = 8 * 1024 * 1024;
+const MAX_KEY_LENGTH = 8 * 1024;
 const EXPIRY_HEADER = "X-GDA-Cache-Expires";
 
 interface Entry {
@@ -13,7 +16,12 @@ interface Entry {
   until: number;
 }
 
-const byDatabase = new WeakMap<D1Database, Map<string, Entry>>();
+interface IsolateCache {
+  entries: Map<string, Entry>;
+  length: number;
+}
+
+const byDatabase = new WeakMap<D1Database, IsolateCache>();
 
 export interface CacheableRead {
   body: unknown;
@@ -30,10 +38,20 @@ function clientResponse(body: BodyInit | null, source: "edge" | "isolate" | "mis
   });
 }
 
-function remember(entries: Map<string, Entry>, key: string, entry: Entry): void {
-  entries.delete(key);
+function remember(cache: IsolateCache, key: string, entry: Entry): void {
+  const { entries } = cache;
+  const previous = entries.get(key);
+  if (previous) {
+    cache.length -= key.length + previous.body.length;
+    entries.delete(key);
+  }
   entries.set(key, entry);
-  if (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+  cache.length += key.length + entry.body.length;
+  while (entries.size > MAX_ENTRIES || cache.length > MAX_CACHE_LENGTH) {
+    const [oldest, value] = entries.entries().next().value!;
+    cache.length -= oldest.length + value.body.length;
+    entries.delete(oldest);
+  }
 }
 
 /** First values only, matching searchParams.get. Pass a fixed order of names used by the route. */
@@ -55,12 +73,12 @@ export async function cachedRead(
     const result = await produce();
     return result instanceof Response ? result : clientResponse(JSON.stringify(result.body), "miss");
   }
-  let entries = byDatabase.get(c.env.DB);
-  if (!entries) {
-    entries = new Map();
-    byDatabase.set(c.env.DB, entries);
+  let localCache = byDatabase.get(c.env.DB);
+  if (!localCache) {
+    localCache = { entries: new Map(), length: 0 };
+    byDatabase.set(c.env.DB, localCache);
   }
-  const local = entries.get(key);
+  const local = localCache.entries.get(key);
   if (local && local.until > now) return clientResponse(local.body, "isolate");
 
   let edge: { cache: Cache; request: Request } | undefined;
@@ -86,7 +104,7 @@ export async function cachedRead(
   const until = Math.min(now + TTL_MS, result.expiresAt ?? Infinity);
   const seconds = Math.floor((until - Date.now()) / 1000);
   if (seconds > 0 && body.length <= MAX_BODY_LENGTH) {
-    remember(entries, key, { body, until });
+    remember(localCache, key, { body, until });
     if (edge) {
       c.ctx.waitUntil(edge.cache.put(edge.request, new Response(body, {
         headers: {
