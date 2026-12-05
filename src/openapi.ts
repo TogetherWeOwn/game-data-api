@@ -443,16 +443,6 @@ export function openApiDocument(publicStatus = true) {
         },
       },
       "/pricing": { get: sitePage("Plans and limits") },
-      "/sitemap.xml": {
-        get: {
-          summary: "Production sitemap for the landing, docs and pricing pages",
-          tags: ["site"],
-          responses: {
-            "200": { description: "XML sitemap", content: { "application/xml": { schema: { type: "string" } } } },
-            "404": { description: "Sitemap unavailable on this host", content: jsonContent(ref("Error")) },
-          },
-        },
-      },
       "/about": { get: sitePage("About and data sources") },
       "/contact": { get: sitePage("Contact") },
       "/terms": { get: sitePage("API Terms") },
