@@ -1,5 +1,7 @@
 # Worker and refresh queue alerts
 
+Stripe exceptions are covered by the [private billing reconciliation readout](billing-reconciliation.md).
+
 The ops monitor reads the existing Cloudflare GraphQL Analytics datasets every five minutes and sends
 new incidents to the Head of Engineering through OpenMausBot. It uses the project’s read-only
 analytics credentials and one GraphQL request per poll per environment. STORE-HEALTH owns the
