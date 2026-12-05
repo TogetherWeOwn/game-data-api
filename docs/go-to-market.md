@@ -32,7 +32,9 @@ The readout pairs the Cloudflare Web Analytics page-load count for the exact pro
 
 An empty Cloudflare result means no reported observations. A returned zero is a measured zero. A missing day in a valid tagged funnel means zero accepted tagged attempts within the retention window. Signup attribution started partway through December 5, so December 6 is the first fully tracked day. A failed provider read produces an unavailable value and a nonzero exit status.
 
-The December 17 report includes page loads from the 18:00 UTC opening through midnight. The signup count covers the whole UTC day, including pre-opening hours, so the opening-hours row contains page loads only. December 18 is the first complete UTC day of the sale.
+The December 17 daily row covers the whole UTC day. Its separate `openingHours` row pairs page loads with accepted tagged new-account links created from 18:00 UTC through midnight, excluding the midnight boundary and withdrawn failed deliveries. The rate requires a reported signup count for those exact six hours and a positive measured page-load count. Deploy in time for the hourly job to mark coverage by the December 17 17:07 UTC tick. Check `saleSignupCohort.openingHours` in the authenticated funnel response for matching timestamps and `pending` status. The count stays pending until 00:01 UTC to let background issuance and withdrawal finish. Missing or late signup tracking leaves the count and rate unavailable. December 18 is the first complete UTC day of the sale.
+
+If a protected rollback removes signup tracking before the window ends, clear `sale_opening_signups.tracking_started_at` for this window with the release rollback. An hourly run on a restored tracking build can mark coverage again before the window opens. After opening, the cleared value records the coverage gap even after tracking code returns. The migration is additive, so the previous Worker can run with the table in place.
 
 Run the production keyed route report from 20:02 UTC on December 17 and compare it with the matched Thursday pre-sale window. [Winter Sale keyed route outcomes](./winter-sale-route-outcomes.md)
 

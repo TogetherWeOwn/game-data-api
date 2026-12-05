@@ -7,13 +7,14 @@ const path = "/steam-winter-sale";
 const source = "steam-winter-sale-2026";
 const now = Date.parse("2026-12-19T01:00:00Z");
 const env = { CF_ACCOUNT_ID: "a".repeat(32), CF_ANALYTICS_TOKEN: "analytics", GDA_ADMIN_TOKEN: "operator" };
+const window = { from: "2026-12-17T18:00:00Z", to: "2026-12-18T00:00:00.000Z" };
 
 const measurement = (count, dimensions = { requestHost: host, requestPath: path }) => [{ dimensions, count }];
 const analytics = (rows) => Response.json({ data: { viewer: { accounts: [{ rumPageloadEventsAdaptiveGroups: rows }] } } });
-const funnel = (data, tag = source) => Response.json({
+const funnel = (data, tag = source, openingHours) => Response.json({
   windowDays: 90,
   cohort: "signup link creation day (UTC)",
-  saleSignupCohort: { source: tag, data },
+  saleSignupCohort: { source: tag, data, openingHours },
 });
 
 function fixture(signups, ...loads) {
@@ -41,8 +42,9 @@ function fixture(signups, ...loads) {
   return { read: (days) => readWinterSaleVisits(days, env, { now, request }), windows };
 }
 
-test("matches UTC days and measures the opening hours without a signup ratio", async () => {
-  const { read, windows } = fixture(funnel([{ day: "2026-12-17", signupAttempts: 5 }]),
+test("matches UTC days and uses the narrower signup count for the opening-hours ratio", async () => {
+  const { read, windows } = fixture(funnel([{ day: "2026-12-17", signupAttempts: 5 }], source,
+    { ...window, status: "reported", signupAttempts: 3 }),
     analytics(measurement(40)), analytics(measurement(24)), analytics(measurement(50)));
   const report = await read(["2026-12-18", "2026-12-17"]);
   assert.deepEqual(windows, [
@@ -56,8 +58,35 @@ test("matches UTC days and measures the opening hours without a signup ratio", a
     { day: "2026-12-18", pageLoads: { status: "reported", count: 50 },
       acceptedSignups: { status: "reported", count: 0 }, attemptsPer100PageLoads: 0 },
   ]);
-  assert.deepEqual(report.openingHours, { from: "2026-12-17T18:00:00Z", to: "2026-12-18T00:00:00.000Z",
-    pageLoads: { status: "reported", count: 24 } });
+  assert.deepEqual(report.openingHours, { ...window, pageLoads: { status: "reported", count: 24 },
+    acceptedSignups: { status: "reported", count: 3 }, attemptsPer100PageLoads: 12.5 });
+});
+
+test("distinguishes a reported opening zero from pending, missing and mismatched signup coverage", async () => {
+  for (const [opening, expected, ratio] of [
+    [{ ...window, status: "reported", signupAttempts: 0 }, "reported", 0],
+    [{ ...window, status: "pending", signupAttempts: null }, "pending", null],
+    [{ ...window, status: "unavailable", signupAttempts: null }, "unavailable", null],
+    [undefined, "unavailable", null],
+    [{ ...window, from: "2026-12-17T19:00:00Z", status: "reported", signupAttempts: 0 }, "unavailable", null],
+  ]) {
+    const { read } = fixture(funnel([], source, opening), analytics(measurement(8)), analytics(measurement(4)));
+    const { days, openingHours } = await read(["2026-12-17"]);
+    assert.deepEqual(days[0].acceptedSignups, { status: "reported", count: 0 });
+    assert.equal(openingHours.acceptedSignups.status, expected);
+    assert.equal(openingHours.acceptedSignups.count, expected === "reported" ? 0 : null);
+    assert.equal(openingHours.attemptsPer100PageLoads, ratio);
+  }
+});
+
+test("requires positive measured opening-hours page loads", async () => {
+  for (const rows of [[], measurement(0)]) {
+    const { read } = fixture(funnel([], source, { ...window, status: "reported", signupAttempts: 2 }),
+      analytics(measurement(10)), analytics(rows));
+    const { openingHours } = await read(["2026-12-17"]);
+    assert.deepEqual(openingHours.acceptedSignups, { status: "reported", count: 2 });
+    assert.equal(openingHours.attemptsPer100PageLoads, null);
+  }
 });
 
 test("keeps empty analytics, measured zero, and tracking rollout distinct", async () => {

@@ -86,7 +86,7 @@ export const scorecardRoute: Route = {
   auth: "admin",
   handler: async ({ env }) => {
     const now = Date.now();
-    const [funnel, revenue, cost] = await Promise.all([signupFunnel(env.DB), stripeRevenue(env), latestCost(env, now)]);
+    const [funnel, revenue, cost] = await Promise.all([signupFunnel(env.DB, now), stripeRevenue(env), latestCost(env, now)]);
     const mrr = revenue.totalMrrUsdCents;
     return json({
       asOf: new Date(now).toISOString(),

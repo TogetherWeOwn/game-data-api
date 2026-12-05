@@ -17,7 +17,7 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
-import { WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
+import { WINTER_SALE_OPENING, WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
 import { POSTMAN_QUICKSTART_PATH } from "./site/postman";
 import { STEAM_WATCHLIST_PATH } from "./site/steam-watchlist";
 import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
@@ -129,6 +129,16 @@ const funnelProperties = {
     description: "Winter Sale guide signups, included in the overall totals and grouped by link creation day in UTC. Days appear after a tagged link is issued.",
     properties: {
       source: { const: WINTER_SALE_SIGNUP_SOURCE },
+      openingHours: {
+        type: "object",
+        description: "Accepted tagged new-account links created in the six hours from opening. The start is inclusive and the end is exclusive. Failed email withdrawals are excluded. Pending or unavailable coverage has a null count.",
+        properties: {
+          from: { const: WINTER_SALE_OPENING.from },
+          to: { const: WINTER_SALE_OPENING.to },
+          status: { enum: ["pending", "reported", "unavailable"] },
+          signupAttempts: { type: ["integer", "null"], minimum: 0 },
+        },
+      },
       data: { type: "array", items: { type: "object", properties: {
         day: utcDay,
         ageDays: { ...count, description: "Number of UTC date boundaries since the signup cohort day." },

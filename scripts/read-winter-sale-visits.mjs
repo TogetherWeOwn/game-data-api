@@ -84,7 +84,7 @@ async function signupAttempts(request, token) {
       }
       byDay.set(row.day, row.signupAttempts);
     }
-    return { windowDays: funnel.windowDays, byDay };
+    return { windowDays: funnel.windowDays, byDay, openingHours: cohort.openingHours };
   } catch (error) {
     if (!(error instanceof ReadError)) throw error;
     return { error: unavailable(error) };
@@ -98,6 +98,26 @@ function attemptsForDay(day, today, cohort) {
   const status = day === TAGGING_ROLLOUT_DAY ? "partial_tracking" : "reported";
   // The funnel omits days without accepted tagged attempts.
   return { status, count: cohort.byDay.get(day) ?? 0 };
+}
+
+function attemptsForOpening(from, to, cohort) {
+  if (cohort.error) return cohort.error;
+  const opening = cohort.openingHours;
+  if (opening?.from === from && opening.to === to) {
+    if (opening.status === "reported" && validCount(opening.signupAttempts)) {
+      return { status: "reported", count: opening.signupAttempts };
+    }
+    if (opening.status === "pending" && opening.signupAttempts === null) return { status: "pending", count: null };
+  }
+  return unavailable(new ReadError("opening-hour signup coverage unavailable"));
+}
+
+function conversion(pageLoads, acceptedSignups) {
+  return {
+    pageLoads, acceptedSignups,
+    attemptsPer100PageLoads: pageLoads.count > 0 && acceptedSignups.status === "reported"
+      ? 100 * acceptedSignups.count / pageLoads.count : null,
+  };
 }
 
 export async function readWinterSaleVisits(days, env, { now = Date.now(), request = fetch } = {}) {
@@ -118,11 +138,10 @@ export async function readWinterSaleVisits(days, env, { now = Date.now(), reques
     const to = iso(Date.parse(day) + DAY_MS);
     const measured = await pageLoads(request, account, analyticsToken, from, to);
     const acceptedSignups = attemptsForDay(day, today, cohort);
-    const attemptsPer100PageLoads = measured.count > 0 && acceptedSignups.status === "reported"
-      ? 100 * acceptedSignups.count / measured.count : null;
-    results.push({ day, pageLoads: measured, acceptedSignups, attemptsPer100PageLoads });
+    results.push({ day, ...conversion(measured, acceptedSignups) });
     if (day === SALE_OPEN.slice(0, 10)) {
-      openingHours = { from: SALE_OPEN, to, pageLoads: await pageLoads(request, account, analyticsToken, SALE_OPEN, to) };
+      const openingLoads = await pageLoads(request, account, analyticsToken, SALE_OPEN, to);
+      openingHours = { from: SALE_OPEN, to, ...conversion(openingLoads, attemptsForOpening(SALE_OPEN, to, cohort)) };
     }
   }
   return {
@@ -136,6 +155,7 @@ if (import.meta.main) {
     const report = await readWinterSaleVisits(process.argv.slice(2), process.env);
     console.log(JSON.stringify(report, null, 2));
     if (report.signupSourceStatus.status === "unavailable" || report.openingHours?.pageLoads.status === "unavailable" ||
+        report.openingHours?.acceptedSignups.status === "unavailable" ||
         report.days.some((row) => row.pageLoads.status === "unavailable")) process.exitCode = 1;
   } catch (error) {
     console.error(error instanceof ReadError ? error.message : "Unable to read Winter Sale measurements");
