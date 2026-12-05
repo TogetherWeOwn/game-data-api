@@ -3,9 +3,9 @@ import type { PlanEntry, Region } from "../../prices/types";
 /**
  * Fanatical's storefront search is an Algolia index. The site fetches a short-lived (10 min)
  * search-only key from /api/algolia/key, bound by the caller's IP country, and queries Algolia
- * with it. One sweep per region: read a fresh key, then ask for every page of every release-date
- * slice in multi-query requests (`/1/indexes/*\/queries`, 20 queries of 100 hits each per
- * request), all planned at once from the key read so they run well inside the key's life.
+ * with it. Each region's sweep asks for every page of every release-date slice in multi-query
+ * requests (`/1/indexes/*\/queries`, 20 queries of 100 hits each per request). The queue consumer
+ * adds the key just before sending a request.
  * The plan never depends on the data, so every request keeps the same check row from sweep to
  * sweep. Algolia never pages past 1,000 hits; a slice over that is reported as an anomaly.
  */
@@ -140,7 +140,7 @@ export function entryKind(key: string): { region: string; sweep: SweepKind; isKe
 }
 
 /** The sweep's multi-query requests, QUERIES_PER_REQUEST each, keyed by position. */
-export function queryEntries(region: Region, sweep: SweepKind, apiKey: string, slices: readonly SliceQuery[] = sweepQueries()): PlanEntry[] {
+export function queryEntries(region: Region, sweep: SweepKind, slices: readonly SliceQuery[] = sweepQueries()): PlanEntry[] {
   const entries: PlanEntry[] = [];
   for (let start = 0; start < slices.length; start += QUERIES_PER_REQUEST) {
     const chunk = slices.slice(start, start + QUERIES_PER_REQUEST);
@@ -152,7 +152,6 @@ export function queryEntries(region: Region, sweep: SweepKind, apiKey: string, s
         headers: {
           "Content-Type": "application/json",
           "x-algolia-application-id": FANATICAL_APP_ID,
-          "x-algolia-api-key": apiKey,
         },
         body: JSON.stringify({
           requests: chunk.map((slice) => ({ indexName: FANATICAL_INDEX, params: queryParams(region, sweep, slice) })),

@@ -27,7 +27,10 @@ export interface FanaticalKey {
 
 export function parseKeyResponse(body: string): FanaticalKey {
   const value = JSON.parse(body) as { key?: unknown; validUntil?: unknown };
-  if (typeof value.key !== "string" || !/^[A-Za-z0-9+/=]{40,4000}$/.test(value.key) || typeof value.validUntil !== "number") {
+  if (
+    typeof value.key !== "string" || !/^[A-Za-z0-9+/=]{40,4000}$/.test(value.key) ||
+    typeof value.validUntil !== "number" || !Number.isSafeInteger(value.validUntil)
+  ) {
     throw new Error("fanatical key response without a key");
   }
   return { key: value.key, validUntil: value.validUntil };
@@ -156,8 +159,8 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry): Pa
   return { offers: [...offers.values()], rejected, total };
 }
 
-/** The key entry starts a sweep: every request of it, with the fresh key. */
+/** A key entry queued before the switch to static sweeps still dispatches its pages. */
 export function parseKeyEntry(body: string, region: Region, sweep: SweepKind): ParseResult & { next: PlanEntry[] } {
-  const { key } = parseKeyResponse(body);
-  return { offers: [], rejected: [], next: queryEntries(region, sweep, key) };
+  parseKeyResponse(body);
+  return { offers: [], rejected: [], next: queryEntries(region, sweep) };
 }
