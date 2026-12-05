@@ -4,7 +4,7 @@ export const OPENING_START = Date.parse(WINTER_SALE_OPENING.from);
 export const OPENING_END = Date.parse(WINTER_SALE_OPENING.to);
 
 /**
- * Developer listing channels (docs/go-to-market.md). Each listing links with `?source=<channel>`.
+ * Developer listing channels (docs/go-to-market.md, docs/mcp-registry-listings.md). Each listing links with `?source=<channel>`.
  * Add a channel here before its listing goes live; D1 only checks the slug's shape.
  */
 export const LISTING_SIGNUP_SOURCES = [
@@ -21,6 +21,14 @@ export const LISTING_SIGNUP_SOURCES = [
   "reddit",
   "dev-to",
   "hashnode",
+  // MCP registries and directories (docs/mcp-registry-listings.md).
+  "mcp-registry",
+  "glama",
+  "awesome-remote-mcp",
+  "claude-connectors",
+  "mcp-so",
+  "mcpservers-org",
+  "docker-mcp",
 ] as const;
 export type ListingSource = (typeof LISTING_SIGNUP_SOURCES)[number];
 export type SignupSource = typeof WINTER_SALE_SIGNUP_SOURCE | ListingSource;

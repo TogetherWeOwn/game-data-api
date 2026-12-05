@@ -53,7 +53,7 @@ export const siteRoutes: Route[] = [
     return sitemapResponse();
   }),
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
-  get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
+  get("/docs/mcp", (c) => mcpDocsPage(c.url.origin, listingSource(signupSource(c.url.searchParams)))),
   get(PRICE_ALERT_RECEIVER_PATH, () => {
     const response = assetResponse(PRICE_ALERT_RECEIVER, "text/plain; charset=utf-8");
     response.headers.set("Content-Disposition", 'attachment; filename="price-drop-receiver.mjs"');
