@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   secret-scan:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       worker: ${{ steps.paths.outputs.worker }}
@@ -57,7 +57,7 @@ jobs:
     if: >-
       github.event_name == 'push' || needs.secret-scan.outputs.worker != 'none' ||
       needs.secret-scan.outputs.sdk == 'true' || needs.secret-scan.outputs.migrations == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 10
     outputs:
       current: ${{ steps.current.outputs.deploy }}
@@ -152,7 +152,7 @@ jobs:
   ci-ok:
     if: always() && github.event_name == 'pull_request'
     needs: [secret-scan, verify]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 2
     permissions: {}
     steps:
