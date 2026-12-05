@@ -80,7 +80,7 @@ For cross-store prices, resolve a catalog ID with one of the catalog routes belo
 
 ## Price-drop webhooks
 
-Starter, Pro and Business customers can register rules with `POST /v1/price-alerts`. See [the webhook guide](https://game-data-api-production.5150.workers.dev/docs#price-alerts) and `/v1/openapi.json` for the request, event and delivery-log schemas.
+Starter, Pro and Business customers can register rules with `POST /v1/price-alerts`. See [the webhook guide](https://game-data-api-production.5150.workers.dev/docs#price-alerts), [the runnable receiver quickstart](https://game-data-api-production.5150.workers.dev/docs#price-alert-receiver), and `/v1/openapi.json` for the request, event and delivery-log schemas.
 
 | Plan | Rules per API key | New events per API key per UTC day |
 |---|---:|---:|

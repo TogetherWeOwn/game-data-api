@@ -93,7 +93,11 @@ fi
 battlenet_ingest=off
 if [[ "${BATTLENET_INGEST:-}" == on ]]; then
   : "${INGEST_KEY_BATTLENET:?Battle.net ingest requires its collector key}"
-  : "${INGEST_TICKET_SECRET:?Battle.net ingest requires the ingest ticket secret}"
+  if [[ "$env_name" == production ]]; then
+    : "${INGEST_TICKET_SECRET_BATTLENET:?Battle.net production ingest requires its dedicated ticket secret}"
+  else
+    : "${INGEST_TICKET_SECRET_BATTLENET:-${INGEST_TICKET_SECRET:?Battle.net staging ingest requires a ticket secret}}"
+  fi
   battlenet_ingest=on
 fi
 
@@ -102,7 +106,7 @@ secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
 trap 'rm -f -- "$secrets_file"' EXIT
 jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, IGDB_IMAGE_SIGNING_KEY,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_STARTER, STRIPE_PRICE_PRO, STRIPE_PRICE_BUSINESS,
-    INGEST_TICKET_SECRET, INGEST_KEY_EPIC, INGEST_KEY_GMG,
+    INGEST_TICKET_SECRET, INGEST_TICKET_SECRET_BATTLENET, INGEST_KEY_EPIC, INGEST_KEY_GMG,
     INGEST_KEY_BATTLENET, INGEST_KEY_HUMBLE, INGEST_KEY_ALLYOUPLAY, INGEST_KEY_DREAMGAME,
     INGEST_KEY_NUUVEM, INGEST_KEY_NEWEGG, INGEST_KEY_MACGAMESTORE,
     INGEST_KEY_WINGAMESTORE, INGEST_KEY_GAMERSGATE, INGEST_KEY_GAMEBILLET,
