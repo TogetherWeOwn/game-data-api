@@ -81,19 +81,84 @@ it("publishes a complete snapshot and projects verified membership facts through
   expect(corrected.data.some(({ store_id }) => store_id === eaId(0))).toBe(false);
 });
 
+it("cuts repeat EA Play writes against the full refresh with identical keyed membership and freshness", async () => {
+  const ids = Array.from({ length: 100 }, (_, index) => index + 1);
+  const detail = `/v1/games/${gameId}/subscriptions`;
+  const iso = (time: number) => new Date(time).toISOString();
+  const rawVerification = () => env.DB.prepare(`
+    SELECT min(last_verified) AS verified FROM subscription_memberships WHERE service = 'ea-play'
+  `).first<number>("verified");
+  const refresh = (day: number, inputs: number[], pilot: "on" | "off") => {
+    const slot = START + day * DAY;
+    return refreshSubscriptions({ DB: env.DB, EA_SUBSCRIPTION_WRITE_PILOT: pilot }, eaMessage(slot), eaFeed(inputs), () => slot + 10);
+  };
+  const read = async () => {
+    const response = await (await call(eaPath, { key })).json<{
+      data: { store_id: string; first_seen: string; last_verified: string; source_url: string }[];
+      next: string | null;
+    }>();
+    const next = response.next ? await (await call(`${eaPath}&cursor=${response.next}`, { key })).json<typeof response>() : { data: [] };
+    return { list: [...response.data, ...next.data], detail: await (await call(detail, { key })).json() };
+  };
+  const replay = async (pilot: "on" | "off") => {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM subscription_memberships"),
+      env.DB.prepare("DELETE FROM subscription_refreshes"),
+    ]);
+    await refresh(0, ids, "off");
+    const repeat = await refresh(1, [...ids].reverse(), pilot);
+    const rawAfterRepeat = await rawVerification();
+    const unchanged = await read();
+    // The next complete observation corrects changed source metadata as well as changing the set.
+    await env.DB.prepare(`
+      UPDATE subscription_memberships SET source_url = 'https://example.com/previous', store_concept_id = 'old',
+        streaming_supported = 1 WHERE service = 'ea-play' AND plan = 'ea-play' AND store_id = ?
+    `).bind(eaId(2)).run();
+    const mixed = await refresh(2, [...ids.slice(1), 101], pilot);
+    const changed = await read();
+    // A compatible rollback serves the same responses and resumes writing raw verification times.
+    const rollback = await refresh(3, [...ids.slice(1), 101], "off");
+    const afterRollback = await read();
+    return { repeat, rawAfterRepeat, unchanged, mixed, changed, rollback, afterRollback, rawAfterRollback: await rawVerification() };
+  };
+  const full = await replay("off");
+  const pilot = await replay("on");
+  expect(full.repeat).toMatchObject({ observed: 101, upserted: 101, removed: 0, d1_rows_written: 102 });
+  expect(pilot.repeat).toMatchObject({ observed: 101, upserted: 0, removed: 0, d1_rows_written: 1 });
+  expect(full.rawAfterRepeat).toBe(START + DAY + 10);
+  expect(pilot.rawAfterRepeat).toBe(START + 10);
+  expect(pilot.unchanged).toEqual(full.unchanged);
+  expect(pilot.unchanged.list.find(({ store_id }) => store_id === eaId(1))).toMatchObject({
+    first_seen: iso(START + 10), last_verified: iso(START + DAY + 10),
+  });
+  expect(pilot.mixed).toMatchObject({ observed: 101, upserted: 2, removed: 1 });
+  expect(pilot.changed).toEqual(full.changed);
+  expect(pilot.changed.list.some(({ store_id }) => store_id === eaId(1))).toBe(false);
+  expect(pilot.changed.list.find(({ store_id }) => store_id === eaId(2))).toMatchObject({
+    first_seen: iso(START + 10), last_verified: iso(START + 2 * DAY + 10), source_url: "https://www.ea.com/ea-play/games",
+  });
+  expect(pilot.changed.list.find(({ store_id }) => store_id === eaId(101))).toMatchObject({
+    first_seen: iso(START + 2 * DAY + 10), last_verified: iso(START + 2 * DAY + 10),
+  });
+  expect(pilot.rollback).toMatchObject({ write_mode: "full", upserted: 101 });
+  expect(pilot.afterRollback).toEqual(full.afterRollback);
+  expect(pilot.rawAfterRollback).toBe(START + 3 * DAY + 10);
+});
+
 it("keeps a newer published slot when an older refresh finishes later", async () => {
+  const pilot = { DB: env.DB, EA_SUBSCRIPTION_WRITE_PILOT: "on" } as const;
   const pending = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   const feed = eaFeed([0, 1]);
   const clock = () => START + DAY + 1;
-  const old = refreshSubscriptions(env, eaMessage(START), async (url, init) => {
+  const old = refreshSubscriptions(pilot, eaMessage(START), async (url, init) => {
     started.resolve();
     await pending.promise;
     return feed(url, init);
   }, clock);
   await started.promise;
   try {
-    expect(await refreshSubscriptions(env, eaMessage(START + DAY), eaFeed([0, 2]), clock)).toMatchObject({ result: "published" });
+    expect(await refreshSubscriptions(pilot, eaMessage(START + DAY), eaFeed([0, 2]), clock)).toMatchObject({ result: "published" });
   } finally {
     pending.resolve();
   }
@@ -131,15 +196,16 @@ it("keeps the previous service snapshot when a later page fails or is truncated 
 });
 
 it("accepts a large drop after the same complete membership set is observed on a later refresh", async () => {
-  await refreshSubscriptions(env, eaMessage(START), eaFeed([0, 1, 2, 3, 4]), () => START + 10);
+  const pilot = { DB: env.DB, EA_SUBSCRIPTION_WRITE_PILOT: "on" } as const;
+  await refreshSubscriptions(pilot, eaMessage(START), eaFeed([0, 1, 2, 3, 4]), () => START + 10);
   const next = START + DAY;
   const message = eaMessage(next);
-  expect(await refreshSubscriptions(env, message, eaFeed([1]), () => next + 10)).toMatchObject({ result: "pending_confirmation" });
+  expect(await refreshSubscriptions(pilot, message, eaFeed([1]), () => next + 10)).toMatchObject({ result: "pending_confirmation" });
   const skipped = vi.fn();
-  expect(await refreshSubscriptions(env, message, skipped, () => next + 20)).toMatchObject({ result: "pending_confirmation" });
+  expect(await refreshSubscriptions(pilot, message, skipped, () => next + 20)).toMatchObject({ result: "pending_confirmation" });
   expect(skipped).not.toHaveBeenCalled();
-  expect(await refreshSubscriptions(env, message, eaFeed([2]), () => next + HOUR)).toMatchObject({ result: "pending_confirmation" });
-  expect(await refreshSubscriptions(env, message, eaFeed([2]), () => next + 2 * HOUR)).toMatchObject({ result: "published" });
+  expect(await refreshSubscriptions(pilot, message, eaFeed([2]), () => next + HOUR)).toMatchObject({ result: "pending_confirmation" });
+  expect(await refreshSubscriptions(pilot, message, eaFeed([2]), () => next + 2 * HOUR)).toMatchObject({ result: "published", removed: 4, upserted: 0 });
   expect(await env.DB.prepare("SELECT store_id FROM subscription_memberships WHERE plan = 'ea-play'").first("store_id")).toBe(eaId(2));
 });
 

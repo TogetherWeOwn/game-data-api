@@ -18,8 +18,15 @@ interface MembershipRow {
   store_concept_id: string | null;
   streaming_supported: number | null;
   first_seen: number;
-  last_verified: number;
+  verified_at: number;
 }
+
+// Only EA Play elides verification-only writes, and its collector publishes complete snapshots.
+// Keep this projection active with the pilot off so the last accepted snapshot still reads correctly.
+const verifiedAt = `CASE WHEN verified.service = 'ea-play' THEN coalesce((
+  SELECT last_verified FROM subscription_refreshes
+  WHERE service = 'ea-play' AND region = ?2 AND complete = 1
+), verified.last_verified) ELSE verified.last_verified END AS verified_at`;
 
 function view(row: MembershipRow) {
   return {
@@ -28,7 +35,7 @@ function view(row: MembershipRow) {
     store: row.provider, store_id: row.store_id, source_url: row.source_url,
     ...(row.store_concept_id === null ? {} : { store_concept_id: row.store_concept_id }),
     ...(row.streaming_supported === null ? {} : { streaming_supported: row.streaming_supported === 1 }),
-    first_seen: new Date(row.first_seen).toISOString(), last_verified: new Date(row.last_verified).toISOString(),
+    first_seen: new Date(row.first_seen).toISOString(), last_verified: new Date(row.verified_at).toISOString(),
   };
 }
 
@@ -68,7 +75,7 @@ async function listService(c: RouteContext): Promise<Response> {
   const raw = c.url.searchParams.get("cursor");
   const cursor = raw ? readCursor(raw, service, platform) : ["", "", ""];
   const { results } = await c.db.prepare(`
-    SELECT * FROM verified_subscription_memberships
+    SELECT verified.*, ${verifiedAt} FROM verified_subscription_memberships AS verified
     WHERE service = ?1 AND region = ?2 AND (platform, plan, store_id) > (?3, ?4, ?5)
       ${platform ? "AND platform = ?7" : ""}
     ORDER BY platform, plan, store_id LIMIT ?6
@@ -89,7 +96,7 @@ async function listGame(c: RouteContext): Promise<Response> {
       UNION ALL
       SELECT 'appstore', app_id FROM app_store_game_ids WHERE game_id IN (SELECT id FROM identities)
     )
-    SELECT verified.* FROM keys
+    SELECT verified.*, ${verifiedAt} FROM keys
     CROSS JOIN verified_subscription_memberships AS verified
     WHERE verified.provider = keys.provider AND verified.store_id = keys.external_id AND verified.region = ?2 AND verified.game_id = ?1
     ORDER BY verified.service, verified.platform, verified.plan, verified.store_id
