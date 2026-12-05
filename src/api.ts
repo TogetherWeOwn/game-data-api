@@ -6,6 +6,7 @@ import { handleIngest } from "./ingest";
 import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
+import { availabilityRoutes } from "./availability/routes";
 import { catalogRoutes } from "./catalog/routes";
 import { subscriptionRoutes } from "./subscriptions/routes";
 import { subscriptionHealth } from "./subscriptions/refresh";
@@ -135,6 +136,7 @@ function plansView() {
     bulkExports: plan.entitlements.includes("bulk_exports"),
     priceHistoryDays: plan.priceHistoryDays,
     historicalLows: plan.entitlements.includes("historical_lows"),
+    regionalAvailability: plan.entitlements.includes("regional_availability"),
   }));
 }
 
@@ -649,6 +651,7 @@ export const routes: Route[] = [
   ...portalRoutes({ syncLimiter, webhookProven, propagateKeyEnd }),
   ...catalogRoutes,
   ...subscriptionRoutes,
+  ...availabilityRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,
