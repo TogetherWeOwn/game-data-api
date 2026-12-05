@@ -127,6 +127,7 @@ describe("public site pages", () => {
     expect(body).toContain('href="https://store.steampowered.com/app/1245620/"');
     expect(body).toContain(`${origin}/v1/prices/steam/1245620?region=us`);
     expect(body).toContain('href="/docs#get-v1-prices-store-productid-lows"');
+    expect(body).toContain('href="/docs/coverage#sale-lows">Compare Steam lows in the US and Great Britain');
     expect(body).toContain('href="/pricing#upgrade-from-free"');
 
     expect(await (await get("/")).text()).toContain(`href="${path}"`);
@@ -340,6 +341,9 @@ describe("docs page", () => {
     const guide = await (await get("/docs/coverage")).text();
     expect(guide).toContain(`const origin = &quot;${origin}&quot;`);
     expect(guide).toContain('id="sale-lows"');
+    expect(guide).toContain('href="/steam-winter-sale">Steam Winter Sale developer guide');
+    expect(guide).toContain('<code>node sale-lows.mjs 1245620</code>');
+    expect(guide).toContain('<code>node sale-lows.mjs 1245620 steam-winter-2026</code>');
     for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store", "get-v1-prices-store-productid-lows", "get-v1-prices-store-productid-history"]) {
       expect(guide).toContain(`href="/docs#${id}"`);
       expect(docs).toContain(`id="${id}"`);

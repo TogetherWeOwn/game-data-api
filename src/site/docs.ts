@@ -131,7 +131,7 @@ function quickStart(): SafeHtml {
   </ol>
   <p><a href="/docs/coverage">Check catalog and price coverage for your own products</a> on the Free plan.</p>
   <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a> with a one-request Free price check and the Starter sale-lows workflow.</p>
-  <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam sale lows in the US and Great Britain</a>.</p>
+  <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam lows in the US and Great Britain</a> before and during the Winter Sale.</p>
   <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
   <h3 id="authentication">Authentication</h3>
