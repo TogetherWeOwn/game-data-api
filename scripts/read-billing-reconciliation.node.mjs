@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { pollBilling, pollSignupDelivery } from "./read-billing-reconciliation.mjs";
 
 const code = "billing_failed_checkout_needs_reconciliation";
@@ -14,7 +16,10 @@ const account = "a".repeat(32);
 const token = "private-test-token";
 const event = {
   timestamp,
-  source: { code, subscriptionId: "sub_fixture", sessionId: "cs_test_fixture", email: "buyer@example.test", card: "4242" },
+  source: {
+    code, customerId: "cus_fixture", subscriptionId: "sub_fixture", sessionId: "cs_test_fixture",
+    email: "buyer@example.test", card: "4242",
+  },
   $metadata: { id: "log-record-1", requestId: "private-request-id", service: worker, type: "cf-worker" },
 };
 const envelope = (events) => Response.json({ success: true, result: { events: { count: events.length, events } } });
@@ -96,6 +101,61 @@ const signupEvent = (code, timestamp, id) => ({
 const signupEmail = signupEvent(signupCodes[0], now - 20 * 60_000, "signup-email");
 const signupLink = signupEvent(signupCodes[1], now - 10 * 60_000, "signup-link");
 const signupWithdrawal = signupEvent(signupCodes[2], signupEmail.timestamp, "signup-withdrawal");
+
+function runMonitor(path, events, { signup = false, fail = false } = {}) {
+  const mockFetch = `
+    Date.now = () => ${now};
+    globalThis.fetch = async (url, { headers }) => {
+      const events = ${JSON.stringify(events)};
+      if (${fail}) throw new Error([url, headers.authorization, JSON.stringify(events)].join(" "));
+      return Response.json({ success: true, result: { events: { count: events.length, events } } });
+    };
+  `;
+  const preload = "data:text/javascript;base64," + Buffer.from(mockFetch).toString("base64");
+  const script = fileURLToPath(new URL("./read-billing-reconciliation.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--import", preload, script, worker, path, ...(signup ? ["--signup"] : [])], {
+    encoding: "utf8", timeout: 10_000, env: { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token },
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+for (const signup of [false, true]) {
+  test(`the ${signup ? "signup" : "billing"} CLI prints a redacted operator readout`, async (t) => {
+    const path = await reportPath(t);
+    const fixture = signup ? signupEmail : event;
+    const result = runMonitor(path, [fixture], { signup });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    const output = JSON.parse(result.stdout);
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    const evidence = { code: fixture.source.code, timestamp: new Date(fixture.timestamp).toISOString() };
+
+    assert.deepEqual(output, {
+      worker,
+      window: saved.window,
+      signals: saved.signals,
+      ...(signup ? { incident_started_at: null, alert_pending: false } : { new_exceptions: [evidence] }),
+    });
+    assert.deepEqual(output.signals[evidence.code], {
+      count: 1, oldest_at: evidence.timestamp, oldest_age_seconds: (now - fixture.timestamp) / 1000,
+    });
+    assert.match(saved.observability, new RegExp(account));
+    assert.doesNotMatch(result.stdout, new RegExp(
+      [account, token, "cus_fixture", "sub_fixture", "cs_test_fixture", "buyer@", "caller@", "fixture_secret",
+        "4242", "private-request-id", "log-record-1", "signup-email", "fingerprint"].join("|"),
+    ));
+  });
+}
+
+test("the CLI reports a query failure without printing upstream error details", async (t) => {
+  const path = await reportPath(t);
+  const result = runMonitor(path, [event], { fail: true });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "Could not read Cloudflare Workers Logs\n");
+  await assert.rejects(stat(path), { code: "ENOENT" });
+});
 
 test("signup opens one incident across overlapping polls and rearms after a quiet window", async (t) => {
   const path = await reportPath(t);
