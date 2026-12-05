@@ -5,11 +5,12 @@ import { publishProfiles } from "./model";
 import { pilot, publisherSources } from "./pilot";
 import { postPilot, postPilotSources } from "./post-pilot";
 import { winterSaleProfiles, winterSaleSources } from "./winter-sale";
+import { winterSaleCohort3Profiles, winterSaleCohort3Sources } from "./winter-sale-cohort-3";
 
 export const REQUIREMENTS_PATH = "/v1/games/external/steam/{appId}/system-requirements";
 
-const catalog = { ...pilot, ...postPilot, ...winterSaleProfiles };
-const sources = { ...publisherSources, ...postPilotSources, ...winterSaleSources };
+const catalog = { ...pilot, ...postPilot, ...winterSaleProfiles, ...winterSaleCohort3Profiles };
+const sources = { ...publisherSources, ...postPilotSources, ...winterSaleSources, ...winterSaleCohort3Sources };
 
 export const requirementsRoute: Route = {
   method: "GET",
