@@ -2,9 +2,11 @@
 
 Starter, Pro and Business keys can call `GET /v1/games/{id}/news` when paid news is enabled. Every admitted request spends one quota unit. The response includes the canonical catalog ID and the health of its tracked Steam feeds. A fresh feed can return an empty page, and stale feeds can still have readable history.
 
-Use the optional `kind` filter for patches, hotfixes, events or news. The default page size is 20 and the maximum is 100. Pass `next` as `cursor` with the same requested catalog ID and kind. When timestamps match, descending source event ID and then descending Steam app ID determine the order. The cursor follows the current history as publishers edit or remove posts.
+Use the optional `kind` filter for patches, hotfixes, events or news. The default page size is 20 and the maximum is 100. Pass `next` as `cursor` with the same requested catalog ID and kind. When timestamps match, the source event IDs sort in descending text order, then the Steam app IDs sort in descending numeric order. The cursor follows the current history as publishers edit or remove posts.
 
 The [OpenAPI operation](../src/news/openapi.ts) lists every public field. An eligible post includes attributed facts, the verbatim title, an optional original rewrite of up to 300 characters and the official link. Posts with reserved or unresolved rights include attributed facts, title and link. A completed takedown leaves the official link at the end of unfiltered history. The route reads primary D1 and sends `Cache-Control: no-store`.
+
+Use the OpenAPI document from an enabled Worker to generate a client for paid news. The default SDK build excludes the gated operation.
 
 ## Verify and activate
 

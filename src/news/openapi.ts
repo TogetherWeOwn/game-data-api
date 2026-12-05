@@ -55,7 +55,7 @@ export const gameNewsResponse = {
 };
 
 export const gameNewsOperation = {
-  description: "Starter, Pro and Business. Each admitted read spends one quota unit. Returns stored official update history, newest first, with descending source event ID and Steam app ID breaking ties. " +
+  description: "Starter, Pro and Business. Each admitted read spends one quota unit. Returns stored official update history, newest first. Ties use descending source event ID in text order, then descending Steam app ID. " +
     "An old catalog ID resolves to its canonical game. Coverage is independent of kind and pagination, so a recently checked game may have an empty page. " +
     "TDM-reserved and unresolved posts carry attributed facts, the original title and the official link. Removed posts appear as link-only entries at the end of unfiltered history. " +
     "Pages reflect current publication and removal state. Responses use Cache-Control: no-store.",
