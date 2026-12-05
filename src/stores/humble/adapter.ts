@@ -139,6 +139,7 @@ export const humbleAdapter: ListingAdapter = {
   regions: HUMBLE_REGIONS,
   productIdPattern: HUMBLE_PRODUCT_ID,
   productUrl: (productId) => humbleProductUrl(productId),
+  productUrlById: true,
   classify: classifyHumble,
   listingPlan: (region) => HUMBLE_SORTS.map((sort) => searchEntry(region, sort, 1)),
   parseListing,

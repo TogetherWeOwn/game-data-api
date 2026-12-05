@@ -33,9 +33,9 @@ Run `scripts/check-store-health.mjs <API URL> <state file>` on the ops host ever
 
 ## Battle.net production collector
 
-`BATTLENET_INGEST` defaults to off. To activate after the preceding production release and its 30-minute watch, set the production GitHub environment variable to `on` and provide `INGEST_KEY_BATTLENET` and `INGEST_TICKET_SECRET` through the protected deployment. Check that `/v1/health` reports `battlenetIngestEnabled: true` and the approved commit. Use the paired collector key in the ops production ingest env file.
+`BATTLENET_INGEST` defaults to off. To activate after the preceding production release and its 30-minute watch, set the production GitHub environment variable to `on` and provide `INGEST_KEY_BATTLENET` and the dedicated `INGEST_TICKET_SECRET_BATTLENET` through the protected deployment. Check that `/v1/health` reports `battlenetIngestEnabled: true` and the approved commit. Use the paired collector key in the ops production ingest env file. The dedicated ticket secret belongs only to the Worker.
 
-Shared staging can exercise the signed Battle.net canary by setting `BATTLENET_INGEST=on` in its own GitHub environment with its own keys. Use focused local tests for the full listing and page relay. Scope the variable to each GitHub environment to keep staging and production switches independent.
+Shared staging can exercise the signed Battle.net canary by setting `BATTLENET_INGEST=on` in its own GitHub environment with its own keys. It accepts its existing shared `INGEST_TICKET_SECRET` when the dedicated staging secret is unset. Use focused local tests for the full listing and page relay. Scope the variable to each GitHub environment to keep staging and production switches independent.
 
 On the ops host, run `scripts/run-battlenet-production.sh pin <approved-sha>` from the reviewed build, then schedule that script with `run` once per hour. The pin uses a separate checkout from the other stores. Both commands check the live switch before accessing the checkout, and the runner requires an exact match to the healthy production commit. Advance the pin after each subsequent production deploy. The signed canary still needs six consecutive hourly passes before the first full sweep. To deactivate, stop the hourly runner and redeploy through the protected workflow with `BATTLENET_INGEST` off.
 

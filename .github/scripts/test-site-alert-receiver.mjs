@@ -1,30 +1,19 @@
-// Temporary workers.dev receiver for the isolated proof. The test-site sweep owns it.
+import receiver from "./price-drop-receiver.mjs";
+
+// Only the isolated proof returns a failure after committing the receipt.
 export default {
   async fetch(request, env) {
-    const path = new URL(request.url).pathname;
-    const fixture = await env.DB.prepare("SELECT * FROM alert_proof_fixture LIMIT 1").first();
-    if (!fixture) return new Response(null, { status: 404 });
-    if (request.method === "GET" && path === `/.well-known/gda-price-alerts/${fixture.alert_id}`) {
-      return new Response(null, { status: 204, headers: { "X-GDA-Webhook-Challenge": fixture.challenge } });
+    const copy = request.method === "POST" ? request.clone() : null;
+    const response = await receiver.fetch(request, env);
+    if (!copy) return response;
+    if (response.status !== 204) {
+      void copy.body?.cancel().catch(() => {});
+      return response;
     }
-    if (request.method !== "POST" || path !== "/price-drop") return new Response(null, { status: 404 });
-
-    const timestamp = request.headers.get("X-GDA-Timestamp") ?? "";
-    const signature = request.headers.get("X-GDA-Signature") ?? "";
-    if (!/^\d{10}$/.test(timestamp) || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300
-      || !/^v1=[a-f0-9]{64}$/.test(signature)) return new Response(null, { status: 401 });
-    const body = await request.text();
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey("raw", encoder.encode(fixture.secret),
-      { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    const mac = Uint8Array.from(signature.slice(3).match(/../g), (byte) => Number.parseInt(byte, 16));
-    if (!await crypto.subtle.verify("HMAC", key, mac, encoder.encode(`${timestamp}.${body}`))) {
-      return new Response(null, { status: 401 });
-    }
-    const event = JSON.parse(body);
-    if (event.type !== "price.drop" || event.alertId !== fixture.alert_id
-      || event.id !== request.headers.get("X-GDA-Event-Id")) return new Response(null, { status: 422 });
-    await env.DB.prepare("INSERT INTO alert_proof_receipts (event_id) VALUES (?)").bind(event.id).run();
-    return new Response(null, { status: 204 });
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", await copy.arrayBuffer()));
+    const hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const attempt = await env.DB.prepare("INSERT INTO alert_proof_attempts (event_id, body_sha256) VALUES (?, ?) RETURNING sequence")
+      .bind(copy.headers.get("X-GDA-Event-Id"), hex).first("sequence");
+    return attempt === 1 ? new Response(null, { status: 503 }) : response;
   },
 };
