@@ -10,6 +10,12 @@
 // list route and the single-product route disagree. Nothing is written: D1 takes SELECT only, R2 and
 // the API are read with GET.
 //
+// `candidates` is the deferred-ID count on the listing page that reserved the batch (the first
+// eligible page of the sweep wins), not a region-wide total; the receipt names it `candidatesScope`.
+// A row counts only when the latest read confirmed it (`checkedAt` at or after that read). Run it
+// after a sweep's exact read has settled: from a new sweep's start until its read lands the
+// reservation is gone or unsettled and the script exits 2 rather than reading stale state.
+//
 //   GDA_API_KEY=gda_live_... CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
 //     node scripts/readback-eshop-exact.mjs --sha <40 hex> [--floor 0.8] [--regions gb,de]
 //
@@ -104,7 +110,12 @@ export function reservedRequest(job, region) {
   if (!isRecord(job) || job.region !== region || !isRecord(job.entry) || typeof job.entry.url !== "string") {
     throw new ReadbackError(`${region}: the reservation is not an exact-price job`);
   }
-  const url = new URL(job.entry.url);
+  let url;
+  try {
+    url = new URL(job.entry.url);
+  } catch {
+    throw new ReadbackError(`${region}: the reservation does not hold a valid price request`);
+  }
   const ids = (url.searchParams.get("ids") ?? "").split(",");
   if (
     url.origin + url.pathname !== "https://api.ec.nintendo.com/v1/price" ||
@@ -127,6 +138,27 @@ function normalized(offer) {
 }
 
 /**
+ * The regular and final price the parser stores for an archived answer read at `readAt`: the sale
+ * price only while its window covers the read. Null for anything the parser would reject.
+ */
+function expectedFinal(entry, market, readAt) {
+  const regular = entry.regular_price;
+  if (!isRecord(regular) || regular.currency !== market.currency) return null;
+  const initial = minor(regular.raw_value);
+  if (!(initial > 0)) return null;
+  const discount = entry.discount_price;
+  if (discount == null) return { initial, final: initial };
+  if (!isRecord(discount) || discount.currency !== market.currency) return null;
+  const sale = minor(discount.raw_value);
+  const time = (value) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? Date.parse(value) : null);
+  const start = time(discount.start_datetime);
+  const end = time(discount.end_datetime);
+  if ((discount.start_datetime != null && start === null) || (discount.end_datetime != null && end === null) || Number.isNaN(sale)) return null;
+  const active = (start === null || start <= readAt) && (end === null || end > readAt);
+  return { initial, final: active ? sale : initial };
+}
+
+/**
  * Classifies every requested id. `rawAt(sourceRef)` returns the entries of the archive a stored row
  * points to; `latest` holds the entries of the newest read of the batch.
  */
@@ -138,9 +170,10 @@ export function classify({ region, requested, items, latest, checkedAtMs, rawAt 
   for (const id of requested) {
     const item = byId.get(id);
     const row = item?.prices?.find((offer) => offer.region === region && offer.provenance?.fetchStep === "home_proxy");
-    if (row === undefined) {
-      const answer = latest.get(id);
-      if (answer === undefined) receipt.omitted.push(id);
+    // A stored row counts only if the latest read confirmed it. The Worker keeps an ID's older
+    // confirmation when a later read omits or rejects it, so an old terminal row proves nothing.
+    if (row === undefined || !(Date.parse(row.checkedAt) >= checkedAtMs)) {
+      if (latest.get(id) === undefined) receipt.omitted.push(id);
       else receipt.rejected.push(id);
       continue;
     }
@@ -160,23 +193,23 @@ export function classify({ region, requested, items, latest, checkedAtMs, rawAt 
       if (UNAVAILABLE.has(status)) receipt.unavailable.push({ id, salesStatus: status, sourceRef: ref });
       else why(id, `stored unavailable but Nintendo said ${String(status)}`);
     } else if (row.status === "no_price") {
-      const regular = isRecord(entry.regular_price) ? minor(entry.regular_price.raw_value) : null;
-      if (SELLING.has(status) && (regular === null || regular === 0)) receipt.noPrice.push(id);
+      const regular = entry.regular_price;
+      const empty = regular == null || (isRecord(regular) && regular.currency === market.currency && minor(regular.raw_value) === 0);
+      if (SELLING.has(status) && empty) receipt.noPrice.push(id);
       else why(id, "stored no_price but Nintendo showed a price or a terminal status");
     } else if (row.status === "priced") {
-      const regular = isRecord(entry.regular_price) ? entry.regular_price : null;
-      const discount = isRecord(entry.discount_price) ? entry.discount_price : null;
-      const ok =
-        SELLING.has(status) &&
-        regular !== null &&
-        regular.currency === market.currency &&
-        row.price?.currency === market.currency &&
-        row.price.initialMinor === minor(regular.raw_value) &&
-        (row.price.finalMinor === row.price.initialMinor ||
-          (discount !== null && discount.currency === market.currency && row.price.finalMinor === minor(discount.raw_value)));
-      if (!ok) why(id, "stored price differs from the archived Nintendo answer");
-      else if (!(Date.parse(row.checkedAt) >= checkedAtMs)) why(id, "stored price is older than the latest batch read");
-      else receipt.priced.push(id);
+      const finalMinor = expectedFinal(entry, market, Date.parse(row.provenance.fetchedAt));
+      if (
+        !SELLING.has(status) ||
+        finalMinor === null ||
+        row.price?.currency !== market.currency ||
+        row.price.initialMinor !== finalMinor.initial ||
+        row.price.finalMinor !== finalMinor.final
+      ) {
+        why(id, "stored price differs from the archived Nintendo answer");
+      } else {
+        receipt.priced.push(id);
+      }
     } else {
       why(id, `stored status ${String(row.status)}`);
     }
@@ -217,7 +250,13 @@ export async function regionReceipt(io, region) {
     [region, checkKey(region)],
   );
   if (reservation === undefined) throw new ReadbackError(`${region}: no settled exact-price reservation`);
-  const request = reservedRequest(JSON.parse(reservation.job), region);
+  let job;
+  try {
+    job = JSON.parse(reservation.job);
+  } catch {
+    throw new ReadbackError(`${region}: the reservation job is not JSON`);
+  }
+  const request = reservedRequest(job, region);
   const [check] = await io.query(
     "SELECT last_success_at, body_hash FROM price_check WHERE store = 'eshop' AND region = ?1 AND check_key = ?2",
     [region, checkKey(region)],
@@ -269,6 +308,7 @@ export async function regionReceipt(io, region) {
     confirmedAt: new Date(check.last_success_at).toISOString(),
     archive: latestKey,
     candidates: request.candidates,
+    candidatesScope: "deferred IDs on the listing page that reserved the batch",
     requested: request.ids.length,
     beyondBatch: request.candidates === null ? null : Math.max(0, request.candidates - request.ids.length),
     summary: {
@@ -330,8 +370,9 @@ export function liveIo({ apiKey, origin, token, accountId, databaseId, bucket })
         body: JSON.stringify({ sql, params }),
       });
       const body = await response.json().catch(() => null);
-      if (!response.ok || body?.success !== true) throw new ReadbackError(`D1 query failed (HTTP ${response.status})`);
-      return body.result[0].results;
+      const rows = body?.result?.[0]?.results;
+      if (!response.ok || body?.success !== true || !Array.isArray(rows)) throw new ReadbackError(`D1 query failed (HTTP ${response.status})`);
+      return rows;
     },
     async readRaw(key) {
       const response = await call(`${CLOUDFLARE}/accounts/${accountId}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`, { headers: cloudflare });
@@ -343,7 +384,9 @@ export function liveIo({ apiKey, origin, token, accountId, databaseId, bucket })
     async get(path, keyed = true) {
       const response = await call(origin + path, { headers: keyed ? { Authorization: `Bearer ${apiKey}` } : {} });
       if (response.status !== 200) throw new ReadbackError(`GET ${path.split("?")[0]} answered HTTP ${response.status}`);
-      return response.json();
+      return response.json().catch(() => {
+        throw new ReadbackError(`GET ${path.split("?")[0]} did not answer JSON`);
+      });
     },
   };
 }
@@ -385,8 +428,8 @@ async function main() {
     console.log(JSON.stringify(result, null, 2));
     process.exitCode = result.pass ? 0 : 1;
   } catch (error) {
-    if (!(error instanceof ReadbackError)) throw error;
-    console.error(`readback-eshop-exact: ${error.message}`);
+    // Exit 1 means a region failed; anything that stops the receipt is 2, with no stack or payload.
+    console.error(`readback-eshop-exact: ${error instanceof ReadbackError ? error.message : `unexpected failure (${error?.name ?? "Error"})`}`);
     process.exitCode = 2;
   }
 }

@@ -166,11 +166,11 @@ test("a stored row that disagrees with Nintendo's archived answer is never count
   const state = world();
   const { io, calls } = sources([state]);
   state.items[0].prices[0].price.finalMinor += 1; // price differs from the archive
-  state.items[1].prices[0].checkedAt = new Date(READ - 1).toISOString(); // older than the latest read
   state.items[2].prices[0].provenance.storeUrl = "https://ec.nintendo.com/DE/de/titles/70010000099999";
   state.items[42].prices[0].status = "no_price"; // stored no_price, Nintendo said not_found
   state.items[43].prices[0].provenance.sourceRef = "raw/eshop/de/eshop_exact_de/../../elsewhere.json"; // outside the pattern
   state.items[44].prices[0].provenance.fetchStep = "direct"; // a listing row, not an exact read
+  state.items[1].prices[0].status = "no_price"; // stored no_price, Nintendo showed a regular price
   state.items[45].prices[0].status = "priced"; // stored priced, Nintendo showed none
   state.items[3].prices[0].price.initialMinor += 1; // regular price differs from the archive
   state.items[4].prices[0].status = "unavailable"; // stored unavailable, Nintendo said onsale
@@ -271,16 +271,84 @@ test("a reservation that is not a valid 50-ID request is refused", async () => {
   for (const mutate of [
     (job) => (job.entry.url = job.entry.url.replace("api.ec.nintendo.com", "example.com")),
     (job) => (job.entry.url = job.entry.url.replace("country=DE", "country=GB")),
-    (job) => (job.entry.url += "%2C70010000099999".repeat(4)),
+    (job) => (job.entry.url += ["99991", "99992", "99993", "99994"].map((tail) => `%2C700100000${tail}`).join("")),
+    (job) => (job.entry.url = "not a url"),
     (job) => (job.entry.url = job.entry.url.replace(/ids=[^&]*/, "ids=" + nsuid(0) + "%2C" + nsuid(0))),
     (job) => (job.entry.url = job.entry.url.replace(/ids=[^&]*/, "ids=12345")),
     (job) => (job.region = "gb"),
   ]) {
     const state = world();
     mutate(state.job);
-    state.job.entry.url = state.job.entry.url.replace(/(ids=[^&]*)$/, "$1");
     await assert.rejects(regionReceipt(sources([state]).io, "de"), /reservation/);
   }
+  const unreadable = sources([world()]);
+  const query = unreadable.io.query;
+  unreadable.io.query = async (sql, params) => {
+    const rows = await query(sql, params);
+    return sql.includes("FROM ingest_followup") ? [{ ...rows[0], job: "{not json" }] : rows;
+  };
+  await assert.rejects(regionReceipt(unreadable.io, "de"), /not JSON/);
+});
+
+test("a terminal or priced row the latest read did not confirm is omitted or rejected, never residue", async () => {
+  const state = world();
+  const { io, raw } = sources([state]);
+  const stale = new Date(READ - 6 * 3600_000).toISOString();
+  // Unavailable and no_price rows left over from an earlier read; the latest read omitted the first
+  // and answered the second in a way the parser would reject (no row written).
+  state.items[42].prices[0].checkedAt = stale;
+  state.items[45].prices[0].checkedAt = stale;
+  state.items[0].prices[0].checkedAt = stale; // an exact row the latest read also left unconfirmed
+  const archive = JSON.parse(state.latest);
+  const body = JSON.parse(archive[0].body);
+  body.prices = body.prices.filter(({ title_id }) => String(title_id) !== state.ids[42]);
+  body.prices.find(({ title_id }) => String(title_id) === state.ids[45]).sales_status = "mystery";
+  archive[0].body = JSON.stringify(body);
+  raw.set(rawKey("de"), JSON.stringify(archive));
+  const receipt = await regionReceipt(io, "de");
+  assert.deepEqual(receipt.omitted, [state.ids[42]]);
+  assert.deepEqual(receipt.rejected, [state.ids[0], state.ids[45]]);
+  assert.deepEqual(receipt.summary, { priced: 41, unavailable: 2, noPrice: 1, omitted: 1, rejected: 2 });
+  assert.ok(evaluate(receipt).length >= 2);
+});
+
+test("an active sale in the archive must be the stored final price; an expired one must not be", async () => {
+  const state = world();
+  const { io, raw } = sources([state]);
+  const archive = JSON.parse(state.latest);
+  const body = JSON.parse(archive[0].body);
+  const sale = (extra) => ({ currency: "EUR", raw_value: "5.00", ...extra });
+  const readAt = new Date(READ).getTime();
+  body.prices[0].discount_price = sale({ start_datetime: new Date(readAt - 1000).toISOString(), end_datetime: new Date(readAt + 1000).toISOString() }); // active
+  body.prices[1].discount_price = sale({ end_datetime: new Date(readAt - 1000).toISOString() }); // ended
+  body.prices[2].discount_price = sale({ start_datetime: new Date(readAt + 1000).toISOString() }); // not started
+  body.prices[3].discount_price = sale({ end_datetime: "soon" }); // unreadable date: the parser rejects it
+  body.prices[4].discount_price = { currency: "USD", raw_value: "5.00" }; // wrong currency
+  body.prices[5].regular_price.raw_value = "0.00"; // a zero regular price is no_price, never a priced row
+  state.items[5].prices[0].price.initialMinor = 0;
+  state.items[5].prices[0].price.finalMinor = 0;
+  archive[0].body = JSON.stringify(body);
+  raw.set(rawKey("de"), JSON.stringify(archive));
+  // Row 0 is still stored at the regular price although its sale is active (wrong); row 1 holds the
+  // sale price although it ended (wrong); row 2 is right (not started, regular price).
+  state.items[1].prices[0].price.finalMinor = 500;
+  const receipt = await regionReceipt(io, "de");
+  assert.deepEqual(receipt.unexplained.map(({ id }) => id), [0, 1, 3, 4, 5].map((index) => state.ids[index]));
+  assert.equal(receipt.summary.priced, 37);
+});
+
+test("a no_price row needs an absent or zero regular price in the market currency", async () => {
+  const state = world();
+  const { io, raw } = sources([state]);
+  const archive = JSON.parse(state.latest);
+  const body = JSON.parse(archive[0].body);
+  body.prices[45].regular_price = { currency: "USD", raw_value: "0.00" }; // wrong currency: the parser rejects it
+  body.prices[46].regular_price = "free"; // not an object: malformed
+  archive[0].body = JSON.stringify(body);
+  raw.set(rawKey("de"), JSON.stringify(archive));
+  const receipt = await regionReceipt(io, "de");
+  assert.deepEqual(receipt.noPrice, []);
+  assert.deepEqual(receipt.unexplained.map(({ id }) => id), [state.ids[45], state.ids[46]]);
 });
 
 test("an archived response is read from the viewer's pre block and ignores a duplicated id", () => {
