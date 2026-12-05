@@ -39,26 +39,27 @@ The input contains the environment mode, inclusive start, exclusive end and the 
 }
 ```
 
-With the project's scoped R2 credentials, compare the snapshot dates against the current readout and save the current object privately for rollback. Record its absence if this is the first publication. For staging use `mode: "test"`, `--env staging` and `game-data-api-staging-data`.
+With the project's scoped R2 credentials, compare the snapshot dates against the current readout and save the current object privately for rollback. Record its absence if this is the first publication. Run these commands from the Game Data API checkout and point `cost_dir` at the private directory that holds the input. For staging use `mode: "test"`, `--env staging` and `game-data-api-staging-data`.
 
 ```sh
 umask 077
+cost_dir=/path/to/private/cost-review
 cost_object=game-data-api-production-data/operator/scorecard-cost-v1.json
-npx wrangler r2 object get "$cost_object" --env production --remote --file prior-cost.json
+npx wrangler r2 object get "$cost_object" --env production --remote --file "$cost_dir/prior-cost.json"
 ```
 
-After saving the previous object or confirming its absence, publish the input from the same private directory.
+After saving the previous object or confirming its absence, publish the input.
 
 ```sh
 npx wrangler r2 object put "$cost_object" --env production --remote \
-  --content-type application/json --file scorecard-cost.json
+  --content-type application/json --file "$cost_dir/scorecard-cost.json"
 ```
 
 Read the authenticated scorecard again and compare the dates, cents, bases, and coverage status with the input. Verify the same window and cost status in the combined report. If verification fails and the object existed, restore it with this command.
 
 ```sh
 npx wrangler r2 object put "$cost_object" --env production --remote \
-  --content-type application/json --file prior-cost.json
+  --content-type application/json --file "$cost_dir/prior-cost.json"
 ```
 
 If verification fails on the first publication, remove the newly written key.
