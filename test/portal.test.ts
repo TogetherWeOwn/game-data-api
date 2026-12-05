@@ -734,9 +734,11 @@ describe("dashboard first price", () => {
     expect(data.status).toBe(200);
     expect(data.headers.get("X-Quota-Remaining")).toBe("0");
 
-    const tab = dashboardTab(await readScript(), call, { key: key.plaintext });
-    await expect.poll(() => tab.get("keys").children.length).toBe(1);
-    expect(tab.get("status").textContent).toBe("");
+    const tab = dashboardTab(await readScript(), (path, init) => call(path, {
+      method: init?.method, headers: init?.headers, body: init?.body,
+    }), { key: key.plaintext });
+    await expect.poll(() => ({ keys: tab.get("keys").children.length, status: tab.get("status").textContent }))
+      .toEqual({ keys: 1, status: "" });
     expect(tab.get("limit-upgrade").hidden).toBe(false);
     expect(tab.get("limit-upgrade-message").textContent).toBe("You've reached this month's request quota.");
     expect(tab.get("limit-upgrade-link").textContent).toBe("See Starter pricing");
