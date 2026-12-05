@@ -15,7 +15,7 @@ import {
   sliceOf,
   sweepQueries,
 } from "../../src/stores/fanatical/plan";
-import { queueBatches } from "../../src/prices/listing";
+import { queueBatches } from "../../src/prices/listing-dispatch";
 import type { PlanEntry, PriceListingMessage, Region } from "../../src/prices/types";
 import { handleQueue } from "../../src/queue";
 import caCases from "../fixtures/fanatical/ca_cases.json";

@@ -90,7 +90,7 @@ async function loadSweep() {
     kind: "price.listing", store: "gog", region: "us", sweep: "full", first: true, sweepAt: at(7),
     entry: { key: gogListingKey(US, "game", 1), url: gogListingUrl(US, "game", 1) },
   };
-  const queue = { sendBatch: async () => {} } as unknown as Queue;
+  const queue = { send: async () => {}, sendBatch: async () => {} } as unknown as Queue;
   await refreshListingEntry({ ...env, REFRESH_QUEUE: queue }, gogAdapter, message, async () => json(catalog), () => at(7));
   const saleEndsAt = at(25);
   await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1, state_key = ?2 WHERE store = 'gog' AND product_id = ?3")

@@ -14,7 +14,7 @@ import {
   type EntryFetcher,
   runCanary,
 } from "../src/prices/listing";
-import { dispatchPsnDetails, PSN_DETAIL_DISPATCH, wakePsnDetails } from "../src/prices/psn-dispatch";
+import { dispatchListings, LISTING_DISPATCH, wakeListingDispatch } from "../src/prices/listing-dispatch";
 import type { BatchAdapter, ListingAdapter, PriceDetailMessage, PriceListingMessage } from "../src/prices/types";
 import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
@@ -26,10 +26,12 @@ import { eaAdapter, eaDetailRequest, eaListingPage } from "../src/stores/ea";
 import { GOG_CANARY_ENTRY, gogAdapter } from "../src/stores/gog/adapter";
 import { gogListingKey, gogListingUrl } from "../src/stores/gog/plan";
 import { psnAdapter } from "../src/stores/psn/adapter";
+import { twoGameShardEntry } from "../src/stores/twogame/plan";
 import eaDetail from "./fixtures/ea/game-battlefield-1-us.json";
 import dreamgameGames from "./fixtures/dreamgame/games_p2.html?raw";
 import usGame from "./fixtures/gog/catalog_us_usd_game.json";
 import psnProduct from "./fixtures/psn/product-en-us-sale.json";
+import twoGameShard from "./fixtures/twogame/en-us-shard34-full.json";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
 
@@ -61,8 +63,9 @@ beforeEach(async () => {
 
 function capturingEnv() {
   const sent: unknown[] = [];
-  const queue = { sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)) };
-  return { sent, env: { ...env, REFRESH_QUEUE: queue as unknown as Queue } };
+  const wake = vi.fn(async () => {});
+  const queue = { send: wake, sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)) };
+  return { sent, wake, env: { ...env, REFRESH_QUEUE: queue as unknown as Queue } };
 }
 
 function respond(routes: Record<string, unknown>, calls: string[] = []): EntryFetcher {
@@ -130,21 +133,28 @@ it("maps EA game and edition IDs from price sweeps and detail reads", async () =
 });
 
 describe("refreshListingEntry (GOG)", () => {
-  it("writes the page's offers and queues the rest of the partition exactly once", async () => {
-    const { env: queued, sent } = capturingEnv();
+  it("writes the first page and spreads its sweep follow-ups over minute-spaced batches", async () => {
+    const { env: queued, sent, wake } = capturingEnv();
     const fetcher = respond({ "*": gamePage1 });
     const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0);
     expect(outcome).toMatchObject({ result: "written", storeCalls: 1, productsChecked: 100, changes: 100 });
     expect(outcome.next).toHaveLength(66);
-    expect(sent).toHaveLength(66);
-    expect(sent[0]).toMatchObject({ kind: "price.listing", entry: { key: "gog:us:game:2" }, first: false, sweepAt: t0 });
+    expect(sent).toEqual([]);
+    expect(wake).toHaveBeenCalledWith({ kind: LISTING_DISPATCH }, { delaySeconds: 60 });
+    expect((await dispatchListings(queued, t0 + 60_000)).sent).toBe(24);
+    expect((await dispatchListings(queued, t0 + 119_999)).sent).toBe(0);
+    expect((await dispatchListings(queued, t0 + 120_000)).sent).toBe(24);
+    expect((await dispatchListings(queued, t0 + 180_000)).sent).toBe(18);
+    const expected = outcome.next.map((entry) => ({ ...firstPage(), entry, first: false }));
+    expect(sent).toHaveLength(expected.length);
+    expect(sent).toEqual(expect.arrayContaining(expected));
     const row = await env.DB.prepare("SELECT * FROM price_current WHERE store = 'gog' AND product_id = '1207658787'").first();
     expect(row).toMatchObject({ final_minor: 249, initial_minor: 999, currency: "USD", region: "us" });
 
-    // Queues delivered the same first page again: same sweep, no second set of follow-ups.
-    const replay = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0 + 60_000);
+    // Queues delivered the same first page again, after the staged batches drained.
+    const replay = await refreshListingEntry(queued, gogAdapter, firstPage(), fetcher, () => t0 + 180_000);
     expect(replay).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0, next: [] });
-    expect(sent).toHaveLength(66);
+    expect((await dispatchListings(queued, t0 + 240_000)).sent).toBe(0);
 
     // The next sweep queues its own follow-ups.
     const next = await refreshListingEntry(queued, gogAdapter, firstPage(t0 + 6 * HOUR_MS), fetcher, () => t0 + 6 * HOUR_MS);
@@ -220,6 +230,31 @@ describe("refreshListingEntry (GOG)", () => {
     const outcome = await refreshListingEntry(queued, gogAdapter, firstPage(), respond({ "*": empty }), () => t0);
     expect(outcome).toMatchObject({ result: "unchanged", next: [] });
   });
+});
+
+it.each([200, 409])("finishes a retired 2Game shard delivery when the replacement responds %i", async (statusCode) => {
+  const { env: queued } = capturingEnv();
+  const old = twoGameShardEntry(us, "a".repeat(64), 34);
+  const current = twoGameShardEntry(us, twoGameShard.release, 34);
+  const at = twoGameShard.prices.release.generatedAt * 1000;
+  await env.DB.prepare(`INSERT INTO store_canary
+    (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('2game', ?1, ?1, 6, 6, ?1)`).bind(at).run();
+  const body: PriceListingMessage = { kind: "price.listing", store: "2game", region: "us", entry: old,
+    sweep: "full", sweepAt: at, first: false };
+  const ack = vi.fn(), retry = vi.fn();
+  const fetchEntry = vi.fn<EntryFetcher>()
+    .mockResolvedValueOnce(Response.json({ status: "stale", current: twoGameShard.release }, { status: 409 }))
+    .mockResolvedValueOnce(statusCode === 200
+      ? Response.json(twoGameShard)
+      : Response.json({ status: "stale", current: "b".repeat(64) }, { status: 409 }));
+  const batch = { messages: [{ body, ack, retry, attempts: 1 }] } as unknown as MessageBatch<unknown>;
+  await handleQueue(batch, queued, { fetcher: (url) => fetch(url), now: () => at, fetchEntry });
+  expect(fetchEntry.mock.calls.map(([entry]) => entry)).toEqual([old, current]);
+  expect(ack).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  const prices = await count("SELECT COUNT(*) AS n FROM price_current WHERE store = '2game'");
+  if (statusCode === 200) expect(prices).toBeGreaterThan(0);
+  else expect(prices).toBe(0);
 });
 
 it("keeps a DreamGame sweep healthy when a previously priced page is past the new end", async () => {
@@ -858,17 +893,17 @@ describe("PSN detail follow-ups", () => {
     );
 
     expect(sent.map((item) => item.body)).toEqual([expect.objectContaining({ kind: "price.listing", entry: next })]);
-    expect(wake).toHaveBeenCalledWith({ kind: PSN_DETAIL_DISPATCH }, { delaySeconds: 60 });
-    const first = await Promise.all([dispatchPsnDetails(runtime, t0 + 60_000), dispatchPsnDetails(runtime, t0 + 60_000)]);
+    expect(wake).toHaveBeenCalledWith({ kind: LISTING_DISPATCH }, { delaySeconds: 60 });
+    const first = await Promise.all([dispatchListings(runtime, t0 + 60_000), dispatchListings(runtime, t0 + 60_000)]);
     expect(first.map(({ sent }) => sent).sort((a, b) => a - b)).toEqual([0, 24]);
-    expect(await dispatchPsnDetails(runtime, t0 + 119_999)).toEqual({ sent: 0 });
+    expect(await dispatchListings(runtime, t0 + 119_999)).toEqual({ sent: 0 });
     for (let minute = 2; minute <= 10; minute += 1) {
-      expect((await dispatchPsnDetails(runtime, t0 + minute * 60_000)).sent).toBeLessThanOrEqual(24);
+      expect((await dispatchListings(runtime, t0 + minute * 60_000)).sent).toBeLessThanOrEqual(24);
     }
     const details = sent.filter(({ body }) => body.kind === "price.detail");
     expect(details).toHaveLength(202);
     expect(new Set(details.map(({ body }) => body.entry.key)).size).toBe(202);
-    expect(await dispatchPsnDetails(runtime, t0 + 11 * 60_000)).toEqual({ sent: 0 });
+    expect(await dispatchListings(runtime, t0 + 11 * 60_000)).toEqual({ sent: 0 });
   });
 
   it("retains deferred details after a send failure and restarts the dispatcher from cron", async () => {
@@ -882,11 +917,11 @@ describe("PSN detail follow-ups", () => {
       status(200, JSON.stringify({ rejected: [], offers: [priced("a", 999)] })),
       () => t0,
     );
-    await expect(dispatchPsnDetails(runtime, t0 + 60_000)).rejects.toThrow("queue down");
+    await expect(dispatchListings(runtime, t0 + 60_000)).rejects.toThrow("queue down");
     wake.mockClear();
-    await wakePsnDetails(runtime, t0 + HOUR_MS);
-    expect(wake).toHaveBeenCalledWith({ kind: PSN_DETAIL_DISPATCH }, { delaySeconds: 60 });
-    expect(await dispatchPsnDetails(runtime, t0 + HOUR_MS + 60_000)).toEqual({ sent: 1, waitedMs: HOUR_MS + 60_000 });
+    await wakeListingDispatch(runtime, t0 + HOUR_MS);
+    expect(wake).toHaveBeenCalledWith({ kind: LISTING_DISPATCH }, { delaySeconds: 60 });
+    expect(await dispatchListings(runtime, t0 + HOUR_MS + 60_000)).toEqual({ sent: 1, waitedMs: HOUR_MS + 60_000 });
     expect(sendBatch.mock.calls[0]).toEqual(sendBatch.mock.calls[1]);
   });
 
