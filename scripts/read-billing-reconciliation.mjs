@@ -10,11 +10,14 @@ const codes = [
 ];
 const day = 86_400_000;
 const ingestionLag = 300_000;
+const signupWindow = 30 * 60_000;
+const signupFailureSpan = 5 * 60_000;
+const signupCodes = ["signup_email_failed", "signup_link_failed", "signup_link_withdraw_failed"];
 const limit = 100;
 const equals = (key, value) => ({ key, value, type: "string", operation: "eq" });
 const iso = (time) => new Date(time).toISOString();
 
-async function readEvents(account, token, worker, timeframe, request) {
+async function readEvents(account, token, worker, timeframe, request, queryId, allowedCodes, split) {
   let payload;
   try {
     const response = await request(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/observability/telemetry/query`, {
@@ -23,11 +26,11 @@ async function readEvents(account, token, worker, timeframe, request) {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
-        queryId: "gda-billing-reconciliation", dry: true, view: "events", limit, timeframe,
+        queryId, dry: true, view: "events", limit, timeframe,
         parameters: { filters: [
           equals("$metadata.service", worker),
           equals("$metadata.type", "cf-worker"),
-          { kind: "group", filterCombination: "or", filters: codes.map((code) => equals("code", code)) },
+          { kind: "group", filterCombination: "or", filters: allowedCodes.map((code) => equals("code", code)) },
         ] },
       }),
     });
@@ -38,19 +41,23 @@ async function readEvents(account, token, worker, timeframe, request) {
   }
   const { count, events } = payload?.result?.events ?? {};
   if (payload?.success !== true || payload.errors?.length || !Array.isArray(events) ||
-      count !== events.length || events.length >= limit) {
+      !Number.isSafeInteger(count) || count < events.length) {
+    throw new Error("Cloudflare Workers Logs query failed or was incomplete");
+  }
+  if (count !== events.length || events.length >= limit) {
+    if (split) return split(timeframe);
     throw new Error("Cloudflare Workers Logs query failed or was incomplete");
   }
   return events.map((row) => {
     const code = row?.source?.code;
     const time = row?.timestamp;
     const metadata = row?.$metadata;
-    if (!codes.includes(code) || !Number.isSafeInteger(time) || time < timeframe.from || time > timeframe.to ||
+    if (!allowedCodes.includes(code) || !Number.isSafeInteger(time) || time < timeframe.from || time > timeframe.to ||
         metadata?.service !== worker || metadata.type !== "cf-worker" ||
         typeof metadata.id !== "string" || !metadata.id || metadata.id.length > 256) {
-      throw new Error("Cloudflare returned an invalid billing log record");
+      throw new Error("Cloudflare returned an invalid Workers Logs record");
     }
-    // The fingerprint identifies a Workers Logs record and never uses billing fields.
+    // The fingerprint uses only the Workers Logs record ID.
     const fingerprint = createHash("sha256").update(metadata.id).digest("hex");
     return { fingerprint, code, timestamp: iso(time) };
   });
@@ -85,20 +92,32 @@ async function saveReport(path, report) {
     await rename(temp, path);
   } catch {
     await unlink(temp).catch(() => {});
-    throw new Error("Could not save the private billing report");
+    throw new Error("Could not save the private monitor report");
   }
 }
 
-export async function pollBilling({ worker, path, account, token, dryRun = false, now = Date.now(), request = fetch }) {
+function monitorDashboard({ worker, path, account, token }) {
   if (!/^game-data-api-(staging|production)$/.test(worker) || !path ||
       !/^[a-f0-9]{32}$/.test(account ?? "") || !token) {
     throw new Error("Specify a Game Data API Worker, report path and Workers Observability Read credentials");
   }
+  return `https://dash.cloudflare.com/${account}/workers/services/view/${worker}/production/observability`;
+}
+
+function summarize(codes, events, now) {
+  return Object.fromEntries(codes.map((code) => {
+    const matches = events.filter((event) => event.code === code);
+    const oldest = matches[0]?.timestamp ?? null;
+    return [code, { count: matches.length, oldest_at: oldest, oldest_age_seconds: oldest === null ? null : Math.floor((now - Date.parse(oldest)) / 1000) }];
+  }));
+}
+
+export async function pollBilling({ worker, path, account, token, dryRun = false, now = Date.now(), request = fetch }) {
+  const observability = monitorDashboard({ worker, path, account, token });
   const to = now - ingestionLag;
   const from = to - day;
-  const observability = `https://dash.cloudflare.com/${account}/workers/services/view/${worker}/production/observability`;
   const previous = await readPrevious(path, worker, observability);
-  const events = await readEvents(account, token, worker, { from, to }, request);
+  const events = await readEvents(account, token, worker, { from, to }, request, "gda-billing-reconciliation", codes);
   const windowStart = iso(from);
   const seen = new Map(previous.filter((event) => event.timestamp >= windowStart).map((event) => [event.fingerprint, event]));
   const fresh = new Set();
@@ -109,11 +128,7 @@ export async function pollBilling({ worker, path, account, token, dryRun = false
   }
   const exceptions = [...seen.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   const windowEnd = iso(to);
-  const signals = Object.fromEntries(codes.map((code) => {
-    const matches = exceptions.filter((event) => event.code === code && event.timestamp <= windowEnd);
-    const oldest = matches[0]?.timestamp ?? null;
-    return [code, { count: matches.length, oldest_at: oldest, oldest_age_seconds: oldest === null ? null : Math.floor((now - Date.parse(oldest)) / 1000) }];
-  }));
+  const signals = summarize(codes, exceptions.filter((event) => event.timestamp <= windowEnd), now);
   const overview = {
     worker,
     window: { from: windowStart, to: windowEnd },
@@ -127,14 +142,89 @@ export async function pollBilling({ worker, path, account, token, dryRun = false
   };
 }
 
+async function readSignupState(path, worker, observability, to) {
+  try {
+    const previous = JSON.parse(await readFile(path, "utf8"));
+    const { incident_started_at: started, alert_pending: pending } = previous;
+    if (previous.worker !== worker || previous.observability !== observability ||
+        typeof pending !== "boolean" || (started === null ? pending :
+          !Number.isSafeInteger(started) || started <= 0 || started > to)) throw new Error();
+    return { started, pending };
+  } catch (error) {
+    if (error.code === "ENOENT") return { started: null, pending: false };
+    throw new Error("The previous signup report has an invalid format, account or Worker");
+  }
+}
+
+async function notifySignup(alert) {
+  const { sendAlert } = await import("./check-worker-alerts.mjs");
+  await sendAlert(alert);
+}
+
+export async function pollSignupDelivery({
+  worker, path, account, token, dryRun = false, now = Date.now(), request = fetch, notify = notifySignup,
+}) {
+  const observability = monitorDashboard({ worker, path, account, token });
+  const to = now - ingestionLag;
+  const from = to - signupWindow;
+  const previous = await readSignupState(path, worker, observability, to);
+  const deadline = AbortSignal.timeout(45_000);
+  let queries = 0;
+  const requestWithDeadline = (url, init) => request(url, { ...init, signal: AbortSignal.any([deadline, init.signal]) });
+  const split = async ({ from, to }) => {
+    const mid = Math.floor((from + to) / 2);
+    if (mid <= from) throw new Error("Cloudflare signup log result exceeded the poll budget");
+    // Share the boundary so either inclusive or exclusive upper bounds cover it.
+    return [...await query({ from, to: mid }), ...await query({ from: mid, to })];
+  };
+  const query = (window) => {
+    if (++queries > 15 || deadline.aborted) throw new Error("Cloudflare signup log result exceeded the poll budget");
+    return readEvents(account, token, worker, window, requestWithDeadline, "gda-signup-delivery", signupCodes, split);
+  };
+  const rows = await query({ from, to });
+  const events = [...new Map(rows.map((row) => [row.fingerprint, row])).values()]
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  // A withdrawal failure can accompany a send failure from the same attempt.
+  const failures = events.filter((event) => event.code !== "signup_link_withdraw_failed");
+  const sustained = failures.length > 1 &&
+    Date.parse(failures.at(-1).timestamp) - Date.parse(failures[0].timestamp) >= signupFailureSpan;
+  const newIncident = sustained && previous.started === null;
+  const started = (failures.length > 0 || previous.pending) ? (previous.started ?? (newIncident ? to : null)) : null;
+  const report = {
+    worker,
+    window: { from: iso(from), to: iso(to) },
+    observability,
+    signals: summarize(signupCodes, events, now),
+    incident_started_at: started,
+    alert_pending: previous.pending || newIncident,
+  };
+  if (dryRun) return report;
+  await saveReport(path, report);
+  if (!report.alert_pending) return report;
+  try {
+    await notify({
+      id: `gda-signup-delivery-${worker}-${started}`,
+      title: `Game Data API ${worker.split("-").at(-1)} signup delivery failures`,
+      detail: `Signup link issuance or email delivery failed repeatedly at least five minutes apart within a 30-minute window ending ${iso(started)}. See the private signup delivery report and check Workers Logs and Cloudflare Email Service.\n${observability}`,
+    });
+  } catch {
+    throw new Error("Could not deliver the signup incident to ops");
+  }
+  report.alert_pending = false;
+  if (failures.length === 0) report.incident_started_at = null;
+  await saveReport(path, report);
+  return report;
+}
+
 async function main() {
-  const [worker, path, flag, extra] = process.argv.slice(2);
-  if ((flag !== undefined && flag !== "--dry-run") || extra !== undefined) {
-    throw new Error("Usage: node scripts/read-billing-reconciliation.mjs WORKER REPORT_PATH [--dry-run]");
+  const [worker, path, ...flags] = process.argv.slice(2);
+  if (flags.some((flag) => flag !== "--dry-run" && flag !== "--signup") || flags.length !== new Set(flags).size) {
+    throw new Error("Usage: node scripts/read-billing-reconciliation.mjs WORKER REPORT_PATH [--signup] [--dry-run]");
   }
   const { CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ACCOUNT_IDS, CLOUDFLARE_API_TOKEN: token } = process.env;
   const account = CLOUDFLARE_ACCOUNT_ID ?? CLOUDFLARE_ACCOUNT_IDS;
-  const report = await pollBilling({ worker, path, account, token, dryRun: flag === "--dry-run" });
+  const poll = flags.includes("--signup") ? pollSignupDelivery : pollBilling;
+  const report = await poll({ worker, path, account, token, dryRun: flags.includes("--dry-run") });
   console.log(JSON.stringify(report));
 }
 
