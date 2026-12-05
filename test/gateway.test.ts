@@ -844,6 +844,8 @@ describe("usage readout", () => {
     }
     expect(await send(DATA_PATH, "GET", 429, replacement)).toMatchObject({ error: { code: "quota_exceeded" } });
     expect(await send("/v1/usage", "GET", 200, replacement)).toMatchObject({ quota: { limit: 1, remaining: 0 } });
+    const held = (await (await probe.fetch("/v1/usage", { key: replacement })).json()) as { quota: { used: number; reserved: number } };
+    expect(held.quota.used + held.quota.reserved).toBe(1);
     const billable = probe.points.filter((point) => point.doubles?.[3] === 1);
     expect(billable).toHaveLength(1);
     expect(billable[0].blobs?.[2]).toBe("/v1/prices/:store");

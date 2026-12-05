@@ -253,13 +253,15 @@ describe("Admission (per-isolate leases)", () => {
     b.forget("key-b", (work) => returning.push(work));
     await Promise.all(returning);
     await read();
-    advance(125_000);
+    advance(135_000);
+    // A third isolate's first lease is the next acquire, which drops A's lost lease from the ledger.
+    await isolate().admit({ ...input, keyId: "key-c" });
     const settled = await read();
-    // The 40 requests served before expiry are spent. A's refill lease (1 served, unsettled) is still held.
-    expect(settled.used).toBe(40);
-    expect(settled.reserved).toBeGreaterThanOrEqual(1);
+    // The 40 requests served before expiry are spent, plus A's unreturned refill lease.
+    expect(settled.used).toBeGreaterThanOrEqual(41);
+    expect(settled.reserved).toBe(1);
     // Rollover restarts the month: stale leases are neither spent nor reserved.
-    advance(Date.UTC(2027, 0, 1, 0, 0, 1) - (Date.UTC(2026, 11, 15, 12, 0, 5) + 11_000 + 125_000));
+    advance(Date.UTC(2027, 0, 1, 0, 0, 1) - (Date.UTC(2026, 11, 15, 12, 0, 5) + 11_000 + 135_000));
     expect(await read()).toMatchObject({ period: "2027-01", used: 0, reserved: 0 });
   });
 

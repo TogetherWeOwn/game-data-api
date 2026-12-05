@@ -489,7 +489,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
                 used: { type: "integer", description: "Requests spent this month. These are counted requests that can no longer be handed back, so the figure only grows within a month. Requests in leases that may still be returned are in `reserved` until the lease settles." },
                 reserved: {
                   type: "integer",
-                  description: "Requests in leases that may still be returned, including any already served from them. Not part of `used`. A lease settles within seconds of its expiry, moving its served requests into `used` and crediting back the rest. Reserved requests count against the monthly cap.",
+                  description: "Requests in leases that may still be returned, including any already served from them. Not part of `used`. A lease usually settles within seconds of its expiry, moving its served requests into `used` and crediting back the rest. A lease that is never returned moves into `used` about two minutes after expiry, once the account next makes a data request. Reserved requests count against the monthly cap.",
                 },
                 remaining: { type: "integer", description: "Available quota: `limit` minus `used` minus `reserved`, with a minimum of zero. A returned lease makes its unused requests available again." },
                 resetsAt: { type: "string", format: "date-time", description: "Start of the next calendar month in UTC." },
@@ -776,7 +776,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
       "/v1/usage": {
         get: {
           summary: "Read monthly quota without spending it, with optional per-route metering.",
-          description: "`quota.used` is requests spent this month and never decreases within a month. `quota.reserved` is requests in leases that may still be returned; they count against the cap but are not yet in `used`. `used` plus `reserved` never exceeds `quota.limit`. `quota.remaining` is `quota.limit` minus `quota.used` minus `quota.reserved`, with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC, when all three restart.",
+          description: "`quota.used` is requests spent this month and never decreases within a month. `quota.reserved` is requests in leases that may still be returned; they count against the cap but are not yet in `used`. `used` plus `reserved` does not exceed `quota.limit`, unless the limit was lowered this month. `quota.remaining` is `quota.limit` minus `quota.used` minus `quota.reserved`, with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC, when all three restart.",
           security: [{ apiKey: [] }],
           parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
           responses: {

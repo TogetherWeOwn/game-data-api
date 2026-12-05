@@ -272,7 +272,21 @@ describe("AccountLimiter", () => {
     await atTime(stub, T0 + LEASE_TTL_MS);
     expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
     await atTime(stub, T0 + LEASE_TTL_MS + 120_001);
-    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 5, reserved: 0, quotaRemaining: 995 });
+    // Reads never prune: the lost lease stays reserved until the next acquire drops it.
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 3, reserved: 2, quotaRemaining: 995 });
+    await stub.acquire(req({ keyId: "k2", want: 1 }));
+    expect(await stub.usage("k1", state(), liveKey)).toMatchObject({ used: 5, reserved: 1, quotaRemaining: 994 });
+  });
+
+  it("a usage read never changes what a later carried return credits", async () => {
+    const stub = freshLimiter();
+    await atTime(stub, T0);
+    const lease = req({ want: 9 });
+    await stub.acquire(lease);
+    await atTime(stub, T0 + LEASE_TTL_MS + 130_000);
+    await stub.usage("k1", state(), liveKey);
+    const next = await stub.acquire(req({ want: 1, returned: { leaseId: lease.leaseId, units: 5 } }));
+    expect(next.quotaRemaining).toBe(1_000 - 9 + 5 - 1);
   });
 
   describe("usage never goes down", () => {
@@ -320,7 +334,8 @@ describe("AccountLimiter", () => {
       await stub.acquire(req({ want: 9 }));
       expect(await read()).toMatchObject({ used: 0, reserved: 9 });
       await atTime(stub, T0 + LEASE_TTL_MS + 120_001);
-      expect(await read()).toMatchObject({ used: 9, reserved: 0, quotaRemaining: 991 });
+      await stub.acquire(req({ keyId: "k2", want: 1 }));
+      expect(await read()).toMatchObject({ used: 9, reserved: 1, quotaRemaining: 990 });
     });
 
     it("keeps the cap decision unchanged: used plus reserved is what admission counts", async () => {
