@@ -1033,7 +1033,9 @@ export interface DueListingWork {
  * and stores with HOT hooks run a HOT sweep every `hotSweepEveryMs`. Each job is handed out
  * once per period (job_lease), whoever asks.
  */
-export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now: number): Promise<DueListingWork> {
+export async function dueListingWork(
+  env: WorkerEnv, adapter: StoreAdapter, now: number, { canaryOnly = false } = {},
+): Promise<DueListingWork> {
   const work: DueListingWork = { canary: false, leases: [], pages: [] };
   if (adapter.canary !== undefined) {
     const gateOpen = await canaryGateOpen(env.DB, adapter);
@@ -1045,6 +1047,7 @@ export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now:
     if (work.canary) work.leases.push(lease);
     if (!gateOpen) return work;
   }
+  if (canaryOnly) return work;
   const sweeps: { sweep: SweepKind; everyMs: number; plan: (region: Region) => PlanEntry[] }[] = [];
   if (adapter.mode === "listing") {
     sweeps.push({ sweep: "full", everyMs: adapter.sweepEveryMs, plan: (region) => adapter.listingPlan(region) });

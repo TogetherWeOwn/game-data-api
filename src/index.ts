@@ -4,10 +4,11 @@ import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import { snapshotMappingStatus } from "./catalog/mapstatus";
-import type { WorkerEnv } from "./env";
+import { stagingPriceSample, type WorkerEnv } from "./env";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
+import { scheduleStagingPrices } from "./prices/staging";
 import { handleQueue } from "./queue";
 import { handleSteamNewsQueue, NEWS_CRON, scheduleSteamNews } from "./news/queue";
 import { escalateTakedowns } from "./news/takedowns";
@@ -28,17 +29,20 @@ export const router = new Router(routes);
  */
 export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promise<void> {
   const started = performance.now();
+  const sample = stagingPriceSample(env);
   const jobs = [
-    ["prices", () => runScheduler(env, scheduledTime)],
+    ["prices", () => sample ? scheduleStagingPrices(env, sample, scheduledTime) : runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
     ["news_takedowns", () => escalateTakedowns(env.DB, scheduledTime)],
-    ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
-    ["subscriptions", () => scheduleSubscriptions(env, scheduledTime)],
-    ["global", () => scheduleGlobal(env, scheduledTime)],
-    ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
+    ...(!sample ? [
+      ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
+      ["subscriptions", () => scheduleSubscriptions(env, scheduledTime)],
+      ["global", () => scheduleGlobal(env, scheduledTime)],
+      ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
+    ] as const : []),
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
-    ["map_decisions", () => scheduleMapDecisions(env)],
+    ...(!sample ? [["map_decisions", () => scheduleMapDecisions(env)]] as const : []),
     ["mapping_status", () => snapshotMappingStatus(env, scheduledTime)],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
   ] as const;
