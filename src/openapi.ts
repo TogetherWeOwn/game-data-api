@@ -227,8 +227,15 @@ const currentPriceDisplay =
   "The next successful confirmation makes an available price visible again. Current prices come from live store observations. History and archives are never used as current prices.";
 const managementLimit = {
   ...errorResponses["429"],
-  description: "More than 120 usage or checkout calls per minute for the account (`rate_limited`), or too many key lookups from the same IP (`too_many_auth_attempts`).",
+  description: "The account's shared limit of 120 account management requests per minute was reached (`rate_limited`), or too many key lookups came from the same IP (`too_many_auth_attempts`).",
 };
+const managementUnavailable = {
+  description: "Account management is temporarily unavailable (`limiter_unavailable`).",
+  headers: errorResponses["429"].headers,
+  content: jsonContent(ref("Error")),
+};
+const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "200", more = {}) =>
+  keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
 export function openApiDocument(publicStatus = true) {
   const document = {
@@ -238,8 +245,8 @@ export function openApiDocument(publicStatus = true) {
       version,
       description:
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
-        "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
-        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage` and `POST /v1/billing/checkout`, which share a separate per-account limit of 120 a minute. " +
+        "Authenticate with `Authorization: Bearer gda_<env>_...`. Authenticated requests normally count against the key's per-minute rate limit and the account's monthly quota. " +
+        "`/v1/account`, `/v1/usage`, all `/v1/keys` operations and `/v1/billing/checkout` use a separate limit of 120 requests per minute shared by all keys on the account. These management requests are nonbillable and work at zero remaining data quota. " +
         `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings. Use a game's \`igdb_url\`, when supplied, for its "View on IGDB.com" link.`,
     },
     externalDocs: { description: "Game Data API documentation and attribution", url: "/docs" },
@@ -609,7 +616,7 @@ export function openApiDocument(publicStatus = true) {
           },
         },
       },
-      "/v1/account": { get: keyOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
+      "/v1/account": { get: managementOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
         get: {
           summary: "Exact quota usage this month, with optional per-route metering. Does not spend quota.",
@@ -621,13 +628,13 @@ export function openApiDocument(publicStatus = true) {
             "403": errorResponses["403"],
             "429": managementLimit,
             "502": { description: "Analytics Engine readback failed (`analytics_upstream_error`).", content: jsonContent(ref("Error")) },
-            "503": { description: "Analytics readback is not configured (`analytics_unavailable`).", content: jsonContent(ref("Error")) },
+            "503": { ...managementUnavailable, description: "Account management is temporarily unavailable (`limiter_unavailable`), or analytics readback is not configured (`analytics_unavailable`)." },
           },
         },
       },
       "/v1/keys": {
-        get: keyOp("List the account's keys", { type: "object", required: ["data"], properties: { data: { type: "array", items: ref("ApiKey") } } }),
-        post: keyOp(
+        get: managementOp("List the account's keys", { type: "object", required: ["data"], properties: { data: { type: "array", items: ref("ApiKey") } } }),
+        post: managementOp(
           "Create a key (max 10 active; a rotated key in its grace period does not count)",
           { type: "object", required: ["key"], properties: { key: ref("IssuedApiKey") } },
           body({ type: "object", properties: { name: { type: "string", maxLength: 100 } } }, false),
@@ -636,7 +643,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/keys/{keyId}/rotate": {
-        post: keyOp(
+        post: managementOp(
           "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace.",
           { type: "object", required: ["key", "previousKey"], properties: { key: ref("IssuedApiKey"), previousKey: { type: "object", required: ["id", "expiresAt"], properties: { id: { type: "string" }, expiresAt: dateTime } } } },
           { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
@@ -645,7 +652,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/keys/{keyId}": {
-        delete: keyOp(
+        delete: managementOp(
           "Revoke a key (takes effect everywhere within 10 seconds, 30 if the limiter update fails)",
           { type: "object", required: ["key"], properties: { key: ref("ApiKey") } },
           { parameters: [keyIdParam] },
@@ -654,7 +661,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/billing/checkout": {
-        post: keyOp(
+        post: managementOp(
           "Start a Stripe Checkout session for a paid plan (test mode except on production with live keys)",
           { type: "object", required: ["checkoutUrl", "sessionId"], properties: { checkoutUrl: { type: "string" }, sessionId: { type: "string" } } },
           body({
@@ -672,7 +679,6 @@ export function openApiDocument(publicStatus = true) {
           }),
           "201",
           {
-            "429": managementLimit,
             "409": {
               description: "Conflict: `subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`.",
               content: jsonContent({ allOf: [ref("Error"), { type: "object", properties: {
@@ -684,8 +690,8 @@ export function openApiDocument(publicStatus = true) {
                 },
               } }] }),
             },
+            "503": { ...managementUnavailable, description: "Account management is temporarily unavailable (`limiter_unavailable`), or checkout is unavailable (`billing_unavailable`, `billing_busy`)." },
           },
-          false,
         ),
       },
       "/v1/billing/webhook": {

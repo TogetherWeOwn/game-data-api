@@ -70,7 +70,7 @@ it("lists and calls every tool through a Streamable HTTP client, sharing REST qu
       expect(JSON.stringify(result)).not.toContain(hidden);
     }
 
-    expect((await call("/v1/account", { key })).headers.get("X-Quota-Remaining")).toBe("0");
+    expect((await call("/v1/prices/steam?region=us", { key })).headers.get("X-Quota-Remaining")).toBe("0");
     const denied = await fetcher(`${BASE}/mcp`, { method: "POST", headers: { ...headers, "X-API-Key": key }, body: JSON.stringify(rpc("ping")) });
     expect(denied.status).toBe(429);
     expect(denied.headers.get("Retry-After")).not.toBeNull();
@@ -100,7 +100,7 @@ it("rejects unsafe transport inputs and establishes a shared free-tier minute li
   const invalidTool = await post(JSON.stringify(rpc("tools/call", { name: "game_mappings", arguments: { provider: "igdb", product_id: "1942", view: "display" } })));
   expect(await invalidTool.json()).toMatchObject({ result: { isError: true } });
   const { key: limited } = await createAccount({ plan: "free", requestsPerMinute: 1 });
-  expect((await call("/v1/account", { key: limited })).status).toBe(200);
+  expect((await call("/v1/prices/steam?region=us", { key: limited })).status).toBe(200);
   const denied = await call("/mcp", { key: limited, method: "POST", headers, body: ping });
   expect(denied.status).toBe(429);
   expect(await denied.json()).toMatchObject({ error: { code: "rate_limited" } });
