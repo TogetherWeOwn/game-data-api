@@ -10,7 +10,8 @@ import { sha256Hex, timingSafeEqualText } from "./keys";
 import { meter, type Outcome } from "./metering";
 import { PLANS, type Entitlement, type PlanId } from "./plans";
 import { signupDelivery } from "./signup";
-import { observePage } from "./site/html";
+import { acquisitionCanonical, isProductionSite } from "./site/discovery";
+import { decoratePage } from "./site/html";
 
 export type { Principal } from "./auth";
 export type { Entitlement, PlanId } from "./plans";
@@ -297,15 +298,20 @@ export class Router {
 
   async handle(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     const requestId = requestIdFor(request);
-    const response = await this.dispatch(request, env, ctx, requestId);
-    const identified = response.headers.get("X-Request-Id") === requestId
-      ? response
-      : withHeaders(response, { "X-Request-Id": requestId });
-    return observePage(identified, requestId, env.CF_WEB_ANALYTICS_TOKEN, statusEnabled(env));
+    const url = new URL(request.url);
+    const response = await this.dispatch(request, env, ctx, url, requestId);
+    const productionSite = isProductionSite(url, env.KEY_ENV);
+    const headers: Record<string, string> = {};
+    if (response.headers.get("X-Request-Id") !== requestId) headers["X-Request-Id"] = requestId;
+    if (!productionSite) headers["X-Robots-Tag"] = "noindex";
+    const decorated = Object.keys(headers).length ? withHeaders(response, headers) : response;
+    const canonical = productionSite && request.method === "GET" && response.status === 200
+      ? acquisitionCanonical(url.pathname)
+      : undefined;
+    return decoratePage(decorated, requestId, env.CF_WEB_ANALYTICS_TOKEN, statusEnabled(env), canonical);
   }
 
-  private async dispatch(request: Request, env: WorkerEnv, ctx: ExecutionContext, requestId: string): Promise<Response> {
-    const url = new URL(request.url);
+  private async dispatch(request: Request, env: WorkerEnv, ctx: ExecutionContext, url: URL, requestId: string): Promise<Response> {
     const allowed: string[] = [];
     let matched: { route: Route; params: Record<string, string> } | undefined;
     for (const { route, regex, names } of this.compiled) {
