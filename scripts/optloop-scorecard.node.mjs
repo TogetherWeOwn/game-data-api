@@ -34,6 +34,13 @@ function run(options) {
   return result.stdout;
 }
 
+function winterSale() {
+  const card = fixture("scorecard");
+  card.asOf = "2026-12-21T07:45:00Z";
+  card.funnel = fixture("winter-sale");
+  return { card, funnel: fixture("winter-sale"), ops: null, at: "2026-12-21T07:50:00Z" };
+}
+
 test("appends the fixture scorecard to the existing Optloop report", () => {
   const card = fixture("scorecard");
   card.funnel.data[1].email = "private-marker@example.invalid";
@@ -50,6 +57,8 @@ test("appends the fixture scorecard to the existing Optloop report", () => {
   assert.match(report, /Issued accounts \| 4 \| 8 attempts \| 50\.0%/);
   assert.match(report, /Activated accounts \| 3 \| 4 issued \| 75\.0%/);
   assert.match(report, /Paid accounts \| 1 \| 4 issued \| 25\.0%/);
+  assert.match(report, /No tagged signups in the closed UTC week/);
+  assert.match(report, /Closed-week total\*\* \| — \| 0 \| 0 \/ 0 \(—\) \| 0 \/ 0 \(—\) \| 0 \/ 0 \(—\)/);
   assert.match(report, /Starter · \$29\.00/);
   assert.match(report, /monthly target · \$4,971\.00/);
   assert.match(report, /Infrastructure · \$3\.50 \(billing attribution\)/);
@@ -66,6 +75,59 @@ test("appends the fixture scorecard to the existing Optloop report", () => {
   assert.match(report, /1 observed \/ 1 expected/);
   assert.match(report, /200 events \/ bytes unavailable/);
   assert.doesNotMatch(report, /private.marker/);
+});
+
+test("renders reconciled sale cohorts with exact denominators and a partial opening day", () => {
+  const inputs = winterSale();
+  inputs.card.funnel.saleSignupCohort.data[2].account = "private-tagged-marker";
+  const report = run(inputs);
+  assert.match(report, /Accepted signup attempts \| 16/);
+  assert.match(report, /Daily tagged counts reconcile with the independent operator funnel/);
+  assert.match(report, /2026-12-17T18:00:00Z.*partial sale day.*before and after opening/);
+  assert.match(report, /\| 2026-12-17 \| 4 \| 3 \| 2 \/ 3 \(66\.7%\) \| 2 \/ 2 \(100\.0%\) \| 1 \/ 2 \(50\.0%\) \|/);
+  assert.match(report, /\| 2026-12-20 \| 1 \| 2 \| 0 \/ 2 \(0\.0%\) \| 0 \/ 0 \(—\) \| 0 \/ 0 \(—\) \|/);
+  assert.match(report, /Closed-week total\*\* \| — \| 6 \| 3 \/ 6 \(50\.0%\) \| 2 \/ 3 \(66\.7%\) \| 1 \/ 3 \(33\.3%\)/);
+  assert.doesNotMatch(report, /\| 2026-12-(13|21) \||private-tagged-marker/);
+  assert.match(report, /Gross list MRR below measures current subscriptions across all sources/);
+  assert.match(report, /Remaining to the \$5,000\.00 monthly target/);
+  assert.match(report, /Latest published cost window 2026-11-28.*2026-12-05/);
+  assert.match(report, /Infrastructure · \$3\.50/);
+  assert.match(report, /Coverage unavailable \(window mismatch\)/);
+});
+
+test("keeps a late first payment on its original signup day", () => {
+  const inputs = winterSale();
+  const paidLine = /\| 2026-12-17 \| 4 \| 3 \| 2 \/ 3 .* \| 2 \/ 2 .* \| 1 \/ 2 \(50\.0%\) \|/;
+  for (const funnel of [inputs.card.funnel, inputs.funnel]) {
+    Object.assign(funnel.saleSignupCohort.data[2], { paidPlans: 0, activatedAndPaid: 0, paidConversionRate: 0 });
+    Object.assign(funnel.data[3], { paidPlans: 1, activatedAndPaid: 1 });
+    Object.assign(funnel.week.counts, { paidPlans: 2, activatedAndPaid: 2 });
+    funnel.week.paidConversionRate = 0.25;
+  }
+  assert.doesNotMatch(run(inputs), paidLine);
+  assert.match(run(winterSale()), paidLine);
+});
+
+test("withholds missing or inconsistent tagged cohorts independently of other figures", () => {
+  const missing = winterSale();
+  delete missing.funnel.saleSignupCohort;
+  const missingReport = run(missing);
+  assert.match(missingReport, /Tagged conversion unavailable \(tagged aggregate missing or invalid/);
+  assert.match(missingReport, /Paid accounts \| 3 \| 8 issued/);
+  assert.match(missingReport, /Total · \$29\.00/);
+  assert.doesNotMatch(missingReport, /No tagged signups|Closed-week total\*\*/);
+
+  const shifted = winterSale();
+  shifted.funnel.saleSignupCohort.data[1].signupAttempts++;
+  shifted.funnel.saleSignupCohort.data[2].signupAttempts--;
+  shifted.funnel.saleSignupCohort.data[2].keyIssuanceRate = 1;
+  assert.match(run(shifted), /Tagged conversion unavailable \(daily tagged counts disagree/);
+
+  const exceedsSitewide = winterSale();
+  for (const source of [exceedsSitewide.card.funnel, exceedsSitewide.funnel]) {
+    source.saleSignupCohort.data[1].signupAttempts = 4;
+  }
+  assert.match(run(exceedsSitewide), /Tagged conversion unavailable \(tagged stages do not reconcile/);
 });
 
 test("renders confirmed zero counts and zero MRR with undefined rates", () => {

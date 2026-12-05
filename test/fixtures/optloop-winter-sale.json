@@ -1,0 +1,29 @@
+{
+  "fixture": true,
+  "data": [
+    { "day": "2026-12-21", "signupAttempts": 2, "keysIssued": 0, "firstCalls": 0, "paidPlans": 0, "activatedAndPaid": 0 },
+    { "day": "2026-12-20", "signupAttempts": 3, "keysIssued": 0, "firstCalls": 0, "paidPlans": 0, "activatedAndPaid": 0 },
+    { "day": "2026-12-18", "signupAttempts": 2, "keysIssued": 1, "firstCalls": 1, "paidPlans": 0, "activatedAndPaid": 0 },
+    { "day": "2026-12-17", "signupAttempts": 7, "keysIssued": 5, "firstCalls": 4, "paidPlans": 2, "activatedAndPaid": 2 },
+    { "day": "2026-12-16", "signupAttempts": 4, "keysIssued": 2, "firstCalls": 1, "paidPlans": 1, "activatedAndPaid": 1 },
+    { "day": "2026-12-13", "signupAttempts": 1, "keysIssued": 1, "firstCalls": 1, "paidPlans": 1, "activatedAndPaid": 1 }
+  ],
+  "saleSignupCohort": {
+    "source": "steam-winter-sale-2026",
+    "data": [
+      { "day": "2026-12-21", "ageDays": 0, "signupAttempts": 2, "keysIssued": 0, "firstCalls": 0, "paidPlans": 0, "activatedAndPaid": 0, "keyIssuanceRate": 0 },
+      { "day": "2026-12-20", "ageDays": 1, "signupAttempts": 2, "keysIssued": 0, "firstCalls": 0, "paidPlans": 0, "activatedAndPaid": 0, "keyIssuanceRate": 0 },
+      { "day": "2026-12-17", "ageDays": 4, "signupAttempts": 3, "keysIssued": 2, "firstCalls": 2, "paidPlans": 1, "activatedAndPaid": 1, "keyIssuanceRate": 0.6666666666666666, "activationRate": 1, "paidConversionRate": 0.5 },
+      { "day": "2026-12-16", "ageDays": 5, "signupAttempts": 1, "keysIssued": 1, "firstCalls": 0, "paidPlans": 0, "activatedAndPaid": 0, "keyIssuanceRate": 1, "activationRate": 0, "paidConversionRate": 0 },
+      { "day": "2026-12-13", "ageDays": 8, "signupAttempts": 1, "keysIssued": 1, "firstCalls": 1, "paidPlans": 1, "activatedAndPaid": 1, "keyIssuanceRate": 1, "activationRate": 1, "paidConversionRate": 1 }
+    ]
+  },
+  "week": {
+    "fromDay": "2026-12-14",
+    "throughDay": "2026-12-20",
+    "counts": { "signupAttempts": 16, "keysIssued": 8, "firstCalls": 6, "paidPlans": 3, "activatedAndPaid": 3 },
+    "keyIssuanceRate": 0.5,
+    "activationRate": 0.75,
+    "paidConversionRate": 0.375
+  }
+}

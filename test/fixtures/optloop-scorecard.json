@@ -12,6 +12,7 @@
       { "day": "2026-11-28", "signupAttempts": 4, "keysIssued": 2, "firstCalls": 2, "paidPlans": 0, "activatedAndPaid": 0 },
       { "day": "2026-11-27", "signupAttempts": 1, "keysIssued": 1, "firstCalls": 1, "paidPlans": 1, "activatedAndPaid": 1 }
     ],
+    "saleSignupCohort": { "source": "steam-winter-sale-2026", "data": [] },
     "week": {
       "fromDay": "2026-11-28",
       "throughDay": "2026-12-04",

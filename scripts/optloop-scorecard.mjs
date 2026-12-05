@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
@@ -6,6 +7,9 @@ const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const OFFSET = 7 * 60_000;
 const TARGET = 500_000;
+const PRODUCTION = "https://game-data-api-production.5150.workers.dev";
+const SALE_OPEN = "2026-12-17T18:00:00Z";
+const SALE_OPEN_DAY = SALE_OPEN.slice(0, 10);
 const PLANS = ["starter", "pro", "business"];
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const duration = z.number().finite().nonnegative();
@@ -17,7 +21,16 @@ const counts = {
   signupAttempts: count, keysIssued: count, firstCalls: count, paidPlans: count, activatedAndPaid: count,
 };
 const stages = Object.keys(counts);
+const zeroCounts = Object.fromEntries(stages.map((key) => [key, 0]));
 const cohorts = z.object({ day: z.iso.date(), ...counts }).array().max(90);
+const saleCohort = z.object({
+  source: z.literal("steam-winter-sale-2026"),
+  data: z.object({
+    day: z.iso.date(), ...counts, ageDays: count,
+    keyIssuanceRate: z.number(), activationRate: z.number().optional(), paidConversionRate: z.number().optional(),
+  }).array().max(90),
+});
+const funnelSchema = z.object({ data: cohorts, saleSignupCohort: z.unknown().optional() });
 const cohortWeek = z.object({
   fromDay: z.iso.date(), throughDay: z.iso.date(), counts: z.object(counts),
   keyIssuanceRate: z.number().nullable(), activationRate: z.number().nullable(), paidConversionRate: z.number().nullable(),
@@ -26,7 +39,7 @@ const amount = z.object({ usdCents: count, basis: z.enum(["billing_attribution",
 const scorecardSchema = z.object({
   asOf: instant,
   mode: z.enum(["test", "live"]),
-  funnel: z.object({ data: cohorts, week: cohortWeek }),
+  funnel: funnelSchema.extend({ week: cohortWeek }),
   revenue: z.object({
     status: z.enum(["available", "unavailable"]), totalMrrUsdCents: cents,
     byPlan: z.object({ plan: z.enum(PLANS), mrrUsdCents: count }).array().length(3).nullable(),
@@ -65,17 +78,79 @@ const rate = (num, den) => den === 0 ? null : num / den;
 const pct = (num, den) => den === 0 ? "—" : `${(100 * num / den).toFixed(1)}%`;
 const matchingWindow = (other, start, end) => Date.parse(other.start) === start && Date.parse(other.end) === end;
 
-function cohortTotals(rows, first, last) {
-  const selected = rows.filter(({ day }) => day >= first && day <= last);
-  if (new Set(selected.map(({ day }) => day)).size !== selected.length) return null;
-  const totals = Object.fromEntries(stages.map((key) => [key, 0]));
-  for (const row of selected) {
-    if (row.keysIssued > row.signupAttempts || row.firstCalls > row.keysIssued || row.paidPlans > row.keysIssued
-        || row.activatedAndPaid > Math.min(row.firstCalls, row.paidPlans)
-        || row.firstCalls + row.paidPlans - row.activatedAndPaid > row.keysIssued) return null;
+function validCounts({ signupAttempts, keysIssued, firstCalls, paidPlans, activatedAndPaid }) {
+  return keysIssued <= signupAttempts && firstCalls <= keysIssued && paidPlans <= keysIssued
+    && activatedAndPaid <= Math.min(firstCalls, paidPlans) && firstCalls - activatedAndPaid <= keysIssued - paidPlans;
+}
+
+const sameCounts = (left, right) => stages.every((key) => left[key] === right?.[key]);
+
+function cohortTotals(rows) {
+  if (new Set(rows.map(({ day }) => day)).size !== rows.length) return null;
+  const totals = { ...zeroCounts };
+  for (const row of rows) {
+    if (!validCounts(row)) return null;
     for (const key of stages) totals[key] += row[key];
   }
   return stages.every((key) => Number.isSafeInteger(totals[key])) ? totals : null;
+}
+
+function closedWeek(rows, start, end) {
+  const first = iso(start).slice(0, 10);
+  const until = iso(end).slice(0, 10);
+  return rows.filter(({ day }) => day >= first && day < until);
+}
+
+function saleLines(card, funnel, overall, start, end) {
+  const heading = ["#### Winter Sale signup conversion", ""];
+  const unavailable = (reason) => [...heading, `Tagged conversion unavailable (${reason}).`];
+  const tagged = saleCohort.safeParse(card.funnel.saleSignupCohort);
+  const independent = saleCohort.safeParse(funnel?.saleSignupCohort);
+  if (!tagged.success || !independent.success) return unavailable("tagged aggregate missing or invalid in scorecard or independent funnel");
+
+  const rows = closedWeek(tagged.data.data, start, end).sort((a, b) => a.day.localeCompare(b.day));
+  const other = closedWeek(independent.data.data, start, end);
+  const totals = cohortTotals(rows);
+  const otherByDay = new Map(other.map((row) => [row.day, row]));
+  if (!totals || rows.length !== other.length || rows.length !== otherByDay.size
+      || !rows.every((row) => sameCounts(row, otherByDay.get(row.day)))) {
+    return unavailable("daily tagged counts disagree with the independent funnel or are invalid");
+  }
+
+  const overallByDay = new Map(overall.map((row) => [row.day, row]));
+  for (const row of rows) {
+    const all = overallByDay.get(row.day);
+    if (!all || stages.some((key) => row[key] > all[key])
+        || !validCounts(Object.fromEntries(stages.map((key) => [key, all[key] - row[key]])))) {
+      return unavailable("tagged stages do not reconcile with the corresponding sitewide day");
+    }
+    const { day, ageDays, signupAttempts, keysIssued, firstCalls, paidPlans } = row;
+    if (ageDays !== (end - Date.parse(day)) / DAY || signupAttempts === 0
+        || row.keyIssuanceRate !== rate(keysIssued, signupAttempts)
+        || row.activationRate !== (rate(firstCalls, keysIssued) ?? undefined)
+        || row.paidConversionRate !== (rate(paidPlans, keysIssued) ?? undefined)) {
+      return unavailable("cohort age or rates disagree with their daily counts and capture date");
+    }
+  }
+
+  const stage = (value, denominator) => `${fmt(value)} / ${fmt(denominator)} (${pct(value, denominator)})`;
+  const cells = ({ signupAttempts, keysIssued, firstCalls, paidPlans }) => [
+    fmt(signupAttempts), stage(keysIssued, signupAttempts), stage(firstCalls, keysIssued), stage(paidPlans, keysIssued),
+  ].join(" | ");
+  const includesOpening = start <= Date.parse(SALE_OPEN) && Date.parse(SALE_OPEN) < end;
+  return [
+    ...heading,
+    "Daily tagged counts reconcile with the independent operator funnel and are included in the sitewide totals.",
+    "Milestones accrue to the original UTC signup day. First paid conversions count accounts reaching that milestone. Gross list MRR below measures current subscriptions across all sources.",
+    "Age counts UTC date boundaries at capture. Each rate shows its eligible denominator, with a dash for zero eligibility.",
+    ...(includesOpening ? [`The sale opened at ${SALE_OPEN}. The ${SALE_OPEN_DAY} cohort spans a partial sale day and combines tagged signups before and after opening.`] : []),
+    ...(rows.length === 0 ? ["No tagged signups in the closed UTC week."] : []),
+    "",
+    "| Signup day (UTC) | Age (days) | Accepted attempts | Keys issued / attempts | First successful calls / issued | First paid conversions / issued |",
+    "|---|---:|---:|---:|---:|---:|",
+    ...rows.map((row) => `| ${row.day} | ${row.ageDays} | ${cells(row)} |`),
+    `| **Closed-week total** | — | ${cells(totals)} |`,
+  ];
 }
 
 function conversionLines(card, funnel, start, end) {
@@ -83,8 +158,9 @@ function conversionLines(card, funnel, start, end) {
   const last = iso(end - DAY).slice(0, 10);
   const { week, data } = card.funnel;
   if (week.fromDay !== first || week.throughDay !== last) return ["Conversion unavailable (cohort window mismatch)."];
-  const totals = cohortTotals(data, first, last);
-  if (!totals || !stages.every((key) => totals[key] === week.counts[key])) {
+  const selected = closedWeek(data, start, end);
+  const totals = cohortTotals(selected);
+  if (!totals || !sameCounts(totals, week.counts)) {
     return ["Conversion unavailable (weekly counts disagree with the scorecard cohorts)."];
   }
   const { signupAttempts, keysIssued, firstCalls, paidPlans, activatedAndPaid } = totals;
@@ -93,13 +169,14 @@ function conversionLines(card, funnel, start, end) {
     return ["Conversion unavailable (rates disagree with their cohort counts)."];
   }
   let reconciliation = "Independent funnel read unavailable.";
+  let independentFunnel;
   if (funnel !== null) {
-    const parsed = z.object({ data: cohorts }).safeParse(funnel);
-    const independent = parsed.success ? cohortTotals(parsed.data.data, first, last) : null;
-    const rowsByDay = new Map(parsed.success ? parsed.data.data.map((row) => [row.day, row]) : []);
-    const matching = independent && stages.every((key) => independent[key] === totals[key]) && data
-      .filter(({ day }) => day >= first && day <= last)
-      .every((row) => stages.every((key) => row[key] === (rowsByDay.get(row.day)?.[key] ?? 0)));
+    independentFunnel = funnelSchema.safeParse(funnel).data;
+    const other = independentFunnel ? closedWeek(independentFunnel.data, start, end) : [];
+    const independent = independentFunnel && cohortTotals(other);
+    const rowsByDay = new Map(other.map((row) => [row.day, row]));
+    const matching = independent && sameCounts(independent, totals) && selected
+      .every((row) => sameCounts(row, rowsByDay.get(row.day) ?? zeroCounts));
     if (!matching) return ["Conversion unavailable (operator funnel and scorecard do not reconcile)."];
     reconciliation = "Closed-week counts reconcile with the independent operator funnel.";
   }
@@ -118,6 +195,7 @@ function conversionLines(card, funnel, start, end) {
     `| Activated accounts | ${fmt(firstCalls)} | ${fmt(keysIssued)} issued | ${pct(firstCalls, keysIssued)} |`,
     `| Paid accounts | ${fmt(paidPlans)} | ${fmt(keysIssued)} issued | ${pct(paidPlans, keysIssued)} |`,
     `| Activated and paid | ${fmt(activatedAndPaid)} | ${fmt(keysIssued)} issued | ${pct(activatedAndPaid, keysIssued)} |`,
+    "", ...saleLines(card, independentFunnel, selected, start, end),
   ];
 }
 
@@ -134,17 +212,18 @@ function revenueLines({ asOf, revenue, target }, mrr) {
   ];
 }
 
-function costLines({ cost, costCoverage }, start, end, mrr) {
+function costLines({ asOf, cost, costCoverage }, start, end, mrr) {
   const lines = ["#### Attributable cost coverage", "", "Source: operator scorecard cost snapshot."];
   if (cost.status === "unavailable" || !cost.window) return [...lines, "Coverage unavailable (no attributable cost window)."];
-  if (!matchingWindow(cost.window, start, end)) {
-    return [...lines, `Coverage unavailable (window mismatch). Cost window ${cost.window.start} to ${cost.window.end}.`];
-  }
   const { infrastructure, infrastructureSubtotal, ai } = cost.window;
+  if (Date.parse(cost.window.start) >= Date.parse(cost.window.end) || Date.parse(cost.window.end) > Date.parse(asOf)) {
+    return [...lines, "Coverage unavailable (invalid cost window)."];
+  }
   const component = (value) => value ? `${money(value.usdCents)} (${value.basis.replaceAll("_", " ")})` : "Unavailable";
-  lines.push(`Window ${iso(start)} to ${iso(end)}.`, "", `- Infrastructure · ${component(infrastructure)}`);
+  lines.push(`Latest published cost window ${cost.window.start} to ${cost.window.end}.`, "", `- Infrastructure · ${component(infrastructure)}`);
   if (infrastructureSubtotal) lines.push(`- Infrastructure subtotal · ${component(infrastructureSubtotal)}`);
   lines.push(`- AI · ${component(ai)}`);
+  if (!matchingWindow(cost.window, start, end)) return [...lines, "- Coverage unavailable (window mismatch)."];
   if (cost.status !== "available" || !infrastructure || !ai) {
     return [...lines, "- Coverage unavailable (partial cost)."];
   }
@@ -243,22 +322,55 @@ async function readJson(path, label, source) {
   return input;
 }
 
+async function productionAggregate(name, token) {
+  try {
+    const response = await fetch(`${PRODUCTION}/v1/admin/${name}`, {
+      headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(20_000),
+    });
+    if (response.status === 200) {
+      const input = await response.json();
+      if (input && typeof input === "object" && input.fixture === undefined) return input;
+    }
+  } catch {
+    // Keep response bodies and request details out of the scheduler's logs.
+  }
+  throw new Error(`Could not read the production ${name} aggregate.`);
+}
+
+async function publishReport(path, report) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, report, { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+  } catch {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw new Error("Could not publish the private Optloop report.");
+  }
+}
+
 async function main() {
   const { values } = parseArgs({ options: {
     report: { type: "string" }, scorecard: { type: "string" }, funnel: { type: "string" },
-    measurements: { type: "string" }, at: { type: "string", default: iso(Date.now()) },
-    source: { type: "string" },
+    measurements: { type: "string" }, at: { type: "string" }, source: { type: "string" },
+    "fetch-production": { type: "boolean" }, output: { type: "string" },
   } });
-  if (!values.report || !instant.safeParse(values.at).success || !["fixture", "operator"].includes(values.source)) {
-    throw new Error("Usage: node scripts/optloop-scorecard.mjs --report REPORT.md --source fixture|operator [--scorecard FILE] [--funnel FILE] [--measurements FILE] [--at UTC_TIMESTAMP]");
+  const live = values["fetch-production"];
+  if (!values.report || (values.at !== undefined && !instant.safeParse(values.at).success)
+      || !["fixture", "operator"].includes(values.source)
+      || (live && (values.source !== "operator" || !values.output || values.scorecard || values.funnel || values.at))) {
+    throw new Error("Usage: node scripts/optloop-scorecard.mjs --report REPORT.md --source fixture|operator [--scorecard FILE] [--funnel FILE] [--measurements FILE] [--at UTC_TIMESTAMP] [--output FILE]\nFor a scheduled production report, use --source operator --fetch-production --output FILE with the operator credential in GDA_ADMIN_TOKEN.");
   }
+  const token = live ? process.env.GDA_ADMIN_TOKEN : null;
+  if (live && !token) throw new Error("Production Optloop requires the operator credential.");
   const report = await readFile(values.report, "utf8").catch(() => { throw new Error("Could not read the Optloop report."); });
   const [scorecard, funnel, measurements] = await Promise.all([
-    readJson(values.scorecard, "scorecard", values.source),
-    readJson(values.funnel, "funnel", values.source),
+    live ? productionAggregate("scorecard", token) : readJson(values.scorecard, "scorecard", values.source),
+    live ? productionAggregate("funnel", token) : readJson(values.funnel, "funnel", values.source),
     readJson(values.measurements, "measurements", values.source),
   ]);
-  process.stdout.write(`${report.trimEnd()}\n\n${section(scorecard, funnel, measurements, values.at, values.source)}\n`);
+  const rendered = `${report.trimEnd()}\n\n${section(scorecard, funnel, measurements, values.at ?? iso(Date.now()), values.source)}\n`;
+  if (values.output) await publishReport(values.output, rendered);
+  else process.stdout.write(rendered);
 }
 
 main().catch((error) => {
