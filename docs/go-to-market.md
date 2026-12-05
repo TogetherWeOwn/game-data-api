@@ -69,6 +69,8 @@ The December 17 daily row covers the whole UTC day. Its separate `openingHours` 
 
 If a protected rollback removes signup tracking before the window ends, clear `sale_opening_signups.tracking_started_at` for this window with the release rollback. An hourly run on a restored tracking build can mark coverage again before the window opens. After opening, the cleared value records the coverage gap even after tracking code returns. The migration is additive, so the previous Worker can run with the table in place.
 
+Run the opening in time order from the [opening runbook](./winter-sale-opening-runbook.md).
+
 Run the production keyed route report from 20:02 UTC on December 17 and compare it with the matched Thursday pre-sale window. [Winter Sale keyed route outcomes](./winter-sale-route-outcomes.md)
 
 ## Ready-to-paste text
