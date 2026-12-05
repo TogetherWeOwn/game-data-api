@@ -150,6 +150,7 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | `POST /v1/games/mappings` | Resolve 1–100 store product IDs across providers in one metered request on any plan. |
 | `GET /v1/games/{id}/platforms` | Store-observed platforms on all keyed plans. |
 | `GET /v1/games/{id}/availability` | Starter+ release states and dates by storefront, market and platform. [Availability guide](docs/availability.md) |
+| `GET /v1/games/external/steam/{appId}/system-requirements` | Publisher system requirements for one pilot game. Requires Starter, Pro or Business. |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
 Send `{"ids":[{"provider":"steam","external_id":"620"},{"provider":"gog","external_id":"1207658691"}]}`. The response has an `items` array in submission order, including duplicates. Each item echoes the submitted `provider` and `external_id` and supplies the same canonical `mapping` as single-ID lookup. An unmapped product has `mapping: null` and `error: "game_not_found"`. Invalid input, including a submitted `igdb` provider, returns HTTP 400.
@@ -167,6 +168,8 @@ The shared refresh queue seeds the keyless Steam storefront game index and GOG's
 The hourly cron checks whether today's IGDB dump probe is due. Once IGDB grants dump access, the queue streams the games, genres and platforms CSV files to R2 and imports changed metadata in resumable D1 batches. Catalog IDs and store mappings stay stable through the import. The weekly API refresh continues to apply incremental metadata and store mapping changes. Check `igdbDump` in `/v1/health` for the latest probe and import counts. Access denials and empty listings report `no access yet` once per UTC day.
 
 Set the company's shared Twitch app credentials as Wrangler secrets named `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` in the relevant environment. Keep copies in the matching protected GitHub environment. Without both secrets, health reports `disabled: no credentials` for IGDB and store refreshes proceed.
+
+The [system requirements pilot](docs/system-requirements.md) returns normalized, individually attributed publisher facts. Availability varies by title and platform.
 
 ## IGDB images
 
