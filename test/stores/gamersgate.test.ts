@@ -61,7 +61,7 @@ describe("gamersgate parse", () => {
     expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 119)).next).toEqual([]);
     expect(page2.total).toBeUndefined();
     // An API that ignores the page number: page 1 served for page 2 is never taken for page 2.
-    expect(() => parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
+    expect(() => parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2))).toThrow("broken_gamersgate:wrong_page");
     expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 120))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });
 
@@ -87,7 +87,7 @@ describe("gamersgate parse", () => {
   it("throws on a body that is not a catalog page, or an absurd page count", () => {
     expect(() => parseGamersgateListing("<html>Just a moment...</html>", us, full1)).toThrow(FetchFailure);
     const absurd = JSON.stringify({ ...JSON.parse(games), number_of_pages: 5000 });
-    expect(() => parseGamersgateListing(absurd, us, full1)).toThrow("page count out of range");
+    expect(() => parseGamersgateListing(absurd, us, full1)).toThrow("broken_gamersgate:page_count");
   });
 });
 

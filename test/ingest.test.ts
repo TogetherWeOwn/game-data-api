@@ -1,15 +1,18 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { homeLineReadsToday } from "../src/prices/home-line-usage";
 import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
-import { followupClaimStatements, sweepStartStatements } from "../src/prices/followups";
+import { followupClaimStatements, PAGE_TICKET_MS, sweepStartStatements } from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
 import usOnSale from "./fixtures/epic/search_us_onsale.json";
+import gamebilletListing from "./fixtures/gamebillet/allproducts_p1.html?raw";
+import gamersgateListing from "./fixtures/gamersgate/games_p1.json?raw";
+import wingamestoreListing from "./fixtures/wingamestore/all_p1.html?raw";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
 const collectorKey = "test-collector-key";
@@ -49,11 +52,11 @@ async function ingest(
   return { status: response.status, body: (await response.json()) as Record<string, unknown>, headers };
 }
 
-async function openGate() {
+async function openGate(store = "epic") {
   await env.DB.prepare(
-    "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('epic', ?1, ?2, ?2, 5, 5, ?2)",
+    "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES (?1, ?2, ?3, ?3, 5, 5, ?3)",
   )
-    .bind(t0 - DAY_MS, t0 - 6 * HOUR_MS)
+    .bind(store, t0 - DAY_MS, t0 - 6 * HOUR_MS)
     .run();
 }
 
@@ -70,6 +73,117 @@ function onSalePage(n: number, total = 211) {
 }
 
 type Work = { canary: { ticket: string } | null; pages: { ticket: string; entry: { key: string; url: string } }[] };
+
+const gamersgatePage = JSON.parse(gamersgateListing) as { catalog: unknown[] };
+const listingFixtures = [
+  {
+    store: "gamersgate",
+    valid: gamersgateListing,
+    oversized: JSON.stringify({ ...gamersgatePage, catalog: Array.from({ length: 91 }, () => gamersgatePage.catalog[0]) }),
+    impossible: JSON.stringify({ ...gamersgatePage, number_of_pages: 5000 }),
+    changes: 11,
+    details: 0,
+  },
+  {
+    store: "gamebillet",
+    valid: gamebilletListing,
+    oversized: gamebilletListing + '<div class="grid-item grid-item--card">'.repeat(21),
+    impossible: gamebilletListing.replace("1 / 361", "1 / 99999"),
+    changes: 0,
+    details: 2,
+  },
+  {
+    store: "wingamestore",
+    valid: wingamestoreListing,
+    oversized: wingamestoreListing + '<li id="searchpage1-prod-11" class="prodband"></li>'.repeat(101),
+    impossible: wingamestoreListing.replace("8626 MATCHING", "99999 MATCHING"),
+    changes: 0,
+    details: 3,
+  },
+];
+
+describe.each(listingFixtures)("$store signed listing relays", ({ store, valid, oversized, impossible, changes, details }) => {
+  const queue = { send: vi.fn(), sendBatch: vi.fn() };
+  const options = { store, at: t0 + HOUR_MS, target: { ...ingestEnv, [`INGEST_KEY_${store.toUpperCase()}`]: collectorKey, REFRESH_QUEUE: queue } };
+  const fullPage = (page: number) => `${store}:us:full:p${page}`;
+  const sendPage = (ticket: string, body: string) => ingest({ type: "page", ticket, status: 200, body }, options);
+
+  beforeEach(async () => {
+    queue.send.mockClear();
+    queue.sendBatch.mockClear();
+    await env.DATA.delete([`ingest/outstanding/${store}.json`, `ingest/outstanding-canary/${store}.json`]);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM price_refresh_day WHERE store = ?").bind(store),
+      env.DB.prepare("DELETE FROM listing_signal WHERE store = ?").bind(store),
+    ]);
+    await openGate(store);
+  });
+
+  it.each([
+    ["wrong_page", valid],
+    ["oversized_page", oversized],
+    ["page_count", impossible],
+  ])("settles %s after one read without persisting offers or issuing follow-ups", async (reason, body) => {
+    const due = (await ingest({ type: "due" }, options)).body as Work;
+    const start = due.pages.find((page) => page.entry.key === fullPage(1))!;
+    const good = await sendPage(start.ticket, valid);
+    expect(good).toMatchObject({ status: 200, body: { changes } });
+    const next = good.body.next as Work["pages"];
+    expect(next).toHaveLength(1 + details);
+    expect(next[0].entry.key).toBe(fullPage(2));
+
+    const priced = () => env.DB.prepare("SELECT product_id, initial_minor, final_minor FROM price_current WHERE store = ? ORDER BY product_id").bind(store).all();
+    const before = (await priced()).results;
+    expect(before).toHaveLength(changes);
+    const counters = () => env.DB.prepare("SELECT store_calls, failures, price_rows_written FROM price_refresh_day WHERE store = ?")
+      .bind(store).first<{ store_calls: number; failures: number; price_rows_written: number }>();
+    const validCounters = await counters();
+    const prefix = `history/${store}/${utcDay(options.at).replaceAll("-", "/")}/confirmations/us/`;
+    const confirmationKeys = async () => (await env.DATA.list({ prefix })).objects.map(({ key }) => key);
+    const confirmations = await confirmationKeys();
+
+    const alert = vi.spyOn(console, "error");
+    try {
+      expect(await sendPage(next[0].ticket, body)).toMatchObject({
+        status: 200, body: { result: "broken", changes: 0, rejected: 0, next: [] },
+      });
+      expect(alert).toHaveBeenCalledWith(expect.objectContaining({
+        event: "price_listing_broken", store, key: fullPage(2), signal: `broken_${store}:${reason}`,
+      }));
+    } finally {
+      alert.mockRestore();
+    }
+
+    const check = await env.DB.prepare("SELECT last_error, last_success_at, confirmed_count FROM price_check WHERE store = ? AND check_key = ?")
+      .bind(store, fullPage(2)).first();
+    expect(check).toEqual({ last_error: `broken_${store}:${reason}`, last_success_at: null, confirmed_count: 0 });
+    expect((await priced()).results).toEqual(before);
+    expect(await confirmationKeys()).toEqual(confirmations);
+    const later = (await ingest({ type: "due" }, { ...options, at: options.at + PAGE_TICKET_MS + 1 })).body as Work;
+    expect(later.pages.some((page) => page.entry.key === fullPage(2))).toBe(false);
+    expect(await env.DB.prepare("SELECT issues, settled_at FROM ingest_followup WHERE store = ? AND json_extract(job, '$.entry.key') = ?")
+      .bind(store, fullPage(2)).first()).toEqual({ issues: 1, settled_at: options.at });
+    expect(await counters()).toEqual({
+      store_calls: 2, failures: 1, price_rows_written: validCounters!.price_rows_written,
+    });
+    expect(queue.send).not.toHaveBeenCalled();
+    expect(queue.sendBatch).not.toHaveBeenCalled();
+  });
+
+  if (store === "gamersgate") {
+    it("releases the same ticket for a transient, truncated JSON response", async () => {
+      const due = (await ingest({ type: "due" }, options)).body as Work;
+      const { ticket } = due.pages.find((page) => page.entry.key === fullPage(1))!;
+      expect((await sendPage(ticket, '{"catalog":[')).body).toMatchObject({
+        result: "failed", signal: "gamersgate: invalid JSON", next: [],
+      });
+      expect((await sendPage(ticket, valid)).body).toMatchObject({ result: "written", changes });
+      expect(await env.DB.prepare("SELECT store_calls, failures FROM price_refresh_day WHERE store = ?").bind(store).first()).toEqual({
+        store_calls: 2, failures: 1,
+      });
+    });
+  }
+});
 
 describe("ingest authentication", () => {
   it("rejects a wrong key, a stale or malformed signature, a missing secret and a non-collector store", async () => {

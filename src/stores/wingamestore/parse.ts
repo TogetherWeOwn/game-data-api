@@ -75,12 +75,21 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
 
 /** One listing page. Throws when the body is not a listing page (a changed layout, an error page). */
 export function parseWingamestorePage(html: string, region: Region): ListingParse & { total: number; pageShown: number | null } {
-  const total = TOTAL.exec(html);
-  if (total === null) throw new FetchFailure("wingamestore: not a listing page", false);
+  const totalMatch = TOTAL.exec(html);
+  if (totalMatch === null) throw new FetchFailure("broken_wingamestore:not_listing", false);
+  const total = Number(totalMatch[1].replaceAll(",", ""));
   const cards = [...html.matchAll(ENTRY_START)];
+  if (cards.length > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("broken_wingamestore:oversized_page", false);
+  if (Math.ceil(total / WINGAMESTORE_PAGE_SIZE) > WINGAMESTORE_MAX_PAGES || (total === 0 && cards.length > 0)) {
+    throw new FetchFailure("broken_wingamestore:page_count", false);
+  }
   const starts = cards.map((match) => match.index);
   const shown = new Set(cards.map((match) => Number(match[1])));
-  if (shown.size > 1) throw new FetchFailure("wingamestore: cards from more than one page", false);
+  if (shown.size > 1) throw new FetchFailure("broken_wingamestore:mixed_pages", false);
+  const pageShown = [...shown][0] ?? null;
+  if (pageShown !== null && (!Number.isSafeInteger(pageShown) || pageShown < 1)) {
+    throw new FetchFailure("broken_wingamestore:wrong_page", false);
+  }
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
@@ -93,7 +102,7 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   });
-  return { offers, rejected, total: Number(total[1].replaceAll(",", "")), pageShown: shown.size === 0 ? null : [...shown][0] };
+  return { offers, rejected, total, pageShown };
 }
 
 /**
@@ -110,19 +119,17 @@ export function parseWingamestoreListing(html: string, region: Region, entry: Pl
   if (code !== region.code) throw new Error(`wingamestore entry ${entry.key} read for region ${region.code}`);
   const { total, pageShown, ...parsed } = parseWingamestorePage(html, region);
   const entries = parsed.offers.length + parsed.rejected.length;
-  if (entries > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("wingamestore: oversized page", false);
   const pages = Math.ceil(total / WINGAMESTORE_PAGE_SIZE);
-  if (pages > WINGAMESTORE_MAX_PAGES) throw new FetchFailure("wingamestore: page count too large", false);
   // Card ids carry the page served (`searchpageN-prod-M`): a store that ignored the page number
   // would serve page 1 under every later page's key. Past the last page (the listing shrank
   // mid-sweep) a store may serve its last page: the chain ends.
-  const differentPage = pageShown !== null && pageShown !== page;
-  if (page > pages && (differentPage || (page > 1 && entries === 0))) {
+  if (page > pages && page > 1 && (pageShown === pages || entries === 0)) {
     return { offers: [], rejected: [], next: [], confirmedEmpty: true };
   }
-  if (differentPage) {
-    throw new FetchFailure(`wingamestore: asked for page ${page}, got ${pageShown}`, false);
+  if (pageShown !== null && pageShown !== page) {
+    throw new FetchFailure("broken_wingamestore:wrong_page", false);
   }
+  if (page > pages && entries > 0) throw new FetchFailure("broken_wingamestore:page_count", false);
   const next = page < pages && entries > 0 ? [wingamestorePageEntry(region, sweep, page + 1)] : [];
   return { ...parsed, ...(page === 1 && { total }), next };
 }
