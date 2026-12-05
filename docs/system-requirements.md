@@ -1,6 +1,6 @@
 # System requirements
 
-Starter, Pro and Business can call `GET /v1/games/external/steam/{appId}/system-requirements` for the games listed below. Use the same bearer key as other game routes. Each minimum or recommended tier, edition, and OS, CPU, GPU, RAM and storage fact carries a `source` with `publisher`, `url` and `checked_at` in UTC. Keep those three fields with the fact when displaying it. The Steam app ID selects the game.
+Starter, Pro and Business can call `GET /v1/games/external/steam/{appId}/system-requirements` for the games listed below. Use the same bearer key as other game routes. Each fact carries a `source` with `publisher`, `url` and `checked_at` in UTC. Keep those three fields with the fact when displaying it. The Steam app ID selects the game.
 
 Each profile describes a publisher-stated hardware tier on one platform. If present, `edition` applies to the whole profile. OS, CPU and GPU arrays include the verified alternatives for that field. Capacities preserve the stated unit. `gpu_vram` is a tier-wide threshold, and an alternative can also specify the capacity of that model. When the publisher specifies them, `os.minimum_release` records the minimum release of that OS version, `ram.channels` records the required memory channels, and `storage.direct_storage_compatible` records a DirectStorage compatibility requirement. Follow the source link for other conditions the publisher associates with the tier.
 
@@ -30,6 +30,12 @@ Each profile describes a publisher-stated hardware tier on one platform. If pres
 | 1172470 | Apex Legends |
 | 1174180 | Red Dead Redemption 2 |
 | 1245620 | Elden Ring |
+
+## Advanced Windows tiers
+
+HELLDIVERS 2 (`553850`) includes Sony's `PERFORMANCE` and `ULTRA` tiers. Cyberpunk 2077 (`1091500`) includes CD Projekt Red's `Ultra` and three ray tracing tiers, scoped to `game_version` Update 2.0 with Phantom Liberty in `also_applies_to`. The advanced profiles follow the minimum and recommended profiles. [Publisher evidence](evidence/windows-system-requirements.md)
+
+Keep the `target` preset, resolution, FPS, and any frame generation requirement together. `fps_kind` records whether the publisher specifies average or expected FPS. `ram.technology` records the memory type when supplied in the advanced profiles.
 
 ## First expansion
 
