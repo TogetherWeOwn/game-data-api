@@ -187,9 +187,20 @@ it.each(["mismatch", "missing", "currency", "duplicate", "block"] as const)("rec
 
 it("keeps full coverage when an official sale overlaps the day", async () => {
   await warmup();
-  await env.DB.prepare("INSERT INTO price_sale_event VALUES ('gog-event-fixture', 'gog', ?1, ?2)")
+  await env.DB.prepare("INSERT INTO price_sale_event (id, store, starts_at, ends_at) VALUES ('gog-event-fixture', 'gog', ?1, ?2)")
     .bind(at(13), DAY + DAY_MS).run();
   expect(await plan(12)).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
+});
+
+it("keeps the US pilot eligible during cancelled and other-region events", async () => {
+  await warmup();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO price_sale_event (id, store, region, starts_at, ends_at) VALUES ('gog-de', 'gog', 'de', ?1, ?2)")
+      .bind(at(13), DAY + DAY_MS),
+    env.DB.prepare("INSERT INTO price_sale_event (id, store, starts_at, ends_at, cancelled_at) VALUES ('gog-cancelled', 'gog', ?1, ?2, ?3)")
+      .bind(at(13), DAY + DAY_MS, at(7)),
+  ]);
+  expect(await plan(12)).toContainEqual(expect.objectContaining({ kind: "price.gog-hot", replacesSweep: true }));
 });
 
 it("recovers after incomplete coverage", async () => {

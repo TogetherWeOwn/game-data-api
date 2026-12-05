@@ -9,6 +9,7 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
+          SALE_CALENDAR: "on",
           // Tests authenticate as admin with the literal token "test-admin-token".
           ADMIN_TOKEN_SHA256: createHash("sha256").update("test-admin-token").digest("hex"),
           IGDB_IMAGE_SIGNING_KEY: "ab".repeat(32),

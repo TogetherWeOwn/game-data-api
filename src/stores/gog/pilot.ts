@@ -4,7 +4,6 @@ import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "../..
 import { acquireLease } from "../../prices/lease";
 import { readEntry, type EntryFetcher } from "../../prices/listing";
 import { addRefreshDay, applyOffers, recordFailure } from "../../prices/refresh";
-import { nextStoreSale } from "../../prices/sale-calendar";
 import { FetchFailure, type PriceCanaryMessage, type PriceGogHotMessage, type PriceListingMessage } from "../../prices/types";
 import { GOG_CANARY_ENTRY, gogAdapter } from "./adapter";
 import { parseGogCatalogPage, parseGogPrices } from "./parse";
@@ -28,7 +27,8 @@ const READY_SQL = `EXISTS (
 ) AND ${GOG_PILOT_CANARY_HOURS} = (
   SELECT COUNT(*) FROM job_lease WHERE name IN (SELECT value FROM json_each(?2)) AND leased_until = ?1 + ${DAY}
 ) AND NOT EXISTS (
-  SELECT 1 FROM price_sale_event WHERE store = 'gog' AND starts_at < ?1 + ${DAY} AND ends_at > ?1
+  SELECT 1 FROM price_sale_event WHERE store = 'gog' AND (region IS NULL OR region = 'us') AND cancelled_at IS NULL
+    AND starts_at < ?1 + ${DAY} AND ends_at > ?1
 ) AND NOT EXISTS (
   SELECT 1 FROM price_check WHERE store = 'gog' AND region = 'us'
     AND check_key IN ('${HOT_KEY}', '${REPLACEMENT_KEY}') AND checked_at >= ?1 AND last_error IS NOT NULL
@@ -42,8 +42,6 @@ function receipts(build: string, day: number): string {
 
 async function pilotReady(env: WorkerEnv, day: number): Promise<boolean> {
   if (gogPilotDay(env.GOG_US_HOT_PILOT_DAY) !== day) return false;
-  const sale = nextStoreSale("gog", day);
-  if (sale !== undefined && sale.startsAt < day + DAY) return false;
   return (await env.DB.prepare(`SELECT 1 WHERE ${READY_SQL}`).bind(day, receipts(env.BUILD_COMMIT, day)).first()) !== null;
 }
 

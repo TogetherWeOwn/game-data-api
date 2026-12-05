@@ -524,10 +524,10 @@ sweep if the replacement has failed or gone missing, subject to normal store bac
 18:07 game sweep bounds the scheduled gap to 12 hours. DLC and pack sweeps stay on their six-hour cadence.
 
 Measure a full control UTC day on the same build with the usual four GOG US game sweeps before the
-warm-up. Count `gog_us_game_fetch` events as actual listing calls and add `storeCalls` from each GOG
-`price.canary` and `price.gog-hot` queue outcome. Charge the five incremental warm-up canaries to the
-pilot and include retries and recovery calls. Keep the UTC windows, build SHA and scheduled sweep
-times with the count. At 67 listing pages per sweep, the fixture budget is 276 control calls and 231
+warm-up. Count the `gog_us_price_fetch` events for game listing, canary and HOT requests. Charge
+the five incremental warm-up canaries to the pilot and include retries and recovery calls. Keep
+the UTC windows, build SHA and scheduled sweep times with the count. At 67 listing pages per sweep,
+the fixture budget is 276 control calls and 231
 pilot calls, including warm-up overhead.
 
 Compare GOG US `price_refresh_day` D1 price, check and bookkeeping writes for both days. Use D1
