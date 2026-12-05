@@ -1,6 +1,7 @@
 import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { HttpError } from "../src/http";
 import worker, { router } from "../src/index";
 import { formatKey, issueKey, parseKey } from "../src/keys";
 import type { AccountLimiter } from "../src/limiter";
@@ -554,16 +555,19 @@ describe("rate limits and quotas", () => {
     expect((await call("/v1/account", { key: account.key })).status).toBe(200);
   });
 
-  it("fails closed with 503 when the limiter is unreachable", async () => {
+  it.each([
+    ["limiter_unavailable", new Error("down")],
+    ["limiter_contention", new HttpError(503, "limiter_contention", "Too many concurrent requests for this key; retry shortly", { "Retry-After": "1" })],
+  ])("fails closed with 503 and %s when admission fails", async (code, error) => {
     const account = await createAccount();
     const broken = {
       ...env,
-      LIMITER: { idFromName: () => ({}), get: () => ({ acquire: () => Promise.reject(new Error("down")) }) } as unknown as typeof env.LIMITER,
+      LIMITER: { idFromName: () => ({}), get: () => ({ acquire: () => Promise.reject(error) }) } as unknown as typeof env.LIMITER,
     };
     const response = await worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${account.key}` } }), broken, createExecutionContext());
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("1");
-    expect(await errorCode(response)).toBe("limiter_unavailable");
+    expect(await errorCode(response)).toBe(code);
   });
 });
 

@@ -31,7 +31,7 @@ export async function sourceJson(fetcher: typeof fetch, url: string | URL, init?
   }
 }
 
-async function cappedText(response: Response, maxBytes: number): Promise<string> {
+export async function cappedText(response: Response, maxBytes: number): Promise<string> {
   if (Number(response.headers.get("Content-Length") ?? "0") > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
     throw new CatalogSourceError("upstream_too_large");

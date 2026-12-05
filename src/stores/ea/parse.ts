@@ -239,17 +239,19 @@ export function parseEaSubscriptionPage(
   }
   const availability: SubscriptionAvailability[] = [];
   for (const item of data.items as unknown[]) {
-    const franchise = isRecord(item) ? slugOf(item.franchiseSlug) : null;
-    if (!isRecord(item) || franchise === null) {
-      continue;
-    }
-    for (const slug of new Set([slugOf(item.slug), slugOf(item.externalSystemSlug)])) {
-      if (slug !== null) {
-        availability.push({ productId: `${franchise}/${slug}`, plans: [EA_SUBSCRIPTION_ID[level]] });
-      }
+    for (const productId of eaSubscriptionProductIds(item)) {
+      availability.push({ productId, plans: [EA_SUBSCRIPTION_ID[level]] });
     }
   }
   return { availability, total: data.totalItems };
+}
+
+export function eaSubscriptionProductIds(item: unknown): string[] {
+  if (!isRecord(item)) return [];
+  const franchise = slugOf(item.franchiseSlug);
+  if (!franchise) return [];
+  return [...new Set([slugOf(item.slug), slugOf(item.externalSystemSlug)])]
+    .flatMap((slug) => slug === null ? [] : [`${franchise}/${slug}`]);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

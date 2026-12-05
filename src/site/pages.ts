@@ -4,6 +4,7 @@ import { PLANS, type Plan, type PlanId } from "../plans";
 import { BATCH_IDS_MAX } from "../prices/read";
 import { EXAMPLE_GAME } from "../public-api";
 import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { WINTER_SALE_PATH } from "./winter-sale";
 
 /** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
@@ -49,6 +50,8 @@ function planCards(options: PricingOptions): SafeHtml {
         <li>${number.format(plan.monthlyQuota)} requests a month per account</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
         <li>Prices, ranks and cross-store ID mappings</li>
+        <li><a href="/docs#store-availability">Store-observed platforms</a></li>
+        ${plan.entitlements.includes("regional_availability") ? html`<li><a href="/docs#store-availability">Regional availability and release dates</a></li>` : ""}
         <li><a href="/docs#price-history">${plan.priceHistoryDays === null ? "All recorded" : `${plan.priceHistoryDays} days of`} price history</a></li>
         ${plan.entitlements.includes("historical_lows") ? html`<li><a href="/docs#price-history">Dedicated store and game lows, including sale events</a></li>` : ""}
         ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}
@@ -138,6 +141,7 @@ export function landingPage(origin: string, options: PricingOptions): Response {
       ${options.selfServe ? html`<a class="button" href="/signup">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
       <a class="button secondary" href="/docs">Read the docs</a>
     </div>
+    <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a></p>
 
     <h2>What you get</h2>
     <div class="grid">
@@ -171,7 +175,7 @@ export function pricingPage(options: PricingOptions, billingAvailable = false): 
     <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
     <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code> and starting a checkout, so you can always check usage and upgrade.</p>
     <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>; over the monthly quota it is <code>quota_exceeded</code>. The error's <code>help</code> link points to your next step: ${options.selfServe && options.checkout ? "the upgrade in your dashboard on the Free plan, or our contact page on a paid plan" : "our contact page"}. Requests over a limit are refused, never billed.</p>
-    <p><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
+    <p id="upgrade-from-free"><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
     <p><strong>How do I manage my subscription?</strong> ${billingAvailable
       ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. <a href="/contact">Contact us</a> for plan changes or help with billing.`
       : html`<a href="/contact">Contact us</a> to update your payment method, change plans, or cancel your renewal.`}

@@ -4,13 +4,15 @@ export const API_ERRORS = {
   invalid_json: [400, "Send a JSON object with Content-Type `application/json`."],
   invalid_request: [400, "Check the request body against the endpoint schema."],
   invalid_query: [400, "Check which query parameters can be used together."],
-  invalid_region: [400, "Choose a supported lowercase region code for this store."],
+  invalid_region: [400, "Choose a region supported by the endpoint."],
   region_required: [400, "Supply a lowercase region code."],
   invalid_limit: [400, "Choose a limit within the endpoint's documented range."],
   invalid_offset: [400, "Choose an offset within the endpoint's documented range."],
   invalid_after: [400, "Pass the listing's `next` value as `after`."],
   invalid_before: [400, "Pass the history response's `next` value as `before` in epoch milliseconds."],
-  invalid_cursor: [400, "Pass the deals response's `next` as `cursor` and keep the previous filters and sort."],
+  invalid_cursor: [400, "Pass the response's `next` as `cursor` and keep the previous filters and sort."],
+  invalid_platform: [400, "Choose a supported subscription platform, or omit platform for every platform."],
+  subscription_service_not_found: [404, "Use game-pass, ea-play, ubisoft-plus, ps-plus or apple-arcade."],
   invalid_game_id: [400, "Use the catalog UUID returned by an external-ID or slug lookup."],
   invalid_slug: [400, "Use the slug returned by a catalog lookup."],
   invalid_provider: [400, "Use a supported store provider from the endpoint's parameter list."],
@@ -84,3 +86,9 @@ export type ApiErrorCode = keyof typeof API_ERRORS;
 export function apiErrorDoc(code: string): string {
   return Object.hasOwn(API_ERRORS, code) ? `/docs#error-${code}` : "/docs#errors";
 }
+
+export const HISTORICAL_LOWS_UPGRADE_ANCHOR = "historical-lows-upgrade";
+export const HISTORICAL_LOWS_DENIAL = {
+  message: "Dedicated historical lows require Starter or higher. Upgrade your account, then retry with the same API key.",
+  help: `/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}`,
+};
