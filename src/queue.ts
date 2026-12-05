@@ -1,5 +1,6 @@
 import { MAP_DECIDE, runMapDecisions } from "./catalog/mapdecide";
 import { handleAlertMessage } from "./alerts/queue";
+import { handleNewsWebhookMessage } from "./news-webhooks/delivery";
 import { IGDB_DUMP, runIgdbDump } from "./catalog/dump";
 import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import { stagingPriceSample, type WorkerEnv } from "./env";
@@ -250,7 +251,10 @@ export async function handleQueue(
     if (body?.kind !== "price.detail" || body.store !== "psn") {
       await Promise.all(pending);
       previous = undefined;
-      if (!await handleAlertMessage(env, batch.queue, message, deps.now())) await handleMessage(message, env, batchDeps);
+      if (!await handleAlertMessage(env, batch.queue, message, deps.now()) &&
+          !await handleNewsWebhookMessage(env, batch.queue, message, deps.now)) {
+        await handleMessage(message, env, batchDeps);
+      }
       continue;
     }
     if (pending.size >= MAX_PENDING_PSN_DETAILS) await Promise.race(pending);

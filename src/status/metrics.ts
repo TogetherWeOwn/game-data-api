@@ -1,4 +1,4 @@
-import { newsPaidReadEnabled, statusEnabled, type WorkerEnv } from "../env";
+import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled, type WorkerEnv } from "../env";
 import { openApiDocument } from "../openapi";
 import type { Route } from "../routes";
 import { customerOperations } from "../site/docs";
@@ -29,13 +29,15 @@ const filter = (key: string, operation: string, value: string | number) => ({
   key, operation, value, type: typeof value,
 });
 
-const operations = new Map<boolean, { method: string; path: string }[]>();
+const operations = new Map<string, { method: string; path: string }[]>();
 export function statusOperations(env: WorkerEnv) {
   const paidNews = newsPaidReadEnabled(env);
-  let list = operations.get(paidNews);
+  const newsWebhooks = newsWebhooksEnabled(env);
+  const key = `${paidNews}/${newsWebhooks}`;
+  let list = operations.get(key);
   if (!list) {
-    list = customerOperations(openApiDocument(true, paidNews)).map(({ method, path }) => ({ method, path }));
-    operations.set(paidNews, list);
+    list = customerOperations(openApiDocument(true, paidNews, newsWebhooks)).map(({ method, path }) => ({ method, path }));
+    operations.set(key, list);
   }
   return list;
 }

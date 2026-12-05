@@ -91,13 +91,29 @@ export async function alertSignature(secret: string, timestamp: number, body: st
   return hex(new Uint8Array(mac));
 }
 
-export async function postAlert(
-  endpoint: string, secret: string, id: string, body: string, now: number, fetcher: typeof fetch,
-): Promise<{ status: number | null; error: string | null }> {
+interface PostOutcome { status: number | null; error: string | null }
+
+/** Prepare content after DNS verification so revocations and content removals can stop a queued send. */
+export function postWebhook(
+  endpoint: string, secret: string, id: string, payload: string, now: () => number, fetcher: typeof fetch,
+): Promise<PostOutcome>;
+export function postWebhook(
+  endpoint: string, secret: string, id: string, payload: () => Promise<string | null>, now: () => number, fetcher: typeof fetch,
+): Promise<PostOutcome | null>;
+export async function postWebhook(
+  endpoint: string, secret: string, id: string, payload: string | (() => Promise<string | null>), now: () => number,
+  fetcher: typeof fetch,
+): Promise<PostOutcome | null> {
   const url = alertEndpoint(endpoint);
   try {
     if (!url || !await resolvesPublicly(url.hostname, fetcher)) return { status: null, error: "destination_not_public" };
-    const timestamp = Math.floor(now / 1_000);
+  } catch {
+    return { status: null, error: "request_failed" };
+  }
+  const body = typeof payload === "string" ? payload : await payload();
+  if (body === null) return null;
+  try {
+    const timestamp = Math.floor(now() / 1_000);
     const response = await fetcher(url, {
       method: "POST",
       redirect: "manual",

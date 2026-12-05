@@ -1,5 +1,7 @@
 import { apiErrorDoc, HISTORICAL_LOWS_DENIAL } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
+import { redriveNewsWebhookRoute } from "./news-webhooks/delivery";
+import { newsWebhookRoutes } from "./news-webhooks/routes";
 import { isD1BusyError } from "./d1-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
 import { handleIngest } from "./ingest";
@@ -57,7 +59,7 @@ import {
   type StripeEvent,
 } from "./billing";
 import { billingUpgradeAvailable } from "./billing-portal";
-import { battleNetIngestEnabled, newsPaidReadEnabled, statusEnabled, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
 import { scorecardRoute } from "./scorecard";
@@ -654,13 +656,15 @@ export const routes: Route[] = [
   requirementsRoute,
   ...offerRoutes,
   ...priceAlertRoutes,
+  ...newsWebhookRoutes,
+  redriveNewsWebhookRoute,
   ...mappingRoutes,
   ...globalRoutes,
   gameNewsRoute,
   ...exportRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
-  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
+  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env), newsWebhooksEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: publicPlans() }) },
   funnelRoute,
   scorecardRoute,

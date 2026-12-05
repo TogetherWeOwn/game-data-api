@@ -1,7 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { adapterFor } from "../prices/engine";
 import { MAX_MERGE_HOPS } from "../stores/catalog-map";
-import { postAlert } from "./endpoint";
+import { postWebhook } from "./endpoint";
 import { alertLimitSql, currentAlertKey } from "./limits";
 import { ALERT_DELIVER, ALERT_DRAIN, alertQueue, DAY_MS } from "./outbox";
 
@@ -146,7 +146,7 @@ async function deliver(db: D1Database, message: DeliveryMessage, now: number, fe
   // Persist the attempt before sending so a worker crash still consumes a bounded attempt.
   await db.prepare(`UPDATE price_alert_deliveries SET attempts = ?1, last_attempt_at = ?2
     WHERE id = ?3 AND lease_until = ?4`).bind(attempts, now, message.id, lease).run();
-  const outcome = await postAlert(receiver.endpoint, receiver.signing_secret, message.id, delivery.payload, now, fetcher);
+  const outcome = await postWebhook(receiver.endpoint, receiver.signing_secret, message.id, delivery.payload, () => now, fetcher);
   const state = outcome.error === null ? "delivered" : attempts === MAX_ATTEMPTS ? "dead_letter" : "pending";
   await db.prepare(`UPDATE price_alert_deliveries SET state = ?1, last_http_status = ?2, last_error = ?3,
     lease_until = 0, finished_at = ?4 WHERE id = ?5 AND lease_until = ?6`)

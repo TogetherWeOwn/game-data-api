@@ -900,13 +900,26 @@ describe("routing and OpenAPI", () => {
     }
   });
 
-  it("documents the Worker's REST and site routes", async () => {
-    const response = await call("/v1/openapi.json");
+  it.each([
+    { paidRead: "off", webhooks: "off" },
+    { paidRead: "on", webhooks: "off" },
+    { paidRead: "off", webhooks: "on" },
+    { paidRead: "on", webhooks: "on" },
+  ] as const)("documents the Worker's routes with paid news $paidRead and webhooks $webhooks", async ({ paidRead, webhooks }) => {
+    const bindings = { ...env, NEWS_PAID_READ: paidRead, NEWS_WEBHOOKS: webhooks };
+    const response = await worker.fetch(new Request(BASE + "/v1/openapi.json"), bindings, createExecutionContext());
     expect(response.status).toBe(200);
     const document = (await response.json()) as ReturnType<typeof openApiDocument>;
     expect(document.openapi).toBe("3.1.0");
+    const webhooksEnabled = paidRead === "on" && webhooks === "on";
+    expect(Object.hasOwn(document.paths, "/v1/news-webhooks")).toBe(webhooksEnabled);
+    expect(Object.hasOwn(document.webhooks, "gameNewsPublished")).toBe(webhooksEnabled);
+    if (webhooksEnabled) {
+      const item = document.webhooks.gameNewsPublished?.post.requestBody.content["application/json"].schema.properties.item;
+      expect(item).toMatchObject({ additionalProperties: false, properties: { source: { const: "Steam" } } });
+    }
     const documented = Object.entries(document.paths).flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`)).sort();
-    const served = router.routes.filter((r) => r.pattern !== "/mcp" && (r.auth !== "key" || r.enabled?.(env) !== false))
+    const served = router.routes.filter((r) => r.pattern !== "/mcp" && (r.auth !== "key" || r.enabled?.(bindings) !== false))
       .map((r) => `${r.method} ${r.pattern.replace(/:(\w+)/g, "{$1}")}`).sort();
     expect(documented).toEqual(served);
   });

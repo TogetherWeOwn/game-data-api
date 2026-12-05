@@ -1,6 +1,7 @@
 import { version } from "../package.json";
 import { priceAlertOpenApiPaths, priceAlertWebhooks } from "./alerts/openapi";
 import { availabilityOpenApiPaths } from "./availability/openapi";
+import { gameNewsPublishedWebhook, newsWebhookOpenApiPaths } from "./news-webhooks/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { subscriptionOpenApiPaths } from "./subscriptions/openapi";
@@ -314,7 +315,7 @@ const managementUnavailable = {
 const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "200", more = {}) =>
   keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
-export function openApiDocument(publicStatus = true, newsPaidRead = false) {
+export function openApiDocument(publicStatus = true, newsPaidRead = false, newsWebhooks = false) {
   const document = {
     openapi: "3.1.0",
     info: {
@@ -492,7 +493,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false) {
         },
       },
     },
-    webhooks: priceAlertWebhooks,
+    webhooks: { ...priceAlertWebhooks, ...(newsWebhooks ? { gameNewsPublished: gameNewsPublishedWebhook } : {}) },
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/coverage": { get: sitePage("Free plan catalog and price coverage guide") },
@@ -586,6 +587,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false) {
       ...requirementsOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
+      ...(newsWebhooks ? newsWebhookOpenApiPaths(keyOp) : {}),
       ...globalOpenApiPaths(keyOp, adminOp),
       ...(newsPaidRead ? {
         "/v1/games/{id}/news": { get: keyOp("Official update history", gameNewsResponse, gameNewsOperation) },
@@ -1077,6 +1079,17 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false) {
       },
       "/v1/admin/accounts/{accountId}/keys/{keyId}": {
         delete: adminOp("Revoke an account's key", { type: "object", required: ["key"], properties: { key: ref("ApiKey") } }, { parameters: [accountIdParam, keyIdParam] }),
+      },
+      "/v1/admin/news-webhooks/deliveries/{id}/retry": {
+        post: adminOp("Retry an official-news delivery from the dead-letter queue", {
+          type: "object", required: ["id", "state"], additionalProperties: false,
+          properties: { id: { type: "string" }, state: { const: "pending" } },
+        }, {
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          description: "When news webhooks are enabled, an unexpired dead-letter delivery can be retried once.",
+        }, "202", {
+          "409": { description: "The delivery is unavailable for retry.", content: jsonContent(ref("Error")) },
+        }),
       },
     },
   };
