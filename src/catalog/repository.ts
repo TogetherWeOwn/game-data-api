@@ -4,6 +4,7 @@ import {
   externalKey, LISTING_LINKED_PROVIDERS, normalizeExternalId, searchName, titleSlug,
   type ExternalId, type IgdbGame, type Provider, type StoreGame, type StoreSource,
 } from "./model";
+import { retainXbox360Mappings, xbox360Mappings } from "./xbox360-mappings";
 
 interface Game {
   id: string;
@@ -175,6 +176,23 @@ export async function importStoreGames(
   await writeChanges(db, changes, checkpoint);
 }
 
+/** Reuse the catalog refresh lease so a backfill cannot race an IGDB page importing the same ID. */
+export async function publishXbox360Mappings(db: D1Database, guard: D1PreparedStatement): Promise<void> {
+  const links = await readLinks(db, xbox360Mappings.flatMap(({ igdbId, productId, legacyIds }) => [
+    { provider: "igdb", external_id: igdbId },
+    ...[productId, ...legacyIds].map((external_id) => ({ provider: "xbox" as const, external_id })),
+  ]));
+  const changes: Changes = { games: [], links: new Map(), aliases: new Map() };
+  for (const { igdbId, productId, legacyIds } of xbox360Mappings) {
+    const gameId = links.get(`igdb:${igdbId}`)?.game_id;
+    const key = `xbox:${productId}`;
+    if (gameId && !links.has(key) && legacyIds.every((id) => links.get(`xbox:${id}`)?.game_id === gameId)) {
+      changes.links.set(key, { provider: "xbox", external_id: productId, game_id: gameId, store_game_id: null });
+    }
+  }
+  if (changes.links.size > 0) await writeChanges(db, changes, { guard });
+}
+
 function sameMetadata(current: IgdbGame["metadata"] | null | undefined, incoming: IgdbGame["metadata"]): boolean {
   const keys = Object.keys(incoming) as (keyof IgdbGame["metadata"])[];
   return current != null && Object.keys(current).length === keys.length
@@ -226,6 +244,7 @@ export async function importIgdbGames(
 
     // Release removed IGDB claims before processing new claims on the same page.
     const desired = new Set(row.external_ids.map(externalKey));
+    retainXbox360Mappings(row, desired);
     for (const old of previousByGame.get(gameId) ?? []) {
       const key = externalKey(old);
       if (desired.has(key)) continue;
