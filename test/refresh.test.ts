@@ -1151,7 +1151,9 @@ describe("listing snapshot", () => {
 
 describe("read path", () => {
   it("serves current prices with freshness, lows and provenance", async () => {
-    const response = await priceGet("/v1/prices/steam/620?region=us");
+    // The fixture is confirmed at t0; read inside its 72-hour freshness window.
+    vi.useFakeTimers({ toFake: ["Date"], now: t0 + HOUR_MS });
+    const response = await priceGet("/v1/prices/steam/620?region=us").finally(() => vi.useRealTimers());
     expect(response.status).toBe(200);
     const body = await response.json<{ prices: Record<string, unknown>[] }>();
     expect(body.prices).toHaveLength(1);
