@@ -785,6 +785,10 @@ export async function refreshBucket(
     await recordBlock(db, adapter.store, signal, fetchedAt);
     return { ...outcome, result: "blocked" };
   }
+  if (validOpeningPrice && rejected.length > 0) {
+    // Below the normal parse rate: the runbook records the rejected app-market as a source failure.
+    console.warn({ event: "steam_sale_opening_partial", region: region.code, rejected });
+  }
   if (rejected.length > 0) {
     console.warn({
       event: "price_rejected",

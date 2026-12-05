@@ -170,8 +170,10 @@ async function scheduleSteamOpening(
   env: WorkerEnv, adapter: StoreAdapter, manifest: ProductManifest | null, backingOff: boolean,
 ): Promise<number> {
   const log = { event: "steam_sale_opening_dispatch", scheduledAt: STEAM_OPENING_SLOT };
-  if (backingOff || !manifest || !await canaryGateOpen(env.DB, adapter)) {
-    console.warn({ ...log, result: backingOff ? "backoff" : !manifest ? "manifest_missing" : "canary_gate_closed" });
+  // Queued even during back-off: the consumer waits for the back-off to end if that still meets
+  // the deadline, and otherwise records the opening as skipped.
+  if (!manifest || !await canaryGateOpen(env.DB, adapter)) {
+    console.warn({ ...log, result: !manifest ? "manifest_missing" : "canary_gate_closed" });
     return 0;
   }
   const productIds = STEAM_OPENING_APP_IDS.filter((id) => manifest.productIds.includes(id));
@@ -191,7 +193,7 @@ async function scheduleSteamOpening(
     await releaseLeases(env.DB, [lease]);
     throw error;
   }
-  console.log({ ...log, result: "queued", productIds, untracked, markets: STEAM_OPENING_MARKETS,
+  console.log({ ...log, result: "queued", backingOff, productIds, untracked, markets: STEAM_OPENING_MARKETS,
     appMarketChecks: productIds.length * messages.length });
   return messages.length;
 }

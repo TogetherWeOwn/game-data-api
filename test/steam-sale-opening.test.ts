@@ -58,12 +58,24 @@ it("adds just four tracked app-market checks at 18:07 UTC even when the cron is 
   expect(normal.flatMap(({ productIds }) => productIds)).not.toEqual(expect.arrayContaining(appIds));
 });
 
-it("honors scheduler back-off and a closed canary, releases a failed queue lease, and uses tracked IDs only", async () => {
+it("queues through a back-off for the consumer to wait out, honors a closed canary, releases a failed queue lease, and uses tracked IDs only", async () => {
   const { scheduledEnv, sent } = captureQueue();
+  // A normal Steam job blocked one millisecond before the slot: normal sweeps pause, the opening still queues.
   await recordBlock(env.DB, "steam", "fixture back-off", slot - 1);
   await runScheduler(scheduledEnv, slot);
-  expect(sent).toEqual([]);
-  await env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'").run();
+  expect(sent).toEqual([message("us"), message("gb")]);
+  const fetcher = vi.fn<Fetcher>();
+  const waiting = await consume(message("us"), fetcher);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(waiting.ack).not.toHaveBeenCalled();
+  const { delaySeconds } = waiting.retry.mock.calls[0][0] as { delaySeconds: number };
+  expect(delaySeconds).toBeGreaterThanOrEqual(15 * 60 - 1);
+  expect(delaySeconds).toBeLessThanOrEqual(15 * 60 + 30);
+  sent.length = 0;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'"),
+    env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(`steam-sale-opening:${slot}`),
+  ]);
   await env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'steam'").run();
   await runScheduler(scheduledEnv, slot);
   expect(sent).toEqual([]);
@@ -118,6 +130,7 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
     await started.promise;
     try {
       vi.setSystemTime(slot);
+      const warn = vi.spyOn(console, "warn");
       const { ack, retry } = await consume(message("us"), async (url) => {
         const request = new URL(url);
         expect(request.origin).toBe("https://store.steampowered.com");
@@ -127,6 +140,9 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
       });
       expect(ack).toHaveBeenCalledOnce();
       expect(retry).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith({ event: "steam_sale_opening_partial", region: "us",
+        rejected: [{ productId: portal, reason: "missing" }] });
+      warn.mockRestore();
     } finally {
       resume.resolve();
       expect((await normal).changes).toBe(0);
@@ -166,7 +182,8 @@ it("preserves good confirmations on a partial response, retries transient HTTP e
 it("keeps consumer guards on for opening jobs and leaves a completely failed Steam response blocked", async () => {
   const fetcher = vi.fn<Fetcher>(async () => Response.json({}));
   const malformed = await consume(message("us", [...appIds, "730"]), fetcher);
-  expect(malformed.retry).toHaveBeenCalledOnce();
+  expect(malformed.ack).toHaveBeenCalledOnce();
+  expect(malformed.retry).not.toHaveBeenCalled();
   expect(fetcher).not.toHaveBeenCalled();
   await env.DB.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'steam'").run();
   await consume(message("us"), fetcher);
@@ -193,4 +210,14 @@ it("only schedules an opening retry that can finish before 18:30 UTC", () => {
   expect(steamOpeningRetryDelay(null, slot, 5_000)).toBe(5);
   expect(steamOpeningRetryDelay(STEAM_OPENING_DEADLINE - 3 * 60_000, slot, 1)).toBeNull();
   expect(steamOpeningRetryDelay(null, STEAM_OPENING_DEADLINE, 0)).toBeNull();
+});
+
+it("still blocks an opening read with no priced app, even when one entry parses as unavailable", async () => {
+  const fetcher = vi.fn<Fetcher>(async () => Response.json({ [appIds[0]]: { success: false } }));
+  const { ack } = await consume(message("us"), fetcher);
+  expect(fetcher).toHaveBeenCalledOnce();
+  const health = await env.DB.prepare("SELECT state, last_signal FROM store_health WHERE store = 'steam'").first();
+  expect(health).toEqual({ state: "blocked", last_signal: "parse_rate_1_of_2" });
+  // The 15-minute back-off ends by 18:22, so the job retries rather than acking.
+  expect(ack).not.toHaveBeenCalled();
 });

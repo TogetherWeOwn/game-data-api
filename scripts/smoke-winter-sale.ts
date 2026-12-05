@@ -11,6 +11,8 @@ const event = {
 const cohortProductIds = [productId, "620"];
 const cohortSlot = Date.parse(event.startsAt) + 7 * 60_000;
 const cohortDeadline = Date.parse(event.startsAt) + 30 * 60_000;
+// After the next hourly Steam read (19:07), a passing opening check would read as outside the slot.
+const cohortLatestRun = Date.parse(event.startsAt) + 60 * 60_000;
 const markets = { us: "USD", gb: "GBP" } as const;
 
 type Market = keyof typeof markets;
@@ -173,6 +175,11 @@ async function main() {
     console.error("Usage: node scripts/smoke-winter-sale.ts <production|staging> <pre-opening|opening|opening-cohort>");
     return 2;
   }
+  if (mode === "opening-cohort" && environment !== "production") {
+    // Staging never queues the opening read, so its cohort check could only fail.
+    console.error("opening-cohort runs against production only.");
+    return 2;
+  }
   const free = process.env.GDA_SMOKE_FREE_KEY;
   const starter = process.env.GDA_SMOKE_STARTER_KEY;
   const prefix = environment === "production" ? "gda_live_" : "gda_test_";
@@ -181,8 +188,11 @@ async function main() {
     return 2;
   }
   const startedAt = new Date().toISOString();
-  if (mode === "opening-cohort" ? Date.parse(startedAt) < cohortSlot : (mode === "pre-opening") !== (startedAt < event.startsAt)) {
-    console.error(`Choose the mode for the current UTC time. Winter Sale starts at ${event.startsAt}.`);
+  const cohortWindow = Date.parse(startedAt) >= cohortSlot && Date.parse(startedAt) < cohortLatestRun;
+  if (mode === "opening-cohort" ? !cohortWindow : (mode === "pre-opening") !== (startedAt < event.startsAt)) {
+    console.error(mode === "opening-cohort"
+      ? "Run opening-cohort between 18:07 and 19:00 UTC on the opening day."
+      : `Choose the mode for the current UTC time. Winter Sale starts at ${event.startsAt}.`);
     return 2;
   }
   const send: Send = (path, key) => fetch(origins[environment] + path, {

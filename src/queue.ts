@@ -11,7 +11,7 @@ import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, storeHealthQuery, type StoreHealth } from "./prices/health";
-import { isSteamOpeningRefresh, steamOpeningRetryDelay } from "./prices/heat";
+import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamOpeningRetryDelay } from "./prices/heat";
 import {
   canaryGateOpen, canaryStateQuery, defaultEntryFetcher, refreshListingEntry, runCanary,
   type CanaryState, type EntryAuthorizer, type EntryFetcher, type ListingOutcome,
@@ -157,6 +157,11 @@ const HANDLERS: Record<string, Handler> = {
     if (!(await canaryGateOpen(env.DB, adapter))) {
       return { result: "skipped_canary_gate" };
     }
+    if (body.store === "steam" && body.bucket === STEAM_OPENING_BUCKET && !isSteamOpeningRefresh(body)) {
+      // Can never succeed, so acknowledge it instead of retrying.
+      console.error({ event: "steam_sale_opening_invalid" });
+      return { result: "invalid_opening" };
+    }
     const outcome = await refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true, recordDay: deps.recordDay });
     if (isSteamOpeningRefresh(body) && (outcome.result === "blocked" || outcome.result === "skipped_backoff")) {
       // The block is already recorded. Try once more after the back-off if that can still confirm the
@@ -201,7 +206,6 @@ const HANDLERS: Record<string, Handler> = {
 };
 
 const RETRY_DELAY_SECONDS = 120;
-
 const MAX_PENDING_PSN_DETAILS = 6;
 const UNCHANGED_PRICE_LOG_RATE = 0.1;
 
