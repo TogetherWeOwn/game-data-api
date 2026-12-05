@@ -66,6 +66,11 @@ function platformSource(row: Evidence) {
   return { name: storeName(row.store), url: source_url };
 }
 
+function marketSource(row: Evidence) {
+  const adapter = row.store === "steam" ? steamAdapter : xboxAdapter;
+  return { name: storeName(row.store), url: adapter.productUrl(row.product_id, row.market) };
+}
+
 async function platforms(c: RouteContext): Promise<Response> {
   const game = await getGame(c);
   const mappings = game.listings.filter(({ store, productId }) => adapterFor(store)?.productIdPattern.test(productId));
@@ -73,28 +78,32 @@ async function platforms(c: RouteContext): Promise<Response> {
   const [platforms, observed] = await c.db.batch([
     evidence(c, ids, { store: null, market: null, platform: null }),
     c.db.prepare(`
-      SELECT mapping.value ->> '$.store' AS store, mapping.value ->> '$.productId' AS product_id, slug.slug
-      FROM json_each(?1) AS mapping
-      LEFT JOIN store_product_slug AS slug
-        ON slug.store = mapping.value ->> '$.store' AND slug.product_id = mapping.value ->> '$.productId'
-      WHERE EXISTS (
-        SELECT 1 FROM price_current AS p
-        WHERE p.store = mapping.value ->> '$.store' AND p.product_id = mapping.value ->> '$.productId'
+      SELECT listing.store, listing.product_id, slug.slug, (
+        SELECT p.region FROM price_current AS p
+        WHERE p.store = listing.store AND p.product_id = listing.product_id
           AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape') AND p.status != 'unavailable'
-      )
+        ORDER BY p.changed_at DESC, p.region LIMIT 1
+      ) AS region
+      FROM (SELECT value ->> '$.store' AS store, value ->> '$.productId' AS product_id FROM json_each(?1)) AS listing
+      LEFT JOIN store_product_slug AS slug ON slug.store = listing.store AND slug.product_id = listing.product_id
     `).bind(ids),
   ]);
   const rows = platforms.results as unknown as Evidence[];
-  const storeListings = observed.results as unknown as { store: string; product_id: string; slug: string | null }[];
+  const storeListings = observed.results as unknown as {
+    store: string; product_id: string; slug: string | null; region: string | null;
+  }[];
   const distinct = new Map(rows.map((row) => [`${row.store}/${row.product_id}/${row.platform}`, row]));
-  const stores = new Map(storeListings.map(({ store, product_id, slug }) => {
-    const adapter = adapterFor(store)!;
-    return [`${store}/${product_id}`, {
-      store, product_id, source: { name: storeName(store), url: adapter.productUrl(product_id, adapter.regions[0].code, slug) },
-    }];
-  }));
-  for (const row of rows) {
-    stores.set(`${row.store}/${row.product_id}`, { store: row.store, product_id: row.product_id, source: platformSource(row) });
+  const stores = new Map<string, { store: string; product_id: string; source: ReturnType<typeof marketSource> }>();
+  for (const { store, product_id, slug, region } of storeListings) {
+    const adapter = adapterFor(store);
+    if (!region || !adapter?.regions.some(({ code }) => code === region)) continue;
+    stores.set(`${store}/${product_id}`, {
+      store, product_id, source: { name: storeName(store), url: adapter.productUrl(product_id, region, slug) },
+    });
+  }
+  for (const row of [...rows].sort((a, b) => b.checked_at - a.checked_at)) {
+    const key = `${row.store}/${row.product_id}`;
+    if (!stores.has(key)) stores.set(key, { store: row.store, product_id: row.product_id, source: marketSource(row) });
   }
   return json({ data: {
     game_id: game.id,
@@ -116,8 +125,8 @@ function scopedValue<T extends string>(url: URL, name: string, values: readonly 
 
 function status(row: Evidence, observed: ReturnType<typeof priceObservation>, now: number) {
   if (row.observation === "delisted") {
-    // A later product observation can cast doubt on removal without identifying a re-listed platform.
-    return observed && observed.status !== "not_sold" && Date.parse(observed.last_observed_at) > row.checked_at
+    // A newer confirmed price contradicts removal without identifying a re-listed platform.
+    return observed?.status === "available" && Date.parse(observed.last_observed_at) > row.checked_at
       ? "unknown" : "delisted";
   }
   if (row.observation === "upcoming") {
@@ -130,8 +139,7 @@ function status(row: Evidence, observed: ReturnType<typeof priceObservation>, no
 }
 
 function availabilityView(row: Evidence, price: ProductPrice | undefined, now: number) {
-  const adapter = row.store === "steam" ? steamAdapter : xboxAdapter;
-  const source = { name: storeName(row.store), url: adapter.productUrl(row.product_id, row.market) };
+  const source = marketSource(row);
   const dateSource = row.announcement_gid === null ? { kind: "store", ...source } : {
     kind: "publisher_announcement",
     name: row.announcement_publisher,

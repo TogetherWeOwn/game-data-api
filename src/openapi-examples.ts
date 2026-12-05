@@ -257,7 +257,7 @@ const examples: Record<string, Example> = {
   "GET /v1/games/{id}/platforms": {
     operationId: "getGamePlatforms", params: { id }, errors: [badGame, noGame],
     response: { data: { game_id: id, stores: [{
-      store: "steam", product_id: "1091500", source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/" },
+      store: "steam", product_id: "1091500", source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" },
     }], platforms: [{
       product: { store: "steam", namespace: "app", id: "1091500" },
       platform: "windows", source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/" },
@@ -278,6 +278,7 @@ const examples: Record<string, Example> = {
   "POST /v1/games/availability": {
     operationId: "batchGameAvailability", body: { ids: [id], market: region },
     errors: [["invalid_region", "market must be one supported store region"], ["ids_required", "ids must be an array of catalog game IDs"],
+      ["too_many_offers", "These games have more than 3000 store offers in us; split the lookup"],
       badJson, tooLarge, ["entitlement_required", "This route needs the 'regional_availability' entitlement on your plan", "/docs#data"]],
     response: { market: region, items: [{ id, game_id: id, availability: [{
       store, product_id: productId, status: "available", last_observed_at: at, source: { name: "Steam", url: `${storeUrl}?cc=${region}` },

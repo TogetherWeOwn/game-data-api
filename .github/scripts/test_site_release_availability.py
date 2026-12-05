@@ -133,6 +133,8 @@ def main(key, url):
     require(all(set(row) == {"product", "market", "platform", "status", "checked_at", "source", "release", "purchase"}
                 for row in rows.values()), "Release views contain extra output fields")
     require(rows["steam", "ca", "windows"]["purchase"]["status"] == "not_sold", "Missing delisted purchase state")
+    require(rows["xbox", "gb", "xbox-one"]["purchase"]["status"] == "not_sold",
+            "An inconclusive Xbox response must preserve a delisting")
     require(rows["steam", "jp", "windows"]["purchase"]["status"] == "unknown", "Stale price must be unknown")
     require(not re.search(r"IGDB-only|1234567890|[Pp]ress|co123|sc123|raw/", json.dumps(data)),
             "Non-store source material appeared in the paid projection")

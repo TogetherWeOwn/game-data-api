@@ -12,7 +12,7 @@ Send `{"ids":["<catalog game ID>"],"market":"us"}` to the batch route. Each item
 
 For a specific market and platform, pass `?store=steam&market=jp&platform=windows`. The current platform codes are `windows`, `macos`, `linux`, `xbox-one` and `xbox-series`. Market codes match the prices API's case-sensitive region codes. A game with no matching storefront evidence returns `coverage: "unknown"` and an empty list. When there is store evidence, `coverage` is `observed` even if an individual status is unknown.
 
-Platform and store discovery include historical listings. Check regional availability for purchase status. The `regionalAvailability` field in `GET /v1/plans` shows which plans can access this detail.
+Discovery includes historical platform evidence and store products whose latest price observation in at least one market records a listing. Check regional availability for purchase status. The `regionalAvailability` field in `GET /v1/plans` shows which plans can access this detail.
 
 The batch rows and each platform row's `purchase` object report a purchase state, `last_observed_at` and the store name and URL in `source`.
 
@@ -26,7 +26,7 @@ The batch rows and each platform row's `purchase` object report a purchase state
 | --- | --- |
 | `available` | The store listed this product for this platform within the past 30 days and its exact market has a fresh, directly observed price. A confirmed zero price counts. |
 | `upcoming` | A storefront explicitly showed the product as upcoming within the past 72 hours. An exact release time supplied by the store ends the upcoming status when it passes. |
-| `delisted` | The storefront explicitly recorded removal. A newer product observation can make this unknown until there is fresh platform-specific evidence. |
+| `delisted` | The storefront explicitly recorded removal. A newer confirmed price makes this unknown until there is fresh platform-specific evidence. |
 | `unknown` | The evidence is inconclusive, including missing or stale prices and expired platform observations. |
 
 `checked_at` records when the storefront observation was made. `release` can contain a calendar `date` or an exact `time`, each with its own source. A date-only observation has no implied time of day. A time includes the source's UTC offset, and separate markets can have different dates. A reviewed official publisher announcement can supply a date for the exact product, market and platform. Its announcement is linked as the source of that date. Store observations determine status, and product relationships leave availability attached to the original product.

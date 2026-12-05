@@ -30,6 +30,7 @@ const steamSource = (market: string) => ({
 const xboxSource = {
   name: "Microsoft Store", url: "https://www.xbox.com/en-US/games/store/_/ABC123456789",
 };
+const xboxGbSource = { ...xboxSource, url: "https://www.xbox.com/en-GB/games/store/_/ABC123456789" };
 const checked_at = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/);
 const post = (body: object, key?: string) => ({
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), key,
@@ -49,7 +50,7 @@ it("gates the paid projection and limits Free discovery to products, platforms a
   expect(discovery.headers.has("RateLimit-Limit")).toBe(true);
   expect(await discovery.json()).toEqual({ data: { game_id: id, stores: [
     { store: "gog", product_id: "999901", source: { name: "GOG", url: "https://www.gog.com/en/game/availability_fixture" } },
-    { store: "steam", product_id: steam.id, source: { name: "Steam", url: "https://store.steampowered.com/app/409810001/" } },
+    { store: "steam", product_id: steam.id, source: steamSource("gb") },
     { store: "xbox", product_id: xbox.id, source: xboxSource },
   ], platforms: [
     { product: steam, platform: "windows", source: { name: "Steam", url: "https://store.steampowered.com/app/409810001/" } },
@@ -57,6 +58,11 @@ it("gates the paid projection and limits Free discovery to products, platforms a
     { product: xbox, platform: "xbox-one", source: xboxSource },
     { product: xbox, platform: "xbox-series", source: xboxSource },
   ] } });
+  const editionDiscovery = await call(`/v1/games/${edition}/platforms`, { key: free });
+  expect(await editionDiscovery.json()).toMatchObject({ data: { stores: expect.arrayContaining([{
+    store: "xbox", product_id: "ABC123456790",
+    source: { name: "Microsoft Store", url: "https://www.xbox.com/en-GB/games/store/_/ABC123456790" },
+  }]) } });
 });
 
 it("projects only attributed facts, including precision, offsets and different regional dates", async () => {
@@ -86,6 +92,7 @@ it("projects only attributed facts, including precision, offsets and different r
         } } },
       { product: steam, market: "us", platform: "windows", status: "available", checked_at, source: steamSource("us"),
         release: { date: "2026-10-28", source: { kind: "store", ...steamSource("us") } } },
+      { product: xbox, market: "gb", platform: "xbox-one", status: "delisted", checked_at, source: xboxGbSource, release: null },
       { product: xbox, market: "us", platform: "xbox-one", status: "unknown", checked_at, source: xboxSource, release: null },
       { product: xbox, market: "us", platform: "xbox-series", status: "available", checked_at, source: xboxSource, release: null },
     ],
@@ -98,6 +105,10 @@ it("projects only attributed facts, including precision, offsets and different r
   });
   expect(rows.find(({ market }) => market === "de")?.purchase).toEqual({
     status: "not_sold", last_observed_at: checked_at, source: steamSource("de"),
+  });
+  const xboxDelisting = rows.find(({ product, market }) => (product as { store: string }).store === "xbox" && market === "gb");
+  expect(xboxDelisting?.purchase).toEqual({
+    status: "not_sold", last_observed_at: xboxDelisting?.checked_at, source: xboxGbSource,
   });
 });
 

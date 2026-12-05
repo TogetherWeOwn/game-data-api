@@ -14,7 +14,8 @@ INSERT INTO game_external_ids (provider, external_id, game_id) VALUES
   ('xbox', 'ABC123456789', 'b8a60000-1000-4000-8000-000000000001'),
   ('gog', '999901', 'b8a60000-1000-4000-8000-000000000001'),
   ('igdb', '9999', 'b8a60000-1000-4000-8000-000000000002'),
-  ('steam', '409810002', 'b8a60000-1000-4000-8000-000000000004');
+  ('steam', '409810002', 'b8a60000-1000-4000-8000-000000000004'),
+  ('xbox', 'ABC123456790', 'b8a60000-1000-4000-8000-000000000004');
 
 INSERT INTO store_product_slug (store, product_id, slug, observed_at)
 VALUES ('gog', '999901', 'availability_fixture', unixepoch() * 1000);
@@ -32,6 +33,7 @@ WITH fixture(store, namespace, product_id, market, platform, observation, age, r
     ('steam', 'app', '409810001', 'br', 'windows', 'listed', 0, NULL, NULL, NULL),
     ('steam', 'app', '409810002', 'us', 'windows', 'upcoming', 345600, NULL, NULL, NULL),
     ('steam', 'app', '409810003', 'us', 'windows', 'listed', 0, NULL, NULL, NULL),
+    ('xbox', 'product', 'ABC123456789', 'gb', 'xbox-one', 'delisted', 60, NULL, NULL, NULL),
     ('xbox', 'product', 'ABC123456789', 'us', 'xbox-one', 'delisted', 60, NULL, NULL, NULL),
     ('xbox', 'product', 'ABC123456789', 'us', 'xbox-series', 'listed', 0, NULL, NULL, NULL)
 )
@@ -46,13 +48,15 @@ WITH fixture(store, product_id, region, amount, age, route, sellable) AS (
     ('steam', '409810001', 'gb', 500, 0, 'store_api', 1),
     ('steam', '409810003', 'us', 500, 0, 'store_api', 1),
     ('xbox', 'ABC123456789', 'us', 700, 0, 'store_api', 1),
+    ('xbox', 'ABC123456790', 'gb', 900, 0, 'store_api', 1),
     ('gog', '999901', 'us', 700, 0, 'store_api', 1),
     ('steam', '409810001', 'jp', 500, 300000, 'store_api', 1)
 )
 INSERT INTO price_current
   (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent, state_key, changed_at,
     source_route, fetch_step, api_sellable, source_ref, first_seen_at)
-SELECT store, product_id, region, 'priced', 'USD', amount, amount, 0, 'fixture', (unixepoch() - age) * 1000,
+SELECT store, product_id, region, 'priced', CASE region WHEN 'gb' THEN 'GBP' WHEN 'jp' THEN 'JPY' ELSE 'USD' END,
+  amount, amount, 0, 'fixture', (unixepoch() - age) * 1000,
   route, 'direct', sellable, 'raw/publisher-body-and-press-media', (unixepoch() - age) * 1000 FROM fixture;
 
 INSERT INTO price_current
