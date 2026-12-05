@@ -9,6 +9,8 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
+          // `STEAM_OPENING_REPLAY=on npx vitest run test/steam-opening-replay.test.ts` runs the opening-day budget replay.
+          STEAM_OPENING_REPLAY: process.env.STEAM_OPENING_REPLAY ?? "off",
           SALE_CALENDAR: "on",
           // Tests authenticate as admin with the literal token "test-admin-token".
           ADMIN_TOKEN_SHA256: createHash("sha256").update("test-admin-token").digest("hex"),

@@ -6,8 +6,8 @@ import type { PriceRefreshMessage } from "./types";
 export const STEAM_DAILY_HOURS = 24;
 const HOT_HOURS = 4;
 const WARM_HOURS = 12;
-const HOT_PRODUCTS = 500;
-const WARM_PRODUCTS = 5_000;
+export const HOT_PRODUCTS = 500;
+export const WARM_PRODUCTS = 5_000;
 const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
 // Spread the extra reads over two independent queue jobs per region and hour. These bucket IDs
 // follow the legacy range, so old messages and confirmations still use their original keys.
@@ -49,11 +49,35 @@ export function steamCheckKeys(productId: string): string[] {
     keys.push(bucketCheckKey(extraBucket(productId, (bucket + offset) % STEAM_DAILY_HOURS)));
   }
   if (STEAM_OPENING_APP_IDS.includes(productId)) keys.push(bucketCheckKey(STEAM_OPENING_BUCKET));
+  keys.push(bucketCheckKey(openingHotBucket(productId)), bucketCheckKey(openingWarmBucket(productId)));
   return keys;
 }
 
+// Sale opening reads (src/prices/opening.ts) use their own range after the HOT/WARM extras and the
+// example opening check (STEAM_OPENING_BUCKET). HOT apps go in the first slot after a confirmed
+// store-wide start, WARM apps in one of the next five. A second hash keeps shards even.
+export const OPENING_WARM_SLOTS = 5;
+export const OPENING_HOT_SHARDS = 8;
+export const OPENING_WARM_SHARDS = 12;
+export const OPENING_FIRST_BUCKET = STEAM_OPENING_BUCKET + 1;
+export const OPENING_BUCKETS = OPENING_HOT_SHARDS + OPENING_WARM_SLOTS * OPENING_WARM_SHARDS;
+
+/** 0 to OPENING_WARM_SLOTS - 1: the warm opening slot, counted from the second hour. */
+export function openingWarmSlot(productId: string): number {
+  return bucketOf(productId) % OPENING_WARM_SLOTS;
+}
+
+export function openingHotBucket(productId: string): number {
+  return OPENING_FIRST_BUCKET + bucketOf(`opening:${productId}`) % OPENING_HOT_SHARDS;
+}
+
+export function openingWarmBucket(productId: string): number {
+  return OPENING_FIRST_BUCKET + OPENING_HOT_SHARDS + openingWarmSlot(productId) * OPENING_WARM_SHARDS
+    + bucketOf(`opening:${productId}`) % OPENING_WARM_SHARDS;
+}
+
 /** Popularity within the tracked catalog. Fill gaps in recent player data with Steam's own order. */
-function steamPopularity(productIds: readonly string[], ranked: readonly string[]): Map<string, number> {
+export function steamPopularity(productIds: readonly string[], ranked: readonly string[]): Map<string, number> {
   const tracked = new Set(productIds);
   const order = new Set([...ranked.filter((id) => tracked.has(id)), ...productIds]);
   return new Map([...order].map((id, rank) => [id, rank + 1]));
