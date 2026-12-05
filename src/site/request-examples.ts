@@ -1,6 +1,8 @@
 import { EXAMPLE_GAME_ID } from "../public-api";
 import type { DocOperation } from "./docs";
 
+export const EXAMPLE_USER_AGENT = "my-game-app/1.0";
+
 export function requestExamples({ auth, method, path, operation }: DocOperation, origin: string) {
   if (operation.security?.some((scheme) => "exportSignature" in scheme)) {
     return {
@@ -25,6 +27,18 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
         '    with open("export.ndjson", "wb") as file:',
         "        for chunk in response.iter_content(chunk_size=65536):",
         "            file.write(chunk)",
+      ].join("\n"),
+      pythonStdlib: [
+        "from os import environ",
+        "from shutil import copyfileobj",
+        "from urllib.request import Request, urlopen",
+        "",
+        "request = Request(",
+        '    environ["GDA_EXPORT_URL"],',
+        `    headers={"Authorization": f"Bearer {environ['GDA_KEY']}", "User-Agent": "${EXAMPLE_USER_AGENT}"},`,
+        ")",
+        'with urlopen(request, timeout=60) as response, open("export.ndjson", "wb") as file:',
+        "    copyfileobj(response, file)",
       ].join("\n"),
     };
   }
@@ -92,5 +106,26 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
     "print(response.json())",
   ].filter(Boolean).join("\n");
 
-  return { curl, typescript, python, env };
+  // Cloudflare refuses Python's default "Python-urllib/x.y" User-Agent with 403 error 1010.
+  const stdlibHeaders = [
+    keyed ? "\"Authorization\": f\"Bearer {environ['GDA_KEY']}\"" : "",
+    pythonBody ? '"Content-Type": "application/json"' : "",
+    `"User-Agent": "${EXAMPLE_USER_AGENT}"`,
+  ].filter(Boolean);
+  const pythonStdlib = [
+    "import json",
+    keyed || env ? "from os import environ" : "",
+    dynamicParam ? "from urllib.parse import quote" : "",
+    "from urllib.request import Request, urlopen\n",
+    "request = Request(",
+    `    ${pythonUrl},`,
+    `    headers={${stdlibHeaders.join(", ")}},`,
+    pythonBody ? `    data=json.dumps(${pythonBody}).encode(),` : "",
+    method === "GET" ? "" : `    method="${method}",`,
+    ")",
+    "with urlopen(request, timeout=15) as response:",
+    operation.responses?.["204"] ? "    print(response.status)" : "    print(json.load(response))",
+  ].filter(Boolean).join("\n");
+
+  return { curl, typescript, python, pythonStdlib, env };
 }

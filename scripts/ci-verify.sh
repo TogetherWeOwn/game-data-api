@@ -64,6 +64,21 @@ if [[ "$status" != 200 ]] || ! jq -e '.openapi == "3.1.0" and (.paths | has("/v1
   echo "::error::GET /v1/openapi.json returned $status or an unexpected document"; exit 1
 fi
 require_request_id /v1/openapi.json
+
+# Record which common client User-Agents reach the Worker. The documented examples must;
+# Cloudflare's edge refuses default Python urllib with 403 error 1010 on workers.dev.
+user_agent_status() {
+  curl --silent --show-error --max-time 10 --user-agent "$1" --output /dev/null --write-out '%{http_code}' -- "$base_url/v1/health"
+}
+for agent in "my-game-app/1.0" "python-requests/2.32.3" "node" "curl/8.5.0" "Python-urllib/3.12"; do
+  status="$(user_agent_status "$agent")"
+  echo "User-Agent $agent: HTTP $status"
+  if [[ "$status" != 200 && "$agent" == Python-urllib/* ]]; then
+    echo "::warning::Default Python urllib gets HTTP $status at $base_url; docs tell callers to set a User-Agent"
+  elif [[ "$status" != 200 ]]; then
+    echo "::error::User-Agent $agent got HTTP $status from $base_url/v1/health"; exit 1
+  fi
+done
 status="$(get /v1/account)"
 if [[ "$status" != 401 ]] || ! jq -e '.error.code == "missing_api_key"' "$body" > /dev/null; then
   echo "::error::Unauthenticated GET /v1/account returned $status instead of 401 missing_api_key"; exit 1

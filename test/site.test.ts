@@ -441,7 +441,7 @@ describe("docs page", () => {
     ]);
   });
 
-  it("renders quickstarts in all three languages for every customer OpenAPI operation", async () => {
+  it("renders curl, TypeScript and both Python quickstarts for every customer OpenAPI operation", async () => {
     const response = await get("/docs");
     const body = await response.text();
     expect(body).toContain("<h2 id=\"quick-start\">Quick start</h2>");
@@ -454,6 +454,8 @@ describe("docs page", () => {
       expect(section).toContain("curl --fail-with-body");
       expect(section).toContain("await fetch(");
       expect(section).toContain("response = requests.");
+      expect(section).toContain("urlopen(request, timeout=");
+      expect(section).toContain('&quot;User-Agent&quot;: &quot;my-game-app/1.0&quot;');
       if (section.startsWith(' id="get-v1-charts-chart">')) {
         expect(section).toContain("<code>410</code>");
         expect(section).toContain("Use GET /v1/games/{id}/rank and read data.charts");
@@ -475,6 +477,8 @@ describe("docs page", () => {
     expect(body).toContain('<h3 id="authentication">Authentication</h3>');
     expect(body).toContain('id="error-quota_exceeded"');
     expect(body).toContain('id="error-chart_list_retired"');
+    expect(body).toContain('<h3 id="troubleshooting-1010">');
+    expect(body).toContain('href="#troubleshooting-1010"');
     expect(body).not.toContain('<span class="method">GET</span> /v1/games</h3>');
     expect(body).toContain('<span class="method">GET</span> /v1/prices/{store}/{productId}/history');
     expect(body).toContain('<span class="method">POST</span> /v1/keys/{keyId}/rotate');
