@@ -19,6 +19,8 @@ export interface WorkerEnv {
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;
   PRICE_ALERT_QUEUE?: Queue;
+  /** Enables management and dispatch after the paid-news release gate. */
+  NEWS_WEBHOOKS?: "on";
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */

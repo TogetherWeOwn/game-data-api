@@ -1,4 +1,4 @@
-import { apiErrorDoc } from "./api-errors";
+import { apiErrorDoc, HISTORICAL_LOWS_DENIAL } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
 import { isD1BusyError } from "./d1-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
@@ -674,8 +674,8 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", replicaRead: true, handler: priceHandlers.list },
   { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", replicaRead: true, handler: priceHandlers.product },
   { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", replicaRead: true, handler: priceHandlers.history },
-  { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: productHistoricalLows },
-  { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: gameHistoricalLows },
+  { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", entitlementDenial: HISTORICAL_LOWS_DENIAL, handler: productHistoricalLows },
+  { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", entitlementDenial: HISTORICAL_LOWS_DENIAL, handler: gameHistoricalLows },
 
   {
     method: "GET",

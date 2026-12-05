@@ -4,6 +4,7 @@ import { PLANS, type Plan, type PlanId } from "../plans";
 import { BATCH_IDS_MAX } from "../prices/read";
 import { EXAMPLE_GAME } from "../public-api";
 import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { WINTER_SALE_PATH } from "./winter-sale";
 
 /** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
@@ -143,6 +144,7 @@ export function landingPage(origin: string, options: PricingOptions): Response {
       ${options.selfServe ? html`<a class="button" href="/signup">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
       <a class="button secondary" href="/docs">Read the docs</a>
     </div>
+    <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a></p>
 
     <h2>What you get</h2>
     <div class="grid">
@@ -175,8 +177,8 @@ export function pricingPage(options: PricingOptions, billingAvailable = false, u
     <p><strong>Is the free plan enough to evaluate?</strong> Yes. Try prices, price history, ranks and store ID lookups with ${number.format(PLANS.free.monthlyQuota)} requests a month and no card.</p>
     <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
     <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code> and starting a checkout, so you can always check usage and upgrade.</p>
-    <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>; over the monthly quota it is <code>quota_exceeded</code>. At 80% and at the cap, Free and Starter responses include <code>X-Quota-Upgrade</code>. The <code>quota_exceeded</code> error links to pricing for the next plan. Requests over a limit are refused, never billed.</p>
-    <p><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
+    <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>, and over the monthly quota it is <code>quota_exceeded</code>. Starting at 80% of monthly quota, Free and Starter responses include <code>X-Quota-Upgrade</code>. For those plans, the <code>quota_exceeded</code> error links to pricing for the next plan. Requests over a limit are refused and incur no charge.</p>
+    <p id="upgrade-from-free"><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
     <p><strong>How do I manage my subscription?</strong> ${billingAvailable
       ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. If a Starter-to-Pro upgrade is available for your account, the dashboard offers it when you reach 80% of your monthly quota. <a href="/contact">Contact us</a> for other plan changes or help with billing.`
       : html`<a href="/contact">Contact us</a> to update your payment method, change plans, or cancel your renewal.`}
