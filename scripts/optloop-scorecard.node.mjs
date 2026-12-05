@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -131,13 +131,32 @@ test("withholds missing or inconsistent tagged cohorts independently of other fi
   assert.match(run(exceedsSitewide), /Tagged conversion unavailable \(tagged stages do not reconcile/);
 });
 
-test("a failed scheduled production read keeps the previous private report", () => {
-  const output = join(tmp, "production-report.md");
+function scheduledReport(mode) {
+  const { card, funnel, at } = winterSale();
+  delete card.fixture;
+  delete funnel.fixture;
+  const output = join(tmp, `production-${mode}.md`);
   writeFileSync(output, "Previous report\n", { mode: 0o600 });
   const mockFetch = `
-    globalThis.fetch = async (url, { headers }) => url.endsWith("/funnel")
-      ? new Response(headers.Authorization, { status: 503 })
-      : Response.json({});
+    Date.now = () => Date.parse(${JSON.stringify(at)});
+    const card = ${JSON.stringify(card)};
+    const funnel = ${JSON.stringify(funnel)};
+    const mode = ${JSON.stringify(mode)};
+    let funnelReads = 0;
+    globalThis.fetch = async (url, { headers }) => {
+      if (url.endsWith("/scorecard")) {
+        return Response.json(mode === "malformed" ? { invalid: headers.Authorization } : card);
+      }
+      funnelReads++;
+      if (mode === "unavailable" || (mode === "recovers" && funnelReads === 1)) {
+        return new Response(headers.Authorization, { status: 503 });
+      }
+      const current = structuredClone(funnel);
+      if (mode === "mismatch" || (mode === "recovers" && funnelReads === 2)) {
+        current.saleSignupCohort.data[2].signupAttempts++;
+      }
+      return Response.json(current);
+    };
   `;
   const preload = "data:text/javascript;base64," + Buffer.from(mockFetch).toString("base64");
   const result = spawnSync(process.execPath, ["--import", preload, script,
@@ -145,10 +164,30 @@ test("a failed scheduled production read keeps the previous private report", () 
     encoding: "utf8", timeout: 10_000, env: { GDA_ADMIN_TOKEN: "synthetic-optloop-credential" },
   });
   assert.ifError(result.error);
-  assert.equal(result.status, 1);
-  assert.equal(result.stderr, "Could not read the production funnel aggregate.\n");
   assert.equal(result.stdout, "");
-  assert.equal(readFileSync(output, "utf8"), "Previous report\n");
+  assert.equal(statSync(output).mode & 0o777, 0o600);
+  return { status: result.status, stderr: result.stderr, markdown: readFileSync(output, "utf8") };
+}
+
+test("the scheduled report recovers after a transient failure and a mismatched pair", () => {
+  const { status, stderr, markdown } = scheduledReport("recovers");
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, "");
+  assert.match(markdown, /Daily tagged counts reconcile with the independent operator funnel/);
+  assert.match(markdown, /2026-12-17T18:00:00Z.*partial sale day/);
+});
+
+test("persistent scheduled failures leave the previous private report intact", () => {
+  for (const [mode, reason] of [
+    ["unavailable", "Could not read the production funnel aggregate."],
+    ["malformed", "Could not read the production scorecard aggregate."],
+    ["mismatch", "Could not reconcile the production Optloop aggregates (daily tagged counts disagree with the independent funnel or are invalid)."],
+  ]) {
+    const { status, stderr, markdown } = scheduledReport(mode);
+    assert.equal(status, 1);
+    assert.equal(stderr, `${reason}\n`);
+    assert.equal(markdown, "Previous report\n");
+  }
 });
 
 test("renders confirmed zero counts and zero MRR with undefined rates", () => {
@@ -248,6 +287,7 @@ test("rejects mismatched windows independently", () => {
   ops.week.end = "2026-12-05T01:00:00Z";
   const report = run({ card, ops });
   assert.match(report, /Conversion unavailable \(cohort window mismatch\)/);
+  assert.match(report, /#### Winter Sale signup conversion\n\nTagged conversion unavailable \(sitewide conversion is unavailable\)/);
   assert.match(report, /Coverage unavailable \(window mismatch\)/);
   assert.match(report, /Measurements unavailable \(window mismatch\)/);
   assert.doesNotMatch(report, /\$18\.00|95,000 ms/);

@@ -77,7 +77,7 @@ npx wrangler r2 object delete "$cost_object" --env production --remote
 
 The Winter Sale section reports tagged daily cohorts and a closed-week total. Each rate shows its eligible denominator, and each daily row gives the number of UTC date boundaries since signup. The December 17 cohort combines tagged signups before and after the 18:00 UTC opening. The source counts are daily, so the opening day's six sale hours cannot be isolated. Late activations and first paid conversions update their original signup day while it is in the report window. These milestones count accounts once. Gross list MRR is a separate capture-time snapshot of current subscriptions across all sources. The report dates the latest published cost window and calculates cost coverage only when complete cost attribution covers the report week.
 
-Run the fixture report with the current Optloop base from the handoff directory.
+Run the layout preview with the current Optloop base from the handoff directory. This example supplies only the scorecard, so tagged conversion appears as unavailable. The focused `node --test scripts/optloop-scorecard.node.mjs` fixtures exercise the matching pair of tagged aggregates.
 
 ```sh
 node scripts/optloop-scorecard.mjs \
@@ -90,15 +90,15 @@ node scripts/optloop-scorecard.mjs \
 
 ### Scheduled private production report
 
-On the ops host, install the reviewed renderer and its locked Node dependencies in a dedicated release directory. Run it at 07:50 UTC on Mondays, after the shared 07:30 UTC Optloop job. Keep the output and log in a mode-0700 directory. Load `GDA_ADMIN_TOKEN` from the existing private production operator environment file. The renderer makes two authenticated reads, reconciles the results, and publishes the Markdown atomically with mode 0600. A failed read leaves the last report in place. The scheduled job can use `--measurements` when a separate closed-week operations aggregate is available.
+On the ops host, install the reviewed renderer and its locked Node dependencies in a dedicated release directory. Run it at 07:50 UTC on Mondays, after the shared 07:30 UTC Optloop job. Keep the output and log in a mode-0700 directory. Load `GDA_ADMIN_TOKEN` from the existing private production operator environment file. The renderer reads and reconciles the production aggregates, then publishes the Markdown atomically with mode 0600. It attempts the two reads up to three times with bounded backoff. If the reads or reconciliation still fail, the last published report stays in place. The scheduled job can use `--measurements` when a separate closed-week operations aggregate is available.
 
-Example ops crontab entry with the installed release available at `/home/ubuntu/.local/lib/game-data-api/optloop/current`.
+This example uses the ops host's UTC scheduler timezone and the installed release at `/home/ubuntu/.local/lib/game-data-api/optloop/current`. Check `timedatectl show -p Timezone --value` before installing it and confirm the shared Optloop is scheduled at 07:30 UTC on the same host.
 
 ```cron
 50 7 * * 1 /usr/bin/flock -n /home/ubuntu/.local/state/game-data-api/optloop/production.lock /usr/bin/node --env-file=/home/ubuntu/t3-handoff/secrets/game-data-api/admin-production.env /home/ubuntu/.local/lib/game-data-api/optloop/current/scripts/optloop-scorecard.mjs --report /home/ubuntu/t3-handoff/progress/optloop/REPORT.md --source operator --fetch-production --output /home/ubuntu/.local/state/game-data-api/optloop/REPORT.md >>/home/ubuntu/.local/state/game-data-api/optloop/cron.log 2>&1
 ```
 
-Run the same command with a separate private `--output` path to verify production readback. Confirm the capture time, independent funnel reconciliation, tagged status, MRR target and latest cost window in the private report. A missing tagged aggregate is displayed as unavailable. Two valid, reconciled empty tagged lists confirm zero tagged signups in the closed week. The first scheduled report after opening falls on December 21. Check that the capture date and the shared Optloop report date match that run, and that the December 17 partial-day note appears. To roll back, remove this cron entry or point the release symlink back to the previous verified renderer.
+Run the same command with a separate private `--output` path to verify production readback. Confirm the capture time, independent funnel reconciliation, tagged status, MRR target and latest cost window in the private report. Two valid, reconciled empty tagged lists confirm zero tagged signups in the closed week. A manual render shows a gap for missing tagged aggregates. The first scheduled report after opening falls on December 21. Check that the capture date and the shared Optloop report date match that run, and that the December 17 partial-day note appears. To roll back, remove this cron entry or point the release symlink back to the previous verified renderer.
 
 ### Manual production readback
 
