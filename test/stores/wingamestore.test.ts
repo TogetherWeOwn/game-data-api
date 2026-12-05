@@ -62,7 +62,7 @@ describe("wingamestore listing", () => {
     expect(page2.total).toBeUndefined();
     expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 87)).next).toEqual([]);
     // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
-    expect(() => parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
+    expect(() => parseWingamestoreListing(all, us, wingamestorePageEntry(us, "full", 2))).toThrow("broken_wingamestore:wrong_page");
     // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
     expect(parseWingamestoreListing(asPage(87), us, wingamestorePageEntry(us, "full", 88))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
     // A listing that shrank mid-sweep: an empty later page ends the chain.
@@ -164,7 +164,7 @@ describe("wingamestore classify", () => {
     // product parser rejects and the listing parser refuses.
     expect(classifyWingamestore(response(200, homePage))).toBe("ok");
     expect(parseWingamestoreProduct(homePage, us, detail("99999999")).rejected[0].reason).toBe("no product data on the page");
-    expect(() => parseWingamestoreListing(homePage, us, wingamestorePageEntry(us, "hot", 1))).toThrow("not a listing page");
+    expect(() => parseWingamestoreListing(homePage, us, wingamestorePageEntry(us, "hot", 1))).toThrow("broken_wingamestore:not_listing");
     expect(classifyWingamestore(response(404))).toBe("empty");
     expect(classifyWingamestore(response(302, "", "https://www.wingamestore.com/"))).toBe("blocked");
     expect(classifyWingamestore(response(429))).toBe("blocked");
@@ -222,6 +222,6 @@ describe("wingamestore canary", () => {
     const oversized = all.replace("8626 MATCHING GAMES", "99999 MATCHING GAMES");
     await expect(
       wingamestoreCanary(reader({ "wingamestore:us:hot:p1": specials, "wingamestore:us:full:p1": oversized }), 0),
-    ).rejects.toThrow("page count too large");
+    ).rejects.toThrow("broken_wingamestore:page_count");
   });
 });

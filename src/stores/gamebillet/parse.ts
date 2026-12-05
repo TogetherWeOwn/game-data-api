@@ -86,8 +86,15 @@ export function parseGamebilletPage(html: string, region: Region): ListingParse 
   const total = TOTAL_PAGES.exec(html);
   const starts = [...html.matchAll(CARD_START)].map((match) => match.index);
   // An empty listing has no pager; anything else without one is not a listing page.
-  if (total === null && starts.length > 0) throw new FetchFailure("gamebillet: listing page without a pager", false);
-  if (total === null && !/class="catalog-page/.test(html)) throw new FetchFailure("gamebillet: not a listing page", false);
+  if (total === null && starts.length > 0) throw new FetchFailure("broken_gamebillet:missing_pager", false);
+  if (total === null && !/class="catalog-page/.test(html)) throw new FetchFailure("broken_gamebillet:not_listing", false);
+  if (starts.length > GAMEBILLET_PAGE_SIZE) throw new FetchFailure("broken_gamebillet:oversized_page", false);
+  const page = total === null ? 1 : Number(total[1]);
+  const pages = total === null ? 0 : Number(total[2]);
+  if (pages > GAMEBILLET_MAX_PAGES || (pages === 0 && starts.length > 0)) {
+    throw new FetchFailure("broken_gamebillet:page_count", false);
+  }
+  if (!Number.isSafeInteger(page) || page < 1) throw new FetchFailure("broken_gamebillet:wrong_page", false);
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
@@ -98,7 +105,7 @@ export function parseGamebilletPage(html: string, region: Region): ListingParse 
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   });
-  return { offers, rejected, page: total === null ? 1 : Number(total[1]), pages: total === null ? 0 : Number(total[2]) };
+  return { offers, rejected, page, pages };
 }
 
 /**
@@ -114,11 +121,12 @@ export function parseGamebilletListing(html: string, region: Region, entry: Plan
   const { page: shown, pages, ...parsed } = parseGamebilletPage(html, region);
   // A store that ignored the page number would serve page 1 under every later page's key.
   // Past the last page (the listing shrank mid-sweep) a store may serve its last page: the chain ends.
-  if (shown !== page && page > pages) return { offers: [], rejected: [], next: [], confirmedEmpty: true };
-  if (pages > 0 && shown !== page) throw new FetchFailure(`gamebillet: asked for page ${page}, got ${shown}`, false);
   const entries = parsed.offers.length + parsed.rejected.length;
-  if (entries > GAMEBILLET_PAGE_SIZE) throw new FetchFailure("gamebillet: oversized page", false);
-  if (pages > GAMEBILLET_MAX_PAGES) throw new FetchFailure("gamebillet: page count too large", false);
+  if (page > pages && page > 1 && (shown === pages || entries === 0)) {
+    return { offers: [], rejected: [], next: [], confirmedEmpty: true };
+  }
+  if (shown !== page) throw new FetchFailure("broken_gamebillet:wrong_page", false);
+  if (page > pages && entries > 0) throw new FetchFailure("broken_gamebillet:page_count", false);
   const next = page < pages && entries > 0 ? [gamebilletPageEntry(region, sweep, page + 1)] : [];
   return { ...parsed, ...(page === 1 && { total: pages * GAMEBILLET_PAGE_SIZE }), next };
 }
@@ -148,7 +156,8 @@ export function gamebilletSaleEnd(block: string): number | null {
   const [, month, day, year, hour, minute, second] = match.map(Number);
   const at = Date.UTC(year, month - 1, day, hour, minute, second);
   const check = new Date(at);
-  return check.getUTCMonth() === month - 1 && check.getUTCDate() === day ? at : null;
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day &&
+    check.getUTCHours() === hour && check.getUTCMinutes() === minute && check.getUTCSeconds() === second ? at : null;
 }
 
 /**

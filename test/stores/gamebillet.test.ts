@@ -58,7 +58,7 @@ describe("gamebillet listing", () => {
     expect(page2.total).toBeUndefined();
     expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 361)).next).toEqual([]);
     // A store that ignores the page number: page 1 served for page 2 is never taken for page 2.
-    expect(() => parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 2))).toThrow(/asked for page 2, got 1/);
+    expect(() => parseGamebilletListing(listing, us, gamebilletPageEntry(us, "full", 2))).toThrow("broken_gamebillet:wrong_page");
     // Past the end (the listing shrank mid-sweep), the last page served ends the chain.
     expect(parseGamebilletListing(asPage(361), us, gamebilletPageEntry(us, "full", 362))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
   });
@@ -118,6 +118,14 @@ describe("gamebillet product page", () => {
       rejected: [],
     });
     expect(gamebilletSaleEnd("ConvertUTCTimeToLocalTime('02/30/2026 18:00:00 UTC')")).toBeNull();
+  });
+
+  it.each(["24:00:00", "18:75:00", "18:00:60"])("rejects the out-of-range countdown time %s", (time) => {
+    const invalid = product.replace("12/03/2026 18:00:00 UTC", `12/03/2026 ${time} UTC`);
+    expect(parseGamebilletProduct(invalid, us, hack)).toEqual({
+      offers: [],
+      rejected: [{ productId: "the-world-with-hackgu-last-recode", reason: "countdown without a readable end" }],
+    });
   });
 
   it("reads a product off sale, a sold-out one, and rejects an untimed discount with no regular price", () => {

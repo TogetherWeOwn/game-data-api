@@ -52,9 +52,19 @@ function parseProduct(item: Record<string, unknown>, region: Region): Offer | { 
 /** One catalog page. Throws when the body is not one (an error or challenge page, a changed API). */
 export function parseGamersgatePage(body: string, region: Region): ListingParse & { page: number; pages: number } {
   const page = parseJson(body);
-  if (!isRecord(page) || !Array.isArray(page.catalog) || typeof page.number_of_pages !== "number") {
-    throw new FetchFailure("gamersgate: not a catalog page", false);
+  if (page === undefined) throw new FetchFailure("gamersgate: invalid JSON", false);
+  if (!isRecord(page) || !Array.isArray(page.catalog)) {
+    throw new FetchFailure("broken_gamersgate:not_listing", false);
   }
+  if (page.catalog.length > GAMERSGATE_PAGE_SIZE) throw new FetchFailure("broken_gamersgate:oversized_page", false);
+  const pages = page.number_of_pages;
+  if (typeof pages !== "number" || !Number.isSafeInteger(pages) || pages < 0 || pages > GAMERSGATE_MAX_PAGES ||
+      (pages === 0 && page.catalog.length > 0)) {
+    throw new FetchFailure("broken_gamersgate:page_count", false);
+  }
+  // The API echoes the page it served as a string ("1").
+  const served = typeof page.page_number === "string" || typeof page.page_number === "number" ? Number(page.page_number) : Number.NaN;
+  if (!Number.isSafeInteger(served) || served < 1) throw new FetchFailure("broken_gamersgate:wrong_page", false);
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
@@ -65,14 +75,7 @@ export function parseGamersgatePage(body: string, region: Region): ListingParse 
     if ("reason" in parsed) rejected.push(parsed);
     else offers.push(parsed);
   }
-  if (page.catalog.length > GAMERSGATE_PAGE_SIZE) throw new FetchFailure("gamersgate: oversized page", false);
-  if (!Number.isSafeInteger(page.number_of_pages) || page.number_of_pages < 0 || page.number_of_pages > GAMERSGATE_MAX_PAGES) {
-    throw new FetchFailure("gamersgate: page count out of range", false);
-  }
-  // The API echoes the page it served as a string ("1").
-  const served = typeof page.page_number === "string" || typeof page.page_number === "number" ? Number(page.page_number) : Number.NaN;
-  if (!Number.isSafeInteger(served) || served < 1) throw new FetchFailure("gamersgate: no page number", false);
-  return { offers, rejected, page: served, pages: page.number_of_pages };
+  return { offers, rejected, page: served, pages };
 }
 
 /**
@@ -87,10 +90,11 @@ export function parseGamersgateListing(body: string, region: Region, entry: Plan
   const entries = parsed.offers.length + parsed.rejected.length;
   // An API that ignored the page number would serve page 1 under every later page's key.
   // Past the last page (the listing shrank mid-sweep) a store may serve its last page: the chain ends.
-  if (page > pages && (served !== page || (page > 1 && entries === 0))) {
+  if (page > pages && page > 1 && (served === pages || entries === 0)) {
     return { offers: [], rejected: [], next: [], confirmedEmpty: true };
   }
-  if (served !== page) throw new FetchFailure(`gamersgate: asked for page ${page}, got ${served}`, false);
+  if (served !== page) throw new FetchFailure("broken_gamersgate:wrong_page", false);
+  if (page > pages && entries > 0) throw new FetchFailure("broken_gamersgate:page_count", false);
   const next = page < pages && entries > 0 ? [gamersgatePageEntry(region, sweep, page + 1)] : [];
   // Page 1 reports a total, so an empty first page of a non-empty catalog is a block signal. A later
   // page reports none: the catalog can shrink by a page while a sweep reads it.

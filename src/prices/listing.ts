@@ -7,7 +7,7 @@ import { GOG_PILOT_DAY_MS, gogPilotCanaryReceipt, gogPilotWarmupDay } from "../s
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet } from "./conditional";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
-import { followupClaimStatements } from "./followups";
+import { followupClaimStatements, settleFollowup } from "./followups";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery, type StoreHealth } from "./health";
 import { acquireLease } from "./lease";
 import {
@@ -186,6 +186,10 @@ export async function refreshListingEntry(
     }
     if (error.signal.startsWith(BROKEN)) {
       // A retry cannot fix a changed store response; it needs an adapter fix. Ack and alert.
+      if (adapter.fetchStep === "home_proxy" && message.kind === "price.listing") {
+        // Consuming the ticket alone would let the next poll issue a new ticket after expiry.
+        await settleFollowup(db, adapter.store, message, at).run();
+      }
       console.error({ event: "price_listing_broken", store: adapter.store, region: region.code, key: entry.key, signal: error.signal });
       return { ...outcome, result: "broken" };
     }
