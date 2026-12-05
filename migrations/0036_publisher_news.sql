@@ -360,4 +360,4 @@ BEGIN
     WHERE source = NEW.source AND source_url = NEW.source_url);
 END;
 
-INSERT INTO schema_version (version) VALUES (35);
+INSERT INTO schema_version (version) VALUES (36);

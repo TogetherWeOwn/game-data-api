@@ -2,6 +2,7 @@ import { version } from "../package.json";
 import { priceAlertOpenApiPaths, priceAlertWebhooks } from "./alerts/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
+import { subscriptionOpenApiPaths } from "./subscriptions/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
 import { gameNewsOperation, gameNewsResponse } from "./news/openapi";
@@ -474,6 +475,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = true) {
       "/assets/dashboard.js": { get: { summary: "Dashboard script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
+      ...subscriptionOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
@@ -517,6 +519,12 @@ export function openApiDocument(publicStatus = true, newsPaidRead = true) {
             version: { type: "string" }, commit: { type: "string" }, d1Reachable: { const: true },
             battlenetIngestEnabled: { type: "boolean", description: "Whether the Battle.net collector can submit signed ingest requests." },
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
+            subscriptions: { type: "object", additionalProperties: {
+              type: "object", required: ["status", "last_verified"], properties: {
+                status: { enum: ["pending", "ready", "pending_confirmation", "incomplete"] },
+                last_verified: { type: ["string", "null"], format: "date-time" },
+              },
+            } },
             prices: { type: "object", additionalProperties: true }, billing: { type: "object", additionalProperties: true },
           },
         }) }, "503": { ...databaseBusy, description: "Unhealthy, or the database is temporarily busy. Honor `Retry-After` when supplied." } } },
