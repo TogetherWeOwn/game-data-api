@@ -21,11 +21,11 @@ let cached: { at: number; value: Awaited<ReturnType<typeof priceHealth>> } | nul
  * priceHealth reused by every request of this isolate for PRICE_HEALTH_TTL_MS. Only a resolved
  * summary is kept: a Worker must not await another request's I/O, so concurrent misses each read.
  */
-export async function cachedPriceHealth(env: Pick<WorkerEnv, "DB" | "DATA">, now: number) {
+export async function cachedPriceHealth(env: Pick<WorkerEnv, "DB" | "DATA" | "GOG_US_HOT_PILOT_DAY">, now: number) {
   if (cached !== null && now >= cached.at && now - cached.at < PRICE_HEALTH_TTL_MS) {
     return cached.value;
   }
-  const value = await loadPriceHealth(env.DB, now, readPriceSnapshot(env.DATA, now));
+  const value = await loadPriceHealth(env.DB, now, readPriceSnapshot(env.DATA, now), env.GOG_US_HOT_PILOT_DAY);
   cached = { at: now, value };
   return value;
 }
@@ -106,15 +106,15 @@ async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnap
 }
 
 /** The operator view can compute price freshness on demand. */
-export function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
-  return loadPriceHealth(env.DB, now, observePrices(env.DB, now));
+export function priceHealth(env: Pick<WorkerEnv, "DB" | "GOG_US_HOT_PILOT_DAY">, now: number) {
+  return loadPriceHealth(env.DB, now, observePrices(env.DB, now), env.GOG_US_HOT_PILOT_DAY);
 }
 
 /** Forecasts the two sale boundaries using the current ship gate and the dispatch cadence. */
-function canarySchedule(store: string, gateOpen: boolean, now: number) {
+function canarySchedule(store: string, gateOpen: boolean, now: number, pilotDay?: string) {
   const sale = nextStoreSale(store, now);
   return {
-    cadence_hours: canaryCadenceMs(store, gateOpen, now) / HOUR_MS,
+    cadence_hours: canaryCadenceMs(store, gateOpen, now, pilotDay) / HOUR_MS,
     sale_window: sale === undefined ? null : {
       starts_at: iso(sale.startsAt),
       ends_at: iso(sale.endsAt),
@@ -129,7 +129,7 @@ function canarySchedule(store: string, gateOpen: boolean, now: number) {
  * the live canary and its ship gate (6 passing runs in a row), and block back-off. Public
  * requests use the hourly refresh summary and read only the small canary and health tables in D1.
  */
-async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<PriceSnapshot | null>) {
+async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<PriceSnapshot | null>, pilotDay?: string) {
   const [[canaries, health], observation] = await Promise.all([
     db.batch([
       db.prepare("SELECT * FROM store_canary"),
@@ -176,7 +176,7 @@ async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<Pr
                   streak_started_at: iso(canary?.streak_started_at),
                   streak_runs: canary?.streak_runs ?? 0,
                   gate_opened_at: iso(canary?.enabled_at),
-                  ...canarySchedule(adapter.store, canary?.enabled_at != null, now),
+                  ...canarySchedule(adapter.store, canary?.enabled_at != null, now, pilotDay),
                 },
         },
       ] as const;

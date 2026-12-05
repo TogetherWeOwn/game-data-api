@@ -1,0 +1,223 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, expect, it } from "vitest";
+import { DAY_MS, HOUR_MS, stateKey } from "../../src/prices/engine";
+import { dueListingMessages, refreshListingEntry, runCanary, type EntryFetcher } from "../../src/prices/listing";
+import { readCurrentPrices } from "../../src/prices/read";
+import type { PriceGogHotMessage, PriceListingMessage } from "../../src/prices/types";
+import { GOG_CANARY_ENTRY, gogAdapter } from "../../src/stores/gog/adapter";
+import { planGogPilot, refreshGogHot } from "../../src/stores/gog/pilot";
+import { gogListingKey, gogListingUrl } from "../../src/stores/gog/plan";
+import usGame from "../fixtures/gog/catalog_us_usd_game.json";
+import { migrate } from "../helpers";
+
+const DAY = Date.parse("2026-12-10T00:00:00Z");
+const at = (hour: number) => DAY + hour * HOUR_MS + 7 * 60_000;
+const US = gogAdapter.regions[0];
+const TOTAL = 6684;
+const PAGES = Math.ceil(TOTAL / 100);
+const PRODUCT_ID = 2_000_000_000;
+const game = {
+  ...usGame.products[0],
+  productType: "game",
+  price: {
+    final: "$5.00", base: "$10.00",
+    finalMoney: { amount: "5.00", currency: "USD" }, baseMoney: { amount: "10.00", currency: "USD" },
+  },
+};
+const catalog = { productCount: TOTAL, pages: PAGES, products: Array.from({ length: 100 }, (_, index) => ({
+  ...game, id: String(PRODUCT_ID + index), slug: `pilot_fixture_${index}`,
+})) };
+
+const pilotEnv = () => ({ ...env, GOG_US_HOT_PILOT_DAY: "2026-12-10" });
+const checkKey = "gog:us:pilot:replacement";
+const json = (body: unknown) => Response.json(body);
+function officialFeed(variant?: "block" | "mismatch" | "missing" | "currency" | "duplicate") {
+  const calls: string[] = [];
+  const fetcher: EntryFetcher = async ({ url }) => {
+    calls.push(url);
+    if (url === GOG_CANARY_ENTRY.url) return json(catalog);
+    const request = new URL(url);
+    expect(request.origin + request.pathname).toBe("https://api.gog.com/products/prices");
+    expect(request.searchParams.get("countryCode")).toBe("US");
+    const ids = request.searchParams.get("ids")!.split(",");
+    expect(ids.length).toBeLessThanOrEqual(100);
+    if (variant === "block") return new Response("blocked", { status: 403 });
+    const currency = variant === "currency" ? "CAD" : "USD";
+    const items = ids.map((id) => ({ _embedded: { product: { id: Number(id) }, prices: [{
+      currency: { code: currency }, basePrice: `1000 ${currency}`, finalPrice: `${variant === "mismatch" ? 400 : 500} ${currency}`,
+    }] } }));
+    if (variant === "missing") items.pop();
+    if (variant === "duplicate") items.push(items[0]);
+    return json({ _embedded: { items } });
+  };
+  return { calls, fetcher };
+}
+
+beforeAll(migrate);
+beforeEach(async () => {
+  await env.DB.batch([
+    ...["store_canary", "store_health", "job_lease", "price_check", "price_current", "game_price_snapshot", "price_refresh_day", "listing_dispatch", "store_product_slug"].map(
+      (table) => env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+    env.DB.prepare("DELETE FROM price_sale_event WHERE store = 'gog'"),
+    env.DB.prepare("INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('gog', ?1, ?1)").bind(at(-12)),
+  ]);
+});
+
+async function warmup(miss?: number) {
+  const pilot = pilotEnv();
+  const feed = officialFeed();
+  for (let hour = -6; hour < 0; hour += 1) {
+    const { messages } = await dueListingMessages(pilot, gogAdapter, at(hour));
+    const canary = messages.find((message) => message.kind === "price.canary");
+    expect(canary).toBeDefined();
+    if (canary && hour !== miss) {
+      expect(await runCanary(pilot, gogAdapter, canary, feed.fetcher, () => at(hour) + 1)).toMatchObject({ passed: true });
+    }
+  }
+  return feed.calls.length;
+}
+
+async function plan(hour: number, day: string | undefined = pilotEnv().GOG_US_HOT_PILOT_DAY) {
+  const pilot = { ...env, GOG_US_HOT_PILOT_DAY: day };
+  const { messages, leases } = await dueListingMessages(pilot, gogAdapter, at(hour));
+  return planGogPilot(pilot, at(hour), messages, leases);
+}
+
+async function loadSweep() {
+  const message: PriceListingMessage = {
+    kind: "price.listing", store: "gog", region: "us", sweep: "full", first: true, sweepAt: at(6),
+    entry: { key: gogListingKey(US, "game", 1), url: gogListingUrl(US, "game", 1) },
+  };
+  const queue = { sendBatch: async () => {} } as unknown as Queue;
+  await refreshListingEntry({ ...env, REFRESH_QUEUE: queue }, gogAdapter, message, async () => json(catalog), () => at(6));
+  const saleEndsAt = at(25);
+  await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1, state_key = ?2 WHERE store = 'gog' AND product_id = ?3")
+    .bind(saleEndsAt, stateKey({
+      productId: String(PRODUCT_ID), status: "priced", currency: "USD", initialMinor: 1000, finalMinor: 500, discountPercent: 50, saleEndsAt,
+    }), String(PRODUCT_ID)).run();
+  await env.DB.batch(Array.from({ length: PAGES - 1 }, (_, index) => {
+    const page = index + 2;
+    const first = (page - 1) * 100;
+    const count = Math.min(100, TOTAL - first);
+    const confirmed = Object.fromEntries(Array.from({ length: count }, (_, offset) => [PRODUCT_ID + first + offset, at(6)]));
+    return env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
+      VALUES ('gog', 'us', ?1, ?2, ?2, ?3, ?4)`).bind(gogListingKey(US, "game", page), at(6), JSON.stringify(confirmed), count);
+  }));
+}
+
+async function replacement(): Promise<PriceGogHotMessage> {
+  await warmup();
+  await loadSweep();
+  const job = (await plan(12)).find((message) => message.kind === "price.gog-hot");
+  expect(job).toMatchObject({ replacesSweep: true });
+  return job!;
+}
+
+it("keeps four normal sweeps until six consecutive, same-hour warm-up passes", async () => {
+  await warmup(-1);
+  // The next regular pass may not turn five warm-up passes into qualification.
+  const canary = (await plan(0)).find((message) => message.kind === "price.canary")!;
+  await runCanary(pilotEnv(), gogAdapter, canary, officialFeed().fetcher, () => at(0) + 1);
+  const messages = await plan(12);
+  expect(messages).not.toContainEqual(expect.objectContaining({ kind: "price.gog-hot" }));
+  expect(messages).toContainEqual(expect.objectContaining({ entry: { key: "gog:us:game:1", url: gogListingUrl(US, "game", 1) } }));
+});
+
+it("replaces only the noon US game sweep and budgets at least 15% fewer fixture calls", async () => {
+  const warmupCalls = await warmup();
+  const fullHours: number[] = [];
+  const hotHours: number[] = [];
+  let canaryCalls = 0;
+  for (let hour = 0; hour < 24; hour += 1) {
+    const messages = await plan(hour);
+    const listings = messages.filter((message) => message.kind === "price.listing");
+    const hot = messages.find((message) => message.kind === "price.gog-hot");
+    if (hot) hotHours.push(hour);
+    if (listings.some(({ entry }) => entry.key === "gog:us:game:1")) fullHours.push(hour);
+    if (hour % 6 === 0) {
+      expect(listings.filter(({ entry }) => /^gog:us:(dlc|pack):1$/.test(entry.key))).toHaveLength(2);
+      expect(listings.filter(({ region }) => region !== "us")).toHaveLength(15);
+    }
+    canaryCalls += 2 * messages.filter((message) => message.kind === "price.canary").length;
+    // Let the scheduler see proof of the successful noon replacement on subsequent ticks.
+    if (hot?.replacesSweep) {
+      await loadSweep();
+      expect(await refreshGogHot(pilotEnv(), hot, officialFeed().fetcher, () => at(hour) + 1)).toMatchObject({ result: "confirmed" });
+    }
+  }
+  expect(fullHours).toEqual([0, 6, 18]);
+  expect(hotHours).toEqual([0, 4, 8, 12, 16, 20]);
+  expect(Math.max(fullHours[1] - fullHours[0], fullHours[2] - fullHours[1], 24 - fullHours[2])).toBe(12);
+  const baseline = 4 * PAGES + 8;
+  const boundedPilot = fullHours.length * PAGES + canaryCalls + hotHours.length * 2 + warmupCalls - 2;
+  expect((baseline - boundedPilot) / baseline).toBeGreaterThanOrEqual(0.15);
+});
+
+it("confirms unchanged tracked quotes without changing prices, sale ends, snapshots, or provenance", async () => {
+  const job = await replacement();
+  const before = await env.DB.prepare("SELECT * FROM price_current ORDER BY product_id").all();
+  const feed = officialFeed();
+  const result = await refreshGogHot(pilotEnv(), job, feed.fetcher, () => at(12) + 1);
+  expect(result).toEqual({ result: "confirmed", storeCalls: 2, productsChecked: 100, checkRowsWritten: 1 });
+  expect(feed.calls).toHaveLength(2);
+  expect((await env.DB.prepare("SELECT * FROM price_current ORDER BY product_id").all()).results).toEqual(before.results);
+  expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM game_price_snapshot").first("n")).toBe(100);
+  expect(await env.DB.prepare("SELECT confirmed_count, last_success_at FROM price_check WHERE check_key = ?").bind(checkKey).first())
+    .toMatchObject({ confirmed_count: 100, last_success_at: at(12) + 1 });
+  const prices = await readCurrentPrices(env, gogAdapter, [String(PRODUCT_ID)], ["us"], at(12) + 2, true);
+  expect(prices.get(String(PRODUCT_ID))?.[0]).toMatchObject({
+    checkedAt: new Date(at(12) + 1).toISOString(), status: "priced", price: { currency: "USD", finalMinor: 500, discountPercent: 50 },
+    provenance: { route: "store_api", fetchStep: "direct", apiSellable: true },
+  });
+  expect((await refreshGogHot(pilotEnv(), job, feed.fetcher, () => at(12) + 2)).storeCalls).toBe(0);
+  expect(await plan(13)).toEqual([]);
+});
+
+it.each(["mismatch", "missing", "currency", "duplicate", "block"] as const)("recovers the regular sweep after %s", async (variant) => {
+  const job = await replacement();
+  const result = await refreshGogHot(pilotEnv(), job, officialFeed(variant).fetcher, () => at(12) + 1);
+  expect(result.result).toBe(variant === "block" ? "blocked" : "full_sweep_required");
+  expect(await env.DB.prepare("SELECT last_success_at FROM price_check WHERE check_key = ?").bind(checkKey).first("last_success_at")).toBeNull();
+  if (variant === "block") {
+    expect(await env.DB.prepare("SELECT blocked_until FROM store_health WHERE store = 'gog'").first("blocked_until")).toBeGreaterThan(at(12));
+  }
+  expect(await plan(13)).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
+});
+
+it("keeps full coverage when an official sale overlaps the day", async () => {
+  await warmup();
+  await env.DB.prepare("INSERT INTO price_sale_event VALUES ('gog-event-fixture', 'gog', ?1, ?2)")
+    .bind(at(13), DAY + DAY_MS).run();
+  expect(await plan(12)).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
+});
+
+it("recovers after incomplete coverage", async () => {
+  const job = await replacement();
+  await env.DB.prepare("DELETE FROM price_check WHERE check_key = 'gog:us:game:2'").run();
+  expect(await refreshGogHot(pilotEnv(), job, officialFeed().fetcher, () => at(12) + 1))
+    .toMatchObject({ signal: "gog pilot: incomplete preceding sweep", storeCalls: 1 });
+  expect(await plan(13)).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
+});
+
+it("recovers when the replacement job is lost or a different build consumes it", async () => {
+  const job = await replacement();
+  const feed = officialFeed();
+  const nextBuild = { ...pilotEnv(), BUILD_COMMIT: "new-build" };
+  expect(await refreshGogHot(nextBuild, job, feed.fetcher, () => at(12) + 1)).toMatchObject({ storeCalls: 0 });
+  expect(await plan(13)).toContainEqual(expect.objectContaining({ kind: "price.listing", entry: expect.objectContaining({ key: "gog:us:game:1" }) }));
+});
+
+it("commits no confirmation when a full page updates a price during the batch read", async () => {
+  const job = await replacement();
+  const official = officialFeed();
+  const fetcher: EntryFetcher = async (entry) => {
+    if (entry.url !== GOG_CANARY_ENTRY.url) {
+      await env.DB.prepare("UPDATE price_current SET state_key = 'newer-state', final_minor = 400, changed_at = ? WHERE product_id = ?")
+        .bind(at(12) + 1, String(PRODUCT_ID)).run();
+    }
+    return official.fetcher(entry);
+  };
+  expect(await refreshGogHot(pilotEnv(), job, fetcher, () => at(12) + 1)).toMatchObject({ result: "full_sweep_required" });
+  expect(await env.DB.prepare("SELECT last_success_at FROM price_check WHERE check_key = ?").bind(checkKey).first("last_success_at")).toBeNull();
+});

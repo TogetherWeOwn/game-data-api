@@ -69,6 +69,37 @@ Logging overhead is one event per completed cron and zero additional Worker requ
 The readout measures UTF-8 bytes of the structured application payload, before Cloudflare metadata
 and storage accounting. Use the payload total for the day and the event count in the next cost pass.
 
+## GOG US HOT pricing pilot
+
+Use the protected deploy to set `GOG_US_HOT_PILOT_DAY` to one confirmed non-sale date in UTC.
+Check GOG's official sale announcements and the `price_sale_event` calendar before choosing the day.
+The exact build must be live before 18:07 UTC on the preceding day. From 18:07 through 23:07 UTC,
+six same-build hourly canaries must pass before any game sweep can be replaced. The setting expires
+at the end of the pilot day. An overlapping registered sale disables the pilot.
+
+During the pilot, GOG US uses one official trending game discovery page and one official batch
+request every four hours. The batch covers at most 100 tracked game IDs. A quote confirms freshness
+only when both feeds agree with the stored USD price. Existing discount and sale-end evidence stays
+attached to the price. The 12:07 UTC US game sweep is the only candidate for replacement, and all
+pages of the 06:07 sweep must have confirmed the full partition. The next hourly tick restores that
+sweep if the replacement has failed or gone missing, subject to normal store back-off. The usual
+18:07 game sweep bounds the scheduled gap to 12 hours. DLC and pack sweeps stay on their six-hour cadence.
+
+Measure a full control UTC day on the same build with the usual four GOG US game sweeps before the
+warm-up. Count `gog_us_game_fetch` events as actual listing calls and add `storeCalls` from each GOG
+`price.canary` and `price.gog-hot` queue outcome. Charge the five incremental warm-up canaries to the
+pilot and include retries and recovery calls. Keep the UTC windows, build SHA and scheduled sweep
+times with the count. At 67 listing pages per sweep, the fixture budget is 276 control calls and 231
+pilot calls, including warm-up overhead.
+
+Compare GOG US `price_refresh_day` D1 price, check and bookkeeping writes for both days. Use D1
+query analytics to include lease and dispatch writes. After each full sweep, capture the eligible
+tracked game denominator, the priced count and the maximum per-game gap from full game page
+confirmation timestamps. Require at least 15% fewer calls, no increase in writes or missing-price
+rate, a measured cold gap of at most 12 hours and all six warm-up passes. Abandon the result if a
+window is incomplete or a recovery sweep runs. To stop an active pilot, use the protected deploy
+with the setting absent or `off`. The next tick restores a skipped noon sweep when it is still due.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)

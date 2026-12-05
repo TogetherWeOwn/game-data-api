@@ -1,4 +1,5 @@
 import type { WorkerEnv } from "../env";
+import { planGogPilot } from "../stores/gog/pilot";
 import {
   ADAPTERS,
   bucketCheckKey,
@@ -19,6 +20,7 @@ import { canaryGateOpen, dueListingMessages, queueBatches, releaseLeases } from 
 import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
+  PriceGogHotMessage,
   PriceListingMessage,
   PriceRefreshMessage,
   PriceSeedMessage,
@@ -92,6 +94,7 @@ type ScheduledMessage =
   | PriceSeedMessage
   | PriceArchiveMessage
   | PriceListingMessage
+  | PriceGogHotMessage
   | PriceCanaryMessage;
 
 export interface ScheduleSummary {
@@ -216,9 +219,17 @@ async function scheduleStore(
   if (!summary.backingOff) {
     // Canary, full and HOT sweeps for whichever hooks the store has (any mode).
     const listing = await dueListingMessages(env, adapter, now);
-    outgoing.push(...listing.messages);
     listingLeases.push(...listing.leases);
-    summary.refreshQueued += listing.messages.length;
+    let messages: ScheduledMessage[] = listing.messages;
+    if (adapter.store === "gog") {
+      try {
+        messages = await planGogPilot(env, now, listing.messages, listingLeases);
+      } catch {
+        console.error({ event: "gog_us_pilot_plan_failed", scheduledAt: now });
+      }
+    }
+    outgoing.push(...messages);
+    summary.refreshQueued += messages.length;
   }
   if (!summary.backingOff && adapter.mode === "batch") {
     if (adapter.store === "steam") {

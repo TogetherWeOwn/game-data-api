@@ -3,6 +3,7 @@ import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelink
 import { linkResellerPage } from "./slugs";
 import { recordSlugs } from "./slugstore";
 import type { WorkerEnv } from "../env";
+import { GOG_PILOT_DAY_MS, gogPilotCanaryReceipt, gogPilotWarmupDay } from "../stores/gog/pilot-window";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet } from "./conditional";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
@@ -763,8 +764,9 @@ export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Pro
   return (await getCanaryState(db, adapter.store))?.enabled_at != null;
 }
 
-export function canaryCadenceMs(store: string, gateOpen: boolean, at: number): number {
-  return gateOpen && !isStoreSaleActive(store, at) ? CANARY_EVERY_MS : HOUR_MS;
+export function canaryCadenceMs(store: string, gateOpen: boolean, at: number, pilotDay?: string): number {
+  const pilotWarmup = store === "gog" && gogPilotWarmupDay(pilotDay, at) !== null;
+  return gateOpen && !pilotWarmup && !isStoreSaleActive(store, at) ? CANARY_EVERY_MS : HOUR_MS;
 }
 
 /**
@@ -881,6 +883,8 @@ export async function runCanary(
   });
   // A canary from a past slot (a queue backlog draining) proves nothing about now: not recorded.
   if (now() - message.scheduledAt > CANARY_EVERY_MS) return skip("stale_slot");
+  const pilotDay = adapter.store === "gog" ? gogPilotWarmupDay(env.GOG_US_HOT_PILOT_DAY, message.scheduledAt) : null;
+  if (pilotDay !== null && Math.floor(now() / HOUR_MS) !== slot) return skip("stale_slot");
   const health = await getStoreHealth(env.DB, adapter.store);
   if (isBackingOff(health, now())) return skip("backoff");
   // One run per scheduled slot, claimed before any probe: a redelivery or a concurrent duplicate
@@ -888,7 +892,7 @@ export async function runCanary(
   const lease = `canary-run:${adapter.store}:${slot}`;
   if (!(await acquireLease(env.DB, lease, now(), 2 * CANARY_EVERY_MS))) return skip("duplicate_slot");
   try {
-    return await probeAndRecord(env, adapter, message, fetchEntry, now, health);
+    return await probeAndRecord(env, adapter, message, fetchEntry, now, health, pilotDay);
   } catch (error) {
     // The slot's result was not recorded (a D1 failure): free the claim so the retry runs it.
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?").bind(lease).run();
@@ -903,6 +907,7 @@ async function probeAndRecord(
   fetchEntry: EntryFetcher,
   now: () => number,
   health: StoreHealth | null,
+  pilotDay: number | null,
 ): Promise<CanaryOutcome> {
   const canary = adapter.canary!;
   const previous = await getCanaryState(env.DB, adapter.store);
@@ -932,6 +937,10 @@ async function probeAndRecord(
     if (error instanceof FetchFailure && error.blocked) blockSignal = error.signal;
   }
   const at = now();
+  const slot = Math.floor(message.scheduledAt / HOUR_MS);
+  if (pilotDay !== null && Math.floor(at / HOUR_MS) !== slot) {
+    failures.push("stale_slot");
+  }
   const passed = failures.length === 0;
   const failure = passed ? null : failures.slice(0, 5).join("; ").slice(0, 1000);
   const next = nextCanaryState(previous, adapter.store, passed, failure, at, message.scheduledAt);
@@ -971,6 +980,9 @@ async function probeAndRecord(
             .bind(...bindings, previous.runs, previous.last_run_at)
             .run();
     if (written.meta.changes === 0) console.warn({ event: "price_canary_raced", store: adapter.store });
+    else if (pilotDay !== null) {
+      await acquireLease(env.DB, gogPilotCanaryReceipt(env.BUILD_COMMIT, slot), at, pilotDay + GOG_PILOT_DAY_MS - at);
+    }
   }
   if (blockSignal !== null) await recordBlock(env.DB, adapter.store, `canary_${blockSignal}`, at, step);
   if (passed) await recordRecovery(env.DB, health, at);
@@ -1011,7 +1023,7 @@ export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now:
   const work: DueListingWork = { canary: false, leases: [], pages: [] };
   if (adapter.canary !== undefined) {
     const gateOpen = await canaryGateOpen(env.DB, adapter);
-    const everyMs = canaryCadenceMs(adapter.store, gateOpen, now);
+    const everyMs = canaryCadenceMs(adapter.store, gateOpen, now, env.GOG_US_HOT_PILOT_DAY);
     const lease = `canary:${adapter.store}:${everyMs}:${Math.floor(now / everyMs)}`;
     work.canary = await acquireLease(env.DB, lease, now, everyMs);
     if (work.canary) work.leases.push(lease);

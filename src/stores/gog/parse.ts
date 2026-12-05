@@ -216,15 +216,21 @@ export function parseGogPrices(body: string, region: Region): Map<string, { init
   };
   const items = data?._embedded?.items;
   if (!Array.isArray(items)) throw new FetchFailure("gog prices: unexpected shape", false);
+  const seen = new Set<number>();
   for (const item of items) {
     const id = item?._embedded?.product?.id;
     const prices = item?._embedded?.prices;
-    if (!Number.isSafeInteger(id) || !Array.isArray(prices)) continue;
-    const price = prices.find((p) => p?.currency?.code === region.currency);
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || !Array.isArray(prices)) continue;
+    const matches = prices.filter((p) => p?.currency?.code === region.currency);
+    if (seen.has(id) || matches.length > 1) throw new FetchFailure("gog prices: duplicate quote", false);
+    seen.add(id);
+    const [price] = matches;
     if (!price) continue;
     const initialMinor = minor(price.basePrice);
     const finalMinor = minor(price.finalPrice);
-    if (initialMinor !== null && finalMinor !== null) out.set(String(id), { initialMinor, finalMinor });
+    if (initialMinor !== null && finalMinor !== null && initialMinor <= MAX_MINOR && finalMinor <= initialMinor) {
+      out.set(String(id), { initialMinor, finalMinor });
+    }
   }
   return out;
 }
