@@ -60,6 +60,7 @@ class ProvisionTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             config = worker_config("pr42", "a" * 40, bundle, resources)
             other = worker_config("pr43", "b" * 40, bundle, resources)
+            paid = worker_config("pr42", "a" * 40, bundle, resources, paid_news=True)
         self.assertEqual(config["name"], "ts-game-data-api-pr42-api")
         self.assertTrue(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
@@ -73,11 +74,15 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(config["vars"]["KEY_ENV"], "test")
         self.assertIn({"binding": "STEAM_NEWS_QUEUE", "queue": "ts-game-data-api-pr42-news"},
                       config["queues"]["producers"])
+        self.assertEqual(config["vars"]["NEWS_PAID_READ"], "off")
+        self.assertEqual(paid["vars"]["NEWS_PAID_READ"], "on")
+        self.assertNotIn("NEWS_WEBHOOKS", paid["vars"])
         self.assertIn({"binding": "PRICE_ALERT_QUEUE", "queue": "ts-game-data-api-pr42-alerts"},
                       config["queues"]["producers"])
         self.assertEqual(config["main"], str(bundle / "worker" / "test-site-worker.mjs"))
         self.assertEqual([queue["queue"] for queue in config["queues"]["consumers"]], ["ts-game-data-api-pr42-refresh"])
         self.assertEqual(config["queues"]["consumers"][0]["max_retries"], 0)
+        self.assertEqual(paid["queues"]["consumers"], config["queues"]["consumers"])
         self.assertNotEqual(config["ratelimits"], other["ratelimits"])
 
     def test_webhook_proofs_enable_only_their_delivery_queues(self):
@@ -86,6 +91,7 @@ class ProvisionTests(unittest.TestCase):
             with self.subTest(flag=flag), patch.dict(os.environ, {flag: "true"}, clear=True):
                 config = worker_config("pr42", "a" * 40, Path("/tmp/bundle"), resources)
                 self.assertEqual(config["vars"][binding], "on")
+                self.assertEqual(config["vars"]["NEWS_PAID_READ"], "on" if flag == "NEWS_WEBHOOK_PROOF" else "off")
                 consumers = config["queues"]["consumers"]
                 self.assertEqual([queue["queue"] for queue in consumers], [
                     "ts-game-data-api-pr42-refresh", "ts-game-data-api-pr42-alerts", "ts-game-data-api-pr42-altdlq",
