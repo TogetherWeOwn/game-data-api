@@ -87,16 +87,27 @@ describe("per-store production ingest gate", () => {
     expect(reply.status).toBeLessThan(500);
   });
 
+  it("rejects a staging-issued ticket on live even when both use the same secret", async () => {
+    const sameSecret = { ...staging, INGEST_TICKET_SECRET_GMG: live.INGEST_TICKET_SECRET_GMG };
+    const issued = (await ingest("gmg", { type: "due" }, sameSecret)).body as Work;
+    const reply = await ingest("gmg", { type: "canary", ticket: issued.canary!.ticket, responses: {} }, live);
+    expect(reply.status).toBeGreaterThanOrEqual(400);
+    expect(reply.status).toBeLessThan(500);
+  });
+
   it("keeps staging on its shared ticket secret without an allowlist", async () => {
     expect(storeIngestEnabled(staging, "gmg")).toBe(true);
     expect(enabledIngestStores(staging)).toEqual(["gmg", "humble"]);
     expect((await ingest("humble", { type: "due" }, staging)).status).toBe(200);
   });
 
-  it("still requires the Battle.net switch on every environment", () => {
+  it("opens Battle.net only through its own switch on every environment", () => {
     const battlenet = { ...staging, INGEST_KEY_BATTLENET: "test-battlenet-key" };
     expect(storeIngestEnabled(battlenet, "battlenet")).toBe(false);
     expect(storeIngestEnabled({ ...battlenet, BATTLENET_INGEST: "on" }, "battlenet")).toBe(true);
-    expect(storeIngestEnabled({ ...live, INGEST_KEY_BATTLENET: "k", INGEST_TICKET_SECRET_BATTLENET: "s", INGEST_STORES: "battlenet" }, "battlenet")).toBe(true);
+    const listedOnly = { ...live, INGEST_KEY_BATTLENET: "k", INGEST_TICKET_SECRET_BATTLENET: "s", INGEST_STORES: "battlenet" };
+    expect(storeIngestEnabled(listedOnly, "battlenet")).toBe(false);
+    expect(storeIngestEnabled({ ...listedOnly, BATTLENET_INGEST: "off" }, "battlenet")).toBe(false);
+    expect(storeIngestEnabled({ ...listedOnly, BATTLENET_INGEST: "on" }, "battlenet")).toBe(true);
   });
 });

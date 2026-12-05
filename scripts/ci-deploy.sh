@@ -105,11 +105,17 @@ fi
 # key and, on production, its dedicated ticket secret (the Worker never accepts the shared one there).
 ingest_stores=off
 if [[ -n "${INGEST_STORES:-}" && "$INGEST_STORES" != off ]]; then
+  if [[ "$INGEST_STORES" == *$'\n'* || "$INGEST_STORES" == *$'\r'* ]]; then
+    echo '::error::INGEST_STORES must be a single comma-separated line'; exit 1
+  fi
   declare -A listed=()
   IFS=, read -ra requested <<< "$INGEST_STORES"
   for store in "${requested[@]}"; do
-    store="${store//[[:space:]]/}"
-    if [[ ! "$store" =~ ^[a-z0-9]+$ || "$store" == eshop ]]; then
+    store="${store#"${store%%[![:space:]]*}"}"
+    store="${store%"${store##*[![:space:]]}"}"
+    # Battle.net and eShop keep their own switches; anything else must be a home-line adapter.
+    if [[ ! "$store" =~ ^[a-z0-9]+$ || "$store" == battlenet || "$store" == eshop ]] ||
+      ! grep -rqs -- 'fetchStep: "home_proxy"' "src/stores/$store"; then
       echo "::error::INGEST_STORES entry '$store' is not a home-line store id"; exit 1
     fi
     upper="${store^^}"

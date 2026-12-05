@@ -143,9 +143,12 @@ function envSuffix(store: string): string {
   return store.toUpperCase().replaceAll("-", "_");
 }
 
-/** Stores explicitly opened by `INGEST_STORES`; Battle.net keeps its own `BATTLENET_INGEST` switch. */
+/**
+ * Stores explicitly opened by `INGEST_STORES`. Battle.net answers only to its own `BATTLENET_INGEST`
+ * switch, so turning that switch off always closes it.
+ */
 export function ingestStoreListed(env: WorkerEnv, store: string): boolean {
-  if (store === "battlenet" && env.BATTLENET_INGEST === "on") return true;
+  if (store === "battlenet") return env.BATTLENET_INGEST === "on";
   return (env.INGEST_STORES ?? "").split(",").some((entry) => entry.trim() === store);
 }
 
@@ -166,11 +169,13 @@ export function eshopPriceIngestEnabled(env: WorkerEnv): boolean {
 }
 
 /**
- * The secret that signs a store's work tickets: its dedicated secret when set, else the shared
- * secret on test deployments only. eShop always uses its dedicated secret.
+ * The key that signs a store's work tickets: its dedicated secret when set, else the shared secret
+ * on test deployments only (eShop always uses its dedicated secret). The key is bound to the
+ * deployment's key environment, so a ticket issued by staging never verifies on live even if the
+ * two environments were given the same secret.
  */
 export function ingestTicketSecret(env: WorkerEnv, store: string): string | undefined {
   const dedicated = env[`INGEST_TICKET_SECRET_${envSuffix(store)}`];
-  if (store === "eshop") return dedicated;
-  return dedicated || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
+  const secret = store === "eshop" ? dedicated : dedicated || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
+  return secret ? `gda-ticket:${env.KEY_ENV}:${secret}` : undefined;
 }
