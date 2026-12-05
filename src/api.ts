@@ -10,6 +10,7 @@ import { availabilityRoutes } from "./availability/routes";
 import { catalogRoutes } from "./catalog/routes";
 import { subscriptionRoutes } from "./subscriptions/routes";
 import { subscriptionHealth } from "./subscriptions/refresh";
+import { ageRatingRoutes } from "./age-ratings/routes";
 import { requirementsRoute } from "./requirements/route";
 import { globalRoutes } from "./global/routes";
 import {
@@ -69,7 +70,7 @@ import { gameNewsRoute } from "./news/routes";
 import { newsTakedownRoutes } from "./news/takedowns";
 import { publisherTakedownRoutes } from "./news/publisher-takedowns";
 import { openApiDocument } from "./openapi";
-import { isPlanId, PLANS, type PlanId } from "./plans";
+import { isPlanId, PLANS, publicPlans, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
@@ -129,21 +130,6 @@ async function revokeAndPropagate(c: BaseContext, accountId: string, keyId: stri
 
 function customer(c: RouteContext): Actor {
   return { keyId: c.principal.keyId };
-}
-
-function plansView() {
-  return Object.values(PLANS).filter((plan) => plan.id !== "internal").map((plan) => ({
-    id: plan.id,
-    name: plan.name,
-    requestsPerMinute: plan.requestsPerMinute,
-    monthlyQuota: plan.monthlyQuota,
-    purchasable: plan.purchasable,
-    bulkExports: plan.entitlements.includes("bulk_exports"),
-    priceHistoryDays: plan.priceHistoryDays,
-    historicalLows: plan.entitlements.includes("historical_lows"),
-    regionalAvailability: plan.entitlements.includes("regional_availability"),
-    systemRequirements: plan.entitlements.includes("system_requirements"),
-  }));
 }
 
 async function health(c: BaseContext): Promise<Response> {
@@ -665,6 +651,7 @@ export const routes: Route[] = [
   ...catalogRoutes,
   ...subscriptionRoutes,
   ...availabilityRoutes,
+  ...ageRatingRoutes,
   requirementsRoute,
   ...offerRoutes,
   ...priceAlertRoutes,
@@ -675,7 +662,7 @@ export const routes: Route[] = [
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
-  { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
+  { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: publicPlans() }) },
   funnelRoute,
   ...publisherTakedownRoutes,
   scorecardRoute,

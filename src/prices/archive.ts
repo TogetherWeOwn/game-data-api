@@ -1,5 +1,5 @@
 import type { WorkerEnv } from "../env";
-import { DAY_MS, sha256Hex, utcDay } from "./engine";
+import { DAY_MS, HOUR_MS, sha256Hex, utcDay } from "./engine";
 import type { FetchStep, SourceRoute } from "./types";
 
 const PAGE = 5_000;
@@ -41,6 +41,21 @@ interface ArchiveTotals {
 }
 
 const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
+const CONFIRMATION_TTL_MS = 4 * HOUR_MS;
+const MAX_CONFIRMED_KEYS = 4_096;
+// Confirmation objects are write-once. Keep only resolved proof in the isolate, scoped to DATA.
+const confirmedKeys = new WeakMap<R2Bucket, Map<string, number>>();
+
+function rememberConfirmation(bucket: R2Bucket, key: string): void {
+  let keys = confirmedKeys.get(bucket);
+  if (keys === undefined) {
+    keys = new Map();
+    confirmedKeys.set(bucket, keys);
+  }
+  keys.delete(key);
+  keys.set(key, Date.now() + CONFIRMATION_TTL_MS);
+  if (keys.size > MAX_CONFIRMED_KEYS) keys.delete(keys.keys().next().value!);
+}
 
 /** Reuse durable proof from the old layout, including an export interrupted between marker writes. */
 export async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<string | null> {
@@ -86,12 +101,19 @@ export async function archiveConfirmation(
   const scope = await sha256Hex(JSON.stringify([checkKey, productIds]));
   const day = utcDay(fetchedAt);
   const key = `${archivePrefix(store, day)}confirmations/${region}/${scope}.json`;
-  if (!skipHead && await bucket.head(key)) return;
+  const cacheable = !skipHead && store !== "psn";
+  if (cacheable && (confirmedKeys.get(bucket)?.get(key) ?? 0) > Date.now()) return;
+  if (!skipHead && await bucket.head(key)) {
+    if (cacheable) rememberConfirmation(bucket, key);
+    return;
+  }
   await ensureSource?.();
   const result = await bucket.put(key, JSON.stringify({ ...confirmation, productIds }), {
     httpMetadata: { contentType: "application/json" },
     onlyIf: { etagDoesNotMatch: "*" },
   });
+  // A null conditional PUT means another writer already published this key.
+  if (cacheable) rememberConfirmation(bucket, key);
   if (result !== null) console.log({ event: "price_heartbeat", store, region, products: productIds.length });
 }
 

@@ -49,6 +49,62 @@ it("reports both status sources unavailable when their reads fail", async () => 
   expect(body).toContain("Store freshness is currently unavailable.");
 });
 
+it("shows the staging PSN back-off alongside fresh prices and a passing canary", async () => {
+  await migrate();
+  const lastSuccess = "2026-12-05T02:02:27.450Z";
+  const blockedUntil = "2026-12-05T03:02:27.311Z";
+  const enabledAt = Date.parse("2026-12-04T01:08:06.763Z");
+  const snapshotAt = Date.parse("2026-12-05T02:07:00.000Z");
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, enabled_at)
+      VALUES ('psn', ?1, ?2, ?2, ?1), ('steam', ?1, ?2, ?2, ?1), ('gog', ?1, ?2, ?2, ?1), ('xbox', ?2, ?2, ?2, ?2)`).bind(enabledAt, snapshotAt),
+    env.DB.prepare(`INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, updated_at)
+      VALUES ('psn', 'blocked', 2, ?1, ?2)`).bind(Date.parse(blockedUntil), Date.parse(lastSuccess)),
+  ]);
+  const fixture = {
+    ...env,
+    DATA: { get: async (key: string) => key === "store-health/price-freshness.json" ? Response.json({
+      at: snapshotAt,
+      stores: ["psn", "steam"],
+      checks: ["psn", "steam"].map((store) => ({
+        store, last_checked_at: Date.parse(lastSuccess), last_success_at: Date.parse(lastSuccess), earliest_success_at: enabledAt,
+      })),
+    }) : null } as unknown as R2Bucket,
+  };
+  const get = (path: string) => worker.fetch(new Request(`https://game-data-api.test${path}`), fixture, createExecutionContext());
+  const row = (body: string, store: string) => body.match(new RegExp(`<tr><th scope="row">${store}\\b[\\s\\S]*?</tr>`))?.[0];
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(blockedUntil) - 30_000);
+  try {
+    const page = await get("/status");
+    expect(page.status).toBe(200);
+    const body = await page.text();
+    expect(row(body, "psn")).toContain(`Paused until <time datetime="${blockedUntil}">2026-12-05 03:02 UTC</time>`);
+    expect(row(body, "psn")).toContain(`<td>Fresh</td><td><time datetime="${lastSuccess}">2026-12-05 02:02 UTC</time></td><td>passing</td>`);
+    expect(row(body, "steam")).toContain("<td>No active back-off</td>");
+    expect(row(body, "steam")).toContain("<td>Fresh</td>");
+    expect(row(body, "gog")).toContain("<td>Stale</td>");
+    expect(row(body, "xbox")).toContain("<td>Warming up</td>");
+    expect(row(body, "epic")).toContain("(awaiting launch)");
+    expect(row(body, "epic")).toContain("<td>Pending</td><td>Awaiting first collect</td>");
+    const status = await (await get("/v1/status")).json<{ stores: { store: string }[] }>();
+    expect(status.stores.find(({ store }) => store === "psn")).toEqual({
+      store: "psn", active: true, last_success_at: lastSuccess, canary: "passing", canary_checked_at: new Date(snapshotAt).toISOString(),
+    });
+
+    now.mockReturnValue(Date.parse(blockedUntil));
+    expect(row(await (await get("/status")).text(), "psn")).toContain("<td>No active back-off</td>");
+
+    now.mockReturnValue(snapshotAt + 2 * 3_600_000);
+    expect(row(await (await get("/status")).text(), "psn")).toContain(`<td>Unavailable</td><td><time datetime="${lastSuccess}">`);
+  } finally {
+    now.mockRestore();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM store_canary WHERE store IN ('psn', 'steam', 'gog', 'xbox')"),
+      env.DB.prepare("DELETE FROM store_health WHERE store = 'psn'"),
+    ]);
+  }
+});
+
 it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 15_000 }, async () => {
   await migrate();
   const now = Date.now();
