@@ -1,0 +1,7 @@
+# Cyberpunk 2077 Ultimate Edition on macOS
+
+The [evidence pack](./cyberpunk-2077-macos.json) records CD Projekt Red’s minimum and recommended configurations for the Ultimate Edition. The publisher identifies an Apple chip for each tier. Keep that chip model as the processor fact and leave the separate GPU field absent. The OS and physical storage requirements apply to both tiers. Select the storage threshold for the storefront that supplied the download. [CD Projekt Red macOS system requirements](https://support.cdprojektred.com/en/cyberpunk/mac/sp-technical/issue/2891/cyberpunk-2077-mac-system-requirements)
+
+Use Steam app `1091500` to find the tracked game. Its US base-game package is `367653`, and the app reports macOS support. The Ultimate Edition purchase is Steam bundle `32470`, which contains app `1091500` and the Phantom Liberty DLC app `2138330`. Preserve the bundle coordinate and edition on both profiles returned from any app-scoped lookup. Require an exact edition, platform and store product match when selecting requirements for a specific product. [Official product relationships](../../product-relationships.md)
+
+When adapting the pack for DATA-SYSREQ-FACTS, copy the pack’s `source` to every published tier and hardware fact, including each fact expanded from `shared`. Keep the published pixel dimensions and frame-rate targets as evidence for the tier conditions. Steam identity data supplies the lookup and purchase coordinates.
