@@ -47,7 +47,7 @@ describe("Steam release date evidence", () => {
     expect(parseSteamDateEvidence(details(app, "Feb 24, 2022", overrides), app, "us", checkedAt)).toBeUndefined();
   });
 
-  it("rejects inaccessible and wrong-edition results", () => {
+  it("rejects inaccessible results and responses missing the requested app key", () => {
     expect(parseSteamDateEvidence({ [app]: { success: false } }, app, "jp", checkedAt)).toBeUndefined();
     expect(parseSteamDateEvidence(details("2778580", "Jun 20, 2024"), app, "jp", checkedAt)).toBeUndefined();
   });
@@ -62,7 +62,7 @@ describe("Steam release date evidence", () => {
     expect(() => steamDateManifest([us, { ...us, release_date: jp.release_date }])).toThrow("Conflicting Steam date evidence");
   });
 
-  it("reproduces the reviewed six-coordinate manifest from its expected dates and check times", () => {
+  it("reproduces the reviewed manifest using synthetic appdetails responses", () => {
     const labels = { "1245620": "Feb 24, 2022", "1888160": "Aug 24, 2023", "782330": "Mar 19, 2020" };
     const markets: SteamDateMarket[] = ["jp", "us"];
     const rows = Object.entries(labels).flatMap(([id, label]) => markets.map((market) => {
