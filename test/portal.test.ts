@@ -399,7 +399,8 @@ describe("signup pages", () => {
 
 // Run the served script with a small DOM stand-in. Each instance has its own document
 // and session storage, and its fetch is routed through the real Worker for the signup test.
-function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit) => Promise<Response>, key?: string, hasOpener = false) {
+function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit) => Promise<Response>,
+  { key, hasOpener = false, issuedKey }: { key?: string; hasOpener?: boolean; issuedKey?: string } = {}) {
   class Element {
     dataset: Record<string, string> = {};
     hidden = false;
@@ -408,8 +409,9 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
     value = "";
     events = new Map<string, () => unknown>();
     addEventListener(name: string, callback: () => unknown) { this.events.set(name, callback); }
-    append() {}
-    replaceChildren() {}
+    children: (Element | string)[] = [];
+    append(...children: (Element | string)[]) { this.children.push(...children); }
+    replaceChildren(...children: Element[]) { this.children = children; }
   }
   const elements = new Map<string, Element>();
   const get = (id: string) => {
@@ -424,11 +426,16 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
     setItem: (id: string, value: string) => storage.set(id, value),
     removeItem: (id: string) => storage.delete(id),
   };
-  const document = { getElementById: get, querySelectorAll: () => [], createElement: () => new Element() };
+  if (issuedKey) get("issued-key").dataset.key = issuedKey;
+  const document = {
+    getElementById: (id: string) => issuedKey && id === "key-form" ? null : get(id),
+    querySelectorAll: () => [], createElement: () => new Element(),
+  };
   const window = { opener: hasOpener ? {} : null };
-  const evaluate = runInThisContext("(document, window, sessionStorage, fetch, location) => {\n" + script + "\n}") as
-    (doc: typeof document, win: typeof window, storage: typeof sessionStorage, fetch: typeof fetcher, location: { search: string }) => void;
-  evaluate(document, window, sessionStorage, fetcher, { search: "" });
+  const evaluate = runInThisContext("(document, window, sessionStorage, fetch, location, confirm) => {\n" + script + "\n}") as
+    (doc: typeof document, win: typeof window, storage: typeof sessionStorage, fetch: typeof fetcher,
+      location: { search: string }, confirm: () => boolean) => void;
+  evaluate(document, window, sessionStorage, fetcher, { search: "" }, () => true);
   return {
     get, storage, window,
     click: (id: string) => get(id).events.get("click")!(),
@@ -468,7 +475,7 @@ describe("dashboard first price", () => {
       const quota = response.headers.get("X-Quota-Remaining");
       if (quota !== null) remaining.set(path, Number(quota));
       return response;
-    }, key!);
+    }, { key: key! });
     await expect.poll(() => ({ metered: remaining.size, status: tab.get("status").textContent }))
       .toEqual({ metered: 2, status: "" });
     expect(tab.get("first-price").hidden).toBe(false);
@@ -481,7 +488,7 @@ describe("dashboard first price", () => {
     await check;
     expect(requests.slice(3)).toEqual([pricePath]);
     expect(remaining.get(pricePath)).toBe(before - 1);
-    expect(tab.get("price-result").textContent).toMatch(/Steam US game 10 costs USD\s9\.99\. Last checked /);
+    expect(tab.get("price-result").textContent).toMatch(/Steam US product 10 costs USD\s9\.99\. Last checked /);
     await expect.poll(firstCalls).toBe(baseline + 1);
 
     await tab.click("check-price");
@@ -489,7 +496,7 @@ describe("dashboard first price", () => {
     expect(await firstCalls()).toBe(baseline + 1);
   });
 
-  it("uses only the current tab key and drops slow responses after sign-out", async () => {
+  it.each([false, true])("uses only the current tab key and drops old completions (network error: %s)", async (networkError) => {
     const script = await readScript();
     const response = Promise.withResolvers<Response>();
     const keys: string[] = [];
@@ -504,10 +511,11 @@ describe("dashboard first price", () => {
       if (path === "/v1/keys") return Response.json({ data: [] });
       return Response.json({ account: { plan: "free", limits: {}, billing: {} } });
     };
-    const first = dashboardTab(script, fetcher, "tab-one-key");
-    const second = dashboardTab(script, fetcher, "tab-one-key", true);
+    const first = dashboardTab(script, fetcher, { key: "tab-one-key" });
+    const second = dashboardTab(script, fetcher, { key: "tab-one-key", hasOpener: true });
     expect(second.storage.size).toBe(0);
     expect(second.window.opener).toBeNull();
+    second.get("first-price").hidden = false;
     await second.click("check-price");
     expect(keys).toEqual([]);
     await expect.poll(() => first.get("first-price").hidden).toBe(false);
@@ -521,12 +529,43 @@ describe("dashboard first price", () => {
     await expect.poll(() => first.get("first-price").hidden || second.get("first-price").hidden).toBe(false);
     await second.click("check-price");
     await first.click("check-price");
-    response.resolve(price([{ status: "stale" }]));
+    if (networkError) response.reject(new Error("old network error"));
+    else response.resolve(price([{ status: "stale" }]));
     await old;
     expect(keys).toEqual(["Bearer tab-one-key", "Bearer tab-two-key", "Bearer replacement-key"]);
     for (const tab of [first, second]) expect(tab.get("price-result").textContent).toBe("Your key worked. No Steam US price was returned.");
     expect(first.storage.get("gda.key")).toBe("replacement-key");
     expect(second.storage.get("gda.key")).toBe("tab-two-key");
+  });
+
+  it("keeps a freshly issued signup key when the tab has an opener", async () => {
+    const tab = dashboardTab(await readScript(), async () => { throw new Error("Unexpected request"); }, {
+      key: "opener-key", hasOpener: true, issuedKey: "freshly-issued-key",
+    });
+    expect(tab.window.opener).toBeNull();
+    expect([...tab.storage]).toEqual([["gda.key", "freshly-issued-key"]]);
+  });
+
+  it("reports a dashboard reload failure after rotating the current key", async () => {
+    const tab = dashboardTab(await readScript(), async (path, init) => {
+      const newKey = new Headers(init?.headers).get("Authorization") === "Bearer rotated-key";
+      if (path === "/v1/usage") return newKey
+        ? Response.json({ error: { message: "Usage temporarily unavailable" } }, { status: 503 })
+        : Response.json({ plan: "free", quota: { used: 0, limit: 10000, remaining: 10000 } });
+      if (path === "/v1/keys/current/rotate") return Response.json({ key: { secret: "rotated-key" } });
+      if (path === "/v1/keys") return Response.json({ data: [{ id: "current", status: "active" }] });
+      return Response.json({ keyId: "current", account: { plan: "free", limits: {}, billing: {} } });
+    }, { key: "original-key" });
+    await expect.poll(() => tab.get("keys").children.length).toBe(1);
+    const [row] = tab.get("keys").children;
+    if (typeof row === "string") throw new Error("Expected a key row");
+    const actions = row.children.at(-1);
+    if (!actions || typeof actions === "string") throw new Error("Expected key actions");
+    const [rotate] = actions.children;
+    if (typeof rotate === "string") throw new Error("Expected a rotate button");
+    await rotate.events.get("click")!();
+    expect(tab.get("status").textContent).toBe("Usage temporarily unavailable");
+    expect(tab.storage.get("gda.key")).toBe("rotated-key");
   });
 
   it("shows stale data and rate or quota denials with no retries", async () => {
@@ -542,7 +581,7 @@ describe("dashboard first price", () => {
       return path === "/v1/usage"
         ? Response.json({ plan: "free", quota: { used: 0, limit: 10000, remaining: 10000 } })
         : limited("rate_limited", "Rate limit reached");
-    }, "tab-key");
+    }, { key: "tab-key" });
     await expect.poll(() => tab.get("first-price").hidden).toBe(false);
     await tab.click("check-price");
     expect(tab.get("price-result").textContent).toMatch(/^Your key worked\. The Steam US price is stale\. Last checked /);

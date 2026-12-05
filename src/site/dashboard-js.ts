@@ -14,15 +14,13 @@ const number = new Intl.NumberFormat("en-US");
 let generation = 0;
 
 const issued = $("issued-key");
-if (issued && issued.dataset.key) sessionStorage.setItem(STORE, issued.dataset.key);
-if ($("key-form")) {
-  // Browsers can copy sessionStorage when a new tab has an opener.
-  if (window.opener) {
-    sessionStorage.removeItem(STORE);
-    window.opener = null;
-  }
-  start();
+// Browsers can copy sessionStorage when a new tab has an opener.
+if (window.opener) {
+  sessionStorage.removeItem(STORE);
+  window.opener = null;
 }
+if (issued && issued.dataset.key) sessionStorage.setItem(STORE, issued.dataset.key);
+if ($("key-form")) start();
 
 function currentKey() {
   return sessionStorage.getItem(STORE);
@@ -148,11 +146,10 @@ async function load() {
 }
 
 async function run(action, report = say) {
-  const started = generation;
   try {
     await action();
   } catch (error) {
-    if (error.stale || started !== generation) return;
+    if (error.stale) return;
     const message = withRequestId(error.message, error.requestId);
     if (error.status === 401) {
       signOut();
@@ -181,7 +178,8 @@ function priceResult(data) {
     return "Your key worked. No Steam US price is available for this item." + checked;
   }
   const price = item.price;
-  if (item.status !== "priced" || !price || !Number.isSafeInteger(price.finalMinor) || price.finalMinor < 0 ||
+  if (item.status !== "priced" || typeof item.productId !== "string" || !/^[1-9][0-9]{0,9}$/.test(item.productId) ||
+      !price || !Number.isSafeInteger(price.finalMinor) || price.finalMinor < 0 ||
       typeof price.currency !== "string" || !/^[A-Z]{3}$/.test(price.currency) ||
       !Number.isInteger(price.exponent) || price.exponent < 0 || price.exponent > 3 || !checked) {
     throw new Error("Steam US returned an incomplete price. Try again.");
@@ -190,7 +188,7 @@ function priceResult(data) {
     style: "currency", currency: price.currency, currencyDisplay: "code",
     minimumFractionDigits: price.exponent, maximumFractionDigits: price.exponent,
   }).format(price.finalMinor / 10 ** price.exponent);
-  return "Your key worked. Steam US game " + item.productId + " costs " + amount + "." + checked;
+  return "Your key worked. Steam US product " + item.productId + " costs " + amount + "." + checked;
 }
 
 async function checkPrice() {
@@ -203,9 +201,15 @@ async function checkPrice() {
   try {
     await run(async () => {
       const signal = AbortSignal.timeout(15000);
-      const data = await api("GET", "/v1/prices/steam?region=us&limit=1", undefined, signal);
-      if (signal.aborted) throw signal.reason;
-      report(priceResult(data));
+      try {
+        const data = await api("GET", "/v1/prices/steam?region=us&limit=1", undefined, signal);
+        if (signal.aborted) throw signal.reason;
+        report(priceResult(data));
+      } catch (error) {
+        if (started !== generation) return;
+        if (signal.aborted) throw new Error("Steam US took too long to respond. Try again.");
+        throw error;
+      }
     }, report);
   } finally {
     if (started === generation) control.disabled = false;
