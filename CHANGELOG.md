@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A Steam game with a verified price-alert rule is now read every four hours in the rule's region, so a Pro or Business webhook fires within about four hours of a store price change instead of up to a day.
+
 Starter, Pro and Business responses include `steam_trend` on Steam ranks and blended Global entries. It reports trend direction, sample count, how many of the previous seven UTC days were observed, and when the latest Steam sample was collected. Rank movement is available alongside these fields.
 
 ## Release 7
