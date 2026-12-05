@@ -1,3 +1,4 @@
+import { cronErrorClass, cronErrorPhrase } from "../cron-error";
 import type { WorkerEnv } from "../env";
 import { planGogPilot } from "../stores/gog/pilot";
 import {
@@ -39,6 +40,12 @@ const ARCHIVE_LOOKBACK_DAYS = 7;
 const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
 const ARCHIVE_GRACE_MS = HOUR_MS;
 const ARCHIVE_PROMOTIONS_PER_TICK = 8;
+/** One R2 marker per batch store and epoch hour (see markSlot); a lost hour is made up once. */
+const SLOT_MARKER_PREFIX = "prices/slot/";
+const SLOT_MARKER_PRUNE_HOURS = 6;
+const CATCHUP_SPREAD_SECONDS = 600;
+/** The six-hourly sweep queues about 2,020 messages at once; a catch-up never lifts one tick's burst past that. */
+export const CATCHUP_MAX_MESSAGES = 2_020;
 
 export { acquireLease };
 
@@ -142,11 +149,13 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
   });
   const promotions: ArchivePromotion[] = [];
   const failed: string[] = [];
+  let firstFailure: unknown;
   for (const adapter of Object.values(ADAPTERS)) {
     try {
       summaries.push(await scheduleStore(env, adapter, now, archiveDays, archiveMarkers, promotions));
     } catch (error) {
       failed.push(adapter.store);
+      firstFailure ??= error;
       console.error({ event: "price_schedule_failed", store: adapter.store, error: scheduleError(error) });
     }
   }
@@ -158,7 +167,8 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
       console.error({ event: "price_archive_promotion_failed", store, day, error: scheduleError(error) });
     }
   }
-  if (failed.length > 0) throw new Error(`price scheduling failed for: ${failed.join(", ")}`);
+  // The cause stays in memory so the hourly cron can classify why the job rejected (src/cron-error.ts).
+  if (failed.length > 0) throw new Error(`price scheduling failed for: ${failed.join(", ")}`, { cause: firstFailure });
   return summaries;
 }
 
@@ -204,13 +214,76 @@ function scheduleError(error: unknown): string {
   const name = ["AbortError", "RangeError", "SyntaxError", "TimeoutError", "TypeError"].includes(error.name)
     ? error.name : "Error";
   // Use fixed phrases because binding errors may include queries, keys or object contents.
-  const reason = /too many subrequests/i.test(error.message) ? "subrequest limit exceeded"
-    : /(?:D1_ERROR|D1_EXEC_ERROR)/.test(error.message) ? "D1 operation failed"
-    : /(?:^R2\b|\bR2 (?:binding|operation)\b)/i.test(error.message) ? "R2 operation failed"
-    : /(?:timed? out|timeout)/i.test(error.message) ? "operation timed out"
-    : error instanceof SyntaxError ? "invalid stored JSON"
-    : "scheduler operation failed";
+  const errorClass = cronErrorClass(error);
+  const reason = errorClass === "other" && error instanceof SyntaxError ? "invalid stored JSON" : cronErrorPhrase(errorClass);
   return `${name}: ${reason}`;
+}
+
+/** The R2 marker of a batch store's refresh slot: written once the hour's messages were sent. */
+export function slotMarkerKey(store: string, hour: number): string {
+  return `${SLOT_MARKER_PREFIX}${store}/${hour}`;
+}
+
+/**
+ * Records that the refresh messages of the hour containing `now` were sent. The R2 PUT is the only
+ * cost, once per batch store per hour; a failed write only means the next tick replays this hour.
+ * Markers older than the one the next tick reads are deleted (free), so they never pile up.
+ */
+async function markSlot(env: WorkerEnv, store: string, now: number, queued: number, prune: boolean): Promise<void> {
+  const hour = Math.floor(now / HOUR_MS);
+  try {
+    await env.DATA.put(slotMarkerKey(store, hour), JSON.stringify({ scheduledAt: now, queued }));
+    if (prune) {
+      await env.DATA.delete(Array.from({ length: SLOT_MARKER_PRUNE_HOURS }, (_, index) => slotMarkerKey(store, hour - 2 - index)));
+    }
+  } catch (error) {
+    console.error({ event: "price_slot_marker_failed", store, hour, error: scheduleError(error) });
+  }
+}
+
+/** Spreads a catch-up over about ten minutes, in queue order, and caps it so one tick stays under the sweep burst. */
+export function planSlotCatchUp<T>(
+  messages: readonly T[], alreadyQueued: number, maxMessages: number = CATCHUP_MAX_MESSAGES,
+): { sends: { body: T; delaySeconds: number }[]; dropped: number } {
+  const kept = messages.slice(0, Math.max(0, maxMessages - alreadyQueued));
+  return {
+    sends: kept.map((body, index) => ({ body, delaySeconds: Math.floor((index * CATCHUP_SPREAD_SECONDS) / kept.length) })),
+    dropped: messages.length - kept.length,
+  };
+}
+
+/**
+ * When the hour before `now` left no marker (its prices job failed before sending, or it was backing off
+ * or gated), queue that hour's buckets once now: one missed hour per tick, delayed over about ten
+ * minutes. The caller runs this only for a store that is not backing off and whose canary gate is open.
+ * Never throws: a failed catch-up must not fail the prices job.
+ */
+async function catchUpPreviousSlot(
+  env: WorkerEnv, adapter: StoreAdapter, manifest: ProductManifest, now: number, alreadyQueued: number,
+): Promise<void> {
+  const store = adapter.store;
+  const at = now - HOUR_MS;
+  const log = { event: "price_slot_catchup", store, hour: Math.floor(at / HOUR_MS), scheduledAt: at };
+  try {
+    if (await env.DATA.head(slotMarkerKey(store, log.hour)) !== null) return;
+    // A store with no marker at all has not run a build that writes them: nothing is known to be lost.
+    if ((await env.DATA.list({ prefix: `${SLOT_MARKER_PREFIX}${store}/`, limit: 1 })).objects.length === 0) {
+      console.log({ ...log, result: "no_markers" });
+      return;
+    }
+    const regions = adapter.regions.map((region) => region.code);
+    const due = dueBucketMessages(manifest, regions, at);
+    if (store === "steam") due.push(...(await dueSteamHeatMessages(env.DB, manifest.productIds, regions, at)).messages);
+    const { sends, dropped } = planSlotCatchUp(due, alreadyQueued);
+    for (const batch of queueBatches(sends)) {
+      await env.REFRESH_QUEUE.sendBatch(batch.map(({ body, delaySeconds }) => ({ body, contentType: "json", delaySeconds })));
+    }
+    // Written once everything was sent, so the next tick never replays this hour a second time.
+    await markSlot(env, store, at, sends.length, false);
+    console.log({ ...log, result: "queued", queued: sends.length, dropped, spreadSeconds: CATCHUP_SPREAD_SECONDS });
+  } catch (error) {
+    console.error({ ...log, result: "failed", error: scheduleError(error) });
+  }
 }
 
 async function scheduleStore(
@@ -228,6 +301,8 @@ async function scheduleStore(
   };
   const outgoing: ScheduledMessage[] = [];
   const listingLeases: string[] = [];
+  // True once this hour's refresh buckets are planned (a batch store with a list and an open gate).
+  let slotPlanned = false;
   if (adapter.mode === "listing" || adapter.hotListingPlan !== undefined) {
     await env.DB.prepare("DELETE FROM listing_dispatch WHERE name LIKE ?1 AND created_at < ?2")
       .bind(`listing:${adapter.store}:%`, now - 2 * DAY_MS)
@@ -254,11 +329,13 @@ async function scheduleStore(
   const manifest = adapter.mode === "batch" ? await readManifest(env, adapter.store) : null;
   summary.backingOff = isBackingOff(await getStoreHealth(env.DB, adapter.store), now);
   let openingDispatchFailed = false;
+  let openingDispatchError: unknown;
   if (adapter.store === "steam" && now === STEAM_OPENING_SLOT) {
     try {
       summary.refreshQueued += await scheduleSteamOpening(env, adapter, manifest, summary.backingOff);
     } catch (error) {
       openingDispatchFailed = true;
+      openingDispatchError = error;
       console.error({ event: "steam_sale_opening_dispatch_failed", scheduledAt: now, error: scheduleError(error) });
     }
   }
@@ -323,6 +400,7 @@ async function scheduleStore(
       }
       outgoing.push(...refresh);
       summary.refreshQueued += refresh.length;
+      slotPlanned = true;
     }
   }
 
@@ -339,6 +417,11 @@ async function scheduleStore(
     // Unsent canary and sweep work must not stay leased for a whole period.
     await releaseLeases(env.DB, listingLeases);
     throw error;
+  }
+  if (slotPlanned && manifest !== null) {
+    // First, so a store that has no marker yet (the first tick of this build) is told apart from a lost hour.
+    await catchUpPreviousSlot(env, adapter, manifest, now, outgoing.length);
+    await markSlot(env, adapter.store, now, outgoing.length, true);
   }
 
   // Every bucket the list has needed for over a day must have succeeded within a day, in every
@@ -396,6 +479,6 @@ async function scheduleStore(
     console.error({ event: "price_stale_alert", store: adapter.store, regions: summary.staleRegions });
   }
   console.log({ event: "price_schedule", ...summary });
-  if (openingDispatchFailed) throw new Error("Steam sale opening dispatch failed");
+  if (openingDispatchFailed) throw new Error("Steam sale opening dispatch failed", { cause: openingDispatchError });
   return summary;
 }
