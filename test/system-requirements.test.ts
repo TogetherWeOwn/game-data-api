@@ -1,5 +1,7 @@
 import { beforeAll, expect, it } from "vitest";
-import { publishProfiles } from "../src/requirements/model";
+import coverageA from "../docs/evidence/system-requirements/coverage-a.json";
+import recheck from "../docs/evidence/system-requirements/coverage-recheck.json";
+import { publishProfiles, type PublisherSource } from "../src/requirements/model";
 import { pilot, publisherSources } from "../src/requirements/pilot";
 import { REQUIREMENTS_PATH } from "../src/requirements/route";
 import { call, createAccount, migrate } from "./helpers";
@@ -7,6 +9,8 @@ import { call, createAccount, migrate } from "./helpers";
 const appId = "1091500";
 const pathFor = (app: string) => REQUIREMENTS_PATH.replace("{appId}", app);
 const path = pathFor(appId);
+const newPilotApps = ["105600", "367520", "413150", "588650", "892970", "1145360", "1245620"];
+const unresolvedApps = ["400", "440", "570", "620", "730", "252490"];
 const cohort = [
   "400", "440", "570", "620", "730", "8930", "105600", "252490", "367520", "413150",
   "553850", "578080", "588650", "892970", "1086940", "1091500", "1145360", "1172470", "1174180", "1245620",
@@ -19,10 +23,11 @@ beforeAll(async () => {
 });
 
 it("requires a Starter, Pro or Business key before revealing pilot coverage", async () => {
-  expect((await call(path)).status).toBe(401);
+  const newPath = pathFor("1245620");
+  expect((await call(newPath)).status).toBe(401);
   for (const plan of ["free", "internal"]) {
     const { key } = await createAccount({ plan });
-    for (const route of [path, pathFor("1")]) {
+    for (const route of [newPath, pathFor("1")]) {
       const response = await call(route, { key });
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({ error: { code: "entitlement_required" } });
@@ -30,7 +35,7 @@ it("requires a Starter, Pro or Business key before revealing pilot coverage", as
   }
   for (const plan of ["pro", "business"]) {
     const { key } = await createAccount({ plan });
-    expect((await call(path, { key })).status).toBe(200);
+    expect((await call(newPath, { key })).status).toBe(200);
   }
 });
 
@@ -68,6 +73,55 @@ it("returns only attributed facts for the exact bounded research cohort", async 
     .toEqual({ amount: 8, unit: "GB" });
 });
 
+it("publishes the seven reviewed base-game profiles with their exact source and supported facts", async () => {
+  const reviewed = [
+    ...coverageA.flatMap(({ steam_app_id, profiles }) =>
+      profiles.map(({ source, facts }) => ({ steam_app_id, source, facts }))),
+    ...recheck.flatMap(({ steam_app_id, source, profiles }) => source
+      ? profiles.map((facts) => ({ steam_app_id, source, facts }))
+      : []),
+  ];
+  expect([...new Set(reviewed.map(({ steam_app_id }) => steam_app_id))].sort()).toEqual([...newPilotApps].sort());
+
+  for (const app of newPilotApps) {
+    const profiles = reviewed.filter(({ steam_app_id }) => steam_app_id === app);
+    const response = await call(pathFor(app), { key: starter });
+    expect(response.status).toBe(200);
+    const { data } = await response.json<{ data: { profiles: ReturnType<typeof publishProfiles> } }>();
+    expect(data.profiles).toHaveLength(profiles.length);
+    for (const { source, facts } of profiles) {
+      const tier = facts.tier.toLowerCase() === "recommended" ? "recommended" : "minimum";
+      const expectedOs = facts.os.map((os) => {
+        if (!("build" in os)) return os;
+        const { build, ...rest } = os;
+        return { ...rest, version: `${rest.version} (build ${build})` };
+      });
+      const cpu = facts.cpu?.map((value) => {
+        if (!("family" in value)) return value;
+        const { family, ...rest } = value;
+        return { model: family, ...rest };
+      });
+      const gpu = facts.gpu?.map((value) => "family" in value ? { model: value.family } : value);
+      const gpuVram = gpu?.length === 1 && "vram" in gpu[0] && Object.keys(gpu[0]).length === 1
+        ? gpu[0].vram
+        : undefined;
+      const profile = data.profiles.find((entry) =>
+        entry.tier.value === tier && entry.os?.[0].value.family === expectedOs[0].family);
+      const fact = (value: unknown) => ({ value, source });
+      expect(profile).toEqual({
+        tier: fact(tier),
+        os: expectedOs.map(fact),
+        ...(cpu && { cpu: expect.arrayContaining(cpu.map(fact)) }),
+        ...(gpuVram ? { gpu_vram: fact(gpuVram) } : gpu && { gpu: expect.arrayContaining(gpu.map(fact)) }),
+        ram: fact(facts.ram),
+        ...("storage" in facts && facts.storage && { storage: fact(facts.storage) }),
+      });
+      expect(profile?.cpu?.length).toBe(cpu?.length);
+      expect(profile?.gpu?.length).toBe(gpuVram ? undefined : gpu?.length);
+    }
+  }
+});
+
 it("distinguishes malformed, out-of-pilot and unavailable results", async () => {
   const bad = await call(pathFor("01"), { key: starter });
   expect(bad.status).toBe(400);
@@ -75,8 +129,11 @@ it("distinguishes malformed, out-of-pilot and unavailable results", async () => 
   const unknown = await call(pathFor("1"), { key: starter });
   expect(unknown.status).toBe(404);
   expect(await unknown.json()).toMatchObject({ error: { code: "requirements_outside_pilot" } });
-  const unavailable = await call(pathFor("400"), { key: starter });
-  expect(await unavailable.json()).toEqual({ data: { steam_app_id: "400", profiles: [] } });
+  for (const app of unresolvedApps) {
+    const unavailable = await call(pathFor(app), { key: starter });
+    expect(unavailable.status).toBe(200);
+    expect(await unavailable.json()).toEqual({ data: { steam_app_id: app, profiles: [] } });
+  }
 });
 
 it("withdraws all facts from one publisher document while preserving the other profiles", () => {
@@ -87,6 +144,23 @@ it("withdraws all facts from one publisher document while preserving the other p
   expect(published).toHaveLength(1);
   expect(published[0].os?.[0].value.family).toBe("macOS");
   expect(published[0].tier.source.url).toBe(publisherSources.civilizationMac.url);
+});
+
+it("withdraws one newly published document at the keyed route without affecting another", async () => {
+  const terrariaPath = pathFor("105600");
+  const otherPath = pathFor("367520");
+  const before = await (await call(otherPath, { key: starter })).json();
+  const source: PublisherSource = publisherSources.terraria;
+  source.enabled = false;
+  try {
+    const withdrawn = await call(terrariaPath, { key: starter });
+    expect(withdrawn.status).toBe(200);
+    expect(withdrawn.headers.get("Cache-Control")).toBe("no-store");
+    expect(await withdrawn.json()).toEqual({ data: { steam_app_id: "105600", profiles: [] } });
+    expect(await (await call(otherPath, { key: starter })).json()).toEqual(before);
+  } finally {
+    source.enabled = true;
+  }
 });
 
 it("documents access and displays a fictional public response example", async () => {
