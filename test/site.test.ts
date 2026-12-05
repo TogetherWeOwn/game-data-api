@@ -23,7 +23,7 @@ const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
 describe("search discovery", () => {
   const production = "https://game-data-api-production.5150.workers.dev";
-  const acquisition = ["/", "/docs", "/pricing"];
+  const acquisition = ["/", "/docs", "/pricing", "/docs/coverage", "/docs/mcp", "/steam-winter-sale"];
   const fetchSite = (url: string, keyEnv: "live" | "test") =>
     worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined }, createExecutionContext());
 
@@ -127,6 +127,7 @@ describe("public site pages", () => {
     expect(body).toContain('href="https://store.steampowered.com/app/1245620/"');
     expect(body).toContain(`${origin}/v1/prices/steam/1245620?region=us`);
     expect(body).toContain('href="/docs#get-v1-prices-store-productid-lows"');
+    expect(body).toContain('href="/docs/coverage#sale-lows">Compare Steam lows in the US and Great Britain');
     expect(body).toContain('href="/pricing#upgrade-from-free"');
 
     expect(await (await get("/")).text()).toContain(`href="${path}"`);
@@ -138,8 +139,9 @@ describe("public site pages", () => {
   });
 
   it("sends Winter Sale evaluators to contact when signup is closed and lists the campaign only in the live sitemap", async () => {
+    const production = "https://game-data-api-production.5150.workers.dev";
     const liveEnv = { ...env, KEY_ENV: "live" as const, SIGNUP_DELIVERY: "response" as const };
-    const closed = await worker.fetch(new Request(`${origin}/steam-winter-sale`), liveEnv, createExecutionContext());
+    const closed = await worker.fetch(new Request(`${production}/steam-winter-sale`), liveEnv, createExecutionContext());
     expect(closed.headers.get("X-Robots-Tag")).toBeNull();
     const body = await closed.text();
     expect(body).toContain('href="/contact">Request access');
@@ -147,7 +149,7 @@ describe("public site pages", () => {
     expect(await (await get("/contact")).text()).toContain('href="mailto:api@togetherweown.com"');
 
     expect((await get("/sitemap.xml")).status).toBe(404);
-    const response = await worker.fetch(new Request(`${origin}/sitemap.xml`), liveEnv, createExecutionContext());
+    const response = await worker.fetch(new Request(`${production}/sitemap.xml`), liveEnv, createExecutionContext());
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("application/xml; charset=utf-8");
     const sitemap = await response.text();
@@ -297,7 +299,7 @@ describe("public site pages", () => {
     expect(pricing).not.toContain('/signup?plan=');
     expect(pricing).toContain('<td>Contact us for pricing</td>'.repeat(3));
     expect(pricing).toContain('<a href="/contact">Contact us</a>; self-serve checkout is not open yet.');
-    expect(pricing).toContain("points to your next step: our contact page.");
+    expect(pricing).toContain("links to pricing for the next plan");
   });
 
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
@@ -339,6 +341,9 @@ describe("docs page", () => {
     const guide = await (await get("/docs/coverage")).text();
     expect(guide).toContain(`const origin = &quot;${origin}&quot;`);
     expect(guide).toContain('id="sale-lows"');
+    expect(guide).toContain('href="/steam-winter-sale">Steam Winter Sale developer guide');
+    expect(guide).toContain('<code>node sale-lows.mjs 1245620</code>');
+    expect(guide).toContain('<code>node sale-lows.mjs 1245620 steam-winter-2026</code>');
     for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store", "get-v1-prices-store-productid-lows", "get-v1-prices-store-productid-history"]) {
       expect(guide).toContain(`href="/docs#${id}"`);
       expect(docs).toContain(`id="${id}"`);

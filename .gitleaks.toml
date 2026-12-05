@@ -1,0 +1,22 @@
+# Secret scan policy (gitleaks). Default rules, plus exact values that are not ours to protect:
+# - public, search-only Algolia keys that stores ship in their own web pages
+#   (Nintendo eShop, Green Man Gaming, Fortuna); we read their catalogs with them;
+# - fake keys and URL slugs in test fixtures (Fanatical, AllYouPlay, Muve, Ubisoft, portal tests).
+# Each entry matches one exact value only. Never add a pattern, path or rule-wide allow here.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public store search keys and test fixture values (exact matches only)"
+regexTarget = "secret"
+regexes = [
+  '''^0123456789abcdef0123456789abcdef$''',
+  '''^5420d3ea58371da39dacf5a666ee94da$''',
+  '''^906d4c1a19dd5423bac2cd152bcb6684$''',
+  '''^VGVzdEtleUZvckZpeHR1cmVzT25seU5vdEFSZWFsQWxnb2xpYUtleTAwMDAwMDAwMDAwMDAwMA==$''',
+  '''^ZHVtbXlrZXlkdW1teWtleWR1bW15a2V5ZHVtbXlrZXlkdW1teWtleQ==$''',
+  '''^a29c6927638bfd8cee23993e51e721c9$''',
+  '''^deep\-rock\-galactic\-c65ab5$''',
+  '''^hunters\-trophy\-2\-australia\-940392$''',
+  '''^sk_test_otheraccount$''',
+]

@@ -14,6 +14,7 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
+import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
@@ -27,14 +28,21 @@ const databaseBusy = {
   content: jsonContent(ref("Error")),
 };
 
+const quotaUpgradeHeader = {
+  description: 'Set on metered Free and Starter responses at 80% or 100% of the monthly quota. The value is a pricing URL in angle brackets, followed by plan and threshold parameters.',
+  schema: { type: "string" },
+  example: '<https://api.example.com/pricing?upgrade=pro#plan-pro>; plan="Pro"; threshold=80',
+};
+
 const errorResponses = {
   "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
   "429": {
     description:
-      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; `help` links to the dashboard upgrade on the Free plan, or to contact on a paid plan), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
+      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; Free and Starter get the next plan in `error.message` and its pricing URL in `error.help`), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
     headers: {
       "Retry-After": { description: "Seconds until the request can succeed.", schema: { type: "integer" } },
+      "X-Quota-Upgrade": quotaUpgradeHeader,
     },
     content: jsonContent(ref("Error")),
   },
@@ -47,6 +55,7 @@ const limitHeaders = {
   "RateLimit-Reset": { description: "Seconds until the minute window resets.", schema: { type: "integer" } },
   "X-Quota-Limit": { description: "Monthly request quota for the account.", schema: { type: "integer" } },
   "X-Quota-Remaining": { description: "Upper bound on requests left this month.", schema: { type: "integer" } },
+  "X-Quota-Upgrade": quotaUpgradeHeader,
   "X-Quota-Reset": { description: "When the monthly quota resets (UTC).", schema: { type: "string", format: "date-time" } },
   "X-Request-Id": { description: "Reference for support.", schema: { type: "string" } },
 };
@@ -100,6 +109,12 @@ const funnelProperties = {
   windowDays: { type: "integer" },
   cohort: { type: "string" },
   data: { type: "array", items: { type: "object", properties: { day: utcDay, ...cohortCounts } } },
+  quotaUpgrades: { type: "array", description: "Monthly UTC cohorts for months overlapping the 90-day report window. Each checkout is attributed to the highest threshold shown when it started. Starter subscriptions use Stripe's hosted upgrade confirmation.",
+    items: { type: "object", properties: {
+      period: { type: "string", examples: ["2026-12"] }, plan: { enum: ["free", "starter"] }, threshold: { enum: [80, 100] },
+      nudgesShown: count, checkoutStarted: count, paid: count,
+    } },
+  },
 };
 const conversionRate = { type: ["number", "null"], minimum: 0, maximum: 1 };
 const costComponent = {
@@ -388,16 +403,23 @@ export function openApiDocument(publicStatus = true) {
               required: ["limit", "used", "reserved", "remaining", "resetsAt"],
               properties: {
                 limit: { type: "integer" },
-                used: { type: "integer", description: "Units charged this month, including `reserved`." },
+                used: { type: "integer", description: "Accounted allocation for the month, including live lease reservations. Grants increase this value and unused units returned from leases decrease it." },
                 reserved: {
                   type: "integer",
-                  description: "Part of `used` held in live leases by Worker isolates; unused units are credited back within about 10 seconds.",
+                  description: "Part of `used` allocated to live leases, including any units already spent from those leases. Only returned unused units are credited back.",
                 },
-                remaining: { type: "integer" },
-                resetsAt: { type: "string", format: "date-time" },
+                remaining: { type: "integer", description: "Available quota: `limit` minus `used`, with a minimum of zero." },
+                resetsAt: { type: "string", format: "date-time", description: "Start of the next calendar month in UTC." },
               },
             },
             rateLimit: { type: "object", required: ["requestsPerMinute"], properties: { requestsPerMinute: { type: "integer" } } },
+            upgrade: {
+              type: "object", description: "Upgrade guidance for Free or Starter at 80% and at the monthly cap.",
+              required: ["threshold", "nextPlan", "url", "action"], properties: {
+                threshold: { enum: [80, 100] }, nextPlan: { enum: ["starter", "pro"] },
+                url: { type: "string", format: "uri" }, action: { enum: ["checkout", "subscription", "contact"] },
+              },
+            },
             breakdown: {
               type: "object",
               required: ["available"],
@@ -413,6 +435,19 @@ export function openApiDocument(publicStatus = true) {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/coverage": { get: sitePage("Free plan catalog and price coverage guide") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
+      [PRICE_EXPORT_SAMPLE_PATH]: {
+        get: {
+          summary: "Download the Node.js Steam price export sample",
+          tags: ["site"],
+          responses: {
+            "200": {
+              description: "Node.js sample source as an attachment",
+              headers: { "Content-Disposition": { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
       "/sdk/{revision}/{file}": {
         get: {
           summary: "Download a versioned TypeScript SDK artifact linked from the docs",
@@ -445,16 +480,6 @@ export function openApiDocument(publicStatus = true) {
         },
       },
       "/pricing": { get: sitePage("Plans and limits") },
-      "/sitemap.xml": {
-        get: {
-          summary: "Production sitemap for the landing, docs and pricing pages",
-          tags: ["site"],
-          responses: {
-            "200": { description: "XML sitemap", content: { "application/xml": { schema: { type: "string" } } } },
-            "404": { description: "Sitemap unavailable on this host", content: jsonContent(ref("Error")) },
-          },
-        },
-      },
       "/about": { get: sitePage("About and data sources") },
       "/contact": { get: sitePage("Contact") },
       "/terms": { get: sitePage("API Terms") },
@@ -622,7 +647,8 @@ export function openApiDocument(publicStatus = true) {
       "/v1/account": { get: managementOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
         get: {
-          summary: "Exact quota usage this month, with optional per-route metering. Does not spend quota.",
+          summary: "Read monthly quota without spending it, with optional per-route metering.",
+          description: "`quota.used` is the accounted allocation, including `quota.reserved` for live leases. Grants raise the allocation, and returning unused units lowers it. `quota.remaining` is the available quota, calculated as `quota.limit` minus `quota.used` with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC.",
           security: [{ apiKey: [] }],
           parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
           responses: {
@@ -905,7 +931,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/admin/funnel": {
-        get: adminOp("Read aggregate signup milestones by UTC signup day for the last 90 days", {
+        get: adminOp("Read signup and quota upgrade milestones over the last 90 days", {
           type: "object", properties: funnelProperties,
         }),
       },

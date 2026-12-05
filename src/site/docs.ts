@@ -5,6 +5,7 @@ import type { OpenApiOperation } from "../openapi-examples";
 import { PLANS } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
 import { html, igdbGameLink, page, type SafeHtml } from "./html";
+import { PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { requestExamples } from "./request-examples";
 import type { sdkRelease } from "./sdk";
 import { sdkQuickstart } from "./sdk-quickstart";
@@ -131,7 +132,7 @@ function quickStart(): SafeHtml {
   </ol>
   <p><a href="/docs/coverage">Check catalog and price coverage for your own products</a> on the Free plan.</p>
   <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a> with a one-request Free price check and the Starter sale-lows workflow.</p>
-  <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam sale lows in the US and Great Britain</a>.</p>
+  <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam lows in the US and Great Britain</a> before and during the Winter Sale.</p>
   <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
   <h3 id="authentication">Authentication</h3>
@@ -144,6 +145,7 @@ function errorsAndData(): SafeHtml {
   <p>Every response includes an <code>X-Request-Id</code> header. API errors contain an <code>error</code> object with a stable <code>code</code>, an actionable <code>message</code>, a matching <code>referenceId</code>, and a <code>help</code> link. Use <code>code</code> for branching and show <code>message</code> to people. Quote the request ID when you contact us.</p>
   <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
   <p>Account, usage, key management and checkout requests are free and available at zero data quota. They share a limit of 120 requests per minute across all keys on the account.</p>
+  <p>Free and Starter accounts get <code>X-Quota-Upgrade</code> on metered responses when their monthly quota reaches 80% or the cap. The header includes a pricing URL, the next plan and the threshold. Thresholds use the gateway’s quota view, which can include units reserved by other Workers. On <code>429 quota_exceeded</code>, <code>error.message</code> names that plan and <code>error.help</code> gives its pricing URL. View the same guidance in the dashboard or in <code>GET /v1/usage</code>.</p>
   <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(API_ERRORS).map(
     ([code, [status, fix]]) => html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
   )}</tbody></table>
@@ -178,6 +180,16 @@ function errorsAndData(): SafeHtml {
     <li><code>mappings</code> gives store product IDs joined by our <code>game_id</code>. The file contains store and Game Data API identifiers only.</li>
   </ul>
   <p>Files contain one JSON object per line. Price and mapping exports refresh on demand after 20 hours and can be served for up to 24 hours. Rank exports check for a new snapshot hourly. Credit “Game data: Together We Own” and keep each store name and link when displaying prices.</p>
+  <h4 id="steam-price-export">Steam price export recipe</h4>
+  <p>Run a daily server job to find Steam price drops for a watchlist. The export covers observed drops among tracked, mapped Steam storefront products and regions. It includes a row when the latest price change falls within seven days of <code>as_of</code> and the preceding direct-store price was higher in the same currency. A missing row gives you no current-price information. Use the <a href="#get-v1-prices-store-productid">current-price endpoint</a> to verify an offer before displaying it as current.</p>
+  <ol>
+    <li><a href="${PRICE_EXPORT_SAMPLE_PATH}" download>Download the Node.js price export sample</a>. Run it on a server with Node.js 24 and set <code>GDA_KEY</code> in its environment. A Starter key gets <code>403 entitlement_required</code> and the sample prints the upgrade path. <a href="/contact">Contact us</a> to move an existing subscription to Pro. See <a href="/pricing">Pricing</a> for plan limits.</li>
+    <li>Run <code>node price-export.mjs</code>. The sample defaults to production. Set <code>GDA_ORIGIN</code> to your test API origin if you use a test key. The sample uses the same key for both requests, refuses redirects, checks the download's origin, and leaves the signed URL out of output. Keep the key and signed URL on the server.</li>
+    <li>Filter <code>steam-price-drops.ndjson</code> by your watchlist's <code>store_product_id</code>, <code>region</code> and <code>currency</code>. Preserve the store name, unchanged store URL and “Game data: Together We Own” credit when showing exported prices. Amounts are in currency minor units, with <code>exponent</code> giving the number of decimal places.</li>
+  </ol>
+  <p>The sample streams and validates UTF-8, JSON, row fields and the advertised byte and row counts. It replaces the output file only after validation succeeds. An empty export is valid. Compare <code>as_of</code> across runs to detect a reused snapshot. The API can serve a file up to 24 hours old and starts refreshing it on demand after 20 hours. <code>observed_at</code> is the individual price change time.</p>
+  <p>On <code>202</code>, the sample waits for <code>Retry-After</code> when it is between 1 and 60 seconds. A link lasts 15 minutes. If a download reports <code>invalid_export_signature</code>, the sample asks for one fresh link. The limit is six link requests total, with 15 seconds per link request and two minutes per download. After a failure, leave the last validated file in place and retry on your next scheduled run.</p>
+  <p>In an isolated 12-product, one-region fixture, a ready export took <strong>2 requests</strong> and delivered 3 rows, including 2 watchlist drops. The same check using one history request for each product took <strong>12 requests</strong> and delivered 24 price observations, yielding the same 2 drops. With one <code>202</code>, the export took 3 requests. Counts depend on preparation polls and the watchlist. If you already store prior prices and only need current amounts, you can batch up to 100 product IDs in one <a href="#get-v1-prices-store">current-price request</a>.</p>
   <h3>Attribution</h3>
   <p>Name the store on every price you show and keep our store links as they are.</p>
   <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>

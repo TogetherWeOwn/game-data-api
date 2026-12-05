@@ -85,13 +85,14 @@ function saleRecipe(origin: string): string {
   return `const origin = ${JSON.stringify(origin)};
 const key = process.env.GDA_KEY;
 const [appId, event] = process.argv.slice(2);
-if (!key || !appId || !event) {
-  throw new Error("Set GDA_KEY and pass a Steam app ID and sale event ID.");
+if (!key || !appId) {
+  throw new Error("Set GDA_KEY and pass a Steam app ID, followed by an optional sale event ID.");
 }
 
 const report = [];
 for (const region of ["us", "gb"]) {
-  const query = new URLSearchParams({ region, event });
+  const query = new URLSearchParams({ region });
+  if (event) query.set("event", event);
   const response = await fetch(origin + "/v1/prices/steam/" + encodeURIComponent(appId) + "/lows?" + query, {
     headers: { Authorization: "Bearer " + key },
     redirect: "error",
@@ -107,12 +108,18 @@ for (const region of ["us", "gb"]) {
     throw new Error("HTTP " + response.status + " " + detail +
       " (request " + response.headers.get("X-Request-Id") + ")");
   }
-  report.push({ region, currencies: body.currencies.map(({ currency, exponent, allTime, days90, saleEvent }) => ({
-    currency, exponent, allTime, days90, saleEvent,
-    saleMinusAllTimeMinor: saleEvent?.low == null ? null : saleEvent.low.finalMinor - allTime.finalMinor,
-  })) });
+  const currencies = body.currencies.map(({ currency, exponent, allTime, days90, saleEvent }) => {
+    const history = { currency, exponent, allTime, days90 };
+    if (!event) return history;
+    const low = saleEvent?.low;
+    return { ...history, saleEvent,
+      saleMinusAllTimeMinor: low == null ? null : low.finalMinor - allTime.finalMinor,
+      saleMinusDays90Minor: low == null || days90 === null ? null : low.finalMinor - days90.finalMinor,
+    };
+  });
+  report.push({ region, currencies });
 }
-console.log(JSON.stringify({ appId, event, markets: report }, null, 2));
+console.log(JSON.stringify({ appId, event: event || null, markets: report }, null, 2));
 `;
 }
 
@@ -147,13 +154,16 @@ export function coveragePage(origin: string): Response {
   <p>API reference for <a href="/docs#get-v1-games-external-provider-externalid">external-ID lookup</a> and <a href="/docs#get-v1-prices-store">store price batches</a>.</p>
   <h2 id="sale-lows">Compare observed lows during a sale</h2>
   <p>Use a Starter, Pro or Business key as <code>GDA_KEY</code>. Run the coverage check above with <code>us,gb steam:${EXAMPLE_GAME.steamAppId}</code> to see which markets have a usable current price. Historical lows can still be available when today's price is stale or unavailable.</p>
-  <p>Save the script as <code>sale-lows.mjs</code>. Run it on Node.js 24 or later once Steam's Winter Sale opens on December 17, 2026 at 18:00 UTC. It makes one <a href="/docs#get-v1-prices-store-productid-lows">product lows</a> request for each of the US and Great Britain. You can substitute another Steam app ID or a started Steam sale event ID.</p>
-  <pre role="region" aria-label="Run the sale comparison" tabindex="0"><code>node sale-lows.mjs ${EXAMPLE_GAME.steamAppId} steam-winter-2026</code></pre>
+  <p>Save the script as <code>sale-lows.mjs</code> and run it on Node.js 24 or later. Each run makes one <a href="/docs#get-v1-prices-store-productid-lows">product lows</a> request per market. You can substitute another Steam app ID or a started Steam sale event ID.</p>
+  <p>Run it now with just the app ID to see each market’s all-recorded and rolling 90-day lows. The script omits sale results in this preview because the API defaults to the most recent started event.</p>
+  <pre role="region" aria-label="Preview the historical lows" tabindex="0"><code>node sale-lows.mjs ${EXAMPLE_GAME.steamAppId}</code></pre>
+  <p>Add <code>steam-winter-2026</code> from December 17, 2026 at 18:00 UTC to include the Winter Sale low. For the full schedule and a Free current-price check, see the <a href="/steam-winter-sale">Steam Winter Sale developer guide</a>.</p>
+  <pre role="region" aria-label="Run the Winter Sale comparison" tabindex="0"><code>node sale-lows.mjs ${EXAMPLE_GAME.steamAppId} steam-winter-2026</code></pre>
   <figure>
     <figcaption id="sale-lows-script">sale-lows.mjs</figcaption>
     <pre role="region" aria-labelledby="sale-lows-script" tabindex="0"><code>${saleRecipe(origin)}</code></pre>
   </figure>
-  <p>Read each market and currency as its own comparison. A zero <code>saleMinusAllTimeMinor</code> means the observed sale low matches the all-recorded low. A positive value shows how far above it the sale low is. Compare <code>saleEvent.low</code> with <code>days90</code> in the same row when a 90-day low is available. Both history benchmarks include qualifying observations from the current sale. Keep the currency and exponent with the amount. US prices are in USD and Great Britain prices are in GBP, with no conversion or ranking across markets.</p>
+  <p>Read each market and currency as its own comparison. A zero <code>saleMinusAllTimeMinor</code> means the observed sale low matches the all-recorded low. A positive value shows how far above it the sale low is. <code>saleMinusDays90Minor</code> compares the sale low with the rolling 90-day low when both exist. Both history benchmarks include qualifying observations from the current sale. Keep the currency and exponent with the amount. US prices are in USD and Great Britain prices are in GBP, with no conversion or ranking across markets.</p>
   <p>Keep each low's <code>storeName</code>, untagged <code>storeUrl</code> and <code>observedAt</code> when you display it. We use prices collected directly from public storefronts and exclude affiliate-feed and keyed Steam Web API prices. An observation can predate the sale if its discount was still in effect at the opening. During an active sale the low reflects observations collected so far.</p>
   <p><code>saleEvent.low: null</code> means we have no qualifying discount in that currency for the event. An empty <code>currencies</code> array means the product has public history in that market but no qualifying priced observation. <code>not_tracked</code> means there is no public history for that product in that market. An unknown or future event returns <code>sale_event_not_found</code> and stops the script.</p>
   <p>For the changes behind an observation, use <a href="/docs#get-v1-prices-store-productid-history">price history</a> for the same product and region. See <a href="/docs#price-history">history windows and all-recorded lows</a> for the difference between the changes your plan returns and the periods the lows summarize.</p>`);
