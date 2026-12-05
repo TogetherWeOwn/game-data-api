@@ -15,9 +15,15 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 `GET /v1/health` shows the canary status, gate, current `cadence_hours`, and current or next store-wide `sale_window`. The Starter+ calendar, canary cadence and sale lows use the D1 `price_sale_event` table.
 
 - Register facts from the [Steamworks calendar](https://partner.steamgames.com/doc/marketing/upcoming_events) through a migration. Use a stable ID, the event name, the official Steamworks link and UTC epoch milliseconds. Convert each confirmed Pacific boundary using its own `America/Los_Angeles` offset. At Steam's 10 a.m. Pacific changeover this is 18:00 UTC in standard time and 17:00 UTC in daylight time. Keep `region` null for a store-wide sale or set the store's lowercase region code for a scoped sale.
-- Apply date or region corrections to the same ID. Set `cancelled_at` in UTC milliseconds to withdraw an event. D1 rebuilds affected lows from public discounted observations in the corrected window or removes them on cancellation, in the same transaction. Rehearse corrections on a test site before applying them to started sales. The canary's store-wide gate uses store-wide windows.
+- Apply date or region corrections to the same ID. Set `cancelled_at` in UTC milliseconds to withdraw an event. D1 rebuilds affected lows from public discounted observations in the corrected window or removes them on cancellation, in the same transaction. Rehearse corrections on local D1 before applying them to started sales. The canary's store-wide gate uses store-wide windows.
 - Set the GitHub environment variable `SALE_CALENDAR=off` and use the protected deploy to close the public calendar with HTTP 503. Set it to `on` to reopen.
-- Record a D1 Time Travel bookmark immediately before applying the migration. On an isolated database, restore the bookmark and check the schema version, event IDs, price snapshot counts and sale and all-time minima against their pre-migration values. If price writes have landed after migration, use a forward fix to preserve them. Time Travel restores the entire database to its bookmark.
+- Rehearse recovery from a pre-migration snapshot in local D1. Check the schema version, event IDs, price snapshot counts and sale and all-time minima against their pre-migration values. Capture a D1 Time Travel bookmark before the protected migration. If price writes have landed after migration, use a forward fix to preserve them. Time Travel restores the entire database to its bookmark.
+
+### D1 index builds
+
+Put each index build on a populated table in its own numbered migration with the line `-- d1: planned index build`. Size and rehearse it on local D1. For a planned staging or production build, set that GitHub environment's `D1_PLANNED_MIGRATION_ATTEMPT` to the approved `<run-id>.<run-attempt>`. The protected deploy checks pending migrations before uploading artifacts or applying SQL. Applied migrations are skipped by the D1 ledger, including on retries. After a failed build, check the ledger and schema before authorizing a new attempt. Clear the variable after the planned run.
+
+Staging and production already applied the two price history index migrations. The public history paging index remains in place. The history candidate trigger uses its primary key to maintain each product, market and currency.
 
 `GET /v1/prices/status?view=stores` uses the operator token and returns one record per registered store. `current_route` identifies where prices are read, and `home_line_reads_today` counts Camoufox attempts reported by completed collector runs, including canaries and retries. The count resets at UTC midnight. The UTC-day refresh success rate counts successful listing, detail and batch refresh attempts over recorded attempts. It is null before the first attempt.
 
@@ -86,7 +92,7 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 | Muve |  | yes |  | `muve` | have |
 | Newegg |  | yes | yes | `newegg` | have (home line, sold by Newegg¹⁰) |
 | Nintendo eShop |  |  | yes | `eshop` | have |
-| Nuuvem |  | yes | yes | `nuuvem` | have (BR, US⁸) |
+| Nuuvem |  | yes | yes | `nuuvem` | featured prices (BR, US⁸) |
 | PlanetPlay |  | yes | yes | `planetplay` | have |
 | PlayerLand |  | yes | yes | `playerland` | no route⁶ |
 | PlayStation Store |  |  | yes | `psn` | have |
@@ -112,7 +118,7 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 ⁶ PlayerLand (rechecked 2026-12-04): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
 
 
-⁸ Nuuvem sells in many Latin American currencies; the adapter reads Brazil (BRL) and the US (USD). Its robots.txt allows pages 1–30 of a listing, so the full sweep partitions the catalog by publisher. Its partner Store API needs a token tied to a store account, which our rules (never sign in to a store) leave out.
+⁸ The Worker reads Nuuvem's anonymous best-seller and campaign widgets over HTTP every three hours for BRL and USD featured prices, including timed sales. The payloads are HTML fragments, so price provenance is `scrape` with fetch step `direct`. Catalog, product and search routes returned empty 403s on direct checks. Availability follows the products shown in the widgets.
 
 ⁹ MacGameStore charges USD only. Its 18 genre categories list 4,813 of the 5,451 products in its sitemap; products in no genre are not swept. Category pages show the price now and the discount but not the regular price, so they only signal changes, and the product page (regular price, sale-end countdown, JSON-LD) is what gets written. It has no price feed or API, so the home-line collector reads the pages, with at most 2 product pages per category page per sweep; product pages behind its age gate stay pending.
 

@@ -114,11 +114,11 @@ export interface SlugReadOutcome {
 
 /**
  * Reads slug redirects (one plain GET each, never followed), keeps the slugs found and links the
- * message's products by their stored slugs. A product's slug and its next-read time commit
- * together, so a redelivery after a failed write reads it again, and one after a later failure
- * reads nothing more but still links. A gone page (404/410) drops the product's slug and link. A refusal (403, 429, 5xx, network) stops this message and
- * cools the store down for an hour; the asked products are asked again by a later sweep. A message
- * that runs out of its time budget queues the rest.
+ * message's products by their stored slugs. The message commits its slug changes and read
+ * leases together. A redelivery can repeat reads if that batch did not commit. A gone page
+ * (404/410) drops the product's slug and link. A refusal (403, 429, 5xx, network) stops this
+ * message and cools the store down for an hour. A later sweep retries the remaining products.
+ * A message that runs out of its time budget queues the rest.
  */
 export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, message: PriceSlugsMessage, fetchSlug: SlugFetcher, now: () => number): Promise<SlugReadOutcome> {
   const redirect = adapter.slugRedirect;
@@ -131,10 +131,12 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
   const busy = await activeLeases(db, [cooldownLease(store), ...ids.map((id) => readLease(store, id))], started);
   if (busy.has(cooldownLease(store))) outcome.stopped = "cooldown";
   const toRead = outcome.stopped === null ? ids.filter((id) => !busy.has(readLease(store, id))) : [];
+  const mutations: D1PreparedStatement[] = [];
+  const completed: [name: string, leasedUntil: number][] = [];
+  let rest: string[] = [];
   for (const [index, productId] of toRead.entries()) {
     if (now() - started >= SLUG_READ_BUDGET_MS) {
-      const rest: PriceSlugsMessage = { kind: "price.slugs", store, productIds: toRead.slice(index) };
-      await env.REFRESH_QUEUE.send(rest, { contentType: "json" });
+      rest = toRead.slice(index);
       outcome.stopped = "budget";
       break;
     }
@@ -159,21 +161,17 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
     outcome.read += 1;
     const slug = status >= 300 && status < 400 ? redirect.slugOf(response.headers.get("Location")) : null;
     const at = now();
-    const markRead = db
-      .prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until")
-      .bind(readLease(store, productId), at + (slug === null ? READ_AGAIN_MS : REVALIDATE_MS));
     if (slug !== null) {
-      await db.batch([slugUpsert(db, store, productId, slug, at), markRead]);
+      mutations.push(slugUpsert(db, store, productId, slug, at));
       outcome.slugs += 1;
     } else if (status === 404 || status === 410) {
       // The product page is gone: its slug no longer names anything, and neither does its link.
-      // Unlink first (judged at this read, so a newer slug's link stands): if it fails, nothing
-      // below committed and the redelivery reads the product again.
+      // Judge the unlink at the time of this read to preserve any newer link. If it fails,
+      // the message retries all reads whose changes are still buffered.
       if (isResellerLinkedProvider(store)) await linkResellerProducts(db, store, [{ productId }], at);
-      await db.batch([...forgetSlug(db, store, productId, at), markRead]);
-    } else {
-      await markRead.run();
+      mutations.push(...forgetSlug(db, store, productId, at));
     }
+    completed.push([readLease(store, productId), at + (slug === null ? READ_AGAIN_MS : REVALIDATE_MS)]);
   }
   if (outcome.stopped !== null && outcome.stopped !== "budget" && outcome.stopped !== "cooldown") {
     const at = now();
@@ -182,6 +180,18 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
       .bind(cooldownLease(store), at + COOLDOWN_MS)
       .run();
     console.warn({ event: "slug_reads_stopped", store, signal: outcome.stopped });
+  }
+  if (completed.length > 0) {
+    await db.batch([...mutations, db.prepare(`
+      INSERT INTO job_lease (name, leased_until)
+      SELECT value->>0, value->>1 FROM json_each(?) WHERE true
+      ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until
+      WHERE excluded.leased_until IS NOT job_lease.leased_until
+    `).bind(JSON.stringify(completed))]);
+  }
+  if (rest.length > 0) {
+    const next: PriceSlugsMessage = { kind: "price.slugs", store, productIds: rest };
+    await env.REFRESH_QUEUE.send(next, { contentType: "json" });
   }
   // Link every product of the message by its stored slug, also those a failed delivery already
   // read, each judged as of when its slug was seen.

@@ -5,6 +5,7 @@ import { ADAPTERS, DAY_MS } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
 
 const PAGE = 1_000;
+const RECENT_DROP_LIMIT = 4 * PAGE;
 const PRICE_DROP_WINDOW = 7 * DAY_MS;
 const STORE_PROVIDERS = PROVIDERS.filter((provider) => provider !== "igdb").sort();
 
@@ -12,60 +13,114 @@ interface PriceDropRow {
   game_id: string;
   product_id: string;
   region: string;
-  slug: string | null;
   currency: string;
   previous_minor: number;
   final_minor: number;
   changed_at: number;
 }
 
-/** Export our own observed price drops. Steam storefront is the launch scope. */
-export async function* priceRows(db: D1Database, now: number) {
-  const store = "steam";
-  const name = storeName(store);
-  const adapter = ADAPTERS[store];
-  const page = db.prepare(`
-    SELECT ids.game_id, p.product_id, p.region, s.slug, p.currency,
-           prev.final_minor AS previous_minor, p.final_minor, p.changed_at
-    FROM price_current p
-    CROSS JOIN game_external_ids ids ON ids.provider = p.store AND ids.external_id = p.product_id
-    CROSS JOIN games g ON g.id = ids.game_id AND g.merged_into IS NULL
-    CROSS JOIN game_price_snapshot prev ON prev.store = p.store AND prev.product_id = p.product_id
-      AND prev.region = p.region AND prev.observed_at = (
-        SELECT h.observed_at FROM game_price_snapshot h
-        WHERE h.store = p.store AND h.product_id = p.product_id AND h.region = p.region AND h.observed_at < p.changed_at
-        ORDER BY h.observed_at DESC LIMIT 1
-      )
-    LEFT JOIN store_product_slug s ON s.store = p.store AND s.product_id = p.product_id
-    WHERE p.store = ?1 AND (p.product_id, p.region) > (?2, ?3) AND p.changed_at BETWEEN ?4 AND ?5
-      AND p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')
-      AND prev.status = 'priced' AND prev.api_sellable = 1 AND prev.source_route IN ('store_api', 'scrape')
-      AND prev.currency = p.currency AND prev.final_minor > p.final_minor
-    ORDER BY p.product_id, p.region LIMIT ?6
-  `);
+const DIRECT_PRICE = "p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')";
+const previousPrice = (amount: string) => `
+  SELECT CASE WHEN h.status = 'priced' AND h.api_sellable = 1 AND h.currency = p.currency
+    AND h.source_route IN ('store_api', 'scrape') AND h.final_minor > p.final_minor
+    THEN ${amount} END
+  FROM game_price_snapshot h
+  WHERE h.store = p.store AND h.product_id = p.product_id AND h.region = p.region AND h.observed_at < p.changed_at
+  ORDER BY h.observed_at DESC LIMIT 1`;
+
+const RECENT_COLUMNS = `g.id AS game_id, p.product_id, p.region, p.currency,
+  prev.atom AS previous_minor, p.final_minor, p.changed_at`;
+const RECENT_JOINS = `
+  CROSS JOIN json_each((${previousPrice("json_array(h.final_minor)")})) prev
+  CROSS JOIN game_external_ids ids ON ids.provider = p.store AND ids.external_id = p.product_id
+  CROSS JOIN games g ON g.id = ids.game_id AND g.merged_into IS NULL`;
+
+// Limit the indexed scan before sorting. On a large sale switch to the product
+// keyset so each subsequent page can seek past the products it already visited.
+const RECENT_DROPS = `
+  WITH recent AS MATERIALIZED (
+    SELECT ${RECENT_COLUMNS}
+    FROM price_current p INDEXED BY price_current_deals_recent
+    ${RECENT_JOINS}
+    WHERE p.store = 'steam' AND p.changed_at BETWEEN ?1 AND ?2 AND p.discount_percent > 0
+      AND (p.product_id, p.region) > ('', '') AND ${DIRECT_PRICE}
+    UNION ALL
+    SELECT ${RECENT_COLUMNS}
+    FROM steam_export_regular_price_drops d
+    CROSS JOIN price_current p ON p.store = 'steam' AND p.product_id = d.product_id
+      AND p.region = d.region AND p.changed_at = d.changed_at
+    ${RECENT_JOINS}
+    WHERE d.changed_at BETWEEN ?1 AND ?2 AND p.discount_percent = 0
+      AND (p.product_id, p.region) > ('', '') AND ${DIRECT_PRICE}
+    LIMIT ?3
+  )
+  SELECT * FROM recent ORDER BY product_id, region`;
+
+// Page the candidates before joining. OFFSET 0 prevents SQLite from flattening
+// the subquery and seeking twice to get the previous price for an accepted row.
+const DROP_PAGE = `
+  SELECT g.id AS game_id, p.product_id, p.region, p.currency, p.previous_minor, p.final_minor, p.changed_at
+  FROM (
+    SELECT p.store, p.product_id, p.region, p.currency, p.final_minor, p.changed_at,
+           (${previousPrice("h.final_minor")}) AS previous_minor
+    FROM price_current p NOT INDEXED
+    WHERE p.store = 'steam' AND (p.product_id, p.region) > (?1, ?2) AND p.changed_at BETWEEN ?3 AND ?4
+      AND ${DIRECT_PRICE}
+    ORDER BY p.product_id, p.region LIMIT ?5 OFFSET 0
+  ) p
+  LEFT JOIN game_external_ids ids ON p.previous_minor IS NOT NULL AND ids.provider = p.store AND ids.external_id = p.product_id
+  LEFT JOIN games g ON g.id = ids.game_id AND g.merged_into IS NULL
+  ORDER BY p.product_id, p.region`;
+
+type PriceCandidate = Omit<PriceDropRow, "game_id" | "previous_minor"> & {
+  game_id: string | null;
+  previous_minor: number | null;
+};
+
+async function* priceDropRows(db: D1Database, now: number, usage: { d1_rows_read: number }) {
+  const since = now - PRICE_DROP_WINDOW;
+  const recent = await db.prepare(RECENT_DROPS).bind(since, now, RECENT_DROP_LIMIT + 1).all<PriceDropRow>();
+  usage.d1_rows_read += recent.meta.rows_read;
+  if (recent.results.length <= RECENT_DROP_LIMIT) {
+    yield* recent.results;
+    return;
+  }
+
+  const page = db.prepare(DROP_PAGE);
   let afterProduct = "";
   let afterRegion = "";
   for (;;) {
-    const { results } = await page.bind(store, afterProduct, afterRegion, now - PRICE_DROP_WINDOW, now, PAGE)
-      .all<PriceDropRow>();
+    const { results, meta } = await page.bind(afterProduct, afterRegion, since, now, PAGE).all<PriceCandidate>();
+    usage.d1_rows_read += meta.rows_read;
     for (const row of results) {
-      yield {
-        game_id: row.game_id,
-        store,
-        store_name: name,
-        store_product_id: row.product_id,
-        store_url: adapter.productUrl(row.product_id, row.region, row.slug),
-        region: row.region,
-        currency: row.currency,
-        exponent: currencyExponent(row.currency),
-        previous_minor: row.previous_minor,
-        final_minor: row.final_minor,
-        drop_minor: row.previous_minor - row.final_minor,
-        observed_at: new Date(row.changed_at).toISOString(),
-      };
+      const { game_id, previous_minor } = row;
+      if (game_id !== null && previous_minor !== null) yield { ...row, game_id, previous_minor };
     }
     if (results.length < PAGE) break;
     ({ product_id: afterProduct, region: afterRegion } = results[results.length - 1]);
+  }
+}
+
+/** Export our own observed price drops. Steam storefront is the launch scope. */
+export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_read: number }) {
+  const store = "steam";
+  const name = storeName(store);
+  const adapter = ADAPTERS[store];
+  for await (const row of priceDropRows(db, now, usage)) {
+    yield {
+      game_id: row.game_id,
+      store,
+      store_name: name,
+      store_product_id: row.product_id,
+      store_url: adapter.productUrl(row.product_id, row.region, null),
+      region: row.region,
+      currency: row.currency,
+      exponent: currencyExponent(row.currency),
+      previous_minor: row.previous_minor,
+      final_minor: row.final_minor,
+      drop_minor: row.previous_minor - row.final_minor,
+      observed_at: new Date(row.changed_at).toISOString(),
+    };
   }
 }
 

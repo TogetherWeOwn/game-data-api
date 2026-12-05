@@ -14,13 +14,14 @@ import {
   canaryGateOpen, canaryStateQuery, defaultEntryFetcher, refreshListingEntry, runCanary,
   type CanaryState, type EntryFetcher, type ListingOutcome,
 } from "./prices/listing";
-import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
+import { collectRefreshDays, defaultFetcher, refreshBucket, type Fetcher, type RecordRefreshDay } from "./prices/refresh";
 import { dispatchPsnDetails, PSN_DETAIL_DISPATCH } from "./prices/psn-dispatch";
 import { seedSteamTopList } from "./prices/seed";
 import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
   PriceDetailMessage,
+  PriceGogHotMessage,
   PriceListingMessage,
   PriceRefreshMessage,
   PriceSeedMessage,
@@ -29,6 +30,7 @@ import type {
 } from "./prices/types";
 import { defaultSlugFetcher, readSlugRedirects, type SlugFetcher } from "./prices/slugs";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
+import { refreshGogHot } from "./stores/gog/pilot";
 import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
 
 export interface QueueDeps {
@@ -43,11 +45,19 @@ export interface QueueDeps {
   /** Slug redirect reads (src/prices/slugs.ts); defaults to a real fetch. */
   fetchSlug?: SlugFetcher;
   psnDetailRead?: PsnDetailRead;
+  recordDay?: RecordRefreshDay;
 }
 
 /** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
 function counts({ next, details, ...rest }: ListingOutcome) {
   return { ...rest, next: next.length, details: details.length };
+}
+
+function countGogUsCalls(fetchEntry: EntryFetcher, purpose: "game" | "canary" | "hot", scheduledAt: number): EntryFetcher {
+  return (entry) => {
+    console.log({ event: "gog_us_price_fetch", purpose, scheduledAt, key: entry.key });
+    return fetchEntry(entry);
+  };
 }
 
 interface PsnDetailRead {
@@ -74,7 +84,12 @@ async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: W
   const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
   if (!psn) {
     if (!(await canaryGateOpen(env.DB, adapter))) return { result: "skipped_canary_gate" };
-    return counts(await refreshListingEntry(env, adapter, body, fetchEntry, deps.now, { requireOpenGate: true }));
+    const options = { requireOpenGate: true, recordDay: deps.recordDay };
+    if (body.kind === "price.listing" && body.store === "gog" && body.region === "us" && body.entry.key.startsWith("gog:us:game:")) {
+      return counts(await refreshListingEntry(env, adapter, body,
+        countGogUsCalls(fetchEntry, "game", body.sweepAt), deps.now, options));
+    }
+    return counts(await refreshListingEntry(env, adapter, body, fetchEntry, deps.now, options));
   }
   // Prepare one guard while the previous read is in flight. A failed
   // predecessor may have just set back-off, so reload the guard in that case.
@@ -84,7 +99,7 @@ async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: W
   return counts(await refreshListingEntry(env, adapter, body, (entry) => {
     psn.started();
     return fetchEntry(entry);
-  }, deps.now, { requireOpenGate: true, onReadComplete: psn.passed, health }));
+  }, deps.now, { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay }));
 }
 
 /** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
@@ -125,7 +140,7 @@ const HANDLERS: Record<string, Handler> = {
     if (!(await canaryGateOpen(env.DB, adapter))) {
       return { result: "skipped_canary_gate" };
     }
-    return refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true });
+    return refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true, recordDay: deps.recordDay });
   },
   "price.seed": async (body: PriceSeedMessage, env, deps) => {
     if (body.store === "steam") {
@@ -137,10 +152,21 @@ const HANDLERS: Record<string, Handler> = {
     throw new Error(`No seed for store ${body.store}`);
   },
   "price.listing": async (body: PriceListingMessage, env, deps) => sweepEntry(body, env, deps),
+  "price.gog-hot": async (body: PriceGogHotMessage, env, deps) => ({
+    scheduledAt: body.scheduledAt, replacesSweep: body.replacesSweep,
+    ...await refreshGogHot(env, body, countGogUsCalls(deps.fetchEntry ?? defaultEntryFetcher, "hot", body.scheduledAt), deps.now),
+  }),
   "price.detail": async (body: PriceDetailMessage, env, deps) => sweepEntry(body, env, deps),
   [PSN_DETAIL_DISPATCH]: (_body, env, deps) => dispatchPsnDetails(env, deps.now()),
-  "price.canary": async (body: PriceCanaryMessage, env, deps) =>
-    runCanary(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
+  "price.canary": async (body: PriceCanaryMessage, env, deps) => {
+    const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
+    const adapter = directAdapter(body.store);
+    if (adapter.store !== "gog") return runCanary(env, adapter, body, fetchEntry, deps.now);
+    return {
+      store: body.store, scheduledAt: body.scheduledAt,
+      ...await runCanary(env, adapter, body, countGogUsCalls(fetchEntry, "canary", body.scheduledAt), deps.now),
+    };
+  },
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),
   "price.slugs": async (body: PriceSlugsMessage, env, deps) =>
     readSlugRedirects(env, directAdapter(body.store), body, deps.fetchSlug ?? defaultSlugFetcher, deps.now),
@@ -183,6 +209,8 @@ export async function handleQueue(
   env: WorkerEnv,
   deps: QueueDeps = { fetcher: defaultFetcher, now: Date.now },
 ): Promise<void> {
+  const refreshDays = collectRefreshDays(env.DB);
+  const batchDeps = { ...deps, recordDay: refreshDays.record };
   // Keep the upstream reads sequential. For PSN detail runs, let the next read overlap the
   // current read's R2 and D1 writes. Other jobs wait for those writes before they start.
   const pending = new Set<Promise<void>>();
@@ -192,14 +220,14 @@ export async function handleQueue(
     if (body?.kind !== "price.detail" || body.store !== "psn") {
       await Promise.all(pending);
       previous = undefined;
-      if (!await handleAlertMessage(env, batch.queue, message, deps.now())) await handleMessage(message, env, deps);
+      if (!await handleAlertMessage(env, batch.queue, message, deps.now())) await handleMessage(message, env, batchDeps);
       continue;
     }
     if (pending.size >= MAX_PENDING_PSN_DETAILS) await Promise.race(pending);
     const started = Promise.withResolvers<void>();
     const read = Promise.withResolvers<boolean>();
     const finished = handleMessage(message, env, {
-      ...deps,
+      ...batchDeps,
       psnDetailRead: { previous, started: started.resolve, passed: () => read.resolve(true) },
     }).finally(() => {
       read.resolve(false);
@@ -211,4 +239,10 @@ export async function handleQueue(
     await Promise.race([started.promise, finished]);
   }
   await Promise.all(pending);
+  try {
+    await refreshDays.flush();
+  } catch (error) {
+    // Prices and checks have committed. Retrying them would replay the upstream calls for telemetry.
+    console.error({ event: "price_refresh_day_flush_failed", error: error instanceof Error ? error.message : String(error) });
+  }
 }

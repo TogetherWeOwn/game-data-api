@@ -31,6 +31,10 @@ on:
         description: Verify signed official-news webhook fixtures, then delete the site
         type: boolean
         default: false
+      verify_release_availability:
+        description: Verify the keyed regional availability fixtures, then delete the site
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -66,6 +70,7 @@ jobs:
           PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
           NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
           AGE_RATING_PROOF: ${{ inputs.verify_age_ratings }}
+          AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
         run: |
           set -euo pipefail
           [[ "$PRICE_ALERT_PROOF" != true || "$CLEANUP" == true ]] || {
@@ -78,6 +83,10 @@ jobs:
           }
           [[ "$NEWS_WEBHOOK_PROOF" != true || "$CLEANUP" == true ]] || {
             echo '::error::The news webhook proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$AVAILABILITY_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The release availability proof requires cleanup_after_smoke'
             exit 1
           }
           [[ "$KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
@@ -111,7 +120,7 @@ jobs:
               .workflow_runs[] | select(.event == "pull_request" and .head_repository.full_name == $repo
               and .head_sha == $sha and .conclusion == "success") | .id' <<< "$runs")
             [[ "$artifact" =~ ^[0-9]+$ ]] || {
-              echo "::error::No Test site build artifact for PR #$PR at $REQUESTED_SHA. Apply the test-site label and wait for its build."
+              echo "::error::No Test site build artifact for PR #$PR at $REQUESTED_SHA. Check the test-site label and whether the Worker build ran and passed for this head."
               exit 1
             }
             echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
@@ -147,7 +156,9 @@ jobs:
         id: deploy
         env:
           SITE_SHA: ${{ steps.source.outputs.sha }}
+          PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
           NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
+          AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
@@ -181,8 +192,16 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
         run: python3 -B .github/scripts/test_site_news_webhooks.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify the keyed regional availability fixtures on workers.dev
+        if: inputs.verify_release_availability
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_release_availability.py "$SITE_KEY" "$SITE_URL"
       - name: Delete the site after the proof
-        if: always() && inputs.cleanup_after_smoke && steps.deploy.outputs.url != ''
+        if: always() && inputs.cleanup_after_smoke && steps.source.outputs.sha != ''
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

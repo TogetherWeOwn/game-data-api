@@ -7,6 +7,7 @@ import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
+const relationshipGameId = "437c448b-52ee-4ed1-8c08-eac3d87c2384";
 const keyId = "abcdefghijklmnop";
 const at = "2026-12-01T12:00:00.000Z";
 const reset = "2027-01-01T00:00:00.000Z";
@@ -77,7 +78,7 @@ type ErrorExample = [code: ApiErrorCode, message: string, help?: string];
 const missing: ErrorExample = ["missing_api_key", "No API key was sent. Send it as 'Authorization: Bearer <key>'; get a free key at /signup", "/docs#authentication"];
 const suspended: ErrorExample = ["account_suspended", "This account is suspended. Contact support.", "/contact"];
 const authLimit: ErrorExample = ["too_many_auth_attempts", "Too many requests with unrecognised API keys"];
-const retry: ErrorExample = ["rate_limited", "Too many usage or checkout requests; try again shortly"];
+const managementRate: ErrorExample = ["rate_limited", "Too many account management requests. Retry after 30 seconds."];
 const failure: ErrorExample = ["internal_error", "Something went wrong on our side"];
 const limiter: ErrorExample = ["limiter_unavailable", "Request admission is temporarily unavailable"];
 const metered: ErrorExample[] = [
@@ -104,7 +105,7 @@ const examples: Record<string, Example> = {
   "GET /v1/status": { operationId: "getStatus", response: { window_start: at, window_end: reset,
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
-  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows") })) } },
+  "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows"), regionalAvailability: entitlements.includes("regional_availability") })) } },
   [`GET ${SALE_CALENDAR_PATH}`]: {
     operationId: "listSaleCalendar", params: { region, store }, response: {
       data: [{
@@ -156,6 +157,16 @@ const examples: Record<string, Example> = {
     errors: [["invalid_request", "cursor must be a positive delivery cursor"]],
   },
   "GET /v1/games/{id}": { operationId: "getGame", params: { id }, response: game, errors: [badGame, noGame] },
+  "GET /v1/games/{id}/relationships": {
+    operationId: "getGameProductRelationships", params: { id: relationshipGameId },
+    response: { data: { game_id: relationshipGameId, relationships: [{
+      store: "steam", relation: "dlc_for",
+      subject: { namespace: "app", id: "2138330", kind: "dlc" },
+      object: { namespace: "app", id: "1091500", kind: "base_game" },
+      source_url: "https://store.steampowered.com/app/2138330/", source_market: "US", checked_on: "2026-12-04",
+    }] } },
+    errors: [badGame, noGame, ["entitlement_required", "This route needs the 'product_relationships' entitlement on your plan", "/docs#data"]],
+  },
   "GET /v1/games/slug/{slug}": { operationId: "getGameBySlug", params: { slug: game.data.slug }, response: game, errors: [["invalid_slug", "slug must be a catalog slug"], noGame] },
   "GET /v1/games/external/{provider}/{externalId}": {
     operationId: "getGameByExternalId", params: { provider: store, externalId: productId }, response: game,
@@ -168,6 +179,23 @@ const examples: Record<string, Example> = {
       ["too_many_ids", `ids accepts at most ${MAX_MAPPING_BATCH_IDS} store identifiers`],
       ["invalid_provider", "Unknown store ID provider"], ["invalid_external_id", "Invalid external ID for this provider"],
       badJson, ["body_too_large", `Request bodies are limited to ${MAX_MAPPING_BATCH_BYTES} bytes`]],
+  },
+  "GET /v1/games/{id}/platforms": {
+    operationId: "getGamePlatforms", params: { id }, errors: [badGame, noGame],
+    response: { data: { game_id: id, platforms: [{
+      product: { store: "steam", namespace: "app", id: "1091500" },
+      platform: "windows", source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/" },
+    }] } },
+  },
+  "GET /v1/games/{id}/availability": {
+    operationId: "getGameAvailability", params: { id, store: "steam", market: "us", platform: "windows" },
+    errors: [badGame, noGame, ["entitlement_required", "This route needs the 'regional_availability' entitlement on your plan", "/docs#data"]],
+    response: { data: { game_id: id, coverage: "observed", store: "steam", market: "us", platform: "windows", availability: [{
+      product: { store: "steam", namespace: "app", id: "1091500" }, market: "us", platform: "windows",
+      status: "available", checked_at: "2026-12-04T23:19:00.000Z",
+      source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" },
+      release: { date: "2020-12-09", source: { kind: "store", name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" } },
+    }] } },
   },
   "GET /v1/games/{id}/prices": { operationId: "getGamePrices", params: { id, region }, response: { data: { ...gamePrices, region } }, errors: [badGame, noGame] },
   "GET /v1/games/{id}/prices/lows": {
@@ -191,13 +219,13 @@ const examples: Record<string, Example> = {
   },
   "GET /v1/charts/global-top": { operationId: "getGlobalTop", params: { limit: 1 }, response: { data: { chart: "global-top", as_of: at, entries: [{ ...blend, igdb_url }] }, meta: { limit: 1, offset: 0 }, attribution: global }, errors: [badLimit, noChart] },
   "GET /v1/charts/global-trending": { operationId: "getGlobalTrending", params: { window: "24h", limit: 1 }, response: { data: { chart: "global-trending", window: "24h", as_of: at, compared_to: "2026-11-30T12:00:00.000Z", entries: [{ ...blend, igdb_url }] }, attribution: global }, errors: [["invalid_window", "window must be 24h or 7d"], noChart] },
-  "GET /v1/account": { operationId: "getAccount", response: { account: { id: accountId, name: "Example Studio", email: "dev@example.com", plan: "free", status: "active", limits, billing: { customerLinked: false, subscriptionActive: false }, createdAt: at }, keyId }, errors: [["account_not_found", "No account with that id"]] },
-  "GET /v1/usage": { operationId: "getUsage", response: { accountId, plan: "free", period: "2026-12", quota: { limit: limits.monthlyQuota, used: 25, reserved: 3, remaining: limits.monthlyQuota - 25, resetsAt: reset }, rateLimit: { requestsPerMinute: limits.requestsPerMinute }, breakdown: { available: true } }, errors: [retry, ["analytics_upstream_error", "Usage analytics are temporarily unavailable"], ["analytics_unavailable", "Usage analytics are not configured in this environment"]] },
-  "GET /v1/keys": { operationId: "listKeys", response: { data: [key] } },
-  "POST /v1/keys": { operationId: "createKey", body: { name: key.name }, response: { key: issued }, errors: [badJson, tooLarge, ["key_limit_reached", "An account can have at most 10 active keys"]] },
-  "POST /v1/keys/{keyId}/rotate": { operationId: "rotateKey", params: { keyId }, body: { graceSeconds: 86400 }, response: { key: { ...issued, id: "pabcdefghijklmno", prefix: "gda_live_pabcdefghijklmno" }, previousKey: { id: keyId, expiresAt: "2026-12-02T12:00:00.000Z" } }, errors: [badJson, tooLarge, noKey, keyRevoked, ["key_already_rotated", "This key was already rotated; rotate its replacement instead"], ["predecessor_in_grace", "This key's predecessor is still in its grace period; revoke it or wait"]] },
-  "DELETE /v1/keys/{keyId}": { operationId: "revokeKey", params: { keyId }, response: { key: { ...key, status: "revoked", revokedAt: at } }, errors: [noKey, keyRevoked, ["key_revoke_conflict", "The key could not be revoked. Try again."]] },
-  "POST /v1/billing/checkout": { operationId: "createCheckout", body: { plan: "starter", successUrl: "https://example.com/billing/success", cancelUrl: "https://example.com/billing/cancel" }, response: { checkoutUrl: "https://checkout.stripe.com/c/pay/cs_example", sessionId: "cs_example" }, errors: [["invalid_plan", "plan must be one of: starter, pro, business"], badJson, tooLarge, retry, ["subscription_exists", "This account already has a subscription"], ["checkout_on_hold", "An earlier payment for this account needs to be checked before a new checkout can open."], ["billing_unavailable", "Billing is not available in this environment"], ["billing_busy", "Billing is changing for this account; retry"], ["billing_upstream_error", "The payment provider could not be reached"]] },
+  "GET /v1/account": { operationId: "getAccount", response: { account: { id: accountId, name: "Example Studio", email: "dev@example.com", plan: "free", status: "active", limits, billing: { customerLinked: false, subscriptionActive: false }, createdAt: at }, keyId }, errors: [managementRate, limiter, ["account_not_found", "No account with that id"]] },
+  "GET /v1/usage": { operationId: "getUsage", response: { accountId, plan: "free", period: "2026-12", quota: { limit: limits.monthlyQuota, used: 25, reserved: 3, remaining: limits.monthlyQuota - 25, resetsAt: reset }, rateLimit: { requestsPerMinute: limits.requestsPerMinute }, breakdown: { available: true } }, errors: [managementRate, limiter, ["analytics_upstream_error", "Usage analytics are temporarily unavailable"], ["analytics_unavailable", "Usage analytics are not configured in this environment"]] },
+  "GET /v1/keys": { operationId: "listKeys", response: { data: [key] }, errors: [managementRate, limiter] },
+  "POST /v1/keys": { operationId: "createKey", body: { name: key.name }, response: { key: issued }, errors: [managementRate, limiter, badJson, tooLarge, ["key_limit_reached", "An account can have at most 10 active keys"]] },
+  "POST /v1/keys/{keyId}/rotate": { operationId: "rotateKey", params: { keyId }, body: { graceSeconds: 86400 }, response: { key: { ...issued, id: "pabcdefghijklmno", prefix: "gda_live_pabcdefghijklmno" }, previousKey: { id: keyId, expiresAt: "2026-12-02T12:00:00.000Z" } }, errors: [managementRate, limiter, badJson, tooLarge, noKey, keyRevoked, ["key_already_rotated", "This key was already rotated; rotate its replacement instead"], ["predecessor_in_grace", "This key's predecessor is still in its grace period; revoke it or wait"]] },
+  "DELETE /v1/keys/{keyId}": { operationId: "revokeKey", params: { keyId }, response: { key: { ...key, status: "revoked", revokedAt: at } }, errors: [managementRate, limiter, noKey, keyRevoked, ["key_revoke_conflict", "The key could not be revoked. Try again."]] },
+  "POST /v1/billing/checkout": { operationId: "createCheckout", body: { plan: "starter", successUrl: "https://example.com/billing/success", cancelUrl: "https://example.com/billing/cancel" }, response: { checkoutUrl: "https://checkout.stripe.com/c/pay/cs_example", sessionId: "cs_example" }, errors: [managementRate, limiter, ["invalid_plan", "plan must be one of: starter, pro, business"], badJson, tooLarge, ["subscription_exists", "This account already has a subscription"], ["checkout_on_hold", "An earlier payment for this account needs to be checked before a new checkout can open."], ["billing_unavailable", "Billing is not available in this environment"], ["billing_busy", "Billing is changing for this account; retry"], ["billing_upstream_error", "The payment provider could not be reached"]] },
   "GET /v1/prices/{store}": {
     operationId: "listPrices", params: { store, region, limit: 1 }, response: { store, region, items: [{ productId, storeUrl, ...current }], next: productId },
     additionalResponses: { batch: { store, region, items: [retail] } },

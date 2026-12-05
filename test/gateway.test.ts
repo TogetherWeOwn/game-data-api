@@ -9,6 +9,8 @@ import { openApiDocument } from "../src/openapi";
 import { denyError } from "../src/routes";
 import { admin, BASE, call, createAccount, migrate } from "./helpers";
 
+const DATA_PATH = "/v1/prices/steam?region=us";
+
 beforeAll(migrate);
 
 interface DataPoint {
@@ -171,12 +173,12 @@ describe("authentication", () => {
 
   it("suspension reaches isolates that still cache the key through the limiter", async () => {
     const account = await createAccount();
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
     // Simulate another isolate suspending: only the limiter learns about it.
     await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).configure({ limits: { requestsPerMinute: 60, monthlyQuota: 10_000 }, status: "suspended", revision: 99 });
     const { admissionFor } = await import("../src/routes");
     admissionFor(env).forget(account.keyId);
-    const response = await call("/v1/account", { key: account.key });
+    const response = await call(DATA_PATH, { key: account.key });
     expect(response.status).toBe(403);
     expect(await errorCode(response)).toBe("account_suspended");
   });
@@ -258,12 +260,12 @@ describe("key lifecycle", () => {
 
   it("revocation reaches isolates that cached the key, through the limiter", async () => {
     const account = await createAccount();
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
     // Another isolate revokes: this isolate keeps its cached key row, only the limiter knows.
     await env.LIMITER.get(env.LIMITER.idFromName(account.accountId)).endKeyAt(account.keyId, Date.now(), "key_revoked");
     const { admissionFor } = await import("../src/routes");
     admissionFor(env).forget(account.keyId); // the lease ran out
-    const response = await call("/v1/account", { key: account.key });
+    const response = await call(DATA_PATH, { key: account.key });
     expect(response.status).toBe(401);
     expect(await errorCode(response)).toBe("api_key_revoked");
     expect(response.headers.get("WWW-Authenticate")).toContain("Bearer");
@@ -297,14 +299,17 @@ describe("key lifecycle", () => {
   });
 });
 
-describe("credential changes check the caller in the same write", () => {
-  it("a key revoked elsewhere cannot create, rotate or revoke keys, even with a warm cache", async () => {
+describe("management checks fresh credentials", () => {
+  it("a key revoked elsewhere cannot read account details or manage keys, even with a warm cache", async () => {
     const account = await createAccount();
     const other = (await (await call("/v1/keys", { key: account.key, method: "POST" })).json()) as { key: { id: string } };
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200); // warm cache and lease
+    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
     // Another isolate revokes it: only D1 knows.
     await env.DB.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?").bind(account.keyId).run();
-    for (const [path, method] of [["/v1/keys", "POST"], [`/v1/keys/${other.key.id}/rotate`, "POST"], [`/v1/keys/${other.key.id}`, "DELETE"]] as const) {
+    for (const [path, method] of [
+      ["/v1/account", "GET"], ["/v1/keys", "GET"], ["/v1/keys", "POST"],
+      [`/v1/keys/${other.key.id}/rotate`, "POST"], [`/v1/keys/${other.key.id}`, "DELETE"],
+    ] as const) {
       const response = await call(path, { key: account.key, method });
       expect(response.status).toBe(401);
       expect(await errorCode(response)).toBe("api_key_revoked");
@@ -313,10 +318,12 @@ describe("credential changes check the caller in the same write", () => {
     expect(keys).toBe(1);
   });
 
-  it("a suspended account cannot mint keys from a warm cache", async () => {
+  it("a suspended account cannot read account details or mint keys from a warm cache", async () => {
     const account = await createAccount();
     expect((await call("/v1/account", { key: account.key })).status).toBe(200);
     await env.DB.prepare("UPDATE accounts SET status = 'suspended' WHERE id = ?").bind(account.accountId).run();
+    expect((await call("/v1/account", { key: account.key })).status).toBe(401);
+    expect((await call("/v1/keys", { key: account.key })).status).toBe(401);
     expect(await errorCode(await call("/v1/keys", { key: account.key, method: "POST" }))).toBe("api_key_revoked");
   });
 
@@ -499,7 +506,7 @@ describe("rate limits and quotas", () => {
   it("returns 429 rate_limited with Retry-After and RateLimit headers", async () => {
     const account = await createAccount({ requestsPerMinute: 3 });
     const responses = [];
-    for (let i = 0; i < 5; i++) responses.push(await call("/v1/account", { key: account.key }));
+    for (let i = 0; i < 5; i++) responses.push(await call(DATA_PATH, { key: account.key }));
     expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 429, 429]);
     const first = responses[0];
     expect(first.headers.get("RateLimit-Limit")).toBe("3");
@@ -517,16 +524,37 @@ describe("rate limits and quotas", () => {
     expect(limited.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it.each([["free", "starter", "Starter"], ["starter", "pro", "Pro"]])(
+    "shows the %s quota upgrade at 80% and at the cap",
+    async (plan, nextPlan, name) => {
+      const account = await createAccount({ plan, monthlyQuota: 5 });
+      const url = `${BASE}/pricing?upgrade=${nextPlan}#plan-${nextPlan}`;
+      const headers = [];
+      for (let i = 0; i < 5; i++) {
+        const response = await call("/v1/prices/steam?region=us&limit=1", { key: account.key });
+        expect(response.status).toBe(200);
+        headers.push(response.headers.get("X-Quota-Upgrade"));
+      }
+      expect(headers).toEqual([null, null, null, `<${url}>; plan="${name}"; threshold=80`, `<${url}>; plan="${name}"; threshold=100`]);
+      const usage = await (await call("/v1/usage", { key: account.key })).json();
+      expect(usage).toMatchObject({ upgrade: { threshold: 100, nextPlan, url } });
+      const denial = await call("/v1/prices/steam?region=us&limit=1", { key: account.key });
+      expect(denial.status).toBe(429);
+      expect(denial.headers.get("X-Quota-Upgrade")).toBe(headers.at(-1));
+      expect(await denial.json()).toMatchObject({ error: { code: "quota_exceeded", message: expect.stringContaining(name), help: url } });
+    },
+  );
+
   it("returns 429 quota_exceeded with Retry-After until the month ends", async () => {
     const account = await createAccount({ monthlyQuota: 2 });
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
-    const second = await call("/v1/account", { key: account.key });
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
+    const second = await call(DATA_PATH, { key: account.key });
     expect(second.headers.get("X-Quota-Remaining")).toBe("0");
-    const limited = await call("/v1/account", { key: account.key });
+    const limited = await call(DATA_PATH, { key: account.key });
     expect(limited.status).toBe(429);
     const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
     expect(error.message).toContain("used all 2 requests of its quota for this month");
-    expect(error.help).toBe(`${BASE}/contact`);
+    expect(error.help).toBe(`${BASE}/pricing?upgrade=starter#plan-starter`);
     expect(await errorCode(limited)).toBe("quota_exceeded");
     const now = new Date();
     const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
@@ -535,7 +563,7 @@ describe("rate limits and quotas", () => {
 
   it("a concurrent burst of 300 requests on a quota of 40 serves at most 40 and reports exact usage", async () => {
     const account = await createAccount({ monthlyQuota: 40, requestsPerMinute: 10_000 });
-    const responses = await Promise.all(Array.from({ length: 300 }, () => call("/v1/account", { key: account.key })));
+    const responses = await Promise.all(Array.from({ length: 300 }, () => call(DATA_PATH, { key: account.key })));
     const ok = responses.filter((r) => r.status === 200).length;
     const limited = responses.filter((r) => r.status === 429).length;
     expect(ok).toBe(40);
@@ -546,13 +574,13 @@ describe("rate limits and quotas", () => {
 
   it("plan and override changes apply through the limiter", async () => {
     const account = await createAccount({ requestsPerMinute: 1 });
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
-    expect((await call("/v1/account", { key: account.key })).status).toBe(429);
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(429);
     const patched = await admin(`/v1/admin/accounts/${account.accountId}`, "PATCH", { requestsPerMinute: null, plan: "pro" });
     expect(((await patched.json()) as { account: { limits: unknown } }).account.limits).toEqual({ requestsPerMinute: 1_200, monthlyQuota: 2_000_000 });
     const { forgetKey } = await import("../src/routes");
     forgetKey(env, account.keyId);
-    expect((await call("/v1/account", { key: account.key })).status).toBe(200);
+    expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
   });
 
   it.each([
@@ -564,10 +592,27 @@ describe("rate limits and quotas", () => {
       ...env,
       LIMITER: { idFromName: () => ({}), get: () => ({ acquire: () => Promise.reject(error) }) } as unknown as typeof env.LIMITER,
     };
-    const response = await worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${account.key}` } }), broken, createExecutionContext());
+    const request = new Request(`${BASE}${DATA_PATH}`, { headers: { Authorization: `Bearer ${account.key}` } });
+    const response = await worker.fetch(request, broken, createExecutionContext());
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("1");
     expect(await errorCode(response)).toBe(code);
+  });
+
+  it("fails closed with 503 when the management limiter is unreachable", async () => {
+    const account = await createAccount();
+    const unavailable = () => Promise.reject(new Error("down"));
+    const broken = {
+      ...env,
+      LIMITER: { idFromName: () => ({}), get: () => ({ usage: unavailable }) } as unknown as typeof env.LIMITER,
+    };
+    for (const [path, method] of [["/v1/account", "GET"], ["/v1/keys", "POST"]]) {
+      const request = new Request(`${BASE}${path}`, { method, headers: { Authorization: `Bearer ${account.key}` } });
+      const response = await worker.fetch(request, broken, createExecutionContext());
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("1");
+      expect(await errorCode(response)).toBe("limiter_unavailable");
+    }
   });
 });
 
@@ -575,8 +620,8 @@ describe("hot path", () => {
   it("uses a fresh session per data read and reads account state from the primary", async () => {
     const { key } = await createAccount();
     const probe = instrumentedEnv();
-    expect((await probe.fetch("/v1/prices/steam?region=us", { key })).status).toBe(200);
-    expect((await probe.fetch("/v1/prices/steam?region=us&limit=2", { key })).status).toBe(200);
+    expect((await probe.fetch("/v1/prices/steam?region=us&limit=77", { key })).status).toBe(200);
+    expect((await probe.fetch("/v1/prices/steam?region=us&limit=78", { key })).status).toBe(200);
     expect((await probe.fetch("/v1/account", { key })).status).toBe(200);
 
     expect(probe.sessions.map(({ constraint }) => constraint)).toEqual([
@@ -607,9 +652,9 @@ describe("hot path", () => {
   it("measures gateway overhead: p95 under 2 ms with warm leases", async () => {
     const account = await createAccount({ requestsPerMinute: 100_000, monthlyQuota: 1_000_000 });
     const probe = instrumentedEnv();
-    for (let i = 0; i < 20; i++) expect((await probe.fetch("/v1/account", { key: account.key })).status).toBe(200); // warm-up
+    for (let i = 0; i < 20; i++) expect((await probe.fetch(DATA_PATH, { key: account.key })).status).toBe(200); // warm-up
     probe.points.length = 0;
-    for (let i = 0; i < 300; i++) expect((await probe.fetch("/v1/account", { key: account.key })).status).toBe(200);
+    for (let i = 0; i < 300; i++) expect((await probe.fetch(DATA_PATH, { key: account.key })).status).toBe(200);
     expect(probe.points).toHaveLength(300);
     expect(probe.points.every((p) => p.blobs?.[3] === "ok")).toBe(true);
     const overheads = probe.points.map((p) => p.doubles?.[2] ?? Infinity).sort((a, b) => a - b);
@@ -620,15 +665,15 @@ describe("hot path", () => {
   it("writes one metering point per authenticated request, with the documented layout", async () => {
     const account = await createAccount({ requestsPerMinute: 2 });
     const probe = instrumentedEnv();
-    await probe.fetch("/v1/account", { key: account.key });
-    await probe.fetch("/v1/account", { key: account.key });
-    await probe.fetch("/v1/account", { key: account.key }); // 429
-    await probe.fetch("/v1/account"); // 401: no account to meter
+    await probe.fetch(DATA_PATH, { key: account.key });
+    await probe.fetch(DATA_PATH, { key: account.key });
+    await probe.fetch(DATA_PATH, { key: account.key }); // 429
+    await probe.fetch(DATA_PATH); // 401: no account to meter
     await probe.fetch("/v1/usage", { key: account.key }); // not billable
     expect(probe.points).toHaveLength(4);
     const [ok, , limited, usage] = probe.points;
     expect(ok.indexes).toEqual([account.accountId]);
-    expect(ok.blobs?.slice(0, 4)).toEqual([account.keyId, "GET", "/v1/account", "ok"]);
+    expect(ok.blobs?.slice(0, 4)).toEqual([account.keyId, "GET", "/v1/prices/:store", "ok"]);
     expect(ok.blobs?.[4]).toMatch(/^[0-9a-f-]{36}$/);
     expect(ok.doubles?.[0]).toBe(1);
     expect(ok.doubles?.[1]).toBe(200);
@@ -651,9 +696,38 @@ describe("hot path", () => {
 });
 
 describe("usage readout", () => {
+  it("reports a paid account's lease grant and return against the same UTC reset", async () => {
+    const { accountId, key, keyId } = await createAccount({ plan: "starter" });
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(accountId));
+    await runInDurableObject(stub, (instance: AccountLimiter) => {
+      instance.clock = () => Date.UTC(2026, 11, 15, 12, 0, 10);
+    });
+    const expectQuota = async (used: number, reserved: number, remaining: number) => {
+      const response = await call("/v1/usage", { key });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        plan: "starter",
+        period: "2026-12",
+        quota: { limit: 250_000, used, reserved, remaining, resetsAt: "2027-01-01T00:00:00.000Z" },
+      });
+    };
+
+    await expectQuota(0, 0, 250_000);
+    const leaseId = crypto.randomUUID();
+    const grant = await stub.acquire({
+      leaseId, keyId, want: 8,
+      account: { limits: { requestsPerMinute: 300, monthlyQuota: 250_000 }, status: "active", revision: 1 },
+      key: { revoked: false, expiresAt: null },
+    });
+    expect(grant.granted).toBe(8);
+    await expectQuota(8, 8, 249_992);
+    await stub.returnUnits(keyId, { leaseId, units: 5 });
+    await expectQuota(3, 0, 249_997);
+  });
+
   it("reports exact counts, never spends quota, and says when analytics are off", async () => {
     const account = await createAccount({ monthlyQuota: 3 });
-    for (let i = 0; i < 3; i++) await call("/v1/account", { key: account.key });
+    for (let i = 0; i < 3; i++) await call(DATA_PATH, { key: account.key });
     const response = await call("/v1/usage", { key: account.key });
     expect(response.status).toBe(200);
     expect(response.headers.get("RateLimit-Limit")).toBeNull();
@@ -664,17 +738,60 @@ describe("usage readout", () => {
     expect(await errorCode(breakdown)).toBe("analytics_unavailable");
   });
 
-  it("rate limits usage reads with 429 and Retry-After", async () => {
+  it("lets a paid account manage its keys at zero data quota and meters those actions as nonbillable", async () => {
+    const account = await createAccount({ plan: "pro", monthlyQuota: 1 });
+    const other = await createAccount();
+    const probe = instrumentedEnv();
+    const send = async (path: string, method: string, status: number, key = account.key, body?: object) => {
+      const response = await probe.fetch(path, { key, method, body: body && JSON.stringify(body) });
+      expect(response.status).toBe(status);
+      if (path !== DATA_PATH) {
+        expect(response.headers.get("X-Quota-Limit")).toBeNull();
+        expect(response.headers.get("RateLimit-Limit")).toBeNull();
+      }
+      return response.json();
+    };
+
+    await send(DATA_PATH, "GET", 200);
+    expect(await send(DATA_PATH, "GET", 429)).toMatchObject({ error: { code: "quota_exceeded" } });
+    expect(await send("/v1/account", "GET", 200)).toMatchObject({ account: { id: account.accountId, plan: "pro" } });
+    expect(await send("/v1/keys", "GET", 200)).toMatchObject({ data: [{ id: account.keyId }] });
+    const spare = await send("/v1/keys", "POST", 201) as { key: { id: string; secret: string } };
+    const rotation = await send(`/v1/keys/${account.keyId}/rotate`, "POST", 201, account.key, { graceSeconds: 0 }) as { key: { secret: string } };
+    const replacement = rotation.key.secret;
+    expect(await send("/v1/keys", "GET", 401)).toMatchObject({ error: { code: "api_key_expired" } });
+    await send(`/v1/keys/${spare.key.id}`, "DELETE", 200, replacement);
+    expect(await send("/v1/account", "GET", 401, spare.key.secret)).toMatchObject({ error: { code: "api_key_revoked" } });
+    for (const [method, suffix] of [["POST", "/rotate"], ["DELETE", ""]] as const) {
+      expect(await send(`/v1/keys/${other.keyId}${suffix}`, method, 404, replacement)).toMatchObject({ error: { code: "key_not_found" } });
+    }
+    expect(await send(DATA_PATH, "GET", 429, replacement)).toMatchObject({ error: { code: "quota_exceeded" } });
+    expect(await send("/v1/usage", "GET", 200, replacement)).toMatchObject({ quota: { limit: 1, remaining: 0, used: 1 } });
+    const billable = probe.points.filter((point) => point.doubles?.[3] === 1);
+    expect(billable).toHaveLength(1);
+    expect(billable[0].blobs?.[2]).toBe("/v1/prices/:store");
+    for (const route of ["/v1/account", "/v1/keys", "/v1/keys/:keyId/rotate", "/v1/keys/:keyId", "/v1/usage"]) {
+      expect(probe.points.some((point) => point.blobs?.[2] === route && (point.doubles?.[1] ?? 500) < 300 && point.doubles?.[3] === 0)).toBe(true);
+    }
+  });
+
+  it("shares the management throttle across methods and keys with Retry-After", async () => {
     const account = await createAccount();
+    const { key: second } = await (await call("/v1/keys", { key: account.key, method: "POST" })).json() as { key: { secret: string } };
     const stub = env.LIMITER.get(env.LIMITER.idFromName(account.accountId));
     await runInDurableObject(stub, (instance: AccountLimiter) => {
       const fixed = Date.UTC(2026, 11, 15, 12, 0, 10);
       instance.clock = () => fixed;
     });
-    for (let i = 0; i < 120; i++) await stub.usage("other-key", { limits: { requestsPerMinute: 60, monthlyQuota: 10 }, status: "active", revision: 1 }, { revoked: false, expiresAt: null });
-    const response = await call("/v1/usage", { key: account.key });
-    expect(response.status).toBe(429);
-    expect(response.headers.get("Retry-After")).toBe("50");
+    for (let i = 0; i < 119; i++) await stub.usage(account.keyId, { limits: { requestsPerMinute: 60, monthlyQuota: 10 }, status: "active", revision: 1 }, { revoked: false, expiresAt: null });
+    expect((await call("/v1/usage", { key: account.key })).status).toBe(200);
+    for (const [path, method] of [["/v1/account", "GET"], ["/v1/keys", "POST"], ["/v1/billing/checkout", "POST"]]) {
+      const response = await call(path, { key: second.secret, method });
+      expect(response.status).toBe(429);
+      expect(response.headers.get("Retry-After")).toBe("50");
+      expect(await errorCode(response)).toBe("rate_limited");
+    }
+    expect((await call(DATA_PATH, { key: second.secret })).status).toBe(200);
   });
 });
 

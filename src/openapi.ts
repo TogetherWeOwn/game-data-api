@@ -1,5 +1,6 @@
 import { version } from "../package.json";
 import { priceAlertOpenApiPaths, priceAlertWebhooks } from "./alerts/openapi";
+import { availabilityOpenApiPaths } from "./availability/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { subscriptionOpenApiPaths } from "./subscriptions/openapi";
@@ -13,6 +14,7 @@ import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, S
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
 import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
+import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
@@ -26,14 +28,21 @@ const databaseBusy = {
   content: jsonContent(ref("Error")),
 };
 
+const quotaUpgradeHeader = {
+  description: 'Set on metered Free and Starter responses at 80% or 100% of the monthly quota. The value is a pricing URL in angle brackets, followed by plan and threshold parameters.',
+  schema: { type: "string" },
+  example: '<https://api.example.com/pricing?upgrade=pro#plan-pro>; plan="Pro"; threshold=80',
+};
+
 const errorResponses = {
   "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
   "429": {
     description:
-      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; `help` links to the dashboard upgrade on the Free plan, or to contact on a paid plan), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
+      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; Free and Starter get the next plan in `error.message` and its pricing URL in `error.help`), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
     headers: {
       "Retry-After": { description: "Seconds until the request can succeed.", schema: { type: "integer" } },
+      "X-Quota-Upgrade": quotaUpgradeHeader,
     },
     content: jsonContent(ref("Error")),
   },
@@ -46,6 +55,7 @@ const limitHeaders = {
   "RateLimit-Reset": { description: "Seconds until the minute window resets.", schema: { type: "integer" } },
   "X-Quota-Limit": { description: "Monthly request quota for the account.", schema: { type: "integer" } },
   "X-Quota-Remaining": { description: "Upper bound on requests left this month.", schema: { type: "integer" } },
+  "X-Quota-Upgrade": quotaUpgradeHeader,
   "X-Quota-Reset": { description: "When the monthly quota resets (UTC).", schema: { type: "string", format: "date-time" } },
   "X-Request-Id": { description: "Reference for support.", schema: { type: "string" } },
 };
@@ -99,6 +109,12 @@ const funnelProperties = {
   windowDays: { type: "integer" },
   cohort: { type: "string" },
   data: { type: "array", items: { type: "object", properties: { day: utcDay, ...cohortCounts } } },
+  quotaUpgrades: { type: "array", description: "Monthly UTC cohorts for months overlapping the 90-day report window. Each checkout is attributed to the highest threshold shown when it started. Starter subscriptions use Stripe's hosted upgrade confirmation.",
+    items: { type: "object", properties: {
+      period: { type: "string", examples: ["2026-12"] }, plan: { enum: ["free", "starter"] }, threshold: { enum: [80, 100] },
+      nudgesShown: count, checkoutStarted: count, paid: count,
+    } },
+  },
 };
 const conversionRate = { type: ["number", "null"], minimum: 0, maximum: 1 };
 const costComponent = {
@@ -227,8 +243,15 @@ const currentPriceDisplay =
   "The next successful confirmation makes an available price visible again. Current prices come from live store observations. History and archives are never used as current prices.";
 const managementLimit = {
   ...errorResponses["429"],
-  description: "More than 120 usage or checkout calls per minute for the account (`rate_limited`), or too many key lookups from the same IP (`too_many_auth_attempts`).",
+  description: "The account's shared limit of 120 account management requests per minute was reached (`rate_limited`), or too many key lookups came from the same IP (`too_many_auth_attempts`).",
 };
+const managementUnavailable = {
+  description: "Account management is temporarily unavailable (`limiter_unavailable`).",
+  headers: errorResponses["429"].headers,
+  content: jsonContent(ref("Error")),
+};
+const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "200", more = {}) =>
+  keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
 export function openApiDocument(publicStatus = true) {
   const document = {
@@ -238,8 +261,8 @@ export function openApiDocument(publicStatus = true) {
       version,
       description:
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
-        "Authenticate with `Authorization: Bearer gda_<env>_...`. Every authenticated request counts once " +
-        "against the key's per-minute rate limit and the account's monthly quota, except `GET /v1/usage` and `POST /v1/billing/checkout`, which share a separate per-account limit of 120 a minute. " +
+        "Authenticate with `Authorization: Bearer gda_<env>_...`. Authenticated requests normally count against the key's per-minute rate limit and the account's monthly quota. " +
+        "`/v1/account`, `/v1/usage`, all `/v1/keys` operations and `/v1/billing/checkout` use a separate limit of 120 requests per minute shared by all keys on the account. These management requests are nonbillable and work at zero remaining data quota. " +
         `Data from [IGDB](${IGDB_URL}) is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings. Use a game's \`igdb_url\`, when supplied, for its "View on IGDB.com" link.`,
     },
     externalDocs: { description: "Game Data API documentation and attribution", url: "/docs" },
@@ -320,7 +343,7 @@ export function openApiDocument(publicStatus = true) {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows", "regionalAvailability"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
@@ -330,6 +353,7 @@ export function openApiDocument(publicStatus = true) {
             bulkExports: { type: "boolean", description: "Whether the plan includes bulk exports." },
             priceHistoryDays: { type: ["integer", "null"], description: "Days of observed price changes available. Null means all stored history." },
             historicalLows: { type: "boolean", description: "Whether the plan can call the historical low endpoints." },
+            regionalAvailability: { type: "boolean", description: "Whether the plan can look up store availability and release dates by market." },
           },
         },
         HistoricalLow: historyLow,
@@ -378,16 +402,23 @@ export function openApiDocument(publicStatus = true) {
               required: ["limit", "used", "reserved", "remaining", "resetsAt"],
               properties: {
                 limit: { type: "integer" },
-                used: { type: "integer", description: "Units charged this month, including `reserved`." },
+                used: { type: "integer", description: "Accounted allocation for the month, including live lease reservations. Grants increase this value and unused units returned from leases decrease it." },
                 reserved: {
                   type: "integer",
-                  description: "Part of `used` held in live leases by Worker isolates; unused units are credited back within about 10 seconds.",
+                  description: "Part of `used` allocated to live leases, including any units already spent from those leases. Only returned unused units are credited back.",
                 },
-                remaining: { type: "integer" },
-                resetsAt: { type: "string", format: "date-time" },
+                remaining: { type: "integer", description: "Available quota: `limit` minus `used`, with a minimum of zero." },
+                resetsAt: { type: "string", format: "date-time", description: "Start of the next calendar month in UTC." },
               },
             },
             rateLimit: { type: "object", required: ["requestsPerMinute"], properties: { requestsPerMinute: { type: "integer" } } },
+            upgrade: {
+              type: "object", description: "Upgrade guidance for Free or Starter at 80% and at the monthly cap.",
+              required: ["threshold", "nextPlan", "url", "action"], properties: {
+                threshold: { enum: [80, 100] }, nextPlan: { enum: ["starter", "pro"] },
+                url: { type: "string", format: "uri" }, action: { enum: ["checkout", "subscription", "contact"] },
+              },
+            },
             breakdown: {
               type: "object",
               required: ["available"],
@@ -410,6 +441,19 @@ export function openApiDocument(publicStatus = true) {
           responses: {
             "200": {
               description: "Standalone Cloudflare Worker module",
+              headers: { "Content-Disposition": { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
+      [PRICE_EXPORT_SAMPLE_PATH]: {
+        get: {
+          summary: "Download the Node.js Steam price export sample",
+          tags: ["site"],
+          responses: {
+            "200": {
+              description: "Node.js sample source as an attachment",
               headers: { "Content-Disposition": { schema: { type: "string" } } },
               content: { "text/plain": { schema: { type: "string" } } },
             },
@@ -474,6 +518,7 @@ export function openApiDocument(publicStatus = true) {
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
       ...subscriptionOpenApiPaths(keyOp),
+      ...availabilityOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
@@ -610,10 +655,11 @@ export function openApiDocument(publicStatus = true) {
           },
         },
       },
-      "/v1/account": { get: keyOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
+      "/v1/account": { get: managementOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
         get: {
-          summary: "Exact quota usage this month, with optional per-route metering. Does not spend quota.",
+          summary: "Read monthly quota without spending it, with optional per-route metering.",
+          description: "`quota.used` is the accounted allocation, including `quota.reserved` for live leases. Grants raise the allocation, and returning unused units lowers it. `quota.remaining` is the available quota, calculated as `quota.limit` minus `quota.used` with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC.",
           security: [{ apiKey: [] }],
           parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
           responses: {
@@ -622,13 +668,13 @@ export function openApiDocument(publicStatus = true) {
             "403": errorResponses["403"],
             "429": managementLimit,
             "502": { description: "Analytics Engine readback failed (`analytics_upstream_error`).", content: jsonContent(ref("Error")) },
-            "503": { description: "Analytics readback is not configured (`analytics_unavailable`).", content: jsonContent(ref("Error")) },
+            "503": { ...managementUnavailable, description: "Account management is temporarily unavailable (`limiter_unavailable`), or analytics readback is not configured (`analytics_unavailable`)." },
           },
         },
       },
       "/v1/keys": {
-        get: keyOp("List the account's keys", { type: "object", required: ["data"], properties: { data: { type: "array", items: ref("ApiKey") } } }),
-        post: keyOp(
+        get: managementOp("List the account's keys", { type: "object", required: ["data"], properties: { data: { type: "array", items: ref("ApiKey") } } }),
+        post: managementOp(
           "Create a key (max 10 active; a rotated key in its grace period does not count)",
           { type: "object", required: ["key"], properties: { key: ref("IssuedApiKey") } },
           body({ type: "object", properties: { name: { type: "string", maxLength: 100 } } }, false),
@@ -637,7 +683,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/keys/{keyId}/rotate": {
-        post: keyOp(
+        post: managementOp(
           "Replace a key; the old one keeps working for graceSeconds (default 86400). The old key stops at its deadline for new leases, and in every isolate within 10 seconds of it (30 if the limiter update fails); with 0 the deadline is now. Revoking a replacement also ends its predecessor's grace.",
           { type: "object", required: ["key", "previousKey"], properties: { key: ref("IssuedApiKey"), previousKey: { type: "object", required: ["id", "expiresAt"], properties: { id: { type: "string" }, expiresAt: dateTime } } } },
           { parameters: [keyIdParam], ...body({ type: "object", properties: { graceSeconds: { type: "integer", minimum: 0, maximum: 604800 } } }, false) },
@@ -646,7 +692,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/keys/{keyId}": {
-        delete: keyOp(
+        delete: managementOp(
           "Revoke a key (takes effect everywhere within 10 seconds, 30 if the limiter update fails)",
           { type: "object", required: ["key"], properties: { key: ref("ApiKey") } },
           { parameters: [keyIdParam] },
@@ -655,7 +701,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/billing/checkout": {
-        post: keyOp(
+        post: managementOp(
           "Start a Stripe Checkout session for a paid plan (test mode except on production with live keys)",
           { type: "object", required: ["checkoutUrl", "sessionId"], properties: { checkoutUrl: { type: "string" }, sessionId: { type: "string" } } },
           body({
@@ -673,7 +719,6 @@ export function openApiDocument(publicStatus = true) {
           }),
           "201",
           {
-            "429": managementLimit,
             "409": {
               description: "Conflict: `subscription_exists`, `internal_account`, `checkout_pending`, `checkout_processing`, `checkout_on_hold`.",
               content: jsonContent({ allOf: [ref("Error"), { type: "object", properties: {
@@ -685,8 +730,8 @@ export function openApiDocument(publicStatus = true) {
                 },
               } }] }),
             },
+            "503": { ...managementUnavailable, description: "Account management is temporarily unavailable (`limiter_unavailable`), or checkout is unavailable (`billing_unavailable`, `billing_busy`)." },
           },
-          false,
         ),
       },
       "/v1/billing/webhook": {
@@ -897,7 +942,7 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/admin/funnel": {
-        get: adminOp("Read aggregate signup milestones by UTC signup day for the last 90 days", {
+        get: adminOp("Read signup and quota upgrade milestones over the last 90 days", {
           type: "object", properties: funnelProperties,
         }),
       },

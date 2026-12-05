@@ -16,6 +16,7 @@ const MAX_TRACKED_KEYS = 10_000;
 const MAX_ATTEMPTS = 256;
 
 export interface AdmissionResult {
+  accountRevision?: number;
   allowed: boolean;
   deny?: { code: DenyCode; retryAfterMs: number };
   requestsPerMinute: number;
@@ -228,6 +229,7 @@ export class Admission {
     const deny = allowed ? undefined : grant.deny;
     return {
       allowed,
+      accountRevision: grant.accountRevision,
       ...(deny ? { deny: { code: deny.code, retryAfterMs: Math.max(0, lease.grantedAt + deny.retryAfterMs - this.clock()) } } : {}),
       requestsPerMinute: grant.requestsPerMinute,
       // Upper bound across the whole account: what the limiter had left plus this lease's units.

@@ -7,20 +7,15 @@ import type { BaseContext, Route } from "../routes";
 import { signupDelivery } from "../signup";
 import { assetResponse, SITE_CSS } from "./assets";
 import { coveragePage } from "./coverage";
+import { isProductionSite, sitemapResponse } from "./discovery";
 import { docsPage } from "./docs";
 import { mcpDocsPage } from "./mcp";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
 import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
+import { PRICE_EXPORT_SAMPLE, PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { sdkDownload, sdkRelease } from "./sdk";
 import { statusJson, statusPage } from "./status";
 import { WINTER_SALE_PATH, winterSalePage } from "./winter-sale";
-
-const productionOrigin = "https://game-data-api-production.5150.workers.dev";
-const sitemapPaths = ["/", "/pricing", "/docs", "/docs/coverage", "/docs/mcp", WINTER_SALE_PATH] as const;
-const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${sitemapPaths.map((path) => `  <url><loc>${productionOrigin}${path}</loc></url>`).join("\n")}
-</urlset>`;
 
 /** Signup and Checkout availability, and display prices read from Stripe (cached). */
 async function pricing(c: BaseContext): Promise<PricingOptions> {
@@ -44,8 +39,12 @@ const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Respo
 /** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
-  get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env))),
+  get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env), c.url.searchParams.get("upgrade"))),
   get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
+  get("/sitemap.xml", (c) => {
+    if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");
+    return sitemapResponse();
+  }),
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
   get(PRICE_ALERT_RECEIVER_PATH, () => {
@@ -53,11 +52,12 @@ export const siteRoutes: Route[] = [
     response.headers.set("Content-Disposition", 'attachment; filename="price-drop-receiver.mjs"');
     return response;
   }),
-  get(WINTER_SALE_PATH, (c) => winterSalePage(c.url.origin, signupDelivery(c.env) !== null, c.env.KEY_ENV === "live")),
-  get("/sitemap.xml", (c) => {
-    if (c.env.KEY_ENV !== "live") throw new HttpError(404, "not_found", "Route not found");
-    return assetResponse(sitemap, "application/xml; charset=utf-8");
+  get(PRICE_EXPORT_SAMPLE_PATH, () => {
+    const response = assetResponse(PRICE_EXPORT_SAMPLE, "text/plain; charset=utf-8");
+    response.headers.set("Content-Disposition", 'attachment; filename="price-export.mjs"');
+    return response;
   }),
+  get(WINTER_SALE_PATH, (c) => winterSalePage(c.url.origin, signupDelivery(c.env) !== null, c.env.KEY_ENV === "live")),
   get("/sdk/:revision/:file", sdkDownload),
   statusRoute("/status", statusPage),
   statusRoute("/v1/status", statusJson),

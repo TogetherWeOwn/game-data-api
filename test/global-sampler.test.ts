@@ -216,6 +216,21 @@ describe("slot planning", () => {
 });
 
 describe("sampling", () => {
+  it("accepts a full payload and older smaller deliveries, and rejects an oversized payload before calling Steam", async () => {
+    const calls: string[] = [];
+    const appids = Array.from({ length: 121 }, (_, index) => index + 1);
+    const dependencies = deps(steam({}, calls));
+    const body: SampleMessage = { kind: GLOBAL_SAMPLE, slot: t0, chunk: 0, appids, discover: true };
+    await expect(sampleChunk(env, body, dependencies)).rejects.toThrow("invalid_sample_message");
+    expect(calls).toHaveLength(0);
+
+    for (const [chunk, size] of [120, 80].entries()) {
+      await expect(sampleChunk(env, { ...body, chunk, appids: appids.slice(0, size) }, dependencies))
+        .resolves.toMatchObject({ calls: size, noStats: size });
+    }
+    expect(await day("2026-12-03")).toMatchObject({ steam_calls: 200 });
+  });
+
   it("updates tracked apps, adds discovered apps with players and counts calls and writes", async () => {
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO global_app (appid, tier, players, sampled_at, due_at, recent, peak_24h, day, day_peak)

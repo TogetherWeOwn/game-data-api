@@ -47,8 +47,8 @@ After a type is successfully fetched, its freshness timestamp and any input chan
 one D1 transaction. An empty fetch removes that type's inputs and advances its timestamp.
 
 If reverting to a Worker that reads only per-row timestamps, stop the new popularity writer
-and rehydrate the legacy timestamps before resuming the old Worker. Rehearse this on the restore
-copy and apply the update through the protected rollback path.
+and rehydrate the legacy timestamps before resuming the old Worker. Rehearse this on local D1
+and apply the update through the protected rollback path.
 
 ```sql
 UPDATE global_igdb_popularity AS p SET updated_at = f.fetched_at
@@ -631,3 +631,40 @@ reproduce it.
   price freshness or sale deadline. Requests with some stale offers can bypass reuse. The cache
   admits JSON bodies of up to 256 Ki UTF-16 code units and caps per-isolate storage at 128 entries
   and 8 Mi code units including keys. Heavy 100-game reads can exceed the response-size cutoff.
+
+## GOG US HOT pricing pilot
+
+Use the protected deploy to set `GOG_US_HOT_PILOT_DAY` to one confirmed non-sale date in UTC.
+Verify the window against GOG's official sale announcements before choosing the date. This is a
+manual check because the seeded `price_sale_event` calendar currently covers Steam only.
+The exact build must be live before 18:07 UTC on the preceding day. From 18:07 through 23:07 UTC,
+six same-build hourly canaries must pass before any game sweep can be replaced. The setting expires
+at the end of the pilot day. The Worker also rejects any overlapping GOG US or store-wide sale that
+has been registered in `price_sale_event`.
+
+During the pilot, GOG US uses one official trending game discovery page and one official batch
+request every four hours. The batch covers at most 100 tracked game IDs. A quote confirms freshness
+only when both feeds agree with the stored USD price. Existing discount and sale-end evidence stays
+attached to the price. The 12:07 UTC US game sweep is the only candidate for replacement. When the
+pilot is eligible, the 06:07 US game sweep is delayed to 07:07. Both the 08:07 HOT read and the noon
+HOT read must verify complete morning game coverage. The usual noon sweep runs if the 08:07 read fails
+or goes missing. The next hourly tick restores the noon sweep if the replacement
+has failed or gone missing, subject to normal store back-off. The usual 18:07 game sweep leaves one
+hour for queue and fetch variation against the 12-hour freshness ceiling. DLC and pack sweeps run
+every six hours.
+
+Measure a full control UTC day on the same build with the usual four GOG US game sweeps before the
+warm-up. Count the `gog_us_price_fetch` events for game listing, canary and HOT requests. Charge
+the five incremental warm-up canaries to the pilot and include retries and recovery calls. Keep
+the UTC windows, build SHA, measured page count and scheduled sweep times with the count. At 67
+listing pages per sweep, the fixture budget is 276 control calls and 231 pilot calls, including
+warm-up overhead. At least 58 pages per sweep are needed to reach 15% under this budget. Two extra
+two-request canaries at 67 pages bring the projected saving below 15%.
+
+Compare GOG US `price_refresh_day` D1 price, check and bookkeeping writes for both days. Use D1
+query analytics to include lease and dispatch writes. After each full sweep, capture the eligible
+tracked game denominator, the priced count and the maximum per-game gap from full game page
+confirmation timestamps. Require at least 15% fewer calls, no increase in writes or missing-price
+rate, a measured cold gap of at most 12 hours and all six warm-up passes. Abandon the result if a
+window is incomplete or a recovery sweep runs. To stop an active pilot, use the protected deploy
+with the setting absent or `off`. The next tick restores a skipped noon sweep when it is still due.
