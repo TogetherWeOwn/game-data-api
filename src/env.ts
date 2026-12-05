@@ -4,6 +4,13 @@ import type { IgdbImageMirror } from "./images/mirror";
 /** Query surface shared by the primary binding and a request's read session. */
 export type D1Reader = Pick<D1Database, "prepare" | "batch">;
 
+export interface StagingPriceSample {
+  everyHours: number;
+  regions: readonly string[];
+  products: Readonly<Partial<Record<string, readonly string[]>>>;
+  collectorCanaries?: readonly string[];
+}
+
 export interface WorkerEnv {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
@@ -48,6 +55,8 @@ export interface WorkerEnv {
   SALE_CALENDAR?: "on" | "off";
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";
+  /** Replaces scheduled collection with a small price sample on shared staging. */
+  STAGING_PRICE_SAMPLE?: StagingPriceSample;
   /** Analytics Engine dataset bound to METERING, for SQL readback. */
   METERING_DATASET: string;
   /** Cloudflare account that owns the dataset, for SQL readback. */
@@ -95,6 +104,10 @@ export interface WorkerEnv {
   GOG_US_HOT_PILOT_DAY?: string;
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
   [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
+}
+
+export function stagingPriceSample(env: WorkerEnv): StagingPriceSample | undefined {
+  return env.KEY_ENV === "test" ? env.STAGING_PRICE_SAMPLE : undefined;
 }
 
 export function statusEnabled(env: WorkerEnv): boolean {

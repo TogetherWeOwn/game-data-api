@@ -55,7 +55,15 @@
     "staging": {
       "name": "game-data-api-staging",
       "workers_dev": true,
-      "vars": { "BUILD_COMMIT": "unreleased", "BILLING": "off", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_staging_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af", "SIGNUP_DELIVERY": "response" },
+      "vars": {
+        "BUILD_COMMIT": "unreleased", "BILLING": "off", "KEY_ENV": "test", "METERING_DATASET": "game_data_api_staging_metering", "CF_ACCOUNT_ID": "209cf7dd678adfb683947dd7874d05af", "SIGNUP_DELIVERY": "response",
+        "STAGING_PRICE_SAMPLE": {
+          "everyHours": 12,
+          "regions": ["us", "gb"],
+          "products": { "steam": ["413150", "1091500", "1245620"], "xbox": ["9NJ6F163VF8C", "9PN8DW2WTFF8"] },
+          "collectorCanaries": ["battlenet", "epic"]
+        }
+      },
       "d1_databases": [
         {
           "binding": "DB",
