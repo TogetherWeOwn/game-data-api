@@ -38,35 +38,17 @@ interface HealthRow {
   blocked_until: number | null;
 }
 
-const stores = JSON.stringify(Object.keys(ADAPTERS));
+const stores = Object.keys(ADAPTERS);
 const signalOnly = JSON.stringify(Object.values(ADAPTERS).filter((adapter) =>
   adapter.mode === "listing" && adapter.listingIsSignalOnly === true,
 ).map((adapter) => adapter.store));
 
-/**
- * Count a direct product read or a check that confirmed a current price. A signal listing
- * records a confirmation only when it matches the signal already validated by a product read.
- */
-function storesWithFreshPrices(db: D1Database, cutoff: number): D1PreparedStatement {
-  return db.prepare(
-    `SELECT value AS store FROM json_each(?1) AS stores
-     WHERE (stores.value IN (SELECT value FROM json_each(?2)) AND EXISTS (
-       SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
-       WHERE signal.store = stores.value AND signal.read_at > ?3
-         AND current.store = signal.store AND current.region = signal.region
-         AND current.product_id = signal.product_id AND current.status = 'priced'
-     )) OR EXISTS (
-       SELECT 1 FROM price_check AS checks
-       WHERE checks.store = stores.value AND checks.last_success_at > ?3 AND checks.confirmed_count > 0
-         AND EXISTS (
-           SELECT 1 FROM json_each(checks.confirmed) AS confirmed
-           CROSS JOIN price_current AS current
-           WHERE confirmed.value > ?3 AND current.store = checks.store AND current.region = checks.region
-             AND current.product_id = confirmed.key AND current.status = 'priced'
-         )
-     )`,
-  ).bind(stores, signalOnly, cutoff);
-}
+const confirmedCurrentPrice = `EXISTS (
+  SELECT 1 FROM json_each(checks.confirmed) AS confirmed
+  CROSS JOIN price_current AS current
+  WHERE confirmed.value > ?3 AND current.store = checks.store AND current.region = checks.region
+    AND current.product_id = confirmed.key AND current.status = 'priced'
+)`;
 
 interface PriceSnapshot {
   at: number;
@@ -77,21 +59,69 @@ interface PriceSnapshot {
 
 const FRESHNESS_KEY = "store-health/price-freshness.json";
 
-async function observePrices(db: D1Database, at: number): Promise<PriceSnapshot> {
-  const [fresh, checks] = await db.batch<{ store: string } | CheckSummary>([
-    storesWithFreshPrices(db, at - DAY_MS),
-    db.prepare(`SELECT store, MAX(checked_at) AS last_checked_at, MAX(last_success_at) AS last_success_at,
-                  MIN(last_success_at) AS earliest_success_at FROM price_check
-                WHERE store <> 'eshop' OR substr(check_key, 1, length(?1)) <> ?1
-                GROUP BY store`).bind(ESHOP_EXACT_CHECK_PREFIX),
-  ]);
-  return { at, stores: fresh.results.map(({ store }) => store), checks: checks.results as CheckSummary[] };
+async function observePrices(db: D1Database, at: number) {
+  // Carry one recent check's key out of the summary scan so a positive lookup can skip a
+  // second scan. Still check older units when this check's confirmations no longer have prices.
+  // Exact eShop checks can establish freshness even though they do not supply summary times.
+  const { results, meta } = await db.prepare(
+    `WITH units AS (
+       SELECT store, region, check_key, checked_at, last_success_at,
+              store <> 'eshop' OR substr(check_key, 1, length(?4)) <> ?4 AS in_summary
+       FROM price_check
+     ), summary AS (
+       SELECT store,
+              MAX(checked_at) FILTER (WHERE in_summary) AS last_checked_at,
+              MAX(last_success_at) FILTER (WHERE in_summary) AS last_success_at,
+              MIN(last_success_at) FILTER (WHERE in_summary) AS earliest_success_at,
+              MAX(json_array(printf('%020d', last_success_at), region, check_key))
+                FILTER (WHERE last_success_at > ?3) AS recent_key
+       FROM units GROUP BY store
+     ), observations AS (
+       SELECT * FROM summary
+       UNION ALL
+       SELECT value, NULL, NULL, NULL, NULL FROM json_each(?2)
+       WHERE value NOT IN (SELECT store FROM summary)
+     )
+     SELECT store, last_checked_at, last_success_at, earliest_success_at,
+            CASE
+              WHEN store NOT IN (SELECT value FROM json_each(?1)) THEN 0
+              WHEN recent_key IS NOT NULL AND EXISTS (
+                SELECT 1 FROM price_check AS checks
+                WHERE checks.store = observations.store AND checks.region = json_extract(recent_key, '$[1]')
+                  AND checks.check_key = json_extract(recent_key, '$[2]')
+                  AND checks.confirmed_count > 0 AND ${confirmedCurrentPrice}
+              ) THEN 1
+              WHEN store IN (SELECT value FROM json_each(?2)) AND EXISTS (
+                SELECT 1 FROM listing_signal AS signal CROSS JOIN price_current AS current
+                WHERE signal.store = observations.store AND signal.read_at > ?3
+                  AND current.store = signal.store AND current.region = signal.region
+                  AND current.product_id = signal.product_id AND current.status = 'priced'
+              ) THEN 1
+              WHEN recent_key IS NULL THEN 0
+              ELSE EXISTS (
+                SELECT 1 FROM price_check AS checks
+                WHERE checks.store = observations.store AND checks.last_success_at > ?3 AND checks.confirmed_count > 0
+                  AND ${confirmedCurrentPrice}
+              )
+            END AS fresh
+     FROM observations
+     ORDER BY store`,
+  ).bind(JSON.stringify(stores), signalOnly, at - DAY_MS, ESHOP_EXACT_CHECK_PREFIX).all<CheckSummary & { fresh: number }>();
+  const fresh = new Set<string>();
+  const checks: CheckSummary[] = [];
+  for (const { fresh: hasPrice, ...check } of results) {
+    if (hasPrice) fresh.add(check.store);
+    if (check.last_checked_at !== null) checks.push(check);
+  }
+  const snapshot = { at, stores: stores.filter((store) => fresh.has(store)), checks };
+  return { snapshot, meta };
 }
 
 /** Once per cron, so public polling never scans refresh units or their confirmation maps. */
-export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number): Promise<void> {
-  const snapshot = await observePrices(env.DB, at);
+export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number) {
+  const { snapshot, meta } = await observePrices(env.DB, at);
   await env.DATA.put(FRESHNESS_KEY, JSON.stringify(snapshot));
+  return { d1_rows_read: meta.rows_read, d1_rows_written: meta.rows_written, r2_puts: 1 };
 }
 
 async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnapshot | null> {
@@ -105,7 +135,7 @@ async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnap
 
 /** The operator view can compute price freshness on demand. */
 export function priceHealth(env: Pick<WorkerEnv, "DB" | "GOG_US_HOT_PILOT_DAY">, now: number) {
-  return loadPriceHealth(env.DB, now, observePrices(env.DB, now), env.GOG_US_HOT_PILOT_DAY);
+  return loadPriceHealth(env.DB, now, observePrices(env.DB, now).then(({ snapshot }) => snapshot), env.GOG_US_HOT_PILOT_DAY);
 }
 
 /** Forecasts the two sale boundaries using the current ship gate and the dispatch cadence. */

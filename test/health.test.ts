@@ -201,6 +201,7 @@ describe("GET /v1/health", () => {
       expect((await cachedPriceHealth(env, checkedAt + DAY_MS - 1 + PRICE_HEALTH_TTL_MS)).discover.price_freshness).toBe("stale");
 
       await env.DB.prepare("UPDATE listing_signal SET read_at = ?1 WHERE store = 'discover'").bind(checkedAt + DAY_MS).run();
+      await env.DB.prepare("DELETE FROM price_check WHERE store = 'discover'").run();
       expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "fresh" });
     } finally {
       await env.DB.batch([
@@ -209,6 +210,54 @@ describe("GET /v1/health", () => {
         env.DB.prepare("DELETE FROM game_price_snapshot WHERE store = 'discover'"),
         env.DB.prepare("DELETE FROM listing_signal WHERE store = 'discover'"),
         env.DB.prepare("DELETE FROM store_canary WHERE store = 'discover'"),
+      ]);
+      await env.DATA.delete("store-health/price-freshness.json");
+    }
+  });
+
+  it("falls back to older confirmations and keeps exact eShop checks out of the summary times", async () => {
+    const now = Date.UTC(2026, 11, 6, 12);
+    const recent = now - HOUR_MS;
+    const earlier = now - 2 * HOUR_MS;
+    const listing = now - DAY_MS;
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
+        VALUES ('ea', 'us', 'latest', ?1, ?1, json_object('unpriced', ?1, 'boundary', ?3), 2),
+               ('ea', 'us', 'older', ?2, ?2, json_object('still-priced', ?2), 1),
+               ('eshop', 'gb', 'eshop:exact:gb', ?1, ?1, json_object('exact', ?1), 1),
+               ('eshop', 'gb', 'eshop:listing:gb', ?3, ?3, '{}', 0)`).bind(recent, earlier, listing),
+      env.DB.prepare(`INSERT INTO price_current
+        (store, region, product_id, status, currency, initial_minor, final_minor, discount_percent,
+         state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
+        VALUES ('ea', 'us', 'unpriced', 'no_price', NULL, NULL, NULL, NULL, 'none', ?1, 'store_api', 'direct', 1, 'test', ?1),
+               ('ea', 'us', 'boundary', 'priced', 'USD', 500, 500, 0, 'priced', ?1, 'store_api', 'direct', 1, 'test', ?1),
+               ('ea', 'us', 'still-priced', 'priced', 'USD', 500, 500, 0, 'priced', ?1, 'store_api', 'direct', 1, 'test', ?1),
+               ('eshop', 'gb', 'exact', 'priced', 'GBP', 500, 500, 0, 'priced', ?1, 'store_api', 'direct', 1, 'test', ?1)`).bind(recent),
+    ]);
+    try {
+      const readSnapshot = async () => {
+        await snapshotPriceFreshness(env, now);
+        const object = await env.DATA.get("store-health/price-freshness.json");
+        return (await object!.json<{ stores: string[]; checks: { store: string; last_checked_at: number }[] }>());
+      };
+      const snapshot = await readSnapshot();
+      expect(snapshot.stores).toEqual(expect.arrayContaining(["ea", "eshop"]));
+      expect(snapshot.checks.find(({ store }) => store === "eshop")).toEqual({
+        store: "eshop", last_checked_at: listing, last_success_at: listing, earliest_success_at: listing,
+      });
+
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_check WHERE store = 'ea' AND check_key = 'older'"),
+        env.DB.prepare("DELETE FROM price_check WHERE store = 'eshop' AND check_key = 'eshop:listing:gb'"),
+      ]);
+      const after = await readSnapshot();
+      expect(after.stores).toContain("eshop");
+      expect(after.stores).not.toContain("ea");
+      expect(after.checks.some(({ store }) => store === "eshop")).toBe(false);
+    } finally {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_check WHERE store IN ('ea', 'eshop')"),
+        env.DB.prepare("DELETE FROM price_current WHERE store IN ('ea', 'eshop')"),
       ]);
       await env.DATA.delete("store-health/price-freshness.json");
     }

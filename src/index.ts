@@ -50,10 +50,11 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
   ] as const;
   const timings = await Promise.all(jobs.map(async ([name, run]) => {
     const jobStarted = performance.now();
-    let usage: Awaited<ReturnType<typeof snapshotMappingStatus>> | undefined;
+    let usage: Awaited<ReturnType<typeof snapshotMappingStatus | typeof snapshotPriceFreshness>> | undefined;
     let outcome: "fulfilled" | "rejected" = "fulfilled";
     try {
       if (name === "mapping_status") usage = await run();
+      else if (name === "price_freshness") usage = await run();
       else await run();
     } catch {
       // Exception text can carry fragments of stored or upstream data.
