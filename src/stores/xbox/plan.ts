@@ -102,7 +102,15 @@ export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, con
 }
 
 export const XBOX_SUBSCRIPTION_SKU = { pc: "CFQ7TTC0KGQ8", ultimate: ULTIMATE } as const;
-export const XBOX_SUBSCRIPTION_ORDERS = ["Title Asc", "Title Desc", "ReleaseDate desc"] as const;
+export const XBOX_SUBSCRIPTION_ORDERS = ["ReleaseDate desc", "MostPopular desc", "Title Asc"] as const;
+
+export function emeraldSubscriptionProductEntry(productId: string, market: XboxMarket): PlanEntry {
+  return {
+    key: `xbox:subscription-product:${market.code}:${productId}`,
+    url: `https://emerald.xboxservices.com/xboxcomfd/products/${productId}?locale=${market.locale}`,
+    init: { headers: { "x-ms-api-version": "1.0", "ms-cv": "gda.0" } },
+  };
+}
 
 export function emeraldSubscriptionEntry(
   plan: keyof typeof XBOX_SUBSCRIPTION_SKU, platform: string, market: XboxMarket, continuation: EmeraldContinuation | undefined,
