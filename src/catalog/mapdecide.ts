@@ -1,6 +1,7 @@
 import type { WorkerEnv } from "../env";
 import { gamePlatforms, runsOnPlatform, storePlatform, type Platform } from "../stores/catalog-map";
 import { isResellerLinkedProvider, isStoreLinkedProvider } from "./model";
+import { runMeasuredAi } from "../workers-ai";
 
 export const MAP_DECIDE = "catalog.map_decide";
 /** Decisions per job run; the hourly cron queues one run while undecided rows remain. */
@@ -143,7 +144,7 @@ export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ re
     } else {
       try {
         const input = decisionInput(row.provider, platform, row.title, candidates, now, model);
-        const answer = await env.AI.run(model as Parameters<Ai["run"]>[0], input as never);
+        const answer = await runMeasuredAi(env.AI, env.KEY_ENV, "catalog-mapping", model, input);
         decision = readDecision(answer, candidates, model);
         if (decision === null) failure = "malformed";
       } catch (error) {

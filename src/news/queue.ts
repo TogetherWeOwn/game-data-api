@@ -1,5 +1,6 @@
 import type { WorkerEnv } from "../env";
 import { wakeNewsWebhooks } from "../news-webhooks/outbox";
+import { runMeasuredAi } from "../workers-ai";
 import type { Classify, NewsKind } from "./content";
 import { steamNewsFetch } from "./fetch";
 import { pollSteam } from "./ingest";
@@ -69,7 +70,7 @@ function classifier(env: WorkerEnv, now: () => number): Classify | undefined {
     `).bind(key).first();
     if (!claim) return null;
     try {
-      const raw = await ai.run("@cf/cloudflare/clef", {
+      const raw = await runMeasuredAi(ai, env.KEY_ENV, "steam-news", "@cf/cloudflare/clef", {
         model: "clef",
         state: JSON.stringify({ title, body: text.slice(0, 1_500) }),
         questions: { kind: {

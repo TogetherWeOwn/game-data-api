@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONFIDENCE_THRESHOLD, DECISIONS_PER_RUN, decisionInput, MAX_ATTEMPTS, readDecision, runMapDecisions, scheduleMapDecisions } from "../../src/catalog/mapdecide";
 import { publishCatalogLinks } from "../../src/catalog/listing-links";
 import { importIgdbGames, resolveExternalGameId } from "../../src/catalog/repository";
@@ -95,6 +95,33 @@ describe("decision model answers", () => {
 });
 
 describe("the decision job", () => {
+  it("logs provider input units and failures only for attempted mapping calls", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    const success = { result: { usage: { input_tokens: 31 }, answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } } };
+    const run = vi.fn().mockRejectedValueOnce(new Error("private upstream detail")).mockResolvedValueOnce(success);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const measured = () => log.mock.calls.map(([record]) => record).filter((record) => record?.event === "workers_ai_call");
+    const live = { ...withAi({ run } as unknown as Ai), KEY_ENV: "live" as const };
+    try {
+      await runMapDecisions({ ...live, AI: undefined }, t0 + 1);
+      expect(measured()).toEqual([]);
+      await runMapDecisions(live, t0 + 2);
+      await runMapDecisions(live, t0 + 3);
+      await runMapDecisions(live, t0 + 4);
+      expect(run).toHaveBeenCalledTimes(2);
+      for (const call of [1, 2]) {
+        expect(run).toHaveBeenNthCalledWith(call, "@cf/cloudflare/clef", expect.anything(), { tags: ["game-data-api:live:catalog-mapping"] });
+      }
+      const event = { event: "workers_ai_call", tag: "game-data-api:live:catalog-mapping", model: "@cf/cloudflare/clef" };
+      expect(measured()).toEqual([
+        { ...event, outcome: "failed", inputTokens: null },
+        { ...event, outcome: "succeeded", inputTokens: 31 },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("decides undecided rows, links confident picks, and keeps them through the next sweep", async () => {
     await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }, { productId: "kao", title: "Kao" }], t0);
     const { ai, calls } = fakeAi((input) => {
