@@ -32,43 +32,8 @@ function effectiveFinal(point: HistoryPoint, currency: string): number | null {
   return point.status === "priced" && point.currency === currency ? point.final_minor : null;
 }
 
-/**
- * The lowest final price in `currency` in effect at any moment of [windowStart, now].
- * History holds one point per change, so the point in effect at windowStart (the last one at
- * or before it) counts as well as every point inside the window. `at` is the start of the
- * latest period at that price: consecutive points with the same effective final price (a
- * discount- or list-price-only change) are one period, traced back past windowStart through
- * whatever earlier history is supplied.
- */
-function lowSince(
-  history: readonly HistoryPoint[],
-  currency: string,
-  windowStart: number,
-  historyComplete: boolean,
-): Low | null {
-  let firstInWindow = 0;
-  for (let index = 0; index < history.length; index += 1) {
-    if (history[index].observed_at <= windowStart) {
-      firstInWindow = index;
-    }
-  }
-  const periodStart: number[] = [];
-  // Whether a point's period reaches back to the first supplied point (and maybe beyond it).
-  const reachesFirst: boolean[] = [];
-  for (let index = 0; index < history.length; index += 1) {
-    const final = effectiveFinal(history[index], currency);
-    const continues = index > 0 && final !== null && effectiveFinal(history[index - 1], currency) === final;
-    periodStart.push(continues ? periodStart[index - 1] : history[index].observed_at);
-    reachesFirst.push(continues ? reachesFirst[index - 1] : index === 0);
-  }
-  let low: Low | null = null;
-  for (let index = firstInWindow; index < history.length; index += 1) {
-    const final = effectiveFinal(history[index], currency);
-    if (final !== null && (low === null || final < low.finalMinor || (final === low.finalMinor && periodStart[index] > low.at))) {
-      low = { finalMinor: final, at: periodStart[index], exact: historyComplete || !reachesFirst[index] };
-    }
-  }
-  return low;
+function isLower(low: Low | null, finalMinor: number, at: number): boolean {
+  return low === null || finalMinor < low.finalMinor || (finalMinor === low.finalMinor && at > low.at);
 }
 
 /**
@@ -85,10 +50,33 @@ export function computeLows(
   if (history.length === 0) {
     return null;
   }
-  return {
-    trackedSince: history[0].observed_at,
-    allTime: lowSince(history, currency, Number.NEGATIVE_INFINITY, historyComplete),
-    months12: lowSince(history, currency, now - WINDOWS.months12, historyComplete),
-    months3: lowSince(history, currency, now - WINDOWS.months3, historyComplete),
-  };
+  const yearStart = now - WINDOWS.months12;
+  const quarterStart = now - WINDOWS.months3;
+  const lows: Lows = { trackedSince: history[0].observed_at, allTime: null, months12: null, months3: null };
+  let periodStart = 0;
+  let final = effectiveFinal(history[0], currency);
+  for (let index = 0; index < history.length; index += 1) {
+    const next = history[index + 1];
+    const nextFinal = next === undefined ? null : effectiveFinal(next, currency);
+    if (nextFinal === final) continue;
+
+    // The final price stays in effect up to the next change, even if its period began
+    // before the window. Visit each period once for all three lows.
+    if (final !== null) {
+      const end = next?.observed_at ?? Infinity;
+      const at = history[periodStart].observed_at;
+      const allTime = isLower(lows.allTime, final, at);
+      const months12 = end > yearStart && isLower(lows.months12, final, at);
+      const months3 = end > quarterStart && isLower(lows.months3, final, at);
+      if (allTime || months12 || months3) {
+        const low = { finalMinor: final, at, exact: historyComplete || periodStart > 0 };
+        if (allTime) lows.allTime = low;
+        if (months12) lows.months12 = { ...low };
+        if (months3) lows.months3 = { ...low };
+      }
+    }
+    periodStart = index + 1;
+    final = nextFinal;
+  }
+  return lows;
 }

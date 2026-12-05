@@ -28,6 +28,14 @@ describe("computeLows", () => {
     expect(computeLows(history, "USD", now)!.months3).toEqual({ finalMinor: 300, at: now - 120 * DAY_MS, exact: true });
   });
 
+  it("excludes the price that a change replaced exactly at the window start", () => {
+    const history = [priced(400, 100), priced(365, 200), priced(90, 300)];
+    const lows = computeLows(history, "USD", now)!;
+    expect(lows.allTime?.finalMinor).toBe(100);
+    expect(lows.months12?.finalMinor).toBe(200);
+    expect(lows.months3?.finalMinor).toBe(300);
+  });
+
   it("traces a low's period back past the window start through same-price changes", () => {
     // 300 since 200 days ago, a list-price-only change at 95 days, then 900 from 30 days ago.
     const history = [priced(400, 1000), priced(200, 300), priced(95, 300), priced(30, 900)];
