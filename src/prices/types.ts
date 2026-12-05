@@ -109,6 +109,11 @@ interface AdapterBase {
   priceFetchStep?: FetchStep;
   /** Whether prices from this adapter may be resold through the API (legal doc, per route). */
   apiSellable: boolean;
+  /**
+   * Withhold an expired discount until a read confirms a new price or sale end. For batch stores,
+   * a repeat of the same discount without an end keeps the deadline published by the HOT listing.
+   */
+  saleEndsAreFirm?: boolean;
   regions: readonly Region[];
   /** What a product id from this store looks like; the read path rejects anything else. */
   productIdPattern: RegExp;
@@ -261,12 +266,6 @@ export interface ListingAdapter extends AdapterBase {
    * confirms products whose entry is unchanged since their page validated it.
    */
   listingIsSignalOnly?: boolean;
-  /**
-   * The store's published sale end is when its discount stops, and a sweep may not see the product
-   * again soon after: past the end the stored discount is served without an amount until a read
-   * confirms the price again.
-   */
-  saleEndsAreFirm?: boolean;
   /**
    * Most product page reads one listing page may ask for per sweep (signal-only stores, whose
    * pages cost a home-line read each). The rest stay pending for the next sweep.
