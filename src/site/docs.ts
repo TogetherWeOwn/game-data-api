@@ -1,4 +1,4 @@
-import { API_ERRORS } from "../api-errors";
+import { API_ERRORS, HISTORICAL_LOWS_UPGRADE_ANCHOR } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
 import type { OpenApiOperation } from "../openapi-examples";
@@ -154,6 +154,8 @@ function errorsAndData(): SafeHtml {
   <p>Current-price responses include low-price summaries on every plan. Starter, Pro and Business can also call the dedicated lows endpoints for all-time, rolling 90-day and named sale-event lows by currency. These summaries can cover observations older than your plan's change history window. “All recorded” starts with the eligible observations we have for the product, market and currency. Collection can start after release and can have gaps. Each low credits the store and links to the product. <a href="#get-v1-prices-store-productid-lows">Store product lows</a> · <a href="#get-v1-games-id-prices-lows">Cross-store game lows</a></p>
   <p>Public history and historical lows use directly collected storefront prices. Affiliate-feed and keyed Steam Web API prices are excluded.</p>
   <p>Sale lows use the most recent started event for each store by default. To choose a started event, send its ID as <code>event</code>, for example <code>steam-winter-2026</code> from December 17, 2026 at 18:00 UTC. A price carries into the start of a window if we last saw it in effect there and its known sale end has yet to pass. An unavailable or restricted observation ends that carryover.</p>
+  <h4 id="${HISTORICAL_LOWS_UPGRADE_ANCHOR}">Unlock historical lows on Starter</h4>
+  <p>On Free, open the <a href="/dashboard?plan=starter">Starter upgrade in the dashboard</a>, load your existing API key and choose Starter. If Checkout is unavailable, <a href="/contact">contact support to upgrade</a>. When the dashboard shows Starter, retry the same request with your existing API key.</p>
   <h3 id="price-alerts">Price-drop webhooks</h3>
   <ol>
     <li>On Starter, Pro or Business, send <code>POST /v1/price-alerts</code> with your public HTTPS <code>endpoint</code>, <code>region</code>, <code>currency</code>, and a <code>gameId</code>, <code>store</code>, or both. Choose a minimum percentage drop from the previous observed price (<code>dropPercent</code>) or a crossing from above to at or below your target (<code>targetMinor</code>, in currency minor units).</li>

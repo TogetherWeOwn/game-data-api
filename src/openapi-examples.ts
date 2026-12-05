@@ -1,4 +1,4 @@
-import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
+import { API_ERRORS, apiErrorDoc, HISTORICAL_LOWS_DENIAL, type ApiErrorCode } from "./api-errors";
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
@@ -28,7 +28,7 @@ const historicalStore = { ...lowStore, ...historicalCurrency, saleEvent: null };
 const winterSaleWithoutLow = {
   id: "steam-winter-2026", startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", low: null,
 };
-const paidLows: ErrorExample = ["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"];
+const paidLows: ErrorExample = ["entitlement_required", HISTORICAL_LOWS_DENIAL.message, HISTORICAL_LOWS_DENIAL.help];
 const unknownSale: ErrorExample = ["sale_event_not_found", "No started sale event matches that ID"];
 const priceAge = { fetched_at: at, checked_ago_seconds: 900 };
 const current = { status: "priced", price, changedAt: at, checkedAt: at, ...priceAge };
@@ -114,7 +114,8 @@ const examples: Record<string, Example> = {
       }],
       truncated: false,
     },
-    errors: [paidLows, ["region_required", "The sale calendar needs a region"],
+    errors: [["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"],
+      ["region_required", "The sale calendar needs a region"],
       ["invalid_region", "region is not priced by any store"],
       ["invalid_request", "from and to must be UTC dates in YYYY-MM-DD format"],
       ["sale_calendar_unavailable", "The sale calendar is temporarily unavailable"]],
