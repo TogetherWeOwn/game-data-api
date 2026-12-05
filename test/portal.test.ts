@@ -386,6 +386,19 @@ describe("Stripe customer portal", () => {
     return call(verify, post({ token: credential }, session, { Cookie: `${session.cookie}; ${browser}` }), upgradeEnv);
   }
 
+  it("explains an unavailable upgrade or invalid address before requesting a billing link", async () => {
+    const previous = sent.length;
+    const regular = await formSession(path, portalEnv);
+    const unavailable = await call(path, post({ email: uniqueEmail(), upgrade: "pro" }, regular), portalEnv);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.text()).toContain("Online billing management is currently unavailable");
+    const upgradeForm = await formSession(`${path}?upgrade=pro`, upgradeEnv);
+    const invalid = await call(path, post({ email: "invalid", upgrade: "pro" }, upgradeForm), upgradeEnv);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain("Enter a valid email address");
+    expect(sent).toHaveLength(previous);
+  });
+
   it("binds a Pro upgrade link to its purpose and browser, then counts a settled upgrade once", async () => {
     const { email, accountId, customer, subscription } = await subscriber("starter");
     const period = monthPeriod(Date.now());
