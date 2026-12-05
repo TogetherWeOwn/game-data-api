@@ -64,20 +64,24 @@ it("paces a single per-board lease and serves only permitted facts after signed 
   const now = Date.now();
   await requestRatings(env.DB, game, target, now);
   const collector = "fictional-age-rating-collector-key";
-  const collectorEnv = { ...env, INGEST_KEY_AGE_RATINGS: collector };
+  const collectorEnv = {
+    ...env,
+    INGEST_KEY_AGE_RATINGS: collector,
+    STAGING_PRICE_SAMPLE: { everyHours: 12, regions: ["us"], products: {} },
+  };
   let timestamp = now;
-  async function send(body: unknown, key = collector, active = true) {
+  async function send(body: unknown, key = collector, active = true, signedAt = ++timestamp) {
     const text = JSON.stringify(body);
-    timestamp++;
-    const signature = await signIngest(key, timestamp, "age-ratings", text);
+    const signature = await signIngest(key, signedAt, "age-ratings", text);
     return handleIngest(new Request("https://game-data-api.test/v1/ingest/age-ratings", {
       method: "POST", body: text,
-      headers: { "X-GDA-Timestamp": String(timestamp), "X-GDA-Signature": signature },
+      headers: { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": signature },
     }), active ? collectorEnv : env, "age-ratings", now);
   }
   expect((await send({ type: "due", board: "USK" }, "wrong")).status).toBe(401);
   expect((await send({ type: "due", board: "USK" }, collector, false)).status).toBe(503);
   expect((await send({ type: "due", board: "other" })).status).toBe(400);
+  expect((await send({ type: "due", board: "other" }, collector, true, timestamp)).status).toBe(409);
   expect((await send({ type: "due", board: "USK", prose: "x".repeat(3000) })).status).toBe(413);
   for (const [board, facts] of [[BOARDS[0], esrb], [BOARDS[1], pegi], [BOARDS[2], usk]] as const) {
     const response = await send({ type: "due", board });
