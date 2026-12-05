@@ -29,6 +29,7 @@ const latencyUs = 1_000_000;
 const backlogMessages = 3_500;
 const lagMs = 35 * minute;
 const saleLagMs = 10 * minute;
+const saleAliases = new Set(["saleBacklog", "saleLag", "saleDeadLetters"]);
 const failuresBeforeAlert = 3;
 const deliver = promisify(execFile);
 
@@ -124,12 +125,27 @@ export async function readMetrics(environment, end, token, request = fetch) {
   if (!response.ok) throw new Error(`Cloudflare analytics returned HTTP ${response.status}`);
   const result = await response.json();
   const accounts = result.data?.viewer?.accounts;
-  if (result.errors?.length || accounts?.length !== 1) throw new Error("Cloudflare rejected the analytics query");
+  if (accounts?.length !== 1 || result.errors?.some(({ path }) =>
+    path?.[0] !== "viewer" || path[1] !== "accounts" || path[2] !== 0 || !saleAliases.has(path[3]))) {
+    throw new Error("Cloudflare rejected the analytics query");
+  }
   const row = accounts[0];
   const cron = row.cron?.map(({ dimensions }) => Date.parse(dimensions?.datetimeMinute));
   if (!cron || cron.length >= 120 || cron.some((time) => !Number.isInteger(time) ||
     time < end - incidentLookback || time >= end)) {
     throw new Error("Invalid Cloudflare cron result");
+  }
+  let sale = null;
+  if (!result.errors?.length) {
+    try {
+      sale = {
+        backlog: backlogSamples(row.saleBacklog, end),
+        lagMs: measured(row.saleLag, "avg", "lagTime"),
+        deadLetters: deadLetterSamples(row.saleDeadLetters, end),
+      };
+    } catch {
+      // Bad sale analytics leave the existing Worker and refresh metrics usable.
+    }
   }
   return {
     requests: measured(row.fetch, "sum", "requests", 0),
@@ -137,9 +153,7 @@ export async function readMetrics(environment, end, token, request = fetch) {
     p95Us: measured(row.fetch, "quantiles", "requestDurationP95"),
     backlog: backlogSamples(row.backlog, end),
     lagMs: measured(row.lag, "avg", "lagTime"),
-    saleBacklog: backlogSamples(row.saleBacklog, end),
-    saleLagMs: measured(row.saleLag, "avg", "lagTime"),
-    saleDeadLetters: deadLetterSamples(row.saleDeadLetters, end),
+    sale,
     cron,
   };
 }
@@ -156,7 +170,7 @@ export function evaluate(state, environment, end, metrics) {
     active: { ...active }, pending: [...pending],
     cron: state.cron.filter((time) => time >= end - incidentLookback),
     saleDeadLetterAt: (state.saleDeadLetterAt ?? []).filter((time) => time >= end - incidentLookback),
-    failures: metrics ? 0 : Math.min(state.failures + 1, failuresBeforeAlert),
+    failures: metrics?.sale ? 0 : Math.min(state.failures + 1, failuresBeforeAlert),
   };
 
   function enqueue(signal, time, title, detail, threshold, link, window = 0) {
@@ -197,26 +211,28 @@ export function evaluate(state, environment, end, metrics) {
     "refresh queue lag", `Delivered messages waited an average of ${(metrics.lagMs / minute).toFixed(1)} minutes.`,
     `${lagMs / minute} minutes on average`, queueMetrics(refresh), metricsWindow);
 
-  const saleBacklogHeld = metrics.saleBacklog.every((messages) => messages !== null && messages >= 1);
-  const saleBacklogLow = metrics.saleBacklog.some((messages) => messages !== null && messages < 1);
-  const stalled = metrics.saleLagMs !== null ? metrics.saleLagMs >= saleLagMs
-    : saleBacklogHeld ? true : saleBacklogLow ? false : null;
-  const saleDetail = metrics.saleLagMs === null
-    ? `No reads recorded. Five-minute average backlog samples were ${metrics.saleBacklog.map(Math.round).join(", ")} messages.`
-    : `Reads lagged by ${(metrics.saleLagMs / minute).toFixed(1)} minutes on average.`;
-  incident("sale-stall", stalled, "price-drop webhook queue stalled", saleDetail,
-    `${saleLagMs / minute} minutes of mean read lag or 15 minutes of sustained backlog without reads`,
-    queueMetrics(saleDelivery), metricsWindow);
+  if (metrics.sale) {
+    const { backlog, lagMs: saleLag, deadLetters } = metrics.sale;
+    const saleBacklogHeld = backlog.every((messages) => messages !== null && messages >= 1);
+    const saleBacklogLow = backlog.some((messages) => messages !== null && messages < 1);
+    const stalled = saleLag !== null ? saleLag >= saleLagMs : saleBacklogHeld ? true : saleBacklogLow ? false : null;
+    const saleDetail = saleLag === null
+      ? `No reads recorded. Five-minute average backlog samples were ${backlog.map(Math.round).join(", ")} messages.`
+      : `Reads lagged by ${(saleLag / minute).toFixed(1)} minutes on average.`;
+    incident("sale-stall", stalled, "price-drop webhook queue stalled", saleDetail,
+      `${saleLagMs / minute} minutes of mean read lag or 15 minutes of sustained backlog without reads`,
+      queueMetrics(saleDelivery), metricsWindow);
 
-  for (const { time, writes } of [...metrics.saleDeadLetters].sort((a, b) => a.time - b.time)) {
-    if (writes < 1 || next.saleDeadLetterAt.includes(time)) continue;
-    // Include later buckets already seen when Cloudflare reports an earlier bucket late.
-    if (!next.saleDeadLetterAt.some((seen) => Math.abs(time - seen) <= metricsWindow)) {
-      enqueue("sale-dead-letter", time + poll, "price-drop webhook queue retries exhausted",
-        `Cloudflare counted ${writes} writes to the dead-letter queue.`,
-        "one dead-letter write after three quiet five-minute buckets", queueMetrics(saleDeadLetter), poll);
+    for (const { time, writes } of [...deadLetters].sort((a, b) => a.time - b.time)) {
+      if (writes < 1 || next.saleDeadLetterAt.includes(time)) continue;
+      // Include later buckets already seen when Cloudflare reports an earlier bucket late.
+      if (!next.saleDeadLetterAt.some((seen) => Math.abs(time - seen) <= metricsWindow)) {
+        enqueue("sale-dead-letter", time + poll, "price-drop webhook queue retries exhausted",
+          `Cloudflare counted ${writes} writes to the dead-letter queue.`,
+          "one dead-letter write after three quiet five-minute buckets", queueMetrics(saleDeadLetter), poll);
+      }
+      next.saleDeadLetterAt.push(time);
     }
-    next.saleDeadLetterAt.push(time);
   }
 
   for (const time of [...new Set(metrics.cron)].sort((a, b) => a - b)) {
@@ -256,6 +272,7 @@ export async function runCheck(environment, statePath, end, getMetrics, notify, 
   let metrics;
   try {
     metrics = await getMetrics();
+    if (!metrics.sale) console.error("Could not read Cloudflare sale queue analytics");
   } catch (error) {
     if (dryRun) throw error;
     console.error("Could not read Cloudflare Worker or queue analytics");
@@ -263,6 +280,7 @@ export async function runCheck(environment, statePath, end, getMetrics, notify, 
 
   const next = evaluate(state, environment, end, metrics);
   if (dryRun) {
+    if (!metrics.sale) throw new Error("Incomplete Cloudflare sale queue analytics");
     console.log(JSON.stringify({ queues: queues[environment], metrics, alerts: next.pending }));
     return true;
   }
@@ -280,7 +298,7 @@ export async function runCheck(environment, statePath, end, getMetrics, notify, 
     next.pending = [];
     await save();
   }
-  return Boolean(metrics);
+  return Boolean(metrics?.sale);
 }
 
 if (import.meta.main) {

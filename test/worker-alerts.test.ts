@@ -9,7 +9,7 @@ const end = Date.parse("2026-12-04T15:15:00Z");
 const poll = 5 * 60_000;
 const cron = end - 8 * 60_000;
 const empty = { active: {}, cron: [], failures: 0, pending: [] };
-const saleIdle = { saleBacklog: [null, null, null], saleLagMs: null, saleDeadLetters: [] };
+const saleIdle = { sale: { backlog: [null, null, null], lagMs: null, deadLetters: [] } };
 const healthy = {
   requests: 250, errors: 4, p95Us: 999_999, backlog: [3499, 3499, 3499], lagMs: 2_099_999, cron: [], ...saleIdle,
 };
@@ -115,7 +115,7 @@ describe("Worker alerts", () => {
     }
   });
 
-  it("queries delayed, bounded windows for the selected environment and rejects partial responses", async () => {
+  it("queries delayed, bounded windows in one request and preserves Worker alerts on sale analytics failures", async () => {
     const result = {
       fetch: [{ sum: { requests: 250 }, quantiles: { requestDurationP95: 1_000_000 } }],
       errors: [{ sum: { requests: 5 } }],
@@ -132,6 +132,9 @@ describe("Worker alerts", () => {
     const request = vi.fn()
       .mockResolvedValueOnce(Response.json(body))
       .mockResolvedValueOnce(Response.json({ ...body, errors: [{ message: "partial result" }] }))
+      .mockResolvedValueOnce(Response.json({
+        ...body, errors: [{ message: "dead-letter dataset", path: ["viewer", "accounts", 0, "saleDeadLetters"] }],
+      }))
       .mockResolvedValueOnce(Response.json(analytics({ ...result, saleDeadLetters: null })));
     const windowEnd = evaluationEnd(Date.parse("2026-12-04T15:24:59Z"));
     expect(windowEnd).toBe(end);
@@ -154,7 +157,12 @@ describe("Worker alerts", () => {
       saleDelivery: "8bc452e87f614a6184aa090769ebcbae",
       saleDeadLetter: "acbf6d65f63c49aca594fe5f85f4f9b4",
     });
-    await expect(readMetrics("production", end, "test-token", request)).rejects.toThrow("Missing Cloudflare dead-letter result");
+    const partial = { ...breached, cron: [cron], sale: null };
+    expect(await readMetrics("production", end, "test-token", request)).toEqual(partial);
+    expect(await readMetrics("production", end, "test-token", request)).toEqual(partial);
+    const active = { ...empty, active: { "sale-stall": true }, failures: 2 };
+    const incidents = evaluate(active, "production", end, partial);
+    expect(incidents.active).toMatchObject({ "sale-stall": true, monitor: true, errors: true, backlog: true });
   });
 
   it("replays normal retries, stalled delivery and consumed dead letters through the monitor", async () => {

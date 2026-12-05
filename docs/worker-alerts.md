@@ -32,6 +32,9 @@ room for that retry sequence. A measured lag below 10 minutes rearms the stall a
 lag measurement, a backlog sample below one queued message rearms it. Sparse backlog and no
 lag leave its state intact. The dead-letter consumer drains messages, so the monitor counts
 writes and remembers each bucket with writes across overlapping polls and restarts.
+If the monitor is down for longer than the three-hour lookback, check dead-letter write history
+in the affected queue’s Metrics view for the gap. A sale-queue analytics error counts toward the
+monitor failure threshold while available Worker and refresh-queue data continue to drive alerts.
 
 The production baseline from November 28 at 07:00 UTC through December 5 at 07:00 UTC had no
 reported delivery reads, backlog samples, or dead-letter writes. The retry schedule sets the
@@ -55,7 +58,10 @@ Keep the existing state and cron entry during updates. The first successful sche
 failed cron events or dead-letter writes already present in the three-hour lookback. Use `staging`,
 a staging-specific state path, and the staging analytics credential file for a rehearsal. Keep
 credential file contents out of logs. Roll back an update by restoring the previous released script
-at the cron path. To disable the monitor, remove its cron entry and keep the saved state.
+at the cron path under `production.lock`. Save the current state before reverting to a version
+that predates `saleDeadLetterAt`. When reinstalling the update, copy that field from the saved
+state into the current state under the same lock so recent dead-letter alerts stay deduplicated.
+To disable the monitor, remove its cron entry and keep the saved state.
 
 For error and latency alerts, open the affected Worker’s Metrics and Observability views and
 filter to the UTC window in the alert. For backlog and lag, check the refresh queue’s consumer
@@ -66,8 +72,8 @@ drain jobs, which can exhaust retries during a database outage. For delivery job
 delivery records for `last_error` and `last_http_status` in the same window. For a cron failure,
 check the scheduled invocation in Workers Logs. For a monitor failure, check its ops log and
 whether the read-only token still has Analytics Read access. If the state is unreadable or
-OpenMausBot is down, the monitor exits nonzero and records
-the failure in `production.log`. Check this log during rollout and when investigating missing pages.
+OpenMausBot is down, the monitor exits nonzero and records the failure in `production.log`.
+Check this log during rollout and when investigating missing pages.
 Preserve an unreadable state file before rebuilding it, since it can contain pending deliveries.
 
 Cloudflare documents the [Workers metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/),
