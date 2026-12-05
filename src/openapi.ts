@@ -13,6 +13,7 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
+import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
@@ -469,6 +470,19 @@ export function openApiDocument(publicStatus = true) {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/coverage": { get: sitePage("Free plan catalog and price coverage guide") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
+      [PRICE_ALERT_RECEIVER_PATH]: {
+        get: {
+          summary: "Download the price-drop webhook receiver example",
+          tags: ["site"],
+          responses: {
+            "200": {
+              description: "Standalone Cloudflare Worker module",
+              headers: { "Content-Disposition": { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
       [PRICE_EXPORT_SAMPLE_PATH]: {
         get: {
           summary: "Download the Node.js Steam price export sample",

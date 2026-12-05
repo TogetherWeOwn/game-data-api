@@ -5,6 +5,7 @@ import type { OpenApiOperation } from "../openapi-examples";
 import { PLANS } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
 import { html, igdbGameLink, page, type SafeHtml } from "./html";
+import { PRICE_ALERT_INBOX_SCHEMA, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { requestExamples } from "./request-examples";
 import type { sdkRelease } from "./sdk";
@@ -170,6 +171,8 @@ function errorsAndData(): SafeHtml {
     <li>For each <code>price.drop</code> POST, verify <code>X-GDA-Signature</code> as <code>v1=</code> followed by the hex HMAC-SHA256 of <code>X-GDA-Timestamp</code>, a dot, and the raw body bytes. Use the signing secret as UTF-8 bytes and compare signatures in constant time. Reject stale timestamps and deduplicate by the signed body's <code>id</code> before returning 2xx.</li>
   </ol>
   <p>Get the last 30 days of delivery statuses and attempt counts from <code>GET /v1/price-alerts/deliveries</code>. An unsuccessful delivery gets up to three retries. Each keeps the same event ID and body. Daily event caps reset at midnight UTC. Rule management and delivery logs belong to the key that registered the rule. See <a href="/pricing">plan limits</a>.</p>
+  <p><a href="#price-alert-receiver">Run the price-drop webhook receiver example</a> on Cloudflare Workers.</p>
+  ${priceAlertQuickstart()}
   <h3>Rank and popularity</h3>
   <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
   <h3 id="bulk-exports">Bulk exports on Pro and Business</h3>
@@ -194,6 +197,51 @@ function errorsAndData(): SafeHtml {
   <p>Name the store on every price you show and keep our store links as they are.</p>
   <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>
   <p>Credit cross-store references as “IDs: IGDB.com”. When a game has <code>igdb_url</code>, use it for the “View on IGDB.com” link. For internal display, also show the returned <code>attribution</code> with a link to its <code>url</code>.</p>`;
+}
+
+function priceAlertQuickstart(): SafeHtml {
+  return html`<h4 id="price-alert-receiver">Price-drop receiver quickstart</h4>
+  <p>Use a Starter, Pro or Business API key, a Cloudflare account with Wrangler signed in, and <code>curl</code> and <code>jq</code>. Set <code>GDA_URL</code> to the API origin and <code>GDA_KEY</code> to the matching key. In an empty directory, save the <a href="${PRICE_ALERT_RECEIVER_PATH}">receiver Worker module</a> as <code>price-drop-receiver.mjs</code>.</p>
+  <ol>
+    <li>Create the inbox database with <code>npx wrangler d1 create price-drop-inbox</code>. Save this as <code>wrangler.jsonc</code> and replace the database ID with the one Wrangler prints.
+    ${codeBlock("Receiver configuration", `{
+  "name": "price-drop-receiver",
+  "main": "price-drop-receiver.mjs",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "price-drop-inbox",
+    "database_id": "YOUR_DATABASE_ID"
+  }]
+}`)}
+    <p>Save the SQL as <code>inbox.sql</code>. Apply it with <code>npx wrangler d1 execute DB --remote --file inbox.sql</code> and deploy with <code>npx wrangler deploy</code>.</p>
+    ${codeBlock("Inbox schema", PRICE_ALERT_INBOX_SCHEMA)}</li>
+    <li>Set <code>RECEIVER_URL</code> to the HTTPS origin Wrangler prints, without a trailing slash. Register a rule for Steam US price drops of at least 20% and load its credentials as Worker secrets. This example serves one rule per receiver. Add a <code>gameId</code> to watch one game and conserve your daily event allowance.
+    ${codeBlock("Register and configure one rule in Bash", String.raw`ALERT_ID=$(
+  set -euo pipefail
+  registration=$(mktemp)
+  trap 'rm -f -- "$registration"' EXIT
+  printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+    curl --fail-with-body --silent --show-error -H @- -H 'Content-Type: application/json' \
+      --data "$(jq -n --arg endpoint "$RECEIVER_URL/price-drop" \
+        '{endpoint: $endpoint, store: "steam", region: "us", currency: "USD", dropPercent: 20}')" \
+      "$GDA_URL/v1/price-alerts" > "$registration"
+  jq -e '{GDA_ALERT_ID: .data.id, GDA_CHALLENGE: .challenge, GDA_SIGNING_SECRET: .signingSecret}
+    | select(all(.[]; type == "string" and length > 0))' "$registration" |
+    npx wrangler secret bulk >&2
+  jq -er '.data.id' "$registration"
+)`)}</li>
+    <li>Activate the rule, then check the delivery log after a qualifying price is observed.
+    ${codeBlock("Verify ownership and check deliveries", String.raw`printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+  curl --fail-with-body --silent --show-error -H @- -X POST "$GDA_URL/v1/price-alerts/$ALERT_ID/verify"
+printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+  curl --fail-with-body --silent --show-error -H @- "$GDA_URL/v1/price-alerts/deliveries"`)}</li>
+  </ol>
+  <p>The receiver verifies the raw bytes within a five-minute timestamp window and returns <code>204</code> after the event is stored. A retry or concurrent delivery with the same signed ID leaves one inbox row. Inspect the inbox with <code>npx wrangler d1 execute DB --remote --command 'SELECT event_id, received_at FROM price_drop_inbox'</code>. If you add downstream actions, use the same event ID as their idempotency key and keep inbox IDs at least through the API's 24-hour delivery window.</p>
+  <p>If delivery fails, check <code>attempts</code>, <code>lastHttpStatus</code> and <code>lastError</code> in the delivery log. When <a href="/contact">contacting support</a>, include the event ID and latest attempt status. Keep API keys and signing secrets private.</p>
+  <p>To stop the example, use the registration key to call <code>DELETE /v1/price-alerts/$ALERT_ID</code>, then delete the example Worker and its D1 database.</p>`;
 }
 
 function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdkRelease>>): SafeHtml {
