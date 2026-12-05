@@ -84,6 +84,8 @@ export interface WorkerEnv {
   SIGNUP_DELIVERY?: "email" | "response";
   /** Secret: signs ingest work tickets. Worker only; collectors never hold it. */
   INGEST_TICKET_SECRET?: string;
+  /** Secret: signs Battle.net work tickets independently of the other stores. */
+  INGEST_TICKET_SECRET_BATTLENET?: string;
   /** Battle.net collector runs only with the explicit opt-in and both ingest credentials. */
   BATTLENET_INGEST?: "on" | "off";
   /** One explicitly selected non-sale UTC day (YYYY-MM-DD) for the GOG US pricing pilot. */
@@ -97,5 +99,9 @@ export function statusEnabled(env: WorkerEnv): boolean {
 }
 
 export function battleNetIngestEnabled(env: WorkerEnv): boolean {
-  return env.BATTLENET_INGEST === "on" && Boolean(env.INGEST_KEY_BATTLENET && env.INGEST_TICKET_SECRET);
+  return env.BATTLENET_INGEST === "on" && Boolean(env.INGEST_KEY_BATTLENET && battleNetIngestTicketSecret(env));
+}
+
+export function battleNetIngestTicketSecret(env: WorkerEnv): string | undefined {
+  return env.INGEST_TICKET_SECRET_BATTLENET || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
 }

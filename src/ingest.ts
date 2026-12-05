@@ -1,4 +1,4 @@
-import { battleNetIngestEnabled, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, battleNetIngestTicketSecret, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
@@ -485,7 +485,7 @@ export async function handleIngest(
     return fail(503, "ingest_disabled", "Battle.net ingest is disabled");
   }
   const key = env[`INGEST_KEY_${store.toUpperCase()}`];
-  const ticketSecret = env.INGEST_TICKET_SECRET;
+  const ticketSecret = store === "battlenet" ? battleNetIngestTicketSecret(env) : env.INGEST_TICKET_SECRET;
   if (!key || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
   const signature = request.headers.get("X-GDA-Signature") ?? "";
