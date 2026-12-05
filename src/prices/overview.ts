@@ -154,7 +154,7 @@ async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<Pr
       const blocked = block?.state === "blocked" && (block.blocked_until ?? 0) > now;
       // Earlier refreshes still count if a late canary failure clears an already-open gate.
       const enabledAt = canary?.enabled_at ?? check?.earliest_success_at;
-      let freshness = "pending";
+      let freshness: "pending" | "fresh" | "unknown" | "warming" | "stale" = "pending";
       if (freshStores.has(adapter.store)) freshness = "fresh";
       else if (enabledAt != null) {
         freshness = recent === null ? "unknown" : recent.at - enabledAt < DAY_MS ? "warming" : "stale";

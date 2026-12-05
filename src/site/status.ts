@@ -4,9 +4,17 @@ import type { BaseContext } from "../routes";
 import { readEndpointStatus, statusOperations } from "../status/metrics";
 import { html, page, type SafeHtml } from "./html";
 
+const PRICE_FRESHNESS_LABELS = {
+  fresh: "Fresh",
+  stale: "Stale",
+  warming: "Warming up",
+  pending: "Pending",
+  unknown: "Unavailable",
+};
+
 async function statusData({ env }: BaseContext) {
   const now = Date.now();
-  const [snapshot, freshness] = await Promise.all([
+  const [snapshot, priceHealth] = await Promise.all([
     readEndpointStatus(env.DATA, now).catch(() => null),
     cachedPriceHealth(env, now).catch(() => null),
   ]);
@@ -14,13 +22,21 @@ async function statusData({ env }: BaseContext) {
     const result = snapshot?.endpoints.find(({ method, path }) => method === operation.method && path === operation.path);
     return { ...operation, uptime_pct: result?.uptime_pct ?? null, p95_latency_ms: result?.p95_latency_ms ?? null };
   });
-  const stores = freshness && Object.entries(freshness).map(([store, row]) => ({
-    store,
-    active: row.canary === null || row.canary.gate_opened_at !== null,
-    last_success_at: row.last_success_at,
-    canary: row.canary?.status ?? null,
-    canary_checked_at: row.canary?.last_run_at ?? null,
-  })).sort((a, b) => a.store.localeCompare(b.store));
+  const stores = priceHealth && Object.entries(priceHealth).map(([store, row]) => {
+    const until = row.blocked_until ?? null;
+    return {
+      summary: {
+        store,
+        active: row.canary === null || row.canary.gate_opened_at !== null,
+        last_success_at: row.last_success_at,
+        canary: row.canary?.status ?? null,
+        canary_checked_at: row.canary?.last_run_at ?? null,
+      },
+      freshness: PRICE_FRESHNESS_LABELS[row.price_freshness],
+      // The cached health read can outlive a back-off that is about to expire.
+      backoffUntil: row.state === "blocked" && until !== null && Date.parse(until) > now ? until : null,
+    };
+  }).sort((a, b) => a.summary.store.localeCompare(b.summary.store));
   return {
     window_start: snapshot && new Date(snapshot.start).toISOString(),
     window_end: snapshot && new Date(snapshot.end).toISOString(),
@@ -30,8 +46,8 @@ async function statusData({ env }: BaseContext) {
 }
 
 export async function statusJson(c: BaseContext): Promise<Response> {
-  const data = await statusData(c);
-  return json(data, data.stores === null && data.window_end === null ? 503 : 200);
+  const { stores, ...data } = await statusData(c);
+  return json({ ...data, stores: stores?.map(({ summary }) => summary) ?? null }, stores === null && data.window_end === null ? 503 : 200);
 }
 
 function time(value: string | null, empty = "Awaiting first collect") {
@@ -61,11 +77,12 @@ export async function statusPage(c: BaseContext): Promise<Response> {
           <td>${endpoint.p95_latency_ms === null ? "—" : `${Math.round(endpoint.p95_latency_ms)} ms`}</td></tr>`))}`
       : html`<p>Endpoint measurements are currently unavailable.</p>`}
     <h2>Store prices</h2>
-    <p>Each time shows the most recent successful price collect for the store. Stores awaiting launch are still in canary testing.</p>
+    <p>Freshness reflects price confirmations in the 24 hours before the latest snapshot. Stores awaiting launch are still in canary testing.</p>
     ${stores === null
       ? html`<p>Store freshness is currently unavailable.</p>`
-      : statusTable("Store price freshness", ["Store", "Last successful collect", "Canary"], stores.map((row) => html`
-        <tr><th scope="row">${row.store}${!row.active && html` <span class="muted">(awaiting launch)</span>`}</th>
-        <td>${time(row.last_success_at)}</td><td>${row.canary ?? "—"}</td></tr>`))}
+      : statusTable("Store price status", ["Store", "Collection back-off", "Price freshness", "Last successful collect", "Canary"], stores.map(({ summary, freshness, backoffUntil }) => html`
+        <tr><th scope="row">${summary.store}${!summary.active && html` <span class="muted">(awaiting launch)</span>`}</th>
+        <td>${backoffUntil === null ? "No active back-off" : html`Paused until ${time(backoffUntil)}`}</td>
+        <td>${freshness}</td><td>${time(summary.last_success_at)}</td><td>${summary.canary ?? "—"}</td></tr>`))}
   `);
 }
