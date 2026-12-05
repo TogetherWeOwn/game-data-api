@@ -29,6 +29,7 @@ import type {
 } from "./prices/types";
 import { defaultSlugFetcher, readSlugRedirects, type SlugFetcher } from "./prices/slugs";
 import { seedXboxFromSitemaps } from "./stores/xbox/seed";
+import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refresh";
 
 export interface QueueDeps {
   fetcher: Fetcher;
@@ -36,6 +37,7 @@ export interface QueueDeps {
   /** Steam Web API reads for Global popularity. */
   steamFetch?: Fetch;
   igdbFetch?: typeof fetch;
+  subscriptionFetch?: typeof fetch;
   /** Listing, HOT and canary reads send plan entries (method, headers, body); defaults to a real fetch. */
   fetchEntry?: EntryFetcher;
   /** Slug redirect reads (src/prices/slugs.ts); defaults to a real fetch. */
@@ -109,6 +111,8 @@ type Handler = (body: never, env: WorkerEnv, deps: QueueDeps) => Promise<unknown
  */
 const HANDLERS: Record<string, Handler> = {
   [CATALOG_REFRESH]: (_body, env) => runCatalogRefresh(env),
+  [SUBSCRIPTION_REFRESH]: (body: Parameters<typeof refreshSubscriptions>[1], env, deps) =>
+    refreshSubscriptions(env, body, deps.subscriptionFetch, deps.now),
   [IGDB_DUMP]: (_body, env) => runIgdbDump(env),
   [MAP_DECIDE]: (_body, env, deps) => runMapDecisions(env, deps.now()),
   [EXPORT_JOB]: (body: { dataset?: unknown }, env, deps) => buildExport(env, body.dataset, deps.now()),

@@ -245,6 +245,23 @@ export async function importIgdbGames(
     }
   }
 
+  if (!metadataOnly && page.length > 0) {
+    const appStoreClaims = JSON.stringify(page.map(({ gameId }, index) => ({
+      gameId, appIds: rows[index].app_store_ids ?? [],
+    })));
+    checkpoint = { ...checkpoint, progress: [
+      db.prepare(`DELETE FROM app_store_game_ids WHERE game_id IN (SELECT value->>'gameId' FROM json_each(?1))
+        AND (game_id, app_id) NOT IN (
+          SELECT incoming.value->>'gameId', app.value FROM json_each(?1) AS incoming
+          CROSS JOIN json_each(incoming.value, '$.appIds') AS app
+        )`).bind(appStoreClaims),
+      db.prepare(`INSERT INTO app_store_game_ids (game_id, app_id)
+        SELECT incoming.value->>'gameId', app.value FROM json_each(?) AS incoming
+        CROSS JOIN json_each(incoming.value, '$.appIds') AS app WHERE true
+        ON CONFLICT(game_id, app_id) DO NOTHING`).bind(appStoreClaims),
+      ...(checkpoint.progress ?? []),
+    ] };
+  }
   await writeChanges(db, changes, checkpoint, hasConflicts);
 }
 

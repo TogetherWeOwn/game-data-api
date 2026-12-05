@@ -12,6 +12,7 @@ import { handleQueue } from "./queue";
 import { Router } from "./routes";
 import { pruneSignupTokens } from "./signup";
 import { refreshEndpointStatus } from "./status/metrics";
+import { scheduleSubscriptions } from "./subscriptions/refresh";
 
 export type { WorkerEnv } from "./env";
 export { IgdbImageMirror } from "./images/mirror";
@@ -30,6 +31,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
     ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
+    ["subscriptions", () => scheduleSubscriptions(env, scheduledTime)],
     ["global", () => scheduleGlobal(env, scheduledTime)],
     ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
