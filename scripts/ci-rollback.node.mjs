@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  assessRollback, classifyMigration, durableObjectTags, healthGate, parseJsonc, selectVersions, splitStatements, versionVar,
+  assessRollback, classifyMigration, durableObjectTags, healthGate, parseJsonc, restoredSecrets, selectVersions, splitStatements, versionVar,
 } from "./rollback-safety.mjs";
 
 const here = (file) => fileURLToPath(new URL(file, import.meta.url));
@@ -24,7 +24,7 @@ test("migrations that only add are additive", () => {
   assert.equal(verdict("ALTER TABLE accounts ADD COLUMN flag INTEGER NOT NULL DEFAULT 0;"), "additive");
   assert.equal(verdict("CREATE VIEW v AS SELECT 1 AS one;"), "additive");
   assert.equal(verdict("-- note; with a semicolon\nINSERT INTO schema_version (version) VALUES (51);\n/* x; y */"), "additive");
-  assert.equal(verdict("INSERT OR IGNORE INTO t (a) VALUES ('a;b -- not a comment');"), "additive");
+  assert.equal(verdict("CREATE TABLE t (a TEXT); INSERT OR IGNORE INTO t (a) VALUES ('a;b -- not a comment');"), "additive");
 });
 
 test("a newer destructive migration is destructive", () => {
@@ -44,6 +44,12 @@ test("a newer destructive migration is destructive", () => {
   ]) {
     assert.equal(verdict(sql), "destructive", sql);
   }
+});
+
+test("rows inserted into a table that already existed are unknown", () => {
+  assert.equal(verdict("INSERT INTO catalog_refresh (source) VALUES ('new');"), "unknown");
+  assert.equal(verdict("INSERT OR IGNORE INTO existing_table (a) VALUES (1);"), "unknown");
+  assert.equal(verdict("INSERT INTO schema_version (version) VALUES (51);"), "additive");
 });
 
 test("a migration that cannot be read with certainty is unknown", () => {
@@ -92,6 +98,9 @@ test("the live and previous versions come from the deployment history", () => {
   assert.equal(selectVersions([deployment("d1", "2026-12-01T00:00:00Z", ["v1", 100])]).previous, null);
   assert.equal(selectVersions([deployment("d2", "2026-12-02T00:00:00Z", ["v2", 50], ["v1", 50])]).split, true);
   assert.equal(selectVersions([]).current, null);
+  // Earlier versions are listed newest first, each once, so a caller can skip same-commit versions.
+  const reruns = [deployment("d1", "2026-12-01T00:00:00Z", ["v1", 100]), deployment("d2", "2026-12-02T00:00:00Z", ["v2", 100]), deployment("d3", "2026-12-03T00:00:00Z", ["v3", 100]), deployment("d4", "2026-12-04T00:00:00Z", ["v2", 100])];
+  assert.deepEqual(selectVersions(reruns).earlier.map((v) => v.versionId), ["v3", "v1"]);
   assert.equal(versionVar({ resources: { bindings: [{ type: "plain_text", name: "BUILD_COMMIT", text: A }, { type: "secret_text", name: "X" }] } }, "BUILD_COMMIT"), A);
   assert.equal(versionVar({ resources: { bindings: [{ type: "secret_text", name: "BUILD_COMMIT" }] } }, "BUILD_COMMIT"), undefined);
 });
@@ -161,6 +170,21 @@ test("an unidentified, identical or in-flight target is refused", () => {
   assert.ok(codes(assessRollback({ ...input, healthCommit: A })).includes("deploy_in_flight"));
 });
 
+test("Wrangler's list of restored secrets is read from its output", () => {
+  const output = `? The following secrets have changed since version abc was deployed. Please confirm you wish to continue with the rollback
+  * INGEST_TICKET_SECRET
+  * STRIPE_WEBHOOK_SECRET
+🤖 Using fallback value in non-interactive context: yes
+Worker Version abc has been deployed to 100% of traffic.`;
+  assert.deepEqual(restoredSecrets(output), ["INGEST_TICKET_SECRET", "STRIPE_WEBHOOK_SECRET"]);
+  assert.deepEqual(restoredSecrets("Worker Version abc has been deployed to 100% of traffic."), []);
+});
+
+test("a target on the live commit is refused", () => {
+  const input = safe();
+  assert.ok(codes(assessRollback({ ...input, target: { ...input.target, commit: B } })).includes("same_commit"));
+});
+
 test("health gate needs the target commit, D1 and a verified webhook", () => {
   const health = { commit: A, d1Reachable: true, billing: { mode: "test", deploy: "1.1", webhook: "verified" } };
   assert.equal(healthGate(health, { commit: A, billingExpected: true }).ok, true);
@@ -216,7 +240,7 @@ test("ci-verify.sh health checks only the health route of an older commit", asyn
 const withoutGitEnv = (env) => Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GIT_")));
 
 // The CLI against a throwaway repository, a fake `npx wrangler` and a mocked fetch.
-function fixture(t, { newerMigration, tagsOnLive = ["v1", "v2"] }) {
+function fixture(t, { newerMigration, tagsOnLive = ["v1", "v2"], extraEnv = {} }) {
   const root = mkdtempSync(join(tmpdir(), "rollback-cli-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -265,7 +289,7 @@ esac
   chmodSync(join(bin, "npx"), 0o755);
   const mock = `globalThis.fetch = async (url) => {
     const target = String(url);
-    if (target.endsWith("/v1/health")) return Response.json({ commit: process.env.MOCK_LIVE_COMMIT, d1Reachable: true });
+    if (target.endsWith("/v1/health")) return Response.json({ commit: process.env.MOCK_LIVE_COMMIT, d1Reachable: true }, { status: Number(process.env.MOCK_HEALTH_STATUS || 200) });
     if (target.includes("/d1/database/")) return Response.json({ success: true, result: { uuid: "5d1b4b6f-0000-4000-8000-000000000001", read_replication: { mode: "auto" } } });
     throw new Error("unexpected fetch " + target);
   };`;
@@ -280,9 +304,10 @@ esac
     env: {
       ...withoutGitEnv(process.env), PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: commitB,
       CLOUDFLARE_ACCOUNT_ID: "c".repeat(32), CLOUDFLARE_API_TOKEN: "fixture-token", MOCK_LIVE_COMMIT: commitB,
+      ...extraEnv,
     },
   });
-  return { cli, commitA, commitB, outputs: () => readFileSync(outputs, "utf8"), summary: () => readFileSync(summary, "utf8") };
+  return { cli, commitA, commitB, fixtures, root, outputs: () => readFileSync(outputs, "utf8"), summary: () => readFileSync(summary, "utf8") };
 }
 
 test("plan picks the previous version and writes its outputs", (t) => {
@@ -290,6 +315,8 @@ test("plan picks the previous version and writes its outputs", (t) => {
   const result = f.cli("plan", "staging", "https://staging.example/");
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const outputs = Object.fromEntries(f.outputs().trim().split("\n").map((line) => line.split("=")));
+  assert.match(outputs.applied_digest, /^[0-9a-f]{64}$/);
+  delete outputs.applied_digest;
   assert.deepEqual(outputs, {
     target_version: VERSION_A, target_commit: f.commitA, target_deploy_id: "100.1", target_package_version: "0.1.0", live_version: VERSION_B, live_commit: f.commitB,
   });
@@ -310,6 +337,65 @@ test("plan refuses across a Durable Object migration", (t) => {
   const result = f.cli("plan", "staging", "https://staging.example");
   assert.equal(result.status, 1);
   assert.match(f.summary(), /Refused \(do_tags_differ\)/);
+});
+
+test("plan still works when the live health route answers 5xx", (t) => {
+  const f = fixture(t, { newerMigration: "CREATE TABLE b (id INTEGER);", extraEnv: { MOCK_HEALTH_STATUS: "503" } });
+  const result = f.cli("plan", "staging", "https://staging.example");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(f.outputs(), /target_version=/);
+});
+
+test("plan refuses when health reports a different commit than the live version", (t) => {
+  const f = fixture(t, { newerMigration: "CREATE TABLE b (id INTEGER);", extraEnv: { MOCK_LIVE_COMMIT: "c".repeat(40) } });
+  assert.equal(f.cli("plan", "staging", "https://staging.example").status, 1);
+  assert.match(f.summary(), /Refused \(deploy_in_flight\)/);
+});
+
+test("plan skips an earlier version that runs the live commit", (t) => {
+  const f = fixture(t, { newerMigration: "CREATE TABLE b (id INTEGER);" });
+  const VERSION_C = "33333333-3333-4333-8333-333333333333";
+  writeFileSync(join(f.fixtures, `version-${VERSION_C}.json`), JSON.stringify({ id: VERSION_C, resources: { bindings: [{ type: "plain_text", name: "BUILD_COMMIT", text: f.commitB }] } }));
+  writeFileSync(join(f.fixtures, "deployments.json"), JSON.stringify([
+    { id: "d1", created_on: "2026-12-05T10:00:00Z", versions: [{ version_id: VERSION_A, percentage: 100 }] },
+    { id: "d2", created_on: "2026-12-05T11:00:00Z", versions: [{ version_id: VERSION_C, percentage: 100 }] },
+    { id: "d3", created_on: "2026-12-05T12:00:00Z", versions: [{ version_id: VERSION_B, percentage: 100 }] },
+  ]));
+  const result = f.cli("plan", "staging", "https://staging.example");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(f.outputs(), new RegExp(`target_version=${VERSION_A}`));
+});
+
+test("recheck fails when a deploy changed the live version or the migrations", (t) => {
+  const f = fixture(t, { newerMigration: "CREATE TABLE b (id INTEGER);" });
+  assert.equal(f.cli("plan", "staging", "https://staging.example").status, 0);
+  const planned = Object.fromEntries(f.outputs().trim().split("\n").map((line) => line.split("=")));
+  const run = (env) => spawnSync(process.execPath, [here("./ci-rollback.mjs"), "recheck", "staging"], {
+    cwd: f.root, encoding: "utf8", env: { ...withoutGitEnv(process.env), PATH: `${join(f.root, "bin")}:${process.env.PATH}`, ...env },
+  });
+  assert.equal(run({ LIVE_VERSION: planned.live_version, APPLIED_DIGEST: planned.applied_digest }).status, 0);
+  const moved = run({ LIVE_VERSION: VERSION_A, APPLIED_DIGEST: planned.applied_digest });
+  assert.equal(moved.status, 1);
+  assert.match(moved.stdout, /a deploy ran since/);
+  assert.equal(run({ LIVE_VERSION: planned.live_version, APPLIED_DIGEST: "0".repeat(64) }).status, 1);
+});
+
+test("secrets reports restored names and flags the ones nothing re-checks", (t) => {
+  const f = fixture(t, { newerMigration: "CREATE TABLE b (id INTEGER);" });
+  const log = join(f.root, "rollback.log");
+  const githubEnv = join(f.root, "github-env");
+  writeFileSync(githubEnv, "");
+  writeFileSync(log, "? The following secrets have changed since version x was deployed. Please confirm\n  * STRIPE_WEBHOOK_SECRET\n  * IGDB_IMAGE_SIGNING_KEY\n");
+  const result = spawnSync(process.execPath, [here("./ci-rollback.mjs"), "secrets", log], {
+    encoding: "utf8", env: { ...withoutGitEnv(process.env), GITHUB_ENV: githubEnv, GITHUB_STEP_SUMMARY: join(f.root, "summary") },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(githubEnv, "utf8"), "ROLLBACK_RESTORED_SECRETS=IGDB_IMAGE_SIGNING_KEY\n");
+  assert.match(result.stdout, /IGDB_IMAGE_SIGNING_KEY` \(\*\*not re-checked\*\*\)/);
+  writeFileSync(githubEnv, "");
+  writeFileSync(log, "Worker Version x has been deployed to 100% of traffic.\n");
+  assert.equal(spawnSync(process.execPath, [here("./ci-rollback.mjs"), "secrets", log], { encoding: "utf8", env: { ...withoutGitEnv(process.env), GITHUB_ENV: githubEnv } }).status, 0);
+  assert.equal(readFileSync(githubEnv, "utf8"), "");
 });
 
 test("record writes both versions and BUILD_COMMITs to the job summary", (t) => {

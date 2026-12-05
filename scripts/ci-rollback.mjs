@@ -6,21 +6,29 @@
 //   node scripts/ci-rollback.mjs plan    <staging|production> <base-url>
 //       Before a rollback: pick the previous version, check it is safe, write step outputs.
 //       Exits 1, with the reasons in the job summary, when the rollback is refused.
+//   node scripts/ci-rollback.mjs recheck <staging|production>
+//       Directly before the rollback: fail unless the live version and the applied migrations are
+//       still what `plan` checked (LIVE_VERSION and APPLIED_DIGEST from its outputs).
+//   node scripts/ci-rollback.mjs secrets <wrangler-output-file>
+//       After the rollback: list the secrets Wrangler restored because they changed since the
+//       target version, and flag any beyond the Stripe pair that the Stripe proof re-checks.
 //   node scripts/ci-rollback.mjs confirm <base-url>
 //       After a rollback: fail unless /v1/health shows the target commit with D1 up and the
 //       Stripe webhook verified (or billing off where no Stripe key is set).
 //
 // Reads Cloudflare through Wrangler and the D1 API; writes nothing to Cloudflare.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
-  assessRollback, durableObjectTags, healthGate, parseJsonc, selectVersions, versionVar,
+  assessRollback, durableObjectTags, healthGate, parseJsonc, restoredSecrets, selectVersions, versionVar,
 } from "./rollback-safety.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
 const VERSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-const out = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options });
+// A hung Wrangler or git call must not hold a deploy or a rollback until the job times out.
+const out = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 120_000, ...options });
 const wrangler = (args) => out("npx", ["--no-install", "wrangler", ...args], { stdio: ["ignore", "pipe", "inherit"] });
 const git = (...args) => out("git", args, { stdio: ["ignore", "pipe", "pipe"] });
 
@@ -102,15 +110,24 @@ async function readReplicaMode(environment) {
   return response.ok && payload.success === true ? payload.result?.read_replication?.mode : undefined;
 }
 
+// Health is a cross-check only: a broken build may answer 5xx, and that is when a rollback is needed.
 async function healthOf(baseUrl) {
   const response = await fetch(`${baseUrl}/v1/health`, { signal: AbortSignal.timeout(15_000) });
-  return response.ok ? response.json() : null;
+  const body = await response.json().catch(() => null);
+  return response.ok || typeof body?.commit === "string" ? body : null;
 }
 
+const digest = (names) => createHash("sha256").update((names ?? []).join("\n")).digest("hex");
+
 async function plan(environment, baseUrl) {
-  const { current, previous, split } = selectVersions(readDeployments(environment));
+  const { current, earlier, split } = selectVersions(readDeployments(environment));
   const live = current && describe(readVersion(environment, current.versionId), current.versionId);
-  const target = previous && describe(readVersion(environment, previous.versionId), previous.versionId);
+  // Skip earlier versions that run the live commit (a rerun deploy or a secrets-only version).
+  let target = null;
+  for (const candidate of earlier.slice(0, 5)) {
+    target = describe(readVersion(environment, candidate.versionId), candidate.versionId);
+    if (target.commit !== live?.commit) break;
+  }
   const health = await healthOf(baseUrl).catch(() => null);
 
   const tagsAt = (commit) => {
@@ -152,7 +169,7 @@ async function plan(environment, baseUrl) {
     replica: { configured: process.env.D1_READ_REPLICATION || "auto", actual: await readReplicaMode(environment).catch(() => undefined) },
   });
   if (split) result.refusals.unshift({ code: "traffic_split", message: "the live deployment splits traffic between versions; finish or undo the gradual deployment first" });
-  if (!health) result.refusals.push({ code: "health_unreachable", message: `${baseUrl}/v1/health did not answer` });
+  if (!health) result.notes.push(`${baseUrl}/v1/health did not answer with a commit; the live version comes from the deployment history`);
   result.ok = result.refusals.length === 0;
 
   summary([
@@ -181,7 +198,39 @@ async function plan(environment, baseUrl) {
     target_package_version: targetFacts.packageVersion ?? "",
     live_version: liveFacts.versionId,
     live_commit: liveFacts.commit,
+    applied_digest: digest(applied),
   });
+}
+
+function recheck(environment) {
+  const { LIVE_VERSION, APPLIED_DIGEST } = process.env;
+  const { current } = selectVersions(readDeployments(environment));
+  if (!current || current.versionId !== LIVE_VERSION) {
+    throw new Error(`the live version is ${current?.versionId ?? "split"}, not ${LIVE_VERSION} that the plan checked; a deploy ran since. Plan again.`);
+  }
+  if (digest(readAppliedMigrations(environment)) !== APPLIED_DIGEST) {
+    throw new Error("the applied D1 migrations changed since the plan. Plan again.");
+  }
+  console.log(`Live version and applied migrations are unchanged since the plan.`);
+}
+
+// Secrets the Stripe proof re-checks; any other restored secret needs a person to look.
+const PROVEN_SECRETS = new Set(["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_STARTER", "STRIPE_PRICE_PRO", "STRIPE_PRICE_BUSINESS"]);
+
+function secrets(file) {
+  const names = restoredSecrets(readFileSync(file, "utf8"));
+  if (names.length === 0) {
+    console.log("The rollback restored no secret that changed since the target version.");
+    return;
+  }
+  const unproven = names.filter((name) => !PROVEN_SECRETS.has(name));
+  summary([
+    "### Secrets restored by the rollback",
+    "",
+    "Wrangler reported these secrets changed since the target version was deployed; the rollback restored the target's values:",
+    ...names.map((name) => `- \`${name}\`${PROVEN_SECRETS.has(name) ? " (re-checked by the Stripe proof)" : " (**not re-checked**)"}`),
+  ].join("\n"));
+  if (unproven.length && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `ROLLBACK_RESTORED_SECRETS=${unproven.join(",")}\n`);
 }
 
 async function confirm(baseUrl) {
@@ -206,8 +255,10 @@ const [command, ...args] = process.argv.slice(2);
 try {
   if (command === "record") await record(environmentOf(args[0]));
   else if (command === "plan") await plan(environmentOf(args[0]), (args[1] ?? "").replace(/\/$/, ""));
+  else if (command === "recheck") recheck(environmentOf(args[0]));
+  else if (command === "secrets") secrets(args[0]);
   else if (command === "confirm") await confirm((args[0] ?? "").replace(/\/$/, ""));
-  else throw new Error("Usage: ci-rollback.mjs <record|plan|confirm> ...");
+  else throw new Error("Usage: ci-rollback.mjs <record|plan|recheck|secrets|confirm> ...");
 } catch (error) {
   // `record` runs inside a deploy: a missing summary is a warning there, never a failed deploy.
   console.log(`::${command === "record" ? "warning" : "error"}::ci-rollback ${command}: ${error instanceof Error ? error.message : error}`);

@@ -64,19 +64,40 @@ export function versionVar(version, name) {
  * The live version and the version before it, from `wrangler deployments list --json`.
  * The live version needs a single 100% deployment; a gradual split has no one-step way back.
  * The previous version is the newest earlier deployment at 100% that is a different version,
- * which is the one `wrangler rollback` itself would pick.
+ * which is the one `wrangler rollback` itself would pick; `earlier` lists every such version,
+ * newest first, for a caller that must skip versions of the same commit.
  */
 export function selectVersions(deployments) {
-  if (!Array.isArray(deployments) || deployments.length === 0) return { current: null, previous: null, split: false };
+  if (!Array.isArray(deployments) || deployments.length === 0) return { current: null, previous: null, earlier: [], split: false };
   const newestFirst = [...deployments].sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)));
   const latest = newestFirst[0].versions ?? [];
-  if (latest.length !== 1 || latest[0].percentage !== 100) return { current: null, previous: null, split: true };
+  if (latest.length !== 1 || latest[0].percentage !== 100) return { current: null, previous: null, earlier: [], split: true };
   const current = { versionId: latest[0].version_id, deploymentId: newestFirst[0].id, createdOn: newestFirst[0].created_on };
+  const earlier = [];
+  const seen = new Set([current.versionId]);
   for (const deployment of newestFirst.slice(1)) {
-    const stable = (deployment.versions ?? []).find((v) => v.percentage === 100 && v.version_id !== current.versionId);
-    if (stable) return { current, previous: { versionId: stable.version_id, deploymentId: deployment.id, createdOn: deployment.created_on }, split: false };
+    const stable = (deployment.versions ?? []).find((v) => v.percentage === 100 && !seen.has(v.version_id));
+    if (!stable) continue;
+    seen.add(stable.version_id);
+    earlier.push({ versionId: stable.version_id, deploymentId: deployment.id, createdOn: deployment.created_on });
   }
-  return { current, previous: null, split: false };
+  return { current, previous: earlier[0] ?? null, earlier, split: false };
+}
+
+/** The secret names Wrangler lists when a rollback restores secrets that changed since the target. */
+export function restoredSecrets(output) {
+  const start = String(output).search(/secrets have changed since version/i);
+  if (start === -1) return [];
+  const names = [];
+  for (const line of String(output).slice(start).split("\n").slice(1)) {
+    const match = line.match(/^\s*\*\s+([A-Za-z0-9_]+)\s*$/);
+    if (!match) {
+      if (names.length) break;
+      continue;
+    }
+    names.push(match[1]);
+  }
+  return names;
 }
 
 /** Statements of a migration, without comments; a trigger body stays one statement. */
@@ -156,7 +177,14 @@ function classifyStatement(statement, created) {
   if (/^INSERT\s+OR\s+REPLACE\b/i.test(statement) || /\bON\s+CONFLICT\b[^;]*\bDO\s+UPDATE\b/i.test(statement)) {
     return ["destructive", "an upsert rewrites existing rows"];
   }
-  if (/^INSERT\s+(?:OR\s+(?:IGNORE|ABORT|FAIL|ROLLBACK)\s+)?INTO\b/i.test(statement)) return ["additive"];
+  const insert = statement.match(new RegExp(String.raw`^INSERT\s+(?:OR\s+(?:IGNORE|ABORT|FAIL|ROLLBACK)\s+)?INTO\s+(?:\w+\.)?${name}`, "i"));
+  if (insert) {
+    // Rows in a table the older Worker reads may hold values it cannot handle; only bookkeeping
+    // and rows of a table created by the same migration are known to be invisible to it.
+    const table = insert[1].toLowerCase();
+    if (table === "schema_version" || created.has(table)) return ["additive"];
+    return ["unknown", `inserts rows into the existing table ${insert[1]}, which the older Worker may read`];
+  }
   return ["unknown", `unrecognized statement: ${statement.slice(0, 60)}`];
 }
 
@@ -206,6 +234,7 @@ export function assessRollback(input) {
 
   if (!target?.versionId) refuse("no_previous_version", "no earlier Worker version at 100% traffic to roll back to");
   if (target?.versionId && target.versionId === current?.versionId) refuse("same_version", "the target is the live version");
+  if (target?.commit && target.commit === current?.commit) refuse("same_commit", "the target version runs the same commit as the live version, so rolling back would not change the code");
   if (!COMMIT.test(target?.commit ?? "")) refuse("target_commit_unknown", "the target version carries no BUILD_COMMIT, so its code cannot be identified");
   if (!COMMIT.test(current?.commit ?? "")) refuse("current_commit_unknown", "the live version carries no BUILD_COMMIT, so its schema needs cannot be identified");
   if (healthCommit !== undefined && current?.commit && healthCommit !== current.commit) {

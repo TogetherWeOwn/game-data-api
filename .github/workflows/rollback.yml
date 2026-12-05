@@ -64,7 +64,14 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node scripts/ci-rollback.mjs plan "$ENVIRONMENT" "${BASE_URL:?Configure the environment URL variable}"
+      - name: Confirm nothing changed since the plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          LIVE_VERSION: ${{ steps.plan.outputs.live_version }}
+          APPLIED_DIGEST: ${{ steps.plan.outputs.applied_digest }}
+        run: node scripts/ci-rollback.mjs recheck "$ENVIRONMENT"
       - name: Roll back the Worker to the previous version
+        shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TARGET_VERSION: ${{ steps.plan.outputs.target_version }}
@@ -72,7 +79,9 @@ jobs:
         run: |
           echo "ROLLBACK_DEPLOYING=$(date +%s)" >> "$GITHUB_ENV"
           npx --no-install wrangler rollback "$TARGET_VERSION" --env "$ENVIRONMENT" --yes \
-            --message "Rollback to ${TARGET_COMMIT:0:12} (run $GITHUB_RUN_ID)"
+            --message "Rollback to ${TARGET_COMMIT:0:12} (run $GITHUB_RUN_ID)" 2>&1 | tee "$RUNNER_TEMP/rollback.log"
+      - name: Report secrets the rollback restored
+        run: node scripts/ci-rollback.mjs secrets "$RUNNER_TEMP/rollback.log"
       - name: Verify live health serves the target commit
         env:
           TARGET_COMMIT: ${{ steps.plan.outputs.target_commit }}
@@ -101,6 +110,11 @@ jobs:
         run: |
           database_id="$(jq -er --arg env "$D1_ENV" '.env[$env].d1_databases[] | select(.binding == "DB") | .database_id' wrangler.jsonc)"
           node scripts/ci-d1-read-replication.mjs "$database_id" "${D1_READ_REPLICATION:-auto}"
+      - name: Fail when the rollback restored secrets nothing re-checked
+        if: always() && env.ROLLBACK_RESTORED_SECRETS != ''
+        run: |
+          echo "::error::The rollback restored rotated secrets that no check re-proves: $ROLLBACK_RESTORED_SECRETS. Rotate them again or roll forward."
+          exit 1
       - name: Record the rollback time
         if: always()
         env:
@@ -124,3 +138,13 @@ jobs:
             echo
             echo "The clock starts when the job starts, after any environment approval; the approval wait is the gap between the run's creation and this job's start."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # A run from another branch skips the job above, which reads as a quiet success. Say so instead.
+  not-main:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo "::error::Run the Rollback workflow on main; nothing was rolled back."
+          exit 1
