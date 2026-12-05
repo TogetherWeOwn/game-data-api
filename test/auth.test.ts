@@ -51,3 +51,44 @@ describe("KeyResolver cache", () => {
     expect(loads.at(-1)).toBe(unknown.id);
   });
 });
+
+describe("KeyResolver entitlement refresh", () => {
+  it("reloads a cached row only once it is a second old and shares a concurrent reload", async () => {
+    const key = await issueKey("test");
+    let plan: "free" | "starter" = "free";
+    let loads = 0;
+    let now = 0;
+    const resolver = new KeyResolver(async (id) => {
+      loads++;
+      return { keyId: id, accountId: "acct_x", keyHash: key.hash, keyStatus: "active", expiresAt: null, plan, accountStatus: "active", limits: { requestsPerMinute: 1, monthlyQuota: 1 }, revision: loads, activationPending: false };
+    }, () => now);
+    const request = new Request("https://x/", { headers: { Authorization: `Bearer ${key.plaintext}` } });
+    expect(await resolver.refresh(key.id)).toBe(false);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("free");
+    plan = "starter";
+    now = 999;
+    expect(await resolver.refresh(key.id)).toBe(false);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("free");
+    now = 1_000;
+    expect(await Promise.all([resolver.refresh(key.id), resolver.refresh(key.id)])).toEqual([true, true]);
+    expect(loads).toBe(2);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("starter");
+    expect(await resolver.refresh(key.id)).toBe(false);
+  });
+
+  it("keeps the cached row when the reload fails", async () => {
+    const key = await issueKey("test");
+    let fail = false;
+    let now = 0;
+    const resolver = new KeyResolver(async (id) => {
+      if (fail) throw new Error("D1 busy");
+      return { keyId: id, accountId: "acct_x", keyHash: key.hash, keyStatus: "active", expiresAt: null, plan: "free", accountStatus: "active", limits: { requestsPerMinute: 1, monthlyQuota: 1 }, revision: 1, activationPending: false };
+    }, () => now);
+    const request = new Request("https://x/", { headers: { Authorization: `Bearer ${key.plaintext}` } });
+    await resolver.authenticate(request, "test");
+    fail = true;
+    now = 5_000;
+    expect(await resolver.refresh(key.id)).toBe(false);
+    expect((await resolver.authenticate(request, "test")).plan).toBe("free");
+  });
+});
