@@ -1,4 +1,4 @@
-# Worker and refresh queue alerts
+# Worker and queue alerts
 
 Stripe exceptions are covered by the [private billing reconciliation readout](billing-reconciliation.md).
 
@@ -13,6 +13,8 @@ separate 24-hour price freshness alert.
 | Worker p95 latency | At least 1,000 ms of Worker request duration with at least 30 HTTP invocations. | 15 minutes |
 | Refresh queue backlog | Each of three consecutive five-minute averages is at least 3,500 queued messages. | 15 minutes |
 | Refresh queue lag | Mean time from enqueue to delivery of at least 35 minutes. This includes deliberately delayed messages, including the 30-minute Global sampling delay. Backlog covers stalls with no deliveries. | 15 minutes |
+| Price-drop webhook stall | Mean read lag of at least 10 minutes, or no recorded reads with at least one queued message on average in each of three consecutive five-minute samples. | 15 minutes |
+| Price-drop webhook queue retries exhausted | Any message written to the dedicated dead-letter queue. One alert per burst, with three quiet five-minute buckets between alerts. | 3-hour search to catch late analytics |
 | Failed cron | Any failed scheduled invocation, grouped by the invocation minute. | 3-hour search to catch late analytics |
 | Monitor failure | Three consecutive failed reads of Cloudflare analytics. | Three polls |
 
@@ -24,6 +26,21 @@ state intact. Cron failures alert once per minute of occurrence. State and
 pending deliveries are saved locally, and delivery retries use the same OpenMausBot message ID.
 Each alert includes the measured value, the applicable threshold, the UTC window or event time,
 and a link to the affected environment’s Worker metrics, queue metrics, or Worker Observability.
+
+The monitor reads `game-data-api-<environment>-alerts` and `game-data-api-<environment>-altdlq`
+in the existing request. The delivery consumer allows one attempt and three retries, with delays
+of 30, 60 and 90 seconds plus time to process each attempt. The 10-minute lag threshold leaves
+room for that retry sequence. A measured lag below 10 minutes rearms the stall alert. With no
+lag measurement, a backlog sample below one queued message rearms it. Sparse backlog and no
+lag leave its state intact. The dead-letter consumer drains messages, so the monitor counts
+writes and remembers each bucket with writes across overlapping polls and restarts.
+If the monitor is down for longer than the three-hour lookback, check dead-letter write history
+in the affected queue’s Metrics view for the gap. A sale-queue analytics error counts toward the
+monitor failure threshold while available Worker and refresh-queue data continue to drive alerts.
+
+The production baseline from November 28 at 07:00 UTC through December 5 at 07:00 UTC had no
+reported delivery reads, backlog samples, or dead-letter writes. The retry schedule sets the
+initial thresholds while the production baseline is quiet.
 
 ## Rollout and response
 
@@ -37,17 +54,28 @@ with absolute paths to Node 24.2 or newer, the released checkout, and the OpenMa
 ```
 
 Append `--dry-run` to the script arguments to read metrics and preview alerts without sending or
-writing state. Use it before enabling the cron. An empty state will deliver any failed cron events
-already present in the three-hour lookback. Use `staging`, a staging-specific state path, and the staging analytics credential
-file for a rehearsal. Keep credential file contents out of logs. Roll back by removing the
-monitor’s cron entry. Keep the saved state if you plan to restart monitoring.
+writing state. Verify both webhook queue IDs in its output before installing the updated script.
+Keep the existing state and cron entry during updates. The first successful scheduled poll logs
+`worker_alert_poll` with both queue IDs and the UTC window end. An empty state will alert on any
+failed cron events or dead-letter writes already present in the three-hour lookback. Use `staging`,
+a staging-specific state path, and the staging analytics credential file for a rehearsal. Keep
+credential file contents out of logs. Roll back an update by restoring the previous released script
+at the cron path under `production.lock`. Save the current state before reverting to a version
+that predates `saleDeadLetterAt`. When reinstalling the update, copy that field from the saved
+state into the current state under the same lock so recent dead-letter alerts stay deduplicated.
+To disable the monitor, remove its cron entry and keep the saved state.
 
 For error and latency alerts, open the affected Worker’s Metrics and Observability views and
 filter to the UTC window in the alert. For backlog and lag, check the refresh queue’s consumer
-health, retries and throughput. For a cron failure, check the scheduled invocation in Workers
-Logs. For a monitor failure, check its ops log and whether the read-only token still has Analytics
-Read access. If the state is unreadable or OpenMausBot is down, the monitor exits nonzero and records
-the failure in `production.log`. Check this log during rollout and when investigating missing pages.
+health, retries and throughput. For a webhook stall, check the dedicated delivery consumer’s
+reads and backlog. For exhausted retries, check the dead-letter writes in the alert window and
+the corresponding `price_alert_queue_retry` events in Workers Logs. The queue also carries outbox
+drain jobs, which can exhaust retries during a database outage. For delivery jobs, check the
+delivery records for `last_error` and `last_http_status` in the same window. For a cron failure,
+check the scheduled invocation in Workers Logs. For a monitor failure, check its ops log and
+whether the read-only token still has Analytics Read access. If the state is unreadable or
+OpenMausBot is down, the monitor exits nonzero and records the failure in `production.log`.
+Check this log during rollout and when investigating missing pages.
 Preserve an unreadable state file before rebuilding it, since it can contain pending deliveries.
 
 Cloudflare documents the [Workers metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/),
