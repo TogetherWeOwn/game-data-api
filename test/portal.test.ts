@@ -367,7 +367,9 @@ describe("Stripe customer portal", () => {
           data: [{ id: item, price: { id: overrides.price ?? starterPrice } }],
         } });
       }
-      if (String(input).endsWith(`/configurations/${upgradeConfiguration}`)) {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/configurations/${upgradeConfiguration}`)) {
+        expect(url.searchParams.getAll("expand[]")).toEqual(["features.subscription_update.products"]);
         return Response.json({ ...stripeConfiguration, id: upgradeConfiguration, ...overrides.configuration,
           features: { ...upgradeFeatures, ...overrides.features } });
       }
@@ -455,6 +457,7 @@ describe("Stripe customer portal", () => {
     ["cancellation", { features: { subscription_cancel: { enabled: true } } }, 503],
     ["customer updates", { features: { customer_update: { enabled: true } } }, 503],
     ["subscription pausing", { features: { subscription_pause: { enabled: true } } }, 503],
+    ["missing allowed products", { features: { subscription_update: { ...upgrade, products: undefined } } }, 503],
     ["a second product", { features: { subscription_update: { ...upgrade, products: [...upgrade.products, ...upgrade.products] } } }, 503],
     ["a second price", { features: { subscription_update: { ...upgrade, products: [{ prices: [proPrice, starterPrice] }] } } }, 503],
     ["the wrong price", { features: { subscription_update: { ...upgrade, products: [{ prices: [starterPrice] }] } } }, 503],

@@ -85,10 +85,13 @@ type PortalConfiguration = {
 
 const portalUnavailable = () => new HttpError(503, "billing_unavailable", "Billing management is unavailable. Try again later or contact us.");
 
-async function portalFeatures(config: BillingConfig, configuration: string): Promise<PortalFeatures> {
+async function portalFeatures(config: BillingConfig, configuration: string, expandProducts = false): Promise<PortalFeatures> {
   let portalConfig: PortalConfiguration | null;
+  const url = new URL(`https://api.stripe.com/v1/billing_portal/configurations/${configuration}`);
+  // Stripe omits the allowed products on an unexpanded response.
+  if (expandProducts) url.searchParams.append("expand[]", "features.subscription_update.products");
   try {
-    const response = await stripeHttp.fetch(`https://api.stripe.com/v1/billing_portal/configurations/${configuration}`, {
+    const response = await stripeHttp.fetch(url.href, {
       headers: { Authorization: `Bearer ${config.secretKey}` },
       signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
     });
@@ -143,7 +146,7 @@ export async function createBillingUpgradeSession(
   }
   const configuration = config.upgradeConfiguration as string;
   const price = config.prices.pro as string;
-  const features = await portalFeatures(config, configuration);
+  const features = await portalFeatures(config, configuration, true);
   const update = features.subscription_update;
   if (features.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
       features.subscription_cancel?.enabled !== false ||
