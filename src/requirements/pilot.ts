@@ -96,6 +96,15 @@ export const publisherSources = {
 
 type PilotProfile = PublisherProfile<keyof typeof publisherSources>;
 
+// Advanced tier facts were checked together for each title in the Windows evidence pack.
+const cyberpunkWindowsTierScope = {
+  source: "cyberpunk",
+  checked_at: "2026-12-05T04:13:16Z",
+  game_version: "Update 2.0",
+  also_applies_to: ["Phantom Liberty"],
+  os: [{ family: "Windows", version: "10", bits: 64 }],
+} as const;
+
 // Steam app IDs select the tracked base games. The values come from the publishers above.
 export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
   "400": [], // Portal
@@ -281,7 +290,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
   ],
-  "553850": [ // Helldivers 2, base Windows profiles
+  "553850": [ // Helldivers 2, Windows profiles
     {
       source: "helldivers", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -297,6 +306,24 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       gpu: [{ model: "AMD Radeon RX 6600 XT" }],
       ram: { amount: 16, unit: "GB" },
       storage: { amount: 100, unit: "GB", medium: "SSD" },
+    },
+    {
+      source: "helldivers", tier: "PERFORMANCE", checked_at: "2026-12-05T04:13:00Z",
+      os: [{ family: "Windows", version: "10", bits: 64 }],
+      cpu: [{ model: "AMD Ryzen 7 5800X3D" }, { model: "Intel Core i5-12600K" }],
+      gpu: [{ model: "AMD Radeon RX 6800" }, { model: "NVIDIA GeForce RTX 3070" }],
+      ram: { amount: 16, unit: "GB", technology: "DDR4" },
+      storage: { amount: 100, unit: "GB", medium: "SSD" },
+      target: { preset: "High", resolution: "1440p", fps: 60, fps_kind: "average" },
+    },
+    {
+      source: "helldivers", tier: "ULTRA", checked_at: "2026-12-05T04:13:00Z",
+      os: [{ family: "Windows", version: "10", bits: 64 }],
+      cpu: [{ model: "AMD Ryzen 7 5800X3D" }, { model: "Intel Core i5-12600K" }],
+      gpu: [{ model: "AMD Radeon RX 7900 XTX" }, { model: "NVIDIA GeForce RTX 4070 Ti" }],
+      ram: { amount: 16, unit: "GB", technology: "DDR4" },
+      storage: { amount: 100, unit: "GB", medium: "SSD" },
+      target: { preset: "Very High", resolution: "4K", fps: 60, fps_kind: "average" },
     },
   ],
   "578080": [ // PUBG: Battlegrounds
@@ -431,7 +458,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
   ],
-  "1091500": [ // Cyberpunk 2077, Update 2.0 baseline profiles
+  "1091500": [ // Cyberpunk 2077, Update 2.0 Windows profiles
     {
       source: "cyberpunk", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -453,6 +480,42 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       gpu_vram: { amount: 8, unit: "GB" },
       ram: { amount: 16, unit: "GB" },
       storage: { amount: 70, unit: "GB", medium: "SSD" },
+    },
+    {
+      ...cyberpunkWindowsTierScope, tier: "Ray tracing minimum",
+      cpu: [{ model: "AMD Ryzen 5 5600" }, { model: "Intel Core i7-9700" }],
+      gpu: [{ model: "AMD Radeon RX 6800 XT" }, { model: "Intel Arc A750" }, { model: "NVIDIA GeForce RTX 2060" }],
+      gpu_vram: { amount: 8, unit: "GB" },
+      ram: { amount: 16, unit: "GB" },
+      storage: { amount: 70, unit: "GB", medium: "SSD" },
+      target: { preset: "Ray Tracing Low", resolution: "1080p", fps: 30, fps_kind: "expected" },
+    },
+    {
+      ...cyberpunkWindowsTierScope, tier: "Ray tracing Overdrive",
+      cpu: [{ model: "AMD Ryzen 9 7900X" }, { model: "Intel Core i9-12900" }],
+      gpu: [{ model: "NVIDIA GeForce RTX 4080" }],
+      gpu_vram: { amount: 16, unit: "GB" },
+      ram: { amount: 24, unit: "GB" },
+      storage: { amount: 70, unit: "GB", medium: "NVMe" },
+      target: { preset: "Ray Tracing Overdrive", resolution: "2160p", fps: 60, fps_kind: "expected", frame_generation: "DLSS" },
+    },
+    {
+      ...cyberpunkWindowsTierScope, tier: "Ray tracing recommended",
+      cpu: [{ model: "AMD Ryzen 9 7900X" }, { model: "Intel Core i9-12900" }],
+      gpu: [{ model: "AMD Radeon RX 7900 XTX" }, { model: "NVIDIA GeForce RTX 3080 Ti" }],
+      gpu_vram: { amount: 12, unit: "GB" },
+      ram: { amount: 20, unit: "GB" },
+      storage: { amount: 70, unit: "GB", medium: "NVMe" },
+      target: { preset: "Ray Tracing Ultra", resolution: "1080p", fps: 60, fps_kind: "expected" },
+    },
+    {
+      ...cyberpunkWindowsTierScope, tier: "Ultra",
+      cpu: [{ model: "AMD Ryzen 9 7900X" }, { model: "Intel Core i9-12900" }],
+      gpu: [{ model: "AMD Radeon RX 7900 XTX" }, { model: "NVIDIA GeForce RTX 3080" }],
+      gpu_vram: { amount: 12, unit: "GB" },
+      ram: { amount: 20, unit: "GB" },
+      storage: { amount: 70, unit: "GB", medium: "NVMe" },
+      target: { preset: "Ultra", resolution: "2160p", fps: 60, fps_kind: "expected" },
     },
   ],
   "1145360": [ // Hades, PC/Mac release

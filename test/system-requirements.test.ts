@@ -1,6 +1,7 @@
 import { beforeAll, expect, it } from "vitest";
 import coverageA from "../docs/evidence/system-requirements/coverage-a.json";
 import recheck from "../docs/evidence/system-requirements/coverage-recheck.json";
+import windowsTiers from "../docs/evidence/windows-system-requirements.json";
 import { publishProfiles, type PublisherSource } from "../src/requirements/model";
 import { pilot, publisherSources } from "../src/requirements/pilot";
 import { REQUIREMENTS_PATH } from "../src/requirements/route";
@@ -27,7 +28,7 @@ it("requires a Starter, Pro or Business key before revealing pilot coverage", as
   expect((await call(newPath)).status).toBe(401);
   for (const plan of ["free", "internal"]) {
     const { key } = await createAccount({ plan });
-    for (const route of [newPath, pathFor("1")]) {
+    for (const route of [newPath, pathFor("1"), pathFor("553850"), path]) {
       const response = await call(route, { key });
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({ error: { code: "entitlement_required" } });
@@ -50,7 +51,8 @@ it("returns only attributed facts for the exact bounded research cohort", async 
     expect(data.steam_app_id).toBe(app);
     expect(data.profiles).toHaveLength(pilot[app].filter(({ source }) => publisherSources[source].enabled).length);
     for (const profile of data.profiles) {
-      expect(Object.keys(profile).every((key) => /^(tier|os|cpu|gpu|gpu_vram|ram|storage)$/.test(key))).toBe(true);
+      expect(Object.keys(profile).every((key) =>
+        /^(tier|os|cpu|gpu|gpu_vram|ram|storage|game_version|also_applies_to|target)$/.test(key))).toBe(true);
       for (const entry of Object.values(profile).flat()) {
         expect(Object.keys(entry).sort()).toEqual(["source", "value"]);
         expect(Object.keys(entry.source).sort()).toEqual(["checked_at", "publisher", "url"]);
@@ -71,6 +73,44 @@ it("returns only attributed facts for the exact bounded research cohort", async 
   expect(minimum?.gpu).toHaveLength(3);
   expect(minimum?.gpu?.find(({ value }) => value.model === "AMD Radeon RX 580")?.value.vram)
     .toEqual({ amount: 8, unit: "GB" });
+});
+
+it.each(["553850", "1091500"])("appends exactly the reviewed Windows tiers for %s", async (app) => {
+  const response = await call(pathFor(app), { key: starter });
+  expect(response.status).toBe(200);
+  const { data } = await response.json<{ data: { profiles: ReturnType<typeof publishProfiles> } }>();
+  const [minimum, recommended, ...advanced] = data.profiles;
+  expect([minimum.tier.value, recommended.tier.value]).toEqual(["minimum", "recommended"]);
+
+  const expected = windowsTiers.filter(({ steam_app_id }) => steam_app_id === app).map(({ source, scope, facts }) => {
+    const fact = (value: unknown) => ({ value, source });
+    return {
+      ...Object.fromEntries(Object.entries(facts).map(([field, value]) => [
+        field, Array.isArray(value) ? value.map(fact) : fact(value),
+      ])),
+      ...(scope.version && { game_version: fact(scope.version) }),
+      ...(scope.also_applies_to && { also_applies_to: scope.also_applies_to.map(fact) }),
+    };
+  });
+  expect(advanced).toEqual(expected);
+});
+
+it.each([
+  ["helldivers", "553850", "1091500"],
+  ["cyberpunk", "1091500", "553850"],
+] as const)("withdraws baseline and advanced tiers together for %s", async (document, app, otherApp) => {
+  const otherPath = pathFor(otherApp);
+  const before = await (await call(otherPath, { key: starter })).json();
+  const source: PublisherSource = publisherSources[document];
+  source.enabled = false;
+  try {
+    const withdrawn = await call(pathFor(app), { key: starter });
+    expect(withdrawn.status).toBe(200);
+    expect(await withdrawn.json()).toEqual({ data: { steam_app_id: app, profiles: [] } });
+    expect(await (await call(otherPath, { key: starter })).json()).toEqual(before);
+  } finally {
+    source.enabled = true;
+  }
 });
 
 it("publishes the seven reviewed base-game profiles with their exact source and supported facts", async () => {
