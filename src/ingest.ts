@@ -1,7 +1,7 @@
 import { claimRating, collectionRequest, saveRating } from "./age-ratings/repository";
-import { battleNetIngestEnabled, eshopPriceIngestEnabled, ingestTicketSecret, stagingPriceSample, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, eshopPriceIngestEnabled, ingestTicketSecret, stagingPriceSample, storeIngestEnabled, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
-import { adapterFor } from "./prices/engine";
+import { ADAPTERS, adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
 import { recordHomeLineUsage } from "./prices/home-line-usage";
 import { acquireLease } from "./prices/lease";
@@ -496,6 +496,13 @@ async function handlePage(
   return json(reply);
 }
 
+/** Collector stores whose signed ingest this deployment accepts, for `/v1/health`. */
+export function enabledIngestStores(env: WorkerEnv): string[] {
+  return Object.keys(ADAPTERS)
+    .filter((store) => (ADAPTERS[store].fetchStep === "home_proxy" || store === "eshop") && storeIngestEnabled(env, store))
+    .sort();
+}
+
 /** The ingest route. Authentication and size checks come before the body is parsed. */
 export async function handleIngest(
   request: Request,
@@ -519,6 +526,9 @@ export async function handleIngest(
   }
   if (store === "eshop" && !eshopPriceIngestEnabled(env)) {
     return fail(503, "ingest_disabled", "eShop price ingest is disabled");
+  }
+  if (!snapshotCollector && !storeIngestEnabled(env, store)) {
+    return fail(503, "ingest_disabled", "Ingest is not configured");
   }
   const key = env[`INGEST_KEY_${store.toUpperCase().replaceAll("-", "_")}`];
   const ticketSecret = ingestTicketSecret(env, store);

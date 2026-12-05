@@ -664,10 +664,11 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
       },
       "/v1/health": {
         get: { summary: "Service health", responses: { "200": { description: "Healthy", content: jsonContent({
-          type: "object", required: ["version", "d1Reachable", "catalog", "igdbDump", "prices", "billing", "battlenetIngestEnabled"],
+          type: "object", required: ["version", "d1Reachable", "catalog", "igdbDump", "prices", "billing", "battlenetIngestEnabled", "ingestStores"],
           properties: {
             version: { type: "string" }, commit: { type: "string" }, d1Reachable: { const: true },
             battlenetIngestEnabled: { type: "boolean", description: "Whether the Battle.net collector can submit signed ingest requests." },
+            ingestStores: { type: "array", items: { type: "string" }, description: "Collector stores whose signed ingest this deployment accepts, sorted." },
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
             subscriptions: { type: "object", additionalProperties: {
               type: "object", required: ["status", "last_verified"], properties: {

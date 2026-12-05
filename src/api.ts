@@ -4,7 +4,7 @@ import { redriveNewsWebhookRoute } from "./news-webhooks/delivery";
 import { newsWebhookRoutes } from "./news-webhooks/routes";
 import { isD1BusyError } from "./d1-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
-import { handleIngest } from "./ingest";
+import { enabledIngestStores, handleIngest } from "./ingest";
 import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
@@ -152,6 +152,7 @@ async function health(c: BaseContext): Promise<Response> {
     return json({
       version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing, subscriptions,
       battlenetIngestEnabled: battleNetIngestEnabled(c.env),
+      ingestStores: enabledIngestStores(c.env),
     });
   } catch (error) {
     if (isD1BusyError(error)) throw error;

@@ -1,0 +1,102 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { storeIngestEnabled, type WorkerEnv } from "../src/env";
+import { enabledIngestStores, handleIngest, signIngest } from "../src/ingest";
+
+const t0 = Date.parse("2026-12-05T12:00:00Z");
+const keys = { gmg: "test-gmg-collector-key", humble: "test-humble-collector-key" } as const;
+type Store = keyof typeof keys;
+
+const live: WorkerEnv = {
+  ...env,
+  KEY_ENV: "live",
+  INGEST_STORES: "gmg,humble",
+  INGEST_KEY_GMG: keys.gmg,
+  INGEST_KEY_HUMBLE: keys.humble,
+  INGEST_TICKET_SECRET_GMG: "test-gmg-ticket-secret",
+  INGEST_TICKET_SECRET_HUMBLE: "test-humble-ticket-secret",
+  INGEST_TICKET_SECRET: undefined,
+  BATTLENET_INGEST: undefined,
+  ESHOP_PRICE_INGEST: undefined,
+};
+const staging: WorkerEnv = {
+  ...live,
+  KEY_ENV: "test",
+  INGEST_STORES: undefined,
+  INGEST_TICKET_SECRET_GMG: undefined,
+  INGEST_TICKET_SECRET_HUMBLE: undefined,
+  INGEST_TICKET_SECRET: "test-shared-staging-ticket-secret",
+};
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  await env.DATA.delete(Object.keys(keys).flatMap((store) => [`ingest/outstanding/${store}.json`, `ingest/outstanding-canary/${store}.json`]));
+  await env.DB.batch(["store_health", "store_canary", "job_lease", "listing_dispatch"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+});
+
+let clock = 0;
+async function ingest(store: Store, body: unknown, bindings: WorkerEnv, key: string = keys[store]) {
+  const text = JSON.stringify(body);
+  const signedAt = t0 + (clock += 1);
+  const headers = { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": await signIngest(key, signedAt, store, text) };
+  const request = new Request(`https://game-data-api.test/v1/ingest/${store}`, { method: "POST", headers, body: text });
+  const response = await handleIngest(request, bindings, store, t0);
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+type Work = { canary: { ticket: string } | null };
+
+describe("per-store production ingest gate", () => {
+  it.each(["gmg", "humble"] as const)("accepts listed %s work signed with its own key on live", async (store) => {
+    expect(storeIngestEnabled(live, store)).toBe(true);
+    expect(await ingest(store, { type: "due" }, live)).toMatchObject({ status: 200, body: { canary: { ticket: expect.any(String) } } });
+  });
+
+  it("reports the open stores in health order", () => {
+    expect(enabledIngestStores(live)).toEqual(["gmg", "humble"]);
+    expect(enabledIngestStores({ ...live, INGEST_STORES: "humble" })).toEqual(["humble"]);
+  });
+
+  it.each([undefined, "", "humble", "gmgx", "off"])("refuses GMG on live when the allowlist is %j", async (list) => {
+    const bindings = { ...live, INGEST_STORES: list };
+    expect(storeIngestEnabled(bindings, "gmg")).toBe(false);
+    expect(await ingest("gmg", { type: "due" }, bindings)).toMatchObject({ status: 503, body: { error: { code: "ingest_disabled" } } });
+    expect(await env.DATA.head("ingest/outstanding-canary/gmg.json")).toBeNull();
+  });
+
+  it("refuses a listed live store without its dedicated ticket secret, even with a shared one", async () => {
+    const shared = { ...live, INGEST_TICKET_SECRET_GMG: undefined, INGEST_TICKET_SECRET: "test-shared-staging-ticket-secret" };
+    expect(storeIngestEnabled(shared, "gmg")).toBe(false);
+    expect((await ingest("gmg", { type: "due" }, shared)).status).toBe(503);
+    expect(storeIngestEnabled({ ...live, INGEST_KEY_GMG: undefined }, "gmg")).toBe(false);
+  });
+
+  it("rejects GMG requests signed with another store's key", async () => {
+    expect((await ingest("gmg", { type: "due" }, live, keys.humble)).status).toBe(401);
+  });
+
+  it("rejects a staging-issued ticket on live", async () => {
+    const issued = (await ingest("gmg", { type: "due" }, staging)).body as Work;
+    expect(issued.canary?.ticket).toEqual(expect.any(String));
+    const reply = await ingest("gmg", { type: "canary", ticket: issued.canary!.ticket, responses: {} }, live);
+    expect(reply.status).toBeGreaterThanOrEqual(400);
+    expect(reply.status).toBeLessThan(500);
+  });
+
+  it("keeps staging on its shared ticket secret without an allowlist", async () => {
+    expect(storeIngestEnabled(staging, "gmg")).toBe(true);
+    expect(enabledIngestStores(staging)).toEqual(["gmg", "humble"]);
+    expect((await ingest("humble", { type: "due" }, staging)).status).toBe(200);
+  });
+
+  it("still requires the Battle.net switch on every environment", () => {
+    const battlenet = { ...staging, INGEST_KEY_BATTLENET: "test-battlenet-key" };
+    expect(storeIngestEnabled(battlenet, "battlenet")).toBe(false);
+    expect(storeIngestEnabled({ ...battlenet, BATTLENET_INGEST: "on" }, "battlenet")).toBe(true);
+    expect(storeIngestEnabled({ ...live, INGEST_KEY_BATTLENET: "k", INGEST_TICKET_SECRET_BATTLENET: "s", INGEST_STORES: "battlenet" }, "battlenet")).toBe(true);
+  });
+});
