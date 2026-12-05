@@ -1,3 +1,4 @@
+import type { ListingSource } from "../signup-source";
 import { API_ERRORS, HISTORICAL_LOWS_UPGRADE_ANCHOR } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
@@ -127,10 +128,10 @@ function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAv
   </section>`;
 }
 
-function quickStart(): SafeHtml {
+function quickStart(listing: ListingSource | null): SafeHtml {
   return html`<h2 id="quick-start">Quick start</h2>
   <ol>
-    <li><a href="/signup">Get a free key</a> without a card. Keep it secret and make authenticated calls from your server.</li>
+    <li><a href="/signup${listing ? `?source=${listing}` : ""}">Get a free key</a> without a card. Keep it secret and make authenticated calls from your server.</li>
     <li>Set <code>GDA_KEY</code> in your shell with <code>export GDA_KEY='your key'</code>.</li>
     <li><a href="#get-v1-games-external-provider-externalid">Look up Steam app ${EXAMPLE_GAME.steamAppId}</a>, then reuse its <code>data.id</code> to fetch <a href="#get-v1-games-id-prices">cross-store prices</a>. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</li>
   </ol>
@@ -268,7 +269,12 @@ function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdk
     <p>The example walks Steam's US deals in USD with discounts of 50% or more. It keeps the filters fixed and follows <code>next</code> as <code>cursor</code> even after empty pages, until <code>next</code> is <code>null</code>. It prints the request count and request IDs. Press Ctrl+C to cancel. On an API error, it stops and reports when to try again if the response includes <code>Retry-After</code>.</p>`;
 }
 
-export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument(), sdk?: ReturnType<typeof sdkRelease>): Response {
+export function docsPage(
+  origin: string,
+  document: ReturnType<typeof openApiDocument> = openApiDocument(),
+  sdk?: ReturnType<typeof sdkRelease>,
+  listing: ListingSource | null = null,
+): Response {
   const operations = customerOperations(document);
   const groups = new Map<string, DocOperation[]>();
   for (const op of operations) {
@@ -281,7 +287,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     <p class="lead">Version ${document.info.version}. REST over HTTPS with JSON responses and NDJSON file downloads. This page uses the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>.</p>
     <p><a href="/docs/mcp">Connect an MCP client</a></p>
     ${"/v1/status" in document.paths && html`<p><a href="/status">Service status</a></p>`}
-    ${quickStart()}
+    ${quickStart(listing)}
     ${sdk && typescriptClient(origin, sdk)}
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>

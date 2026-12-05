@@ -17,7 +17,7 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
-import { WINTER_SALE_OPENING, WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
+import { LISTING_SIGNUP_SOURCES, WINTER_SALE_OPENING, WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
 import { POSTMAN_QUICKSTART_PATH } from "./site/postman";
 import { STEAM_WATCHLIST_PATH } from "./site/steam-watchlist";
 import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
@@ -149,6 +149,12 @@ const funnelProperties = {
         paidConversionRate: { ...rate, description: "Accounts with a first paid conversion divided by issued accounts. Omitted until a key is issued." },
       } } },
     },
+  },
+  listingSignups: { type: "array", description: "New-account signups tagged with a developer listing channel (`?source=` on the listing link), totalled over the 90-day window and included in the overall totals. A channel appears after its first tagged link.",
+    items: { type: "object", properties: {
+      source: { enum: [...LISTING_SIGNUP_SOURCES] }, signupAttempts: count, keysIssued: count, firstCalls: count,
+      checkoutReached: { ...count, description: "Issued accounts with at least one recorded Checkout session." }, paidPlans: count,
+    } },
   },
   quotaUpgrades: { type: "array", description: "Monthly UTC cohorts for months overlapping the 90-day report window. Each checkout is attributed to the highest threshold shown when it started. Starter subscriptions use Stripe's hosted upgrade confirmation.",
     items: { type: "object", properties: {

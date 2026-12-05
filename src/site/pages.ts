@@ -1,3 +1,4 @@
+import type { ListingSource } from "../signup-source";
 import { IGDB_URL } from "../catalog/attribution";
 import { PRICE_ALERT_LIMITS } from "../alerts/limits";
 import { PLANS, type Plan, type PlanId } from "../plans";
@@ -24,15 +25,15 @@ export interface PricingOptions {
   checkout: boolean;
 }
 
-function planCta(plan: Plan, options: PricingOptions, upgrade?: string | null): SafeHtml {
+function planCta(plan: Plan, options: PricingOptions, upgrade?: string | null, listing: ListingSource | null = null): SafeHtml {
   if (plan.id === upgrade && (upgrade === "starter" || upgrade === "pro")) {
     return options.checkout
       ? html`<a id="plan-${plan.id}" class="button" href="/dashboard?plan=${plan.id}#upgrade">Upgrade to ${plan.name}</a>`
       : html`<a id="plan-${plan.id}" class="button" href="/contact">Ask about upgrading to ${plan.name}</a>`;
   }
-  if (plan.id === "free" && options.selfServe) return html`<a class="button" href="/signup">Get a free key</a>`;
+  if (plan.id === "free" && options.selfServe) return html`<a class="button" href="/signup${listing ? `?source=${listing}` : ""}">Get a free key</a>`;
   if (!options.selfServe || !options.checkout) return html`<a class="button secondary" href="/contact">Contact us</a>`;
-  return html`<a class="button" href="/signup?plan=${plan.id}">Choose ${plan.name}</a>`;
+  return html`<a class="button" href="/signup?${listing ? `source=${listing}&` : ""}plan=${plan.id}">Choose ${plan.name}</a>`;
 }
 
 function monthlyPrice(plan: Plan, options: PricingOptions): string {
@@ -46,7 +47,7 @@ function priceAlertAllowance(plan: Plan): string {
   return `${number.format(subscriptions)} rules per key and ${number.format(deliveriesPerDay)} events per key per day`;
 }
 
-function planCards(options: PricingOptions): SafeHtml {
+function planCards(options: PricingOptions, listing: ListingSource | null = null): SafeHtml {
   return html`<div class="grid">${publicPlans().map(
     (plan) => html`<section class="card plan" aria-labelledby="plan-${plan.id}">
       <h3 id="plan-${plan.id}">${plan.name}</h3>
@@ -62,7 +63,7 @@ function planCards(options: PricingOptions): SafeHtml {
         ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}
         ${plan.purchasable && html`<li><a href="/docs#price-alerts">Price-drop webhooks</a> with ${priceAlertAllowance(plan)}</li>`}
       </ul>
-      ${planCta(plan, options)}
+      ${planCta(plan, options, undefined, listing)}
     </section>`,
   )}</div>`;
 }
@@ -134,7 +135,8 @@ function sampleMapping(origin: string): SafeHtml {
   </section>`;
 }
 
-export function landingPage(origin: string, options: PricingOptions): Response {
+export function landingPage(origin: string, options: PricingOptions, listing: ListingSource | null = null): Response {
+  const tag = listing ? `?source=${listing}` : "";
   return page(
     {
       title: "Game Data API: official-store prices, ranks and cross-store IDs",
@@ -144,8 +146,8 @@ export function landingPage(origin: string, options: PricingOptions): Response {
     html`<h1>Game prices, ranks and store IDs in one API</h1>
     <p class="lead">Current prices and price history read from each store's own public pages, our Global popularity ranks and trend scores, and one ID that maps a game across Steam, GOG, Epic and more. JSON over HTTPS with a single API key.</p>
     <div class="actions">
-      ${options.selfServe ? html`<a class="button" href="/signup">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
-      <a class="button secondary" href="/docs">Read the docs</a>
+      ${options.selfServe ? html`<a class="button" href="/signup${tag}">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
+      <a class="button secondary" href="/docs${tag}">Read the docs</a>
     </div>
     <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a></p>
 
@@ -161,7 +163,7 @@ export function landingPage(origin: string, options: PricingOptions): Response {
     ${sampleMapping(origin)}
 
     <h2 id="pricing">Pricing</h2>
-    ${planCards(options)}
+    ${planCards(options, listing)}
     <p class="muted">Data requests count against your key's per-minute limit and your account's monthly quota. Check both with <code>GET /v1/usage</code>, which is free and uses the separate account management limit.</p>`,
   );
 }
