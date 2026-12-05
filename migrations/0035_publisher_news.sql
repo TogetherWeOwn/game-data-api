@@ -1,4 +1,5 @@
 ALTER TABLE steam_news_items ADD COLUMN title_hash TEXT CHECK (length(title_hash) = 64);
+CREATE INDEX steam_news_missing_title_hash ON steam_news_items(appid, event_id) WHERE title_hash IS NULL;
 ALTER TABLE steam_news_tombstones ADD COLUMN game_id TEXT;
 ALTER TABLE steam_news_tombstones ADD COLUMN published_at INTEGER;
 ALTER TABLE steam_news_tombstones ADD COLUMN title_hash TEXT CHECK (length(title_hash) = 64);

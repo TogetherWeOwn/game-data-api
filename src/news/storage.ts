@@ -5,6 +5,25 @@ import type { FeedItem, Rights } from "./steam";
 
 export const SLOT_MS = 5 * 60_000;
 export const DAY_MS = 86_400_000;
+const RELEASE_HASH_BATCH = 500;
+
+/** Finish upgrading releases saved before publisher matching was available. */
+export async function backfillSteamReleaseHashes(db: D1Database): Promise<boolean> {
+  const primary = db.withSession("first-primary");
+  const { results } = await primary.prepare(`SELECT appid, event_id, title_key FROM steam_news_items
+    WHERE title_hash IS NULL ORDER BY appid, event_id LIMIT ?`)
+    .bind(RELEASE_HASH_BATCH).all<{ appid: number; event_id: string; title_key: string }>();
+  if (!results.length) return true;
+
+  const hashes = await Promise.all(results.map(async row => ({ ...row, hash: await releaseTitleHash(row.title_key) })));
+  await primary.prepare(`UPDATE steam_news_items AS item SET title_hash = digest.value ->> '$.hash'
+    FROM json_each(?) AS digest
+    WHERE (item.appid, item.event_id, item.title_key) =
+      (digest.value ->> '$.appid', digest.value ->> '$.event_id', digest.value ->> '$.title_key')
+      AND item.title_hash IS NULL`).bind(JSON.stringify(hashes)).run();
+
+  return await primary.prepare("SELECT 1 FROM steam_news_items WHERE title_hash IS NULL LIMIT 1").first() === null;
+}
 
 export interface Source {
   appid: number;

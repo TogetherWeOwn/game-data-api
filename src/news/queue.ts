@@ -5,7 +5,7 @@ import { pollSteam } from "./ingest";
 import { publisherSourceIds } from "./publisher-sources";
 import { pollPublisherNews } from "./publisher-store";
 import { validApp } from "./steam";
-import { DAY_MS, SLOT_MS } from "./storage";
+import { backfillSteamReleaseHashes, DAY_MS, SLOT_MS } from "./storage";
 
 export const NEWS_CRON = "*/5 * * * *";
 const MESSAGE = "steam.news";
@@ -104,6 +104,15 @@ export async function handleNewsQueue(batch: MessageBatch<unknown>, env: WorkerE
       if (env.PUBLISHER_NEWS !== "canary" || typeof slot !== "number" || !Number.isSafeInteger(slot) ||
           slot % HOUR_MS !== 0 || slot > Date.now() || slot <= Date.now() - 2 * SLOT_MS) {
         message.ack();
+        continue;
+      }
+      try {
+        if (!await backfillSteamReleaseHashes(env.DB)) {
+          message.ack();
+          continue;
+        }
+      } catch {
+        message.retry({ delaySeconds: 125 });
         continue;
       }
       let failed = false;
