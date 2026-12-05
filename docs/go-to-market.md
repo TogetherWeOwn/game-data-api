@@ -20,9 +20,19 @@ Links used below (production):
 
 Send developers to `/steam-winter-sale` for the December 17, 2026 to January 4, 2027 event. The guide links to Free signup and Starter historical lows. Its sample is a dated US storefront observation for Steam app 1245620, in USD minor units. [Production landing page](https://game-data-api-production.5150.workers.dev/steam-winter-sale) · [Steamworks dates](https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale) · [Official sample JSON](https://store.steampowered.com/api/appdetails?appids=1245620&cc=us&filters=price_overview)
 
-Use the existing Cloudflare Web Analytics site for `game-data-api-production.5150.workers.dev`. Filter `rumPageloadEventsAdaptiveGroups` by exact `requestHost`, `requestPath` `/steam-winter-sale`, and UTC start and end. Record measured page loads and label empty results as no reported observations. Prelaunch, the December 4 UTC query returned no page-load rows for the campaign, home, pricing or docs paths. This establishes the prelaunch readout and leaves the campaign without a traffic denominator until visits are observed.
+Run the production readout with the existing Cloudflare Analytics Read and Game Data API operator credentials. Pass one or more completed UTC days.
 
-Read `GET /v1/admin/funnel` for accepted signup-link attempts, keys issued, first successful data calls and paid plans by UTC signup day. At the December 5 01:15 UTC baseline, all four counters were zero for December 4 and for the partial December 5 cohort. After launch, report the rollout day separately, then use full UTC days and compare cohorts at the same age. These counters cover sitewide signups. Campaign-specific visit-to-signup conversion is unavailable from the aggregate data. [Cohort definitions](./operator-scorecard.md)
+```sh
+node --env-file=/home/ubuntu/secure-drop/cf-game-data-api-production-analytics-ro.env \
+  --env-file=/home/ubuntu/t3-handoff/secrets/game-data-api/admin-production.env \
+  scripts/read-winter-sale-visits.mjs 2026-12-17 2026-12-18
+```
+
+The readout pairs the Cloudflare Web Analytics page-load count for the exact production host and `/steam-winter-sale` with the `steam-winter-sale-2026` accepted signup-link attempts from `GET /v1/admin/funnel`. It reports attempts per 100 measured page loads for the same UTC day when the page-load count is positive and signup tracking covers the day. Repeat loads and accepted retries can each contribute more than once. [Cloudflare metric definitions](https://developers.cloudflare.com/web-analytics/data-metrics/high-level-metrics/) · [Signup cohort definitions](./operator-scorecard.md)
+
+An empty Cloudflare result means no reported observations. A returned zero is a measured zero. A missing day in a valid tagged funnel means zero accepted tagged attempts within the retention window. Signup attribution started partway through December 5, so December 6 is the first fully tracked day. A failed provider read produces an unavailable value and a nonzero exit status.
+
+The December 17 report includes page loads from the 18:00 UTC opening through midnight. The signup count covers the whole UTC day, including pre-opening hours, so the opening-hours row contains page loads only. December 18 is the first complete UTC day of the sale.
 
 ## Ready-to-paste text
 
