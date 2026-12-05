@@ -2,7 +2,7 @@ import { API_ERRORS, apiErrorDoc, HISTORICAL_LOWS_DENIAL, SALE_CALENDAR_DENIAL, 
 import { ATTRIBUTION, BOARDS, MARKETS, PLATFORM, boardLookupUrl } from "./age-ratings/boards";
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model";
-import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
+import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN, STEAM_WINTER_SALE_2026 } from "./public-api";
 import { PLANS, publicPlans } from "./plans";
 import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
 import { REQUIREMENTS_PATH } from "./requirements/route";
@@ -28,9 +28,7 @@ const historicalCurrency = {
   currency: "USD", exponent: 2, allTime: { ...historicalLow, finalMinor: 2999, observedAt: "2025-11-28T12:00:00.000Z" }, days90: historicalLow,
 };
 const historicalStore = { ...lowStore, ...historicalCurrency, saleEvent: null };
-const winterSaleWithoutLow = {
-  id: "steam-winter-2026", startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", low: null,
-};
+const winterSaleWithoutLow = { ...STEAM_WINTER_SALE_2026, low: null };
 const paidLows: ErrorExample = ["entitlement_required", HISTORICAL_LOWS_DENIAL.message, HISTORICAL_LOWS_DENIAL.help];
 const unknownSale: ErrorExample = ["sale_event_not_found", "No started sale event matches that ID"];
 const priceAge = { fetched_at: at, checked_ago_seconds: 900 };
@@ -137,8 +135,7 @@ const examples: Record<string, Example> = {
   [`GET ${SALE_CALENDAR_PATH}`]: {
     operationId: "listSaleCalendar", params: { region, store }, response: {
       data: [{
-        id: "steam-winter-2026", name: "Steam Winter Sale 2026", store, storeName: "Steam", region: null,
-        startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", state: "upcoming",
+        ...STEAM_WINTER_SALE_2026, name: "Steam Winter Sale 2026", store, storeName: "Steam", region: null, state: "upcoming",
         source: { name: "Steamworks", url: "https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale" },
       }],
       truncated: false,

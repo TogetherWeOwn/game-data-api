@@ -1,6 +1,7 @@
 import { PLANS } from "../plans";
 import { WINTER_SALE_SIGNUP_SOURCE } from "../signup-source";
 import { html, page } from "./html";
+import { POSTMAN_QUICKSTART_PATH } from "./postman";
 
 export const WINTER_SALE_PATH = "/steam-winter-sale";
 
@@ -24,6 +25,7 @@ export function winterSalePage(origin: string, { selfServe, checkout, live }: { 
       ${selfServe && checkout && html`<a class="button secondary" href="/signup?plan=starter&source=${WINTER_SALE_SIGNUP_SOURCE}">Choose Starter</a>`}
       <a class="button secondary" href="#sale-lows">Jump to Starter sale lows</a>
     </div>
+    <p><a href="${POSTMAN_QUICKSTART_PATH}" download>Download the Steam Sale Postman collection</a>. Import it in Postman and set <code>apiKey</code> locally.</p>
     ${!selfServe && html`<p>Contact us for a Free key while self-serve signup is closed.</p>`}
 
     <h2>Check one Steam price on Free</h2>

@@ -5,6 +5,7 @@ import type { OpenApiOperation } from "../openapi-examples";
 import { PLANS } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
 import { html, igdbGameLink, page, type SafeHtml } from "./html";
+import { POSTMAN_QUICKSTART_PATH } from "./postman";
 import { PRICE_ALERT_INBOX_SCHEMA, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { requestExamples } from "./request-examples";
@@ -134,6 +135,7 @@ function quickStart(): SafeHtml {
   </ol>
   <p><a href="/docs/coverage">Check catalog and price coverage for your own products</a> on the Free plan.</p>
   <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a> with a one-request Free price check and the Starter sale-lows workflow.</p>
+  <p><a href="${POSTMAN_QUICKSTART_PATH}" download>Download the Steam Sale Postman collection</a>. Import it in Postman and set <code>apiKey</code> locally to try the Free current price or Starter sale lows.</p>
   <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam lows in the US and Great Britain</a> before and during the Winter Sale.</p>
   <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
