@@ -7,6 +7,7 @@ import { qualifyPublisherPublication, resolvePublisherGame } from "../src/news/p
 import { PUBLISHER_SOURCES, publisherSourceForFeed, type PublisherSourceId } from "../src/news/publisher-sources";
 import { pollPublisherNews } from "../src/news/publisher-store";
 import { readPublisherNewsItem, readSteamNewsItem } from "../src/news/projection";
+import { readGameNews } from "../src/news/read";
 import { OFFICIAL_FEED, rssUrl, type Fetch } from "../src/news/steam";
 import { SLOT_MS } from "../src/news/storage";
 import { admin, call, migrate } from "./helpers";
@@ -49,7 +50,7 @@ function rss(source: PublisherSourceId, items = item(source), extra = "") {
     ${extra}${items}</channel></rss>`;
 }
 
-const clear = { gameId: "g-publisher", tombstoned: false, steamReleases: [], feedRights: "clear", articleRights: "clear" } as const;
+const clear = { gameId: "g-publisher", tombstoned: false, feedRights: "clear", articleRights: "clear" } as const;
 const allSources = Object.keys(cases) as PublisherSourceId[];
 
 for (const source of allSources) {
@@ -100,16 +101,11 @@ for (const source of allSources) {
       expect(digest).not.toHaveBeenCalled();
     });
 
-    it("short-circuits takedowns, eligible Steam aliases and reserved bodies", async () => {
+    it("short-circuits takedowns and reserved bodies", async () => {
       const post = parsePublisherFeed(source, rss(source))!.items[0];
       const unreadable = { ...post, body: vi.fn(() => { throw new Error("body accessed"); }) };
       const digest = vi.fn(async () => "a".repeat(64));
-      const release = { gameId: clear.gameId, eventId: "42", titleKey: titleKey(post.title), publishedAt: date, version: "2.4" };
       expect(await qualifyPublisherPublication(unreadable, { ...clear, tombstoned: true }, digest)).toEqual({ status: "removed" });
-      expect(await qualifyPublisherPublication(post, { ...clear, steamReleases: [release] }, digest))
-        .toEqual({ status: "duplicate", eventId: "42", rights: "clear" });
-      expect(await qualifyPublisherPublication(post, { ...clear, steamReleases: [release, { ...release, eventId: "43" }] }, digest))
-        .toEqual({ status: "held" });
       expect(await qualifyPublisherPublication(unreadable, { ...clear, feedRights: "reserved" }, digest)).toMatchObject({ status: "accepted",
         publication: { title: post.title, content: { rights: "reserved", bodyHash: null, summary: null, change: null } },
       });
@@ -272,7 +268,7 @@ it("coalesces a later Steam match and preserves both URL tombstones across repla
   expect(await readSteamNewsItem(env.DB, 123, "42")).toEqual({ source_url: steamUrl });
 });
 
-it.each([true, false])("holds a timestamp-offset release through Steam takedown and replay (publisher first = %s)", async publisherFirst => {
+it.each([true, false])("holds a timestamp-offset release through takedowns and replay (publisher first = %s)", async publisherFirst => {
   const source = "arenanet";
   const game = "g-arena-news";
   await seedGame(source, game);
@@ -297,11 +293,89 @@ it.each([true, false])("holds a timestamp-offset release through Steam takedown 
   expect(await poll()).toBe("ok");
   expect(await readPublisherNewsItem(env.DB, source, url)).toBeNull();
   expect(await readSteamNewsItem(env.DB, 1284210, event)).toMatchObject({ title });
+  const path = "/v1/admin/news/publisher-takedowns";
+  const id = `offset-${event}`;
+  expect((await admin(path, "POST", { id, assigned_to: "support", received_at: date, source_url: url })).status).toBe(201);
+  expect((await admin(`${path}/${id}/complete`, "POST", { completed_by: "support", verification_ref: "verified" })).status).toBe(200);
+  expect(await env.DB.prepare("SELECT visible, title_hash FROM publisher_news_tombstones WHERE source_url = ?").bind(url).first())
+    .toEqual({ visible: Number(publisherFirst), title_hash: await releaseTitleHash(titleKey(title)) });
+  const page = await readGameNews(env.DB, { id: game, limit: 10, kind: null, cursor: null }, time);
+  expect(page?.data.filter(post => post.source_url === url)).toEqual(publisherFirst ? [{ source_url: url }] : []);
+  expect(await readSteamNewsItem(env.DB, 1284210, event)).toMatchObject({ title });
   await env.DB.prepare("INSERT INTO steam_news_tombstones (appid,event_id,source_url) VALUES (1284210,?,?)").bind(event, steamUrl).run();
   time += 60 * 60_000;
   expect(await poll()).toBe("ok");
-  expect(await readPublisherNewsItem(env.DB, source, url)).toBeNull();
+  expect(await readPublisherNewsItem(env.DB, source, url)).toEqual({ source_url: url });
   expect(await readSteamNewsItem(env.DB, 1284210, event)).toEqual({ source_url: steamUrl });
+});
+
+it("holds an offset version match to a removed Steam post with a different title", async () => {
+  const source = "arenanet";
+  const game = "g-arena-news";
+  const steamUrl = "https://store.steampowered.com/news/app/1284210/view/49";
+  const publisherUrl = "https://www.guildwars2.com/en/news/version-match-2-4/";
+  const title = "Release notes for version 2.4";
+  await seedGame(source, game);
+  await env.DB.prepare("DELETE FROM publisher_news_sources WHERE source = ?").bind(source).run();
+  await env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,natural,title,title_key,
+    title_hash,source_url,kind,facts_kind,version,api_patch,rights) VALUES (1284210,'49',?,?,?,0,?,?,?,?,'patch','patch','2.4',0,'clear')`)
+    .bind(game, date + 30_000, now, title, titleKey(title), await releaseTitleHash(titleKey(title)), steamUrl).run();
+  await env.DB.prepare("INSERT INTO steam_news_tombstones (appid,event_id,source_url) VALUES (1284210,'49',?)").bind(steamUrl).run();
+  expect(await pollPublisherNews(env.DB, source, {
+    fetch: async () => new Response(rss(source, item(source, { url: publisherUrl })), {
+      headers: { "content-type": "application/rss+xml" },
+    }),
+    now: () => now,
+  })).toBe("ok");
+  expect(await env.DB.prepare("SELECT appid, visible FROM publisher_news_steam_matches WHERE source_url = ?")
+    .bind(publisherUrl).first()).toEqual({ appid: null, visible: 0 });
+  expect(await readPublisherNewsItem(env.DB, source, publisherUrl)).toBeNull();
+});
+
+it.each([true, false])("holds ambiguous exact Steam matches (publisher first = %s)", async publisherFirst => {
+  const source = "arenanet";
+  const game = "g-arena-news";
+  const event = publisherFirst ? "50" : "51";
+  const publisherUrl = `https://www.guildwars2.com/en/news/ambiguous-patch-${event}/`;
+  const title = `Guild Wars 2 patch 2.${event} fixes balance`;
+  const key = titleKey(title);
+  const digest = await releaseTitleHash(key);
+  const apps = [1284210, 1284211];
+  await seedGame(source, game);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM publisher_news_sources WHERE source = ?").bind(source),
+    env.DB.prepare(`INSERT INTO games (id,slug,display_name,search_name,display_source,merged_into)
+      VALUES ('g-legacy-news','legacy-news','Legacy edition','legacy edition','steam',?)
+      ON CONFLICT(id) DO NOTHING`).bind(game),
+  ]);
+  const steam = apps.map((app, index) => env.DB.prepare(`INSERT INTO steam_news_items
+    (appid,event_id,game_id,published_at,first_seen_at,natural,title,title_key,title_hash,source_url,kind,facts_kind,api_patch,rights)
+    VALUES (?,?,?,?,?,0,?,?,?,?,'patch','patch',0,'clear')`)
+    .bind(app, event, index === 0 ? game : "g-legacy-news", date, now, title, key, digest,
+      `https://store.steampowered.com/news/app/${app}/view/${event}`));
+  const poll = () => pollPublisherNews(env.DB, source, {
+    fetch: async () => new Response(rss(source, item(source, { url: publisherUrl, title })), {
+      headers: { "content-type": "application/rss+xml" },
+    }),
+    now: () => now,
+  });
+  if (publisherFirst) {
+    expect(await poll()).toBe("ok");
+    await steam[0].run();
+    expect(await env.DB.prepare("SELECT appid FROM publisher_news_steam_matches WHERE source_url = ?")
+      .bind(publisherUrl).first()).toEqual({ appid: apps[0] });
+    await steam[1].run();
+  } else {
+    await env.DB.batch(steam);
+    expect(await poll()).toBe("ok");
+  }
+  expect(await env.DB.prepare("SELECT appid, event_id, visible FROM publisher_news_steam_matches WHERE source_url = ?")
+    .bind(publisherUrl).first()).toEqual({ appid: null, event_id: null, visible: Number(publisherFirst) });
+  const path = "/v1/admin/news/publisher-takedowns";
+  const id = `ambiguous-${publisherFirst}`;
+  expect((await admin(path, "POST", { id, assigned_to: "support", received_at: date, source_url: publisherUrl })).status).toBe(201);
+  expect((await admin(`${path}/${id}/complete`, "POST", { completed_by: "support", verification_ref: "verified" })).status).toBe(200);
+  for (const app of apps) expect(await readSteamNewsItem(env.DB, app, event)).toMatchObject({ title });
 });
 
 it.each(["steam", "publisher"] as const)("blocks a first-seen copy after a %s takedown", async removedFirst => {
