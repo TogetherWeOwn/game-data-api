@@ -249,4 +249,4 @@ BEGIN
     ON CONFLICT(source, source_url) DO NOTHING;
 END;
 
-INSERT INTO schema_version (version) VALUES (34);
+INSERT INTO schema_version (version) VALUES (35);

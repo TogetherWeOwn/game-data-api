@@ -78,5 +78,8 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     expect(wall_ms).toBeLessThanOrEqual(summary.wall_ms);
   }
   expect(summary.jobs.find(({ name }: { name: string }) => name === "global").wall_ms).toBeGreaterThanOrEqual(90);
+  expect(summary.jobs.find(({ name }: { name: string }) => name === "mapping_status")).toMatchObject({
+    d1_rows_read: expect.any(Number), r2_heads: 1, r2_puts: 1,
+  });
   expect(JSON.stringify(summary)).not.toContain("prune failed");
 });

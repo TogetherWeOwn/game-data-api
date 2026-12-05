@@ -67,6 +67,7 @@ import { isPlanId, PLANS, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
+import { SALE_CALENDAR_PATH, saleCalendar } from "./prices/sale-calendar";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
@@ -652,8 +653,9 @@ export const routes: Route[] = [
     auth: "public",
     handler: (c) => handleIngest(c.request, c.env, c.params.store, Date.now, undefined, c.requestId),
   },
-  // Prices. The operator status route comes before /v1/prices/:store so "status" is never a store.
+  // Prices. Literal paths come before /v1/prices/:store.
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
+  { method: "GET", pattern: SALE_CALENDAR_PATH, auth: "key", replicaRead: true, entitlement: "historical_lows", handler: saleCalendar },
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", replicaRead: true, handler: priceHandlers.list },
   { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", replicaRead: true, handler: priceHandlers.product },
   { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", replicaRead: true, handler: priceHandlers.history },

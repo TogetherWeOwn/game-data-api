@@ -75,4 +75,4 @@ CREATE TABLE steam_news_controls (
   value INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 
-INSERT INTO schema_version (version) VALUES (32);
+INSERT INTO schema_version (version) VALUES (33);
