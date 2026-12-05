@@ -256,7 +256,9 @@ const examples: Record<string, Example> = {
   },
   "GET /v1/games/{id}/platforms": {
     operationId: "getGamePlatforms", params: { id }, errors: [badGame, noGame],
-    response: { data: { game_id: id, platforms: [{
+    response: { data: { game_id: id, stores: [{
+      store: "steam", product_id: "1091500", source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/" },
+    }], platforms: [{
       product: { store: "steam", namespace: "app", id: "1091500" },
       platform: "windows", source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/" },
     }] } },
@@ -268,8 +270,18 @@ const examples: Record<string, Example> = {
       product: { store: "steam", namespace: "app", id: "1091500" }, market: "us", platform: "windows",
       status: "available", checked_at: "2026-12-04T23:19:00.000Z",
       source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" },
+      purchase: { status: "available", last_observed_at: "2026-12-05T00:07:00.000Z",
+        source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" } },
       release: { date: "2020-12-09", source: { kind: "store", name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" } },
     }] } },
+  },
+  "POST /v1/games/availability": {
+    operationId: "batchGameAvailability", body: { ids: [id], market: region },
+    errors: [["invalid_region", "market must be one supported store region"], ["ids_required", "ids must be an array of catalog game IDs"],
+      badJson, tooLarge, ["entitlement_required", "This route needs the 'regional_availability' entitlement on your plan", "/docs#data"]],
+    response: { market: region, items: [{ id, game_id: id, availability: [{
+      store, product_id: productId, status: "available", last_observed_at: at, source: { name: "Steam", url: `${storeUrl}?cc=${region}` },
+    }] }] },
   },
   "GET /v1/games/{id}/prices": { operationId: "getGamePrices", params: { id, region }, response: { data: { ...gamePrices, region } }, errors: [badGame, noGame] },
   "GET /v1/games/{id}/prices/lows": {

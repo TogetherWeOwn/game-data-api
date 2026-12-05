@@ -58,6 +58,7 @@ def verify_steam_date_evidence(query, api, starter):
             "product": {"store": "steam", "namespace": "app", "id": app},
             "market": market, "platform": "windows", "status": "unknown", "checked_at": row["checked_at"],
             "source": source, "release": {"date": row["release_date"], "source": {"kind": "store", **source}},
+            "purchase": {"status": "unknown", "last_observed_at": row["checked_at"], "source": source},
         })
 
     for app, game_id in game_ids.items():
@@ -88,14 +89,14 @@ def main(key, url):
         if statement.strip():
             query(statement.strip())
 
-    def api(path, token=None, expected=200, account=None):
+    def api(path, token=None, expected=200, body=None):
         headers = {"User-Agent": SMOKE_USER_AGENT, "Content-Type": "application/json"}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         conn = HTTPSConnection(match[1], timeout=15)
         try:
-            conn.request("GET" if account is None else "POST", path,
-                         None if account is None else json.dumps(account), headers)
+            conn.request("GET" if body is None else "POST", path,
+                         None if body is None else json.dumps(body), headers)
             response = conn.getresponse()
             require(response.status == expected, f"{path}: HTTP {response.status}, expected {expected}")
             return json.load(response)
@@ -121,7 +122,7 @@ def main(key, url):
             "Expected all four release states")
     require(rows["steam", "us", "windows"]["status"] == "available", "Missing confirmed Steam purchase")
     require(rows["steam", "ca", "windows"]["status"] == "delisted", "Missing official delisting")
-    require(rows["steam", "de", "windows"]["status"] == "unknown", "Missing price must be unknown")
+    require(rows["steam", "de", "windows"]["status"] == "unknown", "Missing price must leave release state unknown")
     require(rows["xbox", "us", "xbox-series"]["status"] == "available", "Missing platform-specific Xbox evidence")
     require(rows["steam", "jp", "macos"]["release"]["date"] == "2099-10-31", "Date-only precision changed")
     release = rows["steam", "us", "macos"]["release"]
@@ -129,12 +130,20 @@ def main(key, url):
         "kind": "publisher_announcement", "name": "CD PROJEKT RED",
         "url": "https://steamcommunity.com/games/409810001/announcements/detail/1805431065307946",
     }}, "Publisher facts or offset changed")
-    require(all(set(row) == {"product", "market", "platform", "status", "checked_at", "source", "release"}
+    require(all(set(row) == {"product", "market", "platform", "status", "checked_at", "source", "release", "purchase"}
                 for row in rows.values()), "Release views contain extra output fields")
+    require(rows["steam", "ca", "windows"]["purchase"]["status"] == "not_sold", "Missing delisted purchase state")
+    require(rows["steam", "jp", "windows"]["purchase"]["status"] == "unknown", "Stale price must be unknown")
     require(not re.search(r"IGDB-only|1234567890|[Pp]ress|co123|sc123|raw/", json.dumps(data)),
             "Non-store source material appeared in the paid projection")
     unknown = api(f"/v1/games/{UNMAPPED_ID}/availability?store=steam&market=us&platform=windows", paid)["data"]
     require(unknown["coverage"] == "unknown" and unknown["availability"] == [], "Unmapped coverage must stay unknown")
+    batch = "/v1/games/availability"
+    request = {"ids": [GAME_ID, UNMAPPED_ID], "market": "de"}
+    api(batch, free, 403, request)
+    observed, absent = api(batch, paid, 200, request)["items"]
+    require(observed["availability"][0]["status"] == "not_sold" and absent["availability"] == [],
+            "Batch availability must distinguish store negatives from missing observations")
     print("Release availability passed on workers.dev: Free and Starter projections, four states, regional dates, source links.")
     verify_steam_date_evidence(query, api, paid)
 

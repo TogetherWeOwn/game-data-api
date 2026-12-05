@@ -1,8 +1,10 @@
 import { igdbAttribution } from "../catalog/attribution";
+import { isGameId } from "../catalog/model";
 import type { D1Reader } from "../env";
+import { HttpError } from "../http";
 import { adapterFor } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
-import { currentPricesRead, type ProductPrice } from "../prices/read";
+import { BATCH_IDS_MAX, currentPricesRead, type ProductPrice } from "../prices/read";
 import { storeName } from "./stores";
 
 export interface Listing {
@@ -198,6 +200,31 @@ export async function resolveGames(db: D1Reader, ids: readonly string[]): Promis
     if (id !== undefined) games.set(requested, byId.get(id)!);
   }
   return games;
+}
+
+export function readBatchGameIds(ids: unknown): string[] {
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
+    throw new HttpError(400, "ids_required", "ids must be an array of catalog game IDs");
+  }
+  const requested = [...new Set(ids.map((id: string) => id.trim().toLowerCase()))];
+  if (requested.length === 0) throw new HttpError(400, "ids_required", "ids must list at least one game ID");
+  if (requested.length > BATCH_IDS_MAX) {
+    throw new HttpError(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct game IDs`);
+  }
+  return requested;
+}
+
+/** Aliases share a read. Each alias repeats its game's offers in the response budget. */
+export async function resolveGameBatch(db: D1Reader, requested: string[], region: string) {
+  const valid = requested.filter(isGameId);
+  const games = valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(db, valid);
+  const unique = [...new Map([...games.values()].map((game) => [game.id, game])).values()];
+  const offerCount = [...games.values()].reduce((sum, game) => sum + game.listings.filter(({ store }) =>
+    adapterFor(store)?.regions.some((candidate) => candidate.code === region) === true).length, 0);
+  if (offerCount > 3_000) {
+    throw new HttpError(400, "too_many_offers", `These games have more than 3000 store offers in ${region}; split the lookup`);
+  }
+  return { games, unique };
 }
 
 const statusRank = (status: string) => (status === "priced" ? 0 : 1);

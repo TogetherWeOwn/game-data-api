@@ -12,8 +12,12 @@ INSERT INTO games (id, slug, display_name, search_name, display_source, merged_i
 INSERT INTO game_external_ids (provider, external_id, game_id) VALUES
   ('steam', '409810001', 'b8a60000-1000-4000-8000-000000000003'),
   ('xbox', 'ABC123456789', 'b8a60000-1000-4000-8000-000000000001'),
+  ('gog', '999901', 'b8a60000-1000-4000-8000-000000000001'),
   ('igdb', '9999', 'b8a60000-1000-4000-8000-000000000002'),
   ('steam', '409810002', 'b8a60000-1000-4000-8000-000000000004');
+
+INSERT INTO store_product_slug (store, product_id, slug, observed_at)
+VALUES ('gog', '999901', 'availability_fixture', unixepoch() * 1000);
 
 WITH fixture(store, namespace, product_id, market, platform, observation, age, release_date, release_time, gid) AS (
   VALUES
@@ -41,10 +45,21 @@ WITH fixture(store, product_id, region, amount, age, route, sellable) AS (
     ('steam', '409810001', 'br', 500, 0, 'affiliate_feed', 1),
     ('steam', '409810001', 'gb', 500, 0, 'store_api', 1),
     ('steam', '409810003', 'us', 500, 0, 'store_api', 1),
-    ('xbox', 'ABC123456789', 'us', 700, 0, 'store_api', 1)
+    ('xbox', 'ABC123456789', 'us', 700, 0, 'store_api', 1),
+    ('gog', '999901', 'us', 700, 0, 'store_api', 1),
+    ('steam', '409810001', 'jp', 500, 300000, 'store_api', 1)
 )
 INSERT INTO price_current
   (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent, state_key, changed_at,
     source_route, fetch_step, api_sellable, source_ref, first_seen_at)
 SELECT store, product_id, region, 'priced', 'USD', amount, amount, 0, 'fixture', (unixepoch() - age) * 1000,
   route, 'direct', sellable, 'raw/publisher-body-and-press-media', (unixepoch() - age) * 1000 FROM fixture;
+
+INSERT INTO price_current
+  (store, product_id, region, status, state_key, changed_at, source_route, fetch_step, api_sellable,
+    source_ref, first_seen_at)
+VALUES
+  ('steam', '409810001', 'de', 'unavailable', 'fixture', unixepoch() * 1000, 'store_api', 'direct', 1,
+    'fixture', unixepoch() * 1000),
+  ('xbox', 'ABC123456789', 'gb', 'unavailable', 'fixture', unixepoch() * 1000, 'store_api', 'direct', 1,
+    'fixture', unixepoch() * 1000);
