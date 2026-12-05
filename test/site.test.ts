@@ -1,4 +1,4 @@
-import { createExecutionContext } from "cloudflare:test";
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { version as clientVersion } from "../packages/client/package.json";
@@ -101,6 +101,54 @@ describe("public site pages", () => {
       expect(response.status).toBe(404);
       expect(response.headers.get("Cache-Control")).not.toContain("immutable");
     }
+  });
+
+  it("reuses warm SDK files byte for byte and keeps revisions and filenames separate", async () => {
+    const revision = "01".repeat(32);
+    const next = "02".repeat(32);
+    const filename = `togetherweown-game-data-client-${clientVersion}.tgz`;
+    const fixtures = new Map([
+      [`/sdk/${revision}/${filename}`, Uint8Array.of(0x1f, 0x8b, 0x00, 0xff)],
+      [`/sdk/${revision}/openapi.json`, new TextEncoder().encode('{"openapi":"3.1.0"}')],
+      [`/sdk/${revision}/SHA256SUMS`, new TextEncoder().encode("first checksums\n")],
+      [`/sdk/${next}/${filename}`, Uint8Array.of(0x1f, 0x8b, 0x00, 0xfe)],
+    ]);
+    for (const [path, bytes] of fixtures) await env.DATA.put(path.slice(1), bytes);
+
+    const gets: string[] = [];
+    const data = { get(key: string) { gets.push(key); return env.DATA.get(key); } } as R2Bucket;
+    const download = async (path: string, headers?: HeadersInit) => {
+      const ctx = createExecutionContext();
+      const response = await worker.fetch(new Request(`${origin}${path}`, { headers }), { ...env, DATA: data }, ctx);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      await waitOnExecutionContext(ctx);
+      return { bytes, response };
+    };
+
+    for (const [path, bytes] of fixtures) {
+      const cold = await download(path);
+      const warm = await download(`${path}?source=test`, {
+        Range: "bytes=0-0", "If-None-Match": "*", Authorization: "Bearer ignored",
+      });
+      expect(cold.response.status).toBe(200);
+      expect(warm.response.status).toBe(200);
+      expect(cold.bytes).toEqual(bytes);
+      expect(warm.bytes).toEqual(bytes);
+      expect(warm.response.headers.get("X-Request-Id")).not.toBe(cold.response.headers.get("X-Request-Id"));
+      const artifactHeaders = (response: Response) => [...response.headers].filter(([name]) => name !== "x-request-id");
+      expect(artifactHeaders(warm.response)).toEqual(artifactHeaders(cold.response));
+    }
+    expect(gets).toEqual([...fixtures.keys()].map((path) => path.slice(1)));
+
+    const publishedLater = `/sdk/${next}/SHA256SUMS`;
+    const missing = await download(publishedLater);
+    expect(missing.response.status).toBe(404);
+    expect(missing.response.headers.get("Cache-Control")).not.toContain("immutable");
+    await env.DATA.put(publishedLater.slice(1), "next checksums\n");
+    const published = await download(publishedLater);
+    expect(published.response.status).toBe(200);
+    expect(new TextDecoder().decode(published.bytes)).toBe("next checksums\n");
+    expect(gets.slice(-2)).toEqual([publishedLater.slice(1), publishedLater.slice(1)]);
   });
 
   it("links the example game to IGDB and sells only our own data", async () => {
