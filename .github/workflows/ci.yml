@@ -8,8 +8,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A unique group for non-PR runs keeps main deploys independent of PR cancellation.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/pr-changes.yml
+
   verify:
+    needs: changes
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' ||
+      (needs.changes.result == 'success' && (needs.changes.outputs.worker == 'true' ||
+      needs.changes.outputs.sdk == 'true' || needs.changes.outputs.migrations == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -22,9 +36,18 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+        if: github.event_name != 'pull_request' || needs.changes.outputs.worker == 'true'
       - run: npm run lint
       - run: npm test
+        if: github.event_name != 'pull_request'
+      - name: Test the SDK
+        if: github.event_name == 'pull_request' && needs.changes.outputs.sdk == 'true'
+        run: npm run test:client
+      - name: Test the Worker with coverage
+        if: github.event_name == 'pull_request' && needs.changes.outputs.worker == 'true'
+        run: npx --no-install vitest run --coverage
       - name: Pack and verify the downloadable SDK
+        if: github.event_name != 'pull_request' || needs.changes.outputs.sdk == 'true'
         run: |
           bash scripts/package-sdk.sh "$RUNNER_TEMP/sdk"
           node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk"
@@ -36,10 +59,39 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - name: Apply migrations in local D1
+        if: github.event_name != 'pull_request' || needs.changes.outputs.migrations == 'true'
         run: npm run db:migrate:local -- --persist-to "$RUNNER_TEMP/game-data-api-d1"
 
+  ci-ok:
+    if: always() && github.event_name == 'pull_request'
+    needs: [changes, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Check PR verification results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          VERIFY: ${{ needs.verify.result }}
+          WORKER: ${{ needs.changes.outputs.worker }}
+          SDK: ${{ needs.changes.outputs.sdk }}
+          MIGRATIONS: ${{ needs.changes.outputs.migrations }}
+        run: |
+          if [[ "$CHANGES" == success ]]; then
+            case "$WORKER/$SDK/$MIGRATIONS/$VERIFY" in
+              false/false/false/skipped) exit 0 ;;
+              true/true/true/success|true/true/false/success|true/false/false/success|false/true/false/success)
+                exit 0 ;;
+            esac
+          fi
+          echo "::error::PR verification did not pass (changes=$CHANGES, verify=$VERIFY)"
+          exit 1
+
   staging:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # On a push, the PR-only changes job was skipped upstream of verify.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.verify.result == 'success'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -100,6 +152,7 @@ jobs:
           INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
           INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
           BATTLENET_INGEST: ${{ vars.BATTLENET_INGEST }}
+          GOG_US_HOT_PILOT_DAY: ${{ vars.GOG_US_HOT_PILOT_DAY }}
           INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
           INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
           INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}
@@ -152,7 +205,10 @@ jobs:
   # `production` GitHub environment (required reviewer, main branch only). Approve
   # the pending run only after the release thread records gate items a-e for this SHA.
   production:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.staging.outputs.deployed == 'true'
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.verify.result == 'success' && needs.staging.result == 'success' &&
+      needs.staging.outputs.deployed == 'true'
     needs: [verify, staging]
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -173,7 +173,8 @@ export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean):
         <dl id="account"></dl>
       </section>
       <section aria-labelledby="usage-title">
-        <h2 id="usage-title">Usage this month</h2>
+        <h2 id="usage-title">Data usage this month</h2>
+        <p>Data requests count toward your account’s monthly quota and each key’s per-minute limit. You can still view your account, check usage, manage keys and start checkout at zero data quota. These actions share a separate limit of 120 requests per minute across all keys on your account.</p>
         <dl id="usage"></dl>
         <p id="limit-upgrade" hidden><a class="button" href="#upgrade">Upgrade for higher limits</a></p>
       </section>

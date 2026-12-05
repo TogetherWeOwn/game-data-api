@@ -18,10 +18,11 @@ export const TIER_INTERVAL_MS: Readonly<Record<number, number>> = { 1: SLOT_MS, 
 /** Leftover budget per slot spent sweeping the catalog for Steam apps with players. */
 export const MAX_DISCOVERY_PER_SLOT = 1_500;
 /**
- * Apps per queue message. A consumer batch is at most 10 messages, so one invocation stays well
- * under 1,000 subrequests even when every message is a sample chunk (at most 7 D1 queries each).
+ * Apps per queue message. With 40 messages per consumer batch, an all-sample invocation uses
+ * up to 4,800 Steam requests (redirects are disabled) and 160 D1 requests, counting each
+ * D1 batch as one request. The paid Worker allows 10,000 subrequests and 1,000 D1 requests.
  */
-export const SAMPLE_CHUNK = 80;
+export const SAMPLE_CHUNK = 120;
 /** A sample message older than this (from its slot) is dropped unread. */
 export const SAMPLE_EXPIRY_MS = 2 * HOUR_MS;
 const CONCURRENCY = 6;

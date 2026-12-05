@@ -86,7 +86,7 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 | Muve |  | yes |  | `muve` | have |
 | Newegg |  | yes | yes | `newegg` | have (home line, sold by Newegg¹⁰) |
 | Nintendo eShop |  |  | yes | `eshop` | have |
-| Nuuvem |  | yes | yes | `nuuvem` | have (BR, US⁸) |
+| Nuuvem |  | yes | yes | `nuuvem` | featured prices (BR, US⁸) |
 | PlanetPlay |  | yes | yes | `planetplay` | have |
 | PlayerLand |  | yes | yes | `playerland` | no route⁶ |
 | PlayStation Store |  |  | yes | `psn` | have |
@@ -112,7 +112,7 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 ⁶ PlayerLand (rechecked 2026-12-04): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
 
 
-⁸ Nuuvem sells in many Latin American currencies; the adapter reads Brazil (BRL) and the US (USD). Its robots.txt allows pages 1–30 of a listing, so the full sweep partitions the catalog by publisher. Its partner Store API needs a token tied to a store account, which our rules (never sign in to a store) leave out.
+⁸ The Worker reads Nuuvem's anonymous best-seller and campaign widgets over HTTP every three hours for BRL and USD featured prices, including timed sales. The payloads are HTML fragments, so price provenance is `scrape` with fetch step `direct`. Catalog, product and search routes returned empty 403s on direct checks. Availability follows the products shown in the widgets.
 
 ⁹ MacGameStore charges USD only. Its 18 genre categories list 4,813 of the 5,451 products in its sitemap; products in no genre are not swept. Category pages show the price now and the discount but not the regular price, so they only signal changes, and the product page (regular price, sale-end countdown, JSON-LD) is what gets written. It has no price feed or API, so the home-line collector reads the pages, with at most 2 product pages per category page per sweep; product pages behind its age gate stay pending.
 

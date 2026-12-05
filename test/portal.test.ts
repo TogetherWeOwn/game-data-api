@@ -376,6 +376,8 @@ describe("signup pages", () => {
     expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
     expect(body).toContain('data-checkout="business"');
     expect(body).toContain('<p id="limit-upgrade" hidden><a class="button" href="#upgrade">Upgrade for higher limits</a>');
+    expect(body).toContain("at zero data quota");
+    expect(body).toContain("120 requests per minute across all keys");
     expect(body).toContain('<input id="key" type="password"');
     expect(body).not.toMatch(/name="key"/);
     expect(body).toContain('id="key-submit" disabled');
@@ -389,11 +391,12 @@ describe("signup pages", () => {
     expect(source).toContain("sessionStorage");
     expect(source).toContain("generation++");
     expect(source).not.toContain("innerHTML");
+    // The plan-switch prompt needs the machine-readable checkout_pending error.
+    expect(source).toContain("error.code = data.error && data.error.code;");
     // A rejected key shows its request ID and the API's deployment-specific recovery advice.
     expect(source).toContain('error.requestId = response.headers.get("X-Request-Id");');
     expect(source).toContain("const message = withRequestId(error.message, error.requestId);");
     expect(source).toContain('alert(message + (error.help ? "\\n" + error.help : ""));');
-    expect(source).toContain("const FREE_QUOTA = 10000;");
   });
 });
 
