@@ -9,6 +9,7 @@ import { admin, call, createAccount, migrate } from "./helpers";
 
 let displayKey: string;
 let freeKey: string;
+let starterKey: string;
 let topGame: string;
 let unrankedGame: string;
 const now = Date.now();
@@ -22,6 +23,7 @@ beforeAll(async () => {
   await migrate();
   displayKey = (await createAccount({ name: "Global display", plan: "internal" })).key;
   freeKey = (await createAccount({ name: "Global free", plan: "free" })).key;
+  starterKey = (await createAccount({ name: "Global Starter", plan: "starter" })).key;
   await importStoreGames(env.DB, "steam", [{ external_id: "730", name: "Fixture Shooter" }, { external_id: "999", name: "Quiet" }]);
   await importIgdbGames(env.DB, [{
     external_id: "1942", name: "Fixture Shooter",
@@ -31,15 +33,18 @@ beforeAll(async () => {
   topGame = (await resolveExternalGameId(env.DB, "steam", "730"))!;
   unrankedGame = (await resolveExternalGameId(env.DB, "steam", "999"))!;
   const app = (appid: number, players: number, peak: number) => env.DB.prepare(`
-    INSERT INTO global_app (appid, tier, players, sampled_at, due_at, peak_24h, day, day_peak) VALUES (?, 1, ?, ?, 0, ?, ?, ?)
-  `).bind(appid, players, now, peak, today, peak);
+    INSERT INTO global_app (appid, tier, players, sampled_at, due_at, peak_24h, day, day_peak, recent)
+    VALUES (?, 1, ?, ?, 0, ?, ?, ?, ?)
+  `).bind(appid, players, now, peak, today, peak, JSON.stringify([
+    [Math.floor(now / 60_000) - 30, peak], [Math.floor(now / 60_000), players],
+  ]));
   await env.DB.batch([
     app(730, 900, 1000),
     app(570, 1500, 2000),
     app(440, 10, 10),
     env.DB.prepare(`INSERT INTO global_app_day (appid, day, peak) VALUES
       (730, ?, 500), (730, ?, 500), (730, ?, 500), (730, ?, 4000), (730, ?, 9000)`)
-      .bind(dayAgo(1), dayAgo(2), dayAgo(3), dayAgo(10), dayAgo(31)),
+      .bind(dayAgo(1), dayAgo(3), dayAgo(7), dayAgo(10), dayAgo(31)),
     env.DB.prepare("INSERT INTO global_rank_day (day, appid, rank) VALUES (?, 730, 5), (?, 730, 1)").bind(dayAgo(1), dayAgo(7)),
     env.DB.prepare(`INSERT INTO global_chart (chart, period, rank, appid, last_week_rank, fetched_at) VALUES
       ('steam-most-played', ?1, 1, 730, 2, ?2), ('steam-most-played', ?1, 2, 570, NULL, ?2),
@@ -72,6 +77,7 @@ it("lists our ranks and trends with attribution links and without raw counts", a
 });
 
 it("shows raw Steam counts only to the display entitlement", async () => {
+  expect((await call("/v1/ranks?view=display", { key: starterKey })).status).toBe(403);
   expect((await call("/v1/ranks?view=display", { key: freeKey })).status).toBe(403);
   const body = await (await call("/v1/ranks?view=display&limit=2", { key: displayKey })).json() as {
     data: { display: Record<string, unknown> }[];
@@ -81,6 +87,21 @@ it("shows raw Steam counts only to the display entitlement", async () => {
     attribution: { label: "Data: Steam", url: "https://store.steampowered.com/app/730/" },
     players: { now: 900, peak_24h: 1000, peak_7d: 1000, peak_30d: 4000, sampled_at: new Date(now).toISOString() },
   });
+});
+
+const expectedSteamTrend = (direction: "rising" | null, days: number) => ({
+  direction, sample_count_24h: 2, observed_days_7d: days, sampled_at: new Date(now).toISOString(),
+});
+
+it("returns sampling coverage and freshness on Starter with or without a trend", async () => {
+  const list = await (await call("/v1/ranks?limit=2", { key: starterKey })).json() as { data: unknown[] };
+  expect(list.data).toMatchObject([
+    { steam_appid: 570, trend: null, steam_trend: expectedSteamTrend(null, 0) },
+    { steam_appid: 730, rank_change_1d: 3, rank_change_7d: -1, steam_trend: expectedSteamTrend("rising", 3) },
+  ]);
+  const game = await (await call(`/v1/games/${topGame}/rank`, { key: starterKey })).json();
+  expect(game).toHaveProperty("data.ranking.steam_trend", expectedSteamTrend("rising", 3));
+  expect(JSON.stringify({ list, game })).not.toMatch(/"(?:players|peak_24h|display|recent)"/);
 });
 
 it("validates list parameters", async () => {
@@ -245,6 +266,13 @@ it("serves our blended Global score, its changes and the rising chart; Twitch on
     .toEqual([[topGame, 0, 40.12], [unrankedGame, null, 5]]);
   expect(week.data.entries[0]).toHaveProperty("igdb_url", igdbAttribution.game_url);
   expect(week.data.entries[1]).not.toHaveProperty("igdb_url");
+  const paidWeek = await (await call("/v1/charts/global-trending?window=7d", { key: starterKey })).json();
+  expect(paidWeek).toHaveProperty("data.entries.0.steam_trend", expectedSteamTrend("rising", 3));
+  expect(paidWeek).toHaveProperty("data.entries.1.steam_trend", null);
+  const paidTop = await (await call("/v1/charts/global-top?limit=1&offset=1", { key: starterKey })).json();
+  expect(paidTop).toHaveProperty("data.entries.0.steam_trend", expectedSteamTrend("rising", 3));
+  const paidGame = await (await call(`/v1/games/${topGame}/rank`, { key: starterKey })).json();
+  expect(paidGame).toHaveProperty("data.global.steam_trend", expectedSteamTrend("rising", 3));
   for (const query of ["window=1h", "limit=0", "limit=101"]) {
     expect((await call(`/v1/charts/global-trending?${query}`, { key: freeKey })).status).toBe(400);
   }

@@ -49,8 +49,9 @@ const gamePrices = {
 };
 const batchGamePrices = { ...gamePrices, offers: [{ ...storeOffer, lows: { ...offer.lows, months12: null, months3: null } }] };
 const ranks = { ranks: { label: "Ranks and trend scores: Game Data API, computed from our own samples of Steam player counts", notice: "Not affiliated with or endorsed by Valve." } };
-const ranked = { rank: 20, game_id: id, steam_appid: Number(productId), rank_change_1d: 2, rank_change_7d: null, trend: null };
-const blend = { rank: 12, game_id: id, steam_appid: Number(productId), score: 76.5, rank_change_24h: 3, rank_change_7d: null, score_change_24h: 1.5, score_change_7d: null };
+const steam_trend = { direction: null, sample_count_24h: 21, observed_days_7d: 2, sampled_at: at };
+const ranked = { rank: 20, game_id: id, steam_appid: Number(productId), rank_change_1d: 2, rank_change_7d: null, trend: null, steam_trend };
+const blend = { rank: 12, game_id: id, steam_appid: Number(productId), score: 76.5, rank_change_24h: 3, rank_change_7d: null, score_change_24h: 1.5, score_change_7d: null, steam_trend };
 const global = { global: { label: "Global score and ranks: Game Data API, blended from our own Steam player sampling and IGDB popularity ranks", notice: "Not affiliated with or endorsed by Valve or IGDB." } };
 const chart = "steam-most-played";
 const source = { label: "Steam Most Played", url: "https://store.steampowered.com/charts/mostplayed" };

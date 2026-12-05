@@ -6,7 +6,7 @@ import { HttpError, json } from "../http";
 import { requireEntitlement, type BaseContext, type Route, type RouteContext } from "../routes";
 import { BLEND_SIZE, BLEND_WEIGHTS, blendOfGame, blendRising, blendTop, snapshots, type Snapshots } from "./blend";
 import {
-  chartPositions, details, globalStatus, igdbPopularity, listRanked, rankOfApps, twitchViewers, type AppDetail,
+  chartPositions, details, globalStatus, igdbPopularity, listRanked, rankOfApps, steamTrends, twitchViewers, type AppDetail,
 } from "./read";
 import { DAILY_CALL_CAP } from "./sampler";
 import { isChart, type Chart } from "./steam";
@@ -83,7 +83,8 @@ async function list(c: RouteContext): Promise<Response> {
   const limit = integerParam(c, "limit", 50, 1, 100);
   const offset = integerParam(c, "offset", 0, 0, MAX_OFFSET);
   const now = Date.now();
-  const ranked = await details(c.db, await listRanked(c.db, limit, offset, now), now, display);
+  const coverage = c.principal.entitlements.has("global_trends");
+  const ranked = await details(c.db, await listRanked(c.db, limit, offset, now, coverage), now, display);
   return json({
     data: await withIgdbGameUrls(c.db, ranked.map((detail) => appView(detail, display))),
     meta: { limit, offset, as_of: new Date(now).toISOString() },
@@ -105,10 +106,15 @@ async function gameRank(c: RouteContext): Promise<Response> {
   const igdbIds = display ? idsOf("igdb") : [];
   const now = Date.now();
   const db = c.db;
+  const coverage = c.principal.entitlements.has("global_trends");
   const [rankedDetails, charts, blended, popularity, twitch] = await Promise.all([
-    appids.length > 0 ? rankOfApps(db, appids, now).then((ranked) => ranked ? details(db, [ranked], now, display) : []) : [],
+    appids.length > 0 ? rankOfApps(db, appids, now, coverage).then((ranked) => ranked ? details(db, [ranked], now, display) : []) : [],
     appids.length > 0 ? chartPositions(db, appids, now) : [],
-    blendOfGame(db, now, game.id),
+    blendOfGame(db, now, game.id).then(async (entry) => {
+      if (!entry) return null;
+      const [enriched] = await withSteamTrends(c, [entry], now);
+      return enriched;
+    }),
     igdbIds.length > 0 ? igdbPopularity(db, igdbIds) : [],
     igdbIds.length > 0 ? twitchViewers(db, igdbIds, now) : null,
   ]);
@@ -143,6 +149,15 @@ function windowParam(c: RouteContext): "24h" | "7d" {
   return raw;
 }
 
+async function withSteamTrends<T extends { steam_appid: number | null }>(c: RouteContext, entries: T[], now: number) {
+  if (!c.principal.entitlements.has("global_trends")) return entries;
+  const trends = await steamTrends(c.db, entries.map((entry) => entry.steam_appid), now);
+  return entries.map((entry) => ({
+    ...entry,
+    steam_trend: entry.steam_appid === null ? null : trends.get(entry.steam_appid) ?? null,
+  }));
+}
+
 export async function globalChart(c: RouteContext, name: "global-top" | "global-trending"): Promise<Response> {
   const now = Date.now();
   const trending = name === "global-trending";
@@ -158,7 +173,7 @@ export async function globalChart(c: RouteContext, name: "global-top" | "global-
       chart: name,
       ...(window ? { window, compared_to: comparedTo === null ? null : new Date(comparedTo).toISOString() } : {}),
       as_of: new Date(snaps.at).toISOString(),
-      entries: await withIgdbGameUrls(c.db, entries),
+      entries: await withIgdbGameUrls(c.db, await withSteamTrends(c, entries, now)),
     },
     ...(window ? {} : { meta: { limit, offset } }),
     attribution: { global: attribution.global },

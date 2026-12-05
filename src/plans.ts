@@ -5,7 +5,7 @@
  */
 
 export type PlanId = "free" | "starter" | "pro" | "business" | "internal";
-export type Entitlement = "display" | "bulk_exports" | "historical_lows" | "regional_availability" | "product_relationships" | "system_requirements";
+export type Entitlement = "display" | "bulk_exports" | "historical_lows" | "regional_availability" | "product_relationships" | "system_requirements" | "global_trends";
 
 export interface Plan {
   id: PlanId;
@@ -23,11 +23,11 @@ export interface Plan {
 
 export const PLANS: Readonly<Record<PlanId, Plan>> = {
   free: { id: "free", name: "Free", requestsPerMinute: 60, monthlyQuota: 10_000, purchasable: false, priceHistoryDays: 7, entitlements: [] },
-  starter: { id: "starter", name: "Starter", requestsPerMinute: 300, monthlyQuota: 250_000, purchasable: true, priceHistoryDays: 90, entitlements: ["historical_lows", "regional_availability", "product_relationships", "system_requirements"] },
-  pro: { id: "pro", name: "Pro", requestsPerMinute: 1_200, monthlyQuota: 2_000_000, purchasable: true, priceHistoryDays: 365, entitlements: ["bulk_exports", "historical_lows", "regional_availability", "product_relationships", "system_requirements"] },
-  business: { id: "business", name: "Business", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: true, priceHistoryDays: null, entitlements: ["bulk_exports", "historical_lows", "regional_availability", "product_relationships", "system_requirements"] },
+  starter: { id: "starter", name: "Starter", requestsPerMinute: 300, monthlyQuota: 250_000, purchasable: true, priceHistoryDays: 90, entitlements: ["historical_lows", "regional_availability", "product_relationships", "system_requirements", "global_trends"] },
+  pro: { id: "pro", name: "Pro", requestsPerMinute: 1_200, monthlyQuota: 2_000_000, purchasable: true, priceHistoryDays: 365, entitlements: ["bulk_exports", "historical_lows", "regional_availability", "product_relationships", "system_requirements", "global_trends"] },
+  business: { id: "business", name: "Business", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: true, priceHistoryDays: null, entitlements: ["bulk_exports", "historical_lows", "regional_availability", "product_relationships", "system_requirements", "global_trends"] },
   // TWO web's own account. Metered like any client.
-  internal: { id: "internal", name: "Internal", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: false, priceHistoryDays: null, entitlements: ["display", "historical_lows", "regional_availability", "product_relationships"] },
+  internal: { id: "internal", name: "Internal", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: false, priceHistoryDays: null, entitlements: ["display", "historical_lows", "regional_availability", "product_relationships", "global_trends"] },
 };
 
 export function isPlanId(value: unknown): value is PlanId {
