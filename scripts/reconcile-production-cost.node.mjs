@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  billingCycles, meteredLines, normalizeUsage, productionDatabase, publish, reconcileCost,
+  aiTag, billingCycles, bucket, meteredLines, normalizeUsage, productionDatabase, publish, reconcileCost,
 } from "./reconcile-production-cost.mjs";
 
 const fixturePath = new URL("../test/fixtures/production-cost-2026-12-03.json", import.meta.url);
@@ -59,7 +59,7 @@ test("zero bills and zero production usage are confirmed zeros; unknown paid lin
   december.result.push(row("2026-12-04", "KV Reads", 2, 10), row("2026-12-04", "Some New Service", 0, 5));
   const cpu = december.result.find((item) => item.ServiceName.startsWith("Workers CPU ms"));
   cpu.BilledCost = 1;
-  input.usage["2026-12-04"].workerCpuMs = { production: 0, account: 1 };
+  input.usage["2026-12-04"].workerCpuMs = { production: 0, account: cpu.ConsumedQuantity };
   let result = reconcileCost(input);
   assert.equal(result.scorecard.infrastructure.usdCents, 516);
   assert.equal(result.lines.find((line) => line.line === "KV Reads").reason, "no_production_resource");
@@ -189,7 +189,25 @@ test("a first publication that fails verification is removed", async () => {
 
 test("production has no binding for a service treated as unused", async () => {
   const config = await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8");
-  for (const binding of ["kv_namespaces", "containers", "workflows", "vectorize", "hyperdrive", "browser", "images", "pipelines", "dispatch_namespaces"]) {
+  for (const binding of ["kv_namespaces", "containers", "workflows", "vectorize", "hyperdrive", "browser", "images", "pipelines", "dispatch_namespaces", "worker_loaders"]) {
     assert.ok(!config.includes(`"${binding}"`), `${binding} is bound; attribute its charges before treating them as zero`);
   }
+});
+
+test("the production bucket and Workers AI tag match their sources", async () => {
+  const config = await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const production = config.slice(config.indexOf('"production"'));
+  assert.equal(production.match(/"binding": "DATA", "bucket_name": "([^"]+)"/)[1], bucket);
+  const source = await readFile(new URL("../src/workers-ai.ts", import.meta.url), "utf8");
+  assert.match(source, /`game-data-api:\$\{mode\}:\$\{feature\}`/);
+  assert.match(source, /"live"/);
+  assert.equal(aiTag, "game-data-api:live:");
+});
+
+test("a paid line whose account analytics disagree with the bill is a gap even with zero production usage", () => {
+  const input = clone();
+  const cpu = input.billing[1].result.find((item) => item.ServiceName.startsWith("Workers CPU ms"));
+  cpu.BilledCost = 1;
+  input.usage["2026-12-04"].workerCpuMs = { production: 0, account: 1 };
+  assert.deepEqual(reconcileCost(input).summary.gaps.map((gap) => gap.reason), ["account_usage_differs_from_billed"]);
 });

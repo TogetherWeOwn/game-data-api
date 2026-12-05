@@ -75,9 +75,9 @@ npx wrangler r2 object delete "$cost_object" --env production --remote
 
 `scripts/reconcile-production-cost.mjs` applies these rules to whole UTC charge days. It reads Cloudflare v1 Billable Usage for each billing cycle that overlaps the window. It also reads the account's GraphQL analytics in the billed units, for production and for the whole account. Each billed line is handled in this order:
 
-- A $0 billed charge is a confirmed zero. On a paid line, zero production usage counts as zero only after the account analytics for that line read above zero; an empty read is a gap.
+- A $0 billed charge is a confirmed zero. On a paid line, the account analytics must first measure the billed quantity within 0.5%. An empty or disagreeing read is a gap, even when production shows no usage.
 - A billed charge on a service without a production resource (for example KV or Containers) is also zero.
-- Otherwise, if the account analytics are within 0.5% of the billed quantity, the daily charge is split by production's share of that day.
+- A measured paid line is then split by production's share of that day; zero production usage gives zero.
 - Anything else is a gap. The window then publishes `infrastructureSubtotal`, or a null `ai`, instead of a total.
 
 Workers AI uses the `Regular Twitch Neurons` row and neurons tagged `game-data-api:live:*`.

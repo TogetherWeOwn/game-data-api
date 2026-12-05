@@ -11,9 +11,9 @@ const dayMs = 86_400_000;
 const worker = "game-data-api-production";
 // Production D1 database_id from wrangler.jsonc; the test keeps them equal.
 export const productionDatabase = "a1dd15f5-a442-4fb8-8f1e-96eac721ce29";
-const bucket = "game-data-api-production-data";
+export const bucket = "game-data-api-production-data";
 const costKey = "operator/scorecard-cost-v1.json";
-const aiTag = "game-data-api:live:";
+export const aiTag = "game-data-api:live:";
 // Account analytics must measure the billed quantity within this relative difference before a charge is split.
 export const tolerance = 0.005;
 const gbMonthBytes = 30 * 10 ** 9;
@@ -94,10 +94,10 @@ function share(row, measured, convert) {
   const { production, account } = measured;
   if (!(production >= 0 && account >= production)) return { usd: null, reason: "invalid_measurement" };
   if (row.BilledCost === 0) return { usd: 0, reason: "billed_zero" };
-  // A paid line needs measured account usage before zero production usage counts; an empty analytics read must stay a gap.
+  // A paid line counts only when account analytics measure the billed quantity, so an empty or partial read stays a gap.
   if (!(account > 0)) return { usd: null, reason: "no_account_usage_measured" };
-  if (production === 0) return { usd: 0, reason: "no_production_usage" };
   if (Math.abs(account - billed) > tolerance * Math.max(billed, account)) return { usd: null, reason: "account_usage_differs_from_billed" };
+  if (production === 0) return { usd: 0, reason: "no_production_usage" };
   return { usd: row.BilledCost * production / account, reason: "split_by_production_share" };
 }
 
@@ -346,8 +346,8 @@ export async function publish({ scorecard, out, env, request = fetch }) {
   const prior = await r2({ ...access, method: "GET", key: costKey });
   if (prior === body) return "unchanged";
   if (prior !== null) await atomicWrite(join(out, "prior-cost.json"), prior);
-  await r2({ ...access, method: "PUT", key: costKey, body });
   try {
+    await r2({ ...access, method: "PUT", key: costKey, body });
     const response = await request(`${env.GDA_URL}/v1/admin/scorecard`, {
       headers: { authorization: `Bearer ${env.GDA_ADMIN_TOKEN}` }, redirect: "error", signal: AbortSignal.timeout(20_000),
     });
