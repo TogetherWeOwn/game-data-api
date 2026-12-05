@@ -94,19 +94,35 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
       sent.push(...batch.map(({ body }) => body));
     },
   } as unknown as Queue;
+  const scheduledTime = Date.parse("2026-12-03T20:07:00Z");
+  await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at)
+    VALUES ('epic', 'us', 'cron-telemetry', ?1, ?1)`).bind(scheduledTime).run();
+  let freshnessRowsRead = 0;
   const db = new Proxy(env.DB, {
     get(target, key) {
       if (key === "prepare") {
         return (sql: string) => {
           if (sql.includes("DELETE FROM signup_tokens")) throw new Error("prune failed");
-          return target.prepare(sql);
+          const statement = target.prepare(sql);
+          if (!sql.includes("AS earliest_success_at")) return statement;
+          return {
+            bind(...args: unknown[]) {
+              const bound = statement.bind(...args);
+              return {
+                async all<T>() {
+                  const result = await bound.all<T>();
+                  freshnessRowsRead = result.meta.rows_read;
+                  return result;
+                },
+              };
+            },
+          };
         };
       }
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
   }) as D1Database;
-  const scheduledTime = Date.parse("2026-12-03T20:07:00Z");
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
   const listedPrefixes: (string | undefined)[] = [];
   const data = new Proxy(env.DATA, {
@@ -153,8 +169,9 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     expect(wall_ms).toBeLessThanOrEqual(summary.wall_ms);
   }
   expect(summary.jobs.find(({ name }: { name: string }) => name === "global").wall_ms).toBeGreaterThanOrEqual(90);
+  expect(freshnessRowsRead).toBeGreaterThan(0);
   expect(summary.jobs.find(({ name }: { name: string }) => name === "price_freshness")).toMatchObject({
-    d1_rows_read: expect.any(Number), d1_rows_written: 0, r2_puts: 1,
+    d1_rows_read: freshnessRowsRead, d1_rows_written: 0, r2_puts: 1,
   });
   expect(summary.jobs.find(({ name }: { name: string }) => name === "mapping_status")).toMatchObject({
     d1_rows_read: expect.any(Number), r2_heads: 1, r2_puts: 1,

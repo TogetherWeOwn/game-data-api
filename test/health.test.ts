@@ -201,6 +201,7 @@ describe("GET /v1/health", () => {
       expect((await cachedPriceHealth(env, checkedAt + DAY_MS - 1 + PRICE_HEALTH_TTL_MS)).discover.price_freshness).toBe("stale");
 
       await env.DB.prepare("UPDATE listing_signal SET read_at = ?1 WHERE store = 'discover'").bind(checkedAt + DAY_MS).run();
+      expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "fresh" });
       await env.DB.prepare("DELETE FROM price_check WHERE store = 'discover'").run();
       expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "fresh" });
     } finally {
