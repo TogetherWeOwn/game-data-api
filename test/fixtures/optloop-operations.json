@@ -1,0 +1,28 @@
+{
+  "fixture": true,
+  "week": {
+    "environment": "production",
+    "start": "2026-11-28T00:00:00.000Z",
+    "end": "2026-12-05T00:00:00.000Z",
+    "cron": { "observedSlots": 167, "invocations": 168, "wallP95Ms": 95000 },
+    "d1": { "rowsRead": 26900000, "rowsWritten": 5770000 },
+    "r2": { "head": 17624, "get": 41, "list": 10, "put": 11245, "delete": null },
+    "logs": {
+      "invocation": { "events": 12044, "bytes": 4050220 },
+      "application": { "events": 69578, "bytes": 12048722 }
+    }
+  },
+  "currentBuild": {
+    "environment": "production",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "start": "2026-12-05T00:00:00.000Z",
+    "end": "2026-12-05T01:00:00.000Z",
+    "cron": { "observedSlots": 1, "invocations": 1, "wallP95Ms": 34546 },
+    "d1": { "rowsRead": 100000, "rowsWritten": 0 },
+    "r2": { "head": 20, "get": 0, "list": 2, "put": 0, "delete": 0 },
+    "logs": {
+      "invocation": { "events": 200, "bytes": null },
+      "application": { "events": 800, "bytes": 100000 }
+    }
+  }
+}
