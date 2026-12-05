@@ -6,7 +6,7 @@ import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { subscriptionOpenApiPaths } from "./subscriptions/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
-import { gameNewsOperation, gameNewsResponse, newsTakedownOpenApiPaths } from "./news/openapi";
+import { gameNewsOperation, gameNewsResponse } from "./news/openapi";
 import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
 import { addOpenApiExamples } from "./openapi-examples";
@@ -545,7 +545,6 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false) {
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
-      ...newsTakedownOpenApiPaths(adminOp),
       ...(newsPaidRead ? {
         "/v1/games/{id}/news": { get: keyOp("Official update history", gameNewsResponse, gameNewsOperation) },
       } : {}),
