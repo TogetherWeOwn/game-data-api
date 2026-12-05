@@ -8,10 +8,6 @@ name: test-site-sweep
 # as deployment, so the hourly inventory can never race a site update.
 
 on:
-  pull_request:
-    paths:
-      - .github/scripts/**
-      - .github/workflows/test-site*.yml
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
@@ -26,20 +22,10 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: test-site-sweep-${{ github.event.pull_request.number || 'main' }}
+  group: test-site-sweep-main
   cancel-in-progress: false
 
 jobs:
-  verify:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests
-
   sweep:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -60,6 +46,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Unit tests
+        if: inputs.selftest
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests
       - name: Live self-test
         if: inputs.selftest

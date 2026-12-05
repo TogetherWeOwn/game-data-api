@@ -2,12 +2,14 @@
 set -euo pipefail
 
 base_sha=${1:?Pass the pull request base or previous main tip.}
+head_sha=${2:-HEAD}
+git cat-file -e "$head_sha^{commit}"
 git cat-file -e "$base_sha^{commit}"
 if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
   echo "Gitleaks requires a full Git checkout." >&2
   exit 1
 fi
-if [[ ${GITHUB_EVENT_NAME:-} == push ]] && ! git merge-base --is-ancestor "$base_sha" HEAD; then
+if [[ ${GITHUB_EVENT_NAME:-} == push ]] && ! git merge-base --is-ancestor "$base_sha" "$head_sha"; then
   echo "Gitleaks requires the previous main tip to be an ancestor of the pushed commit." >&2
   exit 1
 fi
@@ -38,7 +40,7 @@ scan_history() (
 )
 
 git clone --quiet --shared --bare . "$scratch/history.git"
-git -C "$scratch/history.git" update-ref --no-deref HEAD "$(git rev-parse HEAD)"
+git -C "$scratch/history.git" update-ref --no-deref HEAD "$(git rev-parse "$head_sha")"
 scan_history "$scratch/history.git"
 
 # Exercise the same scan and policy on a throwaway commit. Generate the

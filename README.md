@@ -112,7 +112,7 @@ Each GitHub environment (`staging`, `production`) holds the `CLOUDFLARE_ACCOUNT_
 
 ### Pull request test sites
 
-Add the `test-site` label to an eligible same-repository PR and wait for **Test site build** to pass. Run **Test site** from `main` in Actions with `operation=deploy`, `key=pr<N>` and the full PR head SHA. The label builds each new PR head. To rebuild an expired artifact, remove and reapply the label. For a row, use a lowercase alphanumeric slug of up to 38 characters and optionally give the PR number and SHA. A row without a PR uses the workflow's `main` commit.
+Add the `test-site` label to an eligible same-repository PR and wait for **Test site build** to pass. Later pushes build the new PR head in CI's `test-site-build` job. Run **Test site** from `main` in Actions with `operation=deploy`, `key=pr<N>` and the full PR head SHA. To rebuild an expired artifact, remove and reapply the label. For a row, use a lowercase alphanumeric slug of up to 38 characters and optionally give the PR number and SHA. A row without a PR uses the workflow's `main` commit.
 
 The PR build runs in the pull-request workflow. The deploy workflow validates its artifact against the requested PR head and accepts only Worker JavaScript and migration SQL. The deploy job uses the protected staging credentials to provision resources and derives separate signing secrets for each site's Worker. Shared staging credentials stay in the deploy job.
 
