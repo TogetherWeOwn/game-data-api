@@ -1493,7 +1493,7 @@ describe("test-mode purchase end to end", () => {
   const stages = ["signupAttempts", "keysIssued", "firstCalls", "paidPlans", "activatedAndPaid"] as const;
   const saleSource = "steam-winter-sale-2026";
   type CohortDay = Record<(typeof stages)[number], number> & { day: string };
-  type SaleDay = CohortDay & { ageDays: number; keyIssuanceRate: number; activationRate?: number; paidConversionRate?: number };
+  type SaleDay = CohortDay & { ageDays: number; checkoutReached: number; keyIssuanceRate: number; activationRate?: number; paidConversionRate?: number };
   async function funnelReport() {
     const result = await admin("/v1/admin/funnel");
     expect(result.status).toBe(200);
@@ -1504,6 +1504,7 @@ describe("test-mode purchase end to end", () => {
       const overall = report.data.find((day) => day.day === saleDay.day)!;
       for (const stage of stages) expect(saleDay[stage]).toBeLessThanOrEqual(overall[stage]);
       expect(saleDay.keyIssuanceRate).toBeLessThanOrEqual(1);
+      expect(saleDay.checkoutReached).toBeLessThanOrEqual(saleDay.keysIssued);
     }
     return report;
   }
@@ -1535,7 +1536,7 @@ describe("test-mode purchase end to end", () => {
     const day = new Date().toISOString().slice(0, 10);
     const saleDay = (await funnelReport()).saleSignupCohort.data.find((row) => row.day === day);
     expect(saleDay).toEqual({ day, ageDays: 0, signupAttempts: 1, keysIssued: 0, firstCalls: 0,
-      paidPlans: 0, activatedAndPaid: 0, keyIssuanceRate: 0 });
+      checkoutReached: 0, paidPlans: 0, activatedAndPaid: 0, keyIssuanceRate: 0 });
     expect((await redeem(link, { Cookie: (await formSession("/signup/verify")).cookie })).status).toBe(403);
     expect((await redeem(link)).status).toBe(200);
     expect((await redeem(link)).status).toBe(400);
@@ -1614,6 +1615,10 @@ describe("test-mode purchase end to end", () => {
   it.each([true, false])("counts each signup milestone once (first call before payment: %s)", async (activateFirst) => {
     const baseline = await funnelCounts();
     const saleBaseline = await funnelCounts(true);
+    const cohortDay = new Date().toISOString().slice(0, 10);
+    const saleCohort = async () => (await funnelReport()).saleSignupCohort.data.find((row) => row.day === cohortDay);
+    const checkoutBaseline = (await saleCohort())?.checkoutReached ?? 0;
+    const reachedCheckout = async () => ((await saleCohort())?.checkoutReached ?? 0) - checkoutBaseline;
     const delta = async () => (await funnelCounts()).map((count, i) => count - baseline[i]);
     const email = uniqueEmail();
     const source = activateFirst ? saleSource : undefined;
@@ -1625,6 +1630,7 @@ describe("test-mode purchase end to end", () => {
     expect((await call("/v1/prices/invalid?region=us", bearer(key))).status).toBe(404);
     expect((await call("/v1/account", bearer(key))).status).toBe(200);
     expect(await delta()).toEqual([2, 1, 0, 0, 0]);
+    expect(await reachedCheckout()).toBe(0);
     const activate = async () => {
       const responses = await Promise.all([key, signInKey].map((secret) =>
         call("/v1/prices/steam?region=us&limit=1", bearer(secret)),
@@ -1649,13 +1655,26 @@ describe("test-mode purchase end to end", () => {
       return Response.json({ id: subscription, livemode: false, customer, status: "active", items: { data: [{ price: { id: "price_test_pro" } }] } });
     }) as typeof fetch;
 
-    const checkout = await call("/v1/billing/checkout", {
+    const startCheckout = () => call("/v1/billing/checkout", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}` },
       body: JSON.stringify({ plan: "pro", successUrl: `${origin}/dashboard?checkout=success`, cancelUrl: `${origin}/dashboard?checkout=cancel` }),
     });
+    const checkout = await startCheckout();
     expect(checkout.status).toBe(201);
     expect(await checkout.json()).toMatchObject({ checkoutUrl: expect.stringMatching(/^https:\/\/checkout\.stripe\.com\//) });
+    expect(await reachedCheckout()).toBe(Number(activateFirst));
+    expect(await delta()).toEqual([2, 1, Number(activateFirst), 0, 0]);
+
+    if (activateFirst) {
+      const expiredSessionId = sessionId;
+      const expired = await stripeEvent("checkout.session.expired", { id: expiredSessionId, mode: "subscription" })();
+      expect(await expired.json()).toMatchObject({ applied: true });
+      expect(await reachedCheckout()).toBe(1);
+      expect((await startCheckout()).status).toBe(201);
+      expect(sessionId).not.toBe(expiredSessionId);
+      expect(await reachedCheckout()).toBe(1);
+    }
 
     const event = JSON.stringify({
       id: `evt_${crypto.randomUUID()}`,
@@ -1673,6 +1692,9 @@ describe("test-mode purchase end to end", () => {
     await expect.poll(delta).toEqual([2, 1, 1, 1, 1]);
     expect((await funnelCounts(true)).map((count, i) => count - saleBaseline[i]))
       .toEqual(activateFirst ? [2, 1, 1, 1, 1] : [0, 0, 0, 0, 0]);
+    expect(await reachedCheckout()).toBe(Number(activateFirst));
+    const privateReport = JSON.stringify(await funnelReport());
+    for (const privateValue of [email, key, sessionId, customer, subscription]) expect(privateReport).not.toContain(privateValue);
 
     const account = await call("/v1/account", bearer(key));
     expect(account.status).toBe(200);

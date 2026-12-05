@@ -43,6 +43,9 @@ export async function signupFunnel(db: D1Database) {
          CAST(julianday(date('now')) - julianday(d.day) AS INTEGER) AS ageDays,
          d.winter_sale_attempts AS saleAttempts,
          count(*) FILTER (WHERE a.funnel_source = ?1) AS saleKeys,
+         count(*) FILTER (WHERE a.funnel_source = ?1 AND EXISTS (
+           SELECT 1 FROM checkout_sessions s WHERE s.account_id = a.id
+         )) AS saleCheckoutReached,
          coalesce(sum(a.funnel_activated) FILTER (WHERE a.funnel_source = ?1), 0) AS saleCalls,
          coalesce(sum(a.funnel_paid) FILTER (WHERE a.funnel_source = ?1), 0) AS salePaid,
          coalesce(sum(a.funnel_activated * a.funnel_paid) FILTER (WHERE a.funnel_source = ?1), 0) AS saleActivatedAndPaid
@@ -52,6 +55,7 @@ export async function signupFunnel(db: D1Database) {
     ageDays: number;
     saleAttempts: number;
     saleKeys: number;
+    saleCheckoutReached: number;
     saleCalls: number;
     salePaid: number;
     saleActivatedAndPaid: number;
@@ -63,7 +67,7 @@ export async function signupFunnel(db: D1Database) {
   ).all<{ period: string; plan: string; threshold: number; nudgesShown: number; checkoutStarted: number; paid: number }>();
   const data: Cohort[] = [];
   const saleDays = [];
-  for (const { ageDays, saleAttempts, saleKeys, saleCalls, salePaid, saleActivatedAndPaid, ...day } of results) {
+  for (const { ageDays, saleAttempts, saleKeys, saleCheckoutReached, saleCalls, salePaid, saleActivatedAndPaid, ...day } of results) {
     data.push(day);
     if (saleAttempts === 0) continue;
     saleDays.push({
@@ -71,6 +75,7 @@ export async function signupFunnel(db: D1Database) {
       ageDays,
       signupAttempts: saleAttempts,
       keysIssued: saleKeys,
+      checkoutReached: saleCheckoutReached,
       firstCalls: saleCalls,
       paidPlans: salePaid,
       activatedAndPaid: saleActivatedAndPaid,
