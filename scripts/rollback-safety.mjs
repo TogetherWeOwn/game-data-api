@@ -84,19 +84,30 @@ export function selectVersions(deployments) {
   return { current, previous: earlier[0] ?? null, earlier, split: false };
 }
 
-/** The secret names Wrangler lists when a rollback restores secrets that changed since the target. */
+/**
+ * The secret names Wrangler lists when a rollback restores secrets that changed since the target.
+ * Fails closed: if the output says secrets changed (or carries error code 10220) but a name cannot
+ * be read, the list gains UNPARSED so a changed Wrangler format never reads as "none restored".
+ */
+export const UNPARSED_SECRET = "UNPARSED";
 export function restoredSecrets(output) {
-  const start = String(output).search(/secrets have changed since version/i);
-  if (start === -1) return [];
+  const text = String(output);
+  const start = text.search(/secrets have changed since version/i);
+  if (start === -1) return /\b10220\b/.test(text) ? [UNPARSED_SECRET] : [];
   const names = [];
-  for (const line of String(output).slice(start).split("\n").slice(1)) {
-    const match = line.match(/^\s*\*\s+([A-Za-z0-9_]+)\s*$/);
-    if (!match) {
-      if (names.length) break;
+  let unparsed = false;
+  let inList = false;
+  for (const line of text.slice(start).split("\n").slice(1)) {
+    if (!/^\s*[*-]\s/.test(line)) {
+      if (inList) break;
       continue;
     }
-    names.push(match[1]);
+    inList = true;
+    const match = line.match(/^\s*[*-]\s+([A-Za-z0-9_]+)[.,;]?\s*$/);
+    if (match) names.push(match[1]);
+    else unparsed = true;
   }
+  if (unparsed || names.length === 0) names.push(UNPARSED_SECRET);
   return names;
 }
 

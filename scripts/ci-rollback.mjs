@@ -11,7 +11,7 @@
 //       still what `plan` checked (LIVE_VERSION and APPLIED_DIGEST from its outputs).
 //   node scripts/ci-rollback.mjs secrets <wrangler-output-file>
 //       After the rollback: list the secrets Wrangler restored because they changed since the
-//       target version, and flag any beyond the Stripe pair that the Stripe proof re-checks.
+//       target version and flag them all: nothing re-checks a restored secret.
 //   node scripts/ci-rollback.mjs confirm <base-url>
 //       After a rollback: fail unless /v1/health shows the target commit with D1 up and the
 //       Stripe webhook verified (or billing off where no Stripe key is set).
@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import {
-  assessRollback, durableObjectTags, healthGate, parseJsonc, restoredSecrets, selectVersions, versionVar,
+  assessRollback, durableObjectTags, healthGate, parseJsonc, restoredSecrets, selectVersions, UNPARSED_SECRET, versionVar,
 } from "./rollback-safety.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -63,10 +63,20 @@ function describe(version, versionId) {
 
 const cell = (value) => (value ? `\`${value}\`` : "unknown");
 
+/** The newest earlier version that runs a different commit than the live one (a rerun deploy or a secrets-only version is skipped). */
+function pickTarget(environment, earlier, liveCommit) {
+  let target = null;
+  for (const candidate of earlier.slice(0, 5)) {
+    target = describe(readVersion(environment, candidate.versionId), candidate.versionId);
+    if (target.commit !== liveCommit) break;
+  }
+  return target;
+}
+
 async function record(environment) {
-  const { current, previous, split } = selectVersions(readDeployments(environment));
+  const { current, earlier, split } = selectVersions(readDeployments(environment));
   const live = current && describe(readVersion(environment, current.versionId), current.versionId);
-  const before = previous && describe(readVersion(environment, previous.versionId), previous.versionId);
+  const before = pickTarget(environment, earlier, live?.commit);
   const expected = process.env.GITHUB_SHA;
   if (live?.commit && expected && live.commit !== expected) {
     console.log(`::warning::The live version carries BUILD_COMMIT ${live.commit}, not this job's ${expected}`);
@@ -122,12 +132,7 @@ const digest = (names) => createHash("sha256").update((names ?? []).join("\n")).
 async function plan(environment, baseUrl) {
   const { current, earlier, split } = selectVersions(readDeployments(environment));
   const live = current && describe(readVersion(environment, current.versionId), current.versionId);
-  // Skip earlier versions that run the live commit (a rerun deploy or a secrets-only version).
-  let target = null;
-  for (const candidate of earlier.slice(0, 5)) {
-    target = describe(readVersion(environment, candidate.versionId), candidate.versionId);
-    if (target.commit !== live?.commit) break;
-  }
+  const target = pickTarget(environment, earlier, live?.commit);
   const health = await healthOf(baseUrl).catch(() => null);
 
   const tagsAt = (commit) => {
@@ -214,23 +219,21 @@ function recheck(environment) {
   console.log(`Live version and applied migrations are unchanged since the plan.`);
 }
 
-// Secrets the Stripe proof re-checks; any other restored secret needs a person to look.
-const PROVEN_SECRETS = new Set(["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_STARTER", "STRIPE_PRICE_PRO", "STRIPE_PRICE_BUSINESS"]);
-
+// No restored secret is re-proven: the Stripe proof row is keyed on the deploy id, key and webhook
+// secret that a rollback restores together, so it reads as already verified. Any restored name fails the job.
 function secrets(file) {
   const names = restoredSecrets(readFileSync(file, "utf8"));
   if (names.length === 0) {
     console.log("The rollback restored no secret that changed since the target version.");
     return;
   }
-  const unproven = names.filter((name) => !PROVEN_SECRETS.has(name));
   summary([
     "### Secrets restored by the rollback",
     "",
-    "Wrangler reported these secrets changed since the target version was deployed; the rollback restored the target's values:",
-    ...names.map((name) => `- \`${name}\`${PROVEN_SECRETS.has(name) ? " (re-checked by the Stripe proof)" : " (**not re-checked**)"}`),
+    "Wrangler reported these secrets changed since the target version was deployed; the rollback restored the target's values, and nothing re-checks them:",
+    ...names.map((name) => (name === UNPARSED_SECRET ? "- the list could not be read from Wrangler's output (see the step log)" : `- \`${name}\``)),
   ].join("\n"));
-  if (unproven.length && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `ROLLBACK_RESTORED_SECRETS=${unproven.join(",")}\n`);
+  if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `ROLLBACK_RESTORED_SECRETS=${names.join(",")}\n`);
 }
 
 async function confirm(baseUrl) {

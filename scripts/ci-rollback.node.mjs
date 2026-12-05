@@ -180,6 +180,15 @@ Worker Version abc has been deployed to 100% of traffic.`;
   assert.deepEqual(restoredSecrets("Worker Version abc has been deployed to 100% of traffic."), []);
 });
 
+test("an unreadable list of restored secrets fails closed", () => {
+  const header = "? The following secrets have changed since version abc was deployed. Please confirm\n";
+  assert.deepEqual(restoredSecrets(`${header}  * STRIPE_SECRET_KEY\n  * INGEST_TICKET_SECRET.\n`), ["STRIPE_SECRET_KEY", "INGEST_TICKET_SECRET"]);
+  assert.deepEqual(restoredSecrets(`${header}  * not a name!\n`), ["UNPARSED"]);
+  assert.deepEqual(restoredSecrets(`${header}  * A_SECRET\n  * odd line here\n`), ["A_SECRET", "UNPARSED"]);
+  assert.deepEqual(restoredSecrets(header), ["UNPARSED"]);
+  assert.deepEqual(restoredSecrets("APIError: cannot roll back [code: 10220]"), ["UNPARSED"]);
+});
+
 test("a target on the live commit is refused", () => {
   const input = safe();
   assert.ok(codes(assessRollback({ ...input, target: { ...input.target, commit: B } })).includes("same_commit"));
@@ -380,7 +389,7 @@ test("recheck fails when a deploy changed the live version or the migrations", (
   assert.equal(run({ LIVE_VERSION: planned.live_version, APPLIED_DIGEST: "0".repeat(64) }).status, 1);
 });
 
-test("secrets reports restored names and flags the ones nothing re-checks", (t) => {
+test("secrets reports every restored name, Stripe included, and flags the job", (t) => {
   const f = fixture(t, { newerMigration: "CREATE TABLE b (id INTEGER);" });
   const log = join(f.root, "rollback.log");
   const githubEnv = join(f.root, "github-env");
@@ -390,8 +399,9 @@ test("secrets reports restored names and flags the ones nothing re-checks", (t) 
     encoding: "utf8", env: { ...withoutGitEnv(process.env), GITHUB_ENV: githubEnv, GITHUB_STEP_SUMMARY: join(f.root, "summary") },
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(githubEnv, "utf8"), "ROLLBACK_RESTORED_SECRETS=IGDB_IMAGE_SIGNING_KEY\n");
-  assert.match(result.stdout, /IGDB_IMAGE_SIGNING_KEY` \(\*\*not re-checked\*\*\)/);
+  assert.equal(readFileSync(githubEnv, "utf8"), "ROLLBACK_RESTORED_SECRETS=STRIPE_WEBHOOK_SECRET,IGDB_IMAGE_SIGNING_KEY\n");
+  assert.match(result.stdout, /`STRIPE_WEBHOOK_SECRET`/);
+  assert.match(result.stdout, /nothing re-checks them/);
   writeFileSync(githubEnv, "");
   writeFileSync(log, "Worker Version x has been deployed to 100% of traffic.\n");
   assert.equal(spawnSync(process.execPath, [here("./ci-rollback.mjs"), "secrets", log], { encoding: "utf8", env: { ...withoutGitEnv(process.env), GITHUB_ENV: githubEnv } }).status, 0);
@@ -405,6 +415,19 @@ test("record writes both versions and BUILD_COMMITs to the job summary", (t) => 
   const text = f.summary();
   assert.ok(text.includes(`| This deploy | \`${VERSION_B}\` | \`${f.commitB}\` |`), text);
   assert.ok(text.includes(`| Previous (rollback target) | \`${VERSION_A}\` | \`${f.commitA}\` |`), text);
+});
+
+test("record names the same target as plan when an earlier version runs the live commit", (t) => {
+  const f = fixture(t, { newerMigration: "CREATE TABLE b (id INTEGER);" });
+  const VERSION_C = "33333333-3333-4333-8333-333333333333";
+  writeFileSync(join(f.fixtures, `version-${VERSION_C}.json`), JSON.stringify({ id: VERSION_C, resources: { bindings: [{ type: "plain_text", name: "BUILD_COMMIT", text: f.commitB }] } }));
+  writeFileSync(join(f.fixtures, "deployments.json"), JSON.stringify([
+    { id: "d1", created_on: "2026-12-05T10:00:00Z", versions: [{ version_id: VERSION_A, percentage: 100 }] },
+    { id: "d2", created_on: "2026-12-05T11:00:00Z", versions: [{ version_id: VERSION_C, percentage: 100 }] },
+    { id: "d3", created_on: "2026-12-05T12:00:00Z", versions: [{ version_id: VERSION_B, percentage: 100 }] },
+  ]));
+  assert.equal(f.cli("record", "staging").status, 0);
+  assert.ok(f.summary().includes(`| Previous (rollback target) | \`${VERSION_A}\` |`), f.summary());
 });
 
 test("record never fails a deploy when Cloudflare cannot be read", () => {
