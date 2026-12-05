@@ -1,6 +1,7 @@
 import { runInThisContext } from "node:vm";
 import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { load } from "cheerio/slim";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccount, createKey, getAccount, MAX_ACTIVE_KEYS } from "../src/accounts";
 import { billingConfig, createBillingUpgradeSession, createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
@@ -622,8 +623,9 @@ describe("signup pages", () => {
 // Run the served script with a small DOM stand-in. Each instance has its own document
 // and session storage, and its fetch is routed through the real Worker for the signup test.
 function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit) => Promise<Response>,
-  { key, hasOpener = false, issuedKey, search = "", checkoutPlan, onDelay }: {
+  { key, hasOpener = false, issuedKey, search = "", checkoutPlan, plans = [], onDelay }: {
     key?: string; hasOpener?: boolean; issuedKey?: string; search?: string; checkoutPlan?: string;
+    plans?: string[];
     onDelay?: (delay: number) => void;
   } = {}) {
   class Element {
@@ -655,20 +657,29 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
     removeItem: (id: string) => storage.delete(id),
   };
   if (issuedKey) get("issued-key").dataset.key = issuedKey;
+  const choices = plans.map((plan) => {
+    const choice = get(plan);
+    choice.dataset.checkout = plan;
+    choice.textContent = plan[0].toUpperCase() + plan.slice(1);
+    return choice;
+  });
   const document = {
     getElementById: (id: string) => issuedKey && id === "key-form" ? null : get(id),
-    querySelectorAll: () => [], createElement: () => new Element(),
+    querySelector: (selector: string) => choices.find((choice) => selector === `[data-checkout="${choice.dataset.checkout}"]`),
+    querySelectorAll: (selector: string) => selector.startsWith("[data-checkout]") ? choices : [],
+    createElement: () => new Element(),
   };
   const window = { opener: hasOpener ? {} : null };
-  const evaluate = runInThisContext("(document, window, sessionStorage, fetch, location, confirm, setTimeout) => {\n" + script + "\n}") as
+  const location = { origin, search, href: "", assign(url: string) { this.href = url; } };
+  const evaluate = runInThisContext("(document, window, sessionStorage, fetch, location, confirm, CSS, setTimeout) => {\n" + script + "\n}") as
     (doc: typeof document, win: typeof window, storage: typeof sessionStorage, fetch: typeof fetcher,
-      location: { search: string }, confirm: () => boolean, timer: (callback: () => void, delay: number) => void) => void;
-  evaluate(document, window, sessionStorage, fetcher, { search }, () => true, (callback, delay) => {
+      target: typeof location, confirm: () => boolean, css: { escape: (value: string) => string }, timer: (callback: () => void, delay: number) => void) => void;
+  evaluate(document, window, sessionStorage, fetcher, location, () => true, { escape: String }, (callback, delay) => {
     onDelay?.(delay);
     queueMicrotask(callback);
   });
   return {
-    get, storage, window,
+    get, storage, window, location,
     click: (id: string) => get(id).events.get("click")!(),
     signIn: (newKey: string) => {
       get("key").value = newKey;
@@ -1552,6 +1563,50 @@ describe("test-mode purchase end to end", () => {
     const scorecard = await admin("/v1/admin/scorecard");
     expect(scorecard.status).toBe(200);
     expect(await scorecard.json()).toMatchObject({ funnel: { saleSignupCohort: report.saleSignupCohort } });
+  });
+
+  it("opens Starter Checkout for a new account attributed to the Winter Sale landing", async () => {
+    const landing = load(await (await call("/steam-winter-sale", undefined, emailDelivery)).text());
+    const signupPath = landing(".actions a").filter((_, link) => landing(link).text() === "Choose Starter").attr("href")!;
+    const signupResponse = await call(signupPath, undefined, emailDelivery);
+    expect(signupResponse.status).toBe(200);
+    const signup = load(await signupResponse.text());
+    const form = signup('form[action="/signup"]');
+    const fields = Object.fromEntries(form.serializeArray().map(({ name, value }) => [name, value]));
+    expect(fields).toMatchObject({ plan: "starter", source: saleSource });
+    const email = uniqueEmail();
+    const session = { nonce: fields.nonce, cookie: signupResponse.headers.get("Set-Cookie")!.split(";")[0] };
+    const requested = await call("/signup", post({ ...fields, email }, session), emailDelivery);
+    expect(requested.status).toBe(200);
+    expect(sent.at(-1)?.to).toBe(email);
+    const token = /\/signup\/verify#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
+    browsers.set(token, /__Host-gda_browser=[A-Za-z0-9_-]{43}/.exec(requested.headers.get("Set-Cookie")!)![0]);
+    const issued = await redeem(token);
+    expect(issued.status).toBe(200);
+    const dashboardPath = load(issued.body)("#to-dashboard").attr("href")!;
+    const dashboard = load(await (await call(dashboardPath)).text());
+    const plans = dashboard("[data-checkout]").map((_, choice) => dashboard(choice).attr("data-checkout")!).get();
+
+    const sessionId = "cs_test_winter_starter";
+    const checkoutUrl = `https://checkout.stripe.com/c/pay/${sessionId}`;
+    stripeHttp.fetch = (async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1/customers") return Response.json({ id: "cus_winter_starter", livemode: false });
+      expect(path).toBe("/v1/checkout/sessions");
+      expect(new URLSearchParams(String(init?.body)).get("line_items[0][price]")).toBe("price_test_starter");
+      return Response.json({ id: sessionId, livemode: false, url: checkoutUrl });
+    }) as typeof fetch;
+    const tab = dashboardTab(await (await call("/assets/dashboard.js")).text(), (path, init) => call(path, {
+      method: init?.method, headers: init?.headers, body: init?.body,
+    }), {
+      key: issued.key!, search: new URL(dashboardPath, origin).search, plans,
+    });
+    await expect.poll(() => tab.get("status").textContent).toBe("Selected the Starter plan. Choose it to continue to Stripe Checkout.");
+    await tab.click("starter");
+    expect(tab.location.href).toBe(checkoutUrl);
+    expect(await env.DB.prepare(`SELECT s.plan, a.funnel_source
+      FROM checkout_sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ?`)
+      .bind(sessionId).first()).toEqual({ plan: "starter", funnel_source: saleSource });
   });
 
   it.each([false, true])("counts the Free nudge when Checkout settles (deferred: %s)", async (deferred) => {

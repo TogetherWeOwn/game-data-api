@@ -57,7 +57,14 @@ export const siteRoutes: Route[] = [
     response.headers.set("Content-Disposition", 'attachment; filename="price-export.mjs"');
     return response;
   }),
-  get(WINTER_SALE_PATH, (c) => winterSalePage(c.url.origin, signupDelivery(c.env) !== null, c.env.KEY_ENV === "live")),
+  get(WINTER_SALE_PATH, (c) => {
+    const config = billingConfig(c.env);
+    return winterSalePage(c.url.origin, {
+      selfServe: signupDelivery(c.env) !== null,
+      checkout: checkoutEnabled(config) && Boolean(config.prices.starter),
+      live: c.env.KEY_ENV === "live",
+    });
+  }),
   get("/sdk/:revision/:file", sdkDownload),
   statusRoute("/status", statusPage),
   statusRoute("/v1/status", statusJson),
