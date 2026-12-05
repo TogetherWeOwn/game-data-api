@@ -146,6 +146,8 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
 | `GET /v1/games/external/{provider}/{externalId}` | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
 | `POST /v1/games/mappings` | Resolve 1–100 store product IDs across providers in one metered request on any plan. |
+| `GET /v1/games/{id}/platforms` | Store-observed platforms on all keyed plans. |
+| `GET /v1/games/{id}/availability` | Starter+ release states and dates by storefront, market and platform. [Availability guide](docs/availability.md) |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
 
 Send `{"ids":[{"provider":"steam","external_id":"620"},{"provider":"gog","external_id":"1207658691"}]}`. The response has an `items` array in submission order, including duplicates. Each item echoes the submitted `provider` and `external_id` and supplies the same canonical `mapping` as single-ID lookup. An unmapped product has `mapping: null` and `error: "game_not_found"`. Invalid input, including a submitted `igdb` provider, returns HTTP 400.
