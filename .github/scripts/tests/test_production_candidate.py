@@ -121,8 +121,10 @@ class ProductionCandidateTests(unittest.TestCase):
         self.api.attempt_jobs = [job("production", "completed", "success", [
             {"name": "Verify the SDK published to production", "conclusion": "success"},
         ])]
-        self.assertEqual(self.candidate.plan(retire=True), {})
-        self.assertEqual(self.candidate.plan(), {})
+        for retire in (True, False):
+            with self.subTest(retire=retire):
+                with self.assertRaisesRegex(SystemExit, "Merge a new main commit"):
+                    self.candidate.plan(retire=retire)
 
     def test_failed_smoke_resumes_against_the_existing_deployment(self):
         self.candidate.attempt = 3

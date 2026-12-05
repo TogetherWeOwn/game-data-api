@@ -105,8 +105,8 @@ class ProductionCandidate:
             return {}
         verified, published_attempt = self.previous_deploy()
         if verified:
-            print("::notice::This workflow already deployed and verified production successfully")
-            return {}
+            sys.exit("::error::This commit already deployed and verified production. "
+                     "Merge a new main commit to apply changed production settings.")
         if retire:
             self.retire_superseded()
             if not self.on_main():
