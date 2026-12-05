@@ -14,6 +14,7 @@ export interface OperatingSystem {
   family: "Windows" | "macOS" | "Linux";
   distribution?: string;
   version?: string;
+  minimum_release?: string;
   bits?: 32 | 64;
   or_later?: true;
 }
@@ -32,16 +33,24 @@ export interface Graphics {
 
 export interface Storage extends Capacity {
   medium?: "HDD" | "SSD" | "NVMe";
+  direct_storage_compatible?: true;
 }
+
+interface Memory extends Capacity {
+  channels?: 2;
+}
+
+export const REQUIREMENTS_EDITIONS = ["Base game", "Legacy", "Enhanced", "Remastered"] as const;
 
 export interface PublisherProfile<Source extends string> {
   source: Source;
   tier: "minimum" | "recommended";
+  edition?: (typeof REQUIREMENTS_EDITIONS)[number];
   os?: readonly OperatingSystem[];
   cpu?: readonly Processor[];
   gpu?: readonly Graphics[];
   gpu_vram?: Capacity;
-  ram?: Capacity;
+  ram?: Memory;
   storage?: Storage;
 }
 
@@ -61,6 +70,7 @@ export function publishProfiles<Source extends string>(
     const fact = attributedBy({ publisher, url, checked_at });
     return [{
       tier: fact(profile.tier),
+      ...(profile.edition && { edition: fact(profile.edition) }),
       ...(profile.os && { os: profile.os.map(fact) }),
       ...(profile.cpu && { cpu: profile.cpu.map(fact) }),
       ...(profile.gpu && { gpu: profile.gpu.map(fact) }),
