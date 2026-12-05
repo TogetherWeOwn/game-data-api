@@ -38,20 +38,38 @@ export interface Storage extends Capacity {
 
 interface Memory extends Capacity {
   channels?: 2;
+  technology?: "DDR4";
 }
 
 export const REQUIREMENTS_EDITIONS = ["Base game", "Legacy", "Enhanced", "Remastered"] as const;
+export const REQUIREMENTS_TIERS = [
+  "minimum", "recommended", "PERFORMANCE", "ULTRA", "Ultra",
+  "Ray tracing minimum", "Ray tracing recommended", "Ray tracing Overdrive",
+] as const;
+
+interface GraphicsTarget {
+  preset: string;
+  resolution: string;
+  fps: number;
+  fps_kind: "average" | "expected";
+  frame_generation?: "DLSS";
+}
 
 export interface PublisherProfile<Source extends string> {
   source: Source;
-  tier: "minimum" | "recommended";
+  // Profiles from the same document can be checked at different times.
+  checked_at?: string;
+  tier: (typeof REQUIREMENTS_TIERS)[number];
   edition?: (typeof REQUIREMENTS_EDITIONS)[number];
+  game_version?: string;
+  also_applies_to?: readonly string[];
   os?: readonly OperatingSystem[];
   cpu?: readonly Processor[];
   gpu?: readonly Graphics[];
   gpu_vram?: Capacity;
   ram?: Memory;
   storage?: Storage;
+  target?: GraphicsTarget;
 }
 
 type Attribution = Omit<PublisherSource, "enabled">;
@@ -67,16 +85,19 @@ export function publishProfiles<Source extends string>(
   return profiles.flatMap((profile) => {
     const { enabled, publisher, url, checked_at } = sources[profile.source];
     if (!enabled) return [];
-    const fact = attributedBy({ publisher, url, checked_at });
+    const fact = attributedBy({ publisher, url, checked_at: profile.checked_at ?? checked_at });
     return [{
       tier: fact(profile.tier),
       ...(profile.edition && { edition: fact(profile.edition) }),
+      ...(profile.game_version && { game_version: fact(profile.game_version) }),
+      ...(profile.also_applies_to && { also_applies_to: profile.also_applies_to.map(fact) }),
       ...(profile.os && { os: profile.os.map(fact) }),
       ...(profile.cpu && { cpu: profile.cpu.map(fact) }),
       ...(profile.gpu && { gpu: profile.gpu.map(fact) }),
       ...(profile.gpu_vram && { gpu_vram: fact(profile.gpu_vram) }),
       ...(profile.ram && { ram: fact(profile.ram) }),
       ...(profile.storage && { storage: fact(profile.storage) }),
+      ...(profile.target && { target: fact(profile.target) }),
     }];
   });
 }

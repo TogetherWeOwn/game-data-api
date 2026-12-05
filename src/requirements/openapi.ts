@@ -1,4 +1,4 @@
-import { REQUIREMENTS_EDITIONS } from "./model";
+import { REQUIREMENTS_EDITIONS, REQUIREMENTS_TIERS } from "./model";
 import { REQUIREMENTS_PATH } from "./route";
 
 const text = { type: "string", minLength: 1 };
@@ -30,10 +30,20 @@ const capacity = {
 };
 
 const profile = object({
-  tier: fact({ type: "string", enum: ["minimum", "recommended"] }),
+  tier: fact({ type: "string", enum: REQUIREMENTS_TIERS }),
   edition: {
     ...fact({ type: "string", enum: REQUIREMENTS_EDITIONS }),
     description: "Edition covered by this publisher profile, when specified.",
+  },
+  game_version: {
+    ...fact(text),
+    description: "Game version covered by this publisher profile, when specified.",
+  },
+  also_applies_to: {
+    type: "array",
+    minItems: 1,
+    items: fact(text),
+    description: "Additional releases that the publisher includes in the same profile.",
   },
   os: alternatives(object({
     family: { type: "string", enum: ["Windows", "macOS", "Linux"] },
@@ -55,12 +65,26 @@ const profile = object({
     ...fact(object(capacity, ["amount", "unit"])),
     description: "A video-memory threshold stated for the whole tier.",
   },
-  ram: fact(object({ ...capacity, channels: { type: "integer", const: 2 } }, ["amount", "unit"])),
+  ram: fact(object({
+    ...capacity,
+    channels: { type: "integer", const: 2 },
+    technology: { type: "string", const: "DDR4" },
+  }, ["amount", "unit"])),
   storage: fact(object({
     ...capacity,
     medium: { type: "string", enum: ["HDD", "SSD", "NVMe"] },
     direct_storage_compatible: { type: "boolean", const: true },
   }, ["amount", "unit"])),
+  target: {
+    ...fact(object({
+      preset: text,
+      resolution: text,
+      fps: positiveInteger,
+      fps_kind: { type: "string", enum: ["average", "expected"] },
+      frame_generation: { type: "string", const: "DLSS" },
+    }, ["preset", "resolution", "fps", "fps_kind"])),
+    description: "Publisher-stated preset, resolution and frame rate for this tier, including frame generation when stated.",
+  },
 }, ["tier"]);
 
 export const systemRequirementsSchema = object({
@@ -80,7 +104,7 @@ export function requirementsOpenApiPaths(keyOp: KeyOperation) {
       get: keyOp("Get publisher system requirements", systemRequirementsSchema, {
         description: "Requires Starter, Pro or Business. Looks up one game by its Steam app ID. " +
           "Each fact includes the publisher, source URL and UTC time checked. " +
-          "An edition, when present, applies to the whole profile. Missing fields have no published fact. " +
+          "Edition and version facts, when present, apply to the whole profile. Missing fields have no published fact. " +
           "An empty profiles array means the catalog covers this game but has no verified requirements available. " +
           "The publisher defines each tier and its targets. Refer to the source for the conditions that apply.",
         parameters: [{

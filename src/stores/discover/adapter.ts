@@ -1,10 +1,9 @@
-import type { CanaryResult, ListingAdapter, PlanEntry, PricedOffer, ResponseClass } from "../../prices/types";
+import { FetchFailure, type CanaryResult, type ListingAdapter, type ListingParse, type PlanEntry, type PricedOffer, type ResponseClass } from "../../prices/types";
 import { classifyJson, HOUR_MS, parseJson } from "../shared";
-
-const DAY_MS = 24 * HOUR_MS;
-import { isNotFound, parseDiscoverDetail, parseDiscoverListing } from "./parse";
+import { isNotFound, parseDiscoverDetail, parseDiscoverListing, resolveDiscoverDetail } from "./parse";
 import { DISCOVER_DETAIL_PREFIX, DISCOVER_PRODUCT_ID, DISCOVER_REGIONS, discoverListingEntry, discoverProductEntry, discoverProductUrl } from "./plan";
 
+const DAY_MS = 24 * HOUR_MS;
 /** The store sold ~820 products in Germany on 2026-12-03. */
 const CANARY_MIN_LISTED = 300;
 /** A first page of 100 priced 98 on 2026-12-03. */
@@ -15,8 +14,7 @@ const CANARY_PRODUCTS = 3;
 /**
  * Live canary (pipeline §3a): listing page 0, then the product reads of its first discounted
  * products (or first products). The listing is a change signal only (parse.ts): each sampled
- * product's German SKU must read as a EUR price whose sale and sale end agree with the card's, the
- * one assumption the signal makes.
+ * product must match the card's UUID and its German SKU must agree with the card's sale and sale end.
  */
 export async function discoverCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const de = DISCOVER_REGIONS[0];
@@ -34,8 +32,16 @@ export async function discoverCanary(read: (entry: PlanEntry) => Promise<string>
   const samples = [...new Set([...priced.filter((signal) => signal.discountPercent > 0), ...priced])].slice(0, CANARY_PRODUCTS);
   for (const signal of samples) {
     // Read as the product read the sweep writes from (parseDetail), out-of-stock answer included.
-    const entry = discoverProductEntry(de, signal.productId);
-    const own = parseDiscoverDetail(await read(entry), de, entry, now);
+    const entry = discoverProductEntry(de, signal.productId, signal.meta?.productUuid);
+    const body = await read(entry);
+    let own: ListingParse;
+    try {
+      own = parseDiscoverDetail(body, de, entry, now);
+    } catch (error) {
+      if (!(error instanceof FetchFailure)) throw error;
+      failures.push(`${signal.productId} product: ${error.signal}`);
+      continue;
+    }
     const offer = own.offers[0];
     if (offer === undefined) failures.push(`${signal.productId} product: ${own.rejected[0]?.reason ?? "nothing"}`);
     else if (offer.status !== "priced") failures.push(`${signal.productId}: product ${offer.status}, card priced`);
@@ -86,7 +92,8 @@ export const discoverAdapter: ListingAdapter = {
   canary: discoverCanary,
   listingIsSignalOnly: true,
   signalRevalidateAfterMs: 2 * DAY_MS,
-  detailRequest: (productId, region) => discoverProductEntry(region, productId),
+  detailRequest: (productId, region, meta) => discoverProductEntry(region, productId, meta?.productUuid),
+  resolveLegacyDetail: resolveDiscoverDetail,
   detailKeyPrefix: DISCOVER_DETAIL_PREFIX,
   parseDetail: (body, region, entry, fetchedAt) => parseDiscoverDetail(body, region, entry, fetchedAt ?? Date.now()),
   catalogHint(productId, meta) {
