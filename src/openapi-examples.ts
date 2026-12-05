@@ -125,6 +125,18 @@ const examples: Record<string, Example> = {
       gpu: [{ value: { vram: { amount: 4, unit: "GB" } }, source: exampleRequirementsSource }],
       ram: { value: { amount: 8, unit: "GB" }, source: exampleRequirementsSource },
       storage: { value: { amount: 50, unit: "GB", medium: "SSD" }, source: exampleRequirementsSource },
+    }, {
+      tier: { value: "minimum", source: exampleRequirementsSource },
+      edition: { value: "Ultimate Edition", source: exampleRequirementsSource },
+      product: { value: { store: "steam", namespace: "bundle", id: "32470" }, source: exampleRequirementsSource },
+      os: [{ value: { family: "macOS", version: "15.5", or_later: true }, source: exampleRequirementsSource }],
+      cpu: [{ value: { model: "Example chip" }, source: exampleRequirementsSource }],
+      ram: { value: { amount: 16, unit: "GB" }, source: exampleRequirementsSource },
+      storage: {
+        value: { amount: 92, unit: "GB", medium: "SSD", storefronts: ["Steam"], extra_install_space: true },
+        source: exampleRequirementsSource,
+      },
+      target: { value: { fps: 30, resolutions: [{ width: 1440, height: 900 }] }, source: exampleRequirementsSource },
     }] } },
     errors: [
       ["invalid_external_id", "Invalid Steam app ID"],
