@@ -3,7 +3,7 @@ import { ADAPTERS, utcDay } from "./engine";
 import { homeLineReadsToday } from "./home-line-usage";
 import { priceHealth } from "./overview";
 
-export async function operatorStoreStatus(env: Pick<WorkerEnv, "DB" | "DATA">, now: number) {
+export async function operatorStoreStatus(env: Pick<WorkerEnv, "DB" | "DATA" | "GOG_US_HOT_PILOT_DAY">, now: number) {
   const day = utcDay(now);
   const [health, reads, daily] = await Promise.all([
     priceHealth(env, now),
