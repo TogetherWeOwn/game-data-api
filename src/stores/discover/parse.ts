@@ -1,7 +1,14 @@
 import { currencyExponent, hundredthsToMinor } from "../../prices/money";
 import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type PlanEntry, type PricedOffer, type Region } from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
-import { DISCOVER_MAX_PAGES, DISCOVER_PAGE_SIZE, DISCOVER_PRODUCT_ID, discoverListingEntry, discoverPageOf } from "./plan";
+import {
+  DISCOVER_MAX_PAGES, DISCOVER_PAGE_SIZE, DISCOVER_PRODUCT_ID, DISCOVER_PRODUCT_UUID,
+  discoverListingEntry, discoverPageOf, discoverProductEntry, discoverProductOf,
+} from "./plan";
+
+function productUuid(value: unknown): string | undefined {
+  return typeof value === "string" && DISCOVER_PRODUCT_UUID.test(value) ? value.toLowerCase() : undefined;
+}
 
 /** The store's amounts are hundredths of the major unit (`1399` is €13.99). */
 function major(hundredths: unknown, currency: string): number | null {
@@ -96,9 +103,14 @@ export function parseDiscoverListing(body: string, region: Region, entry: PlanEn
       rejected.push({ productId: productId || entry.key, reason: "item without alias or name" });
       continue;
     }
+    const uuid = productUuid(item.productId);
+    if (uuid === undefined) {
+      rejected.push({ productId, reason: "listing item without a product UUID" });
+      continue;
+    }
     const signals = isRecord(item.signals) ? item.signals : {};
     const igdbId = typeof signals.igdbId === "number" && Number.isSafeInteger(signals.igdbId) ? String(signals.igdbId) : undefined;
-    const meta: OfferMeta = { title, slug: productId, ...(igdbId ? { igdbId } : {}) };
+    const meta: OfferMeta = { title, slug: productId, productUuid: uuid, ...(igdbId ? { igdbId } : {}) };
     if (item.isOutOfStock === true) {
       offers.push({ productId, status: "unavailable", meta });
       continue;
@@ -115,11 +127,32 @@ export function parseDiscoverListing(body: string, region: Region, entry: PlanEn
   return { offers, rejected, next, total: typeof json.totalElements === "number" ? json.totalElements : undefined };
 }
 
+/** Recover old queue entries by looking up their exact alias in the official listing. */
+export async function resolveDiscoverDetail(
+  entry: PlanEntry, region: Region, read: (entry: PlanEntry) => Promise<string | null>,
+): Promise<PlanEntry> {
+  const productId = discoverProductOf(entry, region);
+  if (!DISCOVER_PRODUCT_ID.test(productId)) throw new FetchFailure("broken_discover_detail_key", false);
+  if (entry.known !== undefined) return entry;
+
+  let pages = 1;
+  for (let page = 0; page < pages; page += 1) {
+    const json = parseJson((await read(discoverListingEntry(region, page))) ?? "");
+    if (!isRecord(json) || !Array.isArray(json.content)) break;
+    const matches = json.content.filter((item) => isRecord(item) && item.alias === productId);
+    if (matches.length > 0) {
+      const uuid = matches.length === 1 ? productUuid(matches[0].productId) : undefined;
+      if (uuid !== undefined) return discoverProductEntry(region, productId, uuid);
+      break;
+    }
+    if (page === 0) pages = discoverPageCount(json);
+  }
+  throw new FetchFailure("broken_discover_detail_identity_unresolved", false);
+}
+
 /** The product read's price for the region's country, from the SKU sold there. */
-export function parseDiscoverProduct(body: string, productId: string, region: Region, readAt: number): PricedOffer | string {
-  const json = parseJson(body);
-  const detail = isRecord(json) && isRecord(json.sellableProductDetail) ? json.sellableProductDetail : null;
-  if (detail === null || !Array.isArray(detail.skus)) return "unreadable product";
+function discoverSkuOffer(detail: Record<string, unknown>, productId: string, region: Region, readAt: number): PricedOffer | string {
+  if (!Array.isArray(detail.skus)) return "unreadable product";
   const country = region.code.toUpperCase();
   const sku = detail.skus.find((candidate) => isRecord(candidate) && Array.isArray(candidate.availableCountries) && candidate.availableCountries.includes(country));
   if (!isRecord(sku)) return `no SKU for ${country}`;
@@ -128,10 +161,17 @@ export function parseDiscoverProduct(body: string, productId: string, region: Re
 
 /** A product read as the written price (`parseDetail`): the region's SKU, or unavailable when out of stock. */
 export function parseDiscoverDetail(body: string, region: Region, entry: PlanEntry, readAt: number): ListingParse {
-  const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? "";
+  const productId = discoverProductOf(entry, region);
   const json = parseJson(body);
+  if (isNotFound(json)) return { offers: [], rejected: [{ productId, reason: "unreadable product" }] };
   const detail = isRecord(json) && isRecord(json.sellableProductDetail) ? json.sellableProductDetail : null;
-  if (detail?.isOutOfStock === true) return { offers: [{ productId, status: "unavailable", meta: { slug: productId } }], rejected: [] };
-  const offer = parseDiscoverProduct(body, productId, region, readAt);
+  const uuid = productUuid(detail?.productId);
+  // An identity failure must skip all writes, including the withdrawal of a prior confirmation.
+  if (detail === null || uuid === undefined) throw new FetchFailure("broken_discover_detail_identity_missing", false);
+  if (!DISCOVER_PRODUCT_ID.test(productId) || entry.known?.[uuid]?.id !== productId) {
+    throw new FetchFailure("broken_discover_detail_identity_mismatch", false);
+  }
+  if (detail.isOutOfStock === true) return { offers: [{ productId, status: "unavailable", meta: { slug: productId } }], rejected: [] };
+  const offer = discoverSkuOffer(detail, productId, region, readAt);
   return typeof offer === "string" ? { offers: [], rejected: [{ productId, reason: offer }] } : { offers: [offer], rejected: [] };
 }

@@ -224,7 +224,10 @@ export async function refreshListingEntry(
       : { body: await readResponse(await fetchStoreResponse(() => fetchEntry(request))), fetchedAt: now(), notModifiedReads: 0 };
   };
   try {
-    const request = options.authorizeEntry === undefined ? entry : await options.authorizeEntry(entry, readPrerequisite);
+    if (productPage && adapter.resolveDetailRequest) {
+      observedEntry = await adapter.resolveDetailRequest(entry, region, readPrerequisite);
+    }
+    const request = options.authorizeEntry === undefined ? observedEntry : await options.authorizeEntry(observedEntry, readPrerequisite);
     try {
       observed = await read(request);
     } catch (error) {
@@ -305,16 +308,15 @@ export async function refreshListingEntry(
     // One read per detail key: products of one game map to the same detail, and a detail this
     // entry is (a recheck reading details as listing pages) or already queues as `next` is skipped.
     const planned = new Set([entry.key, ...next.map((page) => page.key)]);
-    const details = detailRequest
-      ? [
-          ...new Map(
-            (signals !== null ? signals.pending : await detailCandidates(db, adapter.store, region.code, parsed))
-              .map((id) => detailRequest(id, region))
-              .filter((detail) => !planned.has(detail.key))
-              .map((detail) => [detail.key, detail]),
-          ).values(),
-        ]
-      : [];
+    let details: PlanEntry[] = [];
+    if (detailRequest) {
+      const metaByProduct = new Map(parsed.offers.map((offer) => [offer.productId, offer.meta]));
+      const candidates = signals !== null ? signals.pending : await detailCandidates(db, adapter.store, region.code, parsed);
+      details = [...new Map(candidates
+        .map((id) => detailRequest(id, region, metaByProduct.get(id)))
+        .filter((detail) => !planned.has(detail.key))
+        .map((detail) => [detail.key, detail])).values()];
+    }
     if (next.length > 0 || details.length > 0) {
       // Merged into any unsent payload of this page and sweep: an earlier read that failed before
       // committing keeps its intents, and this read adds its own.

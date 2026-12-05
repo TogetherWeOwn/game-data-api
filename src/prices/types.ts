@@ -24,6 +24,8 @@ export interface OfferMeta {
   steamAppId?: string;
   /** IGDB game id a reseller lists (Discover): matched against the catalog's igdb id. */
   igdbId?: string;
+  /** Storefront UUID where the public product id is a slug (Discover). */
+  productUuid?: string;
 }
 
 /** A reseller's hint toward a catalog game (src/stores/catalog-map.ts). */
@@ -241,7 +243,9 @@ export interface ListingAdapter extends AdapterBase {
    * Optional product page read for products whose listing entry changed (applyOffers returns
    * `changedProductIds`), for data the listing lacks: every edition, add-ons, sale end.
    */
-  detailRequest?(productId: string, region: Region): PlanEntry;
+  detailRequest?(productId: string, region: Region, meta?: OfferMeta): PlanEntry;
+  /** Prepare a queued detail before fetching, with any prerequisite store reads counted. */
+  resolveDetailRequest?(entry: PlanEntry, region: Region, read: (entry: PlanEntry) => Promise<string | null>): Promise<PlanEntry>;
   /**
    * Detail checks and other optional refreshes can use this prefix to stay out of the
    * stale-region alert, which tracks regularly scheduled coverage.

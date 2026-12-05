@@ -16,6 +16,7 @@ export const DISCOVER_REGIONS: readonly Region[] = [{ code: "de", currency: "EUR
 
 /** Product ids are the store's own URL slugs (`mad-metal`). */
 export const DISCOVER_PRODUCT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const DISCOVER_PRODUCT_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 export function discoverProductUrl(productId: string): string {
   return `${DISCOVER_ORIGIN}/games/${productId}/`;
@@ -40,12 +41,19 @@ export function discoverListingEntry(region: Region, page = 0): PlanEntry {
 export const DISCOVER_DETAIL_PREFIX = "discover:de:product:";
 
 /** One product's page data, with a SKU and price per country: the written price (`detailRequest`). */
-export function discoverProductEntry(region: Region, productId: string): PlanEntry {
+export function discoverProductEntry(region: Region, productId: string, productUuid: string | undefined): PlanEntry {
+  if (productUuid === undefined) throw new Error("Discover detail planned without a listing product UUID");
   return {
     key: `discover:${region.code}:product:${productId}`,
     url: `${API}/game-prospects/${productId}`,
     init: { headers: regionHeaders(region) },
+    known: { [productUuid.toLowerCase()]: { id: productId } },
   };
+}
+
+export function discoverProductOf(entry: PlanEntry, region: Region): string {
+  const prefix = `discover:${region.code}:product:`;
+  return entry.key.startsWith(prefix) ? entry.key.slice(prefix.length) : "";
 }
 
 export function discoverPageOf(key: string): { region: string; page: number } {
