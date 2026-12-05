@@ -1,0 +1,10 @@
+[
+  { "case": "unlabeled tier", "facts": { "tier": "" }, "field": "facts.tier" },
+  { "case": "merged tier labels", "facts": { "tier": "minimum / recommended" }, "field": "facts.tier" },
+  { "case": "ambiguous CPU family", "facts": { "cpu": [{ "model": "Intel Core i5" }] }, "field": "facts.cpu.0.model" },
+  { "case": "ambiguous GPU family", "facts": { "gpu": [{ "model": "NVIDIA GeForce RTX" }] }, "field": "facts.gpu.0.model" },
+  { "case": "standard edition conflated with Compatibility", "scope": { "edition": "Compatibility" }, "field": "scope.edition" },
+  { "case": "dedicated server with a similar title", "scope": { "game": "Fixture Game Dedicated Server" }, "field": "scope.game" },
+  { "case": "another app borrowing the title", "steam_app_id": "9000002", "field": "steam_app_id" },
+  { "case": "Steam storefront used as attribution", "source": { "url": "https://store.steampowered.com/app/9000001/" }, "field": "source.url" }
+]

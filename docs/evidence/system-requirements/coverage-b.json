@@ -1,0 +1,184 @@
+{
+  "profiles": [],
+  "unresolved": [
+    {
+      "steam_app_id": "620",
+      "scope": { "game": "Portal 2" },
+      "steam_identity": {
+        "checked_at": "2026-12-05T05:13:00Z",
+        "url": "https://store.steampowered.com/api/appdetails?appids=620&cc=us&l=en&filters=basic,platforms",
+        "app": { "id": "620", "name": "Portal 2", "type": "game" }
+      },
+      "source_checks": [
+        {
+          "source": {
+            "publisher": "Valve",
+            "url": "https://www.thinkwithportals.com/about.php",
+            "checked_at": "2026-12-05T05:15:25Z"
+          },
+          "finding": "no_client_requirements"
+        }
+      ]
+    },
+    {
+      "steam_app_id": "252490",
+      "scope": { "game": "Rust" },
+      "steam_identity": {
+        "checked_at": "2026-12-05T05:13:00Z",
+        "url": "https://store.steampowered.com/api/appdetails?appids=252490&cc=us&l=en&filters=basic,platforms",
+        "app": { "id": "252490", "name": "Rust", "type": "game" }
+      },
+      "source_checks": [
+        {
+          "source": {
+            "publisher": "Facepunch Studios",
+            "url": "https://rust.facepunch.com/play",
+            "checked_at": "2026-12-05T05:16:11Z"
+          },
+          "finding": "no_client_requirements"
+        },
+        {
+          "source": {
+            "publisher": "Facepunch Studios",
+            "url": "https://rust.facepunch.com/news/printed_and_polished",
+            "checked_at": "2026-12-05T05:16:07Z"
+          },
+          "finding": "partial_client_requirements",
+          "scope": { "version": "Printed and Polished" },
+          "facts": {
+            "os": [{ "family": "macOS" }],
+            "cpu": [{ "family": "Apple Silicon", "architecture": "ARM64" }]
+          }
+        },
+        {
+          "source": {
+            "publisher": "Facepunch Studios",
+            "url": "https://rust.facepunch.com/news/excavator-update?category=devblog",
+            "checked_at": "2026-12-05T05:17:35Z"
+          },
+          "finding": "historical_client_threshold",
+          "scope": { "version": "Excavator Update", "applies_to": "large-map server join warning" },
+          "facts": { "tier": "minimum", "ram": { "amount": 10, "unit": "GB" } }
+        },
+        {
+          "source": {
+            "publisher": "Facepunch Studios",
+            "url": "https://wiki.facepunch.com/rust/Creating-a-server",
+            "checked_at": "2026-12-05T05:16:32Z"
+          },
+          "finding": "dedicated_server_only"
+        }
+      ]
+    },
+    {
+      "steam_app_id": "413150",
+      "scope": { "game": "Stardew Valley" },
+      "steam_identity": {
+        "checked_at": "2026-12-05T05:13:01Z",
+        "url": "https://store.steampowered.com/api/appdetails?appids=413150&cc=us&l=en&filters=basic,platforms",
+        "app": { "id": "413150", "name": "Stardew Valley", "type": "game" }
+      },
+      "source_checks": [
+        {
+          "source": {
+            "publisher": "ConcernedApe",
+            "url": "https://www.stardewvalley.net/faq/",
+            "checked_at": "2026-12-05T05:13:04Z"
+          },
+          "finding": "no_client_requirements"
+        },
+        {
+          "source": {
+            "publisher": "ConcernedApe",
+            "url": "https://www.stardewvalley.net/compatibility/",
+            "checked_at": "2026-12-05T05:14:22Z"
+          },
+          "finding": "compatibility_branch_only",
+          "scope": { "branch": "Compatibility" },
+          "facts": {
+            "os_compatibility_branch_required": [
+              { "family": "macOS", "version": "10.12", "or_earlier": true },
+              { "family": "Windows", "version": "Vista", "or_earlier": true },
+              { "bits": 32 }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "steam_app_id": "440",
+      "scope": { "game": "Team Fortress 2" },
+      "steam_identity": {
+        "checked_at": "2026-12-05T05:13:01Z",
+        "url": "https://store.steampowered.com/api/appdetails?appids=440&cc=us&l=en&filters=basic,platforms",
+        "app": { "id": "440", "name": "Team Fortress 2", "type": "game" }
+      },
+      "source_checks": [
+        {
+          "source": {
+            "publisher": "Valve",
+            "url": "https://www.teamfortress.com/faq.php",
+            "checked_at": "2026-12-05T05:13:35Z"
+          },
+          "finding": "storefront_referral_only"
+        }
+      ]
+    },
+    {
+      "steam_app_id": "105600",
+      "scope": { "game": "Terraria" },
+      "steam_identity": {
+        "checked_at": "2026-12-05T05:13:01Z",
+        "url": "https://store.steampowered.com/api/appdetails?appids=105600&cc=us&l=en&filters=basic,platforms",
+        "app": { "id": "105600", "name": "Terraria", "type": "game" }
+      },
+      "source_checks": [
+        {
+          "source": {
+            "publisher": "Re-Logic",
+            "url": "https://www.terraria.org/",
+            "checked_at": "2026-12-05T05:13:08Z"
+          },
+          "finding": "no_client_requirements"
+        },
+        {
+          "source": {
+            "publisher": "Re-Logic",
+            "url": "https://forums.terraria.org/index.php?threads/terraria-1-3-0-7-mac-linux-open-beta.27418/",
+            "checked_at": "2026-12-05T05:17:33Z"
+          },
+          "finding": "beta_installation_only",
+          "scope": { "version": "1.3.0.7", "branch": "Mac And Linux Open Beta" }
+        }
+      ]
+    },
+    {
+      "steam_app_id": "892970",
+      "scope": { "game": "Valheim" },
+      "steam_identity": {
+        "checked_at": "2026-12-05T05:13:01Z",
+        "url": "https://store.steampowered.com/api/appdetails?appids=892970&cc=us&l=en&filters=basic,platforms",
+        "app": { "id": "892970", "name": "Valheim", "type": "game" }
+      },
+      "source_checks": [
+        {
+          "source": {
+            "publisher": "Iron Gate",
+            "url": "https://www.valheimgame.com/support/valheim-1-0-faq/",
+            "checked_at": "2026-12-05T05:13:36Z"
+          },
+          "finding": "no_client_requirements",
+          "scope": { "version": "1.0" }
+        },
+        {
+          "source": {
+            "publisher": "Iron Gate",
+            "url": "https://www.valheimgame.com/support/a-guide-to-dedicated-servers/",
+            "checked_at": "2026-12-05T05:17:33Z"
+          },
+          "finding": "dedicated_server_only"
+        }
+      ]
+    }
+  ]
+}
