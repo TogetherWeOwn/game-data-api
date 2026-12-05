@@ -15,7 +15,7 @@ import { scheduleStagingPrices } from "./prices/staging";
 import { handleQueue } from "./queue";
 import { handleNewsQueue, NEWS_CRON, scheduleNews } from "./news/queue";
 import { Router } from "./routes";
-import { pruneSignupTokens } from "./signup";
+import { markOpeningSignupTracking, pruneSignupTokens } from "./signup";
 import { refreshEndpointStatus } from "./status/metrics";
 import { scheduleSubscriptions } from "./subscriptions/refresh";
 
@@ -44,6 +44,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
       ["igdb_dump", () => scheduleIgdbDump(env, scheduledTime)],
     ] as const : []),
     ["signup_prune", () => pruneSignupTokens(env.DB, scheduledTime)],
+    ["signup_opening_tracking", () => markOpeningSignupTracking(env.DB, Date.now())],
     ...(!sample ? [["map_decisions", () => scheduleMapDecisions(env)]] as const : []),
     ["mapping_status", () => snapshotMappingStatus(env, scheduledTime)],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],

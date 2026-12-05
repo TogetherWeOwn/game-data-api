@@ -160,6 +160,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     ["global", "fulfilled"],
     ["igdb_dump", "fulfilled"],
     ["signup_prune", "rejected"],
+    ["signup_opening_tracking", "fulfilled"],
     ["map_decisions", "fulfilled"],
     ["mapping_status", "fulfilled"],
     ["endpoint_status", "fulfilled"],

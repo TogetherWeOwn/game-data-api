@@ -32,7 +32,9 @@ The readout pairs the Cloudflare Web Analytics page-load count for the exact pro
 
 An empty Cloudflare result means no reported observations. A returned zero is a measured zero. A missing day in a valid tagged funnel means zero accepted tagged attempts within the retention window. Signup attribution started partway through December 5, so December 6 is the first fully tracked day. A failed provider read produces an unavailable value and a nonzero exit status.
 
-The December 17 report includes page loads from the 18:00 UTC opening through midnight. The signup count covers the whole UTC day, including pre-opening hours, so the opening-hours row contains page loads only. December 18 is the first complete UTC day of the sale.
+The December 17 daily row covers the whole UTC day. Its separate `openingHours` row pairs page loads with accepted tagged new-account links created from 18:00 UTC through midnight, excluding the midnight boundary and withdrawn failed deliveries. The rate requires a reported signup count for those exact six hours and a positive measured page-load count. After the new build's first hourly run, check `saleSignupCohort.openingHours` in the authenticated funnel response for the matching timestamps and `pending` status. The count stays pending until 00:01 UTC to let background issuance and withdrawal finish. Missing or late signup tracking leaves the count and rate unavailable. December 18 is the first complete UTC day of the sale.
+
+If a protected rollback removes signup tracking during the window, clear `sale_opening_signups.tracking_started_at` for this window with the release rollback. That records the coverage gap even after tracking code returns. The migration is additive, so the previous Worker can run with the table in place.
 
 ## Ready-to-paste text
 

@@ -2,7 +2,7 @@ import { CAPPED_KEYS, getAccount, KEY_COUNTS_TOWARD_CAP, MAX_ACTIVE_KEYS, type A
 import type { WorkerEnv } from "./env";
 import { HttpError, readBoundedText } from "./http";
 import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey } from "./keys";
-import { WINTER_SALE_SIGNUP_SOURCE, type SignupSource } from "./signup-source";
+import { OPENING_END, OPENING_START, WINTER_SALE_SIGNUP_SOURCE, type SignupSource } from "./signup-source";
 
 /**
  * Self-serve signup and email sign-in (GDA-PORTAL). A visitor asks for a link; opening
@@ -228,6 +228,21 @@ export function checkFormOrigin(request: Request, form: URLSearchParams, origin:
   return nonce;
 }
 
+function openingAttempt(source: SignupSource | null, createdAt: number): boolean {
+  return source === WINTER_SALE_SIGNUP_SOURCE && createdAt >= OPENING_START && createdAt < OPENING_END;
+}
+
+/** Use the same inserted token as the daily write, including for a failed send's reversal. */
+function changeOpeningAttempts(db: D1Database, tokenHash: string, delta: 1 | -1) {
+  return db.prepare(
+    `UPDATE sale_opening_signups SET attempts = attempts + ?1
+     WHERE starts_at = ?2 AND ends_at = ?3 AND attempts + ?1 >= 0 AND EXISTS (
+       SELECT 1 FROM signup_tokens WHERE token_hash = ?4 AND new_account = 1 AND funnel_source = ?5
+         AND created_at >= ?2 AND created_at < ?3
+     )`,
+  ).bind(delta, OPENING_START, OPENING_END, tokenHash, WINTER_SALE_SIGNUP_SOURCE);
+}
+
 /**
  * Records a new single-use link for `email` and returns its token. The per-email and daily
  * caps are checked in the same statement as the insert, so parallel requests cannot pass
@@ -284,6 +299,7 @@ export async function createSignupToken(
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?").bind(email, now - 3_600_000),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND ip_hash = ? AND created_at > ?").bind(host, since),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?").bind(wide, since),
+    ...(openingAttempt(source, now) ? [changeOpeningAttempts(db, tokenHash, 1)] : []),
   ]);
   if (insert.meta.changes === 1) return token;
   const count = (result: D1Result) => (result.results[0] as { n: number } | undefined)?.n ?? 0;
@@ -299,6 +315,14 @@ export async function createSignupToken(
 /** Deletes sign-in link rows past retention. Runs hourly, so quiet days still clear them. */
 export async function pruneSignupTokens(db: D1Database, now: number): Promise<void> {
   await db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS).run();
+}
+
+/** Confirm the running Worker supports opening-hour accounting before the interval. */
+export async function markOpeningSignupTracking(db: D1Database, now: number): Promise<void> {
+  if (now > OPENING_START) return;
+  await db.prepare(
+    "UPDATE sale_opening_signups SET tracking_started_at = ? WHERE starts_at = ? AND ends_at = ? AND tracking_started_at IS NULL",
+  ).bind(now, OPENING_START, OPENING_END).run();
 }
 
 /** Cap refusals: where links are emailed, these send nothing (the caller has already answered). */
@@ -321,7 +345,7 @@ export async function issueEmailedLink(
   try {
     const networks = await clientNetworkHashes(env, ip);
     const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks, source);
-    await sendSignupEmail(env, email, `${origin}/signup/verify#token=${token}`, token);
+    await sendSignupEmail(env, email, `${origin}/signup/verify#token=${token}`, token, openingAttempt(source, now));
   } catch (error) {
     if (error instanceof HttpError && QUIET_REFUSALS.has(error.code)) return;
     if (!(error instanceof HttpError && error.code === "email_unavailable")) {
@@ -330,13 +354,14 @@ export async function issueEmailedLink(
   }
 }
 
-/** Sends the link by Email Service; on failure the link is withdrawn so it does not count. */
-async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string): Promise<void> {
+/** Sends the link by Email Service and withdraws it on failure. */
+async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string, countOpeningAttempt: boolean): Promise<void> {
   await sendVerificationEmail(env, {
     email,
     tokenHash: await sha256Hex(token),
     subject: "Your Game Data API sign-in link",
     instruction: `Open this link within 30 minutes to get your Game Data API key:\n\n${link}`,
+    countOpeningAttempt,
   });
 }
 
@@ -349,7 +374,7 @@ export async function sendAccountEmail(env: WorkerEnv, to: string, subject: stri
 
 export async function sendVerificationEmail(
   env: WorkerEnv,
-  message: { email: string; tokenHash: string; subject: string; instruction: string },
+  message: { email: string; tokenHash: string; subject: string; instruction: string; countOpeningAttempt?: boolean },
 ): Promise<void> {
   try {
     await sendAccountEmail(env, message.email, message.subject, message.instruction + "\n\n" +
@@ -357,7 +382,9 @@ export async function sendVerificationEmail(
   } catch (error) {
     console.error({ code: "signup_email_failed", name: (error as Error)?.name });
     try {
-      await env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(message.tokenHash).run();
+      const withdraw = env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(message.tokenHash);
+      if (message.countOpeningAttempt) await env.DB.batch([changeOpeningAttempts(env.DB, message.tokenHash, -1), withdraw]);
+      else await withdraw.run();
     } catch (cleanup) {
       // The unsent link then holds its cap slot until it ages out; say so.
       console.error({ code: "signup_link_withdraw_failed", name: (cleanup as Error)?.name });

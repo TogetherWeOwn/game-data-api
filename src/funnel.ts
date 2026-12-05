@@ -1,7 +1,7 @@
 import type { Principal } from "./auth";
 import { json } from "./http";
 import type { BaseContext, Route } from "./routes";
-import { WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
+import { OPENING_END, OPENING_START, WINTER_SALE_OPENING, WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
 
 const DATA_ROUTE = /^\/v1\/(prices|games|deals|ranks|charts)(\/|$)/;
 const MAX_CACHED_ACCOUNTS = 10_000;
@@ -35,7 +35,21 @@ interface Cohort {
   activatedAndPaid: number;
 }
 
-export async function signupFunnel(db: D1Database) {
+// Let background link issuance and failed-send withdrawal finish after midnight.
+const OPENING_SETTLED = OPENING_END + 60_000;
+
+async function openingSignups(db: D1Database, now: number) {
+  const row = await db.prepare(
+    "SELECT tracking_started_at, attempts FROM sale_opening_signups WHERE starts_at = ? AND ends_at = ?",
+  ).bind(OPENING_START, OPENING_END).first<{ tracking_started_at: number | null; attempts: number }>();
+  if (!row || row.tracking_started_at === null || row.tracking_started_at > OPENING_START) {
+    return { ...WINTER_SALE_OPENING, status: "unavailable", signupAttempts: null } as const;
+  }
+  if (now < OPENING_SETTLED) return { ...WINTER_SALE_OPENING, status: "pending", signupAttempts: null } as const;
+  return { ...WINTER_SALE_OPENING, status: "reported", signupAttempts: row.attempts } as const;
+}
+
+export async function signupFunnel(db: D1Database, now = Date.now()) {
   const { results } = await db.prepare(
     `SELECT d.day, d.signup_attempts AS signupAttempts, count(a.funnel_day) AS keysIssued,
          coalesce(sum(a.funnel_activated), 0) AS firstCalls, coalesce(sum(a.funnel_paid), 0) AS paidPlans,
@@ -87,7 +101,7 @@ export async function signupFunnel(db: D1Database) {
     windowDays: 90,
     cohort: "signup link creation day (UTC)",
     data,
-    saleSignupCohort: { source: WINTER_SALE_SIGNUP_SOURCE, data: saleDays },
+    saleSignupCohort: { source: WINTER_SALE_SIGNUP_SOURCE, data: saleDays, openingHours: await openingSignups(db, now) },
     quotaUpgrades: upgrades.results,
   };
 }
