@@ -90,7 +90,7 @@ node scripts/optloop-scorecard.mjs \
 
 ### Scheduled private production report
 
-On the ops host, install the reviewed renderer and its locked Node dependencies in a dedicated release directory. Run it at 07:50 UTC on Mondays, after the shared 07:30 UTC Optloop job. Keep the output and log in a mode-0700 directory. Load the existing production operator credential from its private environment file. The renderer makes two authenticated reads, reconciles the results, and publishes the Markdown atomically with mode 0600. A failed read leaves the last report in place. The scheduled job can use `--measurements` when a separate closed-week operations aggregate is available.
+On the ops host, install the reviewed renderer and its locked Node dependencies in a dedicated release directory. Run it at 07:50 UTC on Mondays, after the shared 07:30 UTC Optloop job. Keep the output and log in a mode-0700 directory. Load `GDA_ADMIN_TOKEN` from the existing private production operator environment file. The renderer makes two authenticated reads, reconciles the results, and publishes the Markdown atomically with mode 0600. A failed read leaves the last report in place. The scheduled job can use `--measurements` when a separate closed-week operations aggregate is available.
 
 Example ops crontab entry with the installed release available at `/home/ubuntu/.local/lib/game-data-api/optloop/current`.
 

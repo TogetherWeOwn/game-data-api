@@ -11,6 +11,7 @@ const fixture = (name) => JSON.parse(readFileSync(new URL(`test/fixtures/optloop
 const tmp = mkdtempSync(join(tmpdir(), "gda-optloop-"));
 const base = "# Cost / Performance / CX loop\n\n| Project | TTFB ms |\n|---|---:|\n| game-data-api | 179 |";
 const report = join(tmp, "REPORT.md");
+const script = fileURLToPath(new URL("scripts/optloop-scorecard.mjs", root));
 writeFileSync(report, `${base}\n`);
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -24,7 +25,7 @@ function invoke({ card = fixture("scorecard"), ops = fixture("operations"), funn
     writeFileSync(path, JSON.stringify(value));
     args.push(`--${label}`, path);
   }
-  return spawnSync(process.execPath, [fileURLToPath(new URL("scripts/optloop-scorecard.mjs", root)), ...args], { encoding: "utf8" });
+  return spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
 }
 
 function run(options) {
@@ -128,6 +129,26 @@ test("withholds missing or inconsistent tagged cohorts independently of other fi
     source.saleSignupCohort.data[1].signupAttempts = 4;
   }
   assert.match(run(exceedsSitewide), /Tagged conversion unavailable \(tagged stages do not reconcile/);
+});
+
+test("a failed scheduled production read keeps the previous private report", () => {
+  const output = join(tmp, "production-report.md");
+  writeFileSync(output, "Previous report\n", { mode: 0o600 });
+  const mockFetch = `
+    globalThis.fetch = async (url, { headers }) => url.endsWith("/funnel")
+      ? new Response(headers.Authorization, { status: 503 })
+      : Response.json({});
+  `;
+  const preload = "data:text/javascript;base64," + Buffer.from(mockFetch).toString("base64");
+  const result = spawnSync(process.execPath, ["--import", preload, script,
+    "--report", report, "--source", "operator", "--fetch-production", "--output", output], {
+    encoding: "utf8", timeout: 10_000, env: { GDA_ADMIN_TOKEN: "synthetic-optloop-credential" },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "Could not read the production funnel aggregate.\n");
+  assert.equal(result.stdout, "");
+  assert.equal(readFileSync(output, "utf8"), "Previous report\n");
 });
 
 test("renders confirmed zero counts and zero MRR with undefined rates", () => {

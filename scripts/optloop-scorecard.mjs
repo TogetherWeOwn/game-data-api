@@ -143,7 +143,7 @@ function saleLines(card, funnel, overall, start, end) {
     "Daily tagged counts reconcile with the independent operator funnel and are included in the sitewide totals.",
     "Milestones accrue to the original UTC signup day. First paid conversions count accounts reaching that milestone. Gross list MRR below measures current subscriptions across all sources.",
     "Age counts UTC date boundaries at capture. Each rate shows its eligible denominator, with a dash for zero eligibility.",
-    ...(includesOpening ? [`The sale opened at ${SALE_OPEN}. The ${SALE_OPEN_DAY} cohort spans a partial sale day and combines tagged signups before and after opening.`] : []),
+    ...(includesOpening ? [`The sale opened at ${SALE_OPEN}. ${SALE_OPEN_DAY} was a partial sale day. Daily totals combine any tagged signups before and after opening.`] : []),
     ...(rows.length === 0 ? ["No tagged signups in the closed UTC week."] : []),
     "",
     "| Signup day (UTC) | Age (days) | Accepted attempts | Keys issued / attempts | First successful calls / issued | First paid conversions / issued |",
