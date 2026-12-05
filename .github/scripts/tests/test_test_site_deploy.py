@@ -1,5 +1,7 @@
+import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from test_site_deploy import provision, worker_config, worker_secrets
 
@@ -54,8 +56,12 @@ class ProvisionTests(unittest.TestCase):
     def test_worker_config_forbids_shared_services_and_crons(self):
         resources = {"db": "private-db", "kv": "private-kv"}
         bundle = Path("/tmp/bundle")
-        config = worker_config("pr42", "a" * 40, bundle, resources)
-        other = worker_config("pr43", "b" * 40, bundle, resources)
+        with patch.dict(os.environ, {"NEWS_WEBHOOK_PROOF": "false"}):
+            config = worker_config("pr42", "a" * 40, bundle, resources)
+            other = worker_config("pr43", "b" * 40, bundle, resources)
+            paid = worker_config("pr42", "a" * 40, bundle, resources, paid_news=True)
+        with patch.dict(os.environ, {"NEWS_WEBHOOK_PROOF": "true"}):
+            webhook = worker_config("pr42", "a" * 40, bundle, resources)
         self.assertEqual(config["name"], "ts-game-data-api-pr42-api")
         self.assertTrue(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
@@ -68,7 +74,10 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(config["kv_namespaces"][0]["id"], "private-kv")
         self.assertEqual(config["vars"]["KEY_ENV"], "test")
         self.assertEqual(config["vars"]["NEWS_PAID_READ"], "off")
-        self.assertEqual(worker_config("pr42", "a" * 40, bundle, resources, paid_news=True)["vars"]["NEWS_PAID_READ"], "on")
+        self.assertEqual(paid["vars"]["NEWS_PAID_READ"], "on")
+        self.assertNotIn("NEWS_WEBHOOKS", paid["vars"])
+        self.assertEqual(webhook["vars"]["NEWS_PAID_READ"], "on")
+        self.assertEqual(webhook["vars"]["NEWS_WEBHOOKS"], "on")
         self.assertIn({"binding": "PRICE_ALERT_QUEUE", "queue": "ts-game-data-api-pr42-alerts"},
                       config["queues"]["producers"])
         self.assertEqual(config["queues"]["consumers"][1]["dead_letter_queue"], "ts-game-data-api-pr42-altdlq")
