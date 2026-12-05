@@ -10,6 +10,7 @@ import { coveragePage } from "./coverage";
 import { docsPage } from "./docs";
 import { mcpDocsPage } from "./mcp";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
+import { PRICE_EXPORT_SAMPLE, PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { sdkDownload, sdkRelease } from "./sdk";
 import { statusJson, statusPage } from "./status";
 
@@ -39,6 +40,11 @@ export const siteRoutes: Route[] = [
   get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
+  get(PRICE_EXPORT_SAMPLE_PATH, () => {
+    const response = assetResponse(PRICE_EXPORT_SAMPLE, "text/plain; charset=utf-8");
+    response.headers.set("Content-Disposition", 'attachment; filename="price-export.mjs"');
+    return response;
+  }),
   get("/sdk/:revision/:file", sdkDownload),
   statusRoute("/status", statusPage),
   statusRoute("/v1/status", statusJson),
