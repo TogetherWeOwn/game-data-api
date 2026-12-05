@@ -146,6 +146,7 @@ trap 'rm -f -- "$secrets_file"' EXIT
 jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, IGDB_IMAGE_SIGNING_KEY,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_STARTER, STRIPE_PRICE_PRO, STRIPE_PRICE_BUSINESS,
     INGEST_TICKET_SECRET, INGEST_TICKET_SECRET_BATTLENET, INGEST_TICKET_SECRET_ESHOP, INGEST_TICKET_SECRET_GMG, INGEST_TICKET_SECRET_HUMBLE,
+    INGEST_TICKET_SECRET_GAMEBILLET, INGEST_TICKET_SECRET_GAMERSGATE, INGEST_TICKET_SECRET_NEWEGG, INGEST_TICKET_SECRET_ROCKSTAR, INGEST_TICKET_SECRET_WINGAMESTORE,
     INGEST_KEY_EPIC, INGEST_KEY_ESHOP, INGEST_KEY_GMG,
     INGEST_KEY_BATTLENET, INGEST_KEY_HUMBLE, INGEST_KEY_ALLYOUPLAY, INGEST_KEY_DREAMGAME,
     INGEST_KEY_NUUVEM, INGEST_KEY_NEWEGG, INGEST_KEY_MACGAMESTORE,
@@ -153,6 +154,21 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB
     INGEST_KEY_GAMESPORIUM, INGEST_KEY_AGE_RATINGS, INGEST_KEY_STEAM_SALE_CALENDAR,
     INGEST_KEY_FIREFLOWER, INGEST_KEY_PLAYSUM, INGEST_KEY_ROCKSTAR, INGEST_KEY_ZAPAGAMES}
   | with_entries(select(.value != null and .value != ""))' > "$secrets_file"
+
+# The checks above read the job environment, but the Worker only receives names in the list above.
+# A listed store missing from it would deploy with its ingest still closed, so fail here instead.
+if [[ "$ingest_stores" != off ]]; then
+  IFS=, read -ra open_stores <<< "$ingest_stores"
+  for store in "${open_stores[@]}"; do
+    upper="${store^^}"
+    required=("INGEST_KEY_$upper")
+    [[ "$env_name" == production ]] && required+=("INGEST_TICKET_SECRET_$upper")
+    for name in "${required[@]}"; do
+      jq -e --arg name "$name" 'has($name)' "$secrets_file" > /dev/null ||
+        { echo "::error::$name is missing from the Worker secrets list in scripts/ci-deploy.sh"; exit 1; }
+    done
+  done
+fi
 
 sdk_dir="${RUNNER_TEMP:?RUNNER_TEMP is not set}/sdk"
 sdk_filename="togetherweown-game-data-client-$(node -p "require('./packages/client/package.json').version").tgz"
