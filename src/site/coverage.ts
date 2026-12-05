@@ -1,6 +1,8 @@
+import { MAX_MAPPING_BATCH_IDS } from "../catalog/model";
 import { ALL_REGIONS } from "../offers/stores";
 import { EXAMPLE_GAME } from "../public-api";
 import { html, page } from "./html";
+import { MAPPING_IMPORT_SCRIPT } from "./mapping-import";
 
 function recipe(origin: string): string {
   return `const origin = ${JSON.stringify(origin)};
@@ -126,7 +128,7 @@ console.log(JSON.stringify({ appId, event: event || null, markets: report }, nul
 export function coveragePage(origin: string): Response {
   return page({
     title: "Check catalog and price coverage · Game Data API",
-    description: "Check catalog and price coverage with a Free key, or compare observed sale lows in two markets with a paid key.",
+    description: "Check catalog and price coverage, compare observed sale lows, or import a Pro store ID mapping snapshot.",
     path: "/docs/coverage",
   }, html`<h1>Check catalog and price coverage</h1>
   <p class="lead">Use a Free key to see which of your store products map to the catalog and which have current prices in your target markets.</p>
@@ -166,5 +168,31 @@ export function coveragePage(origin: string): Response {
   <p>Read each market and currency as its own comparison. A zero <code>saleMinusAllTimeMinor</code> means the observed sale low matches the all-recorded low. A positive value shows how far above it the sale low is. <code>saleMinusDays90Minor</code> compares the sale low with the rolling 90-day low when both exist. Both history benchmarks include qualifying observations from the current sale. Keep the currency and exponent with the amount. US prices are in USD and Great Britain prices are in GBP, with no conversion or ranking across markets.</p>
   <p>Keep each low's <code>storeName</code>, untagged <code>storeUrl</code> and <code>observedAt</code> when you display it. We use prices collected directly from public storefronts and exclude affiliate-feed and keyed Steam Web API prices. An observation can predate the sale if its discount was still in effect at the opening. During an active sale the low reflects observations collected so far.</p>
   <p><code>saleEvent.low: null</code> means we have no qualifying discount in that currency for the event. An empty <code>currencies</code> array means the product has public history in that market but no qualifying priced observation. <code>not_tracked</code> means there is no public history for that product in that market. An unknown or future event returns <code>sale_event_not_found</code> and stops the script.</p>
-  <p>For the changes behind an observation, use <a href="/docs#get-v1-prices-store-productid-history">price history</a> for the same product and region. See <a href="/docs#price-history">history windows and all-recorded lows</a> for the difference between the changes your plan returns and the periods the lows summarize.</p>`);
+  <p>For the changes behind an observation, use <a href="/docs#get-v1-prices-store-productid-history">price history</a> for the same product and region. See <a href="/docs#price-history">history windows and all-recorded lows</a> for the difference between the changes your plan returns and the periods the lows summarize.</p>
+  <h2 id="mapping-import">Import a Pro mapping snapshot</h2>
+  <p>Use <a href="/docs#post-v1-games-mappings">batch lookup</a> on Starter for up to ${MAX_MAPPING_BATCH_IDS} store IDs per request when you need current catalog mappings for a known list. For recurring joins across a large catalog, import the Pro or Business mapping snapshot into a local SQLite database. Look up products by <code>(store, store_product_id)</code> and join on <code>game_id</code>. Several product IDs can share a game ID. No matching row means the product was absent from that snapshot.</p>
+  <ol>
+    <li>Use the <a href="/docs#bulk-exports">bulk export instructions</a> with <code>GET /v1/exports/mappings</code>. Save the ready HTTP 200 JSON as <code>mappings-link.json</code> and <a href="/docs#get-v1-exports-dataset-snapshot">download its signed file</a> as <code>mappings.ndjson</code> using the same API key. Keep the link JSON private because it contains the signed URL.</li>
+    <li>Copy the script below to <code>import-mappings.mjs</code> and run it with Node.js 24 or later. Use a dedicated local SQLite file for the index.</li>
+  </ol>
+  <pre role="region" aria-label="Run the mapping import" tabindex="0"><code>node import-mappings.mjs mappings-link.json mappings.ndjson mappings.sqlite</code></pre>
+  <figure>
+    <figcaption id="mapping-import-script">import-mappings.mjs</figcaption>
+    <pre role="region" aria-labelledby="mapping-import-script" tabindex="0"><code>${MAPPING_IMPORT_SCRIPT}</code></pre>
+  </figure>
+  <p>The importer streams rows into one transaction and checks the downloaded byte and row counts against the ready response. A malformed row, duplicate store key or truncated download rolls back the import and preserves the previous index. On success it prints the snapshot's <code>as_of</code> and <code>age_hours</code>.</p>
+  <p>For example, query the <code>mappings</code> table for a Steam product in SQLite. Bind both values when looking up IDs from your application.</p>
+  <pre role="region" aria-label="Look up a local mapping in SQLite" tabindex="0"><code>SELECT game_id FROM mappings WHERE store = 'steam' AND store_product_id = '${EXAMPLE_GAME.steamAppId}';</code></pre>
+  <div class="plan-comparison" role="region" aria-labelledby="mapping-requests-caption" tabindex="0">
+    <table>
+      <caption id="mapping-requests-caption">Requests measured on an isolated local catalog fixture</caption>
+      <thead><tr><th scope="col">Distinct IDs checked</th><th scope="col">Starter batch requests</th><th scope="col">Pro ready snapshot requests</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">20</th><td>1</td><td>2 for a fresh import</td></tr>
+        <tr><th scope="row">250</th><td>3</td><td>2 for a fresh import</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Both methods returned the same game IDs for 249 mapped products and reported one absent ID in the 250-ID run. Pro saved one request (33%) with a ready snapshot, counting the link and file download. Each preparation poll adds one request. Once imported, repeat joins use zero API requests until you refresh the file.</p>
+  <p>Mapping snapshots contain store and Game Data API identifiers only. They refresh on demand after 20 hours and can be served for up to 24 hours. Use batch lookup when you need changes newer than <code>as_of</code> or want its additional mapping fields. See <a href="/pricing">plan limits</a> or <a href="/contact">contact us to move from Starter to Pro</a>.</p>`);
 }
