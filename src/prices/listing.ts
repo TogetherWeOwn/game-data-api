@@ -2,12 +2,12 @@ import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/mode
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
 import { recordSlugs } from "./slugstore";
-import type { WorkerEnv } from "../env";
+import { ingestTicketSecret, type WorkerEnv } from "../env";
 import { GOG_PILOT_DAY_MS, gogPilotCanaryReceipt, gogPilotWarmupDay } from "../stores/gog/pilot-window";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet } from "./conditional";
 import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
-import { followupClaimStatements } from "./followups";
+import { followupClaimStatements, stageHomeFollowup } from "./followups";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery, type StoreHealth } from "./health";
 import { acquireLease } from "./lease";
 import {
@@ -140,6 +140,9 @@ export async function refreshListingEntry(
     health?: StoreHealth | null;
     recordDay?: RecordRefreshDay;
     authorizeEntry?: EntryAuthorizer;
+    healthScope?: string;
+    observedAt?: number;
+    crossCheckKeys?: string[];
   } = {},
 ): Promise<ListingOutcome> {
   const db = env.DB;
@@ -172,7 +175,8 @@ export async function refreshListingEntry(
     next: [],
     details: [],
   };
-  const health = options.health === undefined ? await getStoreHealth(db, adapter.store) : options.health;
+  const healthScope = options.healthScope ?? adapter.store;
+  const health = options.health === undefined ? await getStoreHealth(db, healthScope) : options.health;
   if (isBackingOff(health, now())) {
     return { ...outcome, result: "skipped_backoff" };
   }
@@ -181,7 +185,7 @@ export async function refreshListingEntry(
     if (!(error instanceof FetchFailure)) throw error;
     await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked, options.recordDay);
     if (error.blocked) {
-      await recordBlock(db, adapter.store, error.signal, at, entryFetchStep(adapter, entry));
+      await recordBlock(db, healthScope, error.signal, at, entryFetchStep(adapter, entry));
       return { ...outcome, result: "blocked" };
     }
     if (error.signal.startsWith(BROKEN)) {
@@ -235,14 +239,16 @@ export async function refreshListingEntry(
   } catch (error) {
     return fail(error, now());
   }
-  const { body, fetchedAt } = observed;
+  const { body } = observed;
+  const fetchedAt = options.observedAt ?? observed.fetchedAt;
+  const { crossCheckKeys } = options;
 
   let parsed: ListingParse = { offers: [], rejected: [] };
   if (body !== null) {
     try {
       parsed = parse(body, region, observedEntry, fetchedAt);
     } catch (error) {
-      return fail(error, fetchedAt);
+      return fail(error, observed.fetchedAt);
     }
   }
   const entries = parsed.offers.length + parsed.rejected.length;
@@ -252,7 +258,7 @@ export async function refreshListingEntry(
   // block pages into blocks: a rejection leaves that product pending (stale after 72 h) instead of
   // backing the whole store off.
   if (!productPage && parsed.offers.length < MIN_PARSE_RATE * entries) {
-    return fail(new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true), fetchedAt);
+    return fail(new FetchFailure(`parse_rate_${parsed.offers.length}_of_${entries}`, true), observed.fetchedAt);
   }
   if (body !== null && entries === 0 && !parsed.confirmedEmpty) {
     // The store says this page should have entries but sent none.
@@ -342,6 +348,12 @@ export async function refreshListingEntry(
     : productPage
       ? [pageReadStatement(db, adapter.store, region.code, entry, parsed.offers, readAt)]
       : [];
+  const fullListing = message.kind === "price.listing" && message.sweep === "full";
+  const home = parsed.homeFollowup;
+  if (fullListing && home !== undefined && env[`INGEST_KEY_${adapter.store.toUpperCase()}`] && ingestTicketSecret(env, adapter.store)) {
+    const job = { region: region.code, sweep: message.sweep, sweepAt: message.sweepAt, ...home };
+    after.push(stageHomeFollowup(db, adapter.store, job, fetchedAt));
+  }
   const rawResponses = [{ url: observedEntry.url, body: body ?? "" }];
   const applied = await applyOffers(env, adapter, {
     region: region.code,
@@ -357,6 +369,7 @@ export async function refreshListingEntry(
     unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
     rawResponses,
     conditionalArchive: psnDetail,
+    crossCheckKeys: crossCheckKeys === undefined ? undefined : () => crossCheckKeys,
     observationFetchStep: entryFetchStep(adapter, entry),
     notModifiedReads: observed.notModifiedReads,
     bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
@@ -367,7 +380,6 @@ export async function refreshListingEntry(
   outcome.priceRowsWritten = applied.priceRowsWritten;
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
-  const fullListing = message.kind === "price.listing" && message.sweep === "full";
   // Stores IGDB has no ids for link their games to the catalog from full sweeps (#10).
   if (fullListing && isStoreLinkedProvider(adapter.store)) {
     try {
@@ -447,7 +459,7 @@ export async function refreshListingEntry(
     }
   }
 
-  await recordRecovery(db, health, fetchedAt);
+  await recordRecovery(db, health, observed.fetchedAt);
   const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
   await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,

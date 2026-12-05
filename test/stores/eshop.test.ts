@@ -251,6 +251,7 @@ describe("eShop Nintendo Europe index", () => {
 });
 
 describe("eShop price API (home line)", () => {
+  const requested = priceApiGb.prices.map(({ title_id }) => String(title_id));
   it("plans 50 nsuids per request and refuses anything else", () => {
     const ids = Array.from({ length: 120 }, (_, i) => `700100000${String(i).padStart(5, "0")}`);
     const plan = priceApiPlan(GB, ids);
@@ -264,7 +265,7 @@ describe("eShop price API (home line)", () => {
   });
 
   it("reads the sale end date and marks unknown titles unavailable", () => {
-    const result = parsePriceApi(JSON.stringify(priceApiGb), GB, NOW);
+    const result = parsePriceApi(JSON.stringify(priceApiGb), GB, NOW, requested);
     expect(result.offers).toEqual([
       { productId: "70010000096829", status: "unavailable" },
       {
@@ -282,13 +283,24 @@ describe("eShop price API (home line)", () => {
   it("rejects a price API sale with an unreadable date", () => {
     const [, onSale] = priceApiGb.prices;
     const broken = { ...priceApiGb, prices: [{ ...onSale, discount_price: { ...onSale.discount_price, end_datetime: "invalid" } }] };
-    expect(parsePriceApi(JSON.stringify(broken), GB, NOW).rejected).toEqual([{ productId: "70010000033557", reason: "bad_sale_date" }]);
+    expect(parsePriceApi(JSON.stringify(broken), GB, NOW, requested).rejected).toEqual([{ productId: "70010000033557", reason: "bad_sale_date" }]);
   });
 
   it("unwraps the browser's JSON viewer", () => {
     const wrapped = `<html><body><pre>${JSON.stringify(priceApiGb).replaceAll('"', "&quot;")}</pre></body></html>`;
-    expect(parsePriceApi(wrapped, GB, NOW).offers).toHaveLength(2);
-    expect(parsePriceApi("<html>Access Denied</html>", GB, NOW).rejected[0].reason).toBe("malformed_body");
+    expect(parsePriceApi(wrapped, GB, NOW, requested).offers).toHaveLength(2);
+    expect(parsePriceApi("<html>Access Denied</html>", GB, NOW, requested).rejected[0].reason).toBe("malformed_body");
+  });
+
+  it("rejects the wrong market, mixed currency and repeated requested IDs", () => {
+    const [notFound, onSale] = priceApiGb.prices;
+    expect(parsePriceApi(JSON.stringify(priceApiGb), DE, NOW, requested).rejected).toEqual([{ productId: "*", reason: "wrong_price_market" }]);
+    const wrongCurrency = { ...onSale, discount_price: { ...onSale.discount_price, currency: "EUR" } };
+    const body = JSON.stringify({ ...priceApiGb, prices: [wrongCurrency, notFound, notFound, { ...onSale, title_id: 70010000000001 }] });
+    expect(parsePriceApi(body, GB, NOW, requested)).toEqual({ offers: [], rejected: [
+      { productId: "70010000033557", reason: "currency_mismatch" },
+      { productId: "70010000096829", reason: "duplicate_id" },
+    ] });
   });
 });
 

@@ -166,6 +166,8 @@ interface AdapterBase {
 export type ListingParse = ParseResult & {
   total?: number;
   next?: PlanEntry[];
+  /** One signed home-line batch for the sweep, kept separate from direct listing follow-ups. */
+  homeFollowup?: { entry: PlanEntry; candidates: number };
   /** The store confirms this page has no offers, for example when it is past the end of a listing. */
   confirmedEmpty?: true;
   /**

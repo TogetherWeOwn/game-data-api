@@ -98,7 +98,9 @@ check_tree() (
     if ((${#coverage[@]})); then
       coverage=(--coverage --coverage.reporter=text-summary "${coverage[@]}")
     fi
-    node_modules/.bin/vitest related --run --passWithNoTests --maxWorkers=4 "${coverage[@]}" "${related[@]}"
+    # Local worktrees share the host. D1 and Durable Object integration tests can queue behind
+    # other runs, so allow them to finish while keeping the same selection and assertions.
+    node_modules/.bin/vitest related --run --passWithNoTests --maxWorkers=4 --testTimeout=60000 "${coverage[@]}" "${related[@]}"
   fi
   if $smoke; then
     node_modules/.bin/vitest run --maxWorkers=4 test/health.test.ts test/gateway.test.ts

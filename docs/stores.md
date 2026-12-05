@@ -39,6 +39,14 @@ Shared staging can exercise the signed Battle.net canary by setting `BATTLENET_I
 
 On the ops host, run `scripts/run-battlenet-production.sh pin <approved-sha>` from the reviewed build, then schedule that script with `run` once per hour. The pin uses a separate checkout from the other stores. Both commands check the live switch before accessing the checkout, and the runner requires an exact match to the healthy production commit. Advance the pin after each subsequent production deploy. The signed canary still needs six consecutive hourly passes before the first full sweep. To deactivate, stop the hourly runner and redeploy through the protected workflow with `BATTLENET_INGEST` off.
 
+## Nintendo eShop regional price collector
+
+Each six-hour GB and DE full sweep can plan one batch of up to 50 distinct NSUIDs from the first accepted Solr page with grouped titles. The ops collector reads Nintendo's price API over the home line and relays the result against a signed work ticket. It reads one batch at a time and uses the existing back-off ladder for blocks on the price API. The eShop listing and canary keep their own back-off. Omitted NSUIDs keep their previous price and confirmation times. A matching later Solr discount preserves the exact sale end.
+
+The protected deploy reads `INGEST_KEY_ESHOP` and the Worker-only `INGEST_TICKET_SECRET_ESHOP` from its GitHub environment. After production health reports the approved commit, run `node scripts/collect-home-line.mjs eshop` hourly on the ops host with the production Worker URL in `GDA_INGEST_URL` and the paired collector key in `GDA_INGEST_KEY`. Remove the eShop cron entry to stop new collection attempts. The `price_home_batch_planned` and `eshop_exact_prices_received` events report candidate and recovered ID counts per region. `home_line_reads_today` includes actual attempts and retries.
+
+The December 5 first-page source probe found 45 distinct GB candidates and 47 DE candidates. One exact-price call per region returned 42 GBP offers and 44 EUR offers. Nintendo marked three NSUIDs unavailable in each region and omitted none.
+
 ## Price scheduling
 
 Shared staging refreshes the Steam and Xbox products in `STAGING_PRICE_SAMPLE` at 00:07 and 12:07 UTC in the US and Great Britain. The regular canary gates and hourly health snapshots still run for the sample. The staging profile pauses full store sweeps, manifest seeds, Global sampling, catalog imports and mapping decisions, and subscription refreshes. The signed ingest endpoint accepts opted-in canaries and returns empty sweep plans. Deploy smoke, SDK and Stripe proof use the regular staging workflow. Use local D1 for bulk imports and isolated test sites with small fixtures for release checks that need additional data.

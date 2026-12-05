@@ -8,7 +8,7 @@ import type { PlanEntry, SweepKind } from "./types";
 export const PAGE_TICKET_MS = 30 * 60_000;
 
 /** The job a fresh ticket is issued for when a lost home-line page is re-issued (`first`: a sweep start). */
-export type FollowupJob = { region: string; sweep: SweepKind; sweepAt: number; entry: PlanEntry; first?: boolean };
+export type FollowupJob = { region: string; sweep: SweepKind; sweepAt: number; entry: PlanEntry; first?: boolean; candidates?: number };
 
 const namePrefix = (store: string, region: string, sweep: SweepKind, sweepAt: number) => `${store}:${region}:${sweep}:${sweepAt}:`;
 
@@ -16,6 +16,15 @@ export const followupName = (store: string, job: FollowupJob) => namePrefix(stor
 
 /** A newer sweep of the same store, region and kind exists (bind ?2 store, ?3 region, ?4 sweep, ?5 sweepAt). */
 const NEWER_SWEEP = "EXISTS (SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?2 AND newer.region = ?3 AND newer.sweep = ?4 AND newer.sweep_at > ?5)";
+
+/** A direct sweep's first eligible page reserves one home-line batch for that region and sweep. */
+export function stageHomeFollowup(db: D1Database, store: string, job: FollowupJob, now: number): D1PreparedStatement {
+  return db.prepare(
+    `INSERT INTO ingest_followup (name, store, region, sweep, sweep_at, job, expires_at, issues)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0 WHERE NOT ${NEWER_SWEEP}
+     ON CONFLICT (name) DO NOTHING`,
+  ).bind(followupName(store, job), store, job.region, job.sweep, job.sweepAt, JSON.stringify(job), now);
+}
 
 /**
  * Rows for sweep starts handed out by a `due`. A relay that consumes one and then dies before its
