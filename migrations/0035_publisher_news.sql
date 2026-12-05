@@ -124,6 +124,22 @@ BEGIN
       WHERE source = NEW.source AND source_url = NEW.source_url
     LIMIT 1
   ) WHERE source = NEW.source AND source_url = NEW.source_url;
+  -- Existing Steam rows can predate digests. The still-live publisher title
+  -- key supplies the same digest for exact matches in the current family.
+  UPDATE steam_news_items SET title_hash = (
+    SELECT title_hash FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url
+  )
+  WHERE title_hash IS NULL AND (game_id, published_at, title_key) IN (
+    WITH RECURSIVE chain(id, hops) AS (
+      SELECT game_id, 0 FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url
+      UNION ALL SELECT g.merged_into, chain.hops + 1 FROM chain JOIN games g ON g.id = chain.id
+      WHERE g.merged_into IS NOT NULL AND chain.hops < 32
+    ), members(id, hops) AS (
+      SELECT chain.id, 0 FROM chain JOIN games g ON g.id = chain.id WHERE g.merged_into IS NULL
+      UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
+    ) SELECT members.id, p.published_at, p.title_key FROM members CROSS JOIN publisher_news_items p
+      WHERE p.source = NEW.source AND p.source_url = NEW.source_url AND p.title_hash IS NOT NULL
+  );
   DELETE FROM publisher_news_items WHERE source = NEW.source AND source_url = NEW.source_url;
   INSERT INTO steam_news_tombstones (appid, event_id, source_url)
     SELECT appid, event_id, 'https://store.steampowered.com/news/app/' || appid || '/view/' || event_id
@@ -131,8 +147,8 @@ BEGIN
     ON CONFLICT(appid, event_id) DO NOTHING;
 END;
 
--- An exact first match to a directly removed publisher post stays out of
--- Steam history. A held post cannot propagate a takedown.
+-- An exact first match to a removed publisher post stays out of Steam history.
+-- A near match remains outside the takedown, including the row that caused a hold.
 CREATE TRIGGER publisher_news_block_removed_release BEFORE INSERT ON steam_news_items
 WHEN NEW.title_hash IS NOT NULL
   AND NEW.source_url = 'https://store.steampowered.com/news/app/' || NEW.appid || '/view/' || NEW.event_id
@@ -147,11 +163,13 @@ WHEN NEW.title_hash IS NOT NULL
       UNION ALL SELECT g.id, members.hops + 1 FROM members JOIN games g ON g.merged_into = members.id WHERE members.hops < 32
     ) SELECT 1 FROM members JOIN publisher_news_tombstones t ON t.game_id = members.id
       WHERE t.published_at = NEW.published_at AND t.title_hash = NEW.title_hash AND t.title_hash IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_matches m WHERE m.source = t.source AND m.source_url = t.source_url)
+        AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_matches m
+          WHERE m.source = t.source AND m.source_url = t.source_url AND m.appid IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM members JOIN steam_news_tombstones prior ON prior.game_id = members.id
           WHERE prior.published_at = NEW.published_at AND prior.title_hash = NEW.title_hash AND prior.title_hash IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM members JOIN steam_news_items prior ON prior.game_id = members.id
           WHERE prior.published_at = NEW.published_at AND prior.title_key = NEW.title_key
+            AND (prior.appid, prior.event_id) <> (NEW.appid, NEW.event_id)
             AND prior.source_url = 'https://store.steampowered.com/news/app/' || prior.appid || '/view/' || prior.event_id)
   )
 BEGIN

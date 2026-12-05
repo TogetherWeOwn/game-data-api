@@ -74,6 +74,8 @@ function coverage(row: QueryRow): Coverage {
 }
 
 const publishedKind = "CASE WHEN item.rights = 'clear' THEN item.kind ELSE item.facts_kind END";
+// A catalog merge can bring releases together after either one was removed.
+// Check fingerprints in the current family even when no alias was recorded.
 const currentItems = (filtered: boolean, paged: boolean) => `
   SELECT item.published_at AS page_at, item.appid, item.event_id, NULL AS publisher, item.source_url,
          item.title, item.published_at, ${publishedKind} AS kind, item.version, item.build, item.rights,
@@ -84,6 +86,16 @@ const currentItems = (filtered: boolean, paged: boolean) => `
     AND item.source_url = ?7 || '/news/app/' || item.appid || '/view/' || item.event_id
     AND NOT EXISTS (SELECT 1 FROM steam_news_tombstones removed
       WHERE removed.appid = item.appid AND removed.event_id = item.event_id)
+    AND NOT EXISTS (SELECT 1 FROM members JOIN publisher_news_tombstones removed ON removed.game_id = members.id
+      WHERE removed.published_at = item.published_at AND removed.title_hash = item.title_hash AND removed.title_hash IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM publisher_news_steam_matches match
+          WHERE match.source = removed.source AND match.source_url = removed.source_url AND match.appid IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM members JOIN steam_news_items peer ON peer.game_id = members.id
+          WHERE peer.published_at = item.published_at AND peer.title_key = item.title_key
+            AND (peer.appid, peer.event_id) <> (item.appid, item.event_id)
+            AND peer.source_url = ?7 || '/news/app/' || peer.appid || '/view/' || peer.event_id)
+        AND NOT EXISTS (SELECT 1 FROM members JOIN steam_news_tombstones peer ON peer.game_id = members.id
+          WHERE peer.published_at = item.published_at AND peer.title_hash = item.title_hash AND peer.title_hash IS NOT NULL))
     ${filtered ? `AND ${publishedKind} = ?3` : ""}
     ${paged ? "AND (item.published_at, item.event_id, item.appid) < (?4, ?5, ?6)" : ""}
   ORDER BY item.published_at DESC, item.event_id DESC, item.appid DESC
@@ -114,6 +126,10 @@ const publisherItems = (filtered: boolean, paged: boolean) => `
         AND steam.published_at BETWEEN item.published_at - ${PUBLISHER_RELEASE_WINDOW_MS} AND item.published_at + ${PUBLISHER_RELEASE_WINDOW_MS}
         AND (steam.title_key = item.title_key OR steam.version = item.version)
         AND steam.source_url = ?7 || '/news/app/' || steam.appid || '/view/' || steam.event_id)
+    AND NOT EXISTS (SELECT 1 FROM members JOIN steam_news_tombstones steam ON steam.game_id = members.id
+      WHERE steam.published_at BETWEEN item.published_at - ${PUBLISHER_RELEASE_WINDOW_MS} AND item.published_at + ${PUBLISHER_RELEASE_WINDOW_MS}
+        AND (steam.title_hash IS NOT NULL OR steam.version IS NOT NULL)
+        AND (steam.title_hash = item.title_hash OR steam.version = item.version))
     ${filtered ? `AND ${publishedKind} = ?3` : ""}
     ${paged ? "AND (item.published_at, item.source_url, 0) < (?4, ?5, ?6)" : ""}
   ORDER BY item.published_at DESC, item.source_url DESC LIMIT ?2

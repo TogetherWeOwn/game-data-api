@@ -302,6 +302,14 @@ it.each([true, false])("holds a timestamp-offset release through takedowns and r
   const page = await readGameNews(env.DB, { id: game, limit: 10, kind: null, cursor: null }, time);
   expect(page?.data.filter(post => post.source_url === url)).toEqual(publisherFirst ? [{ source_url: url }] : []);
   expect(await readSteamNewsItem(env.DB, 1284210, event)).toMatchObject({ title });
+  const exactEvent = publisherFirst ? "143" : "144";
+  const exactUrl = `https://store.steampowered.com/news/app/1284210/view/${exactEvent}`;
+  await env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,
+    natural,title,title_key,title_hash,source_url,kind,facts_kind,api_patch,rights)
+    VALUES (1284210,?,?,?,?,0,?,?,?,?,'patch','patch',0,'clear')`)
+    .bind(exactEvent, game, date, now, title, titleKey(title), await releaseTitleHash(titleKey(title)), exactUrl).run();
+  expect(await readSteamNewsItem(env.DB, 1284210, exactEvent)).toEqual({ source_url: exactUrl });
+  expect(await readSteamNewsItem(env.DB, 1284210, event)).toMatchObject({ title });
   await env.DB.prepare("INSERT INTO steam_news_tombstones (appid,event_id,source_url) VALUES (1284210,?,?)").bind(event, steamUrl).run();
   time += 60 * 60_000;
   expect(await poll()).toBe("ok");
@@ -430,6 +438,54 @@ it.each(["steam", "publisher"] as const)("blocks a first-seen copy after a %s ta
   }
   expect(await readSteamNewsItem(env.DB, app, event)).toEqual({ source_url: steamUrl });
   expect(await readPublisherNewsItem(env.DB, source, url)).toEqual({ source_url: url });
+});
+
+it.each(["steam", "publisher"] as const)("suppresses an exact copy after a catalog merge and %s takedown", async removed => {
+  const source = "arenanet";
+  const game = "g-arena-news";
+  const other = `g-merge-${removed}`;
+  const app = removed === "steam" ? 1284213 : 1284214;
+  const event = "54";
+  const title = `Guild Wars 2 patch 2.${app} fixes balance`;
+  const url = `https://www.guildwars2.com/en/news/test-merge-${removed}/`;
+  const steamUrl = `https://store.steampowered.com/news/app/${app}/view/${event}`;
+  await seedGame(source, game);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM publisher_news_sources WHERE source = ?").bind(source),
+    env.DB.prepare("INSERT INTO games (id,slug,display_name,search_name,display_source) VALUES (?,?,'Steam edition','steam edition','steam')")
+      .bind(other, other),
+    env.DB.prepare("INSERT INTO game_external_ids (provider,external_id,game_id) VALUES ('steam',?,?)").bind(String(app), other),
+  ]);
+  let time = now;
+  const poll = () => pollPublisherNews(env.DB, source, {
+    fetch: async () => new Response(rss(source, item(source, { url, title })), { headers: { "content-type": "application/rss+xml" } }),
+    now: () => time,
+  });
+  const digest = await releaseTitleHash(titleKey(title));
+  const upsertSteam = (titleHash: string | null = digest) => env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,
+    natural,title,title_key,title_hash,source_url,kind,facts_kind,api_patch,rights)
+    VALUES (?,?,?,?,?,0,?,?,?,?,'patch','patch',0,'clear')
+    ON CONFLICT(appid,event_id) DO UPDATE SET title_hash = excluded.title_hash`)
+    .bind(app, event, other, date, now, title, titleKey(title), titleHash, steamUrl).run();
+  const read = () => readGameNews(env.DB, { id: game, limit: 100, kind: null, cursor: null }, time);
+  expect(await poll()).toBe("ok");
+  await upsertSteam(removed === "publisher" ? null : digest);
+  expect((await read())?.data).toContainEqual(expect.objectContaining({ source_url: url, title }));
+  await env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?").bind(game, other).run();
+  expect((await read())?.data).toContainEqual(expect.objectContaining({ source_url: steamUrl, title }));
+  expect((await read())?.data).not.toContainEqual(expect.objectContaining({ source_url: url }));
+
+  const path = removed === "steam" ? "/v1/admin/news/takedowns" : "/v1/admin/news/publisher-takedowns";
+  const id = `merge-copy-${removed}`;
+  expect((await admin(path, "POST", { id, assigned_to: "support", received_at: date,
+    source_url: removed === "steam" ? steamUrl : url })).status).toBe(201);
+  expect((await admin(`${path}/${id}/complete`, "POST", { completed_by: "support", verification_ref: "verified" })).status).toBe(200);
+  const relevant = async () => (await read())?.data.filter(post => post.source_url === url || post.source_url === steamUrl);
+  expect(await relevant()).toEqual([{ source_url: removed === "steam" ? steamUrl : url }]);
+  time += 60 * 60_000;
+  expect(await poll()).toBe("ok");
+  await upsertSteam();
+  expect(await relevant()).toEqual([{ source_url: url }, { source_url: steamUrl }]);
 });
 
 it("caps publisher feed backoff at one day", async () => {
