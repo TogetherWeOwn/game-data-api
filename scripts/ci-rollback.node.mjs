@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -211,6 +211,10 @@ test("ci-verify.sh health checks only the health route of an older commit", asyn
   }
 });
 
+// Git hooks (the pre-push run of `npm test`) export GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
+// Inherited, they would point the throwaway repository's git calls at the real checkout.
+const withoutGitEnv = (env) => Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GIT_")));
+
 // The CLI against a throwaway repository, a fake `npx wrangler` and a mocked fetch.
 function fixture(t, { newerMigration, tagsOnLive = ["v1", "v2"] }) {
   const root = mkdtempSync(join(tmpdir(), "rollback-cli-"));
@@ -218,12 +222,13 @@ function fixture(t, { newerMigration, tagsOnLive = ["v1", "v2"] }) {
   const repo = join(root, "repo");
   mkdirSync(join(repo, "migrations"), { recursive: true });
   const git = (...args) => {
-    const result = spawnSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
+    const result = spawnSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8", env: withoutGitEnv(process.env) });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
   const config = (tags) => `{ // fixture\n "env": { "staging": { "d1_databases": [{ "binding": "DB", "database_id": "5d1b4b6f-0000-4000-8000-000000000001" }],\n "migrations": [${tags.map((tag) => `{ "tag": "${tag}" }`).join(", ")}] } } }`;
   git("init", "-q", "-b", "main");
+  assert.equal(realpathSync(git("rev-parse", "--show-toplevel")), realpathSync(repo), "the fixture must not touch another repository");
   writeFileSync(join(repo, "wrangler.jsonc"), config(["v1", "v2"]));
   writeFileSync(join(repo, "package.json"), '{ "version": "0.1.0" }');
   writeFileSync(join(repo, "migrations", "0001_init.sql"), "CREATE TABLE a (id INTEGER);");
@@ -273,7 +278,7 @@ esac
     cwd: repo,
     encoding: "utf8",
     env: {
-      ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: commitB,
+      ...withoutGitEnv(process.env), PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: commitB,
       CLOUDFLARE_ACCOUNT_ID: "c".repeat(32), CLOUDFLARE_API_TOKEN: "fixture-token", MOCK_LIVE_COMMIT: commitB,
     },
   });
@@ -318,7 +323,7 @@ test("record writes both versions and BUILD_COMMITs to the job summary", (t) => 
 
 test("record never fails a deploy when Cloudflare cannot be read", () => {
   const result = spawnSync(process.execPath, [here("./ci-rollback.mjs"), "record", "staging"], {
-    encoding: "utf8", env: { ...process.env, PATH: "/nonexistent", GITHUB_STEP_SUMMARY: "" }, cwd: tmpdir(),
+    encoding: "utf8", env: { ...withoutGitEnv(process.env), PATH: "/nonexistent", GITHUB_STEP_SUMMARY: "" }, cwd: tmpdir(),
   });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /::warning::ci-rollback record/);
