@@ -295,3 +295,21 @@ test("bad usage is refused before any request", async (t) => {
     await assert.rejects(main(argv, env, { fetchFn: never }), message);
   }
 });
+
+test("a lost recovery line does not hide the next outage", async (t) => {
+  const h = await harness(t);
+  const bad = fakeApi({ starter: reply(500, "x") });
+  await h.run(bad, T0);
+  await h.run(bad, T0 + 5 * MINUTE);
+  assert.equal(h.sent.length, 1);
+  await h.run(fakeApi(), T0 + 10 * MINUTE, { send: async () => { throw new Error("down"); } });
+  assert.ok(h.logged.includes("keyed-synthetic alert delivery failed"));
+  // The second outage is new: one failure stays quiet, two page again.
+  await h.run(bad, T0 + 15 * MINUTE);
+  assert.equal(h.sent.length, 1);
+  await h.run(bad, T0 + 20 * MINUTE);
+  assert.equal(h.sent.length, 2);
+  assert.match(h.sent[1].title, /failing/);
+  await h.run(bad, T0 + 25 * MINUTE);
+  assert.equal(h.sent.length, 2);
+});

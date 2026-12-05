@@ -135,9 +135,11 @@ export function advance(state, results, now) {
       if (before.paged) recoveries.push(result.check);
       checks[result.check] = { failures: 0, paged: before.paged, code: null };
     } else {
+      // A paged check that passed since (failures 0) but whose recovery never went out starts a new outage.
+      const paged = before.paged && before.failures > 0;
       const failures = Math.min(before.failures + 1, FAILURES_BEFORE_PAGE);
-      checks[result.check] = { failures, paged: before.paged, code: result.code };
-      if (failures >= FAILURES_BEFORE_PAGE && !before.paged) pages.push(result);
+      checks[result.check] = { failures, paged, code: result.code };
+      if (failures >= FAILURES_BEFORE_PAGE && !paged) pages.push(result);
     }
   }
   const ranFree = results.some((result) => result.check === "free");
@@ -249,6 +251,7 @@ export async function main(argv, env, deps = {}) {
       await send(`Game Data API keyed reads failing at ${host}`, pageText(host, step.pages));
       next = settle(next, { pages: step.pages });
     } catch {
+      log("keyed-synthetic alert delivery failed");
       delivery = "failed";
     }
   }
@@ -257,6 +260,7 @@ export async function main(argv, env, deps = {}) {
       await send(`Game Data API keyed reads recovered at ${host}`, recoveryText(host, step.recoveries));
       next = settle(next, { recoveries: step.recoveries });
     } catch {
+      log("keyed-synthetic alert delivery failed");
       delivery = "failed";
     }
   }
