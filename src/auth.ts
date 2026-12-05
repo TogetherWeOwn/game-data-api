@@ -134,10 +134,11 @@ export class KeyResolver {
     const reload = (async () => {
       try {
         await beforeLoad?.();
+        const startedAt = this.clock();
         const record = await this.load(keyId);
         // A forget() or lookup() that ran during the load wins: this row may be older than theirs.
         if (this.cache.get(keyId) !== cached) return true;
-        this.store(keyId, record, this.clock());
+        this.store(keyId, record, startedAt);
         return true;
       } catch {
         return false;
