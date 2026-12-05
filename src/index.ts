@@ -5,7 +5,6 @@ import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import { snapshotMappingStatus } from "./catalog/mapstatus";
 import type { WorkerEnv } from "./env";
-import { pruneExports } from "./exports/storage";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
@@ -37,18 +36,19 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["map_decisions", () => scheduleMapDecisions(env)],
     ["mapping_status", () => snapshotMappingStatus(env, scheduledTime)],
     ["endpoint_status", () => refreshEndpointStatus(env, scheduledTime, routes)],
-    ["export_prune", () => pruneExports(env.DATA, scheduledTime)],
   ] as const;
   const timings = await Promise.all(jobs.map(async ([name, run]) => {
     const jobStarted = performance.now();
+    let usage: Awaited<ReturnType<typeof snapshotMappingStatus>> | undefined;
     let outcome: "fulfilled" | "rejected" = "fulfilled";
     try {
-      await run();
+      if (name === "mapping_status") usage = await run();
+      else await run();
     } catch {
       // Exception text can carry fragments of stored or upstream data.
       outcome = "rejected";
     }
-    return { name, outcome, wall_ms: performance.now() - jobStarted };
+    return { name, outcome, wall_ms: performance.now() - jobStarted, ...usage };
   }));
   console.log({
     event: "cron_summary",

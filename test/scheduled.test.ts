@@ -34,9 +34,23 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
   }) as D1Database;
   const scheduledTime = Date.parse("2026-12-03T20:07:00Z");
   const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
-  await expect(worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue } as WorkerEnv))
+  const listedPrefixes: (string | undefined)[] = [];
+  const data = new Proxy(env.DATA, {
+    get(target, key) {
+      if (key === "list") {
+        return (options?: R2ListOptions) => {
+          listedPrefixes.push(options?.prefix);
+          return target.list(options);
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as R2Bucket;
+  await expect(worker.scheduled(controller, { ...env, DB: db, DATA: data, REFRESH_QUEUE: queue } as WorkerEnv))
     .rejects.toThrow("scheduled jobs failed: signup_prune");
 
+  expect(listedPrefixes).not.toContain("exports/v1/files/");
   expect(sent).toContainEqual({ kind: "global.hourly", hour: Math.floor(scheduledTime / HOUR_MS) * HOUR_MS });
   expect(await (await admin("/v1/catalog/mappings/status")).json()).toEqual({
     computed_at: new Date(scheduledTime).toISOString(), stores: [],
@@ -57,12 +71,14 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     ["map_decisions", "fulfilled"],
     ["mapping_status", "fulfilled"],
     ["endpoint_status", "fulfilled"],
-    ["export_prune", "fulfilled"],
   ]);
   for (const { wall_ms } of summary.jobs) {
     expect(wall_ms).toBeGreaterThanOrEqual(0);
     expect(wall_ms).toBeLessThanOrEqual(summary.wall_ms);
   }
   expect(summary.jobs.find(({ name }: { name: string }) => name === "global").wall_ms).toBeGreaterThanOrEqual(90);
+  expect(summary.jobs.find(({ name }: { name: string }) => name === "mapping_status")).toMatchObject({
+    d1_rows_read: expect.any(Number), r2_heads: 1, r2_puts: 1,
+  });
   expect(JSON.stringify(summary)).not.toContain("prune failed");
 });

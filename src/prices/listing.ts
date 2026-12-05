@@ -763,8 +763,8 @@ export async function canaryGateOpen(db: D1Database, adapter: StoreAdapter): Pro
   return (await getCanaryState(db, adapter.store))?.enabled_at != null;
 }
 
-export function canaryCadenceMs(store: string, gateOpen: boolean, at: number): number {
-  return gateOpen && !isStoreSaleActive(store, at) ? CANARY_EVERY_MS : HOUR_MS;
+export function canaryCadenceMs(gateOpen: boolean, saleActive: boolean): number {
+  return gateOpen && !saleActive ? CANARY_EVERY_MS : HOUR_MS;
 }
 
 /**
@@ -1011,7 +1011,7 @@ export async function dueListingWork(env: WorkerEnv, adapter: StoreAdapter, now:
   const work: DueListingWork = { canary: false, leases: [], pages: [] };
   if (adapter.canary !== undefined) {
     const gateOpen = await canaryGateOpen(env.DB, adapter);
-    const everyMs = canaryCadenceMs(adapter.store, gateOpen, now);
+    const everyMs = canaryCadenceMs(gateOpen, gateOpen && await isStoreSaleActive(env.DB, adapter.store, now));
     const lease = `canary:${adapter.store}:${everyMs}:${Math.floor(now / everyMs)}`;
     work.canary = await acquireLease(env.DB, lease, now, everyMs);
     if (work.canary) work.leases.push(lease);

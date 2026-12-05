@@ -1,0 +1,7 @@
+{
+  "name": "Steam Calendar Test Sale",
+  "sourceUrl": "https://partner.steamgames.com/doc/marketing/upcoming_events",
+  "announcementCopy": "Synthetic announcement copy for a seasonal marketing campaign.",
+  "mediaUrl": "https://cdn.example.test/synthetic-banner.png",
+  "pressUrl": "https://press.example.test/synthetic-sale-article"
+}

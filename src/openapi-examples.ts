@@ -3,6 +3,7 @@ import { ATTRIBUTION, BOARDS, MARKETS, PLATFORM, boardLookupUrl } from "./age-ra
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS, publicPlans } from "./plans";
+import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
@@ -104,6 +105,20 @@ const examples: Record<string, Example> = {
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
   "GET /v1/plans": { operationId: "listPlans", response: { data: publicPlans() } },
+  [`GET ${SALE_CALENDAR_PATH}`]: {
+    operationId: "listSaleCalendar", params: { region, store }, response: {
+      data: [{
+        id: "steam-winter-2026", name: "Steam Winter Sale 2026", store, storeName: "Steam", region: null,
+        startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", state: "upcoming",
+        source: { name: "Steamworks", url: "https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale" },
+      }],
+      truncated: false,
+    },
+    errors: [paidLows, ["region_required", "The sale calendar needs a region"],
+      ["invalid_region", "region is not priced by any store"],
+      ["invalid_request", "from and to must be UTC dates in YYYY-MM-DD format"],
+      ["sale_calendar_unavailable", "The sale calendar is temporarily unavailable"]],
+  },
   "GET /v1/exports/{dataset}": {
     operationId: "getBulkExport", params: { dataset: "prices" },
     response: {

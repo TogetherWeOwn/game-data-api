@@ -143,13 +143,20 @@ describe("mapping admin routes", () => {
          state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
        VALUES (?1, ?2, ?3, 'priced', 'USD', 1000, 500, 50, 'k', ?4, 'store_api', 'direct', 1, 'raw', ?4)`,
     ).bind(store, productId, region, t0);
+    const unavailable = (store: string, productId: string, region: string) => env.DB.prepare(
+      `INSERT INTO price_current (store, product_id, region, status, state_key, changed_at,
+         source_route, fetch_step, api_sellable, source_ref, first_seen_at)
+       VALUES (?1, ?2, ?3, 'unavailable', 'k', ?4, 'store_api', 'direct', 1, 'raw', ?4)`,
+    ).bind(store, productId, region, t0);
     await env.DB.batch([
-      priced("fortuna", "chaser", "us"), priced("fortuna", "chaser", "gb"), priced("fortuna", "twin", "us"),
-      priced("fortuna", "unknown", "us"),
+      unavailable("fortuna", "chaser", "au"), priced("fortuna", "chaser", "gb"),
+      unavailable("fortuna", "chaser", "jp"), priced("fortuna", "chaser", "us"),
+      priced("fortuna", "twin", "us"), priced("fortuna", "unknown", "us"),
+      unavailable("epic", "chaser", "us"),
     ]);
 
-    // A one-row page boundary falls inside chaser's two regions.
-    await snapshotMappingStatus(env, t0, 1);
+    // Chaser spans four pages with alternating availability.
+    expect(await snapshotMappingStatus(env, t0, 1)).toMatchObject({ r2_heads: 1, r2_puts: 1 });
     const status = await (await admin(statusPath)).json<{ computed_at: string; stores: unknown[] }>();
     expect(status).toEqual({ computed_at: new Date(t0).toISOString(), stores: [
       { store: "fortuna", priced: 3, mapped: 2, mappedPercent: 66.7, reviewPending: 0 },
@@ -157,9 +164,44 @@ describe("mapping admin routes", () => {
     ] });
     await env.DB.prepare("DELETE FROM price_current WHERE product_id = 'unknown'").run();
     expect(await (await admin(statusPath)).json()).toEqual(status);
-    await snapshotMappingStatus(env, t0 + 1);
-    await snapshotMappingStatus(env, t0);
-    expect(await (await admin(statusPath)).json()).toEqual({ computed_at: new Date(t0 + 1).toISOString(), stores: [
+
+    let queries = 0;
+    const failingDb = new Proxy(env.DB, {
+      get(db, key) {
+        if (key === "prepare") return (query: string) => db.prepare(
+          ++queries === 2 ? "SELECT * FROM missing_coverage_page WHERE ?1 OR ?2 OR ?3 OR ?4" : query,
+        );
+        return Reflect.get(db, key, db);
+      },
+    });
+    await expect(snapshotMappingStatus({ DB: failingDb, DATA: env.DATA }, t0 + 1, 1)).rejects.toThrow("missing_coverage_page");
+    expect(queries).toBe(2);
+    expect(await (await admin(statusPath)).json()).toEqual(status);
+
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const delayedData = new Proxy(env.DATA, {
+      get(data, key) {
+        if (key === "put") return async (...args: Parameters<R2Bucket["put"]>) => {
+          waiting.resolve();
+          await resume.promise;
+          return data.put(...args);
+        };
+        if (key === "head") return data.head.bind(data);
+        return Reflect.get(data, key, data);
+      },
+    });
+    const older = snapshotMappingStatus({ DB: env.DB, DATA: delayedData }, t0 + 1);
+    await Promise.race([older, waiting.promise]);
+    try {
+      await snapshotMappingStatus(env, t0 + 2);
+    } finally {
+      resume.resolve();
+    }
+    expect(await older).toMatchObject({ r2_heads: 2, r2_puts: 1 });
+    expect(await snapshotMappingStatus(env, t0 + 1)).toEqual({ d1_rows_read: 0, r2_heads: 1, r2_puts: 0 });
+    expect(await snapshotMappingStatus(env, t0 + 2)).toEqual({ d1_rows_read: 0, r2_heads: 1, r2_puts: 0 });
+    expect(await (await admin(statusPath)).json()).toEqual({ computed_at: new Date(t0 + 2).toISOString(), stores: [
       { store: "fortuna", priced: 2, mapped: 2, mappedPercent: 100, reviewPending: 0 },
       { store: "fanatical", priced: 0, mapped: 0, mappedPercent: null, reviewPending: 1 },
     ] });

@@ -16,4 +16,4 @@ CREATE TABLE board_rating_jobs (
 
 CREATE INDEX board_rating_due ON board_rating_jobs(board, due_at, game_id);
 
-INSERT INTO schema_version (version) VALUES (32);
+INSERT INTO schema_version (version) VALUES (33);
