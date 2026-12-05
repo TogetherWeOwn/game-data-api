@@ -8,6 +8,7 @@ import worker from "../src/index";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
+import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "../src/site/price-alert-example";
 
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
@@ -184,6 +185,17 @@ describe("public site pages", () => {
 });
 
 describe("docs page", () => {
+  it("links the price-drop receiver quickstart and serves its runnable source without a key", async () => {
+    const docs = await (await get("/docs")).text();
+    expect(docs).toContain('href="#price-alert-receiver"');
+    expect(docs).toContain(`href="${PRICE_ALERT_RECEIVER_PATH}"`);
+    const download = await get(PRICE_ALERT_RECEIVER_PATH);
+    expect(download.status).toBe(200);
+    expect(download.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    expect(download.headers.get("Content-Disposition")).toBe('attachment; filename="price-drop-receiver.mjs"');
+    expect(download.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(await download.text()).toBe(PRICE_ALERT_RECEIVER);
+  });
   it("links the Free coverage recipe from the quick start and back to the live reference", async () => {
     const docs = await (await get("/docs")).text();
     const quickStart = docs.slice(docs.indexOf('id="quick-start"'), docs.indexOf('id="reference"'));

@@ -1,4 +1,5 @@
-"""Verify a live Steam drop via the normal refresh queue and an isolated HTTPS receiver."""
+"""Verify the public receiver example with a Starter key and isolated HTTPS delivery."""
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -10,12 +11,52 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from test_site_deploy import PREFIX, existing_resource, request
 from test_site_sweep import Cloudflare, SITE_KEY, http
 
 SMOKE_USER_AGENT = "game-data-api-test-site-smoke/1.0"
+
+
+def public_request(url, body=None, headers=None):
+    req = Request(url, data=body, headers={"User-Agent": SMOKE_USER_AGENT, **(headers or {})})
+    try:
+        with urlopen(req, timeout=15) as response:
+            return response.status, response.read(2 * 1024 * 1024)
+    except HTTPError as error:
+        return error.code, b""
+
+
+def receiver_source(url):
+    # Compare the public download against trusted main before passing any code to Wrangler.
+    path, source, schema = json.loads(subprocess.check_output([
+        "node", "--input-type=module", "-e",
+        "import * as example from './src/site/price-alert-example.ts'; "
+        "console.log(JSON.stringify([example.PRICE_ALERT_RECEIVER_PATH, "
+        "example.PRICE_ALERT_RECEIVER, example.PRICE_ALERT_INBOX_SCHEMA]));",
+    ]))
+    status, page = public_request(url + "/docs")
+    if status != 200 or f'href="{path}"'.encode() not in page:
+        raise RuntimeError("The staged webhook guide does not link to the receiver download")
+    status, downloaded = public_request(url + path)
+    if status != 200 or downloaded != source.encode():
+        raise RuntimeError("The staged download does not match the reviewed receiver source on main")
+    return downloaded, schema
+
+
+def reject_invalid_deliveries(target, secret, event):
+    payload = json.dumps({**event, "id": "evt_invalid_delivery_proof"}, separators=(",", ":")).encode()
+    now = int(time.time())
+    for label, timestamp, body in (("tampered", now, payload + b" "), ("expired", now - 600, payload)):
+        signature = hmac.new(secret.encode(), str(timestamp).encode() + b"." + payload, hashlib.sha256).hexdigest()
+        status, _ = public_request(target, body, {
+            "Content-Type": "application/json", "X-GDA-Event-Id": "evt_invalid_delivery_proof",
+            "X-GDA-Timestamp": str(timestamp), "X-GDA-Signature": f"v1={signature}",
+        })
+        if status != 401:
+            raise RuntimeError(f"Expected HTTP 401 for a {label} delivery, got {status}")
 
 
 def d1(cf, database, sql, *params):
@@ -86,6 +127,7 @@ def main(key, url):
         raise RuntimeError("Expected the isolated workers.dev origin")
     receiver = f"{site}-hook"
     target = f"https://{receiver}.{match.group(1)}.workers.dev/price-drop"
+    source, schema = receiver_source(url)
     cf = Cloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     database = named(cf, "d1/database", "name", f"{site}-db", "uuid")
     staging = named(cf, "d1/database", "name", "game-data-api-staging", "uuid")
@@ -120,17 +162,28 @@ def main(key, url):
         "endpoint": target, "store": "steam", "region": "us", "currency": "USD", "targetMinor": drop["live_minor"],
     }, 201)
     alert_id = alert["data"]["id"]
-    d1(cf, database, "CREATE TABLE alert_proof_fixture (alert_id TEXT, challenge TEXT, secret TEXT)")
-    d1(cf, database, "CREATE TABLE alert_proof_receipts (event_id TEXT NOT NULL)")
-    d1(cf, database, "INSERT INTO alert_proof_fixture VALUES (?, ?, ?)", alert_id, alert["challenge"], alert["signingSecret"])
+    inbox_name = f"{site}-hookdb"
+    inbox = request(cf, "POST", "d1/database", {"name": inbox_name})["uuid"]
+    d1(cf, inbox, schema)
+    d1(cf, inbox, """CREATE TABLE alert_proof_attempts (
+        sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL, body_sha256 TEXT NOT NULL
+    )""")
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as temp:
+        Path(temp, "price-drop-receiver.mjs").write_bytes(source)
+        wrapper = Path(temp, "fixture.mjs")
+        wrapper.write_bytes(Path(__file__).with_name("test-site-alert-receiver.mjs").read_bytes())
+        secrets = Path(temp, "secrets.json")
+        secrets.write_text(json.dumps({
+            "GDA_ALERT_ID": alert_id, "GDA_CHALLENGE": alert["challenge"], "GDA_SIGNING_SECRET": alert["signingSecret"],
+        }))
         config = Path(temp, "wrangler.json")
         config.write_text(json.dumps({
-            "name": receiver, "main": str(Path(__file__).with_name("test-site-alert-receiver.mjs").resolve()),
+            "name": receiver, "main": str(wrapper),
             "compatibility_date": "2026-11-29", "workers_dev": True, "preview_urls": False,
-            "d1_databases": [{"binding": "DB", "database_name": f"{site}-db", "database_id": database}],
+            "d1_databases": [{"binding": "DB", "database_name": inbox_name, "database_id": inbox}],
         }))
-        subprocess.run(["npx", "--no-install", "wrangler", "deploy", "--config", str(config)], check=True)
+        subprocess.run(["npx", "--no-install", "wrangler", "deploy", "--config", str(config),
+                        "--secrets-file", str(secrets)], check=True)
 
     def activate():
         status, _ = http("POST", f"{url}/v1/price-alerts/{alert_id}/verify", customer_key, user_agent=SMOKE_USER_AGENT)
@@ -148,10 +201,16 @@ def main(key, url):
         return api("GET", "/v1/price-alerts/deliveries", customer_key)["data"]
 
     refresh()
+    received = wait_for(lambda: d1(cf, inbox, "SELECT received_at FROM price_drop_inbox"), "first verified inbox receipt")
+    registered_at = datetime.fromisoformat(alert["data"]["createdAt"]).timestamp()
+    first_receipt_seconds = received[0]["received_at"] / 1000 - registered_at
+    if first_receipt_seconds < 0:
+        raise RuntimeError("The first receipt predates registration")
     delivery = wait_for(lambda: next((row for row in log() if row["state"] == "delivered"), None), "signed webhook")
     event = delivery["event"]
     if (event["productId"], event["previousMinor"], event["finalMinor"]) != (product, drop["final_minor"], drop["live_minor"]):
         raise RuntimeError("Webhook amounts differ from the real Steam drop")
+    reject_invalid_deliveries(target, alert["signingSecret"], event)
 
     def checked():
         rows = d1(cf, database, """SELECT last_success_at FROM price_check
@@ -163,15 +222,21 @@ def main(key, url):
     wait_for(lambda: checked() > first, "another successful Steam confirmation")
     # Give any work from the second read time to traverse the separate delivery queue.
     time.sleep(10)
-    if d1(cf, database, "SELECT event_id FROM alert_proof_receipts") != [{"event_id": event["id"]}]:
-        raise RuntimeError("Expected exactly one authenticated POST after both refreshes")
-    if len(log()) != 1 or delivery["attempts"] != 1:
-        raise RuntimeError("Expected one event with one delivery attempt")
+    receipts = d1(cf, inbox, "SELECT event_id, payload FROM price_drop_inbox")
+    if len(receipts) != 1 or receipts[0]["event_id"] != event["id"] or json.loads(receipts[0]["payload"]) != event:
+        raise RuntimeError("Expected exactly one authenticated inbox entry after the retry and both refreshes")
+    body_hash = hashlib.sha256(receipts[0]["payload"].encode()).hexdigest()
+    attempts = d1(cf, inbox, "SELECT event_id, body_sha256 FROM alert_proof_attempts ORDER BY sequence")
+    if attempts != [{"event_id": event["id"], "body_sha256": body_hash}] * 2:
+        raise RuntimeError("Expected the two authenticated attempts to have the same event ID and body")
+    if len(log()) != 1 or delivery["attempts"] != 2 or delivery["lastHttpStatus"] != 204:
+        raise RuntimeError("Expected one delivered event after exactly one forced retry")
     repeat = d1(cf, database, "SELECT final_minor, changed_at FROM price_current WHERE store = 'steam' AND product_id = ? AND region = 'us'", product)[0]
     if repeat["final_minor"] != event["finalMinor"] or repeat["changed_at"] != first:
         raise RuntimeError("The second refresh did not confirm the same price")
-    print(f"Steam US {product}: {drop['final_minor']} → {drop['live_minor']} USD minor units. "
-          "One signed HTTPS POST, one delivery log row, none on unchanged confirmation.")
+    print(f"Starter key received its first verified Steam US price drop in {first_receipt_seconds:.1f}s from registration. "
+          "One durable receipt across two attempts after a forced HTTP 503. "
+          "Tampered and expired deliveries returned HTTP 401. No new delivery on unchanged confirmation.")
 
 
 if __name__ == "__main__":

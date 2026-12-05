@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       verify_price_alerts:
-        description: Confirm one signed webhook for a live Steam price drop, then delete the site
+        description: Verify the Starter receiver quickstart with a live Steam drop and retry, then delete the site
         type: boolean
         default: false
       verify_age_ratings:
@@ -147,7 +147,7 @@ jobs:
           SITE_URL: ${{ steps.deploy.outputs.url }}
           SITE_SHA: ${{ steps.source.outputs.sha }}
         run: bash .github/scripts/test-site-smoke.sh "$SITE_URL" "$SITE_SHA"
-      - name: Verify a real price drop and unchanged confirmation on workers.dev
+      - name: Verify the Starter price-drop receiver quickstart on workers.dev
         if: inputs.verify_price_alerts
         env:
           SITE_URL: ${{ steps.deploy.outputs.url }}
