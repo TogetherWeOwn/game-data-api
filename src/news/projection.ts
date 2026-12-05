@@ -56,13 +56,14 @@ export function projectSteamNews(appid: number, event: string, row: NewsRow | { 
   return row.title === null ? { source_url: link.url } : projectNews(row, link.url);
 }
 
-const fields = "source_url, title, published_at, kind, version, build, rights, summary, changed_value";
+export const STEAM_NEWS_FIELDS = `source_url, title, published_at,
+  CASE WHEN rights = 'clear' THEN kind ELSE facts_kind END AS kind, version, build, rights, summary, changed_value`;
 const removed = "SELECT 1 FROM steam_news_tombstones WHERE appid = ?1 AND event_id = ?2";
 
 /** Reusable response data stays on D1. Any future read route must serve it with no-store. */
 export async function readSteamNewsItem(db: D1Database, appid: number, event: string): Promise<NewsItem | null> {
   const row = await db.withSession("first-primary").prepare(`
-    SELECT ${fields} FROM steam_news_items
+    SELECT ${STEAM_NEWS_FIELDS} FROM steam_news_items
       WHERE appid = ?1 AND event_id = ?2 AND NOT EXISTS (${removed})
     UNION ALL SELECT source_url, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
       FROM steam_news_tombstones WHERE appid = ?1 AND event_id = ?2
@@ -73,7 +74,7 @@ export async function readSteamNewsItem(db: D1Database, appid: number, event: st
 /** Resolve a queued publication immediately before sending, including every retry. */
 export async function readSteamNewsDelivery(db: D1Database, appid: number, event: string): Promise<NewsContent | null> {
   const row = await db.withSession("first-primary").prepare(`
-    SELECT ${fields} FROM steam_news_items JOIN steam_news_publications USING (appid, event_id)
+    SELECT ${STEAM_NEWS_FIELDS} FROM steam_news_items JOIN steam_news_publications USING (appid, event_id)
     WHERE appid = ?1 AND event_id = ?2 AND NOT EXISTS (${removed})
   `).bind(appid, event).first<NewsRow>();
   const link = row && permalink(row.source_url, appid);

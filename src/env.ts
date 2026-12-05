@@ -34,7 +34,7 @@ export interface WorkerEnv {
   /** Optional classification of eligible official posts only. */
   STEAM_NEWS_AI?: string;
   /** Enables management and dispatch after the paid-news release gate. */
-  NEWS_WEBHOOKS?: "on";
+  NEWS_WEBHOOKS?: "on" | "off";
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */
@@ -115,6 +115,10 @@ export function statusEnabled(env: WorkerEnv): boolean {
 
 export function newsPaidReadEnabled(env: WorkerEnv): boolean {
   return env.NEWS_PAID_READ === "on";
+}
+
+export function newsWebhooksEnabled(env: WorkerEnv): boolean {
+  return newsPaidReadEnabled(env) && env.NEWS_WEBHOOKS === "on";
 }
 
 export function battleNetIngestEnabled(env: WorkerEnv): boolean {

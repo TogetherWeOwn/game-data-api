@@ -1,5 +1,6 @@
 import { alertEndpoint, newAlertSecret, verifyWebhookEndpoint } from "../alerts/endpoint";
 import { isGameId } from "../catalog/routes";
+import { newsWebhooksEnabled } from "../env";
 import { HttpError, json, readJsonObject } from "../http";
 import type { Route, RouteContext } from "../routes";
 import { terminals } from "../stores/catalog-map";
@@ -101,16 +102,9 @@ async function remove({ env: { DB: db }, params, principal }: RouteContext): Pro
   return new Response(null, { status: 204 });
 }
 
-function enabled(handler: (c: RouteContext) => Promise<Response>) {
-  return (c: RouteContext) => {
-    if (c.env.NEWS_WEBHOOKS !== "on") throw notFound();
-    return handler(c);
-  };
-}
-
 export const newsWebhookRoutes: Route[] = [
-  { method: "POST", pattern: ROOT, auth: "key", handler: enabled(create) },
-  { method: "GET", pattern: ROOT, auth: "key", handler: enabled(list) },
-  { method: "POST", pattern: `${ROOT}/:id/verify`, auth: "key", handler: enabled(verify) },
-  { method: "DELETE", pattern: `${ROOT}/:id`, auth: "key", handler: enabled(remove) },
+  { method: "POST", pattern: ROOT, auth: "key", enabled: newsWebhooksEnabled, handler: create },
+  { method: "GET", pattern: ROOT, auth: "key", enabled: newsWebhooksEnabled, handler: list },
+  { method: "POST", pattern: `${ROOT}/:id/verify`, auth: "key", enabled: newsWebhooksEnabled, handler: verify },
+  { method: "DELETE", pattern: `${ROOT}/:id`, auth: "key", enabled: newsWebhooksEnabled, handler: remove },
 ];

@@ -208,6 +208,7 @@ jobs:
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           STEAM_NEWS: ${{ vars.STEAM_NEWS }}
           NEWS_PAID_READ: ${{ vars.NEWS_PAID_READ }}
+          NEWS_WEBHOOKS: ${{ vars.NEWS_WEBHOOKS }}
           ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
           CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
           CF_STATUS_LOGS_TOKEN: ${{ github.job == 'production' && secrets.CF_STATUS_LOGS_TOKEN || '' }}

@@ -5,6 +5,7 @@ import { scheduleIgdbDump } from "./catalog/dump";
 import { scheduleCatalogRefresh } from "./catalog/refresh";
 import { snapshotMappingStatus } from "./catalog/mapstatus";
 import { stagingPriceSample, type WorkerEnv } from "./env";
+import { recoverNewsWebhooks } from "./news-webhooks/outbox";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
@@ -76,7 +77,9 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
-    if (controller.cron === NEWS_CRON) await scheduleSteamNews(env, controller.scheduledTime);
+    if (controller.cron === NEWS_CRON) {
+      await Promise.all([scheduleSteamNews(env, controller.scheduledTime), recoverNewsWebhooks(env, controller.scheduledTime)]);
+    }
     else await runScheduled(env, controller.scheduledTime);
   },
 

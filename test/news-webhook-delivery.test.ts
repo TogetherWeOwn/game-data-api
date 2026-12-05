@@ -1,0 +1,231 @@
+import { createHmac } from "node:crypto";
+import { createExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, expect, it, vi } from "vitest";
+import type { WorkerEnv } from "../src/env";
+import worker from "../src/index";
+import { handleNewsWebhookMessage } from "../src/news-webhooks/delivery";
+import { NEWS_DELIVER, NEWS_DRAIN, type DeliveryMessage } from "../src/news-webhooks/outbox";
+import { pollSteam } from "../src/news/ingest";
+import { NEWS_CRON } from "../src/news/queue";
+import { OFFICIAL_FEED, rssUrl, type Fetch } from "../src/news/steam";
+import { SLOT_MS } from "../src/news/storage";
+import { ADMIN_TOKEN, BASE, admin, createAccount, migrate } from "./helpers";
+
+const NOW = Math.floor(Date.now() / SLOT_MS) * SLOT_MS;
+const PUBLISHED = NOW - 60_000;
+const EVENT = "715666559007196081";
+const BACKFILL = "715666559007196082";
+const TITLE = "Fixture update build 715";
+const BODY = "Damage: 30 to 27. Synthetic official notice stays private.";
+const SECRET = "a".repeat(64);
+const sourceUrl = (appid: number, event = EVENT) => `https://store.steampowered.com/news/app/${appid}/view/${event}`;
+
+beforeAll(migrate);
+
+async function fixture(appid: number) {
+  const game = crypto.randomUUID();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES (?1, ?1, 'Internal catalog title', 'fixture', 'igdb')").bind(game),
+    env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?, ?)").bind(String(appid), game),
+    env.DB.prepare("INSERT INTO steam_news_sources (appid, first_success) VALUES (?, ?)").bind(appid, NOW - SLOT_MS),
+  ]);
+  return game;
+}
+
+async function subscriber(game: string, plan = "pro", verifiedAt: number | null = PUBLISHED - 1) {
+  const account = await createAccount({ plan });
+  const id = crypto.randomUUID();
+  await env.DB.prepare(`INSERT INTO news_webhook_subscriptions
+    (id, key_id, game_id, endpoint, signing_secret, challenge, created_at, verified_at)
+    VALUES (?, ?, ?, ?, ?, 'fixture', ?, ?)`)
+    .bind(id, account.keyId, game, `https://hooks.example.com/${id}`, SECRET, PUBLISHED - 1, verifiedAt).run();
+  return { id, ...account };
+}
+
+function feed(appid: number, title = TITLE, reservation = false): Fetch {
+  return async url => {
+    if (url === rssUrl(appid)) {
+      if (reservation) return new Response(null, { status: 304, headers: { "TDM-Reservation": "1" } });
+      return new Response(`<rss version="2.0"><channel><link>https://store.steampowered.com/news/app/${appid}/</link>
+        <language>en-us</language><generator>Steam News RSS</generator>
+        <item><title>${title}</title><link>${sourceUrl(appid)}</link><pubDate>${new Date(PUBLISHED).toUTCString()}</pubDate>
+        <description>${BODY}</description></item></channel></rss>`, { headers: { "content-type": "text/xml", ETag: '"fixture"' } });
+    }
+    return Response.json({ appnews: { appid, newsitems: [
+      { appid, gid: "555", title, contents: BODY, date: PUBLISHED / 1_000, feedname: OFFICIAL_FEED, url: sourceUrl(appid) },
+      { appid, gid: "556", title: "Backfill", contents: BODY, date: PUBLISHED / 1_000, feedname: OFFICIAL_FEED, url: sourceUrl(appid, BACKFILL) },
+      { appid, gid: "557", title: "Press sentinel", contents: "Press body", date: PUBLISHED / 1_000, feedname: "press", url: sourceUrl(appid, "557") },
+    ] } });
+  };
+}
+
+function poll(appid: number, at: number, fetch = feed(appid)) {
+  return pollSteam(env, appid, at, { fetch, now: () => at, jitter: () => 0 });
+}
+
+function lane() {
+  const work: ({ kind: typeof NEWS_DRAIN } | DeliveryMessage)[] = [];
+  const queue = {
+    send: async (body: typeof work[number]) => { work.push(body); },
+    sendBatch: async (batch: { body: DeliveryMessage }[]) => { work.push(...batch.map(({ body }) => body)); },
+  } as unknown as Queue;
+  const isolated = { ...env, PRICE_ALERT_QUEUE: queue, NEWS_PAID_READ: "on", NEWS_WEBHOOKS: "on" } as WorkerEnv;
+  const fetcher = vi.fn<typeof fetch>();
+  const receipts: { body: Record<string, unknown>; sentAt: number }[] = [];
+  let status = 204;
+  let dnsChange: (() => Promise<void>) | undefined;
+  fetcher.mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "cloudflare-dns.com") {
+      const a = url.searchParams.get("type") === "A";
+      if (a) await dnsChange?.();
+      return Response.json({ Status: 0, Answer: a ? [{ type: 1, data: "93.184.215.14" }] : [] });
+    }
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const headers = new Headers(init?.headers);
+    const timestamp = headers.get("X-GDA-Timestamp")!;
+    const signature = createHmac("sha256", SECRET).update(`${timestamp}.${String(init?.body)}`).digest("hex");
+    expect(headers.get("X-GDA-Signature")).toBe(`v1=${signature}`);
+    expect(headers.get("X-GDA-Event-Id")).toBe(body.id);
+    expect(url.pathname).toBe(`/${String(body.subscriptionId)}`);
+    expect(init?.redirect).toBe("manual");
+    receipts.push({ body, sentAt: Number(timestamp) });
+    return new Response(null, { status });
+  });
+  async function consume(body: unknown, at: number, dlq = false) {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    await expect(handleNewsWebhookMessage(isolated, dlq ? "site-altdlq" : "site-alerts",
+      { body, ack, retry, attempts: 1 } as unknown as Message<unknown>, () => at, fetcher)).resolves.toBe(true);
+    return { ack, retry };
+  }
+  async function dispatch(at: number, recover = false) {
+    if (recover) {
+      await worker.scheduled({ cron: NEWS_CRON, scheduledTime: at, noRetry() {} } as ScheduledController, isolated);
+    } else {
+      work.push({ kind: NEWS_DRAIN });
+    }
+    const messages: DeliveryMessage[] = [];
+    for (let seen = 0; work.length; seen += 1) {
+      expect(seen).toBeLessThan(20);
+      const body = work.shift()!;
+      if (body.kind === NEWS_DELIVER) messages.push(body);
+      else expect((await consume(body, at)).ack).toHaveBeenCalledOnce();
+    }
+    return messages;
+  }
+  return { isolated, receipts, consume, dispatch, fail: () => { status = 503; }, succeed: () => { status = 204; },
+    changeDuringDns: (run: () => Promise<void>) => { dnsChange = run; } };
+}
+
+it("signs one identity-only delivery per eligible subscriber and ignores replay, edits, backfill, and press", async () => {
+  const appid = 971101;
+  const game = await fixture(appid);
+  const otherGame = await fixture(971199);
+  const allowed = await Promise.all([subscriber(game), subscriber(game, "business")]);
+  await Promise.all([subscriber(otherGame), subscriber(game, "pro", null), subscriber(game, "pro", PUBLISHED + 1)]);
+  expect(await poll(appid, NOW)).toBe("ok");
+  const receiver = lane();
+  const deliveries = await receiver.dispatch(NOW);
+  expect(deliveries).toHaveLength(2);
+  for (const delivery of deliveries) {
+    expect(Object.keys(delivery).sort()).toEqual(["dispatchAt", "id", "kind"]);
+    expect((await receiver.consume(delivery, NOW)).ack).toHaveBeenCalledOnce();
+    expect((await receiver.consume(delivery, NOW + 1)).ack).toHaveBeenCalledOnce();
+  }
+  expect(await poll(appid, NOW + SLOT_MS, feed(appid, "Edited build 715"))).toBe("ok");
+  expect(await receiver.dispatch(NOW + SLOT_MS)).toEqual([]);
+  expect(receiver.receipts.map(row => row.body.subscriptionId).sort()).toEqual(allowed.map(row => row.id).sort());
+  for (const { body, sentAt } of receiver.receipts) {
+    expect(sentAt).toBe(NOW / 1_000);
+    expect(body).toEqual({ id: expect.any(String), gameId: game, type: "game.news.published",
+      subscriptionId: expect.any(String), item: { title: TITLE, source: "Steam", source_url: sourceUrl(appid),
+        published_at: PUBLISHED, kind: "news", version: null, build: "715",
+        summary: expect.any(String), changed_value: { metric: "damage", before: "30", after: "27" } } });
+  }
+  const { results } = await env.DB.prepare("SELECT * FROM news_webhook_deliveries WHERE appid = ?").bind(appid).all();
+  expect(results).toHaveLength(2);
+  expect(Object.keys(results[0]).sort()).toEqual([
+    "appid", "attempts", "dispatch_at", "event_id", "expires_at", "id", "last_http_status", "lease_until",
+    "redriven", "state", "subscription_id",
+  ]);
+});
+
+it("reprojects a retry after reservation and stops queued sends on publisher removal, downgrade and key revocation", async () => {
+  const appid = 971102;
+  const game = await fixture(appid);
+  const target = await subscriber(game);
+  const revoked = await subscriber(game, "business");
+  const downgraded = await subscriber(game);
+  await poll(appid, NOW);
+  const receiver = lane();
+  const deliveries = await receiver.dispatch(NOW);
+  const deliveryFor = (id: string) => deliveries.find(delivery => delivery.id.endsWith(id))!;
+  const retry = deliveryFor(target.id);
+  receiver.fail();
+  expect((await receiver.consume(retry, NOW)).retry).toHaveBeenCalledOnce();
+  expect(receiver.receipts[0].body.item).toHaveProperty("summary");
+  await poll(appid, NOW + SLOT_MS, feed(appid, TITLE, true));
+
+  receiver.succeed();
+  await receiver.consume(retry, NOW + SLOT_MS);
+  expect(receiver.receipts[1]).toEqual({
+    body: { ...receiver.receipts[0].body, item: { title: TITLE, source: "Steam", source_url: sourceUrl(appid),
+      published_at: PUBLISHED, kind: "news", version: null, build: "715" } },
+    sentAt: (NOW + SLOT_MS) / 1_000,
+  });
+
+  receiver.changeDuringDns(async () => {
+    await env.DB.prepare("UPDATE accounts SET plan = 'starter' WHERE id = ?").bind(downgraded.accountId).run();
+  });
+  await receiver.consume(deliveryFor(downgraded.id), NOW + SLOT_MS);
+  expect((await admin(`/v1/admin/accounts/${revoked.accountId}/keys/${revoked.keyId}`, "DELETE")).status).toBe(200);
+  await receiver.consume(deliveryFor(revoked.id), NOW + SLOT_MS);
+  expect(receiver.receipts).toHaveLength(2);
+
+  const otherApp = 971103;
+  await subscriber(await fixture(otherApp));
+  await poll(otherApp, NOW);
+  const [removed] = await receiver.dispatch(NOW);
+  receiver.fail();
+  await receiver.consume(removed, NOW);
+  const route = "/v1/admin/news/takedowns";
+  expect((await admin(route, "POST", { id: "webhook-removal", appid: otherApp, source_url: sourceUrl(otherApp),
+    received_at: NOW, assigned_to: "fixture-support" })).status).toBe(201);
+  expect((await admin(`${route}/webhook-removal/complete`, "POST", {
+    completed_by: "fixture-support", verification_ref: "synthetic-case" })).status).toBe(200);
+  await receiver.consume(removed, NOW + SLOT_MS);
+  await receiver.consume(removed, NOW + SLOT_MS, true);
+  expect(await receiver.dispatch(NOW + SLOT_MS)).toEqual([]);
+  expect(receiver.receipts).toHaveLength(3);
+  expect(await env.DB.prepare("SELECT id FROM news_webhook_deliveries WHERE id = ?").bind(removed.id).first()).toBeNull();
+});
+
+it("recovers a lost dispatch, fences stale queue and DLQ messages, and redrives the same event once", async () => {
+  const appid = 971104;
+  await subscriber(await fixture(appid));
+  await poll(appid, NOW);
+  const receiver = lane();
+  const [lost] = await receiver.dispatch(NOW);
+  expect(await receiver.dispatch(NOW + 1)).toEqual([]);
+  const [reclaimed] = await receiver.dispatch(lost.dispatchAt, true);
+  expect(reclaimed).toEqual({ ...lost, dispatchAt: expect.any(Number) });
+  expect(reclaimed.dispatchAt).toBeGreaterThan(lost.dispatchAt);
+  await receiver.consume(lost, lost.dispatchAt, true);
+  await receiver.consume(lost, lost.dispatchAt);
+  expect(receiver.receipts).toEqual([]);
+
+  // A fresh worker sees only this message and D1 when handling the dead letter.
+  await receiver.consume(reclaimed, lost.dispatchAt, true);
+  const path = `/v1/admin/news-webhooks/deliveries/${lost.id}/retry`;
+  const redrive = (token?: string) => worker.fetch(new Request(BASE + path, { method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {} }), receiver.isolated, createExecutionContext());
+  expect((await redrive()).status).toBe(401);
+  expect((await redrive(ADMIN_TOKEN)).status).toBe(202);
+  expect((await redrive(ADMIN_TOKEN)).status).toBe(409);
+  const [retry] = await receiver.dispatch(reclaimed.dispatchAt);
+  expect(retry.id).toBe(lost.id);
+  expect((await receiver.consume(retry, reclaimed.dispatchAt)).ack).toHaveBeenCalledOnce();
+  expect(receiver.receipts).toHaveLength(1);
+});
