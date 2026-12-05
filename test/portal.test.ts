@@ -479,12 +479,15 @@ describe("dashboard first price", () => {
       if (quota !== null) remaining.set(path, Number(quota));
       return response;
     }, { key: key! });
-    await expect.poll(() => ({ metered: remaining.size, status: tab.get("status").textContent }))
-      .toEqual({ metered: 2, status: "" });
+    await expect.poll(() => tab.get("keys").children.length).toBe(1);
+    expect(tab.get("status").textContent).toBe("");
     expect(tab.get("first-price").hidden).toBe(false);
     expect(requests).toEqual(["/v1/usage", "/v1/account", "/v1/keys"]);
+    expect(remaining.size).toBe(0);
     expect(await firstCalls()).toBe(baseline);
-    const before = Math.min(...remaining.values());
+    const { quota } = await (await call("/v1/usage", bearer(key!))).json<{ quota: { used: number; remaining: number } }>();
+    expect(quota.used).toBe(0);
+    const before = quota.remaining;
 
     const check = tab.click("check-price");
     await tab.click("check-price");
