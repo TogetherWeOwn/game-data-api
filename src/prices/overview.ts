@@ -13,11 +13,7 @@ interface CheckSummary {
   earliest_success_at: number | null;
 }
 
-/**
- * GET /v1/health is public and uncached, and the price_check summary reads every refresh unit
- * (about 770 rows for Steam alone). Each isolate reuses one summary for this long, so polling
- * cannot multiply D1 reads.
- */
+/** Keep public polling from repeatedly reading the R2 snapshot and live store state. */
 export const PRICE_HEALTH_TTL_MS = 60_000;
 let cached: { at: number; value: Awaited<ReturnType<typeof priceHealth>> } | null = null;
 
@@ -29,7 +25,7 @@ export async function cachedPriceHealth(env: Pick<WorkerEnv, "DB" | "DATA">, now
   if (cached !== null && now >= cached.at && now - cached.at < PRICE_HEALTH_TTL_MS) {
     return cached.value;
   }
-  const value = await loadPriceHealth(env.DB, now, readFreshness(env.DATA, now));
+  const value = await loadPriceHealth(env.DB, now, readPriceSnapshot(env.DATA, now));
   cached = { at: now, value };
   return value;
 }
@@ -76,28 +72,34 @@ function storesWithFreshPrices(db: D1Database, cutoff: number): D1PreparedStatem
   ).bind(storesWithChecks, signalOnly, cutoff);
 }
 
-interface FreshnessSnapshot {
+interface PriceSnapshot {
   at: number;
   stores: string[];
+  // Snapshots written before the check summary was added still carry freshness.
+  checks?: CheckSummary[];
 }
 
 const FRESHNESS_KEY = "store-health/price-freshness.json";
 
-async function observeFreshness(db: D1Database, at: number): Promise<FreshnessSnapshot> {
-  const { results } = await storesWithFreshPrices(db, at - DAY_MS).all<{ store: string }>();
-  return { at, stores: results.map(({ store }) => store) };
+async function observePrices(db: D1Database, at: number): Promise<PriceSnapshot> {
+  const [fresh, checks] = await db.batch<{ store: string } | CheckSummary>([
+    storesWithFreshPrices(db, at - DAY_MS),
+    db.prepare(`SELECT store, MAX(checked_at) AS last_checked_at, MAX(last_success_at) AS last_success_at,
+                  MIN(last_success_at) AS earliest_success_at FROM price_check GROUP BY store`),
+  ]);
+  return { at, stores: fresh.results.map(({ store }) => store), checks: checks.results as CheckSummary[] };
 }
 
-/** Once per cron, so public polling never expands per-product confirmation maps. */
+/** Once per cron, so public polling never scans refresh units or their confirmation maps. */
 export async function snapshotPriceFreshness(env: Pick<WorkerEnv, "DB" | "DATA">, at: number): Promise<void> {
-  const snapshot = await observeFreshness(env.DB, at);
+  const snapshot = await observePrices(env.DB, at);
   await env.DATA.put(FRESHNESS_KEY, JSON.stringify(snapshot));
 }
 
-async function readFreshness(data: R2Bucket, now: number): Promise<FreshnessSnapshot | null> {
+async function readPriceSnapshot(data: R2Bucket, now: number): Promise<PriceSnapshot | null> {
   try {
-    const snapshot = await (await data.get(FRESHNESS_KEY))?.json<FreshnessSnapshot>();
-    return snapshot === undefined || snapshot.at > now || now - snapshot.at >= 2 * HOUR_MS ? null : snapshot;
+    const snapshot = await (await data.get(FRESHNESS_KEY))?.json<PriceSnapshot>();
+    return snapshot === undefined || snapshot.at > now ? null : snapshot;
   } catch {
     return null;
   }
@@ -105,7 +107,7 @@ async function readFreshness(data: R2Bucket, now: number): Promise<FreshnessSnap
 
 /** The operator view can compute price freshness on demand. */
 export function priceHealth(env: Pick<WorkerEnv, "DB">, now: number) {
-  return loadPriceHealth(env.DB, now, observeFreshness(env.DB, now));
+  return loadPriceHealth(env.DB, now, observePrices(env.DB, now));
 }
 
 /** Forecasts the two sale boundaries using the current ship gate and the dispatch cadence. */
@@ -124,26 +126,22 @@ function canarySchedule(store: string, gateOpen: boolean, now: number) {
 
 /**
  * Public price-route health for GET /v1/health, per store: when a refresh unit last succeeded,
- * the live canary and its ship gate (6 passing runs in a row), and block back-off. Times and states only, no prices
- * or failure text. Reads price_check (one row per store, region and refresh unit) and the
- * one-row-per-store canary and health tables; GET /v1/health goes through cachedPriceHealth.
+ * the live canary and its ship gate (6 passing runs in a row), and block back-off. Public
+ * requests use the hourly refresh summary and read only the small canary and health tables in D1.
  */
-async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<FreshnessSnapshot | null>) {
-  const [[checks, canaries, health], observation] = await Promise.all([
+async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<PriceSnapshot | null>) {
+  const [[canaries, health], observation] = await Promise.all([
     db.batch([
-      db.prepare(
-        `SELECT store, MAX(checked_at) AS last_checked_at, MAX(last_success_at) AS last_success_at,
-           MIN(last_success_at) AS earliest_success_at FROM price_check GROUP BY store`,
-      ),
       db.prepare("SELECT * FROM store_canary"),
       db.prepare("SELECT store, state, blocked_until FROM store_health"),
     ]),
     snapshot,
   ]);
-  const checkBy = new Map((checks.results as CheckSummary[]).map((row) => [row.store, row]));
+  const checkBy = new Map(observation?.checks?.map((row) => [row.store, row]));
   const canaryBy = new Map((canaries.results as CanaryState[]).map((row) => [row.store, row]));
   const healthBy = new Map((health.results as HealthRow[]).map((row) => [row.store, row]));
-  const freshStores = new Set(observation?.stores);
+  const recent = observation !== null && now - observation.at < 2 * HOUR_MS ? observation : null;
+  const freshStores = new Set(recent?.stores);
 
   return Object.fromEntries(
     Object.values(ADAPTERS).map((adapter) => {
@@ -156,7 +154,7 @@ async function loadPriceHealth(db: D1Database, now: number, snapshot: Promise<Fr
       let freshness = "pending";
       if (freshStores.has(adapter.store)) freshness = "fresh";
       else if (enabledAt != null) {
-        freshness = observation === null ? "unknown" : observation.at - enabledAt < DAY_MS ? "warming" : "stale";
+        freshness = recent === null ? "unknown" : recent.at - enabledAt < DAY_MS ? "warming" : "stale";
       }
       return [
         adapter.store,

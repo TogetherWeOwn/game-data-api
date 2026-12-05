@@ -10,7 +10,6 @@ export const SNAPSHOT_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export const NDJSON = "application/x-ndjson";
 
 const EXPORTS = "exports/v1";
-const RETENTION = 3 * DAY_MS;
 const BUILD_LEASE = 16 * 60_000; // Longer than the queue consumer's 15-minute invocation.
 const ENQUEUE_LEASE = 60_000;
 const PART_BYTES = 8 * 1024 * 1024; // R2 requires at least 5 MiB for each non-final part.
@@ -119,14 +118,4 @@ async function publishLatest(bucket: R2Bucket, kind: ExportKind, { id, asOf, row
   await bucket.put(latestKey(kind), "", {
     customMetadata: { id, asOf: String(asOf), rows: String(rows), bytes: String(bytes) },
   });
-}
-
-export async function pruneExports(bucket: R2Bucket, now: number) {
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: `${EXPORTS}/files/`, cursor });
-    const expired = page.objects.filter((object) => object.uploaded.getTime() <= now - RETENTION).map((object) => object.key);
-    if (expired.length) await bucket.delete(expired);
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
 }

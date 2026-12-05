@@ -17,6 +17,12 @@ import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const jsonContent = (schema: unknown) => ({ "application/json": { schema } });
 
+const databaseBusy = {
+  description: "The database is temporarily busy (`temporarily_unavailable`). Honor `Retry-After` when supplied.",
+  headers: { "Retry-After": { description: "Seconds to wait before retrying.", schema: { type: "integer" } } },
+  content: jsonContent(ref("Error")),
+};
+
 const errorResponses = {
   "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
@@ -28,6 +34,7 @@ const errorResponses = {
     },
     content: jsonContent(ref("Error")),
   },
+  "503": { ...databaseBusy, description: "The database or request admission is temporarily unavailable. Honor `Retry-After` when supplied." },
 };
 
 const limitHeaders = {
@@ -70,8 +77,71 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
     [okStatus]: { description: "Success", content: jsonContent(okSchema) },
     "401": { description: "Bad admin token.", content: jsonContent(ref("Error")) },
     "404": { description: "Not found, or admin is disabled in this environment.", content: jsonContent(ref("Error")) },
+    "503": databaseBusy,
   },
 });
+
+const count = { type: "integer", minimum: 0 };
+const utcDay = { type: "string", format: "date" };
+const utcTimestamp = { type: "string", format: "date-time" };
+const nullableCents = { type: ["integer", "null"] };
+const cohortCounts = {
+  signupAttempts: count,
+  keysIssued: count,
+  firstCalls: count,
+  paidPlans: count,
+  activatedAndPaid: count,
+};
+const funnelProperties = {
+  windowDays: { type: "integer" },
+  cohort: { type: "string" },
+  data: { type: "array", items: { type: "object", properties: { day: utcDay, ...cohortCounts } } },
+};
+const conversionRate = { type: ["number", "null"], minimum: 0, maximum: 1 };
+const costComponent = {
+  type: ["object", "null"],
+  description: "Null when this component's attributable cost is unavailable.",
+  properties: { usdCents: count, basis: { enum: ["billing_attribution", "provider_usage_estimate"] } },
+};
+const scorecardSchema = {
+  type: "object",
+  properties: {
+    asOf: utcTimestamp,
+    mode: { enum: ["live", "test"] },
+    funnel: { type: "object", properties: { ...funnelProperties, week: { type: "object", properties: {
+      fromDay: utcDay,
+      throughDay: utcDay,
+      counts: { type: "object", properties: cohortCounts },
+      keyIssuanceRate: conversionRate,
+      activationRate: conversionRate,
+      paidConversionRate: conversionRate,
+    } } } },
+    revenue: { type: "object", properties: {
+      status: { enum: ["available", "unavailable"] },
+      reason: { enum: ["configuration_missing", "source_incomplete", null] },
+      basis: { const: "gross_list" },
+      totalMrrUsdCents: nullableCents,
+      byPlan: { type: ["array", "null"], items: { type: "object", properties: {
+        plan: { enum: ["starter", "pro", "business"] },
+        mrrUsdCents: count,
+      } } },
+    } },
+    target: { type: "object", properties: { monthlyUsdCents: { const: 500000 }, remainingUsdCents: nullableCents } },
+    cost: { type: "object", properties: {
+      status: { enum: ["available", "partial", "unavailable"] },
+      reason: { enum: ["missing", "invalid", "source_error", null] },
+      window: { type: ["object", "null"], properties: {
+        start: utcTimestamp, end: utcTimestamp, infrastructure: costComponent, ai: costComponent,
+      } },
+    } },
+    costCoverage: { type: "object", properties: {
+      status: { enum: ["available", "unavailable"] },
+      basis: { const: "30_day_cost_run_rate" },
+      monthlyCostUsdCents: nullableCents,
+      grossMrrLessMonthlyCostUsdCents: nullableCents,
+    } },
+  },
+};
 
 const storeParam = { name: "store", in: "path", required: true, schema: { type: "string", enum: Object.keys(ADAPTERS) } };
 const productIdParam = { description: "Product identifier in the selected store’s format.", name: "productId", in: "path", required: true, schema: { type: "string", minLength: 1 } };
@@ -327,6 +397,7 @@ export function openApiDocument(publicStatus = true) {
     webhooks: priceAlertWebhooks,
     paths: {
       "/docs": { get: sitePage("API documentation and data attribution") },
+      "/docs/coverage": { get: sitePage("Free plan catalog and price coverage guide") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
       "/sdk/{revision}/{file}": {
         get: {
@@ -409,13 +480,14 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/health": {
         get: { summary: "Service health", responses: { "200": { description: "Healthy", content: jsonContent({
-          type: "object", required: ["version", "d1Reachable", "catalog", "igdbDump", "prices", "billing"],
+          type: "object", required: ["version", "d1Reachable", "catalog", "igdbDump", "prices", "billing", "battlenetIngestEnabled"],
           properties: {
             version: { type: "string" }, commit: { type: "string" }, d1Reachable: { const: true },
+            battlenetIngestEnabled: { type: "boolean", description: "Whether the Battle.net collector can submit signed ingest requests." },
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
             prices: { type: "object", additionalProperties: true }, billing: { type: "object", additionalProperties: true },
           },
-        }) }, "503": { description: "Unhealthy", content: jsonContent(ref("Error")) } } },
+        }) }, "503": { ...databaseBusy, description: "Unhealthy, or the database is temporarily busy. Honor `Retry-After` when supplied." } } },
       },
       "/v1/openapi.json": { get: { summary: "This document", responses: { "200": { description: "OpenAPI 3.1. The example is abbreviated.", content: jsonContent({
         type: "object", required: ["openapi", "info", "paths"], additionalProperties: true,
@@ -732,10 +804,12 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/catalog/mappings/status": {
         get: adminOp(
-          "Per store: products priced in any region, how many are mapped to a catalog game, and how many wait on the review list",
+          "Hourly counts per store of products priced in any region, products mapped to a catalog game, and products on the review list",
           {
             type: "object",
+            required: ["computed_at", "stores"],
             properties: {
+              computed_at: { ...nullableDateTime, description: "UTC snapshot time, or null until the first snapshot is available." },
               stores: {
                 type: "array",
                 items: {
@@ -762,23 +836,11 @@ export function openApiDocument(publicStatus = true) {
       },
       "/v1/admin/funnel": {
         get: adminOp("Read aggregate signup milestones by UTC signup day for the last 90 days", {
-          type: "object",
-          properties: {
-            windowDays: { type: "integer" },
-            cohort: { type: "string" },
-            data: {
-              type: "array",
-              items: { type: "object", properties: {
-                day: { type: "string", format: "date" },
-                signupAttempts: { type: "integer" },
-                keysIssued: { type: "integer" },
-                firstCalls: { type: "integer" },
-                paidPlans: { type: "integer" },
-                activatedAndPaid: { type: "integer" },
-              } },
-            },
-          },
+          type: "object", properties: funnelProperties,
         }),
+      },
+      "/v1/admin/scorecard": {
+        get: adminOp("Read weekly signup conversion, gross Stripe MRR, and attributable costs", scorecardSchema),
       },
       "/v1/admin/accounts": {
         post: adminOp(

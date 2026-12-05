@@ -25,18 +25,29 @@ export function trackFirstCall(c: BaseContext, principal: Principal, path: strin
   }));
 }
 
-export const funnelRoute: Route = {
-  method: "GET",
-  pattern: "/v1/admin/funnel",
-  auth: "admin",
-  handler: async (c) => {
-    const { results } = await c.env.DB.prepare(
-      `SELECT d.day, d.signup_attempts AS signupAttempts, count(a.funnel_day) AS keysIssued,
+interface Cohort {
+  day: string;
+  signupAttempts: number;
+  keysIssued: number;
+  firstCalls: number;
+  paidPlans: number;
+  activatedAndPaid: number;
+}
+
+export async function signupFunnel(db: D1Database) {
+  const { results } = await db.prepare(
+    `SELECT d.day, d.signup_attempts AS signupAttempts, count(a.funnel_day) AS keysIssued,
          coalesce(sum(a.funnel_activated), 0) AS firstCalls, coalesce(sum(a.funnel_paid), 0) AS paidPlans,
          coalesce(sum(a.funnel_activated * a.funnel_paid), 0) AS activatedAndPaid
        FROM signup_funnel_days d LEFT JOIN accounts a ON a.funnel_day = d.day
        WHERE d.day >= date('now', '-89 days') GROUP BY d.day ORDER BY d.day DESC`,
-    ).all();
-    return json({ windowDays: 90, cohort: "signup link creation day (UTC)", data: results });
-  },
+  ).all<Cohort>();
+  return { windowDays: 90, cohort: "signup link creation day (UTC)", data: results };
+}
+
+export const funnelRoute: Route = {
+  method: "GET",
+  pattern: "/v1/admin/funnel",
+  auth: "admin",
+  handler: async (c) => json(await signupFunnel(c.env.DB)),
 };

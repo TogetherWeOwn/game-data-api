@@ -38,7 +38,7 @@ describe("public site pages", () => {
     },
   );
 
-  it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy"])("serves %s as locked-down HTML", async (path) => {
+  it.each(["/", "/pricing", "/docs", "/docs/coverage", "/about", "/contact", "/terms", "/privacy"])("serves %s as locked-down HTML", async (path) => {
     const response = await get(path);
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
@@ -113,9 +113,11 @@ describe("public site pages", () => {
   it("prices every public plan from the plan catalog and hides the internal plan", async () => {
     const body = await (await get("/pricing")).text();
     expect(publicPlans().map((plan) => plan.id)).toEqual(["free", "starter", "pro", "business"]);
-    for (const name of ["Free", "Starter", "Pro", "Business"]) expect(body).toContain(`>${name}</h3>`);
+    expect(body).toContain('<th scope="col">Free</th><th scope="col">Starter</th><th scope="col">Pro</th><th scope="col">Business</th>');
     expect(body).not.toContain("Internal");
-    expect(body).toContain("250,000 requests a month per account");
+    expect(body).toContain('Requests per account per month</th><td>10,000</td><td>250,000</td><td>2,000,000</td><td>10,000,000</td>');
+    expect(body).toContain('Requests per key per minute</th><td>60</td><td>300</td><td>1,200</td><td>3,000</td>');
+    expect(body).toContain('Price history</a></th><td>7 days</td><td>90 days</td><td>365 days</td><td>All recorded history</td>');
     expect(body).toContain("$0 / month");
     // Tests run with a Stripe test key and signup open, so paid plans offer Checkout.
     expect(body).toContain("Monthly price shown at checkout");
@@ -124,13 +126,31 @@ describe("public site pages", () => {
     expect(body).toContain("Account, usage, key management and checkout calls are free and share a separate limit of 120 requests per minute per account.");
     expect(body).toContain("Pro and Business include bulk exports.");
     expect(body).toContain('<a href="/docs/mcp">MCP access for AI agents</a>');
-    expect(body).toContain("Price-drop webhooks</a> with 5 rules per key and 100 events per key per day");
+    expect(body).toContain("Price-drop webhooks</a></th><td>—</td><td>5 rules per key and 100 events per key per day");
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
     expect(body).toContain("How do I upgrade from Free?");
   });
 
+  it("finds the lowest plan that fits both polling volume and peak minute", async () => {
+    const body = await (await get("/pricing")).text();
+    const watchlist = body.match(/<h3>Hourly price watchlist<\/h3>[\s\S]*?<\/section>/)?.[0];
+    expect(watchlist).toContain("2 batches per region × 2 regions = 4 requests per poll");
+    expect(watchlist).toContain("4 requests × 24 polls per day × 31 days = <strong>2,976 requests per month</strong>");
+    expect(watchlist).toContain("<strong>4 requests in the peak minute</strong>");
+    expect(watchlist).toContain("Lowest eligible plan: <strong>Free</strong>");
+    const sync = body.match(/<h3>Two-hour storefront sync<\/h3>[\s\S]*?<\/section>/)?.[0];
+    expect(sync).toContain("80 batches per region × 4 regions = 320 requests per poll");
+    expect(sync).toContain("320 requests × 12 polls per day × 31 days = <strong>119,040 requests per month</strong>");
+    expect(sync).toContain("<strong>320 requests in the peak minute</strong>");
+    expect(sync).toContain("Lowest eligible plan: <strong>Pro</strong>");
+  });
+
   it("sends upgrades to contact while Checkout is closed", async () => {
     const pricing = await pricingPage({ amounts: {}, selfServe: true, checkout: false }).text();
+    expect(pricing).toContain('href="/signup">Get a free key');
+    expect(pricing.match(/<td><a class="button secondary" href="\/contact">Contact us<\/a><\/td>/g)).toHaveLength(3);
+    expect(pricing).not.toContain('/signup?plan=');
+    expect(pricing).toContain('<td>Contact us for pricing</td>'.repeat(3));
     expect(pricing).toContain('<a href="/contact">Contact us</a>; self-serve checkout is not open yet.');
     expect(pricing).toContain("points to your next step: our contact page.");
   });
@@ -138,8 +158,7 @@ describe("public site pages", () => {
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
     const options = { amounts: { starter: "$49 / month" }, selfServe: true, checkout: true };
     const pricing = await pricingPage(options).text();
-    expect(pricing).toContain("$49 / month");
-    expect(pricing).toContain("Monthly price shown at checkout");
+    expect(pricing).toContain('Monthly price</th><td>$0 / month</td><td>$49 / month</td>' + '<td>Monthly price shown at checkout</td>'.repeat(2));
     expect(pricing).toContain('href="/signup">Get a free key');
     expect(pricing).toContain('href="/signup?plan=pro">Choose Pro');
     expect(await landingPage(origin, options).text()).toContain('href="/signup">Get a free API key');
@@ -166,6 +185,20 @@ describe("public site pages", () => {
 });
 
 describe("docs page", () => {
+  it("links the Free coverage recipe from the quick start and back to the live reference", async () => {
+    const docs = await (await get("/docs")).text();
+    const quickStart = docs.slice(docs.indexOf('id="quick-start"'), docs.indexOf('id="reference"'));
+    expect(quickStart).toContain('href="/docs/coverage"');
+
+    const guide = await (await get("/docs/coverage")).text();
+    expect(guide).toContain(`const origin = &quot;${origin}&quot;`);
+    for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store"]) {
+      expect(guide).toContain(`href="/docs#${id}"`);
+      expect(docs).toContain(`id="${id}"`);
+    }
+    expect(guide).toContain('href="/pricing"');
+  });
+
   it("renders quickstarts in all three languages for every customer OpenAPI operation", async () => {
     const response = await get("/docs");
     const body = await response.text();

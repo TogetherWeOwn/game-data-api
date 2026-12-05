@@ -1,11 +1,11 @@
 import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { MAX_ACTIVE_KEYS } from "../src/accounts";
+import { createAccount, createKey, getAccount, MAX_ACTIVE_KEYS } from "../src/accounts";
 import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
-import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
+import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, recoveryForm, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 import { admin } from "./helpers";
 
@@ -484,6 +484,104 @@ describe("signup and sign-in", () => {
     const full = await redeem(token);
     expect(full.status).toBe(409);
     expect((await tokenRow(token))?.used_at).toBeNull();
+  });
+
+  it("replaces a chosen key on a capped paid account exactly once and preserves its other keys", async () => {
+    const email = uniqueEmail();
+    const { account, key: predecessor } = await createAccount(env.DB, "test", {
+      name: "Paid recovery", email, plan: "pro", rpmOverride: null, quotaOverride: null,
+    });
+    const rotated = await call(`/v1/keys/${predecessor.id}/rotate`, {
+      ...bearer(predecessor.plaintext), method: "POST", body: '{"graceSeconds":3600}',
+    });
+    expect(rotated.status).toBe(201);
+    const { key: chosen, previousKey } = await rotated.json<{ key: { id: string; secret: string }; previousKey: { expiresAt: string } }>();
+    const otherKeys = await Promise.all(Array.from({ length: MAX_ACTIVE_KEYS - 1 }, (_, index) =>
+      createKey(env.DB, "test", account.id, `Integration ${index}`, "admin")));
+    const untouched = otherKeys[0].key.plaintext;
+    // Prime the real API's authentication and limiter caches before revocation.
+    expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(200);
+
+    const token = await emailLink(email);
+    const secondToken = await emailLink(email);
+    const session = await formSession("/signup/verify");
+    const cookie = `${session.cookie}; ${browsers.get(token)}`;
+    const choice = await call("/signup/verify", post({ token }, session, { Cookie: cookie }), { CF_WEB_ANALYTICS_TOKEN: "ab".repeat(16) });
+    expect(choice.status).toBe(409);
+    expect(choice.headers.get("Cache-Control")).toBe("no-store");
+    const recoveryCookie = choice.headers.get("Set-Cookie")!;
+    expect(recoveryCookie).toContain("; Path=/; Secure; HttpOnly; SameSite=Strict;");
+    const form = await choice.text();
+    expect(form).toContain(`<option value="${chosen.id}">`);
+    expect(form).not.toContain(`<option value="${predecessor.id}">`);
+    expect(form).toContain(`Previous key works until ${previousKey.expiresAt}`);
+    expect(form).not.toContain(token);
+    expect(form).not.toContain(chosen.secret);
+    expect(form).toContain("data-cf-beacon=");
+    const recovery = /name="recovery" value="([a-f0-9]{64})"/.exec(form)![1];
+    const replace = (keyId: string, browserCookie = cookie, formId = recovery) => call(
+      "/signup/verify", post({ recovery: formId, replace_key: keyId }, session, { Cookie: `${browserCookie}; ${recoveryCookie.split(";")[0]}` }),
+    );
+    expect((await replace(chosen.id, session.cookie)).status).toBe(403);
+    expect((await replace(chosen.id, cookie, "a".repeat(64))).status).toBe(400);
+    expect((await replace(predecessor.id)).status).toBe(409);
+    expect((await tokenRow(token))?.used_at).toBeNull();
+    const secondBrowser = `${session.cookie}; ${browsers.get(secondToken)}`;
+    const secondChoice = await call("/signup/verify", post({ token: secondToken }, session, { Cookie: secondBrowser }));
+    expect(secondChoice.status).toBe(409);
+    const secondCookie = secondChoice.headers.get("Set-Cookie")!.split(";")[0];
+    const secondRecovery = /name="recovery" value="([a-f0-9]{64})"/.exec(await secondChoice.text())![1];
+
+    const results = await Promise.all([replace(chosen.id), replace(chosen.id)]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 400]);
+    const success = results.find((result) => result.ok)!;
+    expect(success.headers.get("Set-Cookie")).toBe(`__Host-gda_recovery_${recovery}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
+    const body = await success.text();
+    const [, replacement, replacementId] = /data-key="(gda_test_([a-z2-7]{16})_[^"]+)"/.exec(body)!;
+    expect(body).toContain("Your selected key was revoked");
+    expect((await replace(otherKeys[0].key.id)).status).toBe(400);
+    const stale = await call("/signup/verify", post({ recovery: secondRecovery, replace_key: chosen.id }, session, {
+      Cookie: `${secondBrowser}; ${secondCookie}`,
+    }));
+    expect(stale.status).toBe(409);
+    expect(await stale.text()).toContain("Choose a key from the updated list.");
+    expect((await tokenRow(secondToken))?.used_at).toBeNull();
+    expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(401);
+    expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(200);
+    expect((await call("/v1/account", bearer(untouched))).status).toBe(200);
+    const restored = await call("/v1/account", bearer(replacement));
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toMatchObject({ account: { id: account.id, plan: "pro" } });
+    expect(await getAccount(env.DB, account.id)).toEqual(account);
+    const keys = await env.DB.prepare("SELECT id, status, rotated_to, expires_at FROM api_keys WHERE account_id = ?").bind(account.id).all();
+    expect(keys.results).toHaveLength(MAX_ACTIVE_KEYS + 2);
+    expect(keys.results.filter((key) => key.status === "revoked").map((key) => key.id)).toEqual([chosen.id]);
+    expect(keys.results.filter((key) => key.status === "active" && key.rotated_to === null)).toHaveLength(MAX_ACTIVE_KEYS);
+    expect(keys.results.find((key) => key.id === predecessor.id)).toMatchObject({
+      rotated_to: replacementId, expires_at: previousKey.expiresAt,
+    });
+    expect((await call(`/v1/keys/${replacementId}`, { ...bearer(untouched), method: "DELETE" })).status).toBe(200);
+    expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(401);
+  });
+
+  it("keeps capped internal accounts excluded from both key selection and replacement", async () => {
+    const email = uniqueEmail();
+    const { account, key } = await createAccount(env.DB, "test", {
+      name: "Internal", email, plan: "internal", rpmOverride: null, quotaOverride: null,
+    });
+    await Promise.all(Array.from({ length: MAX_ACTIVE_KEYS - 1 }, () => createKey(env.DB, "test", account.id, null, "admin")));
+    const token = await emailLink(email);
+    const session = await formSession("/signup/verify");
+    const recovery = await recoveryForm(token);
+    const headers = { Cookie: `${session.cookie}; ${browsers.get(token)}; ${recovery.cookie.split(";")[0]}` };
+    const forms: Record<string, string>[] = [{ token }, { recovery: recovery.formId, replace_key: key.id }];
+    for (const fields of forms) {
+      const result = await call("/signup/verify", post(fields, session, headers));
+      expect(result.status).toBe(403);
+      expect(await result.text()).not.toContain('name="replace_key"');
+    }
+    expect((await tokenRow(token))?.used_at).toBeNull();
+    expect((await call("/v1/account", bearer(key.plaintext))).status).toBe(200);
   });
 
   it("lets only the browser that asked for a link spend it", async () => {
