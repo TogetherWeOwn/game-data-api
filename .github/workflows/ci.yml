@@ -88,7 +88,10 @@ jobs:
           exit 1
 
   staging:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # On a push, the PR-only changes job was skipped upstream of verify.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.verify.result == 'success'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -199,7 +202,10 @@ jobs:
   # `production` GitHub environment (required reviewer, main branch only). Approve
   # the pending run only after the release thread records gate items a-e for this SHA.
   production:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.staging.outputs.deployed == 'true'
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.verify.result == 'success' && needs.staging.result == 'success' &&
+      needs.staging.outputs.deployed == 'true'
     needs: [verify, staging]
     runs-on: ubuntu-latest
     timeout-minutes: 15
