@@ -47,8 +47,8 @@ After a type is successfully fetched, its freshness timestamp and any input chan
 one D1 transaction. An empty fetch removes that type's inputs and advances its timestamp.
 
 If reverting to a Worker that reads only per-row timestamps, stop the new popularity writer
-and rehydrate the legacy timestamps before resuming the old Worker. Rehearse this on the restore
-copy and apply the update through the protected rollback path.
+and rehydrate the legacy timestamps before resuming the old Worker. Rehearse this on local D1
+and apply the update through the protected rollback path.
 
 ```sql
 UPDATE global_igdb_popularity AS p SET updated_at = f.fetched_at
