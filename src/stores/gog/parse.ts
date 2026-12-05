@@ -201,7 +201,9 @@ interface GogPricesResponse {
 }
 
 /** api.gog.com/products/prices: `{productId: {initialMinor, finalMinor}}` in the region's currency (canary cross-check). */
-export function parseGogPrices(body: string, region: Region): Map<string, { initialMinor: number; finalMinor: number }> {
+export function parseGogPrices(
+  body: string, region: Region, { requireExactQuotes = false } = {},
+): Map<string, { initialMinor: number; finalMinor: number }> {
   const out = new Map<string, { initialMinor: number; finalMinor: number }>();
   let data: GogPricesResponse;
   try {
@@ -219,12 +221,19 @@ export function parseGogPrices(body: string, region: Region): Map<string, { init
   for (const item of items) {
     const id = item?._embedded?.product?.id;
     const prices = item?._embedded?.prices;
-    if (!Number.isSafeInteger(id) || !Array.isArray(prices)) continue;
-    const price = prices.find((p) => p?.currency?.code === region.currency);
-    if (!price) continue;
-    const initialMinor = minor(price.basePrice);
-    const finalMinor = minor(price.finalPrice);
-    if (initialMinor !== null && finalMinor !== null) out.set(String(id), { initialMinor, finalMinor });
+    if (!Number.isSafeInteger(id) || !Array.isArray(prices)) {
+      if (requireExactQuotes) throw new FetchFailure("gog prices: invalid item", false);
+      continue;
+    }
+    const matches = prices.filter((p) => p?.currency?.code === region.currency);
+    const initialMinor = minor(matches[0]?.basePrice);
+    const finalMinor = minor(matches[0]?.finalPrice);
+    const key = String(id);
+    if (requireExactQuotes && (out.has(key) || matches.length !== 1 || initialMinor === null || finalMinor === null ||
+      initialMinor > MAX_MINOR || finalMinor > initialMinor)) {
+      throw new FetchFailure("gog prices: expected one valid regional quote per product", false);
+    }
+    if (initialMinor !== null && finalMinor !== null) out.set(key, { initialMinor, finalMinor });
   }
   return out;
 }
