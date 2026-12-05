@@ -567,8 +567,7 @@ export async function handleIngest(
     return json({ changed: changes.length - skipped.length, review: [...review, ...skipped.map(({ id }) => id)] });
   }
   const sample = ratings ? undefined : stagingPriceSample(env);
-  const paused = sample !== undefined && !sample.collectorCanaries?.includes(store);
-  if (!paused && !(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
+  if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
     return fail(409, "replayed", "This signed request was already received");
   }
 
@@ -589,11 +588,8 @@ export async function handleIngest(
     return json({ recorded: true });
   }
   if (!adapter || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
-  if (paused) {
-    // Polls stay authenticated and return an empty plan. Previously issued work cannot write.
-    if (body?.type === "due") return json({ canary: null, pages: [] });
-    return fail(503, "ingest_disabled", "Collector writes are paused on shared staging");
-  }
+  // Shared staging hands every collector its canary only, so canary gates keep evaluating while
+  // sweeps (and pages issued before cutover) stay off the home line.
   if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now, sample !== undefined);
   if (sample && body?.type === "page") return fail(503, "ingest_disabled", "Collector sweeps are paused on shared staging");
   if (body?.type === "usage") {

@@ -373,22 +373,16 @@ describe("ingest pages (Epic)", () => {
     return due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
   }
 
-  it("keeps signed staging canaries and refuses even valid page tickets issued before cutover", async () => {
+  it("hands every staging collector its canary only and refuses page tickets issued before cutover", async () => {
     const { ticket } = await onSaleTicket();
-    const sample = { everyHours: 12, regions: ["us"], products: {} };
-    const idle = { ...ingestEnv, STAGING_PRICE_SAMPLE: sample };
-    const proof = { ...ingestEnv, STAGING_PRICE_SAMPLE: { ...sample, collectorCanaries: ["epic"] } };
-    const leaseCount = () => env.DB.prepare("SELECT count(*) AS n FROM job_lease").first("n");
-    const before = await leaseCount();
-    expect((await ingest({ type: "due" }, { target: idle, key: "nope" })).status).toBe(401);
-    expect((await ingest({ type: "due" }, { target: idle })).body).toEqual({ canary: null, pages: [] });
-    expect(await leaseCount()).toBe(before);
-    expect((await ingest({ type: "due" }, { target: proof, at: t0 + HOUR_MS })).body).toMatchObject({
+    const staging = { ...ingestEnv, STAGING_PRICE_SAMPLE: { everyHours: 12, regions: ["us"], products: {} } };
+    expect((await ingest({ type: "due" }, { target: staging, key: "nope" })).status).toBe(401);
+    // The gate is open, yet staging hands out the canary and no sweep starts.
+    expect((await ingest({ type: "due" }, { target: staging, at: t0 + HOUR_MS })).body).toEqual({
       canary: { ticket: expect.any(String) }, pages: [],
     });
     const page = { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) };
-    expect((await ingest(page, { target: proof, at: t0 + HOUR_MS })).status).toBe(503);
-    expect((await ingest(page, { target: idle, at: t0 + HOUR_MS })).status).toBe(503);
+    expect((await ingest(page, { target: staging, at: t0 + HOUR_MS })).status).toBe(503);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM price_current").first("n")).toBe(0);
   });
 
