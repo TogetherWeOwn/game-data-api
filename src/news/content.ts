@@ -22,6 +22,7 @@ export interface Content extends Facts {
 
 const words = (value: string) => value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 export const titleKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+export const releaseTitleHash = (key: string) => sha256Hex(`gda/news/release-title/v1\0${key}`);
 
 export function overlaps(summary: string, text: string): boolean {
   const output = words(summary);
@@ -55,11 +56,14 @@ function bbcode(value: string): string {
     .replace(/\[(?:\/)?(?:b|i|u|strike|url|spoiler)(?:=[^\]]*)?\]/gi, "");
 }
 
+const reprintNotice = /\b(?:(?:reprinted|republished) (?:with permission|from|by)|originally (?:published|posted|appeared) (?:on|at|in)|syndicated (?:from|by)|courtesy of (?:ign|pc gamer|rock paper shotgun))\b/i;
+
 /** Read machine-readable directives before returning any text for body-derived work. */
-export async function inspectBody(raw: string, rights: Rights): Promise<{ text: string; rights: Rights }> {
+export async function inspectBody(raw: string, rights: Rights, canonicalUrl?: string): Promise<{ text: string; rights: Rights; reprint?: true }> {
   if (rights !== "clear") return { text: "", rights };
   if (raw.length > 100_000) return { text: "", rights: "unresolved" };
   let text = "";
+  let reprint = false;
   const rewriter = new HTMLRewriter()
     .on("meta", {
       element(element) {
@@ -67,7 +71,21 @@ export async function inspectBody(raw: string, rights: Rights): Promise<{ text: 
         rights = combineRights(rights, directive(name, element.getAttribute("content") ?? ""));
       },
     })
-    .on("script, style, template", { element(element) { element.remove(); } })
+    .on("link[rel]", {
+      element(element) {
+        const rel = element.getAttribute("rel")?.toLowerCase().split(/\s+/) ?? [];
+        if (rel.some(value => value === "tdm-policy" || value === "ai-policy")) rights = combineRights(rights, "unresolved");
+        if (!canonicalUrl || !rel.some(value => value === "canonical" || value === "original")) return;
+        try {
+          const href = element.getAttribute("href");
+          const url = href && new URL(href, canonicalUrl);
+          if (!url || url.username || url.password || url.origin + url.pathname !== canonicalUrl) reprint = true;
+        } catch { reprint = true; }
+      },
+    })
+    .on("script, style, template, figure, picture, audio, video, iframe, embed, object, svg, noscript, blockquote", {
+      element(element) { element.remove(); },
+    })
     .on("p, li, br, div, h1, h2, h3, h4, tr", {
       element() { text += " "; },
     })
@@ -78,7 +96,8 @@ export async function inspectBody(raw: string, rights: Rights): Promise<{ text: 
   text = decodeHTML(text);
   rights = combineRights(rights, textRights(text));
   if (/<meta\b[^>]*(?:reservation|noai|notdm)/i.test(text)) rights = combineRights(rights, "unresolved");
-  return { text: rights === "clear" ? text : "", rights };
+  reprint ||= canonicalUrl !== undefined && reprintNotice.test(text);
+  return { text: rights === "clear" ? text : "", rights, ...(reprint ? { reprint: true } : {}) };
 }
 
 function extractFacts(title: string, text: string, tags: readonly string[]): Facts {
@@ -109,7 +128,7 @@ function rewrites(facts: Facts): string[] {
       `${details ? `${details}. ` : ""}Reported ${metric}: ${before} → ${after}.`,
     ];
   }
-  if (details) return [`Steam lists ${details.toLowerCase()} in this ${kind === "news" ? "announcement" : kind}.`, `${details} is listed on Steam.`];
+  if (details) return [`The ${kind === "news" ? "announcement" : kind} lists ${details.toLowerCase()}.`, `${details} is listed.`];
   return [];
 }
 
@@ -122,9 +141,20 @@ export async function normalizeItem(
   item: FeedItem, sourceRights: Rights, tags: readonly string[], digest = sha256Hex, classify?: Classify,
   previous?: { body_hash: string | null; model_kind: NewsKind | null },
 ): Promise<Content> {
+  return normalizePreparedItem(item, await prepareItemBody(item, sourceRights), tags, digest, classify, previous);
+}
+
+export async function prepareItemBody(item: FeedItem, sourceRights: Rights, canonicalUrl?: string) {
   const initial = combineRights(item.rights, sourceRights, textRights(item.title));
   const raw = initial === "clear" ? item.body() : "";
-  const { rights, text } = await inspectBody(raw, initial);
+  const { rights, text, reprint } = await inspectBody(raw, initial, canonicalUrl);
+  return { rights, text, reprint, raw: rights === "clear" && !reprint ? raw : "" };
+}
+
+export async function normalizePreparedItem(
+  item: FeedItem, { rights, text, raw }: Pick<Awaited<ReturnType<typeof prepareItemBody>>, "rights" | "text" | "raw">, tags: readonly string[],
+  digest = sha256Hex, classify?: Classify, previous?: { body_hash: string | null; model_kind: NewsKind | null },
+): Promise<Content> {
   const factsKind = extractFacts(item.title, "", tags).kind;
   const facts = extractFacts(item.title, text, tags);
   if (rights !== "clear" || !raw.trim()) return { ...facts, rights, factsKind, modelKind: null, summary: null, bodyHash: null };

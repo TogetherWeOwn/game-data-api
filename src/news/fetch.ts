@@ -12,6 +12,7 @@ export interface FeedRead extends Validators {
 }
 
 export const steamNewsFetch: Fetch = (url, init) => fetch(url, init);
+const RSS_TYPES = ["text/xml", "application/xml", "application/rss+xml"];
 
 function retryTime(value: string | null, now: number): number {
   if (!value) return 0;
@@ -23,16 +24,24 @@ function retryTime(value: string | null, now: number): number {
   return Number.isFinite(time) ? Math.max(now, time) : 0;
 }
 
-export async function readFeed(
+export function readFeed(
   fetcher: Fetch, url: string, app: number, format: "rss" | "api", now: number, previous?: Validators,
 ): Promise<FeedRead> {
-  const result: FeedRead = {
+  return readOfficialFeed(fetcher, url, format === "rss" ? RSS_TYPES : ["application/json"],
+    text => format === "rss" ? parseRss(text, app) : parseApi(JSON.parse(text), app), now, previous);
+}
+
+export async function readOfficialFeed<T extends Feed>(
+  fetcher: Fetch, url: string, contentTypes: readonly string[], parse: (text: string) => T | null,
+  now: number, previous?: Validators,
+): Promise<Omit<FeedRead, "feed"> & { feed: T | null }> {
+  const result: Omit<FeedRead, "feed"> & { feed: T | null } = {
     status: null, feed: null, unchanged: false, rights: "clear", retryAfter: 0, etag: null, last_modified: null,
   };
   const headers = new Headers({
-    Accept: format === "rss" ? "application/rss+xml, application/xml, text/xml" : "application/json",
+    Accept: contentTypes.join(", "),
     "Accept-Language": "en-US,en;q=0.9",
-    "User-Agent": "GameDataAPI/1.0 (official Steam news)",
+    "User-Agent": "GameDataAPI/1.0",
   });
   if (previous?.etag) headers.set("If-None-Match", previous.etag);
   if (previous?.last_modified) headers.set("If-Modified-Since", previous.last_modified);
@@ -47,13 +56,12 @@ export async function readFeed(
       return result;
     }
     const type = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
-    if (format === "rss" ? !type || !["text/xml", "application/xml", "application/rss+xml"].includes(type)
-      : type !== "application/json") {
+    if (!type || !contentTypes.includes(type)) {
       await response.body?.cancel().catch(() => undefined);
       return result;
     }
     const text = await boundedText(response);
-    result.feed = format === "rss" ? parseRss(text, app) : parseApi(JSON.parse(text), app);
+    result.feed = parse(text);
     if (result.feed) {
       result.rights = combineRights(result.rights, result.feed.rights);
       if (result.feed.notice) result.rights = (await inspectBody(result.feed.notice, result.rights)).rights;

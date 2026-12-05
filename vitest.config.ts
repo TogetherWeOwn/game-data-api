@@ -29,6 +29,9 @@ export default defineConfig({
     }),
   ],
   test: {
+    // D1 migration and Worker RPCs can exceed Vitest's defaults on shared runners.
+    hookTimeout: 30_000,
+    testTimeout: 20_000,
     coverage: {
       provider: "istanbul",
       include: ["src/**"],

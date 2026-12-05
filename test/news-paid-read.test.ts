@@ -3,6 +3,8 @@ import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import worker from "../src/index";
 import { projectSteamNews } from "../src/news/projection";
+import { PUBLISHER_SOURCES } from "../src/news/publisher-sources";
+import { pollPublisherNews } from "../src/news/publisher-store";
 import type { PlanId } from "../src/plans";
 import { admin, BASE, createAccount, migrate, type CreatedAccount } from "./helpers";
 import seedNews from "./fixtures/news-paid-read.sql?raw";
@@ -213,4 +215,53 @@ it("validates malformed inputs and distinguishes unknown catalog IDs", async () 
   }
   expect((await http.fetch("/v1/games/not-a-game/news", key())).status).toBe(400);
   expect((await http.fetch(route(8), key())).status).toBe(404);
+});
+
+it("merges publisher and Steam history on the paid endpoint and pages publisher tombstones", async () => {
+  const id = game(8);
+  const path = route(8);
+  const published = at + 1_000;
+  const firstUrl = "https://blog.playstation.com/2026/12/04/marvels-wolverine-patch-2/";
+  const secondUrl = "https://blog.playstation.com/2026/12/04/marvels-wolverine-patch-1/";
+  const pin = PUBLISHER_SOURCES["playstation-blog"];
+  const title = "Marvel’s Wolverine patch";
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO games (id,slug,display_name,search_name,display_source) VALUES (?, 'paid-publisher','Wolverine','wolverine','steam')").bind(id),
+    env.DB.prepare("INSERT INTO game_external_ids (provider,external_id,game_id) VALUES ('psn','UP9000-PPSA03671_00-MARVELSWOLVERINE',?), ('steam','90108',?)").bind(id, id),
+    env.DB.prepare(`INSERT INTO steam_news_items (appid,event_id,game_id,published_at,first_seen_at,natural,title,title_key,
+      source_url,kind,facts_kind,api_patch,rights) VALUES (90108,'123',?,?,?,0,'Steam fixture','steam fixture',?,'patch','patch',0,'clear')`)
+      .bind(id, published, published, source(90108, 123)),
+  ]);
+  const rss = `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <channel><link>${pin.channel}</link><language>${pin.locale}</language><atom:link rel="self" href="${pin.feed}"/>
+    ${[firstUrl, secondUrl].map((url, i) => `<item><title>${title} ${i}</title><link>${url}</link>
+      <pubDate>${new Date(published).toUTCString()}</pubDate><dc:creator>Aaron Jason Espinoza</dc:creator>
+      <category>${pin.game.title}</category><category>${pin.publisher}</category></item>`).join("")}</channel></rss>`;
+  expect(await pollPublisherNews(env.DB, "playstation-blog", {
+    now: Date.now,
+    fetch: async (url, init) => {
+      expect(url).toBe(pin.feed);
+      expect(init.redirect).toBe("manual");
+      return new Response(rss, { headers: { "content-type": "application/rss+xml" } });
+    },
+  })).toBe("ok");
+  const http = client("on");
+  const page = await http.page(`${path}?limit=1&kind=patch`);
+  expect(page.coverage.status).toBe("fresh");
+  expect(page.data).toEqual([{ source: "PlayStation Blog", source_url: firstUrl, title: `${title} 0`,
+    published_at: published, kind: "patch", version: null, build: null }]);
+  const rest = await http.page(`${path}?limit=2&kind=patch&cursor=${page.next}`);
+  expect(rest.data.map(item => item.source_url)).toEqual([secondUrl, source(90108, 123)]);
+  expect(rest.next).toBeNull();
+  const unseen = "https://blog.playstation.com/2026/12/04/marvels-wolverine-unseen/";
+  for (const [i, url] of [firstUrl, unseen].entries()) {
+    const path = "/v1/admin/news/publisher-takedowns";
+    const id = `publisher-paid-fixture-${i}`;
+    expect((await admin(path, "POST", { id, assigned_to: "support", received_at: published, source_url: url })).status).toBe(201);
+    expect((await admin(`${path}/${id}/complete`, "POST", { completed_by: "support", verification_ref: "fixture-proof" })).status).toBe(200);
+  }
+  const after = await http.page(path);
+  expect(after.data.map(item => item.source_url)).toEqual([secondUrl, source(90108, 123), firstUrl]);
+  expect(after.data.at(-1)).toEqual({ source_url: firstUrl });
+  expect((await http.page(`${path}?kind=patch`)).data.map(item => item.source_url)).toEqual([secondUrl, source(90108, 123)]);
 });

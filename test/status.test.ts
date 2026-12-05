@@ -18,6 +18,12 @@ function emptyAggregates(init?: RequestInit) {
   })) } });
 }
 
+it("includes paid news in endpoint metrics only when enabled", () => {
+  const operation = { method: "GET", path: "/v1/games/{id}/news" };
+  expect(statusOperations({ ...statusEnv(), NEWS_PAID_READ: "off" })).not.toContainEqual(operation);
+  expect(statusOperations({ ...statusEnv(), NEWS_PAID_READ: "on" })).toContainEqual(operation);
+});
+
 it("keeps the production page and its links dormant until enabled", async () => {
   const live = { ...env, KEY_ENV: "live" } as const;
   const get = (path: string) => worker.fetch(new Request(`https://game-data-api.test${path}`), live, createExecutionContext());

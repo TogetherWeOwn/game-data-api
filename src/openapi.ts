@@ -246,6 +246,7 @@ const takedownDetail = { type: "object", required: ["data"], properties: { data:
   removal: { type: ["object", "null"], properties: { source_url: announcementUrl } },
 } } } };
 const invalidTakedown = { "400": { description: "Invalid fields or Steam announcement URL.", content: jsonContent(ref("Error")) } };
+const publisherTakedownCase = { type: "object", required: ["data"], properties: { data: { type: "object" } } };
 
 const dateTime = { type: "string", format: "date-time" };
 const saleEventParam = {
@@ -1048,6 +1049,27 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
             verified_source_url: { ...announcementUrl, description: "Canonical Steam URL required when the requested external-post alias is unknown." },
           } }),
         }, "200", { ...invalidTakedown, ...conflict("`unresolved_news_target`") }),
+      },
+      "/v1/admin/news/publisher-takedowns": {
+        get: adminOp("List open takedown requests for pinned publishers", {
+          type: "object", required: ["data"], properties: { data: { type: "array", items: { type: "object" } } },
+        }),
+        post: adminOp("Record a pinned publisher news takedown request", publisherTakedownCase, body({
+          type: "object", required: ["id", "source_url", "assigned_to", "received_at"], properties: {
+            id: takedownReference, source_url: { type: "string", format: "uri" }, assigned_to: takedownReference, received_at: takedownTime,
+          },
+        }), "201", { "200": { description: "Previously recorded request", content: jsonContent(publisherTakedownCase) } }),
+      },
+      "/v1/admin/news/publisher-takedowns/{caseId}": {
+        get: adminOp("Read a pinned publisher news takedown case", publisherTakedownCase, { parameters: [takedownCaseParam] }),
+      },
+      "/v1/admin/news/publisher-takedowns/{caseId}/complete": {
+        post: adminOp("Complete a verified takedown for a pinned publisher", publisherTakedownCase, {
+          parameters: [takedownCaseParam],
+          ...body({ type: "object", required: ["completed_by", "verification_ref"], properties: {
+            completed_by: takedownReference, verification_ref: takedownReference,
+          } }),
+        }),
       },
       "/v1/admin/scorecard": {
         get: adminOp("Read weekly signup conversion, gross Stripe MRR, and attributable costs", scorecardSchema),
