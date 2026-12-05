@@ -10,6 +10,7 @@ import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { followupClaimStatements } from "./followups";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery, type StoreHealth } from "./health";
 import { acquireLease } from "./lease";
+import { queuePsnDetailDispatch, stagePsnDetails } from "./psn-dispatch";
 import {
   addRefreshDay,
   applyOffers,
@@ -39,9 +40,6 @@ import {
 /** Below this share of parseable entries a page is treated as a block, not as price data. */
 const MIN_PARSE_RATE = 0.8;
 const QUEUE_SEND_BATCH = 100;
-/** Give jobs already queued a head start, then spread the PSN details across the rest of the slot. */
-const PSN_DETAIL_DELAY_SECONDS = 15 * 60;
-const PSN_DETAIL_SPREAD_SECONDS = 5 * 60;
 /** More follow-ups than this from one page is a runaway continuation, not a listing. */
 const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -139,14 +137,11 @@ export function queueBatches<T extends object>(bodies: readonly T[]): T[][] {
   return batches;
 }
 
-async function sendAll(queue: Queue, bodies: readonly (PriceListingMessage | PriceDetailMessage)[], paceDetails: boolean): Promise<void> {
+async function sendAll(queue: Queue, bodies: readonly (PriceListingMessage | PriceDetailMessage)[]): Promise<void> {
   for (const batch of queueBatches(bodies)) {
     await queue.sendBatch(batch.map((body) => ({
       body,
       contentType: "json",
-      delaySeconds: paceDetails && body.kind === "price.detail"
-        ? PSN_DETAIL_DELAY_SECONDS + Math.floor(Math.random() * PSN_DETAIL_SPREAD_SECONDS)
-        : undefined,
     })));
   }
 }
@@ -391,7 +386,7 @@ export async function refreshListingEntry(
     }
   }
 
-  if (dispatchName !== null) {
+  if (dispatchName !== null && message.kind === "price.listing") {
     // Claim the row before sending, so concurrent deliveries cannot both send it; a failed send
     // un-claims it for the redelivered read. Checked on every read of the page in this sweep,
     // also when the retry's own parse has nothing new (its prices already committed).
@@ -400,22 +395,22 @@ export async function refreshListingEntry(
       adapter.fetchStep === "home_proxy" && message.kind === "price.listing"
         ? followupClaimStatements(db, adapter.store, { region: region.code, sweep: message.sweep, sweepAt: message.sweepAt }, dispatchName, entry, fetchedAt)
         : [];
+    const paceDetails = adapter.store === "psn" && adapter.fetchStep === "direct";
     const results = await db.batch<{ payload: string }>([
       ...followups,
+      ...(paceDetails ? [stagePsnDetails(db, dispatchName, message, fetchedAt)] : []),
       db.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload").bind(dispatchName, fetchedAt),
     ]);
     const claim = results.at(-1)?.results[0]?.payload ?? null;
-    if (claim !== null && message.kind === "price.listing") {
+    if (claim !== null) {
       const planned = JSON.parse(claim) as Planned;
       outcome.next = planned.next;
       outcome.details = planned.details;
       if (adapter.fetchStep === "direct") {
         try {
-          // A single PSN grid page can add a thousand detail reads to the shared queue.
-          const paceDetails = adapter.store === "psn" && planned.details.length > QUEUE_SEND_BATCH;
           await sendAll(env.REFRESH_QUEUE, [
             ...planned.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
-            ...planned.details.map(
+            ...(paceDetails ? [] : planned.details).map(
               (detail): PriceDetailMessage => ({
                 kind: "price.detail",
                 store: adapter.store,
@@ -424,7 +419,10 @@ export async function refreshListingEntry(
                 sweepAt: message.sweepAt,
               }),
             ),
-          ], paceDetails);
+          ]);
+          if (paceDetails && planned.details.length > 0) {
+            await queuePsnDetailDispatch(env.REFRESH_QUEUE);
+          }
         } catch (error) {
           await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatchName).run();
           throw error;

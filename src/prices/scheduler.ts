@@ -15,6 +15,7 @@ import { checkArchiveMarker, listArchiveMarkers, promoteArchiveMarker } from "./
 import { getStoreHealth, isBackingOff } from "./health";
 import { dueSteamHeatMessages, STEAM_DAILY_HOURS } from "./heat";
 import { acquireLease } from "./lease";
+import { wakePsnDetails } from "./psn-dispatch";
 import { resumeStalledSeed } from "./seed";
 import { canaryGateOpen, dueListingMessages, queueBatches, releaseLeases } from "./listing";
 import type {
@@ -127,6 +128,8 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
   // Expired ingest replay records and used tickets (src/ingest.ts) are only kept while they matter.
   await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1").bind(now).run();
   await pruneExpiredIngestObjects(env, now);
+  // Resume a pending dispatch if its queue wake was lost or exhausted retries.
+  await wakePsnDetails(env, now).catch(() => console.error({ event: "psn_detail_wake_failed" }));
   // Allow the prior day's in-flight refreshes to commit before exporting its changes.
   const archiveDays = Array.from({ length: ARCHIVE_LOOKBACK_DAYS }, (_, index) =>
     utcDay(now - ARCHIVE_GRACE_MS - (index + 1) * DAY_MS),
