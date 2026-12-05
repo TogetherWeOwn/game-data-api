@@ -84,13 +84,14 @@ async function listGame(c: RouteContext): Promise<Response> {
   const canonical = await c.db.prepare("SELECT coalesce(merged_into, id) AS id FROM games WHERE id = ?").bind(id).first<string>("id");
   if (!canonical) throw new HttpError(404, "game_not_found", "Game not found");
   const { results } = await c.db.prepare(`
-    WITH keys AS (
-      SELECT provider, external_id FROM game_external_ids
-      WHERE game_id IN (SELECT ?1 UNION ALL SELECT id FROM games WHERE merged_into = ?1)
+    WITH identities AS (SELECT ?1 AS id UNION ALL SELECT id FROM games WHERE merged_into = ?1), keys AS (
+      SELECT provider, external_id FROM game_external_ids WHERE game_id IN (SELECT id FROM identities)
+      UNION ALL
+      SELECT 'appstore', app_id FROM app_store_game_ids WHERE game_id IN (SELECT id FROM identities)
     )
     SELECT verified.* FROM keys
-    JOIN verified_subscription_memberships AS verified ON verified.provider = keys.provider AND verified.store_id = keys.external_id
-    WHERE verified.region = ?2 AND verified.game_id = ?1
+    CROSS JOIN verified_subscription_memberships AS verified
+    WHERE verified.provider = keys.provider AND verified.store_id = keys.external_id AND verified.region = ?2 AND verified.game_id = ?1
     ORDER BY verified.service, verified.platform, verified.plan, verified.store_id
   `).bind(canonical, market).all<MembershipRow>();
   return json({ data: results.map(view) });

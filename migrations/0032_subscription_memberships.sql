@@ -30,14 +30,28 @@ CREATE TABLE subscription_memberships (
 
 CREATE INDEX subscription_memberships_store_id ON subscription_memberships(provider, store_id, region);
 
+-- Keep App Store claims private even if an older Worker is rolled back onto this schema.
+CREATE TABLE app_store_game_ids (
+  game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  app_id TEXT NOT NULL,
+  PRIMARY KEY (game_id, app_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX app_store_game_ids_app_id ON app_store_game_ids(app_id);
+
 -- Resolve current mappings on read. A corrected or withdrawn catalog link takes effect without
 -- waiting for another storefront refresh. A store-only placeholder cannot appear in the TWO catalog.
 CREATE VIEW verified_subscription_memberships AS
 SELECT membership.*, canonical.id AS game_id, igdb.external_id AS igdb_id
 FROM subscription_memberships AS membership
-JOIN game_external_ids AS store
-  ON store.provider = membership.provider AND store.external_id = membership.store_id
-JOIN games AS identity ON identity.id = store.game_id
+LEFT JOIN game_external_ids AS store
+  ON membership.provider <> 'appstore' AND store.provider = membership.provider AND store.external_id = membership.store_id
+LEFT JOIN app_store_game_ids AS app
+  ON membership.provider = 'appstore' AND app.app_id = membership.store_id AND NOT EXISTS (
+    SELECT 1 FROM app_store_game_ids AS competing
+    WHERE competing.app_id = app.app_id AND competing.game_id <> app.game_id
+  )
+JOIN games AS identity ON identity.id = coalesce(store.game_id, app.game_id)
 JOIN games AS canonical ON canonical.id = coalesce(identity.merged_into, identity.id)
 JOIN game_external_ids AS igdb
   ON igdb.provider = 'igdb' AND igdb.game_id = canonical.id;

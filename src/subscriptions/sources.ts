@@ -1,4 +1,4 @@
-import { normalizeExternalId } from "../catalog/model";
+import { normalizeNumericExternalId } from "../catalog/model";
 import { cappedText, CatalogSourceError, object, sourceJson } from "../catalog/stores";
 import type { PlanEntry } from "../prices/types";
 import { eaSubscriptionProductIds } from "../stores/ea/parse";
@@ -29,6 +29,7 @@ const XBOX_CATALOGS = [
 const XBOX_SUBSCRIPTION_PRODUCT_LIMIT = 1_000;
 const XBOX_EA_PLAY_SKU = "CFQ7TTC0K5DH";
 const XBOX_UNVERIFIED_GAME_LIMIT = 2;
+const XBOX_HIDDEN_ROW_LIMIT = 4;
 
 async function gamePassCatalog(fetcher: typeof fetch, { plan, platform, filter, availableOn: device }: (typeof XBOX_CATALOGS)[number]): Promise<Membership[]> {
   const market = xboxMarket(US);
@@ -37,8 +38,9 @@ async function gamePassCatalog(fetcher: typeof fetch, { plan, platform, filter, 
   let continuation: EmeraldContinuation | undefined;
   let total: number | undefined;
   let unverifiedGames = 0;
+  let hiddenRows = 0;
   // Xbox reports inherited access in per-pass metadata and gives bundled EA Play its own SKU.
-  const passes = plan === "ultimate" ? [XBOX_SUBSCRIPTION_SKU.ultimate, XBOX_EA_PLAY_SKU] : [XBOX_SUBSCRIPTION_SKU.pc];
+  const passes = [XBOX_SUBSCRIPTION_SKU[plan], XBOX_EA_PLAY_SKU];
   do {
     const entry = emeraldSubscriptionEntry(plan, filter, market, continuation);
     const body = object(await read(fetcher, entry));
@@ -77,11 +79,16 @@ async function gamePassCatalog(fetcher: typeof fetch, { plan, platform, filter, 
     if (next === null) {
       // The channel total includes hidden rows even on the final page. Require explicit end
       // within one page of that total and reject a short result with a larger unexplained gap.
-      insist(total - skip <= EMERALD_PAGE_SIZE && total - skip - products.length <= 2, "xbox_subscription_truncated");
+      const gap = total - skip - products.length;
+      insist(total - skip <= EMERALD_PAGE_SIZE && gap <= 2 && hiddenRows + gap <= XBOX_HIDDEN_ROW_LIMIT,
+        "xbox_subscription_truncated");
     } else {
       const nextSkip = entrySkip(emeraldSubscriptionEntry(plan, filter, market, next));
-      insist(nextSkip !== null && nextSkip >= skip + products.length && nextSkip <= skip + EMERALD_PAGE_SIZE * 2,
-        "xbox_subscription_skip");
+      // Emerald's continuation can count one hidden entry after a returned page.
+      insist(nextSkip !== null, "xbox_subscription_skip");
+      const gap = nextSkip - skip - products.length;
+      hiddenRows += gap;
+      insist(gap >= 0 && gap <= 1 && hiddenRows <= XBOX_HIDDEN_ROW_LIMIT, "xbox_subscription_skip");
     }
     continuation = next ?? undefined;
   } while (continuation);
@@ -186,13 +193,13 @@ async function appleArcade(fetcher: typeof fetch): Promise<Membership[]> {
     const body = object(await sourceJson(fetcher, url, undefined, MAX_BYTES));
     const { contents, next } = object(body.results);
     // Apple sends all IDs in one response. sparseLimit controls hydration, not the number of IDs.
-    insist(Array.isArray(contents) && contents.length >= 50 && contents.length <= 1000 && !next && !body.next,
+    insist(Array.isArray(contents) && contents.length >= 50 && contents.length < 1000 && !next && !body.next,
       "apple_subscription_page");
     const seen = new Set<string>();
     return contents.map((raw): Membership => {
       const { id, type, attributes } = object(raw);
       const { supportsArcade, deviceFamilies } = object(attributes);
-      const storeId = normalizeExternalId("appstore", id);
+      const storeId = normalizeNumericExternalId(id);
       insist(storeId && !seen.has(storeId) && type === "apps" && supportsArcade === true &&
         Array.isArray(deviceFamilies) && deviceFamilies.includes(family), "apple_subscription_product");
       seen.add(storeId);

@@ -1,6 +1,6 @@
 import { isIgdbImageId } from "../images/model";
 import { igdbGameUrl } from "./attribution";
-import { appStoreIdFromUrl, externalKey, normalizeExternalId, type ExternalId, type IgdbGame, type Provider } from "./model";
+import { appStoreIdFromUrl, externalKey, normalizeExternalId, normalizeNumericExternalId, type IgdbGame, type Provider } from "./model";
 import { CatalogSourceError, displayName, object, sourceJson } from "./stores";
 
 const TWITCH_TOKEN = "https://id.twitch.tv/oauth2/token";
@@ -44,7 +44,7 @@ function idNumber(value: unknown): number {
   return value;
 }
 
-function sourceProvider(row: Record<string, unknown>): Provider | undefined {
+function sourceProvider(row: Record<string, unknown>): Provider | "appstore" | undefined {
   const name = displayName(object(row.external_game_source).name)?.toLowerCase();
   if (name) {
     if (name === "steam") return "steam";
@@ -86,6 +86,8 @@ export function readIgdbGame(raw: unknown): IgdbGame {
   const gameUrl = igdbGameUrl(row.url);
   const cover = object(row.cover).image_id;
   const screenshots = Array.isArray(row.screenshots) ? row.screenshots : [];
+  const appStoreIds = (Array.isArray(row.websites) ? row.websites : [])
+    .map((website) => appStoreIdFromUrl(object(website).url)).filter((id) => id !== null);
   return {
     external_id,
     name,
@@ -98,10 +100,8 @@ export function readIgdbGame(raw: unknown): IgdbGame {
       screenshot_image_ids: [...new Set(screenshots.map((shot) => object(shot).image_id).filter(isIgdbImageId))],
       ...(gameUrl ? { igdb_game_url: gameUrl } : {}),
     },
-    external_ids: (Array.isArray(row.websites) ? row.websites : []).flatMap((website): ExternalId[] => {
-      const external_id = appStoreIdFromUrl(object(website).url);
-      return external_id ? [{ provider: "appstore", external_id }] : [];
-    }),
+    external_ids: [],
+    ...(appStoreIds.length ? { app_store_ids: [...new Set(appStoreIds)].sort() } : {}),
   };
 }
 
@@ -218,6 +218,7 @@ export class IgdbClient {
     if (games.length === 0) return { games, nextCursor: null };
 
     const byId = new Map(games.map((game) => [game.external_id, new Map(game.external_ids.map((id) => [externalKey(id), id]))]));
+    const appStoreByGame = new Map(games.map((game) => [game.external_id, new Set(game.app_store_ids ?? [])]));
     const targets = games.map((game) => game.external_id).join(",");
     let externalCursor = 0;
     for (let page = 0; page < 8; page++) {
@@ -228,13 +229,16 @@ export class IgdbClient {
       assertPageOrder(ids, externalCursor, EXTERNAL_PAGE_SIZE);
       for (const raw of externalRows) {
         const row = object(raw);
-        const mappings = byId.get(String(idNumber(row.game)));
+        const gameId = String(idNumber(row.game));
+        const mappings = byId.get(gameId);
         if (!mappings) throw new CatalogSourceError("invalid_igdb_external_game");
         const provider = sourceProvider(row);
-        const external_id = provider === "appstore"
-          ? appStoreIdFromUrl(row.url) ?? normalizeExternalId(provider, row.uid)
-          : provider && normalizeExternalId(provider, row.uid);
-        if (provider && external_id) {
+        if (provider === "appstore") {
+          const appId = appStoreIdFromUrl(row.url) ?? normalizeNumericExternalId(row.uid);
+          if (appId) appStoreByGame.get(gameId)?.add(appId);
+        } else if (provider) {
+          const external_id = normalizeExternalId(provider, row.uid);
+          if (!external_id) continue;
           const mapping = { provider, external_id };
           mappings.set(externalKey(mapping), mapping);
         }
@@ -243,6 +247,8 @@ export class IgdbClient {
         for (const game of games) {
           const mappings = byId.get(game.external_id)?.values() ?? [];
           game.external_ids = [...mappings].sort((a, b) => externalKey(a).localeCompare(externalKey(b), "en"));
+          const appStoreIds = appStoreByGame.get(game.external_id);
+          if (appStoreIds?.size) game.app_store_ids = [...appStoreIds].sort();
         }
         return { games, nextCursor: games.length === GAME_PAGE_SIZE ? Number(games.at(-1)?.external_id) : null };
       }

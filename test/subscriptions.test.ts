@@ -156,8 +156,9 @@ it("queues Game Pass on a six-hour boundary and the other catalogs on a daily bo
 
 it("reads Xbox continuation tokens and preserves the filtered console and PC platforms", async () => {
   const ids = Array.from({ length: 26 }, (_, i) => String(i).padStart(12, "0"));
-  const next = btoa(JSON.stringify({ HasMore: true, SkipCount: 25, TotalCount: 26 }));
-  const pages = vi.fn<typeof fetch>(async (_url, init) => {
+  const feed = (skip: number): typeof fetch => async (_url, init) => {
+    const total = skip + 1;
+    const next = btoa(JSON.stringify({ HasMore: true, SkipCount: skip, TotalCount: total }));
     const request = JSON.parse(String(init?.body));
     const { PlayWith, IncludedInSubscription } = JSON.parse(atob(request.Filters));
     const filter = PlayWith.choices[0].id;
@@ -166,13 +167,14 @@ it("reads Xbox continuation tokens and preserves the filtered console and PC pla
     if (request.EncodedCT) expect(request.EncodedCT).toBe(next);
     const products = (request.EncodedCT ? ids.slice(25) : ids.slice(0, 25)).map((productId) => ({ productId }));
     return Response.json({
-      channels: { BROWSE: { products, totalItems: 26, encodedCT: request.EncodedCT ? undefined : next } },
+      channels: { BROWSE: { products, totalItems: total, encodedCT: request.EncodedCT ? undefined : next } },
       productSummaries: products.map((product) => ({ ...product, productKind: "Game", availableOn: [platform, "XCloud"],
         includedWithPassesProductIds: platform === "PC" ? ["CFQ7TTC0KGQ8"] : ["CFQ7TTC0P85B"],
         passMetadataByPassProductId: { CFQ7TTC0KHS0: {} },
       })),
     });
-  });
+  };
+  const pages = vi.fn(feed(26));
   const rows = await collectMemberships("game-pass", pages);
   expect(pages).toHaveBeenCalledTimes(6);
   expect(rows).toHaveLength(78);
@@ -181,17 +183,17 @@ it("reads Xbox continuation tokens and preserves the filtered console and PC pla
     expect.objectContaining({ storeId: ids[25], plan: "ultimate", platform: "xbox-one", streamingSupported: true }),
     expect.objectContaining({ storeId: ids[25], plan: "ultimate", platform: "xbox-series", streamingSupported: true }),
   ]));
+  await expect(collectMemberships("game-pass", feed(27))).rejects.toMatchObject({ code: "xbox_subscription_skip" });
 });
 
 it("keeps explicit Ultimate and bundled EA Play entitlements and rejects an unfiltered Xbox catalog", async () => {
   const feed = (unverified: number, totalItems = unverified + 1): typeof fetch => async (_url, init) => {
     const { Filters } = JSON.parse(String(init?.body));
-    const { PlayWith, IncludedInSubscription } = JSON.parse(atob(Filters));
+    const { PlayWith } = JSON.parse(atob(Filters));
     const device = PlayWith.choices[0].id.replace("|S", "");
     const products = Array.from({ length: unverified + 1 }, (_, index) => ({ productId: String(index).padStart(12, "0") }));
     return Response.json({ channels: { BROWSE: { products, totalItems } }, productSummaries: products.map((product, index) => ({
-      ...product, productKind: "Game", availableOn: [device], includedWithPassesProductIds: index === 0
-        ? [device === "PC" ? IncludedInSubscription.choices[0].id : "CFQ7TTC0K5DH"] : [],
+      ...product, productKind: "Game", availableOn: [device], includedWithPassesProductIds: index === 0 ? ["CFQ7TTC0K5DH"] : [],
     })) });
   };
   expect(await collectMemberships("game-pass", feed(1))).toHaveLength(3);
@@ -204,24 +206,39 @@ it("accepts exact App Store links and tracks unmatched Arcade editions without t
     { url: "https://apps.apple.com/us/app/arcade-fixture/id90001" },
     { url: "https://example.com/us/app/arcade-fixture/id90003" },
   ] });
-  expect(app.external_ids).toEqual([{ provider: "appstore", external_id: "90001" }]);
+  expect(app.external_ids).toEqual([]);
+  expect(app.app_store_ids).toEqual(["90001"]);
   await importIgdbGames(env.DB, [app]);
   const slot = START + 7 * DAY;
-  await refreshSubscriptions(env, { kind: SUBSCRIPTION_REFRESH, service: "apple-arcade", slot }, async (input) => {
+  const feed = (count: number): typeof fetch => async (input) => {
     const platform = new URL(String(input)).searchParams.get("platform");
     const family = platform === "appletv" ? "tvos" : platform;
-    return Response.json({ results: { contents: Array.from({ length: 50 }, (_, index) => ({
+    return Response.json({ results: { contents: Array.from({ length: count }, (_, index) => ({
       id: String(90001 + index), type: "apps", attributes: { supportsArcade: true, deviceFamilies: [family], name: "Arcade fixture+" },
     })) } });
-  }, () => slot + 1);
-  const response = await (await call("/v1/subscriptions/apple-arcade/games?platform=mac", { key })).json();
+  };
+  await expect(collectMemberships("apple-arcade", feed(1000))).rejects.toMatchObject({ code: "apple_subscription_page" });
+  await refreshSubscriptions(env, { kind: SUBSCRIPTION_REFRESH, service: "apple-arcade", slot }, feed(50), () => slot + 1);
+  const list = "/v1/subscriptions/apple-arcade/games?platform=mac";
+  const response = await (await call(list, { key })).json();
   expect(response).toMatchObject({ data: [{ store: "appstore", store_id: "90001", igdb_id: "67210", platform: "mac" }], next: null });
   expect(await env.DB.prepare("SELECT count(*) AS n FROM unmatched_subscription_memberships WHERE service = 'apple-arcade'").first("n")).toBe(196);
   expect((await call("/v1/games/external/appstore/90001", { key: paidKey })).status).toBe(400);
   const id = await resolveExternalGameId(env.DB, "igdb", 67210);
+  const detail = `/v1/games/${id}/subscriptions`;
+  expect(await (await call(detail, { key })).json()).toMatchObject({ data: Array(4).fill({ store_id: "90001" }) });
+  expect(await env.DB.prepare("SELECT count(*) AS n FROM game_external_ids WHERE provider = 'appstore'").first("n")).toBe(0);
   const game = await call(`/v1/games/${id}`, { key: paidKey });
   expect(game.status).toBe(200);
   expect((await game.json<{ data: { external_ids: object } }>()).data.external_ids).toEqual({});
+
+  const duplicate = { ...app, external_id: "67211" };
+  await importIgdbGames(env.DB, [duplicate]);
+  expect(await (await call(list, { key })).json()).toEqual({ data: [], next: null });
+  expect(await (await call(detail, { key })).json()).toEqual({ data: [] });
+  await importIgdbGames(env.DB, [{ ...duplicate, app_store_ids: [] }]);
+  await importIgdbGames(env.DB, [{ ...app, app_store_ids: [] }], {}, { metadataOnly: true });
+  expect(await (await call(list, { key })).json()).toEqual(response);
 });
 
 it("uses Ubisoft's exhaustive US PC index to distinguish Premium and Classics", async () => {

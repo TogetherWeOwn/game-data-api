@@ -20,7 +20,7 @@ export function isResellerLinkedProvider(value: string): value is ResellerLinked
 
 /** Every provider whose links come from a store's own data, which IGDB imports leave alone. */
 export const LISTING_LINKED_PROVIDERS = [...STORE_LINKED_PROVIDERS, ...RESELLER_LINKED_PROVIDERS] as const;
-export type Provider = (typeof PROVIDERS)[number] | "appstore";
+export type Provider = (typeof PROVIDERS)[number];
 export type StoreSource = "steam" | "gog";
 export type CatalogSource = StoreSource | "igdb";
 
@@ -46,19 +46,25 @@ export interface IgdbGame {
     igdb_game_url?: string;
   };
   external_ids: ExternalId[];
+  app_store_ids?: string[];
 }
 
-export function isProvider(value: string): value is (typeof PROVIDERS)[number] {
+export function isProvider(value: string): value is Provider {
   return PROVIDERS.some((provider) => provider === value);
 }
 
-export function normalizeExternalId(provider: Provider, value: unknown): string | null {
+export function normalizeNumericExternalId(value: unknown): string | null {
   const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
   if (typeof id !== "string") return null;
   const trimmed = id.trim();
-  if (provider === "igdb" || provider === "steam" || provider === "gog" || provider === "appstore") {
-    return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
-  }
+  return /^[1-9][0-9]{0,20}$/.test(trimmed) ? trimmed : null;
+}
+
+export function normalizeExternalId(provider: Provider, value: unknown): string | null {
+  if (provider === "igdb" || provider === "steam" || provider === "gog") return normalizeNumericExternalId(value);
+  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
   // Shopify handles keep the title's symbols ("darkest-dungeon®-the-crimson-court") and run to
   // 255 characters: the same rule as GAMESPORIUM_PRODUCT_ID, so every priced product can link.
   if (provider === "gamesporium") return /^[^\s/?#%]{1,255}$/u.test(trimmed) ? trimmed : null;
