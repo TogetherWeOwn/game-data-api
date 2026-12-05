@@ -15,9 +15,8 @@ set +x # never trace: requests carry the Stripe key
 
 base="${1:?Usage: scripts/ci-stripe-proof.sh <base-url>}"
 base="${base%/}"
-# The deploy attempt scripts/ci-deploy.sh gave the Worker as DEPLOY_ID; only this attempt's
-# probe can prove it.
-deploy_id="${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}"
+# Match the attempt that published the Worker when resuming production verification.
+deploy_id="${PROOF_DEPLOY_ID:-${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}.${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is not set}}"
 
 # Billing state of the deployment under test: "stale" while health still answers from
 # another commit or deploy attempt (the Worker this deploy replaced), "unreachable" on a
@@ -120,5 +119,5 @@ while ((SECONDS < deadline)); do
     exit 0
   fi
 done
-echo "::error::No Stripe event verified within 5 minutes. STRIPE_WEBHOOK_SECRET is probably not endpoint $endpoint_id's signing secret (or the endpoint is failing); Checkout stays closed (503). Fix the secret in this GitHub environment and redeploy."
+echo "::error::No Stripe event verified within 5 minutes. STRIPE_WEBHOOK_SECRET is probably not endpoint $endpoint_id's signing secret (or the endpoint is failing); Checkout stays closed (503). If the Worker secret changes, deploy a new main commit through protected CI."
 exit 1

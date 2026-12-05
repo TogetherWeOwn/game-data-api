@@ -59,6 +59,8 @@ jobs:
       needs.secret-scan.outputs.sdk == 'true' || needs.secret-scan.outputs.migrations == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      current: ${{ steps.current.outputs.deploy }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -124,6 +126,19 @@ jobs:
           path: ${{ runner.temp }}/sdk
           if-no-files-found: error
           overwrite: true
+      - &current-main
+        name: Confirm this commit is current on main
+        id: current
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::A newer main commit superseded this release'
+          fi
 
   test-site-build:
     needs: secret-scan
@@ -163,7 +178,8 @@ jobs:
   staging:
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.verify.result == 'success' && needs.secret-scan.result == 'success'
+      needs.verify.result == 'success' && needs.secret-scan.result == 'success' &&
+      needs.verify.outputs.current == 'true'
     needs: [verify, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -172,7 +188,8 @@ jobs:
       url: ${{ vars.STAGING_URL }}/v1/health
     concurrency:
       group: game-data-api-staging
-      cancel-in-progress: false
+      # An older Verify can finish last. Keep it from evicting the current run.
+      queue: max
     outputs:
       deployed: ${{ steps.current.outputs.deploy }}
     steps:
@@ -183,22 +200,11 @@ jobs:
       - *npm-cache-details
       - *restore-npm-cache
       - run: npm ci
-      - name: Confirm this commit is current on main
-        id: current
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
-            echo 'deploy=true' >> "$GITHUB_OUTPUT"
-          else
-            echo '::notice::A newer main commit superseded this staging deploy'
-          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: steps.current.outputs.deploy == 'true'
         with: &sdk-artifact
           name: sdk-release
           path: ${{ runner.temp }}/sdk
+      - *current-main
       - name: Apply staging migrations and deploy
         if: steps.current.outputs.deploy == 'true'
         env: &worker-env
@@ -283,15 +289,36 @@ jobs:
           STAGING_URL: ${{ vars.STAGING_URL }}
         run: node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
 
+  production-candidate:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.staging.outputs.deployed == 'true'
+    needs: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      deploy: ${{ steps.candidate.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Clear superseded production approvals
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/production_candidate.py retire
+
   # Release gate (T3-WORKING-MODEL §2 step 8): this job waits for approval in the
   # `production` GitHub environment (required reviewer, main branch only). Approve
   # the pending run only after the release thread records gate items a-e for this SHA.
   production:
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.verify.result == 'success' && needs.staging.result == 'success' &&
-      needs.staging.outputs.deployed == 'true'
-    needs: [verify, staging]
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.production-candidate.outputs.deploy == 'true'
+    needs: production-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -299,35 +326,51 @@ jobs:
       url: ${{ vars.PRODUCTION_URL }}/v1/health
     concurrency:
       group: game-data-api-production
-      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Confirm this production release is still needed
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/production_candidate.py check
       - *setup-node
       - *npm-cache-details
       - *restore-npm-cache
       - run: npm ci
+        if: steps.release.outputs.deploy == 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.release.outputs.deploy == 'true'
         with: *sdk-artifact
       - name: Apply production migrations and deploy
+        if: steps.release.outputs.deploy == 'true' && steps.release.outputs.resume_deploy_id == ''
         env: *worker-env
         run: scripts/ci-deploy.sh production
       - name: Verify live production health and smoke-test the gateway
+        if: steps.release.outputs.deploy == 'true'
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
           EXPECT_PUBLIC_STATUS: ${{ secrets.CF_STATUS_LOGS_TOKEN != '' }}
         run: scripts/ci-verify.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
       - name: Prove the Stripe webhook secret (opens Checkout)
+        if: steps.release.outputs.deploy == 'true'
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          PROOF_DEPLOY_ID: ${{ steps.release.outputs.resume_deploy_id }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
         run: scripts/ci-stripe-proof.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
       - name: Set production D1 read-replica mode
+        if: steps.release.outputs.deploy == 'true'
         env: *replica-env
         run: *set-replica-mode
       - name: Verify the SDK published to production
+        if: steps.release.outputs.deploy == 'true'
         env:
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
