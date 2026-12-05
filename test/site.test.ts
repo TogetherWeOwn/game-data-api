@@ -51,6 +51,15 @@ describe("search discovery", () => {
     }
   });
 
+  it("preserves the production request reference on an unknown route", async () => {
+    const response = await fetchSite(`${production}/docs/unknown`, "live");
+    expect(response.status).toBe(404);
+    expect(response.headers.has("X-Robots-Tag")).toBe(false);
+    const requestId = response.headers.get("X-Request-Id");
+    expect(requestId).toBeTruthy();
+    expect(await response.json()).toMatchObject({ error: { code: "not_found", referenceId: requestId } });
+  });
+
   it.each([
     ["https://game-data-api-staging.5150.workers.dev", "test"],
     ["https://ts-game-data-api-search.5150.workers.dev", "test"],
