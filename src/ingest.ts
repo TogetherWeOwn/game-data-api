@@ -1,3 +1,4 @@
+import { claimRating, collectionRequest, saveRating } from "./age-ratings/repository";
 import { battleNetIngestEnabled, battleNetIngestTicketSecret, stagingPriceSample, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
@@ -478,16 +479,17 @@ export async function handleIngest(
 ): Promise<Response> {
   const fail: IngestError = (status, code, message) => errorResponse(status, code, message, {}, requestId);
   const time = typeof clock === "number" ? () => clock : clock;
+  const ratings = store === "age-ratings";
   const adapter = adapterFor(store);
-  if (adapter === null || adapter.fetchStep !== "home_proxy") {
+  if (!ratings && (adapter === null || adapter.fetchStep !== "home_proxy")) {
     return fail(404, "not_found", "No collector ingest for this store");
   }
   if (store === "battlenet" && !battleNetIngestEnabled(env)) {
     return fail(503, "ingest_disabled", "Battle.net ingest is disabled");
   }
-  const key = env[`INGEST_KEY_${store.toUpperCase()}`];
+  const key = ratings ? env.INGEST_KEY_AGE_RATINGS : env[`INGEST_KEY_${store.toUpperCase()}`];
   const ticketSecret = store === "battlenet" ? battleNetIngestTicketSecret(env) : env.INGEST_TICKET_SECRET;
-  if (!key || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
+  if (!key || (!ratings && !ticketSecret)) return fail(503, "ingest_disabled", "Ingest is not configured");
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
   const signature = request.headers.get("X-GDA-Signature") ?? "";
   if (!Number.isSafeInteger(timestamp) || Math.abs(time() - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
@@ -502,7 +504,7 @@ export async function handleIngest(
   }
   let text: string;
   try {
-    text = await readBounded(new Response(request.body), MAX_REQUEST_BYTES);
+    text = await readBounded(new Response(request.body), ratings ? 2_048 : MAX_REQUEST_BYTES);
   } catch {
     return fail(413, "too_large", "Body too large");
   }
@@ -513,7 +515,7 @@ export async function handleIngest(
   // crypto.subtle.verify compares in constant time.
   const valid = await crypto.subtle.verify("HMAC", await hmacKey(key), fromHex(signature), encoder.encode(`${timestamp}.${store}.${text}`));
   if (!valid) return fail(401, "bad_signature", "Missing, stale or malformed signature");
-  const sample = stagingPriceSample(env);
+  const sample = ratings ? undefined : stagingPriceSample(env);
   const paused = sample !== undefined && !sample.collectorCanaries?.includes(store);
   if (!paused && !(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
     return fail(409, "replayed", "This signed request was already received");
@@ -525,6 +527,17 @@ export async function handleIngest(
   } catch {
     return fail(400, "bad_body", "Body is not JSON");
   }
+  if (ratings) {
+    const parsed = collectionRequest.safeParse(body);
+    if (!parsed.success) return fail(400, "bad_body", "Invalid rating collector request");
+    const input = parsed.data;
+    if (input.type === "due") return json({ job: await claimRating(env.DB, input.board, now) });
+    const result = await saveRating(env.DB, input.lease, input.facts, now);
+    if (result === "invalid") return fail(400, "bad_body", "Invalid board rating facts");
+    if (result === "expired") return fail(409, "bad_ticket", "Unknown, expired or completed rating job");
+    return json({ recorded: true });
+  }
+  if (!adapter || !ticketSecret) return fail(503, "ingest_disabled", "Ingest is not configured");
   if (paused) {
     // Polls stay authenticated and return an empty plan. Previously issued work cannot write.
     if (body?.type === "due") return json({ canary: null, pages: [] });

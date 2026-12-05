@@ -4,6 +4,7 @@ import { availabilityOpenApiPaths } from "./availability/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
 import { subscriptionOpenApiPaths } from "./subscriptions/openapi";
+import { ageRatingOpenApiPaths } from "./age-ratings/openapi";
 import { requirementsOpenApiPaths } from "./requirements/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
@@ -380,7 +381,7 @@ export function openApiDocument(publicStatus = true) {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows", "regionalAvailability", "systemRequirements"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows", "regionalAvailability", "systemRequirements", "ageRatings"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
@@ -392,6 +393,7 @@ export function openApiDocument(publicStatus = true) {
             historicalLows: { type: "boolean", description: "Whether the plan can call the historical low endpoints." },
             regionalAvailability: { type: "boolean", description: "Whether the plan can look up store availability and release dates by market." },
             systemRequirements: { type: "boolean", description: "Whether the plan can call the publisher system requirements endpoint." },
+            ageRatings: { type: "boolean", description: "Whether the plan can call the board age-rating endpoints." },
           },
         },
         HistoricalLow: historyLow,
@@ -557,6 +559,7 @@ export function openApiDocument(publicStatus = true) {
       ...catalogOpenApiPaths(keyOp),
       ...subscriptionOpenApiPaths(keyOp),
       ...availabilityOpenApiPaths(keyOp),
+      ...ageRatingOpenApiPaths(keyOp),
       ...requirementsOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
