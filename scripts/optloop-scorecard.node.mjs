@@ -107,6 +107,19 @@ test("keeps unavailable revenue and partial cost separate from funnel results", 
   assert.match(run({ card: null }), /Scorecard unavailable \(missing or invalid aggregate\)/);
 });
 
+test("labels the infrastructure subtotal and withholds cost coverage", () => {
+  const card = fixture("scorecard");
+  card.cost.status = "partial";
+  card.cost.window.infrastructureSubtotal = card.cost.window.infrastructure;
+  card.cost.window.infrastructure = null;
+  const report = run({ card });
+  assert.match(report, /Infrastructure · Unavailable/);
+  assert.match(report, /Infrastructure subtotal · \$3\.50 \(billing attribution\)/);
+  assert.match(report, /AI · \$0\.70/);
+  assert.match(report, /Coverage unavailable \(partial cost\)/);
+  assert.doesNotMatch(report, /30-day cost run rate/);
+});
+
 test("gates production values on a recent live capture", () => {
   const card = fixture("scorecard");
   delete card.fixture;

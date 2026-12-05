@@ -21,6 +21,12 @@ Keep the header file private and use the same `Authorization: Bearer …` header
 
 The readout uses the current aggregate at `operator/scorecard-cost-v1.json` in the environment's private DATA bucket. Publish a newer closed window as the Cost and Performance review produces one. Use the same UTC window and project/environment scope for both components. Use USD cents from itemized bills or project-scoped provider usage estimates, and include only the attributable share of shared expenses. Record the calculation and source privately with the cost review. Keep account-wide charges without attribution and earlier run-rate scenarios out of the input.
 
+For the combined Optloop, use the seven completed UTC days ending at midnight on the report day. Reconcile Cloudflare usage against [Billable Usage](https://developers.cloudflare.com/billing/manage/billable-usage/) for the same charge days. The [v1 billing API](https://developers.cloudflare.com/api/resources/billing/subresources/usage/methods/get_account_usage_v1/) requires requests spanning a billing cycle anchor. Fetch both cycles if the week crosses the anchor, then keep the daily rows whose charge periods fall within the scorecard window.
+
+- Use the daily USD billed charge directly when the provider identifies a production resource. For a shared charge, compare the account analytics total to billed consumption in the same units. If they reconcile, allocate the daily billed charge by the production resource's share of that consumption. For example, use the production D1 database's write rows and the account's write rows for D1 write charges. Sum the allocated costs before rounding to cents.
+- Keep a private ledger of the dates, resource scopes, account and production quantities, allocation, and excluded lines. An absent billing line can reflect a reporting delay. For Workers AI, require project attribution for paid usage. Account-wide neurons without a production identifier leave that component unknown when the paid share cannot be determined.
+- Use `billing_attribution` for amounts derived from billed charges and `provider_usage_estimate` for amounts calculated at provider rates. If infrastructure attribution is incomplete, set `infrastructure` to null and optionally publish the reconciled amount as `infrastructureSubtotal` with the same cents and basis fields. Record which charges the subtotal covers in the private ledger. The subtotal leaves coverage unavailable even when AI cost is known.
+
 The input contains the environment mode, inclusive start, exclusive end and the two attributable cost components. Use `null` for a component you cannot attribute. Reserve zero for a confirmed zero. This example uses illustrative amounts.
 
 ```json
@@ -33,14 +39,36 @@ The input contains the environment mode, inclusive start, exclusive end and the 
 }
 ```
 
-With the project's scoped R2 credentials, compare the snapshot dates against the current readout, then publish to the corresponding bucket. For staging use `mode: "test"`, `--env staging` and `game-data-api-staging-data`. Read the scorecard again to verify the dates and amounts.
+With the project's scoped R2 credentials, compare the snapshot dates against the current readout and save the current object privately for rollback. Record its absence if this is the first publication. Run these commands from the Game Data API checkout and point `cost_dir` at the private directory that holds the input. For staging use `mode: "test"`, `--env staging` and `game-data-api-staging-data`.
 
 ```sh
-npx wrangler r2 object put game-data-api-production-data/operator/scorecard-cost-v1.json \
-  --env production --remote --content-type application/json --file scorecard-cost.json
+umask 077
+cost_dir=/path/to/private/cost-review
+cost_object=game-data-api-production-data/operator/scorecard-cost-v1.json
+npx wrangler r2 object get "$cost_object" --env production --remote --file "$cost_dir/prior-cost.json"
 ```
 
-`cost` shows the published amounts with their window and basis. Missing data is unavailable, including for coverage when either component is missing. `costCoverage` converts complete window spend to a 30-day run rate and shows the gap between gross MRR and that rate when both are available. This is a comparable planning estimate. MRR is a current subscription snapshot and a cost window can include unusual one-time work.
+After saving the previous object or confirming its absence, publish the input.
+
+```sh
+npx wrangler r2 object put "$cost_object" --env production --remote \
+  --content-type application/json --file "$cost_dir/scorecard-cost.json"
+```
+
+Read the authenticated scorecard again and compare the dates, cents, bases, and coverage status with the input. Verify the same window and cost status in the combined report. If verification fails and the object existed, restore it with this command.
+
+```sh
+npx wrangler r2 object put "$cost_object" --env production --remote \
+  --content-type application/json --file "$cost_dir/prior-cost.json"
+```
+
+If verification fails on the first publication, remove the newly written key.
+
+```sh
+npx wrangler r2 object delete "$cost_object" --env production --remote
+```
+
+`cost` shows the published amounts with their window and basis. An infrastructure subtotal appears separately and gives the window `partial` status. `costCoverage` converts complete window spend to a 30-day run rate and shows the gap between gross MRR and that rate when both are available. MRR is a current subscription snapshot and a cost window can include unusual one-time work.
 
 ## Add the scorecard to the Cost / Performance / CX Optloop
 
