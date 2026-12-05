@@ -102,11 +102,12 @@ export async function buildExport(env: WorkerEnv, kind: unknown, now: number) {
       await publishLatest(env.DATA, kind, latest);
       return { result: "no_new_ranks" };
     }
-    const rows = rank?.rows ?? (kind === "prices" ? priceRows(env.DB, now) : mappingRows(env.DB));
+    const usage = { d1_rows_read: 0 };
+    const rows = rank?.rows ?? (kind === "prices" ? priceRows(env.DB, now, usage) : mappingRows(env.DB));
     const id = crypto.randomUUID();
     const counts = await writeRows(env.DATA, snapshotKey(kind, id), rows);
     await publishLatest(env.DATA, kind, { id, asOf: rank?.asOf ?? now, ...counts });
-    return { result: "published", dataset: kind, ...counts };
+    return { result: "published", dataset: kind, ...counts, ...(kind === "prices" ? usage : {}) };
   } finally {
     await env.DB.prepare("DELETE FROM job_lease WHERE name = ?1 AND leased_until = ?2").bind(lease, now + BUILD_LEASE).run();
   }

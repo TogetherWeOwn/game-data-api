@@ -156,7 +156,9 @@ jobs:
         id: deploy
         env:
           SITE_SHA: ${{ steps.source.outputs.sha }}
+          PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
           NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
+          AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}

@@ -98,10 +98,13 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
       ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, display_name=excluded.display_name,
         search_name=excluded.search_name, display_metadata=excluded.display_metadata,
         igdb_metadata_at=excluded.igdb_metadata_at
+      WHERE games.slug IS NOT excluded.slug OR games.display_name IS NOT excluded.display_name
+        OR games.search_name IS NOT excluded.search_name OR games.display_metadata IS NOT excluded.display_metadata
     `).bind(games), db.prepare(`
       INSERT INTO game_slugs (slug, game_id)
-      SELECT value->>'slug', value->>'id' FROM json_each(?)
-      WHERE true ON CONFLICT(slug) DO NOTHING
+      SELECT value->>'slug', value->>'id' FROM json_each(?) AS game
+      WHERE NOT EXISTS (SELECT 1 FROM game_slugs WHERE slug = game.value->>'slug')
+      ON CONFLICT(slug) DO NOTHING
     `).bind(games));
   }
 
@@ -109,14 +112,15 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
     // Keep previously issued immutable image URLs valid when a game's art changes.
     statements.push(db.prepare(`
       INSERT INTO catalog_image_ids (image_id)
-      SELECT value FROM json_each(?) WHERE true ON CONFLICT(image_id) DO NOTHING
+      SELECT value FROM json_each(?) AS image
+      WHERE NOT EXISTS (SELECT 1 FROM catalog_image_ids WHERE image_id = image.value)
     `).bind(JSON.stringify([...changes.imageIds])));
   }
 
   if (changes.aliases.size > 0) {
     statements.push(db.prepare(`
       UPDATE games AS game SET merged_into = alias.value->>1
-      FROM json_each(?) AS alias WHERE game.id = alias.value->>0
+      FROM json_each(?) AS alias WHERE game.id = alias.value->>0 AND game.merged_into IS NOT alias.value->>1
     `).bind(JSON.stringify([...changes.aliases])));
   }
 
@@ -132,6 +136,7 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
       SELECT value->>'provider', value->>'external_id', value->>'game_id', value->>'store_game_id'
       FROM json_each(?) WHERE true
       ON CONFLICT(provider, external_id) DO UPDATE SET game_id=excluded.game_id, store_game_id=excluded.store_game_id
+      WHERE game_external_ids.game_id IS NOT excluded.game_id OR game_external_ids.store_game_id IS NOT excluded.store_game_id
     `).bind(JSON.stringify(links.slice(offset, offset + LINK_BATCH_SIZE))));
   }
   for (let offset = 0; offset < deleted.length; offset += LINK_BATCH_SIZE) {
@@ -170,6 +175,12 @@ export async function importStoreGames(
   await writeChanges(db, changes, checkpoint);
 }
 
+function sameMetadata(current: IgdbGame["metadata"] | null | undefined, incoming: IgdbGame["metadata"]): boolean {
+  const keys = Object.keys(incoming) as (keyof IgdbGame["metadata"])[];
+  return current != null && Object.keys(current).length === keys.length
+    && keys.every((key) => JSON.stringify(current[key]) === JSON.stringify(incoming[key]));
+}
+
 export async function importIgdbGames(
   db: D1Database, rows: IgdbGame[], checkpoint: CatalogCheckpoint = {},
   { observedAt, metadataOnly = false }: { observedAt?: number; metadataOnly?: boolean } = {},
@@ -191,11 +202,15 @@ export async function importIgdbGames(
     const identity = { provider: "igdb" as const, external_id: row.external_id };
     const gameId = links.get(externalKey(identity))?.game_id ?? crypto.randomUUID();
     const game = existing.get(gameId);
-    const previousMetadata = metadataOnly && game?.display_metadata
-      ? JSON.parse(game.display_metadata) as IgdbGame["metadata"] : undefined;
-    const metadata = JSON.stringify({ ...previousMetadata, ...row.metadata });
+    const storedMetadata = game?.display_metadata;
+    const readPreviousMetadata = () => storedMetadata ? JSON.parse(storedMetadata) as IgdbGame["metadata"] | null : null;
+    const previousMetadata = metadataOnly ? readPreviousMetadata() : undefined;
+    const metadata = metadataOnly ? { ...previousMetadata, ...row.metadata } : row.metadata;
+    const serialized = JSON.stringify(metadata);
     const freshEnough = !metadataOnly || (observedAt ?? 0) >= (game?.igdb_metadata_at ?? 0);
-    if (freshEnough && (game?.display_name !== row.name || game.display_metadata !== metadata)) {
+    if (freshEnough && (game?.display_name !== row.name || (
+      storedMetadata !== serialized && !sameMetadata(metadataOnly ? previousMetadata : readPreviousMetadata(), metadata)
+    ))) {
       const { cover_image_id, screenshot_image_ids } = row.metadata;
       if (isIgdbImageId(cover_image_id)) imageIds.add(cover_image_id);
       for (const id of screenshot_image_ids ?? []) {
@@ -203,7 +218,7 @@ export async function importIgdbGames(
       }
       changes.games.push({
         id: gameId, slug: game?.slug ?? `game-${gameId}`, display_name: row.name,
-        search_name: searchName(row.name), display_source: "igdb", display_metadata: metadata, merged_into: null,
+        search_name: searchName(row.name), display_source: "igdb", display_metadata: serialized, merged_into: null,
         igdb_metadata_at: observedAt,
       });
     }
@@ -257,7 +272,9 @@ export async function importIgdbGames(
         )`).bind(appStoreClaims),
       db.prepare(`INSERT INTO app_store_game_ids (game_id, app_id)
         SELECT incoming.value->>'gameId', app.value FROM json_each(?) AS incoming
-        CROSS JOIN json_each(incoming.value, '$.appIds') AS app WHERE true
+        CROSS JOIN json_each(incoming.value, '$.appIds') AS app
+        WHERE NOT EXISTS (SELECT 1 FROM app_store_game_ids
+          WHERE game_id = incoming.value->>'gameId' AND app_id = app.value)
         ON CONFLICT(game_id, app_id) DO NOTHING`).bind(appStoreClaims),
       ...(checkpoint.progress ?? []),
     ] };

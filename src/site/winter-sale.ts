@@ -39,7 +39,7 @@ export function winterSalePage(origin: string, selfServe: boolean, live: boolean
     <p><a href="/docs#get-v1-prices-store-productid">Current price endpoint reference</a></p>
 
     <h2 id="sale-lows">Compare observed lows with Starter</h2>
-    <p>Starter gives you the dedicated lows endpoint for all-time, rolling 90-day and named sale-event lows. Once the sale starts, pass <code>event=steam-winter-2026</code> to request that window. The sale low reflects discounted prices we observed for the requested region and can be empty until we record one.</p>
+    <p><a href="/docs/coverage#sale-lows">Compare Steam lows in the US and Great Britain</a> with a Starter, Pro or Business key. The script uses two requests to preview all-recorded and rolling 90-day lows now or add the observed Winter Sale low after the sale starts.</p>
     <p><a href="/docs#get-v1-prices-store-productid-lows">Starter historical-lows endpoint and examples</a> · <a href="/pricing#upgrade-from-free">How to upgrade from Free</a></p>`,
   );
   if (!live) response.headers.set("X-Robots-Tag", "noindex");

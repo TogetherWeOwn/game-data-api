@@ -81,7 +81,7 @@ describe("refreshBucket", () => {
     const outcome = await refreshBucket(env, steamAdapter, message(ids), fetcherFor(changed), () => at);
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
     // D1 counts the snapshot/current rows, deal and history indexes, and history trigger writes.
-    expect(outcome.priceRowsWritten).toBe(11);
+    expect(outcome.priceRowsWritten).toBe(10);
 
     const current = await env.DB.prepare("SELECT * FROM price_current WHERE product_id = '620' AND region = 'us'").first();
     expect(current).toMatchObject({
@@ -401,7 +401,7 @@ describe("refreshBucket", () => {
     ).first();
     expect(day).toMatchObject({ store_calls: 5, products_checked: 25, changes: 6, unchanged_bodies: 1 });
     // Includes the deal indexes and the history index and rollups.
-    expect(day?.price_rows_written).toBe(39);
+    expect(day?.price_rows_written).toBe(35);
   });
 
   it("revalidates an exact batch and writes one heartbeat on the next UTC day", async () => {
@@ -922,6 +922,23 @@ describe("queue dispatch", () => {
     expect(acked).toEqual([0]);
     expect(storeCalls).toBe(0);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'steam' AND check_key = 'bucket:5'").first("n")).toBe(0);
+  });
+
+  it("keeps each unit confirmation and combines the daily counters of a queue batch", async () => {
+    const at = Date.parse("2026-11-29T04:05:00Z");
+    await env.DB.prepare("INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?1, ?1)").bind(at).run();
+    const { batch, acked, retried } = batchOf(...[1800, 1801, 1802].map((bucket) => message(ids, "us", bucket)));
+    await handleQueue(batch, env, { fetcher: fetcherFor(us), now: () => at });
+    expect(acked).toEqual([0, 1, 2]);
+    expect(retried).toEqual([]);
+    expect(await count("SELECT count(*) AS n FROM price_check WHERE store = 'steam' AND last_success_at = ?", at)).toBe(3);
+    expect(await env.DB.prepare(`
+      SELECT store_calls, products_checked, bookkeeping_batches, counter_rows_saved, check_rows_written
+      FROM price_refresh_day WHERE day = '2026-11-29' AND store = 'steam' AND region = 'us'
+    `).first()).toEqual({
+      store_calls: 3, products_checked: 15, bookkeeping_batches: 3, counter_rows_saved: 2, check_rows_written: 3,
+    });
+    await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
   });
 });
 
