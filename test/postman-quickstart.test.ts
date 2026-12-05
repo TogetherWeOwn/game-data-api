@@ -29,7 +29,7 @@ it("links an importable Postman download to both docs pages and leaves the API k
   for (const path of ["/docs", "/steam-winter-sale"]) {
     expect(await (await call(path)).text()).toContain(`href="${downloadPath}" download`);
   }
-  // Live exports use the public API origin even if the request uses another hostname.
+  // Live and test exports use their canonical API origins even on another hostname.
   const response = await worker.fetch(new Request(BASE + downloadPath), { ...env, KEY_ENV: "live" }, createExecutionContext());
   expect(response.status).toBe(200);
   expect(response.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
@@ -70,7 +70,7 @@ it("matches the public OpenAPI and runs both requests against isolated Free and 
   const collection = await download.json<Collection>();
   const document = await openApi.json<ReturnType<typeof openApiDocument>>();
   const baseUrl = collection.variable.find(({ key }) => key === "baseUrl")?.value;
-  expect(baseUrl).toBe(BASE);
+  expect(baseUrl).toBe("https://game-data-api-staging.5150.workers.dev");
   const get = (path: string, key: string) => call(path, {
     method: "GET",
     headers: { Authorization: `Bearer ${collection.auth.bearer[0].value.replace("{{apiKey}}", key)}` },
@@ -79,7 +79,9 @@ it("matches the public OpenAPI and runs both requests against isolated Free and 
   for (const [index, template] of operations.entries()) {
     const operation = document.paths[template].get as OpenApiOperation;
     const { request, response: [sample] } = collection.item[index];
+    expect(request.url.raw).toMatch(/^\{\{baseUrl\}\}\//);
     const url = new URL(request.url.raw.replace("{{baseUrl}}", baseUrl!));
+    expect(url.origin).toBe(baseUrl);
     expect(request.method).toBe("GET");
     expect(request.url.host).toEqual(["{{baseUrl}}"]);
     expect(url.pathname).toBe(`/${request.url.path.join("/")}`);

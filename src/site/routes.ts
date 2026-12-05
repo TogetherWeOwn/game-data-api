@@ -3,7 +3,7 @@ import { billingManagementAvailable } from "../billing-portal";
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled } from "../env";
 import { HttpError } from "../http";
 import { openApiDocument } from "../openapi";
-import { PUBLIC_API_ORIGIN } from "../public-api";
+import { PUBLIC_API_ORIGIN, STAGING_API_ORIGIN } from "../public-api";
 import type { BaseContext, Route } from "../routes";
 import { signupDelivery } from "../signup";
 import { assetResponse, SITE_CSS } from "./assets";
@@ -45,7 +45,7 @@ export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
   get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env), c.url.searchParams.get("upgrade"))),
   get("/docs", (c) => docsPage(c.url.origin, siteOpenApi(c.env), sdkRelease(c.env.SDK_RELEASE))),
-  get(POSTMAN_QUICKSTART_PATH, (c) => postmanQuickstart(c.env.KEY_ENV === "live" ? PUBLIC_API_ORIGIN : c.url.origin, siteOpenApi(c.env))),
+  get(POSTMAN_QUICKSTART_PATH, (c) => postmanQuickstart(c.env.KEY_ENV === "live" ? PUBLIC_API_ORIGIN : STAGING_API_ORIGIN, siteOpenApi(c.env))),
   get("/sitemap.xml", (c) => {
     if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");
     return sitemapResponse();

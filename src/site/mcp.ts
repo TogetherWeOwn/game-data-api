@@ -1,11 +1,10 @@
-import { EXAMPLE_GAME, PUBLIC_API_ORIGIN } from "../public-api";
+import { EXAMPLE_GAME, PUBLIC_API_ORIGIN, STAGING_API_ORIGIN } from "../public-api";
 import { html, page } from "./html";
 
-const staging = "https://game-data-api-staging.5150.workers.dev";
 const starter = `${PUBLIC_API_ORIGIN}/dashboard?plan=starter`;
 
 export const firstOfferExample = `const key = process.env.GDA_KEY ?? "";
-const origin = key.startsWith("gda_test_") ? "${staging}"
+const origin = key.startsWith("gda_test_") ? "${STAGING_API_ORIGIN}"
   : key.startsWith("gda_live_") ? "${PUBLIC_API_ORIGIN}" : null;
 const appId = process.argv[2] ?? "${EXAMPLE_GAME.steamAppId}";
 const region = process.argv[3] ?? "us";
@@ -115,7 +114,7 @@ export function mcpDocsPage(origin: string): Response {
     <p>Example configuration for clients that use an <code>mcpServers</code> object.</p>
     <pre><code>${config}</code></pre>
     <h2>Find your first regional offer</h2>
-    <p><a href="${staging}/signup">Create a Free test key on staging</a>. Open the sign-up link shown on the page in the same browser and copy the key shown after confirmation.</p>
+    <p><a href="${STAGING_API_ORIGIN}/signup">Create a Free test key on staging</a>. Open the sign-up link shown on the page in the same browser and copy the key shown after confirmation.</p>
     <p>Save the Node.js 24 example as <code>first-offer.mjs</code>. In Bash, set <code>GDA_KEY</code> with a hidden prompt, then run the example on your server.</p>
     <pre><code>read -rsp 'Game Data API key: ' GDA_KEY
 printf '\\n'

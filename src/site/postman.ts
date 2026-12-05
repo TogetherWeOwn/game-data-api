@@ -1,5 +1,6 @@
 import type { openApiDocument } from "../openapi";
 import type { OpenApiOperation } from "../openapi-examples";
+import { STEAM_WINTER_SALE_2026 } from "../public-api";
 import { assetResponse } from "./assets";
 
 const filename = "game-data-api-steam-sale.postman_collection.json";
@@ -25,8 +26,9 @@ export function postmanQuickstart(origin: string, document: OpenApiDocument): Re
     });
     const query = parameters.filter((parameter) => parameter.in === "query").flatMap((parameter) => {
       if (parameter.name === "event") {
-        return [{ key: parameter.name, value: "steam-winter-2026", disabled: true,
-          description: "Enable after the Winter Sale starts to request that event explicitly." }];
+        const { id, startsAt } = STEAM_WINTER_SALE_2026;
+        return [{ key: parameter.name, value: id, disabled: true,
+          description: `Enable from ${startsAt} to request the Winter Sale explicitly.` }];
       }
       return parameter.example === undefined ? [] : [{ key: parameter.name, value: String(parameter.example), disabled: false,
         description: parameter.description }];
