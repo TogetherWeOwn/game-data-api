@@ -2,6 +2,7 @@ import { alertLimitSql, currentAlertKey } from "../alerts/limits";
 import { RANK_FRESH_MS } from "../global/sampler";
 import { EXAMPLE_GAME, STEAM_WINTER_SALE_2026 } from "../public-api";
 import { BUCKETS, HOUR_MS, bucketCheckKey, bucketOf } from "./engine";
+import { STEAM_REGIONS } from "./steam";
 import type { PriceRefreshMessage } from "./types";
 
 export const STEAM_DAILY_HOURS = 24;
@@ -13,7 +14,8 @@ const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
 /**
  * Apps with a verified price-alert rule are checked on the HOT cadence so a paid webhook fires within
  * hours of the store change. The newest rules win when either cap is reached; the rest keep their
- * normal cadence. Extra reads per region and hour: at most WATCHED_PER_HOUR / maxBatch storefront calls.
+ * normal cadence. Extra reads per region and hour: at most WATCHED_PER_HOUR apps, so up to four more
+ * storefront calls (a few more when a shard rounds up).
  */
 export const WATCHED_PER_HOUR = 400;
 /** Rules read per hour, newest first, which bounds the catalog lookups behind them. */
@@ -93,25 +95,12 @@ export function steamPopularity(productIds: readonly string[], ranked: readonly 
   return new Map([...order].map((id, rank) => [id, rank + 1]));
 }
 
-/**
- * Steam apps a current paid key watches, per region, with the creation time of the newest rule that
- * covers them. A rule on a game covers every Steam app of its merged games. A store-wide Steam rule is
- * left out: it matches the whole catalog and would take the cap from the apps people picked.
- */
-async function watchedSteamApps(
-  db: D1Database,
-  candidates: ReadonlySet<string>,
-  regions: readonly string[],
-  now: number,
-): Promise<{ byRegion: Map<string, Map<string, number>>; rowsRead: number }> {
-  const byRegion = new Map<string, Map<string, number>>();
-  const result = await db.prepare(
-    `WITH RECURSIVE scoped(game_id, region, created_at) AS MATERIALIZED (
+const WATCHED_SQL = `WITH RECURSIVE scoped(game_id, region, created_at) AS MATERIALIZED (
        SELECT alert.game_id, alert.region, alert.created_at
        FROM price_alerts alert
        JOIN api_keys k ON k.id = alert.key_id JOIN accounts a ON a.id = k.account_id
        WHERE alert.verified_at IS NOT NULL AND alert.game_id <> '' AND alert.store IN ('', 'steam')
-         AND alert.region IN (SELECT value FROM json_each(?1))
+         AND alert.region || ':' || alert.currency IN (SELECT value FROM json_each(?1))
          AND ${currentAlertKey("?2")} AND (${alertLimitSql("deliveriesPerDay")}) > 0
        ORDER BY alert.created_at DESC, alert.id LIMIT ?3
      ), chain(root, id, hops) AS (
@@ -128,8 +117,31 @@ async function watchedSteamApps(
      SELECT ext.external_id AS product_id, scoped.region, MAX(scoped.created_at) AS newest
      FROM scoped JOIN members ON members.root = scoped.game_id
      JOIN game_external_ids ext ON ext.game_id = members.id AND ext.provider = 'steam'
-     GROUP BY ext.external_id, scoped.region`,
-  ).bind(JSON.stringify(regions), new Date(now).toISOString(), WATCH_RULE_SCAN).all<{ product_id: string; region: string; newest: number }>();
+     GROUP BY ext.external_id, scoped.region`;
+
+/**
+ * Steam apps a current paid key watches, per region, with the creation time of the newest rule that
+ * covers them. A rule on a game covers every Steam app of its merged games. A store-wide Steam rule is
+ * left out: it matches the whole catalog and would take the cap from the apps people picked.
+ */
+async function watchedSteamApps(
+  db: D1Database,
+  candidates: ReadonlySet<string>,
+  regions: readonly string[],
+  now: number,
+): Promise<{ byRegion: Map<string, Map<string, number>>; rowsRead: number }> {
+  const byRegion = new Map<string, Map<string, number>>();
+  // A rule fires only on its region's own currency, so one in another currency never needs a read.
+  const scopes = STEAM_REGIONS.filter((region) => regions.includes(region.code)).map((region) => `${region.code}:${region.currency}`);
+  let result: D1Result<{ product_id: string; region: string; newest: number }>;
+  try {
+    result = await db.prepare(WATCHED_SQL)
+    .bind(JSON.stringify(scopes), new Date(now).toISOString(), WATCH_RULE_SCAN).all<{ product_id: string; region: string; newest: number }>();
+  } catch (error) {
+    // The HOT and WARM plan does not depend on alert data: a failed rule read only skips the watched apps.
+    console.error({ event: "price_watched_read_failed", error: String(error) });
+    return { byRegion, rowsRead: 0 };
+  }
   for (const row of result.results) {
     if (!candidates.has(row.product_id)) continue;
     const apps = byRegion.get(row.region) ?? new Map<string, number>();

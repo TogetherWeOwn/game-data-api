@@ -146,3 +146,28 @@ it("produces one alert outbox row for a seeded drop on a watched app, however of
   const drops = await env.DB.prepare("SELECT product_id, game_id, previous_minor, final_minor FROM price_alert_drops").all();
   expect(drops.results).toEqual([{ product_id: app, game_id: `game-${app}`, previous_minor: 2000, final_minor: 1000 }]);
 });
+
+it("ignores a rule in another currency than its region's and survives a failed rule read", async () => {
+  await env.DB.batch(["price_alerts", "game_external_ids", "games"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+  const { keyId } = await account("pro");
+  const [mismatch, ok] = [30, 31].map(warm);
+  await seedWatched(keyId, [{ appId: mismatch, createdAt: t0 }, { appId: ok, createdAt: t0 }]);
+  // The game-only rule was saved as US in euros: Steam US prices are USD, so it can never fire.
+  await env.DB.prepare("UPDATE price_alerts SET currency = 'EUR' WHERE game_id = ?1").bind(`game-${mismatch}`).run();
+  const planned = await schedule(["us"]);
+  expect(planned.get(`us:${ok}`)).toEqual(hours(ok, 4));
+  expect(planned.get(`us:${mismatch}`)).toEqual(hours(mismatch, 12));
+
+  // A failing rule read costs only the watched apps; HOT and WARM reads are still planned.
+  const failing = new Proxy(env.DB, {
+    get: (target, property) => property === "prepare"
+      ? (sql: string) => { if (sql.includes("price_alerts")) throw new Error("rule read failed"); return target.prepare(sql); }
+      : Reflect.get(target, property).bind(target),
+  });
+  const hour = t0 + 4 * HOUR_MS - 7 * 60_000;
+  const healthy = await dueSteamHeatMessages(env.DB, productIds, ["us"], hour);
+  const degraded = await dueSteamHeatMessages(failing, productIds, ["us"], hour);
+  expect(degraded.hotDue).toBe(healthy.hotDue);
+  expect(degraded.messages.flatMap((m) => m.productIds)).not.toContain(ok);
+  expect(degraded.messages.flatMap((m) => m.productIds).length).toBeGreaterThan(100);
+});

@@ -81,17 +81,17 @@ Xbox keeps its six-hour full batch sweep and three-hour sale and Game Pass sweep
 
 ### Watched apps
 
-A Steam app joins the HOT 4 h set in a region when a verified price-alert rule in that region covers it. The rule must be on a game, directly or through a game merged into it, with the store left open or set to Steam. Its key must be active and unexpired, and its account active on a plan with webhook deliveries. A store-wide Steam rule adds nothing, because it covers the whole catalog and would use the cap. An app leaves the set when its last such rule is deleted or stops being current. Apps outside the tracked manifest are ignored.
+A Steam app joins the HOT 4 h set in a region when a verified price-alert rule in that region covers it. The rule must be on a game, directly or through a game merged into it, with the store left open or set to Steam, and in the region's own currency. Its key must be active and unexpired, and its account active on a plan with webhook deliveries. A store-wide Steam rule adds nothing, because it covers the whole catalog and would use the cap. An app leaves the set when its last such rule is deleted or stops being current. Apps outside the tracked manifest are ignored. If the rule read fails, that hour plans HOT and WARM apps as before and skips the watched ones.
 
-Each region and hour reads at most `WATCHED_PER_HOUR` (400) watched apps that are not already HOT or due WARM, newest rule first and app ID second. The planner reads at most `WATCH_RULE_SCAN` (4,000) of the newest rules. Watched apps share the existing two shard messages per region and hour, so they add storefront calls and no messages. At 100 apps per call, the cap adds at most four calls per region and hour. Overflow apps keep their normal cadence.
+Each region and hour reads at most `WATCHED_PER_HOUR` (400) watched apps that are not already HOT or due WARM, newest rule first and app ID second. The planner reads at most `WATCH_RULE_SCAN` (4,000) of the newest rules. Watched apps share the existing two shard messages per region and hour, so they add storefront calls and never more than those two messages. At 100 apps per call, the cap adds at most four calls per region and hour. Overflow apps keep their normal cadence.
 
 The replay (`STEAM_WATCHED_REPLAY=on npx vitest run test/steam-watched-replay.test.ts`) uses the opening-day replay's 10,000 apps, six regions and queue model, with 0, 200 and 2,000 watched apps outside the top 500 (every app has a US rule and every fourth also a GB rule). Per day:
 
 | Watched apps | Storefront calls | Messages | Peak messages in an hour | Planner D1 rows read per hour | Longest gap between checks |
 |---:|---:|---:|---:|---:|---:|
-| 0 (today) | 1,344 | 1,056 | 48 | 21,681 | 12 h |
-| 200 | 1,346 | 1,056 | 48 | 25,679 | 4 h |
-| 2,000 | 1,441 | 1,056 | 48 | 61,679 | 4 h |
+| 0 (today) | 1,344 | 1,056 | 48 | 21,667 | 12 h |
+| 200 | 1,346 | 1,056 | 48 | 25,722 | 4 h |
+| 2,000 | 1,441 | 1,056 | 48 | 62,172 | 4 h |
 
 The all-HOT ceiling in the same run is 3,900 calls a day with a peak of 168 in an hour. The 2 × 40 consumers drain every hour in under two minutes. D1 rows written do not change, because unchanged reads write only their usual bookkeeping and a drop writes one `price_alert_drops` row.
 
