@@ -162,6 +162,12 @@ export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean):
     <div id="app" hidden>
       <p class="actions"><button class="button secondary" type="button" id="signout">Forget key in this tab</button></p>
       <p id="status" role="status" aria-live="polite"></p>
+      <section id="first-price" aria-labelledby="first-price-title" hidden>
+        <h2 id="first-price-title">Check your first price</h2>
+        <p>Use your API key to fetch one US Steam price. This uses one request from your monthly quota.</p>
+        <button class="button" type="button" id="check-price">Check a Steam price</button>
+        <p id="price-result" role="status"></p>
+      </section>
       <section aria-labelledby="account-title">
         <h2 id="account-title">Account</h2>
         <dl id="account"></dl>

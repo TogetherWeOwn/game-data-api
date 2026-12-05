@@ -5,7 +5,7 @@
  */
 
 export type PlanId = "free" | "starter" | "pro" | "business" | "internal";
-export type Entitlement = "display" | "bulk_exports" | "historical_lows" | "age_ratings";
+export type Entitlement = "display" | "bulk_exports" | "historical_lows" | "regional_availability" | "age_ratings";
 
 export interface Plan {
   id: PlanId;
@@ -23,11 +23,11 @@ export interface Plan {
 
 export const PLANS: Readonly<Record<PlanId, Plan>> = {
   free: { id: "free", name: "Free", requestsPerMinute: 60, monthlyQuota: 10_000, purchasable: false, priceHistoryDays: 7, entitlements: [] },
-  starter: { id: "starter", name: "Starter", requestsPerMinute: 300, monthlyQuota: 250_000, purchasable: true, priceHistoryDays: 90, entitlements: ["historical_lows", "age_ratings"] },
-  pro: { id: "pro", name: "Pro", requestsPerMinute: 1_200, monthlyQuota: 2_000_000, purchasable: true, priceHistoryDays: 365, entitlements: ["bulk_exports", "historical_lows", "age_ratings"] },
-  business: { id: "business", name: "Business", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: true, priceHistoryDays: null, entitlements: ["bulk_exports", "historical_lows", "age_ratings"] },
+  starter: { id: "starter", name: "Starter", requestsPerMinute: 300, monthlyQuota: 250_000, purchasable: true, priceHistoryDays: 90, entitlements: ["historical_lows", "regional_availability", "age_ratings"] },
+  pro: { id: "pro", name: "Pro", requestsPerMinute: 1_200, monthlyQuota: 2_000_000, purchasable: true, priceHistoryDays: 365, entitlements: ["bulk_exports", "historical_lows", "regional_availability", "age_ratings"] },
+  business: { id: "business", name: "Business", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: true, priceHistoryDays: null, entitlements: ["bulk_exports", "historical_lows", "regional_availability", "age_ratings"] },
   // TWO web's own account. Metered like any client.
-  internal: { id: "internal", name: "Internal", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: false, priceHistoryDays: null, entitlements: ["display", "historical_lows", "age_ratings"] },
+  internal: { id: "internal", name: "Internal", requestsPerMinute: 3_000, monthlyQuota: 10_000_000, purchasable: false, priceHistoryDays: null, entitlements: ["display", "historical_lows", "regional_availability", "age_ratings"] },
 };
 
 export function publicPlans() {
@@ -40,6 +40,7 @@ export function publicPlans() {
     bulkExports: plan.entitlements.includes("bulk_exports"),
     priceHistoryDays: plan.priceHistoryDays,
     historicalLows: plan.entitlements.includes("historical_lows"),
+    regionalAvailability: plan.entitlements.includes("regional_availability"),
     ageRatings: plan.entitlements.includes("age_ratings"),
   }));
 }

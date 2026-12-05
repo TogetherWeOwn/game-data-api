@@ -189,6 +189,23 @@ const examples: Record<string, Example> = {
       ["invalid_provider", "Unknown store ID provider"], ["invalid_external_id", "Invalid external ID for this provider"],
       badJson, ["body_too_large", `Request bodies are limited to ${MAX_MAPPING_BATCH_BYTES} bytes`]],
   },
+  "GET /v1/games/{id}/platforms": {
+    operationId: "getGamePlatforms", params: { id }, errors: [badGame, noGame],
+    response: { data: { game_id: id, platforms: [{
+      product: { store: "steam", namespace: "app", id: "1091500" },
+      platform: "windows", source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/" },
+    }] } },
+  },
+  "GET /v1/games/{id}/availability": {
+    operationId: "getGameAvailability", params: { id, store: "steam", market: "us", platform: "windows" },
+    errors: [badGame, noGame, ["entitlement_required", "This route needs the 'regional_availability' entitlement on your plan", "/docs#data"]],
+    response: { data: { game_id: id, coverage: "observed", store: "steam", market: "us", platform: "windows", availability: [{
+      product: { store: "steam", namespace: "app", id: "1091500" }, market: "us", platform: "windows",
+      status: "available", checked_at: "2026-12-04T23:19:00.000Z",
+      source: { name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" },
+      release: { date: "2020-12-09", source: { kind: "store", name: "Steam", url: "https://store.steampowered.com/app/1091500/?cc=us" } },
+    }] } },
+  },
   "GET /v1/games/{id}/prices": { operationId: "getGamePrices", params: { id, region }, response: { data: { ...gamePrices, region } }, errors: [badGame, noGame] },
   "GET /v1/games/{id}/prices/lows": {
     operationId: "getGameHistoricalLows", params: { id, region },
