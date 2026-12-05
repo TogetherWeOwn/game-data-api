@@ -51,6 +51,13 @@ describe("GET /v1/health", () => {
         igdb: { status: "disabled: no credentials" },
       },
       igdbDump: { status: "disabled: no credentials" },
+      subscriptions: {
+        "game-pass": { status: "pending", last_verified: null },
+        "ea-play": { status: "pending", last_verified: null },
+        "ubisoft-plus": { status: "pending", last_verified: null },
+        "ps-plus": { status: "pending", last_verified: null },
+        "apple-arcade": { status: "pending", last_verified: null },
+      },
       // Billing is on in tests; no Stripe event has verified the webhook secret here.
       billing: { mode: "test", deploy: "local", webhook: "unverified" },
     });
@@ -183,11 +190,11 @@ describe("GET /v1/health", () => {
     const db = {
       prepare: (sql: string) => {
         expect(sql).not.toContain("price_check");
-        return {};
+        return env.DB.prepare(sql);
       },
-      batch: async () => {
+      batch: async (statements: D1PreparedStatement[]) => {
         batches += 1;
-        return [{ results: [] }, { results: [] }];
+        return statements.map(() => ({ results: [] }));
       },
     } as unknown as D1Database;
     const t = 1_000_000_000_000;
@@ -201,11 +208,11 @@ describe("GET /v1/health", () => {
   it("never reuses a failed or in-flight read: overlapping misses each read, a failure is not cached", async () => {
     let calls = 0;
     const db = {
-      prepare: () => ({}),
-      batch: async () => {
+      prepare: (sql: string) => env.DB.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
         calls += 1;
         if (calls === 1) throw new Error("D1 down");
-        return [{ results: [] }, { results: [] }];
+        return statements.map(() => ({ results: [] }));
       },
     } as unknown as D1Database;
     const t = 2_000_000_000_000;

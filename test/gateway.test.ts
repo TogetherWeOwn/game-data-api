@@ -1,6 +1,7 @@
 import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { HttpError } from "../src/http";
 import worker, { router } from "../src/index";
 import { formatKey, issueKey, parseKey } from "../src/keys";
 import type { AccountLimiter } from "../src/limiter";
@@ -561,14 +562,30 @@ describe("rate limits and quotas", () => {
     expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
   });
 
-  it("fails closed with 503 when the limiter is unreachable", async () => {
+  it.each([
+    ["limiter_unavailable", new Error("down")],
+    ["limiter_contention", new HttpError(503, "limiter_contention", "Too many concurrent requests for this key; retry shortly", { "Retry-After": "1" })],
+  ])("fails closed with 503 and %s when admission fails", async (code, error) => {
+    const account = await createAccount();
+    const broken = {
+      ...env,
+      LIMITER: { idFromName: () => ({}), get: () => ({ acquire: () => Promise.reject(error) }) } as unknown as typeof env.LIMITER,
+    };
+    const request = new Request(`${BASE}${DATA_PATH}`, { headers: { Authorization: `Bearer ${account.key}` } });
+    const response = await worker.fetch(request, broken, createExecutionContext());
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("1");
+    expect(await errorCode(response)).toBe(code);
+  });
+
+  it("fails closed with 503 when the management limiter is unreachable", async () => {
     const account = await createAccount();
     const unavailable = () => Promise.reject(new Error("down"));
     const broken = {
       ...env,
-      LIMITER: { idFromName: () => ({}), get: () => ({ acquire: unavailable, usage: unavailable }) } as unknown as typeof env.LIMITER,
+      LIMITER: { idFromName: () => ({}), get: () => ({ usage: unavailable }) } as unknown as typeof env.LIMITER,
     };
-    for (const [path, method] of [[DATA_PATH, "GET"], ["/v1/account", "GET"], ["/v1/keys", "POST"]]) {
+    for (const [path, method] of [["/v1/account", "GET"], ["/v1/keys", "POST"]]) {
       const request = new Request(`${BASE}${path}`, { method, headers: { Authorization: `Bearer ${account.key}` } });
       const response = await worker.fetch(request, broken, createExecutionContext());
       expect(response.status).toBe(503);

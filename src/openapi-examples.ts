@@ -1,7 +1,9 @@
-import { API_ERRORS, apiErrorDoc, type ApiErrorCode } from "./api-errors";
+import { API_ERRORS, apiErrorDoc, HISTORICAL_LOWS_DENIAL, type ApiErrorCode } from "./api-errors";
 import { PRICE_ALERT_LIMITS } from "./alerts/limits";
+import { MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS } from "./catalog/model";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
+import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
@@ -19,9 +21,14 @@ const provenance = { store, storeUrl, route: "store_api", fetchStep: "direct", f
 const low = { finalMinor: price.finalMinor, since: at, sinceExact: true };
 const lowStore = { ...product, storeName: "Steam", storeUrl };
 const historicalLow = { ...lowStore, finalMinor: price.finalMinor, observedAt: at };
-const historicalCurrency = { currency: "USD", exponent: 2, allTime: historicalLow, days90: historicalLow };
+const historicalCurrency = {
+  currency: "USD", exponent: 2, allTime: { ...historicalLow, finalMinor: 2999, observedAt: "2025-11-28T12:00:00.000Z" }, days90: historicalLow,
+};
 const historicalStore = { ...lowStore, ...historicalCurrency, saleEvent: null };
-const paidLows: ErrorExample = ["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"];
+const winterSaleWithoutLow = {
+  id: "steam-winter-2026", startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", low: null,
+};
+const paidLows: ErrorExample = ["entitlement_required", HISTORICAL_LOWS_DENIAL.message, HISTORICAL_LOWS_DENIAL.help];
 const unknownSale: ErrorExample = ["sale_event_not_found", "No started sale event matches that ID"];
 const priceAge = { fetched_at: at, checked_ago_seconds: 900 };
 const current = { status: "priced", price, changedAt: at, checkedAt: at, ...priceAge };
@@ -29,6 +36,8 @@ const offer = { region, ...current, lows: { currency: "USD", trackedSince: at, a
 const storeOffer = { ...product, storeName: "Steam", storeUrl, ...offer };
 const retail = { ...product, prices: [offer] };
 const game = { data: { id, slug: "elden-ring", external_ids: { steam: [productId] }, igdb_url } };
+const mappingHit = { provider: store, external_id: productId };
+const mappingMiss = { provider: "gog", external_id: "9999999999" };
 const gamePrices = {
   id, igdb_url, offers: [storeOffer], summary: [{
     region, currency: "USD", exponent: 2,
@@ -96,6 +105,21 @@ const examples: Record<string, Example> = {
     endpoints: [{ method: "GET", path: "/v1/health", uptime_pct: 100, p95_latency_ms: 42 }],
     stores: [{ store, active: true, last_success_at: at, canary: "passing", canary_checked_at: at }] } },
   "GET /v1/plans": { operationId: "listPlans", response: { data: Object.values(PLANS).filter(({ id }) => id !== "internal").map(({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, entitlements }) => ({ id, name, requestsPerMinute, monthlyQuota, purchasable, priceHistoryDays, bulkExports: entitlements.includes("bulk_exports"), historicalLows: entitlements.includes("historical_lows") })) } },
+  [`GET ${SALE_CALENDAR_PATH}`]: {
+    operationId: "listSaleCalendar", params: { region, store }, response: {
+      data: [{
+        id: "steam-winter-2026", name: "Steam Winter Sale 2026", store, storeName: "Steam", region: null,
+        startsAt: "2026-12-17T18:00:00.000Z", endsAt: "2027-01-04T18:00:00.000Z", state: "upcoming",
+        source: { name: "Steamworks", url: "https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale" },
+      }],
+      truncated: false,
+    },
+    errors: [["entitlement_required", "This route needs the 'historical_lows' entitlement on your plan", "/docs#data"],
+      ["region_required", "The sale calendar needs a region"],
+      ["invalid_region", "region is not priced by any store"],
+      ["invalid_request", "from and to must be UTC dates in YYYY-MM-DD format"],
+      ["sale_calendar_unavailable", "The sale calendar is temporarily unavailable"]],
+  },
   "GET /v1/exports/{dataset}": {
     operationId: "getBulkExport", params: { dataset: "prices" },
     response: {
@@ -137,6 +161,14 @@ const examples: Record<string, Example> = {
     operationId: "getGameByExternalId", params: { provider: store, externalId: productId }, response: game,
     errors: [["invalid_provider", "Unknown external ID provider"], ["invalid_external_id", "Invalid external ID for this provider"], noGame],
   },
+  "POST /v1/games/mappings": {
+    operationId: "batchGameMappings", body: { ids: [mappingHit, mappingMiss] },
+    response: { items: [{ ...mappingHit, mapping: game.data }, { ...mappingMiss, mapping: null, error: "game_not_found" }] },
+    errors: [["invalid_request", "ids must be a non-empty array of store identifiers"],
+      ["too_many_ids", `ids accepts at most ${MAX_MAPPING_BATCH_IDS} store identifiers`],
+      ["invalid_provider", "Unknown store ID provider"], ["invalid_external_id", "Invalid external ID for this provider"],
+      badJson, ["body_too_large", `Request bodies are limited to ${MAX_MAPPING_BATCH_BYTES} bytes`]],
+  },
   "GET /v1/games/{id}/prices": { operationId: "getGamePrices", params: { id, region }, response: { data: { ...gamePrices, region } }, errors: [badGame, noGame] },
   "GET /v1/games/{id}/prices/lows": {
     operationId: "getGameHistoricalLows", params: { id, region },
@@ -172,10 +204,22 @@ const examples: Record<string, Example> = {
     errors: [["region_required", "listing needs a region"], ["unknown_store", "Unknown store example"]],
   },
   "GET /v1/prices/{store}/{productId}": { operationId: "getPrice", params: { ...product, region }, response: retail, errors: [["invalid_product_id", "Invalid steam product id"], ["not_tracked", "No steam prices are tracked for 123"]] },
-  "GET /v1/prices/{store}/{productId}/history": { operationId: "getPriceHistory", params: { ...product, region, limit: 1 }, response: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }], next: Date.parse(at) }, errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]] },
+  "GET /v1/prices/{store}/{productId}/history": {
+    operationId: "getPriceHistory", params: { ...product, region, limit: 1 },
+    response: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: current.status, price, provenance }], next: Date.parse(at) },
+    additionalResponses: {
+      noChangesInWindow: { ...product, region, changes: [], next: null },
+      unavailable: { ...product, region, changes: [{ observedAt: at, ...priceAge, status: "unavailable", price: null, provenance }], next: null },
+    },
+    errors: [["region_required", "history needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"]],
+  },
   "GET /v1/prices/{store}/{productId}/lows": {
     operationId: "getProductHistoricalLows", params: { ...product, region },
     response: { ...product, region, currencies: [historicalStore] },
+    additionalResponses: {
+      noObservedSaleLow: { ...product, region, currencies: [{ ...historicalStore, saleEvent: winterSaleWithoutLow }] },
+      noPricedObservations: { ...product, region, currencies: [] },
+    },
     errors: [["region_required", "lows needs a region"], ["not_tracked", "No steam prices are tracked for 123 in us"], paidLows, unknownSale],
   },
 };

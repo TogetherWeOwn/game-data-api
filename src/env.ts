@@ -19,6 +19,8 @@ export interface WorkerEnv {
   DATA: R2Bucket;
   REFRESH_QUEUE: Queue;
   PRICE_ALERT_QUEUE?: Queue;
+  /** Enables management and dispatch after the paid-news release gate. */
+  NEWS_WEBHOOKS?: "on";
   METERING: AnalyticsEngineDataset;
   LIMITER: DurableObjectNamespace<AccountLimiter>;
   /** Workers rate limit on D1 lookups of uncached key ids, per client IP. */
@@ -34,6 +36,8 @@ export interface WorkerEnv {
   DEPLOY_ID?: string;
   /** "on" only when the deploy carries Stripe secrets; anything else closes new Checkout. */
   BILLING?: string;
+  /** Enables Starter+ sale calendar responses. */
+  SALE_CALENDAR?: "on" | "off";
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";
   /** Analytics Engine dataset bound to METERING, for SQL readback. */
