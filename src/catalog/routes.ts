@@ -6,6 +6,7 @@ import { cachedRead } from "../read-cache";
 import { requireEntitlement, type Route, type RouteContext } from "../routes";
 import { igdbAttribution, igdbGameUrl } from "./attribution";
 import { externalKey, isProvider, MAX_MAPPING_BATCH_BYTES, MAX_MAPPING_BATCH_IDS, normalizeExternalId, searchName } from "./model";
+import { getProductRelationships } from "./relationships";
 import { getGame, getGamesByExternalIds, readGameMetadata, searchGames, type CatalogGame, type Selector } from "./repository";
 
 const storeAttribution = {
@@ -176,6 +177,17 @@ export const catalogRoutes: Route[] = [
       if (!external_id) throw new HttpError(400, "invalid_external_id", "Invalid external ID for this provider");
       if (provider === "igdb") requireEntitlement(c, "display");
       return lookup(c, { provider, external_id });
+    },
+  },
+  {
+    method: "GET", pattern: "/v1/games/:id/relationships", auth: "key", replicaRead: true,
+    entitlement: "product_relationships",
+    handler: async (c) => {
+      const id = c.params.id.toLowerCase();
+      if (!isGameId(id)) throw new HttpError(400, "invalid_game_id", "id must be a catalog game ID");
+      const data = await getProductRelationships(c.db, id);
+      if (!data) throw new HttpError(404, "game_not_found", "Game not found");
+      return json({ data });
     },
   },
 ];

@@ -56,14 +56,20 @@ const SITE_HEADERS: Record<string, string> = {
 const BEACON_SCRIPT = "https://static.cloudflareinsights.com/beacon.min.js";
 const BEACON_ORIGIN = "https://cloudflareinsights.com";
 
-/** Covers all site documents, including portal POST results and error pages. */
-export function observePage(response: Response, requestId: string, token: string | undefined, publicStatus: boolean): Response {
+/** Adds response-specific metadata to site documents, including portal results and errors. */
+export function decoratePage(response: Response, requestId: string, token: string | undefined, publicStatus: boolean, canonical?: string): Response {
   if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) return response;
   const beacon = token && /^[0-9a-f]{32}$/i.test(token);
   const error = response.status >= 400;
-  if (!beacon && !error) return response;
+  if (!beacon && !error && !canonical) return response;
 
   const rewriter = new HTMLRewriter();
+  if (canonical) {
+    const link = html`<link rel="canonical" href="${canonical}">`;
+    rewriter.on("head", {
+      element(head) { head.append(link.value, { html: true }); },
+    });
+  }
   if (beacon) {
     const policy = SITE_HEADERS["Content-Security-Policy"]
       .replace("script-src 'self'", `script-src 'self' ${BEACON_SCRIPT}`)
