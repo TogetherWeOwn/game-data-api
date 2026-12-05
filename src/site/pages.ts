@@ -161,7 +161,7 @@ export function landingPage(origin: string, options: PricingOptions): Response {
 
     <h2 id="pricing">Pricing</h2>
     ${planCards(options)}
-    <p class="muted">Every request counts once against your key's per-minute limit and your account's monthly quota. Check both at any time with <code>GET /v1/usage</code>, which is free.</p>`,
+    <p class="muted">Data requests count against your key's per-minute limit and your account's monthly quota. Check both with <code>GET /v1/usage</code>, which is free and uses the separate account management limit.</p>`,
   );
 }
 
@@ -178,8 +178,8 @@ export function pricingPage(options: PricingOptions, billingAvailable = false, u
     <h2>Questions</h2>
     <p><strong>Is the free plan enough to evaluate?</strong> Yes. Try prices, price history, ranks and store ID lookups with ${number.format(PLANS.free.monthlyQuota)} requests a month and no card.</p>
     <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
-    <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code> and starting a checkout, so you can always check usage and upgrade.</p>
-    <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>, and over the monthly quota it is <code>quota_exceeded</code>. Starting at 80% of monthly quota, Free and Starter responses include <code>X-Quota-Upgrade</code>. For those plans, the <code>quota_exceeded</code> error links to pricing for the next plan. Requests over a limit are refused and incur no charge.</p>
+    <p><strong>What counts as a request?</strong> Data calls count toward the monthly quota and per-key rate limit. Account, usage, key management and checkout calls are free and share a separate limit of 120 requests per minute per account.</p>
+    <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>, and over the monthly quota it is <code>quota_exceeded</code>. Starting at 80% of monthly quota, Free and Starter data responses include <code>X-Quota-Upgrade</code>. For those plans, the <code>quota_exceeded</code> error links to pricing for the next plan. Requests over a limit are refused and incur no charge.</p>
     <p id="upgrade-from-free"><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
     <p><strong>How do I manage my subscription?</strong> ${billingAvailable
       ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. If a Starter-to-Pro upgrade is available for your account, the dashboard offers it when you reach 80% of your monthly quota. <a href="/contact">Contact us</a> for other plan changes or help with billing.`
@@ -250,7 +250,7 @@ export function privacyPage(): Response {
       <li><strong>Email address</strong>: to send sign-in links and service, security and billing notices. We do not send marketing email. Kept while your account exists.</li>
       <li><strong>Account and keys</strong>: plan, status, limits, key names and the last 4 characters of each key. Keys are stored only as a one-way hash; we cannot show a key again. Kept while your account exists.</li>
       <li><strong>Sign-in links</strong>: the address, and one-way hashes of the link, of a random browser ID and (keyed, so they can't be reversed from a database copy) of your IP address and its network, used to cap sign-ups per network. Links expire after 30 minutes; records are deleted from our database by the first hourly cleanup after they are 2 days old (database backups keep them up to 30 days longer).</li>
-      <li><strong>Usage counters</strong>: requests per key in the current minute, per account in the current month, and per account per minute for usage and checkout requests, to enforce your plan's limits and prevent abuse. They reset each minute and each month.</li>
+      <li><strong>Usage counters</strong>: data requests per key in the current minute, data requests per account in the current month, and management requests per account per minute, to enforce your plan's limits and prevent abuse. They reset each minute and each month.</li>
       <li><strong>Usage records</strong> for each request made with an API key: account and key ID, time, method, route, result and HTTP status, request ID, our gateway's processing time, whether it counted toward your quota, and the Cloudflare location that served it, to show your usage and detect abuse. Kept up to 3 months.</li>
       <li><strong>Signup analytics</strong>: your account records the signup day and whether you made a successful data request or started a paid plan, so we can measure and improve sign-up. These details are kept while your account exists. We also keep an anonymous daily count of signup attempts.</li>
       <li><strong>IP address</strong>: used to rate-limit sign-up and requests. We do not store the address itself in our database, only the keyed hashes on sign-in link records described above; Cloudflare's logs, including our Worker request logs, may hold it for up to 7 days.</li>

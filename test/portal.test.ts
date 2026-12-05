@@ -592,6 +592,8 @@ describe("signup pages", () => {
     expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
     expect(body).toContain('data-checkout="business"');
     expect(body).toContain('<p id="limit-upgrade" class="notice" hidden>');
+    expect(body).toContain("at zero data quota");
+    expect(body).toContain("120 requests per minute across all keys");
     expect(body).toContain('<input id="key" type="password"');
     expect(body).not.toMatch(/name="key"/);
     expect(body).toContain('id="key-submit" disabled');
@@ -605,11 +607,12 @@ describe("signup pages", () => {
     expect(source).toContain("sessionStorage");
     expect(source).toContain("generation++");
     expect(source).not.toContain("innerHTML");
+    // The plan-switch prompt needs the machine-readable checkout_pending error.
+    expect(source).toContain("error.code = data.error && data.error.code;");
     // A rejected key shows its request ID and the API's deployment-specific recovery advice.
     expect(source).toContain('error.requestId = response.headers.get("X-Request-Id");');
     expect(source).toContain("const message = withRequestId(error.message, error.requestId);");
     expect(source).toContain('alert(message + (error.help ? "\\n" + error.help : ""));');
-    expect(source).toContain("const FREE_QUOTA = 10000;");
   });
 });
 
@@ -619,6 +622,7 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
   { key, hasOpener = false, issuedKey }: { key?: string; hasOpener?: boolean; issuedKey?: string } = {}) {
   class Element {
     dataset: Record<string, string> = {};
+    href = "";
     hidden = false;
     disabled = false;
     textContent = "";
@@ -683,33 +687,65 @@ describe("dashboard first price", () => {
     }
     const baseline = await firstCalls();
     const requests: string[] = [];
-    const remaining = new Map<string, number>();
+    let before: number | undefined;
+    let after: number | undefined;
     const tab = dashboardTab(await readScript(), async (path, init) => {
       requests.push(path);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + key);
       const response = await call(path, { method: init?.method, headers: init?.headers, body: init?.body });
       const quota = response.headers.get("X-Quota-Remaining");
-      if (quota !== null) remaining.set(path, Number(quota));
+      if (path === pricePath) {
+        expect(quota).not.toBeNull();
+        after = Number(quota);
+      } else {
+        expect(quota).toBeNull();
+      }
+      if (path === "/v1/usage") {
+        const { quota: usage } = await response.clone().json<{ quota: { remaining: number } }>();
+        before = usage.remaining;
+      }
       return response;
     }, { key: key! });
-    await expect.poll(() => ({ metered: remaining.size, status: tab.get("status").textContent }))
-      .toEqual({ metered: 2, status: "" });
+    await expect.poll(() => tab.get("keys").children.length).toBe(1);
+    expect(tab.get("status").textContent).toBe("");
     expect(tab.get("first-price").hidden).toBe(false);
     expect(requests).toEqual(["/v1/usage", "/v1/account", "/v1/keys"]);
     expect(await firstCalls()).toBe(baseline);
-    const before = Math.min(...remaining.values());
+    expect(before).toBeGreaterThan(0);
 
     const check = tab.click("check-price");
     await tab.click("check-price");
     await check;
     expect(requests.slice(3)).toEqual([pricePath]);
-    expect(remaining.get(pricePath)).toBe(before - 1);
+    expect(after).toBe(before! - 1);
     expect(tab.get("price-result").textContent).toMatch(/Steam US product 10 costs USD\s9\.99\. Last checked /);
     await expect.poll(firstCalls).toBe(baseline + 1);
 
     await tab.click("check-price");
-    expect(remaining.get(pricePath)).toBe(before - 2);
+    expect(after).toBe(before! - 2);
     expect(await firstCalls()).toBe(baseline + 1);
+  });
+
+  it("shows the Starter upgrade and keeps key controls available at zero data quota", async () => {
+    const { key } = await createAccount(env.DB, "test", {
+      name: "Quota dashboard", email: uniqueEmail(), plan: "free", rpmOverride: null, quotaOverride: 1,
+    });
+    const data = await call(pricePath, { headers: { Authorization: "Bearer " + key.plaintext } });
+    expect(data.status).toBe(200);
+    expect(data.headers.get("X-Quota-Remaining")).toBe("0");
+
+    const tab = dashboardTab(await readScript(), call, { key: key.plaintext });
+    await expect.poll(() => tab.get("keys").children.length).toBe(1);
+    expect(tab.get("status").textContent).toBe("");
+    expect(tab.get("limit-upgrade").hidden).toBe(false);
+    expect(tab.get("limit-upgrade-message").textContent).toBe("You've reached this month's request quota.");
+    expect(tab.get("limit-upgrade-link").textContent).toBe("See Starter pricing");
+    expect(tab.get("limit-upgrade-link").href).toBe(origin + "/pricing?upgrade=starter#plan-starter");
+    expect(tab.get("keys").children[0]).toMatchObject({
+      children: expect.arrayContaining([expect.objectContaining({
+        children: expect.arrayContaining([expect.objectContaining({ textContent: "Rotate" }), expect.objectContaining({ textContent: "Revoke" })]),
+      })]),
+    });
   });
 
   it.each([false, true])("uses only the current tab key and drops old completions (network error: %s)", async (networkError) => {

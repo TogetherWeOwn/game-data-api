@@ -1,13 +1,11 @@
+import { PLANS } from "../plans";
+
 /**
  * Dashboard script, served as /assets/dashboard.js (CSP: script-src 'self'). It calls the
  * public API with the customer's own key, kept in sessionStorage for this tab only. All
  * output goes through textContent; nothing is parsed as HTML.
  */
-import { PLANS } from "../plans";
-
 export const DASHBOARD_JS = `const STORE = "gda.key";
-// The free quota, to tell a free account from one whose upgrade hasn't reached the key cache yet.
-const FREE_QUOTA = ${PLANS.free.monthlyQuota};
 const PLAN_NAMES = ${JSON.stringify({ starter: PLANS.starter.name, pro: PLANS.pro.name })};
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("en-US");
@@ -84,8 +82,6 @@ function button(label, onClick) {
 }
 
 async function load() {
-  // Usage never spends quota; account and key reads do. Show usage and the upgrade offer
-  // even when the month's quota is used up.
   const usage = await api("GET", "/v1/usage");
   $("first-price").hidden = usage.plan !== "free";
   fill($("usage"), [
@@ -111,29 +107,13 @@ async function load() {
     choice.hidden = usage.plan === "starter" && choice.dataset.checkout === "starter";
   }
   const offer = $("upgrade-offer");
-  let details;
-  try {
-    details = await Promise.all([api("GET", "/v1/account"), api("GET", "/v1/keys")]);
-  } catch (error) {
-    if (error.status !== 429) throw error;
-    // A cached plan can lag the limiter immediately after a plan change.
-    const free = usage.plan === "free" && usage.quota.limit === FREE_QUOTA;
-    if (offer) offer.hidden = upgrade ? upgrade.action !== "checkout" : !free;
-    $("plan-manage").hidden = free;
-    const message = error.code === "quota_exceeded"
-      ? "This month's quota is used up, so keys can't be listed until it resets. " +
-          (free && offer ? "You can still upgrade." : "Contact us to raise it.")
-      : "This key hit its per-minute rate limit. Retry in a minute." + (free && offer ? " Upgrade for a higher per-key limit." : "");
-    say(withRequestId(message, error.requestId));
-    return;
-  }
-  const [{ account, keyId }, keys] = details;
+  const [{ account, keyId }, keys] = await Promise.all([api("GET", "/v1/account"), api("GET", "/v1/keys")]);
   fill($("account"), [
     ["Account ID", account.id],
     ["Email", account.email || "—"],
     ["Plan", account.plan.charAt(0).toUpperCase() + account.plan.slice(1)],
     ["Status", account.status],
-    ["Rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
+    ["Data rate limit", number.format(account.limits.requestsPerMinute) + " requests a minute per key"],
   ]);
   const canCheckout = !account.billing.subscriptionActive && (account.plan === "free" || upgrade?.action === "checkout");
   if (offer) offer.hidden = !canCheckout;
