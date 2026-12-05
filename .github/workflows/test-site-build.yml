@@ -17,7 +17,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.ref == 'main' &&
       contains(github.event.pull_request.labels.*.name, 'test-site') &&
-      (github.event.action != 'labeled' || github.event.label.name == 'test-site')
+      (github.event.action != 'labeled' || github.event.label.name == 'test-site' || github.event.label.name == 'proof:global-trends')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -32,6 +32,19 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Build in the PR cache scope without staging credentials
         run: bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
+      - name: Add synthetic Global trend data to the isolated bundle
+        if: contains(github.event.pull_request.labels.*.name, 'proof:global-trends')
+        run: |
+          node .github/scripts/test-site-global-trends.mjs seed \
+            "$RUNNER_TEMP/test-site-bundle/migrations/9999_test_site_global_trends.sql" \
+            "$RUNNER_TEMP/test-site-global-trend-keys.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: contains(github.event.pull_request.labels.*.name, 'proof:global-trends')
+        with:
+          name: test-site-global-trend-keys-pr${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/test-site-global-trend-keys.json
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-site-pr${{ github.event.pull_request.number }}

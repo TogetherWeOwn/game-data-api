@@ -23,6 +23,18 @@ const trend = {
     change_7d_pct: { type: "number" },
   },
 };
+const steamTrendDescription = "Starter, Pro and Business responses include `steam_trend` with the latest Steam sample time, sample count and trend direction. The sample count covers the 24 hours ending at that sample. The direction is null when fewer than three of the previous seven UTC days have samples.";
+const steamTrend = {
+  type: "object",
+  description: steamTrendDescription,
+  required: ["direction", "sample_count_24h", "observed_days_7d", "sampled_at"],
+  properties: {
+    direction: { enum: ["rising", "steady", "falling", null] },
+    sample_count_24h: { ...int, minimum: 0, maximum: 64, description: "Number of retained Steam observations in the 24-hour peak window ending at sampled_at." },
+    observed_days_7d: { ...int, minimum: 0, maximum: 7, description: "Days with at least one observation among the previous seven UTC dates. Missing days contribute no value to the baseline." },
+    sampled_at: { type: "string", format: "date-time", description: "Time of the latest successful Steam observation, which can differ from the blended snapshot time." },
+  },
+};
 const ranked = {
   type: "object",
   required: ["rank", "steam_appid", "game_id", "rank_change_1d", "rank_change_7d", "trend"],
@@ -31,9 +43,10 @@ const ranked = {
     steam_appid: int,
     game_id: { type: ["string", "null"], format: "uuid" },
     igdb_url: igdbUrlSchema,
-    rank_change_1d: { ...nullableInt, description: "Positions gained since yesterday's snapshot (top 2,000 only)." },
-    rank_change_7d: { ...nullableInt, description: "Positions gained since the snapshot 7 days ago (top 2,000 only)." },
+    rank_change_1d: { ...nullableInt, description: "Positions gained since yesterday's daily UTC snapshot. Null with no prior rank." },
+    rank_change_7d: { ...nullableInt, description: "Positions gained since the daily UTC snapshot seven days ago. Null with no prior rank." },
     trend,
+    steam_trend: steamTrend,
     display: {
       "x-internal": true,
       type: "object",
@@ -66,6 +79,11 @@ const blendEntry = {
     rank_change_7d: { ...nullableInt, description: "Positions gained since the snapshot 7 days earlier." },
     score_change_24h: nullableNumber,
     score_change_7d: nullableNumber,
+    steam_trend: {
+      ...steamTrend,
+      type: ["object", "null"],
+      description: `${steamTrendDescription} Null when the entry has no eligible Steam sample (no app, no positive peak, or the latest sample is over 26 hours old).`,
+    },
   },
 };
 const globalChartResponse = (trending: boolean) => ({
@@ -130,6 +148,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
           attribution: { type: "object" },
         },
       }, {
+        description: steamTrendDescription,
         parameters: [
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
           { name: "offset", in: "query", schema: { type: "integer", minimum: 0, maximum: 4_900, default: 0 } },
@@ -200,11 +219,12 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
           },
           attribution: { type: "object", properties: { igdb: { ...igdbAttributionRef, "x-internal": true, description: "Present for attributed IGDB popularity in the entitled display view." } } },
         },
-      }, { parameters: [pathParam("id"), view] }),
+      }, { description: steamTrendDescription, parameters: [pathParam("id"), view] }),
     },
     "/v1/charts/{chart}": { get: retiredChart },
     "/v1/charts/global-top": {
       get: beforeFirstSnapshot(keyOp("Our Global top list by blended score", globalChartResponse(false), {
+        description: steamTrendDescription,
         parameters: [
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
           { name: "offset", in: "query", schema: { type: "integer", minimum: 0, maximum: BLEND_SIZE - 1, default: 0 } },
@@ -215,6 +235,7 @@ export function globalOpenApiPaths(keyOp: KeyOperation, adminOp: AdminOperation)
       get: beforeFirstSnapshot(keyOp(
         "Rising games: the largest Global score gains over 24 h or 7 days. Until a snapshot from that far back exists (the first 24 h or 7 days after launch), this answers 200 with `compared_to: null` and no entries.",
         globalChartResponse(true), {
+        description: steamTrendDescription,
         parameters: [
           { name: "window", in: "query", schema: { type: "string", enum: ["24h", "7d"], default: "24h" } },
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },

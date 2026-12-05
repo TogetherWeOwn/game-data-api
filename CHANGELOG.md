@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Starter, Pro and Business responses include `steam_trend` on Steam ranks and blended Global entries. It reports trend direction, sample count, how many of the previous seven UTC days were observed, and when the latest Steam sample was collected. Rank movement is available alongside these fields.
+
 ## Release 7
 
 The official Steam chart list routes, `GET /v1/charts/steam-most-played` and `GET /v1/charts/steam-top-sellers`, now return HTTP 410 with the error code `chart_list_retired`.
