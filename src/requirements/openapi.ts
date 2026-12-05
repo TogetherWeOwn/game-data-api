@@ -1,4 +1,6 @@
-import { REQUIREMENTS_EDITIONS, REQUIREMENTS_TIERS } from "./model";
+import {
+  REQUIREMENTS_EDITIONS, REQUIREMENTS_PRODUCT_NAMESPACES, REQUIREMENTS_STOREFRONTS, REQUIREMENTS_TIERS,
+} from "./model";
 import { REQUIREMENTS_PATH } from "./route";
 
 const text = { type: "string", minLength: 1 };
@@ -34,6 +36,15 @@ const profile = object({
   edition: {
     ...fact({ type: "string", enum: REQUIREMENTS_EDITIONS }),
     description: "Edition covered by this publisher profile, when specified.",
+  },
+  product: {
+    ...fact(object({
+      store: { type: "string", const: "steam" },
+      namespace: { type: "string", enum: REQUIREMENTS_PRODUCT_NAMESPACES },
+      id: { type: "string", pattern: "^[1-9][0-9]{0,20}$" },
+    }, ["store", "namespace", "id"])),
+    description: "Store product this publisher profile applies to, when it applies to one purchase coordinate. " +
+      "Match the product and the edition together. A lookup by a Steam app ID does not select a bundle.",
   },
   game_version: {
     ...fact(text),
@@ -74,16 +85,37 @@ const profile = object({
     ...capacity,
     medium: { type: "string", enum: ["HDD", "SSD", "NVMe"] },
     direct_storage_compatible: { type: "boolean", const: true },
+    storefronts: {
+      type: "array", minItems: 1, uniqueItems: true,
+      items: { type: "string", enum: REQUIREMENTS_STOREFRONTS },
+      description: "Storefronts this threshold applies to, when the publisher states one per storefront.",
+    },
+    includes_all_voiceovers: { type: "boolean", const: true },
+    extra_install_space: {
+      type: "boolean", const: true,
+      description: "Download and installation need space beyond this amount. The amount varies with the files, the storefront and whether it is a first install or an update.",
+    },
   }, ["amount", "unit"])),
   target: {
-    ...fact(object({
-      preset: text,
-      resolution: text,
-      fps: positiveInteger,
-      fps_kind: { type: "string", enum: ["average", "expected"] },
-      frame_generation: { type: "string", const: "DLSS" },
-    }, ["preset", "resolution", "fps", "fps_kind"])),
-    description: "Publisher-stated preset, resolution and frame rate for this tier, including frame generation when stated.",
+    ...fact({
+      oneOf: [
+        object({
+          preset: text,
+          resolution: text,
+          fps: positiveInteger,
+          fps_kind: { type: "string", enum: ["average", "expected"] },
+          frame_generation: { type: "string", const: "DLSS" },
+        }, ["preset", "resolution", "fps", "fps_kind"]),
+        object({
+          fps: positiveInteger,
+          resolutions: {
+            type: "array", minItems: 1,
+            items: object({ width: positiveInteger, height: positiveInteger }, ["width", "height"]),
+          },
+        }, ["fps", "resolutions"]),
+      ],
+    }),
+    description: "Publisher-stated frame rate for this tier with either a preset and resolution, including frame generation when stated, or the pixel dimensions it lists.",
   },
 }, ["tier"]);
 
@@ -104,7 +136,7 @@ export function requirementsOpenApiPaths(keyOp: KeyOperation) {
       get: keyOp("Get publisher system requirements", systemRequirementsSchema, {
         description: "Requires Starter, Pro or Business. Looks up one game by its Steam app ID. " +
           "Each fact includes the publisher, source URL and UTC time checked. " +
-          "Edition and version facts, when present, apply to the whole profile. Missing fields have no published fact. " +
+          "Edition, product and version facts, when present, apply to the whole profile. Missing fields have no published fact. " +
           "An empty profiles array means the catalog covers this game but has no verified requirements available. " +
           "The publisher defines each tier and its targets. Refer to the source for the conditions that apply.",
         parameters: [{
