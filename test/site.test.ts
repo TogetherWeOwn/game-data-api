@@ -10,7 +10,6 @@ import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
 
 const origin = "https://game-data-api.test";
-const production = "https://game-data-api-production.5150.workers.dev";
 const realFetch = stripeHttp.fetch;
 // Pages read plan prices through stripeHttp; never reach the real Stripe from tests.
 beforeAll(() => {
@@ -23,7 +22,8 @@ afterAll(() => {
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
 describe("search discovery", () => {
-  const acquisition = ["/", "/docs", "/pricing", "/steam-winter-sale"];
+  const production = "https://game-data-api-production.5150.workers.dev";
+  const acquisition = ["/", "/docs", "/pricing", "/docs/coverage", "/docs/mcp", "/steam-winter-sale"];
   const fetchSite = (url: string, keyEnv: "live" | "test") =>
     worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined }, createExecutionContext());
 
@@ -138,6 +138,7 @@ describe("public site pages", () => {
   });
 
   it("sends Winter Sale evaluators to contact when signup is closed and lists the campaign only in the live sitemap", async () => {
+    const production = "https://game-data-api-production.5150.workers.dev";
     const liveEnv = { ...env, KEY_ENV: "live" as const, SIGNUP_DELIVERY: "response" as const };
     const closed = await worker.fetch(new Request(`${production}/steam-winter-sale`), liveEnv, createExecutionContext());
     expect(closed.headers.get("X-Robots-Tag")).toBeNull();
@@ -297,7 +298,7 @@ describe("public site pages", () => {
     expect(pricing).not.toContain('/signup?plan=');
     expect(pricing).toContain('<td>Contact us for pricing</td>'.repeat(3));
     expect(pricing).toContain('<a href="/contact">Contact us</a>; self-serve checkout is not open yet.');
-    expect(pricing).toContain("points to your next step: our contact page.");
+    expect(pricing).toContain("links to pricing for the next plan");
   });
 
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {

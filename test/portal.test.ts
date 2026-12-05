@@ -3,15 +3,18 @@ import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } fro
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createAccount, createKey, getAccount, MAX_ACTIVE_KEYS } from "../src/accounts";
-import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
+import { billingConfig, createBillingUpgradeSession, createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
+import { monthPeriod } from "../src/limiter";
 import { bucketCheckKey, bucketOf } from "../src/prices/engine";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
 import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, recoveryForm, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 import { admin } from "./helpers";
+import { quotaCheckout, trackQuotaUpgrade } from "../src/quota-upgrade";
+import { resolverFor, type BaseContext } from "../src/routes";
 
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
@@ -119,6 +122,65 @@ const bearer = (key: string) => ({ headers: { Authorization: `Bearer ${key}` } }
 const tokenRow = async (token: string) =>
   env.DB.prepare("SELECT used_at, redemption FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ used_at: number | null }>();
 
+const addNudge = (accountId: string, period: string, plan: "free" | "starter", threshold: 80 | 100) =>
+  env.DB.prepare("INSERT INTO quota_upgrade_funnel (account_id, period, plan, threshold) VALUES (?, ?, ?, ?)")
+    .bind(accountId, period, plan, threshold).run();
+
+async function quotaFunnel(plan: "free" | "starter", period: string) {
+  const response = await admin("/v1/admin/funnel");
+  expect(response.status).toBe(200);
+  const { quotaUpgrades } = await response.json<{ quotaUpgrades: {
+    period: string; plan: string; threshold: number; nudgesShown: number; checkoutStarted: number; paid: number;
+  }[] }>();
+  return quotaUpgrades.filter((row) => row.period === period && row.plan === plan)
+    .map(({ threshold, nudgesShown, checkoutStarted, paid }) => [threshold, nudgesShown, checkoutStarted, paid]);
+}
+
+function stripeEvent(type: string, object: object, overrides: Partial<WorkerEnv> = {}) {
+  const body = JSON.stringify({ id: `evt_${crypto.randomUUID()}`, livemode: false, created: Math.floor(Date.now() / 1000), type,
+    data: { object } });
+  return async () => call("/v1/billing/webhook", { method: "POST", body, headers: { "Stripe-Signature": await sign(body) } }, overrides);
+}
+
+function paidInvoice(customer: string, item: string, price: string, paid: boolean) {
+  return { id: "in_upgrade", customer, livemode: false, status: paid ? "paid" : "open",
+    amount_due: 2000, amount_paid: paid ? 2000 : 0, amount_remaining: paid ? 0 : 2000,
+    lines: { data: [{ amount: 2000, price: { id: price }, subscription_item: item }], has_more: false } };
+}
+
+describe("quota notification email", () => {
+  it("only sends to a verified mailbox, once per threshold across independent senders", async () => {
+    const verified = uniqueEmail();
+    const unverified = uniqueEmail();
+    const verifiedKey = (await redeem(await emailLink(verified))).key!;
+    const unverifiedKey = (await redeem(await requestLink(unverified))).key!;
+    const scope = { ...env, ...emailDelivery } as WorkerEnv;
+    for (const [email, key] of [[verified, verifiedKey], [unverified, unverifiedKey]]) {
+      const request = new Request(origin, bearer(key));
+      const principal = await resolverFor(scope).authenticate(request, scope.KEY_ENV);
+      const send = async (threshold: 80 | 100, period: string) => {
+        const ctx = createExecutionContext();
+        const c = { env: { ...scope, DB: new Proxy(scope.DB, {
+          get: (db, property) => {
+            const value = Reflect.get(db, property);
+            return typeof value === "function" ? value.bind(db) : value;
+          },
+        }) }, ctx } as BaseContext;
+        trackQuotaUpgrade(c, principal, period, { threshold, nextPlan: "starter", url: `${origin}/pricing?upgrade=starter` });
+        await waitOnExecutionContext(ctx);
+      };
+      await Promise.all([send(80, "2026-11"), send(80, "2026-11")]);
+      await Promise.all([send(100, "2026-11"), send(100, "2026-11")]);
+      await send(80, "2026-12");
+      const messages = sent.filter((message) => message.to === email && message.subject.includes("monthly quota"));
+      expect(messages.map((message) => message.subject)).toEqual(email === verified ? [
+        "Game Data API monthly quota at 80%", "Game Data API monthly quota at 100%", "Game Data API monthly quota at 80%",
+      ] : []);
+      expect(messages.every((message) => message.text.includes("/pricing?upgrade=starter"))).toBe(true);
+    }
+  });
+});
+
 describe("Stripe customer portal", () => {
   const path = "/dashboard/billing";
   const verify = `${path}/verify`;
@@ -132,20 +194,23 @@ describe("Stripe customer portal", () => {
     subscription_update: { enabled: false },
   };
 
-  async function subscriber() {
+  async function subscriber(plan: "free" | "starter" | "pro" = "pro") {
     const email = uniqueEmail();
     const issued = await redeem(await requestLink(email));
     const accountId = /Account <code>(acct_[a-z2-7]{16})/.exec(issued.body)![1];
     const customer = `cus_${accountId.slice(5)}`;
     const subscription = `sub_${accountId.slice(5)}`;
-    await env.DB.prepare("UPDATE accounts SET plan = 'pro', stripe_customer_id = ?, stripe_subscription_id = ? WHERE id = ?")
-      .bind(customer, subscription, accountId).run();
+    await env.DB.prepare("UPDATE accounts SET plan = ?, stripe_customer_id = ?, stripe_subscription_id = ? WHERE id = ?")
+      .bind(plan, customer, subscription, accountId).run();
     return { email, key: issued.key!, accountId, customer, subscription };
   }
 
-  async function billingLink(email: string) {
+  async function billingLink(email: string, upgrade = false) {
+    const overrides = upgrade ? upgradeEnv : portalEnv;
     const previous = sent.length;
-    const response = await call(path, post({ email }, await formSession(path, portalEnv)), portalEnv);
+    const fields: Record<string, string> = upgrade ? { email, upgrade: "pro" } : { email };
+    const formPath = upgrade ? `${path}?upgrade=pro` : path;
+    const response = await call(path, post(fields, await formSession(formPath, overrides)), overrides);
     expect(response.status).toBe(200);
     const browser = /__Host-gda_browser=[A-Za-z0-9_-]{43}/.exec(response.headers.get("Set-Cookie") ?? "")?.[0];
     const match = sent.length > previous && /\/dashboard\/billing\/verify#token=([^\s]+)/.exec(sent.at(-1)!.text);
@@ -274,6 +339,157 @@ describe("Stripe customer portal", () => {
     expect(await (await call("/pricing", undefined, portalEnv)).text()).toContain("choose Manage billing and verify your account email");
     expect(await (await call("/terms", undefined, portalEnv)).text()).toContain("You may cancel at any time by emailing");
   });
+
+  const upgradeConfiguration = "bpc_testupgrade";
+  const starterPrice = "price_starter";
+  const proPrice = "price_pro";
+  const upgradeEnv = {
+    ...portalEnv, STRIPE_UPGRADE_CONFIGURATION: upgradeConfiguration, STRIPE_PRICE_STARTER: starterPrice, STRIPE_PRICE_PRO: proPrice,
+  };
+  const upgrade = {
+    enabled: true,
+    default_allowed_updates: ["price"],
+    proration_behavior: "always_invoice",
+    products: [{ product: "prod_pro", prices: [proPrice] }],
+  };
+  const upgradeFeatures = {
+    ...features,
+    subscription_cancel: { enabled: false },
+    subscription_update: upgrade,
+  };
+  const item = "si_starter";
+
+  function upgradeStripe(
+    customer: string,
+    subscription: string,
+    overrides: { features?: object; configuration?: object; status?: string; price?: string; beforeOpen?: () => Promise<unknown> } = {},
+  ) {
+    const opened: Record<string, string>[] = [];
+    stripeHttp.fetch = (async (input, init) => {
+      if (String(input).endsWith(`/subscriptions/${subscription}`)) {
+        return Response.json({ customer, status: overrides.status ?? "active", livemode: false, items: {
+          data: [{ id: item, price: { id: overrides.price ?? starterPrice } }],
+        } });
+      }
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/configurations/${upgradeConfiguration}`)) {
+        expect(url.searchParams.getAll("expand[]")).toEqual(["features.subscription_update.products"]);
+        return Response.json({ ...stripeConfiguration, id: upgradeConfiguration, ...overrides.configuration,
+          features: { ...upgradeFeatures, ...overrides.features } });
+      }
+      expect(String(input)).toBe("https://api.stripe.com/v1/billing_portal/sessions");
+      opened.push(Object.fromEntries(init?.body as URLSearchParams));
+      await overrides.beforeOpen?.();
+      return Response.json({ customer, configuration: upgradeConfiguration, livemode: false, url: "https://billing.stripe.com/p/session" });
+    }) as typeof fetch;
+    return opened;
+  }
+
+  async function redeemBilling(credential: string, browser: string | undefined) {
+    const session = await formSession(verify, upgradeEnv);
+    return call(verify, post({ token: credential }, session, { Cookie: `${session.cookie}; ${browser}` }), upgradeEnv);
+  }
+
+  it("explains an unavailable upgrade or invalid address before requesting a billing link", async () => {
+    const previous = sent.length;
+    const regular = await formSession(path, portalEnv);
+    const unavailable = await call(path, post({ email: uniqueEmail(), upgrade: "pro" }, regular), portalEnv);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.text()).toContain("Online billing management is currently unavailable");
+    const upgradeForm = await formSession(`${path}?upgrade=pro`, upgradeEnv);
+    const invalid = await call(path, post({ email: "invalid", upgrade: "pro" }, upgradeForm), upgradeEnv);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain("Enter a valid email address");
+    expect(sent).toHaveLength(previous);
+  });
+
+  it("binds a Pro upgrade link to its purpose and browser, then counts a settled upgrade once", async () => {
+    const { email, accountId, customer, subscription } = await subscriber("starter");
+    const period = monthPeriod(Date.now());
+    const priorMonth = Date.parse(`${period}-01T00:00:00Z`) - 1;
+    const previousPeriod = monthPeriod(priorMonth);
+    await addNudge(accountId, previousPeriod, "starter", 80);
+    await quotaCheckout(env.DB, accountId, "starter", "pro", subscription, priorMonth).run();
+    await addNudge(accountId, period, "starter", 80);
+    await addNudge(accountId, period, "starter", 100);
+    const report = () => quotaFunnel("starter", period);
+    expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 0, 0]]);
+    const manage = await billingLink(email);
+    const link = await billingLink(email, true);
+    expect(link.token).toMatch(new RegExp(`^${accountId}\\.[A-Za-z0-9_-]{43}\\.pro$`));
+    const opened = upgradeStripe(customer, subscription);
+    expect((await redeemBilling(`${manage.token}.pro`, manage.browser)).status).toBe(400);
+    expect((await redeemBilling(link.token!.slice(0, -4), link.browser)).status).toBe(400);
+    expect((await redeemBilling(link.token!, "__Host-gda_browser=" + "a".repeat(43))).status).toBe(400);
+    expect(opened).toEqual([]);
+    const response = await redeemBilling(link.token!, link.browser);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Review your Pro upgrade");
+    expect(opened).toEqual([{
+      customer, configuration: upgradeConfiguration, return_url: `${origin}/dashboard`,
+      "flow_data[type]": "subscription_update_confirm",
+      "flow_data[subscription_update_confirm][subscription]": subscription,
+      "flow_data[subscription_update_confirm][items][0][id]": item,
+      "flow_data[subscription_update_confirm][items][0][price]": proPrice,
+    }]);
+    expect((await redeemBilling(link.token!, link.browser)).status).toBe(400);
+    expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 0]]);
+
+    let paid = false;
+    stripeHttp.fetch = (async (input) => String(input).endsWith("/invoices/in_upgrade")
+      ? Response.json(paidInvoice(customer, item, proPrice, paid))
+      : Response.json({ customer, status: "active", livemode: false, latest_invoice: "in_upgrade",
+        items: { data: [{ id: item, price: { id: proPrice } }] } })) as typeof fetch;
+    expect(await (await stripeEvent("customer.subscription.updated", { id: subscription }, upgradeEnv)()).json())
+      .toMatchObject({ received: true });
+    expect((await getAccount(env.DB, accountId))?.plan).toBe("starter");
+    expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 0]]);
+    paid = true;
+    const deliver = stripeEvent("invoice.paid", { subscription }, upgradeEnv);
+    expect(await (await deliver()).json()).toEqual({ received: true, applied: true });
+    expect((await getAccount(env.DB, accountId))?.plan).toBe("pro");
+    expect((await deliver()).status).toBe(200);
+    expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 1]]);
+    expect(await quotaFunnel("starter", previousPeriod)).toEqual([[80, 1, 1, 0]]);
+  });
+
+  it.each(["free", "pro"] as const)("does not send a Pro upgrade link to a %s subscriber", async (plan) => {
+    const { email } = await subscriber(plan);
+    expect((await billingLink(email, true)).token).toBeNull();
+  });
+
+  it("refuses a Pro upgrade link when the account plan changes during the Stripe request", async () => {
+    const { email, accountId, customer, subscription } = await subscriber("starter");
+    const link = await billingLink(email, true);
+    await addNudge(accountId, monthPeriod(Date.now()), "starter", 80);
+    upgradeStripe(customer, subscription, {
+      beforeOpen: () => env.DB.prepare("UPDATE accounts SET plan = 'pro' WHERE id = ?").bind(accountId).run(),
+    });
+    expect((await redeemBilling(link.token!, link.browser)).status).toBe(400);
+    expect(await env.DB.prepare("SELECT checkout_ref FROM quota_upgrade_funnel WHERE account_id = ?").bind(accountId).first())
+      .toEqual({ checkout_ref: null });
+  });
+
+  it.each([
+    ["cancellation", { features: { subscription_cancel: { enabled: true } } }, 503],
+    ["customer updates", { features: { customer_update: { enabled: true } } }, 503],
+    ["subscription pausing", { features: { subscription_pause: { enabled: true } } }, 503],
+    ["missing allowed products", { features: { subscription_update: { ...upgrade, products: undefined } } }, 503],
+    ["a second product", { features: { subscription_update: { ...upgrade, products: [...upgrade.products, ...upgrade.products] } } }, 503],
+    ["a second price", { features: { subscription_update: { ...upgrade, products: [{ prices: [proPrice, starterPrice] }] } } }, 503],
+    ["the wrong price", { features: { subscription_update: { ...upgrade, products: [{ prices: [starterPrice] }] } } }, 503],
+    ["quantity changes", { features: { subscription_update: { ...upgrade, default_allowed_updates: ["price", "quantity"] } } }, 503],
+    ["deferred proration", { features: { subscription_update: { ...upgrade, proration_behavior: "create_prorations" } } }, 503],
+    ["a separate login page", { configuration: { login_page: { enabled: true } } }, 503],
+    ["a live configuration", { configuration: { livemode: true } }, 503],
+    ["an inactive subscription", { status: "past_due" }, 409],
+    ["a non-Starter subscription", { price: proPrice }, 409],
+  ] as const)("keeps the upgrade portal closed for %s", async (_case, overrides, status) => {
+    const opened = upgradeStripe("cus_mock", "sub_mock", overrides);
+    await expect(createBillingUpgradeSession(billingConfig({ ...env, ...upgradeEnv }), "cus_mock", "sub_mock", `${origin}/dashboard`))
+      .rejects.toMatchObject({ status });
+    expect(opened).toEqual([]);
+  });
 });
 
 describe("signup pages", () => {
@@ -375,7 +591,7 @@ describe("signup pages", () => {
     const body = await page.text();
     expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
     expect(body).toContain('data-checkout="business"');
-    expect(body).toContain('<p id="limit-upgrade" hidden><a class="button" href="#upgrade">Upgrade for higher limits</a>');
+    expect(body).toContain('<p id="limit-upgrade" class="notice" hidden>');
     expect(body).toContain("at zero data quota");
     expect(body).toContain("120 requests per minute across all keys");
     expect(body).toContain('<input id="key" type="password"');
@@ -406,6 +622,7 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
   { key, hasOpener = false, issuedKey }: { key?: string; hasOpener?: boolean; issuedKey?: string } = {}) {
   class Element {
     dataset: Record<string, string> = {};
+    href = "";
     hidden = false;
     disabled = false;
     textContent = "";
@@ -470,36 +687,67 @@ describe("dashboard first price", () => {
     }
     const baseline = await firstCalls();
     const requests: string[] = [];
-    const remaining = new Map<string, number>();
+    let before: number | undefined;
+    let after: number | undefined;
     const tab = dashboardTab(await readScript(), async (path, init) => {
       requests.push(path);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + key);
       const response = await call(path, { method: init?.method, headers: init?.headers, body: init?.body });
       const quota = response.headers.get("X-Quota-Remaining");
-      if (quota !== null) remaining.set(path, Number(quota));
+      if (path === pricePath) {
+        expect(quota).not.toBeNull();
+        after = Number(quota);
+      } else {
+        expect(quota).toBeNull();
+      }
+      if (path === "/v1/usage") {
+        const { quota: usage } = await response.clone().json<{ quota: { remaining: number } }>();
+        before = usage.remaining;
+      }
       return response;
     }, { key: key! });
     await expect.poll(() => tab.get("keys").children.length).toBe(1);
     expect(tab.get("status").textContent).toBe("");
     expect(tab.get("first-price").hidden).toBe(false);
     expect(requests).toEqual(["/v1/usage", "/v1/account", "/v1/keys"]);
-    expect(remaining.size).toBe(0);
     expect(await firstCalls()).toBe(baseline);
-    const { quota } = await (await call("/v1/usage", bearer(key!))).json<{ quota: { used: number; remaining: number } }>();
-    expect(quota.used).toBe(0);
-    const before = quota.remaining;
+    expect(before).toBeGreaterThan(0);
 
     const check = tab.click("check-price");
     await tab.click("check-price");
     await check;
     expect(requests.slice(3)).toEqual([pricePath]);
-    expect(remaining.get(pricePath)).toBe(before - 1);
+    expect(after).toBe(before! - 1);
     expect(tab.get("price-result").textContent).toMatch(/Steam US product 10 costs USD\s9\.99\. Last checked /);
     await expect.poll(firstCalls).toBe(baseline + 1);
 
     await tab.click("check-price");
-    expect(remaining.get(pricePath)).toBe(before - 2);
+    expect(after).toBe(before! - 2);
     expect(await firstCalls()).toBe(baseline + 1);
+  });
+
+  it("shows the Starter upgrade and keeps key controls available at zero data quota", async () => {
+    const { key } = await createAccount(env.DB, "test", {
+      name: "Quota dashboard", email: uniqueEmail(), plan: "free", rpmOverride: null, quotaOverride: 1,
+    });
+    const data = await call(pricePath, { headers: { Authorization: "Bearer " + key.plaintext } });
+    expect(data.status).toBe(200);
+    expect(data.headers.get("X-Quota-Remaining")).toBe("0");
+
+    const tab = dashboardTab(await readScript(), (path, init) => call(path, {
+      method: init?.method, headers: init?.headers, body: init?.body,
+    }), { key: key.plaintext });
+    await expect.poll(() => ({ keys: tab.get("keys").children.length, status: tab.get("status").textContent }))
+      .toEqual({ keys: 1, status: "" });
+    expect(tab.get("limit-upgrade").hidden).toBe(false);
+    expect(tab.get("limit-upgrade-message").textContent).toBe("You've reached this month's request quota.");
+    expect(tab.get("limit-upgrade-link").textContent).toBe("See Starter pricing");
+    expect(tab.get("limit-upgrade-link").href).toBe(origin + "/pricing?upgrade=starter#plan-starter");
+    expect(tab.get("keys").children[0]).toMatchObject({
+      children: expect.arrayContaining([expect.objectContaining({
+        children: expect.arrayContaining([expect.objectContaining({ textContent: "Rotate" }), expect.objectContaining({ textContent: "Revoke" })]),
+      })]),
+    });
   });
 
   it.each([false, true])("uses only the current tab key and drops old completions (network error: %s)", async (networkError) => {
@@ -757,7 +1005,7 @@ describe("signup and sign-in", () => {
     const restored = await call("/v1/account", bearer(replacement));
     expect(restored.status).toBe(200);
     expect(await restored.json()).toMatchObject({ account: { id: account.id, plan: "pro" } });
-    expect(await getAccount(env.DB, account.id)).toEqual(account);
+    expect(await getAccount(env.DB, account.id)).toEqual({ ...account, quota_verified_email: email });
     const keys = await env.DB.prepare("SELECT id, status, rotated_to, expires_at FROM api_keys WHERE account_id = ?").bind(account.id).all();
     expect(keys.results).toHaveLength(MAX_ACTIVE_KEYS + 2);
     expect(keys.results.filter((key) => key.status === "revoked").map((key) => key.id)).toEqual([chosen.id]);
@@ -1089,6 +1337,63 @@ describe("test-mode purchase end to end", () => {
     const { data } = await result.json<{ data: Record<(typeof stages)[number], number>[] }>();
     return stages.map((stage) => data.reduce((sum, day) => sum + day[stage], 0));
   }
+
+  it.each([false, true])("counts the Free nudge when Checkout settles (deferred: %s)", async (deferred) => {
+    const issued = await redeem(await requestLink(uniqueEmail()));
+    const accountId = /Account <code>(acct_[a-z2-7]{16})/.exec(issued.body)![1];
+    const sessionId = `cs_test_quota${Number(deferred)}`;
+    const subscription = `sub_quota${Number(deferred)}`;
+    const customer = `cus_quota${Number(deferred)}`;
+    const item = "si_quota";
+    const period = monthPeriod(Date.now());
+    const baseline = await quotaFunnel("free", period);
+    await addNudge(accountId, period, "free", 80);
+    await addNudge(accountId, period, "free", 100);
+    let status = "active";
+    let stripeCustomer = customer;
+    stripeHttp.fetch = (async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1/customers") return Response.json({ id: customer, livemode: false });
+      if (path === "/v1/checkout/sessions") {
+        return Response.json({ id: sessionId, livemode: false, url: `https://checkout.stripe.com/c/pay/${sessionId}` });
+      }
+      if (path === "/v1/invoices/in_upgrade") return Response.json(paidInvoice(customer, item, "price_test_starter", true));
+      expect(path).toBe(`/v1/subscriptions/${subscription}`);
+      return Response.json({ customer: stripeCustomer, livemode: false, status, latest_invoice: "in_upgrade",
+        items: { data: [{ id: item, price: { id: "price_test_starter" } }] } });
+    }) as typeof fetch;
+    const checkout = await call("/v1/billing/checkout", {
+      ...bearer(issued.key!), method: "POST",
+      body: JSON.stringify({ plan: "starter", successUrl: `${origin}/dashboard`, cancelUrl: `${origin}/dashboard` }),
+    });
+    expect(checkout.status).toBe(201);
+    const report = async () => (await quotaFunnel("free", period)).map(([threshold, ...counts]) => {
+      const previous = baseline.find((row) => row[0] === threshold);
+      return [threshold, ...counts.map((count, i) => count - (previous?.[i + 1] ?? 0))];
+    });
+    expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 0]]);
+    const event = { id: sessionId, mode: "subscription", payment_status: "paid", customer, subscription };
+    const deliver = stripeEvent("checkout.session.completed", event);
+    stripeCustomer = "cus_other";
+    expect(await (await deliver()).json()).toMatchObject({ applied: false });
+    expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 0]]);
+    stripeCustomer = customer;
+    if (deferred) {
+      expect(await (await stripeEvent("checkout.session.completed", { ...event, payment_status: "unpaid" })()).json())
+        .toMatchObject({ applied: false });
+      status = "incomplete";
+      expect(await (await stripeEvent("checkout.session.async_payment_succeeded", event)()).json()).toMatchObject({ applied: true });
+      expect((await getAccount(env.DB, accountId))?.plan).toBe("free");
+      expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 0]]);
+      status = "active";
+      expect(await (await stripeEvent("invoice.paid", { subscription })()).json()).toMatchObject({ applied: true });
+    } else {
+      expect(await (await deliver()).json()).toMatchObject({ applied: true });
+      expect((await deliver()).status).toBe(200);
+    }
+    expect((await getAccount(env.DB, accountId))?.plan).toBe("starter");
+    expect(await report()).toEqual([[80, 1, 0, 0], [100, 1, 1, 1]]);
+  });
 
   it.each([true, false])("counts each signup milestone once (first call before payment: %s)", async (activateFirst) => {
     const baseline = await funnelCounts();

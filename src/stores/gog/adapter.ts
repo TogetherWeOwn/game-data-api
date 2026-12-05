@@ -1,6 +1,7 @@
 import { FetchFailure, type CanaryResult, type ListingAdapter, type PlanEntry, type Region } from "../../prices/types";
 import { GOG_SLUG, parseGogCatalogPage, parseGogPrices } from "./parse";
 import { GOG_PAGE_SIZE, GOG_PARTITIONS, GOG_REGIONS, gogFollowUpPages, gogListingPlan, gogPricesUrl, type GogPartition } from "./plan";
+import { GOG_HOT_CHECK_PREFIX } from "./pilot-window";
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
@@ -78,6 +79,7 @@ export const gogAdapter: ListingAdapter = {
   productUrl: (_productId, _region, slug) =>
     slug && GOG_SLUG.test(slug) ? `https://www.gog.com/en/game/${slug}` : "https://www.gog.com/en/games",
   sweepEveryMs: 6 * HOUR_MS,
+  detailKeyPrefix: GOG_HOT_CHECK_PREFIX,
   listingPlan: gogListingPlan,
   parseListing: (body, region, entry) => {
     const parsed = parseGogCatalogPage(body, region);

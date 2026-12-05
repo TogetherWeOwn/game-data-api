@@ -65,6 +65,8 @@ export interface WorkerEnv {
   STRIPE_WEBHOOK_SECRET?: string;
   /** Dedicated Stripe customer portal configuration in this deployment's mode. */
   STRIPE_PORTAL_CONFIGURATION?: string;
+  /** Separate Stripe portal configuration that offers only Starter to Pro. */
+  STRIPE_UPGRADE_CONFIGURATION?: string;
   /** Secrets: Stripe price ids per plan, in the key's mode. */
   STRIPE_PRICE_STARTER?: string;
   STRIPE_PRICE_PRO?: string;
@@ -84,6 +86,8 @@ export interface WorkerEnv {
   INGEST_TICKET_SECRET?: string;
   /** Battle.net collector runs only with the explicit opt-in and both ingest credentials. */
   BATTLENET_INGEST?: "on" | "off";
+  /** One explicitly selected non-sale UTC day (YYYY-MM-DD) for the GOG US pricing pilot. */
+  GOG_US_HOT_PILOT_DAY?: string;
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
   [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
 }

@@ -54,6 +54,7 @@ import {
   type BillingConfig,
   type StripeEvent,
 } from "./billing";
+import { billingUpgradeAvailable } from "./billing-portal";
 import { battleNetIngestEnabled, statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
@@ -69,6 +70,7 @@ import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
 import { SALE_CALENDAR_PATH, saleCalendar } from "./prices/sale-calendar";
+import { quotaCheckout, quotaLinkCheckout, quotaPaid, quotaUpgrade, trackQuotaUpgrade } from "./quota-upgrade";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
@@ -221,6 +223,18 @@ async function getUsage(c: RouteContext, snapshot: UsageSnapshot): Promise<Respo
     const since = new Date(`${snapshot.period}-01T00:00:00Z`);
     breakdown = { available: true, since: since.toISOString(), rows: await readUsage(analyticsConfig, principal.accountId, since) };
   }
+  const nudge = quotaUpgrade(principal, snapshot.accountRevision, snapshot.monthlyQuota, snapshot.quotaRemaining, c.url.origin);
+  let upgrade;
+  if (nudge) {
+    const account = await requireAccount(env.DB, principal.accountId);
+    if (account.plan === principal.plan && account.revision === principal.revision) {
+      const action = account.stripe_subscription_id
+        ? account.plan === "starter" && billingUpgradeAvailable(env) ? "subscription" : "contact"
+        : checkoutEnabled(billingConfig(env)) ? "checkout" : "contact";
+      upgrade = { ...nudge, action };
+      trackQuotaUpgrade(c, principal, snapshot.period, nudge);
+    }
+  }
   return json({
     accountId: principal.accountId,
     plan: principal.plan,
@@ -233,6 +247,7 @@ async function getUsage(c: RouteContext, snapshot: UsageSnapshot): Promise<Respo
       resetsAt: new Date(snapshot.quotaResetsAt).toISOString(),
     },
     rateLimit: { requestsPerMinute: snapshot.requestsPerMinute },
+    ...(upgrade ? { upgrade } : {}),
     breakdown,
   });
 }
@@ -457,15 +472,16 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         continue;
       }
       const plan = await entitled(row.plan, subscription, access);
-      const result = await db
+      const [result] = await db.batch([db
         .prepare(
           `UPDATE accounts SET plan = ?1, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
              funnel_paid = ${PAID_FUNNEL_FLAG},
              revision = revision + 1, billing_event_at = ?, updated_at = ?
            WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
         )
-        .bind(plan, access.ended ? 1 : 0, event.created, now(), accountId, subscriptionId, row.revision)
-        .run();
+        .bind(plan, access.ended ? 1 : 0, event.created, now(), accountId, subscriptionId, row.revision),
+        quotaPaid(db, accountId, subscriptionId, plan, Date.now()),
+      ]);
       if (result.meta.changes === 1) return { wrote: true, changed: access.ended || plan !== row.plan };
       if ((await revisionOf()) === row.revision) return { wrote: false, changed: false };
     }
@@ -532,6 +548,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
               "UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL AND changes() = 1",
             )
             .bind(now(), sessionId),
+          quotaLinkCheckout(db, accountId, sessionId, subscriptionId, grant),
         ]);
         applied = linked.meta.changes === 1;
         settled = applied;
@@ -809,6 +826,11 @@ export const routes: Route[] = [
         // An identical request can record the same Stripe session first. Never expire it.
         if (recorded === null) await expireCheckoutSession(config, session.sessionId);
         throw checkoutChanged();
+      }
+      if (account.plan === "free" || account.plan === "starter") {
+        await quotaCheckout(db, account.id, account.plan, session.plan, session.sessionId, Date.parse(now)).run().catch(() => {
+          console.error({ code: "quota_checkout_count_failed" });
+        });
       }
       return json({ checkoutUrl: session.url, sessionId: session.sessionId, plan: session.plan }, 201);
     },

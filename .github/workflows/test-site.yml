@@ -120,7 +120,7 @@ jobs:
               .workflow_runs[] | select(.event == "pull_request" and .head_repository.full_name == $repo
               and .head_sha == $sha and .conclusion == "success") | .id' <<< "$runs")
             [[ "$artifact" =~ ^[0-9]+$ ]] || {
-              echo "::error::No Test site build artifact for PR #$PR at $REQUESTED_SHA. Apply the test-site label and wait for its build."
+              echo "::error::No Test site build artifact for PR #$PR at $REQUESTED_SHA. Check the test-site label and whether the Worker build ran and passed for this head."
               exit 1
             }
             echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
