@@ -1,0 +1,236 @@
+[
+  {
+    "steam_app_id": "730",
+    "game": "Counter-Strike 2",
+    "steam_identity": {
+      "id": "730",
+      "name": "Counter-Strike 2",
+      "type": "game",
+      "url": "https://store.steampowered.com/api/appdetails?appids=730&cc=us&l=en&filters=basic,platforms",
+      "checked_at": "2026-12-05T05:17:39Z",
+      "platforms": {"windows": true, "mac": false, "linux": true},
+      "publisher_link": {
+        "url": "https://www.valvesoftware.com/en/about",
+        "checked_at": "2026-12-05T05:16:24Z",
+        "steam_app_url": "https://store.steampowered.com/app/730/CounterStrike_2/"
+      }
+    },
+    "profiles": [],
+    "unresolved": {
+      "reason": "no_publisher_tier_found",
+      "checked_sources": [
+        {"url": "https://www.counter-strike.net/cs2", "checked_at": "2026-12-05T05:13:05Z"},
+        {"url": "https://help.steampowered.com/en/wizard/HelpWithGameTechnicalIssue/?appid=730", "checked_at": "2026-12-05T05:14:34Z"}
+      ]
+    }
+  },
+  {
+    "steam_app_id": "588650",
+    "game": "Dead Cells",
+    "steam_identity": {
+      "id": "588650",
+      "name": "Dead Cells",
+      "type": "game",
+      "url": "https://store.steampowered.com/api/appdetails?appids=588650&cc=us&l=en&filters=basic,platforms",
+      "checked_at": "2026-12-05T05:17:39Z",
+      "platforms": {"windows": true, "mac": true, "linux": true},
+      "publisher_link": {
+        "url": "https://motiontwin.com/presskit/81",
+        "checked_at": "2026-12-05T05:17:08Z",
+        "steam_app_url": "https://store.steampowered.com/app/588650/Dead_Cells/"
+      }
+    },
+    "profiles": [],
+    "unresolved": {
+      "reason": "no_publisher_tier_found",
+      "checked_sources": [
+        {"url": "https://motiontwin.com/presskit/81", "checked_at": "2026-12-05T05:17:08Z"}
+      ]
+    }
+  },
+  {
+    "steam_app_id": "570",
+    "game": "Dota 2",
+    "steam_identity": {
+      "id": "570",
+      "name": "Dota 2",
+      "type": "game",
+      "url": "https://store.steampowered.com/api/appdetails?appids=570&cc=us&l=en&filters=basic,platforms",
+      "checked_at": "2026-12-05T05:17:39Z",
+      "platforms": {"windows": true, "mac": true, "linux": true},
+      "publisher_link": {
+        "url": "https://www.valvesoftware.com/en/about",
+        "checked_at": "2026-12-05T05:16:24Z",
+        "steam_app_url": "https://store.steampowered.com/app/570/Dota_2/"
+      }
+    },
+    "profiles": [],
+    "unresolved": {
+      "reason": "no_publisher_tier_found",
+      "checked_sources": [
+        {"url": "https://www.dota2.com/home", "checked_at": "2026-12-05T05:13:02Z"},
+        {"url": "https://help.steampowered.com/en/wizard/HelpWithGameTechnicalIssue/?appid=570", "checked_at": "2026-12-05T05:14:34Z"}
+      ]
+    }
+  },
+  {
+    "steam_app_id": "1245620",
+    "game": "Elden Ring",
+    "steam_identity": {
+      "id": "1245620",
+      "name": "ELDEN RING",
+      "type": "game",
+      "url": "https://store.steampowered.com/api/appdetails?appids=1245620&cc=us&l=en&filters=basic,platforms",
+      "checked_at": "2026-12-05T05:17:39Z",
+      "platforms": {"windows": true, "mac": false, "linux": false},
+      "publisher_link": {
+        "url": "https://www.eldenring.jp/product.html",
+        "checked_at": "2026-12-05T05:16:24Z",
+        "steam_app_url": "https://store.steampowered.com/app/1245620/ELDEN_RING/"
+      }
+    },
+    "profiles": [
+      {
+        "scope": {"platform": "Windows", "product": {"store": "steam", "namespace": "app", "id": "1245620"}, "edition": "STANDARD EDITION"},
+        "source": {
+          "publisher": "Bandai Namco Entertainment Europe",
+          "url": "https://store.bandainamcoent.eu/elden-ring-digital-full-game-pc-standard-edition/",
+          "checked_at": "2026-12-05T05:15:19Z"
+        },
+        "facts": {
+          "tier": "MINIMUM",
+          "os": [{"family": "Windows", "version": "10", "bits": 64}],
+          "cpu": [{"model": "Intel Core i5-8400"}, {"model": "AMD Ryzen 3 3300X"}],
+          "gpu": [
+            {"model": "NVIDIA GeForce GTX 1060", "vram": {"amount": 3, "unit": "GB"}},
+            {"model": "AMD Radeon RX 580", "vram": {"amount": 4, "unit": "GB"}}
+          ],
+          "ram": {"amount": 12, "unit": "GB"},
+          "storage": {"amount": 60, "unit": "GB"},
+          "graphics_api": {"name": "DirectX", "version": "12"}
+        }
+      },
+      {
+        "scope": {"platform": "Windows", "product": {"store": "steam", "namespace": "app", "id": "1245620"}, "edition": "STANDARD EDITION"},
+        "source": {
+          "publisher": "Bandai Namco Entertainment Europe",
+          "url": "https://store.bandainamcoent.eu/elden-ring-digital-full-game-pc-standard-edition/",
+          "checked_at": "2026-12-05T05:15:19Z"
+        },
+        "facts": {
+          "tier": "RECOMMENDED",
+          "os": [
+            {"family": "Windows", "version": "10", "bits": 64},
+            {"family": "Windows", "version": "11", "bits": 64}
+          ],
+          "cpu": [{"model": "Intel Core i7-8700K"}, {"model": "AMD Ryzen 5 3600X"}],
+          "gpu": [
+            {"model": "NVIDIA GeForce GTX 1070", "vram": {"amount": 8, "unit": "GB"}},
+            {"model": "AMD Radeon RX Vega 56", "vram": {"amount": 8, "unit": "GB"}}
+          ],
+          "ram": {"amount": 16, "unit": "GB"},
+          "storage": {"amount": 60, "unit": "GB"},
+          "graphics_api": {"name": "DirectX", "version": "12"}
+        }
+      }
+    ]
+  },
+  {
+    "steam_app_id": "1145360",
+    "game": "Hades",
+    "steam_identity": {
+      "id": "1145360",
+      "name": "Hades",
+      "type": "game",
+      "url": "https://store.steampowered.com/api/appdetails?appids=1145360&cc=us&l=en&filters=basic,platforms",
+      "checked_at": "2026-12-05T05:17:39Z",
+      "platforms": {"windows": true, "mac": true, "linux": false},
+      "publisher_link": {
+        "url": "https://www.supergiantgames.com/games/hades/",
+        "checked_at": "2026-12-05T05:16:24Z",
+        "steam_app_url": "https://store.steampowered.com/app/1145360/Hades/"
+      }
+    },
+    "profiles": [
+      {
+        "scope": {"platform": "Windows", "product": {"store": "steam", "namespace": "app", "id": "1145360"}},
+        "source": {"publisher": "Supergiant Games", "url": "https://www.supergiantgames.com/faqs/hades/", "checked_at": "2026-12-05T05:13:44Z"},
+        "facts": {
+          "tier": "Windows Minimum Specifications",
+          "os": [{"family": "Windows", "version": "7 SP1"}],
+          "cpu": [{"clock_ghz": 2.4, "cores": 2}],
+          "gpu": [{"vram": {"amount": 1, "unit": "GB"}}],
+          "ram": {"amount": 4, "unit": "GB"},
+          "storage": {"amount": 15, "unit": "GB"},
+          "graphics_api": {"name": "DirectX", "version": "10", "or_later": true}
+        }
+      },
+      {
+        "scope": {"platform": "macOS", "product": {"store": "steam", "namespace": "app", "id": "1145360"}},
+        "source": {"publisher": "Supergiant Games", "url": "https://www.supergiantgames.com/faqs/hades/", "checked_at": "2026-12-05T05:13:44Z"},
+        "facts": {
+          "tier": "Mac Minimum Specifications",
+          "os": [{"family": "macOS", "version": "10.13.6", "or_later": true}],
+          "cpu": [{"clock_ghz": 2.4, "cores": 2}],
+          "gpu": [{"model": "Intel HD Graphics 5000"}],
+          "ram": {"amount": 4, "unit": "GB"},
+          "storage": {"amount": 15, "unit": "GB"},
+          "graphics_api": {"name": "Metal"}
+        }
+      }
+    ]
+  },
+  {
+    "steam_app_id": "367520",
+    "game": "Hollow Knight",
+    "steam_identity": {
+      "id": "367520",
+      "name": "Hollow Knight",
+      "type": "game",
+      "url": "https://store.steampowered.com/api/appdetails?appids=367520&cc=us&l=en&filters=basic,platforms",
+      "checked_at": "2026-12-05T05:17:40Z",
+      "platforms": {"windows": true, "mac": true, "linux": true},
+      "publisher_link": {
+        "url": "https://www.hollowknight.com/",
+        "checked_at": "2026-12-05T05:16:22Z",
+        "steam_app_url": "https://store.steampowered.com/app/367520/Hollow_Knight/"
+      }
+    },
+    "profiles": [],
+    "unresolved": {
+      "reason": "no_publisher_tier_found",
+      "checked_sources": [
+        {"url": "https://www.teamcherry.com.au/faq", "checked_at": "2026-12-05T05:13:45Z"},
+        {
+          "url": "https://docs.google.com/document/d/1RCiyT927w-bH3Pp_HbaEy5dE4PKdF5vUxq9uI4WhF3o/mobilebasic",
+          "checked_at": "2026-12-05T05:18:27Z"
+        }
+      ]
+    }
+  },
+  {
+    "steam_app_id": "400",
+    "game": "Portal",
+    "steam_identity": {
+      "id": "400",
+      "name": "Portal",
+      "type": "game",
+      "url": "https://store.steampowered.com/api/appdetails?appids=400&cc=us&l=en&filters=basic,platforms",
+      "checked_at": "2026-12-05T05:17:40Z",
+      "platforms": {"windows": true, "mac": false, "linux": true},
+      "publisher_link": {
+        "url": "https://www.valvesoftware.com/en/about",
+        "checked_at": "2026-12-05T05:16:24Z",
+        "steam_app_url": "https://store.steampowered.com/app/400/Portal/"
+      }
+    },
+    "profiles": [],
+    "unresolved": {
+      "reason": "steam_store_mirror_only",
+      "checked_sources": [
+        {"url": "https://www.thinkwithportals.com/", "checked_at": "2026-12-05T05:14:33Z"},
+        {"url": "https://help.steampowered.com/en/wizard/HelpWithGameTechnicalIssue/?appid=400", "checked_at": "2026-12-05T05:14:34Z"}
+      ]
+    }
+  }
+]

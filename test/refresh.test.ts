@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { admin, call, createAccount, migrate } from "./helpers";
 import worker from "../src/index";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { bucketCheckKey, bucketOf, BUCKETS, DAY_MS, HOUR_MS, sha256Hex } from "../src/prices/engine";
 import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
@@ -939,6 +939,35 @@ describe("queue dispatch", () => {
       store_calls: 3, products_checked: 15, bookkeeping_batches: 3, counter_rows_saved: 2, check_rows_written: 3,
     });
     await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
+  });
+
+  it("samples unchanged first deliveries while retaining changes, redeliveries and skips", async () => {
+    const body = message(["8800808"], "us", 808);
+    const storefront = { "8800808": { success: true, data: { price_overview: {
+      currency: "USD", initial: 999, final: 613, discount_percent: 39, initial_formatted: "$9.99", final_formatted: "$6.13",
+    } } } };
+    const deps = { fetcher: fetcherFor(storefront), now: () => t0 + 2 * DAY_MS };
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.9);
+    try {
+      await env.DB.prepare("INSERT OR REPLACE INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?, ?)").bind(t0, t0).run();
+      await handleQueue(batchOf(body).batch, env, deps);
+      const omitted = batchOf(body);
+      await handleQueue(omitted.batch, env, deps);
+      expect(omitted.acked).toEqual([0]);
+      const retry = batchOf(body);
+      await handleQueue({ ...retry.batch, messages: [{ ...retry.batch.messages[0], attempts: 2 }] }, env, deps);
+      random.mockReturnValue(0.05);
+      await handleQueue(batchOf(body).batch, env, deps);
+      await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
+      await handleQueue(batchOf(body).batch, env, deps);
+      expect(log.mock.calls.filter(([entry]) => entry.event === "queue_done").map(([entry]) =>
+        [entry.attempts, entry.outcome.result],
+      )).toEqual([[1, "written"], [2, "unchanged"], [1, "unchanged"], [1, "skipped_canary_gate"]]);
+    } finally {
+      random.mockRestore();
+      log.mockRestore();
+    }
   });
 });
 
