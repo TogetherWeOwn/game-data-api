@@ -44,8 +44,8 @@ import {
  *   { type: "page", ticket } for a page handed out with `direct: true`: the Worker reads it itself
  *   { type: "usage", runId, days: { YYYY-MM-DD: count } } records a collector's home-line attempts
  *
- * Tickets are issued here, HMAC-bound with INGEST_TICKET_SECRET (never on the collector), expire,
- * and are single use: every job field (region, sweep, entry, sweep start) comes from the ticket.
+ * The Worker signs each ticket with the ticket secret for that store. The ticket expires, is single use,
+ * and carries the region, sweep, entry and sweep start used to process the job.
  */
 const MAX_SKEW_MS = 5 * 60_000;
 /** One canary request relays every read it made: Humble's is ~5 MB of pages (2026-12-03). */
