@@ -1258,6 +1258,40 @@ describe("signup and sign-in", () => {
     expect(await env.DB.prepare("SELECT count(*) AS n FROM signup_tokens WHERE email = ?").bind(failing).first("n")).toBe(0);
   });
 
+  it("logs link issuance and withdrawal failures after the successful signup response", async () => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+    const brokenSender = { send: async () => { throw new Error("email fixture"); } } as unknown as SendEmail;
+    const email = uniqueEmail();
+    const db = (overrides: Partial<D1Database>) => new Proxy(env.DB, {
+      get(target, property) {
+        if (property in overrides) return Reflect.get(overrides, property);
+        const method = Reflect.get(target, property) as unknown;
+        return typeof method === "function" ? method.bind(target) : method;
+      },
+    });
+
+    const unavailable = db({ batch: async () => { throw new Error("write fixture"); } });
+    const failed = await postSignup({ email }, { ...emailDelivery, DB: unavailable });
+    expect(failed.status).toBe(200);
+    expect(logs.mock.calls).toEqual([[{ code: "signup_link_failed", name: "Error" }]]);
+
+    logs.mockClear();
+    const blockedWithdrawal = db({ prepare(query) {
+      if (query === "DELETE FROM signup_tokens WHERE token_hash = ?") throw new Error("withdrawal fixture");
+      return env.DB.prepare(query);
+    } });
+    try {
+      const response = await postSignup({ email }, { ...emailDelivery, SIGNUP_EMAIL: brokenSender, DB: blockedWithdrawal });
+      expect(response.status).toBe(200);
+      expect(logs.mock.calls).toEqual([
+        [{ code: "signup_email_failed", name: "Error" }],
+        [{ code: "signup_link_withdraw_failed", name: "Error" }],
+      ]);
+    } finally {
+      await env.DB.prepare("DELETE FROM signup_tokens WHERE email = ?").bind(email).run();
+    }
+  });
+
   it("answers every emailed-link request alike: per-address refusals for an account or a new address", async () => {
     const logs = vi.spyOn(console, "error").mockImplementation(() => {});
     const existing = uniqueEmail();

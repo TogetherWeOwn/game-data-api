@@ -65,11 +65,16 @@ The signup page can return HTTP 200 before the link is issued and emailed. The s
 mode reads the three signup failure codes over a 30-minute UTC window ending five minutes
 before the poll. The private report gives each code's count and oldest failure time and
 age. A failed send and its failed withdrawal appear as separate log counts.
+Billing verification emails share the same sender and failure codes, so their send and
+withdrawal failures can also appear in this report.
 
 The monitor opens one OpenMausBot incident for the Head of Engineering when it finds
 two or more `signup_email_failed` or `signup_link_failed` events at least five minutes
 apart within the window. A full window with neither code clears the incident. A failed
-Cloudflare query preserves the last report and the incident state. A failed ops send
+Cloudflare query preserves the last report and the incident state. If the last
+successful report falls 30 minutes behind, a failed query opens a separate ops
+incident. Subsequent failed polls reuse its delivery ID until a query succeeds.
+A failed ops send for a signup delivery incident
 stays pending and retries on the next successful poll with the same delivery ID.
 Addresses, links, tokens and raw log records stay out of the report and notification.
 

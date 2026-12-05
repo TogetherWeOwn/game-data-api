@@ -129,6 +129,9 @@ test("signup opens one incident across overlapping polls and rearms after a quie
   assert.equal(first.signals.signup_link_withdraw_failed.count, 1);
   const later = await pollSignupDelivery({ ...options, now: now + 5 * 60_000 });
   assert.equal(later.signals.signup_email_failed.oldest_age_seconds, 1500);
+  events = [signupLink];
+  const singleFailure = await pollSignupDelivery({ ...options, now: now + 10 * 60_000 });
+  assert.equal(singleFailure.incident_started_at, first.incident_started_at);
   assert.equal(alerts.length, 1);
   const saved = await readFile(path, "utf8");
   assert.equal((await stat(path)).mode & 0o777, 0o600);
@@ -163,6 +166,28 @@ test("a failed signup query preserves the last report and a failed send retries 
   await pollSignupDelivery({ ...options, now: now + 60_000, notify: async (alert) => alerts.push(alert) });
   assert.deepEqual(alerts, [alerts[0], alerts[0]]);
   assert.equal(JSON.parse(await readFile(path, "utf8")).alert_pending, false);
+});
+
+test("signup query failures alert when the report goes stale and reuse the delivery ID", async (t) => {
+  const path = await reportPath(t);
+  const alerts = [];
+  const options = { worker, path, account, token, now, notify: async (alert) => alerts.push(alert) };
+  await pollSignupDelivery({ ...options, request: async () => envelope([]) });
+  const saved = await readFile(path, "utf8");
+  const failedQuery = (minutes, dryRun = false) => pollSignupDelivery({
+    ...options, now: now + minutes * 60_000, dryRun, request: async () => new Response(null, { status: 503 }),
+  });
+  await assert.rejects(failedQuery(20), /Could not read Cloudflare Workers Logs/);
+  await assert.rejects(failedQuery(30, true), /Could not read Cloudflare Workers Logs/);
+  assert.equal(alerts.length, 0);
+  await assert.rejects(failedQuery(30), /Could not read Cloudflare Workers Logs/);
+  await assert.rejects(failedQuery(40), /Could not read Cloudflare Workers Logs/);
+  assert.equal(await readFile(path, "utf8"), saved);
+  assert.match(alerts[0].title, /monitor stale/);
+  assert.deepEqual(alerts, [alerts[0], alerts[0]]);
+  await pollSignupDelivery({ ...options, now: now + 50 * 60_000, request: async () => envelope([]) });
+  await assert.rejects(failedQuery(80), /Could not read Cloudflare Workers Logs/);
+  assert.notEqual(alerts[2].id, alerts[0].id);
 });
 
 test("a capped signup log response is split and the shared boundary is counted once", async (t) => {

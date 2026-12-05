@@ -143,17 +143,21 @@ export async function pollBilling({ worker, path, account, token, dryRun = false
 }
 
 async function readSignupState(path, worker, observability, to) {
+  let previous;
   try {
-    const previous = JSON.parse(await readFile(path, "utf8"));
-    const { incident_started_at: started, alert_pending: pending } = previous;
-    if (previous.worker !== worker || previous.observability !== observability ||
-        typeof pending !== "boolean" || (started === null ? pending :
-          !Number.isSafeInteger(started) || started <= 0 || started > to)) throw new Error();
-    return { started, pending };
+    previous = JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
-    if (error.code === "ENOENT") return { started: null, pending: false };
+    if (error.code === "ENOENT") return { started: null, pending: false, lastPoll: null };
     throw new Error("The previous signup report has an invalid format, account or Worker");
   }
+  const { incident_started_at: started, alert_pending: pending } = previous ?? {};
+  const lastPoll = Date.parse(previous?.window?.to);
+  if (previous?.worker !== worker || previous.observability !== observability ||
+      !Number.isSafeInteger(lastPoll) || lastPoll > to || typeof pending !== "boolean" ||
+      (started === null ? pending : !Number.isSafeInteger(started) || started <= 0 || started > lastPoll)) {
+    throw new Error("The previous signup report has an invalid format, account or Worker");
+  }
+  return { started, pending, lastPoll };
 }
 
 async function notifySignup(alert) {
@@ -181,7 +185,23 @@ export async function pollSignupDelivery({
     if (++queries > 15 || deadline.aborted) throw new Error("Cloudflare signup log result exceeded the poll budget");
     return readEvents(account, token, worker, window, requestWithDeadline, "gda-signup-delivery", signupCodes, split);
   };
-  const rows = await query({ from, to });
+  let rows;
+  try {
+    rows = await query({ from, to });
+  } catch (error) {
+    if (!dryRun && previous.lastPoll !== null && to - previous.lastPoll >= signupWindow) {
+      try {
+        await notify({
+          id: `gda-signup-query-${worker}-${previous.lastPoll}`,
+          title: `Game Data API ${worker.split("-").at(-1)} signup logs monitor stale`,
+          detail: `Signup failure logs could not be read. The last successful report window ended ${iso(previous.lastPoll)}. Check the private poll log and query the missed UTC interval in Workers Logs.\n${observability}`,
+        });
+      } catch {
+        throw new Error("Signup log query failed and the monitor alert could not be delivered");
+      }
+    }
+    throw error;
+  }
   const events = [...new Map(rows.map((row) => [row.fingerprint, row])).values()]
     .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   // A withdrawal failure can accompany a send failure from the same attempt.
