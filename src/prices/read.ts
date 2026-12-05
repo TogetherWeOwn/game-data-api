@@ -607,7 +607,7 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   const [daily, health, freshness, canaries] = await env.DB.batch([
     env.DB.prepare(
       `SELECT day, store, SUM(store_calls) AS storeCalls, SUM(products_checked) AS productsChecked,
-         SUM(unchanged_bodies) AS unchangedBodies, SUM(changes) AS changes, SUM(rejected) AS rejected,
+         SUM(unchanged_bodies) AS unchangedBodies, SUM(not_modified_reads) AS notModifiedReads, SUM(changes) AS changes, SUM(rejected) AS rejected,
          SUM(failures) AS failures, SUM(price_rows_written) AS priceRowsWritten,
          SUM(check_rows_written) AS checkRowsWritten,
          SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten
