@@ -154,44 +154,43 @@ const MAX_MERGE_HOPS = 32;
 export async function resolveGames(db: D1Reader, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
   // Keep the resolved requests separate from the mappings in the result. Joining them would
   // duplicate all of a game's mappings for each requested alias.
+  // Carry the attribution from the terminal lookup to avoid rereading each game.
   const { results } = await db.prepare(
-    `WITH RECURSIVE chain(requested, id, merged_into, hops) AS (
-       SELECT g.id, g.id, g.merged_into, 0 FROM json_each(?1) AS ids
-       CROSS JOIN games AS g ON g.id = ids.value
+    `WITH RECURSIVE chain(requested, id, merged_into, igdb_game_url, hops) AS (
+       SELECT g.id, g.id, g.merged_into,
+         CASE WHEN g.merged_into IS NULL THEN g.display_metadata ->> '$.igdb_game_url' END, 0
+       FROM json_each(?1) AS ids CROSS JOIN games AS g ON g.id = ids.value
        UNION ALL
-       SELECT chain.requested, g.id, g.merged_into, chain.hops + 1 FROM chain
-       JOIN games AS g ON g.id = chain.merged_into WHERE chain.hops < ${MAX_MERGE_HOPS}),
+       SELECT chain.requested, g.id, g.merged_into,
+         CASE WHEN g.merged_into IS NULL THEN g.display_metadata ->> '$.igdb_game_url' END, chain.hops + 1
+       FROM chain JOIN games AS g ON g.id = chain.merged_into WHERE chain.hops < ${MAX_MERGE_HOPS}),
      req AS MATERIALIZED (
-       SELECT requested, id FROM chain WHERE merged_into IS NULL),
+       SELECT requested, id, igdb_game_url FROM chain WHERE merged_into IS NULL),
      terminal AS MATERIALIZED (SELECT DISTINCT id FROM req),
      members(id, member, hops) AS (
        SELECT id, id, 0 FROM terminal
        UNION ALL
        SELECT members.id, g.id, members.hops + 1 FROM members JOIN games AS g ON g.merged_into = members.member
        WHERE members.hops < ${MAX_MERGE_HOPS})
-     SELECT id, requested, NULL AS igdb_game_url, NULL AS provider, NULL AS external_id FROM req
+     SELECT id, requested, igdb_game_url, NULL AS provider, NULL AS external_id FROM req
      UNION ALL
-     SELECT terminal.id, NULL, g.display_metadata ->> '$.igdb_game_url', NULL, NULL
-     FROM terminal CROSS JOIN games AS g ON g.id = terminal.id
-     UNION ALL
-     SELECT members.id, NULL, NULL, x.provider, x.external_id
-     FROM members CROSS JOIN game_external_ids AS x ON x.game_id = members.member
-     ORDER BY id, provider, external_id`,
+     SELECT id, NULL, NULL, provider, external_id FROM (
+       SELECT members.id AS id, x.provider, x.external_id
+       FROM members CROSS JOIN game_external_ids AS x ON x.game_id = members.member
+       ORDER BY members.id, x.provider, x.external_id
+     )`,
   ).bind(JSON.stringify(ids)).all<MappingRow>();
   const byId = new Map<string, ResolvedGame>();
   const resolvedIds = new Map<string, string>();
   for (const row of results) {
     if (row.requested !== null) {
       resolvedIds.set(row.requested, row.id);
-      continue;
-    }
-    if (row.provider === null) {
-      byId.set(row.id, { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] });
+      if (!byId.has(row.id)) byId.set(row.id, { id: row.id, igdb: false, igdbGameUrl: row.igdb_game_url, listings: [] });
       continue;
     }
     const game = byId.get(row.id)!;
     if (row.provider === "igdb") game.igdb = true;
-    else if (row.external_id !== null) game.listings.push({ store: row.provider, productId: row.external_id });
+    else if (row.provider !== null && row.external_id !== null) game.listings.push({ store: row.provider, productId: row.external_id });
   }
   const games = new Map<string, ResolvedGame>();
   for (const requested of ids) {
@@ -208,14 +207,16 @@ const statusRank = (status: string) => (status === "priced" ? 0 : 1);
  * the credit (IGDB no-resale rule, legal doc).
  */
 export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[]>) {
-  const list = game.listings
-    .flatMap(({ store, productId }) => offersFor(offers, store, productId).map((price) => offerView(store, productId, price)))
-    .sort((a, b) =>
-      a.region !== b.region ? (a.region < b.region ? -1 : 1)
-        : statusRank(a.status) - statusRank(b.status)
-          || (a.price?.currency ?? "").localeCompare(b.price?.currency ?? "")
-          || (a.price?.finalMinor ?? Number.MAX_SAFE_INTEGER) - (b.price?.finalMinor ?? Number.MAX_SAFE_INTEGER)
-          || (a.store < b.store ? -1 : a.store > b.store ? 1 : 0));
+  const list: Offer[] = [];
+  for (const { store, productId } of game.listings) {
+    for (const price of offersFor(offers, store, productId)) list.push(offerView(store, productId, price));
+  }
+  list.sort((a, b) =>
+    a.region !== b.region ? (a.region < b.region ? -1 : 1)
+      : statusRank(a.status) - statusRank(b.status)
+        || (a.price?.currency === b.price?.currency ? 0 : (a.price?.currency ?? "").localeCompare(b.price?.currency ?? ""))
+        || (a.price?.finalMinor ?? Number.MAX_SAFE_INTEGER) - (b.price?.finalMinor ?? Number.MAX_SAFE_INTEGER)
+        || (a.store < b.store ? -1 : a.store > b.store ? 1 : 0));
   const attribution = game.igdb ? igdbAttribution(game.igdbGameUrl) : undefined;
   return {
     id: game.id,

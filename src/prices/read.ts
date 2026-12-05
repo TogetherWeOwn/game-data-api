@@ -277,32 +277,40 @@ export function currentPricesRead(
     ? `EXISTS (SELECT 1 FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.api_sellable = 0 AND h.status = 'priced')`
     : "0";
-  const windowStart = now - WINDOWS.months12;
-  // One ordered, limited primary-key range read per pair, starting at its lookback bound.
-  // Pack it as tuples to avoid sending and sorting one D1 result row per snapshot.
-  const history = env.DB.prepare(
-    `WITH bounds AS MATERIALIZED (
-       SELECT c.product_id, c.region, COALESCE((
-         SELECT h.observed_at FROM game_price_snapshot h
-         WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
-         ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
-       FROM price_current c
-       WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable})
-     SELECT b.product_id, b.region, (
-       SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
-       FROM (
-         SELECT g.observed_at, ${historyStatus} AS status, g.currency, g.final_minor
-         FROM game_price_snapshot g
-         WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
-         ORDER BY g.observed_at LIMIT ${PAIR_HISTORY_LIMIT}
-       )
-     ) AS points
-     FROM bounds b`,
-  );
-  const historyChunks: string[][] = [];
-  for (let index = 0; index < productIds.length; index += HISTORY_IDS_PER_STATEMENT) {
-    historyChunks.push(productIds.slice(index, index + HISTORY_IDS_PER_STATEMENT));
+  const histories: D1PreparedStatement[] = [];
+  if (windows) {
+    const windowStart = now - WINDOWS.months12;
+    // One ordered, limited primary-key range read per pair, starting at its lookback bound.
+    // Pack it as tuples to avoid sending and sorting one D1 result row per snapshot.
+    const history = env.DB.prepare(
+      `WITH bounds AS MATERIALIZED (
+         SELECT c.product_id, c.region, COALESCE((
+           SELECT h.observed_at FROM game_price_snapshot h
+           WHERE h.store = ?1 AND h.product_id = c.product_id AND h.region = c.region AND h.observed_at <= ?4
+           ORDER BY h.observed_at DESC LIMIT 1 OFFSET ${PERIOD_LOOKBACK - 1}), 0) AS since
+         FROM price_current c
+         WHERE c.store = ?1 AND ${scope("?2", "?3", "?5")} ${sellable})
+       SELECT b.product_id, b.region, (
+         SELECT json_group_array(json_array(observed_at, status, currency, final_minor))
+         FROM (
+           SELECT g.observed_at, ${historyStatus} AS status, g.currency, g.final_minor
+           FROM game_price_snapshot g
+           WHERE g.store = ?1 AND g.product_id = b.product_id AND g.region = b.region AND g.observed_at >= b.since
+           ORDER BY g.observed_at LIMIT ${PAIR_HISTORY_LIMIT}
+         )
+       ) AS points
+       FROM bounds b`,
+    );
+    for (let index = 0; index < productIds.length; index += HISTORY_IDS_PER_STATEMENT) {
+      const chunk = productIds.slice(index, index + HISTORY_IDS_PER_STATEMENT);
+      histories.push(history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart, ...pairsFor(chunk)));
+    }
   }
+  // A game batch reads exactly one region. Seek each requested primary key directly
+  // and leave ordering to the game view, which looks up offers by product id.
+  const singleRegionBatch = sellableOnly && !windows && regions.length === 1 && pairs === undefined;
+  const currentIds = singleRegionBatch ? [...new Set(productIds)] : productIds;
+  const currentScope = singleRegionBatch ? "c.product_id = wanted.value AND c.region = ?3" : scope("?2", "?3", "?4");
   const statements = [
     env.DB
       .prepare(
@@ -311,11 +319,12 @@ export function currentPricesRead(
            c.first_seen_at, c.low_currency, c.low_minor, c.low_since,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
            ${unsellableHistory} AS unsellable_history, ${firstUnsellable} AS first_unsellable
-           FROM price_current c
+           FROM ${singleRegionBatch ? "json_each(?2) AS wanted CROSS JOIN " : ""}price_current c
            ${adapter.productUrlById ? "" : "LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id"}
-           WHERE c.store = ?1 AND ${scope("?2", "?3", "?4")} ${sellable} ORDER BY c.product_id, c.region`,
+           WHERE c.store = ?1 AND ${currentScope} ${sellable}
+           ${singleRegionBatch ? "" : "ORDER BY c.product_id, c.region"}`,
       )
-      .bind(adapter.store, JSON.stringify(productIds), regionList, ...pairsFor(productIds)),
+      .bind(adapter.store, JSON.stringify(currentIds), singleRegionBatch ? regions[0] : regionList, ...pairsFor(productIds)),
     // A batch store confirms a product only in its own hash bucket's row (checked per product
     // below) or, with HOT sweeps, on its HOT listing pages; a listing store in whichever page row
     // last listed it, so every row of the store is consulted. The latest time wins.
@@ -336,7 +345,7 @@ export function currentPricesRead(
             "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
           )
           .bind(adapter.store, regionList),
-    ...(windows ? historyChunks : []).map((chunk) => history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart, ...pairsFor(chunk))),
+    ...histories,
   ];
   return { statements, parse: ([current, checks, ...histories]) => parseCurrentPrices(adapter, productIds, now, sellableOnly, windows, current, checks, histories) };
 }
