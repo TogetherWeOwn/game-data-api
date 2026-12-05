@@ -61,7 +61,7 @@
           "everyHours": 12,
           "regions": ["us", "gb"],
           "products": { "steam": ["413150", "1091500", "1245620"], "xbox": ["9NJ6F163VF8C", "9PN8DW2WTFF8"] },
-          "collectorCanaries": ["battlenet", "epic"]
+          "collectorCanaries": ["battlenet", "epic", "fireflower", "playsum", "rockstar", "zapagames"]
         }
       },
       "d1_databases": [
