@@ -72,6 +72,15 @@ describe("Cyberpunk 2077 Ultimate Edition macOS profiles", () => {
     expect(evidence.shared.storage.gog).toEqual(evidence.shared.storage.steam);
   });
 
+  it("describes the new fields in the OpenAPI schema and example", async () => {
+    const spec = await (await call("/v1/openapi.json")).json<{ paths: Record<string, { get: { responses: Record<string, { content: Record<string, { schema: unknown; examples: { default: { value: unknown } } }> }> } }> }>();
+    const response = spec.paths[REQUIREMENTS_PATH].get.responses["200"].content["application/json"];
+    const schema = JSON.stringify(response.schema);
+    for (const term of ['"Ultimate Edition"', '"bundle"', '"resolutions"', '"storefronts"']) expect(schema).toContain(term);
+    const example = JSON.stringify(response.examples.default.value);
+    for (const term of ['"product"', '"Ultimate Edition"', '"storefronts"', '"resolutions"']) expect(example).toContain(term);
+  });
+
   it("keeps the Windows profiles for the same app free of edition and product scope", async () => {
     const { data } = await (await call(path, { key: starter })).json<{ data: { profiles: Published } }>();
     const windows = data.profiles.filter((profile) => profile.os?.[0].value.family === "Windows");
