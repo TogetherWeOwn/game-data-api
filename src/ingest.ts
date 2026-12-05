@@ -1,4 +1,4 @@
-import { battleNetIngestEnabled, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, stagingPriceSample, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
@@ -234,15 +234,16 @@ async function livePages(env: WorkerEnv, secret: string, store: string, earlier:
   return live.filter((item) => !used.has(`ingest-ticket:${item.nonce}`)).map((item) => item.page);
 }
 
-async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, now: number): Promise<Response> {
+async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, now: number, canaryOnly: boolean): Promise<Response> {
   if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
     return json({ canary: null, pages: [], backingOff: true });
   }
-  const work = await dueListingWork(env, adapter, now);
+  const work = await dueListingWork(env, adapter, now, { canaryOnly });
   let canary: { ticket: string } | null;
   let pages: IssuedPage[];
   try {
     canary = await outstandingCanary(env, secret, adapter.store, work.canary, now);
+    if (canaryOnly) return json({ canary, pages: [] });
     const starts = work.pages.map((page) => ({ region: page.region, sweep: page.sweep, sweepAt: now, entry: page.entry }));
     const issued = await pageTickets(secret, adapter, starts.map((job) => ({ kind: "listing", ...job, first: true })), now);
     // Tracked like follow-ups, so a start whose relay dies after taking its ticket is re-issued.
@@ -512,7 +513,9 @@ export async function handleIngest(
   // crypto.subtle.verify compares in constant time.
   const valid = await crypto.subtle.verify("HMAC", await hmacKey(key), fromHex(signature), encoder.encode(`${timestamp}.${store}.${text}`));
   if (!valid) return fail(401, "bad_signature", "Missing, stale or malformed signature");
-  if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
+  const sample = stagingPriceSample(env);
+  const paused = sample !== undefined && !sample.collectorCanaries?.includes(store);
+  if (!paused && !(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
     return fail(409, "replayed", "This signed request was already received");
   }
 
@@ -522,7 +525,13 @@ export async function handleIngest(
   } catch {
     return fail(400, "bad_body", "Body is not JSON");
   }
-  if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now);
+  if (paused) {
+    // Polls stay authenticated and return an empty plan. Previously issued work cannot write.
+    if (body?.type === "due") return json({ canary: null, pages: [] });
+    return fail(503, "ingest_disabled", "Collector writes are paused on shared staging");
+  }
+  if (body?.type === "due") return handleDue(env, adapter, ticketSecret, now, sample !== undefined);
+  if (sample && body?.type === "page") return fail(503, "ingest_disabled", "Collector sweeps are paused on shared staging");
   if (body?.type === "usage") {
     if (!(await recordHomeLineUsage(env.DATA, store, body, now))) {
       return fail(400, "bad_body", "Invalid home-line usage report");

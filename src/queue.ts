@@ -2,7 +2,7 @@ import { MAP_DECIDE, runMapDecisions } from "./catalog/mapdecide";
 import { handleAlertMessage } from "./alerts/queue";
 import { IGDB_DUMP, runIgdbDump } from "./catalog/dump";
 import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
-import type { WorkerEnv } from "./env";
+import { stagingPriceSample, type WorkerEnv } from "./env";
 import { buildExport, EXPORT_JOB } from "./exports/storage";
 import { GLOBAL_HOURLY, runHourly, type HourlyMessage } from "./global/hourly";
 import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, type SlotMessage } from "./global/sampler";
@@ -17,6 +17,7 @@ import {
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
 import { dispatchPsnDetails, PSN_DETAIL_DISPATCH } from "./prices/psn-dispatch";
 import { seedSteamTopList } from "./prices/seed";
+import { allowsStagingJob } from "./prices/staging";
 import type {
   PriceArchiveMessage,
   PriceCanaryMessage,
@@ -157,6 +158,12 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
   const handler = typeof kind === "string" && Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
   if (handler === undefined) {
     console.error({ event: "queue_unknown_kind", kind: String(kind), id: message.id });
+    message.ack();
+    return;
+  }
+  const sample = stagingPriceSample(env);
+  if (sample && !allowsStagingJob(sample, message.body)) {
+    console.log({ event: "queue_skipped_staging_sample", kind });
     message.ack();
     return;
   }
