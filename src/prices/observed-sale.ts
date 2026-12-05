@@ -1,3 +1,4 @@
+import { isD1BusyError } from "../d1-errors";
 import type { D1Reader } from "../env";
 import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
 
@@ -27,6 +28,35 @@ export const MIN_EXTRA_DISCOUNTED = 5;
 /** A share that never falls back stops driving the canary after the longest seasonal sale. */
 export const MAX_WINDOW_MS = 28 * DAY_MS;
 const KEEP_MS = BASELINE_MS + DAY_MS;
+/**
+ * Pause after a store read that scanned at least PACE_AFTER_ROWS rows, like COVERAGE_PAUSE_MS in
+ * the mapping coverage scan: the big stores' reads cover tens to hundreds of thousands of rows
+ * each, and back to back they overload D1's shared ten-second window. Small stores need no pause.
+ */
+export const STORE_READ_PAUSE_MS = 250;
+export const PACE_AFTER_ROWS = 1_000;
+/** The window D1 measures load over: the coverage scan starts this long after a heavy sale-window read. */
+export const D1_LOAD_WINDOW_MS = 10_000;
+/**
+ * D1 measures load over a rolling ten-second window, so a read it turned away as overloaded is
+ * retried after this wait, at most OVERLOAD_RETRIES times.
+ */
+export const OVERLOAD_RETRY_WAIT_MS = 10_000;
+export const OVERLOAD_RETRIES = 2;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Runs a read, and again after `waitMs` (up to OVERLOAD_RETRIES times) while D1 reports it overloaded. Other errors surface at once. */
+async function retryOverloaded<T>(read: () => Promise<T>, waitMs: number): Promise<T> {
+  for (let retried = 0; ; retried += 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (retried >= OVERLOAD_RETRIES || !isD1BusyError(error)) throw error;
+      await sleep(waitMs);
+    }
+  }
+}
 
 interface Sample {
   store: string;
@@ -124,16 +154,18 @@ export function elevatedSince(samples: readonly Sample[], now: number): number |
  * The half-hour sample (`confirmOnly`) reads prices only for stores with an elevated last sample
  * or an open window. Each store is its own small statement, so no single read holds the database
  * for a whole-table scan. Idempotent per `now`: a retried cron finds its own sample and changes
- * nothing.
+ * nothing. Each heavy store read is followed by a `pauseMs` pause, and each is retried up to OVERLOAD_RETRIES times, `retryWaitMs` apart,
+ * while D1 reports itself overloaded; any other error, or an overload that outlasts the retries, rejects the job.
  */
 export async function observeSaleWindows(
-  db: D1Reader, now: number, { confirmOnly = false } = {},
+  db: D1Reader, now: number,
+  { confirmOnly = false, pauseMs = STORE_READ_PAUSE_MS, retryWaitMs = OVERLOAD_RETRY_WAIT_MS } = {},
 ): Promise<ObservationSummary> {
-  const [recent, open] = await db.batch([
+  const [recent, open] = await retryOverloaded(() => db.batch([
     db.prepare(`SELECT store, sampled_at, priced, discounted, elevated, in_window FROM store_discount_sample
       WHERE sampled_at >= ?1 AND sampled_at <= ?2`).bind(now - BASELINE_MS, now),
     db.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL"),
-  ]);
+  ]), retryWaitMs);
   const samplesBy = new Map<string, Sample[]>();
   for (const sample of recent.results as Sample[]) {
     const samples = samplesBy.get(sample.store);
@@ -150,13 +182,16 @@ export async function observeSaleWindows(
       WHERE store = ?1 AND opened_at = ?2 AND closed_at IS NULL`).bind(window.store, window.opened_at, now, share));
     summary.closed.push(window.store);
   };
+  let lastRead = 0;
   for (const [store, region] of defaultRegions) {
     if (confirmOnly && !openBy.has(store) && latest(store)?.elevated !== 1) continue;
     const samples = samplesBy.get(store) ?? [];
     if (samples.some((sample) => sample.sampled_at === now)) continue;
-    const result = await db.prepare(`SELECT COUNT(*) AS priced, COUNT(*) FILTER (WHERE discount_percent > 0) AS discounted
-      FROM price_current WHERE store = ?1 AND region = ?2 AND status = 'priced'`).bind(store, region).all<StoreCounts>();
+    if (lastRead >= PACE_AFTER_ROWS) await sleep(pauseMs);
+    const result = await retryOverloaded(() => db.prepare(`SELECT COUNT(*) AS priced, COUNT(*) FILTER (WHERE discount_percent > 0) AS discounted
+      FROM price_current WHERE store = ?1 AND region = ?2 AND status = 'priced'`).bind(store, region).all<StoreCounts>(), retryWaitMs);
     reads.push(result);
+    lastRead = result.meta.rows_read ?? 0;
     const { priced, discounted } = result.results[0];
     const window = openBy.get(store);
     if (priced < MIN_PRICED) {
@@ -182,8 +217,10 @@ export async function observeSaleWindows(
       const since = elevatedSince(samples, now);
       let reconfirmed = 0;
       if (baseline !== null && elevated && since !== null) {
-        const confirmed = await db.prepare(RECONFIRMED_DISCOUNTED).bind(store, region, since).all<{ reconfirmed: number }>();
+        const confirmed = await retryOverloaded(
+          () => db.prepare(RECONFIRMED_DISCOUNTED).bind(store, region, since).all<{ reconfirmed: number }>(), retryWaitMs);
         reads.push(confirmed);
+        lastRead += confirmed.meta.rows_read ?? 0;
         reconfirmed = confirmed.results[0].reconfirmed;
       }
       if (baseline !== null && since !== null && isElevated(priced, reconfirmed, baseline)) {
