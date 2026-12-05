@@ -3,6 +3,7 @@ import { billingManagementAvailable } from "../billing-portal";
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled } from "../env";
 import { HttpError } from "../http";
 import { openApiDocument } from "../openapi";
+import { PUBLIC_API_ORIGIN } from "../public-api";
 import type { BaseContext, Route } from "../routes";
 import { signupDelivery } from "../signup";
 import { assetResponse, SITE_CSS } from "./assets";
@@ -11,6 +12,7 @@ import { isProductionSite, sitemapResponse } from "./discovery";
 import { docsPage } from "./docs";
 import { mcpDocsPage } from "./mcp";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
+import { postmanQuickstart, POSTMAN_QUICKSTART_PATH } from "./postman";
 import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
 import { PRICE_EXPORT_SAMPLE, PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { sdkDownload, sdkRelease } from "./sdk";
@@ -36,11 +38,14 @@ const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Respo
   return handler(c);
 });
 
+const siteOpenApi = (env: BaseContext["env"]) => openApiDocument(statusEnabled(env), newsPaidReadEnabled(env), newsWebhooksEnabled(env));
+
 /** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
   get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env), c.url.searchParams.get("upgrade"))),
-  get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env), newsWebhooksEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
+  get("/docs", (c) => docsPage(c.url.origin, siteOpenApi(c.env), sdkRelease(c.env.SDK_RELEASE))),
+  get(POSTMAN_QUICKSTART_PATH, (c) => postmanQuickstart(c.env.KEY_ENV === "live" ? PUBLIC_API_ORIGIN : c.url.origin, siteOpenApi(c.env))),
   get("/sitemap.xml", (c) => {
     if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");
     return sitemapResponse();
