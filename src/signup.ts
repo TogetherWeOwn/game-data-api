@@ -2,6 +2,7 @@ import { CAPPED_KEYS, getAccount, KEY_COUNTS_TOWARD_CAP, MAX_ACTIVE_KEYS, type A
 import type { WorkerEnv } from "./env";
 import { HttpError, readBoundedText } from "./http";
 import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey } from "./keys";
+import { WINTER_SALE_SIGNUP_SOURCE, type SignupSource } from "./signup-source";
 
 /**
  * Self-serve signup and email sign-in (GDA-PORTAL). A visitor asks for a link; opening
@@ -240,6 +241,7 @@ export async function createSignupToken(
   browser: string,
   now: number,
   networks: ClientNetworks | null,
+  source: SignupSource | null,
 ): Promise<string> {
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
@@ -256,8 +258,8 @@ export async function createSignupToken(
     db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS),
     db
       .prepare(
-        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash, net_hash, new_account, funnel_day)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${hasAccount} THEN 0 ELSE 1 END, ?
+        `INSERT INTO signup_tokens (token_hash, email, plan, delivery, created_at, expires_at, browser_hash, ip_hash, net_hash, new_account, funnel_day, funnel_source)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ${hasAccount} THEN 0 ELSE 1 END, ?, ?
          WHERE (SELECT count(*) FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?) < ?
            AND (${hasAccount} OR (
              (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND created_at > ?) < ?
@@ -266,7 +268,7 @@ export async function createSignupToken(
       )
       .bind(
         tokenHash, email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser), host, wide,
-        email, new Date(now).toISOString().slice(0, 10),
+        email, new Date(now).toISOString().slice(0, 10), source,
         email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR,
         email,
         since, LINKS_PER_DAY,
@@ -274,10 +276,11 @@ export async function createSignupToken(
         wide, since, LINKS_PER_WIDE_NETWORK_PER_DAY,
       ),
     db.prepare(
-      `INSERT INTO signup_funnel_days (day, signup_attempts)
-       SELECT funnel_day, 1 FROM signup_tokens WHERE token_hash = ? AND new_account = 1
-       ON CONFLICT(day) DO UPDATE SET signup_attempts = signup_attempts + 1`,
-    ).bind(tokenHash),
+      `INSERT INTO signup_funnel_days (day, signup_attempts, winter_sale_attempts)
+       SELECT funnel_day, 1, coalesce(funnel_source = ?, 0) FROM signup_tokens WHERE token_hash = ? AND new_account = 1
+       ON CONFLICT(day) DO UPDATE SET signup_attempts = signup_attempts + 1,
+         winter_sale_attempts = winter_sale_attempts + excluded.winter_sale_attempts`,
+    ).bind(WINTER_SALE_SIGNUP_SOURCE, tokenHash),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?").bind(email, now - 3_600_000),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND ip_hash = ? AND created_at > ?").bind(host, since),
     db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?").bind(wide, since),
@@ -313,10 +316,11 @@ export async function issueEmailedLink(
   now: number,
   ip: string | null,
   origin: string,
+  source: SignupSource | null,
 ): Promise<void> {
   try {
     const networks = await clientNetworkHashes(env, ip);
-    const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks);
+    const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks, source);
     await sendSignupEmail(env, email, `${origin}/signup/verify#token=${token}`, token);
   } catch (error) {
     if (error instanceof HttpError && QUIET_REFUSALS.has(error.code)) return;
@@ -492,8 +496,9 @@ export async function redeemSignupToken(
       spend,
       db
         .prepare(
-          `INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at, funnel_day, quota_verified_email)
-           SELECT ?, ?, ?, 'free', 'active', ?, ?, CASE WHEN new_account = 1 THEN funnel_day END, CASE WHEN delivery = 'email' THEN email END
+          `INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at, funnel_day, funnel_source, quota_verified_email)
+           SELECT ?, ?, ?, 'free', 'active', ?, ?, CASE WHEN new_account = 1 THEN funnel_day END,
+             CASE WHEN new_account = 1 THEN funnel_source END, CASE WHEN delivery = 'email' THEN email END
            FROM signup_tokens WHERE token_hash = ? AND redemption = ?
              AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`,
         )

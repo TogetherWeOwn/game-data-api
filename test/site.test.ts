@@ -121,7 +121,7 @@ describe("public site pages", () => {
     const response = await get(path);
     expect(response.headers.get("X-Robots-Tag")).toBe("noindex");
     const body = await response.text();
-    expect(body).toContain('href="/signup">Get a free API key');
+    expect(body).toContain('href="/signup?source=steam-winter-sale-2026">Get a free API key');
     expect(body).toContain('datetime="2026-12-17T18:00:00Z"');
     expect(body).toContain('datetime="2027-01-04T18:00:00Z"');
     expect(body).toContain('href="https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale"');
@@ -146,7 +146,7 @@ describe("public site pages", () => {
     expect(closed.headers.get("X-Robots-Tag")).toBeNull();
     const body = await closed.text();
     expect(body).toContain('href="/contact">Request access');
-    expect(body).not.toContain('href="/signup"');
+    expect(body).not.toMatch(/href="\/signup[?"]/);
     expect(await (await get("/contact")).text()).toContain('href="mailto:api@togetherweown.com"');
 
     expect((await get("/sitemap.xml")).status).toBe(404);
