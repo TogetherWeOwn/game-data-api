@@ -73,6 +73,8 @@ describe("Admission (per-isolate leases)", () => {
     const { stub, input, used, advance } = await setup();
     const recovery: Promise<unknown>[] = [];
     const defer = deferred ? (work: Promise<unknown>) => recovery.push(work) : undefined;
+    const returnStarted = Promise.withResolvers<void>();
+    const releaseReturn = Promise.withResolvers<void>();
     let now = T0;
     let refillGrant = 0;
     const admission = new Admission(() => ({
@@ -81,7 +83,11 @@ describe("Admission (per-isolate leases)", () => {
         if (received) refillGrant = (await stub.acquire(request)).granted;
         throw new Error("refill failed");
       },
-      returnUnits: (keyId: string, returned: ReturnedUnits) => stub.returnUnits(keyId, returned),
+      returnUnits: async (keyId: string, returned: ReturnedUnits) => {
+        returnStarted.resolve();
+        await releaseReturn.promise;
+        await stub.returnUnits(keyId, returned);
+      },
     }) as never, { clock: () => now });
 
     await admission.admit(input);
@@ -89,10 +95,66 @@ describe("Admission (per-isolate leases)", () => {
     expect(await used()).toBe(3);
 
     now = advance(11_000);
-    await expect(admission.admit(input, defer)).rejects.toThrow("refill failed");
+    const failure = expect(admission.admit(input, defer)).rejects.toThrow("refill failed");
+    await returnStarted.promise;
+    try {
+      const state = await Promise.race([
+        failure.then(() => "rejected"),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 0)),
+      ]);
+      expect(state).toBe(deferred ? "rejected" : "pending");
+    } finally {
+      releaseReturn.resolve();
+    }
+    await failure;
     expect(recovery).toHaveLength(deferred ? 1 : 0);
     await Promise.all(recovery);
     expect(await used()).toBe(2 + refillGrant);
+  });
+
+  it.each([false, true])("returns a forgotten refill exactly once and keeps its replacement (deferred: %s)", async (deferred) => {
+    const limits = { requestsPerMinute: 60, monthlyQuota: 100 };
+    const { stub, input, used, isolate, advance } = await setup(limits);
+    const oldGrant = Promise.withResolvers<string>();
+    const releaseOldGrant = Promise.withResolvers<void>();
+    const acquire = vi.fn<(request: AcquireRequest) => Promise<Grant>>((request) => stub.acquire(request))
+      .mockImplementationOnce(async (request) => {
+        const grant = await stub.acquire(request);
+        oldGrant.resolve(request.leaseId);
+        await releaseOldGrant.promise;
+        return grant;
+      });
+    const returnUnits = vi.fn((keyId: string, returned: ReturnedUnits) => stub.returnUnits(keyId, returned));
+    const wakes: (() => void)[] = [];
+    const work: Promise<unknown>[] = [];
+    let now = T0;
+    const admission = new Admission(() => ({ acquire, returnUnits }) as never, {
+      clock: () => now,
+      sleep: () => new Promise<void>((resolve) => wakes.push(resolve)),
+    });
+    const defer = deferred ? (task: Promise<unknown>) => work.push(task) : undefined;
+
+    const first = admission.admit(input, defer);
+    const oldLeaseId = await oldGrant.promise;
+    admission.forget(input.keyId, defer);
+    const updated = { ...input, account: { ...input.account, revision: 2 } };
+    expect(await admission.admit(updated, defer)).toMatchObject({ allowed: true, accountRevision: 2 });
+    expect(await used()).toBe(3);
+
+    releaseOldGrant.resolve();
+    expect(await first).toMatchObject({ allowed: true, accountRevision: 2 });
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(wakes).toHaveLength(deferred ? 1 : 0);
+    now = advance(10_000);
+    wakes.forEach((wake) => wake());
+    await Promise.all(work);
+    expect(returnUnits.mock.calls).toEqual([[input.keyId, { leaseId: oldLeaseId, units: 1 }]]);
+    expect(await used()).toBe(2);
+    expect(await isolate().admit(updated)).toMatchObject({
+      allowed: true,
+      rateRemaining: limits.requestsPerMinute - 3,
+      quotaRemaining: limits.monthlyQuota - 3,
+    });
   });
 
   it("keeps a replacement refill in flight when the forgotten refill fails", async () => {
