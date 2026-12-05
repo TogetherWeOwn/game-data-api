@@ -69,12 +69,13 @@ export async function resolvesPublicly(host: string, fetcher: typeof fetch): Pro
   return addresses.length > 0 && addresses.every(({ type, data }) => type === 1 ? publicV4(data) : publicV6(data));
 }
 
-export async function verifyAlertEndpoint(
-  endpoint: URL, id: string, challenge: string, fetcher: typeof fetch = (input, init) => fetch(input, init),
+export async function verifyWebhookEndpoint(
+  endpoint: URL, product: "gda-price-alerts" | "gda-news-webhooks", id: string, challenge: string,
+  fetcher: typeof fetch = (input, init) => fetch(input, init),
 ): Promise<boolean> {
   try {
     if (!await resolvesPublicly(endpoint.hostname, fetcher)) return false;
-    const url = new URL(`/.well-known/gda-price-alerts/${id}`, endpoint.origin);
+    const url = new URL(`/.well-known/${product}/${id}`, endpoint.origin);
     const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
     const echoed = response.headers.get("X-GDA-Webhook-Challenge");
     await response.body?.cancel();
