@@ -235,7 +235,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(await main(), null, 2));
   } catch (error) {
     // Validation errors can contain private provider values. Report the failed contract without the payload.
-    console.error(error instanceof z.ZodError ? "Invalid Workers AI capture or provider aggregate" : error.message);
+    console.error(error instanceof z.ZodError || error instanceof SyntaxError
+      ? "Invalid Workers AI capture or provider aggregate" : error.message);
     process.exitCode = 1;
   }
 }
