@@ -1,0 +1,64 @@
+name: PR changes
+
+on:
+  workflow_call:
+    outputs:
+      worker:
+        value: ${{ jobs.classify.outputs.worker }}
+      sdk:
+        value: ${{ jobs.classify.outputs.sdk }}
+      migrations:
+        value: ${{ jobs.classify.outputs.migrations }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      worker: ${{ steps.paths.outputs.worker }}
+      sdk: ${{ steps.paths.outputs.sdk }}
+      migrations: ${{ steps.paths.outputs.migrations }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify paths in the PR merge result
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          worker=false sdk=false migrations=false
+          paths="$RUNNER_TEMP/pr-changed-paths"
+          # Checkout uses the PR merge commit. Its first parent is the exact base
+          # used for that merge. Disabling rename detection checks both paths.
+          if [[ "$(git rev-parse --verify HEAD^1)" != "$BASE_SHA" ]] ||
+             ! git diff --name-only --no-renames -z "$BASE_SHA" HEAD > "$paths"; then
+            echo '::warning::Could not compare the PR merge result to its base; running all checks'
+            worker=true sdk=true migrations=true
+          else
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                .github/*|migrations/*|src/shared/*|packages/shared/*|shared/*|lib/*|packages/client/package.json)
+                  worker=true sdk=true migrations=true ;;
+                docs/*|*.md)
+                  ;;
+                src/*)
+                  # The site runs in the Worker, and SDK generation loads its OpenAPI code.
+                  worker=true sdk=true ;;
+                test/*)
+                  worker=true ;;
+                packages/client/*|scripts/build-client.mjs|scripts/package-sdk.sh|scripts/validate-openapi-examples.mjs|scripts/verify-sdk.mjs)
+                  sdk=true ;;
+                *)
+                  # Root configs, scripts and new areas may affect the whole build.
+                  worker=true sdk=true migrations=true ;;
+              esac
+              [[ "$migrations" != true ]] || break
+            done < "$paths"
+          fi
+          printf 'worker=%s\nsdk=%s\nmigrations=%s\n' "$worker" "$sdk" "$migrations" >> "$GITHUB_OUTPUT"
