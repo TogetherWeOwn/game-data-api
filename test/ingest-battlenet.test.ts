@@ -2,7 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { importIgdbGames, resolveExternalGameId } from "../src/catalog/repository";
-import type { WorkerEnv } from "../src/env";
+import { battleNetIngestEnabled, type WorkerEnv } from "../src/env";
 import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingMessages } from "../src/prices/listing";
@@ -13,7 +13,14 @@ import homeUs from "./fixtures/battlenet/home.us.rsc?raw";
 
 const t0 = Date.parse("2026-12-03T12:00:00Z");
 const collectorKey = "test-collector-key";
-const ingestEnv: WorkerEnv = { ...env, BATTLENET_INGEST: "on", INGEST_KEY_BATTLENET: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
+const ingestEnv: WorkerEnv = {
+  ...env,
+  KEY_ENV: "live",
+  BATTLENET_INGEST: "on",
+  INGEST_KEY_BATTLENET: collectorKey,
+  INGEST_TICKET_SECRET_BATTLENET: "test-battlenet-ticket-secret",
+  INGEST_TICKET_SECRET: undefined,
+};
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
@@ -42,6 +49,26 @@ type Ticketed = { ticket: string; entry: { key: string; url: string } };
 type Work = { canary: { ticket: string } | null; pages: Ticketed[] };
 
 describe("Battle.net through the signed home-line ingest", () => {
+  it("uses the shared ticket secret only in test environments", async () => {
+    const shared = { ...ingestEnv, INGEST_TICKET_SECRET_BATTLENET: undefined, INGEST_TICKET_SECRET: "test-shared-ticket-secret" };
+    expect(battleNetIngestEnabled(shared)).toBe(false);
+    expect((await ingest({ type: "due" }, t0, shared)).status).toBe(503);
+
+    const staging = { ...shared, KEY_ENV: "test" } satisfies WorkerEnv;
+    expect(battleNetIngestEnabled(staging)).toBe(true);
+    expect(await ingest({ type: "due" }, t0, staging)).toMatchObject({
+      status: 200,
+      body: { canary: { ticket: expect.any(String) }, pages: [] },
+    });
+  });
+
+  it("keeps other stores disabled when only the Battle.net ticket secret is set", async () => {
+    const request = new Request("https://game-data-api.test/v1/ingest/allyouplay", { method: "POST" });
+    const reply = await handleIngest(request, { ...ingestEnv, INGEST_KEY_ALLYOUPLAY: "test-other-store-key" }, "allyouplay", t0);
+    expect(reply.status).toBe(503);
+    expect(await reply.json()).toMatchObject({ error: { code: "ingest_disabled" } });
+  });
+
   it.each([undefined, "off"] as const)("refuses signed collector work with activation %s", async (flag) => {
     const reply = await ingest({ type: "due" }, t0, { ...ingestEnv, BATTLENET_INGEST: flag });
     expect(reply.status).toBe(503);
