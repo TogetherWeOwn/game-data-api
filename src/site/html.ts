@@ -1,4 +1,5 @@
 import { IGDB_URL, igdbGameUrl } from "../catalog/attribution";
+import { FAVICON_ICO_PATH, FAVICON_SVG_PATH } from "./assets";
 
 /** Markup that is already escaped. Only `html` and `raw` make one. */
 export class SafeHtml {
@@ -56,18 +57,66 @@ const SITE_HEADERS: Record<string, string> = {
 const BEACON_SCRIPT = "https://static.cloudflareinsights.com/beacon.min.js";
 const BEACON_ORIGIN = "https://cloudflareinsights.com";
 
+/** The link preview of a page: its own URL, and the share image on the same origin. */
+export interface ShareCard {
+  url: string;
+  image: string;
+}
+
+export const SHARE_SITE_NAME = "Game Data API";
+export const SHARE_DESCRIPTION = "Official-store game prices and price history, Global popularity ranks and trend scores, and cross-store game ID mappings.";
+export const SHARE_IMAGE_ALT = "Game Data API: game prices, history, ranks and cross-store IDs";
+export const SHARE_IMAGE_SIZE = { width: 1200, height: 630 };
+
+/** Inverse of escapeHtml, for the title text and attribute values HTMLRewriter hands over exactly as the page wrote them. */
+function unescapeHtml(value: string): string {
+  return value.replace(/&(lt|gt|quot|#39|amp);/g, (_, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name] as string);
+}
+
+function shareTags(card: ShareCard, title: string, description: string): SafeHtml {
+  return html`<meta property="og:type" content="website">
+  <meta property="og:site_name" content="${SHARE_SITE_NAME}">
+  <meta property="og:title" content="${title}">
+  <meta property="og:description" content="${description}">
+  <meta property="og:url" content="${card.url}">
+  <meta property="og:image" content="${card.image}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="${SHARE_IMAGE_SIZE.width}">
+  <meta property="og:image:height" content="${SHARE_IMAGE_SIZE.height}">
+  <meta property="og:image:alt" content="${SHARE_IMAGE_ALT}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${title}">
+  <meta name="twitter:description" content="${description}">
+  <meta name="twitter:image" content="${card.image}">
+  <meta name="twitter:image:alt" content="${SHARE_IMAGE_ALT}">
+`;
+}
+
 /** Adds response-specific metadata to site documents, including portal results and errors. */
-export function decoratePage(response: Response, requestId: string, token: string | undefined, publicStatus: boolean, canonical?: string): Response {
+export function decoratePage(response: Response, requestId: string, token: string | undefined, publicStatus: boolean, canonical?: string, card?: ShareCard): Response {
   if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) return response;
   const beacon = token && /^[0-9a-f]{32}$/i.test(token);
   const error = response.status >= 400;
-  if (!beacon && !error && !canonical) return response;
+  if (!beacon && !error && !canonical && !card) return response;
 
   const rewriter = new HTMLRewriter();
-  if (canonical) {
-    const link = html`<link rel="canonical" href="${canonical}">`;
+  if (canonical || card) {
+    // The card repeats the page's own title and description, so read them as they stream past
+    // and add everything at the end of the head, after the title and description meta.
+    let title = "";
+    let description = "";
+    rewriter.on("title", { text(chunk) { title += chunk.text; } });
+    rewriter.on('meta[name="description"]', { element(meta) { description = unescapeHtml(meta.getAttribute("content") ?? ""); } });
     rewriter.on("head", {
-      element(head) { head.append(link.value, { html: true }); },
+      element(head) {
+        head.onEndTag((end) => {
+          const tags = [
+            canonical && html`<link rel="canonical" href="${canonical}">`,
+            card && shareTags(card, unescapeHtml(title.trim()), description || SHARE_DESCRIPTION),
+          ];
+          end.before(tags.map((tag) => (tag ? tag.value : "")).join(""), { html: true });
+        });
+      },
     });
   }
   if (beacon) {
@@ -120,6 +169,8 @@ export function page(options: PageOptions, body: SafeHtml): Response {
   <meta name="color-scheme" content="light dark">
   <title>${options.title}</title>
   ${options.description ? html`<meta name="description" content="${options.description}">` : ""}
+  <link rel="icon" href="${FAVICON_SVG_PATH}" type="image/svg+xml">
+  <link rel="icon" href="${FAVICON_ICO_PATH}" sizes="16x16 32x32 48x48">
   <link rel="stylesheet" href="/assets/site.css">
   ${options.script ? html`<script type="module" src="${options.script}"></script>` : ""}
 </head>
