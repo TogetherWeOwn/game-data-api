@@ -1,6 +1,6 @@
 # Winter Sale opening smoke
 
-Use the existing Free and Starter smoke keys for the target environment. Load them in a private Node.js 24 environment file as `GDA_SMOKE_FREE_KEY` and `GDA_SMOKE_STARTER_KEY`.
+Use Node.js 24.2 or later. Load the target environment's existing Free and Starter smoke keys from a private environment file as `GDA_SMOKE_FREE_KEY` and `GDA_SMOKE_STARTER_KEY`.
 
 ## Before opening
 
@@ -46,4 +46,4 @@ Exit `0` means all checks met the selected mode's expectations. Exit `1` means a
 npx vitest run test/winter-sale-smoke.test.ts
 ```
 
-The Workers test uses local D1 and R2, real Free and Starter route admission, and synthetic observations in both currencies. It exercises one millisecond before opening, the exact opening with no qualifying observation, and a discount seeded one millisecond after opening. It also checks how the run reports an absent event at opening.
+The Workers test uses local D1 and R2, real Free and Starter route admission, and synthetic observations in both currencies. It exercises one millisecond before opening, the exact opening when the older discount expires without qualifying, and a discount seeded one millisecond after opening. It also checks how the run reports an absent event at opening.

@@ -80,7 +80,10 @@ function checkLows(body: Body, market: Market, explicitEvent: boolean): Outcome 
     return { ok: false, outcome: "wrong_sale_event" };
   }
   if (sale.low === null) return { ok: true, outcome: "no_qualifying_observation" };
-  if (!validLow(sale.low, market)) return { ok: false, outcome: "unusable_sale_low" };
+  // A discount observed before opening can carry into the event if it was still active at the start.
+  if (!validLow(sale.low, market) || Date.parse(sale.low.observedAt) >= Date.parse(sale.endsAt)) {
+    return { ok: false, outcome: "unusable_sale_low" };
+  }
   return { ok: true, outcome: "observed_sale_low", finalMinor: sale.low.finalMinor, observedAt: sale.low.observedAt };
 }
 

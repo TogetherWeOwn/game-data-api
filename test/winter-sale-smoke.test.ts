@@ -12,18 +12,18 @@ const fixtures = [
   { region: "gb", currency: "GBP", regular: 4_999, sale: 2_999 },
 ] as const;
 
-async function seed(when: number, discounted: boolean) {
+async function seedDiscount(when: number, saleEndsAt?: number) {
   for (const { region, currency, regular, sale } of fixtures) {
     await applyOffers(env, steamAdapter, {
       region,
       checkKey: "winter-opening-fixture",
-      bodyHash: discounted ? "sale" : "regular",
+      bodyHash: String(when),
       fetchedAt: when,
       unconfirmedIds: [],
       rawResponses: [{ url: "https://store.steampowered.com/", body: "synthetic" }],
       offers: [{
         productId: EXAMPLE_GAME.steamAppId, status: "priced", currency, initialMinor: regular,
-        finalMinor: discounted ? sale : regular, discountPercent: discounted ? 40 : 0,
+        finalMinor: sale, discountPercent: 40, saleEndsAt,
       }],
     });
   }
@@ -39,11 +39,11 @@ it("rehearses the bounded guide smoke on both sides of the Winter Sale opening",
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     vi.setSystemTime(opening - 1);
-    await seed(opening - 60_000, false);
+    await seedDiscount(opening - 60_000, opening);
 
     const before = await smokeWinterSale("pre-opening", keys, send);
-    expect(before).toMatchObject(fixtures.flatMap(({ region, currency, regular }) => [
-      { market: region, currency, check: "free-price", status: 200, outcome: "priced", finalMinor: regular, ok: true },
+    expect(before).toMatchObject(fixtures.flatMap(({ region, currency, sale }) => [
+      { market: region, currency, check: "free-price", status: 200, outcome: "priced", finalMinor: sale, ok: true },
       { market: region, check: "free-lows", status: 403, errorCode: "entitlement_required", ok: true },
       { market: region, currency, check: "starter-lows", status: 200, outcome: "historical_lows", ok: true },
       { market: region, check: "starter-event", status: 404, errorCode: "sale_event_not_found", outcome: "before_opening", ok: true },
@@ -56,7 +56,7 @@ it("rehearses the bounded guide smoke on both sides of the Winter Sale opening",
     })));
 
     vi.setSystemTime(opening + 1);
-    await seed(opening + 1, true);
+    await seedDiscount(opening + 1);
     const after = await smokeWinterSale("opening", keys, send);
     expect(after.filter(({ check }) => check === "starter-event")).toMatchObject(fixtures.map(({ region, currency, sale }) => ({
       market: region, currency, status: 200, outcome: "observed_sale_low", finalMinor: sale,
