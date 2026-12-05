@@ -1,4 +1,5 @@
 import { RANK_FRESH_MS } from "../global/sampler";
+import { EXAMPLE_GAME, STEAM_WINTER_SALE_2026 } from "../public-api";
 import { BUCKETS, HOUR_MS, bucketCheckKey, bucketOf } from "./engine";
 import type { PriceRefreshMessage } from "./types";
 
@@ -11,6 +12,30 @@ const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
 // Spread the extra reads over two independent queue jobs per region and hour. These bucket IDs
 // follow the legacy range, so old messages and confirmations still use their original keys.
 const EXTRA_SHARDS = 2;
+export const STEAM_OPENING_BUCKET = BUCKETS + STEAM_DAILY_HOURS * EXTRA_SHARDS;
+export const STEAM_OPENING_SLOT = Date.parse(STEAM_WINTER_SALE_2026.startsAt) + 7 * 60_000;
+export const STEAM_OPENING_APP_IDS: readonly string[] = [EXAMPLE_GAME.steamAppId, "620"];
+export const STEAM_OPENING_MARKETS: readonly string[] = ["us", "gb"];
+/** Opening checks must confirm by 18:30 UTC; a retry is only worth sending if it can finish by then. */
+export const STEAM_OPENING_DEADLINE = STEAM_OPENING_SLOT + 23 * 60_000;
+const OPENING_RETRY_LATEST = STEAM_OPENING_DEADLINE - 3 * 60_000;
+
+/**
+ * When an opening read was blocked or skipped for back-off, the delay (seconds) that lands one retry
+ * just after the back-off ends, or null when that retry could not finish before the deadline.
+ */
+export function steamOpeningRetryDelay(blockedUntil: number | null, now: number, jitterMs: number): number | null {
+  const at = Math.max(blockedUntil ?? now, now) + jitterMs;
+  return at <= OPENING_RETRY_LATEST ? Math.max(1, Math.ceil((at - now) / 1000)) : null;
+}
+
+export function isSteamOpeningRefresh(message: PriceRefreshMessage): boolean {
+  return message.store === "steam" && message.bucket === STEAM_OPENING_BUCKET && message.scheduledAt === STEAM_OPENING_SLOT
+    && STEAM_OPENING_MARKETS.includes(message.region) && Array.isArray(message.productIds)
+    && message.productIds.length > 0 && message.productIds.length <= STEAM_OPENING_APP_IDS.length
+    && new Set(message.productIds).size === message.productIds.length
+    && message.productIds.every((id) => STEAM_OPENING_APP_IDS.includes(id));
+}
 
 function extraBucket(productId: string, hour: number): number {
   return BUCKETS + hour * EXTRA_SHARDS + Math.floor(bucketOf(productId) / STEAM_DAILY_HOURS) % EXTRA_SHARDS;
@@ -23,6 +48,7 @@ export function steamCheckKeys(productId: string): string[] {
   for (let offset = HOT_HOURS; offset < STEAM_DAILY_HOURS; offset += HOT_HOURS) {
     keys.push(bucketCheckKey(extraBucket(productId, (bucket + offset) % STEAM_DAILY_HOURS)));
   }
+  if (STEAM_OPENING_APP_IDS.includes(productId)) keys.push(bucketCheckKey(STEAM_OPENING_BUCKET));
   return keys;
 }
 

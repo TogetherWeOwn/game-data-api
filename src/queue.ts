@@ -10,7 +10,8 @@ import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, 
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
-import { storeHealthQuery, type StoreHealth } from "./prices/health";
+import { getStoreHealth, storeHealthQuery, type StoreHealth } from "./prices/health";
+import { isSteamOpeningRefresh, steamOpeningRetryDelay } from "./prices/heat";
 import {
   canaryGateOpen, canaryStateQuery, defaultEntryFetcher, refreshListingEntry, runCanary,
   type CanaryState, type EntryAuthorizer, type EntryFetcher, type ListingOutcome,
@@ -129,6 +130,13 @@ const globalDeps = (deps: QueueDeps) => ({
 
 type Handler = (body: never, env: WorkerEnv, deps: QueueBatchDeps) => Promise<unknown>;
 
+/** A handler failure that should be retried after a specific delay instead of the default backoff. */
+class RetryAfter extends Error {
+  constructor(message: string, readonly delaySeconds: number) {
+    super(message);
+  }
+}
+
 /**
  * Every REFRESH_QUEUE message is `{ kind, ... }`. Add a feature's jobs as one entry here.
  * Handlers must be idempotent: Queues delivers at least once.
@@ -149,7 +157,15 @@ const HANDLERS: Record<string, Handler> = {
     if (!(await canaryGateOpen(env.DB, adapter))) {
       return { result: "skipped_canary_gate" };
     }
-    return refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true, recordDay: deps.recordDay });
+    const outcome = await refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true, recordDay: deps.recordDay });
+    if (isSteamOpeningRefresh(body) && (outcome.result === "blocked" || outcome.result === "skipped_backoff")) {
+      // The block is already recorded. Try once more after the back-off if that can still confirm the
+      // opening price by the deadline; otherwise the recorded block is the opening's source failure.
+      const health = await getStoreHealth(env.DB, adapter.store);
+      const delaySeconds = steamOpeningRetryDelay(health?.blocked_until ?? null, deps.now(), Math.floor(Math.random() * 30_000));
+      if (delaySeconds !== null) throw new RetryAfter(`steam sale opening ${outcome.result}`, delaySeconds);
+    }
+    return outcome;
   },
   "price.seed": async (body: PriceSeedMessage, env, deps) => {
     if (body.store === "steam") {
@@ -185,6 +201,7 @@ const HANDLERS: Record<string, Handler> = {
 };
 
 const RETRY_DELAY_SECONDS = 120;
+
 const MAX_PENDING_PSN_DETAILS = 6;
 const UNCHANGED_PRICE_LOG_RATE = 0.1;
 
@@ -211,10 +228,14 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
     message.ack();
     return;
   }
+  const body = message.body as PriceRefreshMessage;
+  const opening = kind === "price.refresh" && isSteamOpeningRefresh(body)
+    ? { steamSaleOpening: { scheduledAt: body.scheduledAt, region: body.region, productIds: body.productIds } }
+    : undefined;
   try {
     const outcome = await handler(message.body as never, env, deps);
-    if (!isRoutineCompletion(kind, message.attempts, outcome) || Math.random() < UNCHANGED_PRICE_LOG_RATE) {
-      console.log({ event: "queue_done", kind, attempts: message.attempts, outcome });
+    if (opening || !isRoutineCompletion(kind, message.attempts, outcome) || Math.random() < UNCHANGED_PRICE_LOG_RATE) {
+      console.log({ event: "queue_done", kind, attempts: message.attempts, outcome, ...opening });
     }
     message.ack();
   } catch (error) {
@@ -223,10 +244,13 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
       kind,
       attempts: message.attempts,
       error: error instanceof Error ? error.message : String(error),
+      ...opening,
     });
     // Jittered so an hourly burst that failed together does not retry together.
     message.retry({
-      delaySeconds: RETRY_DELAY_SECONDS * message.attempts + Math.floor(Math.random() * RETRY_DELAY_SECONDS),
+      delaySeconds: error instanceof RetryAfter
+        ? error.delaySeconds
+        : RETRY_DELAY_SECONDS * message.attempts + Math.floor(Math.random() * RETRY_DELAY_SECONDS),
     });
   }
 }
