@@ -17,6 +17,7 @@ import externalGamesRecording from "./fixtures/catalog/igdb-external-games-recor
 import gamesFixture from "./fixtures/catalog/igdb-games.json";
 import tokenFixture from "./fixtures/catalog/twitch-token.json";
 import usIndex from "./fixtures/eshop/algolia-slice-us.json";
+import usSlugIndex from "./fixtures/eshop/algolia-slugs-us.json";
 import gbPrices from "./fixtures/eshop/price-api-gb.json";
 import gbIndex from "./fixtures/eshop/solr-en-gb.json";
 
@@ -205,6 +206,90 @@ describe("IGDB client", () => {
     for (const id of ["2232608", "70010000000691", "70050000000583", "70070000027899", "disney-dreamlight-valley-switch"]) {
       expect((await call(`/v1/games/external/eshop/${id}`, { key })).status).toBe(404);
     }
+  });
+
+  it("joins four verified Nintendo slug references to their priced US Switch listings", async () => {
+    const [disney, hollowKnight, stardew, celeste] = usSlugIndex.hits;
+    const nintendo = "https://www.nintendo.com";
+    const gameRows = [
+      { id: 14593, name: hollowKnight.title },
+      { id: 17000, name: stardew.title, websites: [{ url: `${nintendo}/games/detail/${stardew.urlKey}/` }] },
+      { id: 26226, name: celeste.title },
+      { id: 198506, name: disney.title, websites: [{ url: `${nintendo}/store/products/${disney.urlKey}/` }] },
+      { id: 365702, name: hollowKnight.title, websites: [{ url: nintendo + hollowKnight.url }] },
+    ];
+    const externalRows = [
+      { id: 1, game: 14593, uid: hollowKnight.urlKey, url: nintendo + hollowKnight.url },
+      { id: 2, game: 26226, uid: celeste.urlKey, url: `${nintendo}/games/detail/${celeste.urlKey}/` },
+      { id: 3, game: 198506, uid: "70010000033557", url: nintendo + disney.url },
+      { id: 4, game: 365702, uid: hollowKnight.nsuid, url: nintendo + hollowKnight.url },
+      { id: 5, game: 14593, uid: "70010000003207", url: nintendo + hollowKnight.url },
+    ];
+    const fetcher: typeof fetch = async (input) => {
+      const { hostname, pathname } = new URL(String(input));
+      if (hostname === "id.twitch.tv") return Response.json(tokenFixture);
+      return Response.json(pathname === "/v4/games" ? gameRows : externalRows);
+    };
+    const { games } = await new IgdbClient("fixture-nintendo-slugs", "test-secret", fetcher).page(0);
+    const products = [hollowKnight.nsuid, stardew.nsuid, celeste.nsuid, disney.nsuid];
+    expect(games.map(({ external_ids }) => external_ids)).toEqual([
+      ...products.map((external_id) => [{ provider: "eshop", external_id }]),
+      [],
+    ]);
+
+    await importIgdbGames(env.DB, games);
+    await importIgdbGames(env.DB, games);
+    const [us] = ESHOP_REGIONS;
+    const now = Date.parse("2026-12-05T06:26:00Z");
+    const body = JSON.stringify({ results: [usSlugIndex] });
+    const { offers } = parseAlgoliaResults(body, us, now);
+    expect(offers).toHaveLength(4);
+    await applyOffers(env, eshopAdapter, {
+      region: us.code, checkKey: "eshop-slug-test", fetchedAt: now, bodyHash: "fixture",
+      offers, unconfirmedIds: [], rawResponses: [{ url: nintendo, body }],
+    });
+
+    const { key } = await createAccount({ plan: "free" });
+    for (const [index, productId] of products.entries()) {
+      const lookup = await call(`/v1/games/external/eshop/${productId}`, { key });
+      expect(lookup.status).toBe(200);
+      const { data } = await lookup.json<{ data: { id: string; external_ids: { igdb: string[]; eshop: string[] } } }>();
+      expect(data.external_ids).toMatchObject({ igdb: [games[index].external_id], eshop: [productId] });
+      const prices = await call(`/v1/games/${data.id}/prices?region=us`, { key });
+      expect(prices.status).toBe(200);
+      expect(await prices.json()).toMatchObject({ data: {
+        attribution: { source: "IGDB" },
+        offers: [{ store: "eshop", productId, region: "us", price: { currency: "USD" }, status: "priced",
+          storeUrl: eshopAdapter.productUrl(productId, "us") }],
+      } });
+    }
+    expect((await call("/v1/games/external/eshop/70010000003207", { key })).status).toBe(404);
+  });
+
+  it("rejects unverified Nintendo slug paths and slug-only UIDs", async () => {
+    const paths = [
+      "https://www.nintendo.com/en-ca/store/products/hollow-knight-switch/",
+      "https://www.nintendo.com/en-gb/store/products/hollow-knight-switch/",
+      "https://www.nintendo.com/us/store/products/hollow-knight-nintendo-switch-2-edition-switch-2/",
+      "https://www.nintendo.com/us/store/products/hollow-knight-silksong-switch/",
+      "https://www.nintendo.com/us/store/products/hollow-knight-nintendo-switch-2-edition-upgrade-pack-switch-2/",
+      "https://www.nintendo.com/us/store/products/unknown-switch/?nsuid=70010000003208",
+      "https://www.nintendo.com.example/us/store/products/hollow-knight-switch/",
+      "https://user@www.nintendo.com/us/store/products/hollow-knight-switch/",
+      "http://www.nintendo.com/us/store/products/hollow-knight-switch/",
+    ];
+    const fetcher: typeof fetch = async (input) => {
+      const { hostname, pathname } = new URL(String(input));
+      if (hostname === "id.twitch.tv") return Response.json(tokenFixture);
+      if (pathname === "/v4/games") {
+        return Response.json([{ id: 14593, name: "Hollow Knight", websites: paths.map((url) => ({ url })) }]);
+      }
+      return Response.json([{
+        id: 1, game: 14593, uid: "hollow-knight-switch", external_game_source: { name: "Nintendo eShop" },
+      }]);
+    };
+    const { games } = await new IgdbClient("fixture-rejected-nintendo-slugs", "test-secret", fetcher).page(0);
+    expect(games[0].external_ids).toEqual([]);
   });
 });
 

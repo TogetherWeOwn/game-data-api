@@ -55,6 +55,14 @@ export function shardOfUrl(url: string): { release: string; shard: number } | nu
   return { release: match[1], shard: Number(match[2]) };
 }
 
+export function replaceTwoGameShard(entry: PlanEntry, region: Region, body: string): PlanEntry | null {
+  const previous = shardOfUrl(entry.url);
+  const conflict = object(parseJson(body));
+  if (previous === null || conflict?.status !== "stale" || typeof conflict.current !== "string"
+    || !RELEASE.test(conflict.current) || conflict.current === previous.release) return null;
+  return twoGameShardEntry(region, conflict.current, previous.shard);
+}
+
 interface Segment {
   from: number;
   until: number;

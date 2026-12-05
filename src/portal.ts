@@ -5,6 +5,7 @@ import type { WorkerEnv } from "./env";
 import { HttpError } from "./http";
 import { isKeyId } from "./keys";
 import type { BaseContext, Route } from "./routes";
+import { signupSource } from "./signup-source";
 import {
   browserId,
   checkFormOrigin,
@@ -68,7 +69,12 @@ export interface PortalDeps {
 export function portalRoutes(deps: PortalDeps): Route[] {
   return [
     pageRoute("GET", "/signup", async (c) =>
-      withNonce((nonce) => signupPage({ plan: c.url.searchParams.get("plan"), open: signupDelivery(c.env) !== null, nonce })),
+      withNonce((nonce) => signupPage({
+        plan: c.url.searchParams.get("plan"),
+        source: signupSource(c.url.searchParams),
+        open: signupDelivery(c.env) !== null,
+        nonce,
+      })),
     ),
     pageRoute("POST", "/signup", async (c) => {
       const delivery = signupDelivery(c.env);
@@ -77,10 +83,11 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       const form = await readForm(c.request);
       checkFormOrigin(c.request, form, c.url.origin);
       const plan = paidPlan(form.get("plan"));
+      const source = signupSource(form);
       const email = normalizeEmail(form.get("email"));
       if (!email) {
         const typed = (form.get("email") ?? "").slice(0, 254);
-        return withNonce((nonce) => signupPage({ plan, open: true, nonce, status: 400, error: "Enter a valid email address.", email: typed }));
+        return withNonce((nonce) => signupPage({ plan, source, open: true, nonce, status: 400, error: "Enter a valid email address.", email: typed }));
       }
       const browser = browserId(c.request);
       const ip = c.request.headers.get("CF-Connecting-IP");
@@ -91,13 +98,13 @@ export function portalRoutes(deps: PortalDeps): Route[] {
         // body, the cookie nor the response time shows whether an account exists, a cap refused
         // the link, or the send failed.
         const now = Date.now();
-        c.ctx.waitUntil(issueEmailedLink(c.env, email, plan, browser.id, now, ip, c.url.origin));
+        c.ctx.waitUntil(issueEmailedLink(c.env, email, plan, browser.id, now, ip, c.url.origin, source));
         const response = linkSentPage(email, null);
         response.headers.append("Set-Cookie", browser.cookie);
         return response;
       }
       const networks = await clientNetworkHashes(c.env, ip);
-      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks);
+      const token = await createSignupToken(c.env.DB, email, plan, delivery, browser.id, Date.now(), networks, source);
       // The token rides in the fragment: browsers never send it, so no log records it.
       const link = `${c.url.origin}/signup/verify#token=${token}`;
       const response = linkSentPage(email, link);

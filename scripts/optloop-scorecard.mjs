@@ -34,7 +34,9 @@ const scorecardSchema = z.object({
   }),
   target: z.object({ monthlyUsdCents: z.literal(TARGET), remainingUsdCents: cents }),
   cost: z.object({
-    status, window: window.extend({ infrastructure: amount.nullable(), ai: amount.nullable() }).nullable(),
+    status, window: window.extend({
+      infrastructure: amount.nullable(), infrastructureSubtotal: amount.optional(), ai: amount.nullable(),
+    }).refine(({ infrastructure, infrastructureSubtotal }) => !infrastructure || !infrastructureSubtotal).nullable(),
   }),
   costCoverage: z.object({
     status: z.enum(["available", "unavailable"]), monthlyCostUsdCents: cents,
@@ -138,9 +140,11 @@ function costLines({ cost, costCoverage }, start, end, mrr) {
   if (!matchingWindow(cost.window, start, end)) {
     return [...lines, `Coverage unavailable (window mismatch). Cost window ${cost.window.start} to ${cost.window.end}.`];
   }
-  const { infrastructure, ai } = cost.window;
+  const { infrastructure, infrastructureSubtotal, ai } = cost.window;
   const component = (value) => value ? `${money(value.usdCents)} (${value.basis.replaceAll("_", " ")})` : "Unavailable";
-  lines.push(`Window ${iso(start)} to ${iso(end)}.`, "", `- Infrastructure · ${component(infrastructure)}`, `- AI · ${component(ai)}`);
+  lines.push(`Window ${iso(start)} to ${iso(end)}.`, "", `- Infrastructure · ${component(infrastructure)}`);
+  if (infrastructureSubtotal) lines.push(`- Infrastructure subtotal · ${component(infrastructureSubtotal)}`);
+  lines.push(`- AI · ${component(ai)}`);
   if (cost.status !== "available" || !infrastructure || !ai) {
     return [...lines, "- Coverage unavailable (partial cost)."];
   }

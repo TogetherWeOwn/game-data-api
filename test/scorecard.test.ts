@@ -159,3 +159,23 @@ it("distinguishes confirmed zero revenue from missing or partial cost", async ()
     cost: { status: "unavailable", reason: "invalid", window: null },
   });
 });
+
+it("reports an infrastructure subtotal without treating it as complete cost", async () => {
+  stripeHttp.fetch = async () => page();
+  const window = {
+    start: "2024-12-01T00:00:00.000Z", end: "2024-12-08T00:00:00.000Z",
+    infrastructure: null,
+    infrastructureSubtotal: { usdCents: 500, basis: "billing_attribution" },
+    ai: { usdCents: 100, basis: "provider_usage_estimate" },
+  };
+  await env.DATA.put(costKey, JSON.stringify({ mode: "test", ...window }));
+  expect(await (await scorecard()).json()).toMatchObject({
+    cost: { status: "partial", window },
+    costCoverage: { status: "unavailable", monthlyCostUsdCents: null, grossMrrLessMonthlyCostUsdCents: null },
+  });
+
+  await env.DATA.put(costKey, JSON.stringify({ mode: "test", ...window, infrastructure: window.infrastructureSubtotal }));
+  expect(await (await scorecard()).json()).toMatchObject({
+    cost: { status: "unavailable", reason: "invalid", window: null },
+  });
+});

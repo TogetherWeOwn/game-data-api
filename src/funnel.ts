@@ -1,6 +1,7 @@
 import type { Principal } from "./auth";
 import { json } from "./http";
 import type { BaseContext, Route } from "./routes";
+import { WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
 
 const DATA_ROUTE = /^\/v1\/(prices|games|deals|ranks|charts)(\/|$)/;
 const MAX_CACHED_ACCOUNTS = 10_000;
@@ -38,16 +39,52 @@ export async function signupFunnel(db: D1Database) {
   const { results } = await db.prepare(
     `SELECT d.day, d.signup_attempts AS signupAttempts, count(a.funnel_day) AS keysIssued,
          coalesce(sum(a.funnel_activated), 0) AS firstCalls, coalesce(sum(a.funnel_paid), 0) AS paidPlans,
-         coalesce(sum(a.funnel_activated * a.funnel_paid), 0) AS activatedAndPaid
+         coalesce(sum(a.funnel_activated * a.funnel_paid), 0) AS activatedAndPaid,
+         CAST(julianday(date('now')) - julianday(d.day) AS INTEGER) AS ageDays,
+         d.winter_sale_attempts AS saleAttempts,
+         count(*) FILTER (WHERE a.funnel_source = ?1) AS saleKeys,
+         coalesce(sum(a.funnel_activated) FILTER (WHERE a.funnel_source = ?1), 0) AS saleCalls,
+         coalesce(sum(a.funnel_paid) FILTER (WHERE a.funnel_source = ?1), 0) AS salePaid,
+         coalesce(sum(a.funnel_activated * a.funnel_paid) FILTER (WHERE a.funnel_source = ?1), 0) AS saleActivatedAndPaid
        FROM signup_funnel_days d LEFT JOIN accounts a ON a.funnel_day = d.day
        WHERE d.day >= date('now', '-89 days') GROUP BY d.day ORDER BY d.day DESC`,
-  ).all<Cohort>();
+  ).bind(WINTER_SALE_SIGNUP_SOURCE).all<Cohort & {
+    ageDays: number;
+    saleAttempts: number;
+    saleKeys: number;
+    saleCalls: number;
+    salePaid: number;
+    saleActivatedAndPaid: number;
+  }>();
   const upgrades = await db.prepare(
     `SELECT period, plan, threshold, count(*) AS nudgesShown, count(checkout_ref) AS checkoutStarted, sum(paid) AS paid
        FROM quota_upgrade_funnel WHERE period >= strftime('%Y-%m', 'now', '-89 days')
        GROUP BY period, plan, threshold ORDER BY period DESC, plan, threshold`,
   ).all<{ period: string; plan: string; threshold: number; nudgesShown: number; checkoutStarted: number; paid: number }>();
-  return { windowDays: 90, cohort: "signup link creation day (UTC)", data: results, quotaUpgrades: upgrades.results };
+  const data: Cohort[] = [];
+  const saleDays = [];
+  for (const { ageDays, saleAttempts, saleKeys, saleCalls, salePaid, saleActivatedAndPaid, ...day } of results) {
+    data.push(day);
+    if (saleAttempts === 0) continue;
+    saleDays.push({
+      day: day.day,
+      ageDays,
+      signupAttempts: saleAttempts,
+      keysIssued: saleKeys,
+      firstCalls: saleCalls,
+      paidPlans: salePaid,
+      activatedAndPaid: saleActivatedAndPaid,
+      keyIssuanceRate: saleKeys / saleAttempts,
+      ...(saleKeys > 0 ? { activationRate: saleCalls / saleKeys, paidConversionRate: salePaid / saleKeys } : {}),
+    });
+  }
+  return {
+    windowDays: 90,
+    cohort: "signup link creation day (UTC)",
+    data,
+    saleSignupCohort: { source: WINTER_SALE_SIGNUP_SOURCE, data: saleDays },
+    quotaUpgrades: upgrades.results,
+  };
 }
 
 export const funnelRoute: Route = {

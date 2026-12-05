@@ -17,6 +17,17 @@ const TOKEN_RESPONSE_BYTES = 16 * 1024;
 // Nintendo's 7001 title IDs exclude DLC (7005) and bundles (7007).
 const ESHOP_TITLE_ID = /^7001\d{10}$/;
 
+// Exact US paths and IGDB identities verified in docs/evidence/eshop-slug-references.md.
+const ESHOP_US_SLUGS = new Map([
+  ["/us/store/products/disney-dreamlight-valley-switch", { igdbId: "198506", id: "70010000033556" }],
+  ["/store/products/disney-dreamlight-valley-switch", { igdbId: "198506", id: "70010000033556" }],
+  ["/us/store/products/hollow-knight-switch", { igdbId: "14593", id: "70010000003208" }],
+  ["/us/store/products/stardew-valley-switch", { igdbId: "17000", id: "70010000001801" }],
+  ["/games/detail/stardew-valley-switch", { igdbId: "17000", id: "70010000001801" }],
+  ["/us/store/products/celeste-switch", { igdbId: "26226", id: "70010000006442" }],
+  ["/games/detail/celeste-switch", { igdbId: "26226", id: "70010000006442" }],
+]);
+
 export interface IgdbCredentials {
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
@@ -46,21 +57,23 @@ function idNumber(value: unknown): number {
   return value;
 }
 
-function eshopIdFromUrl(value: unknown): string | undefined {
-  const url = typeof value === "string" ? URL.parse(value) : null;
-  if (url?.origin === "https://ec.nintendo.com" && !url.username && !url.password) {
+function eshopIdFromUrl(url: URL): string | undefined {
+  if (url.origin === "https://ec.nintendo.com") {
     return /^\/[a-z]{2}\/[a-z]{2}\/titles\/(7\d{13})\/?$/i.exec(url.pathname)?.[1];
   }
-  if ((url?.origin === "https://www.nintendo.com" || url?.origin === "https://nintendo.com") &&
-      !url.username && !url.password) {
+  if (url.origin === "https://www.nintendo.com" || url.origin === "https://nintendo.com") {
     return /^\/(?:(?:[a-z]{2}|[a-z]{2}-[a-z]{2})\/)?store\/products\/(7\d{13})\/?$/i.exec(url.pathname)?.[1];
   }
 }
 
-function eshopExternalId(uid: unknown, url: unknown): string | null {
+function eshopExternalId(igdbId: string, uid: unknown, value: unknown): string | null {
   const id = normalizeNumericExternalId(uid);
   const explicitUid = id && /^7\d{13}$/.test(id) ? id : null;
-  const urlId = eshopIdFromUrl(url);
+  const parsed = typeof value === "string" ? URL.parse(value) : null;
+  const url = parsed && !parsed.username && !parsed.password ? parsed : null;
+  const slug = url?.origin === "https://www.nintendo.com" ? ESHOP_US_SLUGS.get(url.pathname.replace(/\/$/, "")) : undefined;
+  if (slug && slug.igdbId !== igdbId) return null;
+  const urlId = slug?.id ?? (url ? eshopIdFromUrl(url) : undefined);
   if (explicitUid && urlId && explicitUid !== urlId) return null;
   const candidate = explicitUid ?? urlId;
   return candidate && ESHOP_TITLE_ID.test(candidate) ? candidate : null;
@@ -110,7 +123,7 @@ export function readIgdbGame(raw: unknown): IgdbGame {
   const screenshots = Array.isArray(row.screenshots) ? row.screenshots : [];
   const websiteUrls = (Array.isArray(row.websites) ? row.websites : []).map((website) => object(website).url);
   const appStoreIds = websiteUrls.map(appStoreIdFromUrl).filter((id) => id !== null);
-  const eshopIds = [...new Set(websiteUrls.map((url) => eshopExternalId(null, url)).filter((id) => id !== null))];
+  const eshopIds = [...new Set(websiteUrls.map((url) => eshopExternalId(external_id, null, url)).filter((id) => id !== null))];
   return {
     external_id,
     name,
@@ -260,7 +273,7 @@ export class IgdbClient {
           const appId = appStoreIdFromUrl(row.url) ?? normalizeNumericExternalId(row.uid);
           if (appId) appStoreByGame.get(gameId)?.add(appId);
         } else if (provider) {
-          const external_id = provider === "eshop" ? eshopExternalId(row.uid, row.url) : normalizeExternalId(provider, row.uid);
+          const external_id = provider === "eshop" ? eshopExternalId(gameId, row.uid, row.url) : normalizeExternalId(provider, row.uid);
           if (!external_id) continue;
           const mapping = { provider, external_id };
           mappings.set(externalKey(mapping), mapping);

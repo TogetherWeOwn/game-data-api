@@ -190,6 +190,13 @@ export class Admission {
           size: grant.granted,
           grant,
         };
+        // Forget or eviction can remove this refill while the limiter is granting units.
+        if (this.leases.get(input.keyId) !== placeholder) {
+          const recovery = this.settle(lease);
+          if (defer) defer(recovery);
+          else await recovery;
+          return;
+        }
         this.leases.delete(input.keyId);
         this.leases.set(input.keyId, lease);
         this.trim(defer);

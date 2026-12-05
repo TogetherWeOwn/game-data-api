@@ -121,6 +121,8 @@ interface AdapterBase {
   maxBodyBytes?: number;
   /** Optional store-specific block detection; runners fall back to fetchStoreBody's rules. */
   classify?(response: { status: number; location: string | null; body: string }): ResponseClass;
+  /** A listing URL that replaces an expired request identified by the store's HTTP 409 response. */
+  replaceConflictedListing?(entry: PlanEntry, region: Region, body: string): PlanEntry | null;
   /**
    * HOT sweep (src/prices/listing.ts): a cheap listing of what is on sale now, read more often
    * than the full refresh, for sale end dates and subscription flags. Any adapter mode.

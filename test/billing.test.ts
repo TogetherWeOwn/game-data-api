@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   accessFor,
   billingChangeFor,
@@ -501,7 +501,15 @@ describe("POST /v1/billing/webhook", () => {
     // A proration invoice came after the Checkout's own invoice.
     subscriptions.set(ids.subscription, { ...subscriptions.get(ids.subscription)!, invoice: "in_proration1" });
     invoices.set("in_proration1", "open");
-    expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
+    const error = vi.spyOn(console, "error");
+    try {
+      expect(await (await sendEvent(failed)).json()).toEqual({ received: true, applied: false, reason: "needs_reconciliation" });
+      await sendEvent(failed);
+      expect(error.mock.calls.filter(([entry]) => entry?.code === "billing_failed_checkout_needs_reconciliation"))
+        .toEqual([[{ code: "billing_failed_checkout_needs_reconciliation", subscriptionId: ids.subscription, sessionId }]]);
+    } finally {
+      error.mockRestore();
+    }
     expect(subscriptions.get(ids.subscription)?.status).toBe("past_due");
     expect(invoices.get("in_proration1")).toBe("open");
   });

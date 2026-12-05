@@ -131,7 +131,7 @@ const examples: Record<string, Example> = {
     errors: [
       ["invalid_external_id", "Invalid Steam app ID"],
       ["entitlement_required", "This route needs the 'system_requirements' entitlement on your plan"],
-      ["requirements_outside_pilot", "This game is outside the system requirements pilot"],
+      ["requirements_outside_pilot", "This game is outside the system requirements catalog"],
     ],
   },
   [`GET ${SALE_CALENDAR_PATH}`]: {

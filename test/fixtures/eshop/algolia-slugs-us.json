@@ -1,0 +1,69 @@
+{
+  "hits": [
+    {
+      "corePlatforms": [
+        "Nintendo Switch"
+      ],
+      "title": "Disney Dreamlight Valley",
+      "url": "/us/store/products/disney-dreamlight-valley-switch/",
+      "urlKey": "disney-dreamlight-valley-switch",
+      "dlcType": null,
+      "eshopDetails": {
+        "isPurchasable": true,
+        "regularPrice": 39.99,
+        "currency": "USD"
+      },
+      "nsuid": "70010000033556",
+      "objectID": "7100033556"
+    },
+    {
+      "corePlatforms": [
+        "Nintendo Switch"
+      ],
+      "title": "Hollow Knight",
+      "url": "/us/store/products/hollow-knight-switch/",
+      "urlKey": "hollow-knight-switch",
+      "dlcType": null,
+      "eshopDetails": {
+        "isPurchasable": true,
+        "regularPrice": 15,
+        "currency": "USD"
+      },
+      "nsuid": "70010000003208",
+      "objectID": "7100003208"
+    },
+    {
+      "corePlatforms": [
+        "Nintendo Switch"
+      ],
+      "title": "Stardew Valley",
+      "url": "/us/store/products/stardew-valley-switch/",
+      "urlKey": "stardew-valley-switch",
+      "dlcType": null,
+      "eshopDetails": {
+        "isPurchasable": true,
+        "regularPrice": 14.99,
+        "currency": "USD"
+      },
+      "nsuid": "70010000001801",
+      "objectID": "7100001801"
+    },
+    {
+      "corePlatforms": [
+        "Nintendo Switch"
+      ],
+      "title": "Celeste",
+      "url": "/us/store/products/celeste-switch/",
+      "urlKey": "celeste-switch",
+      "dlcType": null,
+      "eshopDetails": {
+        "isPurchasable": true,
+        "regularPrice": 19.99,
+        "currency": "USD"
+      },
+      "nsuid": "70010000006442",
+      "objectID": "7100006442"
+    }
+  ],
+  "nbHits": 4
+}

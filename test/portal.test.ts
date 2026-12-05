@@ -88,8 +88,8 @@ async function postSignup(fields: Record<string, string>, overrides: Partial<Wor
   return response;
 }
 
-async function requestLink(email: string, plan?: string): Promise<string> {
-  const response = await postSignup({ email, ...(plan ? { plan } : {}) });
+async function requestLink(email: string, plan?: string, source?: string): Promise<string> {
+  const response = await postSignup({ email, ...(plan ? { plan } : {}), ...(source ? { source } : {}) });
   expect(response.status).toBe(200);
   const match = /href="https:\/\/game-data-api\.test\/signup\/verify#token=([A-Za-z0-9_-]{43})"/.exec(await response.text());
   expect(match).not.toBeNull();
@@ -102,8 +102,8 @@ const mailer = { send: async (message: (typeof sent)[number]) => (sent.push(mess
 const emailDelivery = { SIGNUP_DELIVERY: "email" as const, SIGNUP_EMAIL: mailer, EMAIL_FROM: "no-reply@example.com" };
 
 /** A link delivered by email (the only kind that may sign in to an existing account). */
-async function emailLink(email: string, plan?: string): Promise<string> {
-  const response = await postSignup({ email, ...(plan ? { plan } : {}) }, emailDelivery);
+async function emailLink(email: string, plan?: string, source?: string): Promise<string> {
+  const response = await postSignup({ email, ...(plan ? { plan } : {}), ...(source ? { source } : {}) }, emailDelivery);
   expect(response.status).toBe(200);
   const token = /\/signup\/verify#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
   browsers.set(token, lastBrowser);
@@ -1332,13 +1332,68 @@ describe("signup and sign-in", () => {
 
 describe("test-mode purchase end to end", () => {
   const stages = ["signupAttempts", "keysIssued", "firstCalls", "paidPlans", "activatedAndPaid"] as const;
-  async function funnelCounts() {
+  const saleSource = "steam-winter-sale-2026";
+  type CohortDay = Record<(typeof stages)[number], number> & { day: string };
+  type SaleDay = CohortDay & { ageDays: number; keyIssuanceRate: number; activationRate?: number; paidConversionRate?: number };
+  async function funnelReport() {
     const result = await admin("/v1/admin/funnel");
     expect(result.status).toBe(200);
     expect(result.headers.get("Cache-Control")).toBe("no-store");
-    const { data } = await result.json<{ data: Record<(typeof stages)[number], number>[] }>();
-    return stages.map((stage) => data.reduce((sum, day) => sum + day[stage], 0));
+    const report = await result.json<{ data: CohortDay[]; saleSignupCohort: { source: string; data: SaleDay[] } }>();
+    expect(report.saleSignupCohort.source).toBe(saleSource);
+    for (const saleDay of report.saleSignupCohort.data) {
+      const overall = report.data.find((day) => day.day === saleDay.day)!;
+      for (const stage of stages) expect(saleDay[stage]).toBeLessThanOrEqual(overall[stage]);
+      expect(saleDay.keyIssuanceRate).toBeLessThanOrEqual(1);
+    }
+    return report;
   }
+  async function funnelCounts(sale = false) {
+    const report = await funnelReport();
+    const days = sale ? report.saleSignupCohort.data : report.data;
+    return stages.map((stage) => days.reduce((sum, day) => sum + day[stage], 0));
+  }
+
+  it("carries only the sale link's allowlisted marker through the signup form, email and redemption", async () => {
+    const baseline = await funnelCounts();
+    const saleBaseline = await funnelCounts(true);
+    const guide = await (await call("/steam-winter-sale")).text();
+    const path = /href="(\/signup\?source=[^"]+)"/.exec(guide)![1];
+    const sourceField = `name="source" value="${saleSource}"`;
+    expect(await (await call(path)).text()).toContain(sourceField);
+    const malformedPath = "/signup?source=someone%40example.com";
+    expect(await (await call(malformedPath)).text()).not.toContain('name="source"');
+    expect(await (await call(`${path}&source=${saleSource}`)).text()).not.toContain('name="source"');
+
+    const invalid = await postSignup({ email: "invalid", source: saleSource });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain(sourceField);
+    expect(await funnelCounts()).toEqual(baseline);
+
+    const email = uniqueEmail();
+    const link = await emailLink(email, undefined, saleSource);
+    expect(sent.at(-1)!.text).not.toContain(saleSource);
+    const day = new Date().toISOString().slice(0, 10);
+    const saleDay = (await funnelReport()).saleSignupCohort.data.find((row) => row.day === day);
+    expect(saleDay).toEqual({ day, ageDays: 0, signupAttempts: 1, keysIssued: 0, firstCalls: 0,
+      paidPlans: 0, activatedAndPaid: 0, keyIssuanceRate: 0 });
+    expect((await redeem(link, { Cookie: (await formSession("/signup/verify")).cookie })).status).toBe(403);
+    expect((await redeem(link)).status).toBe(200);
+    expect((await redeem(link)).status).toBe(400);
+    expect((await redeem(await emailLink(email, undefined, saleSource))).status).toBe(200);
+
+    const untagged = await requestLink(uniqueEmail());
+    const invalidSource = await requestLink(uniqueEmail(), undefined, "someone@example.com");
+    expect((await redeem(untagged)).status).toBe(200);
+    expect((await redeem(invalidSource)).status).toBe(200);
+    expect((await funnelCounts()).map((value, i) => value - baseline[i])).toEqual([3, 3, 0, 0, 0]);
+    expect((await funnelCounts(true)).map((value, i) => value - saleBaseline[i])).toEqual([1, 1, 0, 0, 0]);
+    const report = await funnelReport();
+    for (const privateValue of [email, link, "someone@example.com"]) expect(JSON.stringify(report)).not.toContain(privateValue);
+    const scorecard = await admin("/v1/admin/scorecard");
+    expect(scorecard.status).toBe(200);
+    expect(await scorecard.json()).toMatchObject({ funnel: { saleSignupCohort: report.saleSignupCohort } });
+  });
 
   it.each([false, true])("counts the Free nudge when Checkout settles (deferred: %s)", async (deferred) => {
     const issued = await redeem(await requestLink(uniqueEmail()));
@@ -1399,10 +1454,12 @@ describe("test-mode purchase end to end", () => {
 
   it.each([true, false])("counts each signup milestone once (first call before payment: %s)", async (activateFirst) => {
     const baseline = await funnelCounts();
+    const saleBaseline = await funnelCounts(true);
     const delta = async () => (await funnelCounts()).map((count, i) => count - baseline[i]);
     const email = uniqueEmail();
-    const abandoned = await requestLink(email);
-    const key = (await redeem(await requestLink(email, "pro"))).key!;
+    const source = activateFirst ? saleSource : undefined;
+    const abandoned = await requestLink(email, undefined, source);
+    const key = (await redeem(await requestLink(email, "pro", source))).key!;
     expect((await redeem(abandoned)).status).toBe(403);
     const signInKey = (await redeem(await emailLink(email))).key!;
     expect((await call("/v1/admin/funnel", bearer(key))).status).toBe(401);
@@ -1455,6 +1512,8 @@ describe("test-mode purchase end to end", () => {
     expect(await delta()).toEqual([2, 1, Number(activateFirst), 1, Number(activateFirst)]);
     await activate();
     await expect.poll(delta).toEqual([2, 1, 1, 1, 1]);
+    expect((await funnelCounts(true)).map((count, i) => count - saleBaseline[i]))
+      .toEqual(activateFirst ? [2, 1, 1, 1, 1] : [0, 0, 0, 0, 0]);
 
     const account = await call("/v1/account", bearer(key));
     expect(account.status).toBe(200);

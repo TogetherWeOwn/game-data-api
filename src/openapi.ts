@@ -16,6 +16,7 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
+import { WINTER_SALE_SIGNUP_SOURCE } from "./signup-source";
 import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
@@ -115,10 +116,26 @@ const cohortCounts = {
   paidPlans: count,
   activatedAndPaid: count,
 };
+const rate = { type: "number", minimum: 0, maximum: 1 };
 const funnelProperties = {
   windowDays: { type: "integer" },
   cohort: { type: "string" },
   data: { type: "array", items: { type: "object", properties: { day: utcDay, ...cohortCounts } } },
+  saleSignupCohort: {
+    type: "object",
+    description: "Winter Sale guide signups, included in the overall totals and grouped by link creation day in UTC. Days appear after a tagged link is issued.",
+    properties: {
+      source: { const: WINTER_SALE_SIGNUP_SOURCE },
+      data: { type: "array", items: { type: "object", properties: {
+        day: utcDay,
+        ageDays: { ...count, description: "Number of UTC date boundaries since the signup cohort day." },
+        ...cohortCounts,
+        keyIssuanceRate: { ...rate, description: "Issued accounts divided by signup attempts." },
+        activationRate: { ...rate, description: "Accounts with a successful data call divided by issued accounts. Omitted until a key is issued." },
+        paidConversionRate: { ...rate, description: "Accounts with a first paid conversion divided by issued accounts. Omitted until a key is issued." },
+      } } },
+    },
+  },
   quotaUpgrades: { type: "array", description: "Monthly UTC cohorts for months overlapping the 90-day report window. Each checkout is attributed to the highest threshold shown when it started. Starter subscriptions use Stripe's hosted upgrade confirmation.",
     items: { type: "object", properties: {
       period: { type: "string", examples: ["2026-12"] }, plan: { enum: ["free", "starter"] }, threshold: { enum: [80, 100] },
@@ -161,6 +178,11 @@ const scorecardSchema = {
       reason: { enum: ["missing", "invalid", "source_error", null] },
       window: { type: ["object", "null"], properties: {
         start: utcTimestamp, end: utcTimestamp, infrastructure: costComponent, ai: costComponent,
+        infrastructureSubtotal: {
+          ...costComponent,
+          type: "object",
+          description: "Optional infrastructure subtotal when the full infrastructure cost is unavailable. Excluded from cost coverage.",
+        },
       } },
     } },
     costCoverage: { type: "object", properties: {

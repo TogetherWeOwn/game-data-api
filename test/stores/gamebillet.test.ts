@@ -93,6 +93,10 @@ describe("gamebillet product page", () => {
   it("reads the countdown script whatever its attributes, and rejects a countdown it cannot read", () => {
     const typed = parseGamebilletProduct(product.replace("<script> ConvertUTCTimeToLocalTime(", '<script type="text/javascript"> ConvertUTCTimeToLocalTime('), us, hack);
     expect(typed.offers[0]).toMatchObject({ saleEndsAt: Date.parse("2026-12-03T18:00:00Z") });
+    const upper = product.replace("<script>", "<SCRIPT>").replace("</script>", "</SCRIPT \n>");
+    expect(parseGamebilletProduct(upper, us, hack).offers[0]).toMatchObject({ saleEndsAt: Date.parse("2026-12-03T18:00:00Z") });
+    const scriptLike = product.replace("<script>", "<script-template>").replace("</script>", "</script-template>");
+    expect(parseGamebilletProduct(scriptLike, us, hack).rejected[0].reason).toBe("countdown without a readable end");
     const unreadable = parseGamebilletProduct(product.replace("ConvertUTCTimeToLocalTime('12/03/2026", "ConvertUTCTimeToLocalTime('2026-12-03"), us, hack);
     expect(unreadable.rejected[0].reason).toBe("countdown without a readable end");
   });

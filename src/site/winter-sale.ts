@@ -1,4 +1,5 @@
 import { PLANS } from "../plans";
+import { WINTER_SALE_SIGNUP_SOURCE } from "../signup-source";
 import { html, page } from "./html";
 
 export const WINTER_SALE_PATH = "/steam-winter-sale";
@@ -19,7 +20,7 @@ export function winterSalePage(origin: string, selfServe: boolean, live: boolean
     <p class="lead">Check a Steam price from your server with one Free API request. Use Starter to compare it with the lowest sale price we observed.</p>
     <p><a href="${steamworks}">Steamworks schedule</a> · <time datetime="2026-12-17T18:00:00Z">December 17, 2026 at 18:00 UTC</time> to <time datetime="2027-01-04T18:00:00Z">January 4, 2027 at 18:00 UTC</time></p>
     <div class="actions">
-      ${selfServe ? html`<a class="button" href="/signup">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
+      ${selfServe ? html`<a class="button" href="/signup?source=${WINTER_SALE_SIGNUP_SOURCE}">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
       <a class="button secondary" href="#sale-lows">Jump to Starter sale lows</a>
     </div>
     ${!selfServe && html`<p>Contact us for a Free key while self-serve signup is closed.</p>`}

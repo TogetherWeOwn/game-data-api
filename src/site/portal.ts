@@ -1,12 +1,21 @@
 import { PLANS } from "../plans";
 import type { RecoveryKey } from "../signup";
+import type { SignupSource } from "../signup-source";
 import { CONTACT_EMAIL, html, page, type SafeHtml } from "./html";
 
 /** Signup, sign-in link and key pages. All carry `no-store`: they hold tokens or keys. */
 
 const plansWithCheckout = ["starter", "pro", "business"] as const;
 
-export function signupPage(options: { plan: string | null; open: boolean; nonce: string; error?: string; email?: string; status?: number }): Response {
+export function signupPage(options: {
+  plan: string | null;
+  source?: SignupSource | null;
+  open: boolean;
+  nonce: string;
+  error?: string;
+  email?: string;
+  status?: number;
+}): Response {
   const plan = plansWithCheckout.find((id) => id === options.plan) ?? null;
   return page(
     { title: "Get an API key · Game Data API", path: "/signup", status: options.status, cache: "no-store" },
@@ -19,6 +28,7 @@ export function signupPage(options: { plan: string | null; open: boolean; nonce:
       <input id="email" name="email" type="email" autocomplete="email" required maxlength="254" value="${options.email ?? ""}">
       <input type="hidden" name="nonce" value="${options.nonce}">
       ${plan ? html`<input type="hidden" name="plan" value="${plan}">` : ""}
+      ${options.source ? html`<input type="hidden" name="source" value="${options.source}">` : ""}
       <p class="muted">By continuing you agree to the <a href="/terms">API Terms</a> and <a href="/privacy">Privacy Notice</a>.</p>
       <button class="button" type="submit">Email me a link</button>
     </form>`
