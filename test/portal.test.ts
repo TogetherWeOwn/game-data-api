@@ -1615,21 +1615,32 @@ describe("test-mode purchase end to end", () => {
   it.each([true, false])("counts each signup milestone once (first call before payment: %s)", async (activateFirst) => {
     const baseline = await funnelCounts();
     const saleBaseline = await funnelCounts(true);
-    const cohortDay = new Date().toISOString().slice(0, 10);
-    const saleCohort = async () => (await funnelReport()).saleSignupCohort.data.find((row) => row.day === cohortDay);
-    const checkoutBaseline = (await saleCohort())?.checkoutReached ?? 0;
-    const reachedCheckout = async () => ((await saleCohort())?.checkoutReached ?? 0) - checkoutBaseline;
+    const checkoutByDay = new Map((await funnelReport()).saleSignupCohort.data.map((row) => [row.day, row.checkoutReached]));
     const delta = async () => (await funnelCounts()).map((count, i) => count - baseline[i]);
     const email = uniqueEmail();
     const source = activateFirst ? saleSource : undefined;
     const abandoned = await requestLink(email, undefined, source);
-    const key = (await redeem(await requestLink(email, "pro", source))).key!;
+    const issued = await redeem(await requestLink(email, "pro", source));
+    const key = issued.key!;
+    const accountId = /Account <code>(acct_[a-z2-7]{16})/.exec(issued.body)![1];
+    const cohortDay = await env.DB.prepare("SELECT funnel_day FROM accounts WHERE id = ?").bind(accountId).first<string>("funnel_day");
+    if (!activateFirst) {
+      // Keep a tagged link attempt on the untagged account's actual signup day.
+      await env.DB.prepare(`UPDATE signup_funnel_days SET signup_attempts = signup_attempts + 1,
+        winter_sale_attempts = winter_sale_attempts + 1 WHERE day = ?`).bind(cohortDay).run();
+    }
+    const attempts = activateFirst ? 2 : 3;
+    const reachedCheckout = async () => {
+      const cohort = (await funnelReport()).saleSignupCohort.data.find((row) => row.day === cohortDay);
+      expect(cohort).toBeDefined();
+      return cohort!.checkoutReached - (checkoutByDay.get(cohort!.day) ?? 0);
+    };
     expect((await redeem(abandoned)).status).toBe(403);
     const signInKey = (await redeem(await emailLink(email))).key!;
     expect((await call("/v1/admin/funnel", bearer(key))).status).toBe(401);
     expect((await call("/v1/prices/invalid?region=us", bearer(key))).status).toBe(404);
     expect((await call("/v1/account", bearer(key))).status).toBe(200);
-    expect(await delta()).toEqual([2, 1, 0, 0, 0]);
+    expect(await delta()).toEqual([attempts, 1, 0, 0, 0]);
     expect(await reachedCheckout()).toBe(0);
     const activate = async () => {
       const responses = await Promise.all([key, signInKey].map((secret) =>
@@ -1639,7 +1650,8 @@ describe("test-mode purchase end to end", () => {
     };
     if (activateFirst) {
       await activate();
-      await expect.poll(delta).toEqual([2, 1, 1, 0, 0]);
+      await expect.poll(delta).toEqual([attempts, 1, 1, 0, 0]);
+      expect(await reachedCheckout()).toBe(0);
     }
     const subscription = `sub_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const customer = `cus_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -1664,7 +1676,7 @@ describe("test-mode purchase end to end", () => {
     expect(checkout.status).toBe(201);
     expect(await checkout.json()).toMatchObject({ checkoutUrl: expect.stringMatching(/^https:\/\/checkout\.stripe\.com\//) });
     expect(await reachedCheckout()).toBe(Number(activateFirst));
-    expect(await delta()).toEqual([2, 1, Number(activateFirst), 0, 0]);
+    expect(await delta()).toEqual([attempts, 1, Number(activateFirst), 0, 0]);
 
     if (activateFirst) {
       const expiredSessionId = sessionId;
@@ -1687,11 +1699,11 @@ describe("test-mode purchase end to end", () => {
     const webhook = await deliver();
     expect(await webhook.json()).toEqual({ received: true, applied: true });
     expect((await deliver()).status).toBe(200);
-    expect(await delta()).toEqual([2, 1, Number(activateFirst), 1, Number(activateFirst)]);
+    expect(await delta()).toEqual([attempts, 1, Number(activateFirst), 1, Number(activateFirst)]);
     await activate();
-    await expect.poll(delta).toEqual([2, 1, 1, 1, 1]);
+    await expect.poll(delta).toEqual([attempts, 1, 1, 1, 1]);
     expect((await funnelCounts(true)).map((count, i) => count - saleBaseline[i]))
-      .toEqual(activateFirst ? [2, 1, 1, 1, 1] : [0, 0, 0, 0, 0]);
+      .toEqual(activateFirst ? [2, 1, 1, 1, 1] : [1, 0, 0, 0, 0]);
     expect(await reachedCheckout()).toBe(Number(activateFirst));
     const privateReport = JSON.stringify(await funnelReport());
     for (const privateValue of [email, key, sessionId, customer, subscription]) expect(privateReport).not.toContain(privateValue);
