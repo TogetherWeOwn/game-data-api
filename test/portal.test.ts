@@ -471,20 +471,23 @@ describe("dashboard first price", () => {
     const baseline = await firstCalls();
     const requests: string[] = [];
     const remaining = new Map<string, number>();
+    let quotaBefore: { used: number; remaining: number } | undefined;
     const tab = dashboardTab(await readScript(), async (path, init) => {
       requests.push(path);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + key);
       const response = await call(path, { method: init?.method, headers: init?.headers, body: init?.body });
+      if (path === "/v1/usage") quotaBefore = (await response.clone().json<{ quota: typeof quotaBefore }>()).quota;
       const quota = response.headers.get("X-Quota-Remaining");
       if (quota !== null) remaining.set(path, Number(quota));
       return response;
     }, { key: key! });
-    await expect.poll(() => ({ metered: remaining.size, status: tab.get("status").textContent }))
-      .toEqual({ metered: 2, status: "" });
+    await expect.poll(() => tab.get("keys").children.length).toBe(1);
     expect(tab.get("first-price").hidden).toBe(false);
     expect(requests).toEqual(["/v1/usage", "/v1/account", "/v1/keys"]);
+    expect(remaining.size).toBe(0);
     expect(await firstCalls()).toBe(baseline);
-    const before = Math.min(...remaining.values());
+    expect(quotaBefore?.used).toBe(0);
+    const before = quotaBefore!.remaining;
 
     const check = tab.click("check-price");
     await tab.click("check-price");
