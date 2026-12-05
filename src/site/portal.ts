@@ -104,11 +104,11 @@ export function billingLinkSentPage(email: string): Response {
   );
 }
 
-export function stripePortalPage(url: string): Response {
+export function stripePortalPage(url: string, upgrade: boolean): Response {
   return page(
     { title: "Continue to Stripe · Game Data API", path: "/dashboard/billing", cache: "no-store" },
-    html`<h1>Manage your subscription</h1>
-    <p>In Stripe, you can update your payment method or cancel at the end of your current billing period.</p>
+    html`<h1>${upgrade ? "Review your Pro upgrade" : "Manage your subscription"}</h1>
+    <p>${upgrade ? "Stripe shows the amount due and your new monthly price before you confirm." : "In Stripe, you can update your payment method or cancel at the end of your current billing period."}</p>
     <p><a class="button" href="${url}" rel="noreferrer">Continue to Stripe</a></p>`,
   );
 }

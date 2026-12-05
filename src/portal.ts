@@ -173,8 +173,8 @@ export function portalRoutes(deps: PortalDeps): Route[] {
       if (!(await deps.webhookProven(c.env, billingConfig(c.env)))) {
         throw new HttpError(503, "billing_unavailable", "Billing is starting up. Try again in a few minutes.", { "Retry-After": "60" });
       }
-      const url = await redeemBillingLink(c.env, form.get("token") ?? "", requestBrowserId(c.request), c.url.origin, Date.now());
-      return stripePortalPage(url);
+      const { url, upgrade } = await redeemBillingLink(c.env, form.get("token") ?? "", requestBrowserId(c.request), c.url.origin, Date.now());
+      return stripePortalPage(url, upgrade);
     }),
     { method: "GET", pattern: "/assets/signup.js", auth: "public", handler: async () => assetResponse(SIGNUP_JS, "text/javascript; charset=utf-8") },
     { method: "GET", pattern: "/assets/dashboard.js", auth: "public", handler: async () => assetResponse(DASHBOARD_JS, "text/javascript; charset=utf-8") },

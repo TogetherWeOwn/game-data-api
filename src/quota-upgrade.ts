@@ -76,22 +76,37 @@ export function quotaCheckout(
   db: D1Database, accountId: string, from: PlanId, to: PlanId, reference: string, now: number,
 ): D1PreparedStatement {
   return db.prepare(
-    `UPDATE quota_upgrade_funnel SET checkout_ref = ?1, checkout_plan = ?2
+    `UPDATE quota_upgrade_funnel SET checkout_ref = ?1, checkout_plan = ?2, checkout_at = ?6, checkout_subscription_id = NULL
      WHERE account_id = ?3 AND period = ?4 AND plan = ?5 AND paid = 0
        AND threshold = (SELECT max(threshold) FROM quota_upgrade_funnel
          WHERE account_id = ?3 AND period = ?4 AND plan = ?5)
-       AND (?5 = 'free' OR (?5 = 'starter' AND ?2 IN ('pro', 'business')))
-       AND NOT EXISTS (SELECT 1 FROM quota_upgrade_funnel
-         WHERE account_id = ?3 AND checkout_ref = ?1)`,
-  ).bind(reference, to, accountId, monthPeriod(now), from);
+       AND (?5 = 'free' OR (?5 = 'starter' AND ?2 IN ('pro', 'business')))`,
+  ).bind(reference, to, accountId, monthPeriod(now), from, now);
 }
 
-/** Run immediately after the guarded billing write in the same D1 batch. */
-export function quotaPaid(
-  db: D1Database, accountId: string, reference: string, to: PlanId | null,
+/** Run after a guarded Checkout link so a later settlement can still find the nudge. */
+export function quotaLinkCheckout(
+  db: D1Database, accountId: string, sessionId: string, subscriptionId: string, grant: PlanId | null,
 ): D1PreparedStatement {
   return db.prepare(
-    `UPDATE quota_upgrade_funnel SET paid = 1
-     WHERE account_id = ? AND checkout_ref = ? AND checkout_plan = ? AND paid = 0 AND changes() = 1`,
-  ).bind(accountId, reference, to);
+    `UPDATE quota_upgrade_funnel SET checkout_subscription_id = ?1, paid = CASE WHEN checkout_plan = ?2 THEN 1 ELSE paid END
+     WHERE account_id = ?3 AND checkout_ref = ?4 AND paid = 0 AND changes() = 1`,
+  ).bind(subscriptionId, grant, accountId, sessionId);
+}
+
+// A portal session references an existing subscription. Attribute a later payment only to a
+// recent start, and credit the most recent start when the customer opened the flow twice.
+const PORTAL_ATTRIBUTION_MS = 24 * 60 * 60_000;
+
+/** Run immediately after the guarded subscription write in the same D1 batch. */
+export function quotaPaid(
+  db: D1Database, accountId: string, subscriptionId: string, to: PlanId, now: number,
+): D1PreparedStatement {
+  return db.prepare(
+    `UPDATE quota_upgrade_funnel SET paid = 1 WHERE changes() = 1 AND rowid = (
+       SELECT rowid FROM quota_upgrade_funnel WHERE account_id = ? AND checkout_plan = ?
+         AND (checkout_subscription_id = ? OR (checkout_ref = ? AND checkout_at >= ?))
+       ORDER BY checkout_at DESC, period DESC, threshold DESC LIMIT 1
+     ) AND paid = 0`,
+  ).bind(accountId, to, subscriptionId, subscriptionId, now - PORTAL_ATTRIBUTION_MS);
 }

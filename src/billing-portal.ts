@@ -64,7 +64,7 @@ const invalidLink = () => new HttpError(400, "billing_link_invalid", "This billi
 
 export async function redeemBillingLink(
   env: WorkerEnv, credential: string, browser: string | null, origin: string, now: number,
-): Promise<string> {
+): Promise<{ url: string; upgrade: boolean }> {
   const [accountId, token, purpose, extra] = credential.split(".");
   if (!isAccountId(accountId) || !isSignupToken(token) || (purpose !== undefined && purpose !== "pro") ||
       extra !== undefined || !browser) throw invalidLink();
@@ -94,5 +94,5 @@ export async function redeemBillingLink(
       console.error({ code: "quota_checkout_count_failed" });
     });
   }
-  return url;
+  return { url, upgrade };
 }

@@ -65,7 +65,7 @@ import { isPlanId, PLANS, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
-import { quotaCheckout, quotaPaid, quotaUpgrade, trackQuotaUpgrade } from "./quota-upgrade";
+import { quotaCheckout, quotaLinkCheckout, quotaPaid, quotaUpgrade, trackQuotaUpgrade } from "./quota-upgrade";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
@@ -215,7 +215,7 @@ async function getUsage(c: RouteContext): Promise<Response> {
     const account = await requireAccount(env.DB, principal.accountId);
     if (account.plan === principal.plan && account.revision === principal.revision) {
       const action = account.stripe_subscription_id
-        ? billingUpgradeAvailable(env) ? "subscription" : "contact"
+        ? account.plan === "starter" && billingUpgradeAvailable(env) ? "subscription" : "contact"
         : checkoutEnabled(billingConfig(env)) ? "checkout" : "contact";
       upgrade = { ...nudge, action };
       trackQuotaUpgrade(c, principal, snapshot.period, nudge);
@@ -466,7 +466,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
            WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
         )
         .bind(plan, access.ended ? 1 : 0, event.created, now(), accountId, subscriptionId, row.revision),
-        quotaPaid(db, accountId, subscriptionId, plan),
+        quotaPaid(db, accountId, subscriptionId, plan, Date.now()),
       ]);
       if (result.meta.changes === 1) return { wrote: true, changed: access.ended || plan !== row.plan };
       if ((await revisionOf()) === row.revision) return { wrote: false, changed: false };
@@ -534,7 +534,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
               "UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL AND changes() = 1",
             )
             .bind(now(), sessionId),
-          quotaPaid(db, accountId, sessionId, grant),
+          quotaLinkCheckout(db, accountId, sessionId, subscriptionId, grant),
         ]);
         applied = linked.meta.changes === 1;
         settled = applied;
