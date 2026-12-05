@@ -681,7 +681,14 @@ export const routes: Route[] = [
   },
   // Prices. Literal paths come before /v1/prices/:store.
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
-  { method: "GET", pattern: SALE_CALENDAR_PATH, auth: "key", replicaRead: true, entitlement: "historical_lows", handler: saleCalendar },
+  {
+    method: "GET", pattern: SALE_CALENDAR_PATH, auth: "key", replicaRead: true, entitlement: "historical_lows",
+    entitlementDenial: {
+      ...HISTORICAL_LOWS_DENIAL,
+      message: "The sale calendar requires Starter or higher. Upgrade your account, then retry with the same API key.",
+    },
+    handler: saleCalendar,
+  },
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", replicaRead: true, handler: priceHandlers.list },
   { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", replicaRead: true, handler: priceHandlers.product },
   { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", replicaRead: true, handler: priceHandlers.history },

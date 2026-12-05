@@ -18,6 +18,8 @@ import {
 import { sha256Hex } from "./prices/engine";
 import { PAGE_TICKET_MS, sweepStartStatements, type FollowupJob } from "./prices/followups";
 import { CanaryGateClosed, readBounded } from "./prices/refresh";
+import { planSteamSaleRefresh } from "./prices/steam-sale-ingest";
+import { STEAM_SALE_COLLECTOR, steamSaleFacts } from "./prices/steam-sale-source";
 import {
   FetchFailure,
   MissingRelayBody,
@@ -506,8 +508,10 @@ export async function handleIngest(
   const fail: IngestError = (status, code, message) => errorResponse(status, code, message, {}, requestId);
   const time = typeof clock === "number" ? () => clock : clock;
   const ratings = store === "age-ratings";
+  const saleCalendar = store === STEAM_SALE_COLLECTOR;
+  const snapshotCollector = ratings || saleCalendar;
   const adapter = adapterFor(store);
-  if (!ratings && (adapter === null || (adapter.fetchStep !== "home_proxy" && store !== "eshop"))) {
+  if (!snapshotCollector && (adapter === null || (adapter.fetchStep !== "home_proxy" && store !== "eshop"))) {
     return fail(404, "not_found", "No collector ingest for this store");
   }
   if (store === "battlenet" && !battleNetIngestEnabled(env)) {
@@ -516,9 +520,11 @@ export async function handleIngest(
   if (store === "eshop" && !eshopPriceIngestEnabled(env)) {
     return fail(503, "ingest_disabled", "eShop price ingest is disabled");
   }
-  const key = ratings ? env.INGEST_KEY_AGE_RATINGS : env[`INGEST_KEY_${store.toUpperCase()}`];
+  const key = env[`INGEST_KEY_${store.toUpperCase().replaceAll("-", "_")}`];
   const ticketSecret = ingestTicketSecret(env, store);
-  if (!key || (!ratings && !ticketSecret)) return fail(503, "ingest_disabled", "Ingest is not configured");
+  if (!key || (!snapshotCollector && !ticketSecret) || (saleCalendar && env.SALE_CALENDAR !== "on")) {
+    return fail(503, "ingest_disabled", "Ingest is not configured");
+  }
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
   const signature = request.headers.get("X-GDA-Signature") ?? "";
   if (!Number.isSafeInteger(timestamp) || Math.abs(time() - timestamp) > MAX_SKEW_MS || !/^[0-9a-f]{64}$/.test(signature)) {
@@ -533,7 +539,7 @@ export async function handleIngest(
   }
   let text: string;
   try {
-    text = await readBounded(new Response(request.body), ratings ? 2_048 : MAX_REQUEST_BYTES);
+    text = await readBounded(new Response(request.body), snapshotCollector ? 2_048 : MAX_REQUEST_BYTES);
   } catch {
     return fail(413, "too_large", "Body too large");
   }
@@ -544,6 +550,21 @@ export async function handleIngest(
   // crypto.subtle.verify compares in constant time.
   const valid = await crypto.subtle.verify("HMAC", await hmacKey(key), fromHex(signature), encoder.encode(`${timestamp}.${store}.${text}`));
   if (!valid) return fail(401, "bad_signature", "Missing, stale or malformed signature");
+  if (saleCalendar) {
+    let input: unknown;
+    try { input = JSON.parse(text); } catch { return fail(400, "bad_body", "Body is not JSON"); }
+    const observed = steamSaleFacts(input);
+    if (!observed) return fail(400, "bad_body", "Invalid Steamworks seasonal sale dates");
+    const { changes, review } = await planSteamSaleRefresh(env.DB, observed, now);
+    if (!changes.length) return json({ changed: 0, review });
+    // Claim a signed request only when it can write. The guarded upserts also make retries
+    // with an equivalent fresh signature idempotent.
+    if (!(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {
+      return fail(409, "replayed", "This signed request was already received");
+    }
+    const results = await env.DB.batch(changes);
+    return json({ changed: results.reduce((sum, { meta }) => sum + meta.changes, 0), review });
+  }
   const sample = ratings ? undefined : stagingPriceSample(env);
   const paused = sample !== undefined && !sample.collectorCanaries?.includes(store);
   if (!paused && !(await acquireLease(env.DB, `ingest-sig:${signature}`, now, 2 * MAX_SKEW_MS))) {

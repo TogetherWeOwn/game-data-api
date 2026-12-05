@@ -925,7 +925,8 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
             truncated: { type: "boolean", description: "More events match. Narrow the date range or filters." },
           } },
           {
-            description: "Requires Starter or higher. Steamworks seasonal sales are returned in start-time order. " +
+            description: "Requires Starter or higher. Free keys receive an upgrade link and can retry with the same key after upgrading. " +
+              "Steamworks seasonal sales are returned in start-time order. Confirmed upcoming dates are checked daily. " +
               "Windows are start-inclusive and end-exclusive. Use an active or historical event's ID as `event` on either lows route with the same region. " +
               "Calendar dates are UTC and include events that overlap the requested range.",
             parameters: [
