@@ -1,6 +1,7 @@
+import { HISTORICAL_LOWS_UPGRADE_ANCHOR } from "../api-errors";
 import { MAX_MAPPING_BATCH_IDS } from "../catalog/model";
 import { ALL_REGIONS } from "../offers/stores";
-import { EXAMPLE_GAME } from "../public-api";
+import { EXAMPLE_GAME, STEAM_WINTER_SALE_2026 } from "../public-api";
 import { html, page } from "./html";
 import { MAPPING_IMPORT_SCRIPT } from "./mapping-import";
 
@@ -101,14 +102,25 @@ for (const region of ["us", "gb"]) {
     signal: AbortSignal.timeout(15000),
   });
   const body = await response.json().catch(() => null);
-  if (response.status === 404 && body?.error?.code === "not_tracked") {
-    report.push({ region, status: "not_tracked" });
+  const code = body?.error?.code;
+  const requestId = response.headers.get("X-Request-Id");
+  const retryAfter = response.headers.get("Retry-After");
+  if (response.status === 404 && code === "not_tracked") {
+    report.push({ region, status: code, ...(requestId ? { requestId } : {}), ...(retryAfter ? { retryAfter } : {}) });
     continue;
   }
   if (!response.ok || body === null) {
-    const detail = body?.error ? body.error.code + ": " + body.error.message : "Unable to read price lows";
-    throw new Error("HTTP " + response.status + " " + detail +
-      " (request " + response.headers.get("X-Request-Id") + ")");
+    const detail = code ? code + ": " + body.error.message : "Unable to read price lows";
+    const headers = [requestId && "X-Request-Id=" + requestId, retryAfter && "Retry-After=" + retryAfter].filter(Boolean);
+    let message = region.toUpperCase() + " HTTP " + response.status + " " + detail;
+    if (headers.length) message += " (" + headers.join(", ") + ")";
+    if (response.status === 403 && code === "entitlement_required") {
+      message += "\\nUpgrade to Starter and rerun this command with the same GDA_KEY: " + origin + "/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}";
+    }
+    if (response.status === 404 && code === "sale_event_not_found" && event === "${STEAM_WINTER_SALE_2026.id}") {
+      message += "\\nThe Steam Winter Sale opens at ${STEAM_WINTER_SALE_2026.startsAt}. Omit the event ID to preview historical lows.";
+    }
+    throw new Error(message);
   }
   const currencies = body.currencies.map(({ currency, exponent, allTime, days90, saleEvent }) => {
     const history = { currency, exponent, allTime, days90 };
@@ -156,7 +168,8 @@ export function coveragePage(origin: string): Response {
   <p>API reference for <a href="/docs#get-v1-games-external-provider-externalid">external-ID lookup</a> and <a href="/docs#get-v1-prices-store">store price batches</a>.</p>
   <h2 id="sale-lows">Compare observed lows during a sale</h2>
   <p>Use a Starter, Pro or Business key as <code>GDA_KEY</code>. Run the coverage check above with <code>us,gb steam:${EXAMPLE_GAME.steamAppId}</code> to see which markets have a usable current price. Historical lows can still be available when today's price is stale or unavailable.</p>
-  <p>Save the script as <code>sale-lows.mjs</code> and run it on Node.js 24 or later. Each run makes one <a href="/docs#get-v1-prices-store-productid-lows">product lows</a> request per market. You can substitute another Steam app ID or a started Steam sale event ID.</p>
+  <p>Already have a Free key? Open the <a href="/dashboard?plan=starter">Starter upgrade in the dashboard</a>, load your existing key and choose Starter to continue to Stripe Checkout. When the dashboard shows Starter, rerun the same command with the same <code>GDA_KEY</code>. See the <a href="/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}">historical lows upgrade guide</a> for help.</p>
+  <p>Save the script as <code>sale-lows.mjs</code> and run it on Node.js 24 or later. A complete run makes one <a href="/docs#get-v1-prices-store-productid-lows">product lows</a> request per market. A Free key gets <code>403 entitlement_required</code> with the upgrade guide. You can substitute another Steam app ID or a started Steam sale event ID.</p>
   <p>Run it now with just the app ID to see each market’s all-recorded and rolling 90-day lows. The script omits sale results in this preview because the API defaults to the most recent started event.</p>
   <pre role="region" aria-label="Preview the historical lows" tabindex="0"><code>node sale-lows.mjs ${EXAMPLE_GAME.steamAppId}</code></pre>
   <p>Add <code>steam-winter-2026</code> from December 17, 2026 at 18:00 UTC to include the Winter Sale low. For the full schedule and a Free current-price check, see the <a href="/steam-winter-sale">Steam Winter Sale developer guide</a>.</p>
