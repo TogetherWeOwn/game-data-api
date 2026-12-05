@@ -12,7 +12,7 @@ export function sdkRelease(revision: string | undefined) {
   return { version, filename, path: `/sdk/${revision}` };
 }
 
-export async function sdkDownload({ ctx, env, params, url }: BaseContext): Promise<Response> {
+export async function sdkDownload({ ctx, env, params, request, url }: BaseContext): Promise<Response> {
   const { revision, file } = params;
   const tarball = SDK_TARBALL.test(file);
   const type = tarball ? "application/gzip"
@@ -27,6 +27,11 @@ export async function sdkDownload({ ctx, env, params, url }: BaseContext): Promi
     "X-Content-Type-Options": "nosniff",
     ...(tarball ? { "Content-Disposition": `attachment; filename="${file}"` } : {}),
   };
+  function download(body: ReadableStream | null, r2Gets: 0 | 1): Response {
+    // Workers Logs redact the full content hash from invocation paths.
+    console.log({ code: "sdk_download", revision: revision.slice(0, 16), file, colo: request.cf?.colo, r2Gets });
+    return new Response(body, { headers });
+  }
   const objectKey = `sdk/${revision}/${file}`;
   // Only the validated artifact identity reaches the cache. Request headers and query strings
   // cannot turn a full download into a partial response or create another cache entry.
@@ -35,7 +40,7 @@ export async function sdkDownload({ ctx, env, params, url }: BaseContext): Promi
   try {
     const edge = await caches.open(SDK_CACHE);
     const hit = await edge.match(cacheKey);
-    if (hit) return new Response(hit.body, { headers });
+    if (hit) return download(hit.body, 0);
     cache = edge;
   } catch {
     // Keep immutable downloads available when the Cache API is unavailable.
@@ -43,8 +48,7 @@ export async function sdkDownload({ ctx, env, params, url }: BaseContext): Promi
 
   const object = await env.DATA.get(objectKey);
   if (!object) throw new HttpError(404, "not_found", "SDK release file not found");
-  console.log({ code: "sdk_r2_get", revision, file });
-  const response = new Response(object.body, { headers });
+  const response = download(object.body, 1);
   if (cache) ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => undefined));
   return response;
 }
