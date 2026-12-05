@@ -516,6 +516,27 @@ describe("rate limits and quotas", () => {
     expect(limited.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it.each([["free", "starter", "Starter"], ["starter", "pro", "Pro"]])(
+    "shows the %s quota upgrade at 80% and at the cap",
+    async (plan, nextPlan, name) => {
+      const account = await createAccount({ plan, monthlyQuota: 5 });
+      const url = `${BASE}/pricing?upgrade=${nextPlan}#plan-${nextPlan}`;
+      const headers = [];
+      for (let i = 0; i < 5; i++) {
+        const response = await call("/v1/prices/steam?region=us&limit=1", { key: account.key });
+        expect(response.status).toBe(200);
+        headers.push(response.headers.get("X-Quota-Upgrade"));
+      }
+      expect(headers).toEqual([null, null, null, `<${url}>; plan="${name}"; threshold=80`, `<${url}>; plan="${name}"; threshold=100`]);
+      const usage = await (await call("/v1/usage", { key: account.key })).json();
+      expect(usage).toMatchObject({ upgrade: { threshold: 100, nextPlan, url } });
+      const denial = await call("/v1/prices/steam?region=us&limit=1", { key: account.key });
+      expect(denial.status).toBe(429);
+      expect(denial.headers.get("X-Quota-Upgrade")).toBe(headers.at(-1));
+      expect(await denial.json()).toMatchObject({ error: { code: "quota_exceeded", message: expect.stringContaining(name), help: url } });
+    },
+  );
+
   it("returns 429 quota_exceeded with Retry-After until the month ends", async () => {
     const account = await createAccount({ monthlyQuota: 2 });
     expect((await call("/v1/account", { key: account.key })).status).toBe(200);
@@ -525,7 +546,7 @@ describe("rate limits and quotas", () => {
     expect(limited.status).toBe(429);
     const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
     expect(error.message).toContain("used all 2 requests of its quota for this month");
-    expect(error.help).toBe(`${BASE}/contact`);
+    expect(error.help).toBe(`${BASE}/pricing?upgrade=starter#plan-starter`);
     expect(await errorCode(limited)).toBe("quota_exceeded");
     const now = new Date();
     const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);

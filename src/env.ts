@@ -56,6 +56,8 @@ export interface WorkerEnv {
   STRIPE_WEBHOOK_SECRET?: string;
   /** Dedicated Stripe customer portal configuration in this deployment's mode. */
   STRIPE_PORTAL_CONFIGURATION?: string;
+  /** Separate Stripe portal configuration that offers only Starter to Pro. */
+  STRIPE_UPGRADE_CONFIGURATION?: string;
   /** Secrets: Stripe price ids per plan, in the key's mode. */
   STRIPE_PRICE_STARTER?: string;
   STRIPE_PRICE_PRO?: string;

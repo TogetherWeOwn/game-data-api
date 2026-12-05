@@ -79,16 +79,17 @@ export function replaceKeyPage(formId: string, nonce: string, keys: RecoveryKey[
   );
 }
 
-export function billingRequestPage(nonce: string, available: boolean, error?: string): Response {
+export function billingRequestPage(nonce: string, available: boolean, error?: string, upgrade = false): Response {
   return page(
     { title: "Manage billing · Game Data API", path: "/dashboard/billing", cache: "no-store", status: available ? error ? 400 : 200 : 503 },
-    html`<h1>Manage billing</h1>
-    ${available ? html`<p>Verify the email on your Game Data API account to update your payment method or cancel your subscription in Stripe.</p>
+    html`<h1>${upgrade ? "Upgrade to Pro" : "Manage billing"}</h1>
+    ${available ? html`<p>Verify your account email to ${upgrade ? "review and confirm the Pro upgrade in Stripe" : "update your payment method or cancel your subscription in Stripe"}.</p>
     ${error ? html`<p class="notice" role="alert">${error}</p>` : ""}
     <form class="stack" method="post" action="/dashboard/billing">
       <label for="email">Account email</label>
       <input id="email" name="email" type="email" autocomplete="email" required maxlength="254">
       <input type="hidden" name="nonce" value="${nonce}">
+      ${upgrade ? html`<input type="hidden" name="upgrade" value="pro">` : ""}
       <button class="button" type="submit">Email me a billing link</button>
     </form>` : html`<p>Online billing management is currently unavailable. <a href="/contact">Contact us</a> for help with your subscription.</p>`}`,
   );
@@ -169,13 +170,14 @@ export function dashboardPage(checkoutOpen: boolean, billingAvailable: boolean):
       <section aria-labelledby="usage-title">
         <h2 id="usage-title">Usage this month</h2>
         <dl id="usage"></dl>
-        <p id="limit-upgrade" hidden><a class="button" href="#upgrade">Upgrade for higher limits</a></p>
+        <p id="limit-upgrade" class="notice" hidden><span id="limit-upgrade-message"></span> <a id="limit-upgrade-link" href="/pricing">Compare plans</a></p>
       </section>
       <section aria-labelledby="plan-title" id="upgrade">
         <h2 id="plan-title">Plan</h2>
         ${checkoutOpen
           ? html`<p id="upgrade-offer" hidden>Choose a monthly plan to continue to Stripe Checkout. ${planButtons()} <span id="checkout-switch"></span></p>`
           : html`<p>Paid plans are not open for checkout here. <a href="/contact">Contact us</a>.</p>`}
+        <p id="plan-upgrade" hidden><a id="plan-upgrade-link" class="button" href="/dashboard/billing?upgrade=pro">Review Pro upgrade</a></p>
         <p id="plan-manage" hidden>${billingAvailable
           ? html`<a class="button secondary" href="/dashboard/billing">Manage billing</a> Update your payment method or cancel at period end.`
           : html`For help with your subscription, <a href="/contact">contact us</a>.`}</p>

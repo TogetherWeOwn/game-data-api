@@ -17,6 +17,7 @@ export interface BillingConfig {
   secretKey?: string;
   webhookSecret?: string;
   portalConfiguration?: string;
+  upgradeConfiguration?: string;
   prices: Partial<Record<PlanId, string>>;
   /** The only mode this environment accepts: `live` on production, else `test`. */
   mode?: StripeMode;
@@ -40,6 +41,7 @@ export function billingConfig(env: WorkerEnv): BillingConfig {
     secretKey: env.STRIPE_SECRET_KEY,
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
     portalConfiguration: env.STRIPE_PORTAL_CONFIGURATION,
+    upgradeConfiguration: env.STRIPE_UPGRADE_CONFIGURATION,
     prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
   };
 }
@@ -66,29 +68,25 @@ export function billingPortalEnabled(config: BillingConfig): boolean {
   return checkoutEnabled(config) && /^bpc_[A-Za-z0-9]+$/.test(config.portalConfiguration ?? "");
 }
 
-/** Create a session using our dedicated configuration, never the Stripe account's default. */
-export async function createBillingPortalSession(
-  config: BillingConfig,
-  customer: string,
-  subscriptionId: string,
-  returnUrl: string,
-): Promise<string> {
-  const unavailable = () => new HttpError(503, "billing_unavailable", "Billing management is unavailable. Try again later or contact us.");
-  if (!billingPortalEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer)) throw unavailable();
-  const subscription = await fetchSubscription(config, subscriptionId);
-  if (subscription.customer !== customer || TERMINAL_STATUSES.has(subscription.status)) {
-    throw new HttpError(409, "subscription_unavailable", "This subscription can no longer be managed here. Contact us for help.");
-  }
+type PortalFeatures = {
+  customer_update?: { enabled?: boolean };
+  payment_method_update?: { enabled?: boolean };
+  subscription_cancel?: { enabled?: boolean; mode?: string; proration_behavior?: string };
+  subscription_pause?: { enabled?: boolean };
+  subscription_update?: { enabled?: boolean; default_allowed_updates?: string[]; proration_behavior?: string; products?: { prices?: string[] }[] };
+};
+type PortalConfiguration = {
+  id?: unknown;
+  livemode?: unknown;
+  active?: unknown;
+  features?: PortalFeatures;
+  login_page?: { enabled?: boolean };
+};
 
-  const configuration = config.portalConfiguration as string;
-  type Features = {
-    customer_update?: { enabled?: boolean };
-    payment_method_update?: { enabled?: boolean };
-    subscription_cancel?: { enabled?: boolean; mode?: string; proration_behavior?: string };
-    subscription_pause?: { enabled?: boolean };
-    subscription_update?: { enabled?: boolean };
-  };
-  let portalConfig: { id?: unknown; livemode?: unknown; active?: unknown; features?: Features; login_page?: { enabled?: boolean } } | null;
+const portalUnavailable = () => new HttpError(503, "billing_unavailable", "Billing management is unavailable. Try again later or contact us.");
+
+async function portalFeatures(config: BillingConfig, configuration: string): Promise<PortalFeatures> {
+  let portalConfig: PortalConfiguration | null;
   try {
     const response = await stripeHttp.fetch(`https://api.stripe.com/v1/billing_portal/configurations/${configuration}`, {
       headers: { Authorization: `Bearer ${config.secretKey}` },
@@ -96,18 +94,76 @@ export async function createBillingPortalSession(
     });
     portalConfig = response.ok ? await response.json() as typeof portalConfig : null;
   } catch {
-    throw unavailable();
+    throw portalUnavailable();
   }
-  const features = portalConfig?.features;
   if (portalConfig?.id !== configuration || portalConfig.livemode !== (config.mode === "live") || portalConfig.active !== true ||
-      portalConfig.login_page?.enabled !== false ||
-      features?.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
+      portalConfig.login_page?.enabled !== false || !portalConfig.features) {
+    throw portalUnavailable();
+  }
+  return portalConfig.features;
+}
+
+/** Create a session using our dedicated configuration, never the Stripe account's default. */
+export async function createBillingPortalSession(
+  config: BillingConfig,
+  customer: string,
+  subscriptionId: string,
+  returnUrl: string,
+): Promise<string> {
+  if (!billingPortalEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer)) throw portalUnavailable();
+  const subscription = await fetchSubscription(config, subscriptionId);
+  if (subscription.customer !== customer || TERMINAL_STATUSES.has(subscription.status)) {
+    throw new HttpError(409, "subscription_unavailable", "This subscription can no longer be managed here. Contact us for help.");
+  }
+
+  const configuration = config.portalConfiguration as string;
+  const features = await portalFeatures(config, configuration);
+  if (features.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
       features.subscription_cancel?.enabled !== true || features.subscription_cancel.mode !== "at_period_end" ||
       features.subscription_cancel.proration_behavior !== "none" || features.subscription_update?.enabled !== false ||
       features.subscription_pause?.enabled === true) {
-    throw unavailable();
+    throw portalUnavailable();
   }
-  const session = await stripeRequest(config, "billing_portal/sessions", { customer, configuration, return_url: returnUrl }, crypto.randomUUID(), stripeHttp.fetch);
+  return openPortal(config, { customer, configuration, return_url: returnUrl });
+}
+
+export function billingUpgradeEnabled(config: BillingConfig): boolean {
+  return checkoutEnabled(config) && /^bpc_[A-Za-z0-9]+$/.test(config.upgradeConfiguration ?? "") &&
+    /^price_[A-Za-z0-9]+$/.test(config.prices.starter ?? "") && /^price_[A-Za-z0-9]+$/.test(config.prices.pro ?? "");
+}
+
+export async function createBillingUpgradeSession(
+  config: BillingConfig, customer: string, subscriptionId: string, returnUrl: string,
+): Promise<string> {
+  if (!billingUpgradeEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer)) throw portalUnavailable();
+  const subscription = await fetchSubscription(config, subscriptionId);
+  if (subscription.customer !== customer || subscription.status !== "active" ||
+      subscription.priceId !== config.prices.starter || !subscription.itemId) {
+    throw new HttpError(409, "subscription_unavailable", "This subscription cannot upgrade online. Contact us for help.");
+  }
+  const configuration = config.upgradeConfiguration as string;
+  const price = config.prices.pro as string;
+  const features = await portalFeatures(config, configuration);
+  const update = features.subscription_update;
+  if (features.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
+      features.subscription_cancel?.enabled !== false ||
+      features.subscription_pause?.enabled === true || update?.enabled !== true ||
+      update.proration_behavior !== "always_invoice" || update.default_allowed_updates?.join(",") !== "price" ||
+      update.products?.length !== 1 || update.products[0].prices?.join(",") !== price) {
+    throw portalUnavailable();
+  }
+  return openPortal(config, {
+    customer, configuration, return_url: returnUrl,
+    "flow_data[type]": "subscription_update_confirm",
+    "flow_data[subscription_update_confirm][subscription]": subscriptionId,
+    "flow_data[subscription_update_confirm][items][0][id]": subscription.itemId,
+    "flow_data[subscription_update_confirm][items][0][price]": price,
+  });
+}
+
+async function openPortal(config: BillingConfig, form: Record<string, string>): Promise<string> {
+  const { customer, configuration } = form;
+  const session = await stripeRequest(config, "billing_portal/sessions", form, crypto.randomUUID(), stripeHttp.fetch);
   const invalidSession = () => new HttpError(502, "billing_upstream_error", "Unexpected billing session from the payment provider");
   if (session.customer !== customer || session.configuration !== configuration || typeof session.url !== "string") throw invalidSession();
   const url = URL.parse(session.url);

@@ -8,6 +8,8 @@ import { sha256Hex } from "../src/keys";
 import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, recoveryForm, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 import { admin } from "./helpers";
+import { trackQuotaUpgrade } from "../src/quota-upgrade";
+import { resolverFor, type BaseContext } from "../src/routes";
 
 const origin = "https://game-data-api.test";
 const realFetch = stripeHttp.fetch;
@@ -114,6 +116,39 @@ async function redeem(token: string, headers: Record<string, string> = {}): Prom
 const bearer = (key: string) => ({ headers: { Authorization: `Bearer ${key}` } });
 const tokenRow = async (token: string) =>
   env.DB.prepare("SELECT used_at, redemption FROM signup_tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ used_at: number | null }>();
+
+describe("quota notification email", () => {
+  it("only sends to a verified mailbox, once per threshold across independent senders", async () => {
+    const verified = uniqueEmail();
+    const unverified = uniqueEmail();
+    const verifiedKey = (await redeem(await emailLink(verified))).key!;
+    const unverifiedKey = (await redeem(await requestLink(unverified))).key!;
+    const scope = { ...env, ...emailDelivery } as WorkerEnv;
+    for (const [email, key] of [[verified, verifiedKey], [unverified, unverifiedKey]]) {
+      const request = new Request(origin, bearer(key));
+      const principal = await resolverFor(scope).authenticate(request, scope.KEY_ENV);
+      const send = async (threshold: 80 | 100, period: string) => {
+        const ctx = createExecutionContext();
+        const c = { env: { ...scope, DB: new Proxy(scope.DB, {
+          get: (db, property) => {
+            const value = Reflect.get(db, property);
+            return typeof value === "function" ? value.bind(db) : value;
+          },
+        }) }, ctx } as BaseContext;
+        trackQuotaUpgrade(c, principal, period, { threshold, nextPlan: "starter", url: `${origin}/pricing?upgrade=starter` });
+        await waitOnExecutionContext(ctx);
+      };
+      await Promise.all([send(80, "2026-11"), send(80, "2026-11")]);
+      await Promise.all([send(100, "2026-11"), send(100, "2026-11")]);
+      await send(80, "2026-12");
+      const messages = sent.filter((message) => message.to === email && message.subject.includes("monthly quota"));
+      expect(messages.map((message) => message.subject)).toEqual(email === verified ? [
+        "Game Data API monthly quota at 80%", "Game Data API monthly quota at 100%", "Game Data API monthly quota at 80%",
+      ] : []);
+      expect(messages.every((message) => message.text.includes("/pricing?upgrade=starter"))).toBe(true);
+    }
+  });
+});
 
 describe("Stripe customer portal", () => {
   const path = "/dashboard/billing";
@@ -371,7 +406,7 @@ describe("signup pages", () => {
     const body = await page.text();
     expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
     expect(body).toContain('data-checkout="business"');
-    expect(body).toContain('<p id="limit-upgrade" hidden><a class="button" href="#upgrade">Upgrade for higher limits</a>');
+    expect(body).toContain('<p id="limit-upgrade" class="notice" hidden>');
     expect(body).toContain('<input id="key" type="password"');
     expect(body).not.toMatch(/name="key"/);
     expect(body).toContain('id="key-submit" disabled');
@@ -549,7 +584,7 @@ describe("signup and sign-in", () => {
     const restored = await call("/v1/account", bearer(replacement));
     expect(restored.status).toBe(200);
     expect(await restored.json()).toMatchObject({ account: { id: account.id, plan: "pro" } });
-    expect(await getAccount(env.DB, account.id)).toEqual(account);
+    expect(await getAccount(env.DB, account.id)).toEqual({ ...account, quota_verified_email: email });
     const keys = await env.DB.prepare("SELECT id, status, rotated_to, expires_at FROM api_keys WHERE account_id = ?").bind(account.id).all();
     expect(keys.results).toHaveLength(MAX_ACTIVE_KEYS + 2);
     expect(keys.results.filter((key) => key.status === "revoked").map((key) => key.id)).toEqual([chosen.id]);

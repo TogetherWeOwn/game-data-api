@@ -64,6 +64,7 @@ export interface ReturnedUnits {
 }
 
 export interface Grant {
+  accountRevision?: number;
   granted: number;
   expiresAt: number;
   windowStart: number;
@@ -77,6 +78,7 @@ export interface Grant {
 }
 
 export interface UsageSnapshot {
+  accountRevision: number;
   period: string;
   /** Units charged this month, including `reserved`. */
   used: number;
@@ -243,7 +245,7 @@ export class AccountLimiter extends DurableObject<unknown> {
     if (this.mergeKeyHint(request.keyId, request.key, now)) writes[`k:${request.keyId}`] = this.keyEnds.get(request.keyId);
     if (request.returned) Object.assign(writes, this.applyReturn(request.keyId, request.returned, now));
 
-    const { limits, status } = this.config as AccountState;
+    const { limits, status, revision } = this.config as AccountState;
     const window = this.windowFor(request.keyId, now);
     const quotaResetsAt = monthEnd(now);
     const windowEnd = window.start + WINDOW_MS;
@@ -266,6 +268,7 @@ export class AccountLimiter extends DurableObject<unknown> {
     this.monthUsed += granted;
 
     const grant: Grant = {
+      accountRevision: revision,
       granted,
       expiresAt: Math.min(windowEnd, now + LEASE_TTL_MS, quotaResetsAt, keyEnd && !deny ? keyEnd.at : Infinity),
       windowStart: window.start,
@@ -298,13 +301,14 @@ export class AccountLimiter extends DurableObject<unknown> {
     if (this.mergeKeyHint(keyId, key, now)) writes[`k:${keyId}`] = this.keyEnds.get(keyId);
     if (Object.keys(writes).length) await this.ctx.storage.put(writes);
 
-    const { limits, status } = this.config as AccountState;
+    const { limits, status, revision } = this.config as AccountState;
     const quotaResetsAt = monthEnd(now);
     let reserved = 0;
     for (const entry of this.ledger.values()) {
       if (!entry.returned && entry.grant.expiresAt > now && entry.grant.period === this.period) reserved += entry.grant.granted;
     }
     const snapshot: UsageSnapshot = {
+      accountRevision: revision,
       period: this.period,
       used: this.monthUsed,
       reserved: Math.min(reserved, this.monthUsed),
