@@ -6,13 +6,14 @@ import { scheduleCatalogRefresh } from "./catalog/refresh";
 import { snapshotMappingStatus } from "./catalog/mapstatus";
 import { stagingPriceSample, type WorkerEnv } from "./env";
 import { recoverNewsWebhooks } from "./news-webhooks/outbox";
+import { escalateTakedowns } from "./news/takedowns";
+import { escalatePublisherTakedowns } from "./news/publisher-takedowns";
 import { scheduleGlobal } from "./global/schedule";
 import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { scheduleStagingPrices } from "./prices/staging";
 import { handleQueue } from "./queue";
-import { handleSteamNewsQueue, NEWS_CRON, scheduleSteamNews } from "./news/queue";
-import { escalateTakedowns } from "./news/takedowns";
+import { handleNewsQueue, NEWS_CRON, scheduleNews } from "./news/queue";
 import { Router } from "./routes";
 import { pruneSignupTokens } from "./signup";
 import { refreshEndpointStatus } from "./status/metrics";
@@ -35,7 +36,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["prices", () => sample ? scheduleStagingPrices(env, sample, scheduledTime) : runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
-    ["news_takedowns", () => escalateTakedowns(env.DB, scheduledTime)],
+    ["news_takedowns", () => Promise.all([escalateTakedowns(env.DB, scheduledTime), escalatePublisherTakedowns(env.DB, scheduledTime)])],
     ...(!sample ? [
       ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
       ["subscriptions", () => scheduleSubscriptions(env, scheduledTime)],
@@ -79,7 +80,7 @@ export default {
   async scheduled(controller: ScheduledController, env: WorkerEnv): Promise<void> {
     if (controller.cron === NEWS_CRON) {
       const jobs = [
-        ["steam_news", scheduleSteamNews(env, controller.scheduledTime)],
+        ["news", scheduleNews(env, controller.scheduledTime)],
         ["news_webhooks", recoverNewsWebhooks(env, controller.scheduledTime)],
       ] as const;
       const outcomes = await Promise.allSettled(jobs.map(([, result]) => result));
@@ -91,7 +92,7 @@ export default {
   },
 
   async queue(batch: MessageBatch<unknown>, env: WorkerEnv): Promise<void> {
-    if (batch.queue?.endsWith("-news")) await handleSteamNewsQueue(batch, env);
+    if (batch.queue?.endsWith("-news")) await handleNewsQueue(batch, env);
     else await handleQueue(batch, env);
   },
 } satisfies ExportedHandler<WorkerEnv>;

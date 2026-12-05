@@ -70,6 +70,7 @@ import type { UsageSnapshot } from "./limiter";
 import { analyticsConfigured, readUsage } from "./metering";
 import { gameNewsRoute } from "./news/routes";
 import { newsTakedownRoutes } from "./news/takedowns";
+import { publisherTakedownRoutes } from "./news/publisher-takedowns";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, publicPlans, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
@@ -667,6 +668,7 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env), newsWebhooksEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: publicPlans() }) },
   funnelRoute,
+  ...publisherTakedownRoutes,
   scorecardRoute,
   ...newsTakedownRoutes,
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },

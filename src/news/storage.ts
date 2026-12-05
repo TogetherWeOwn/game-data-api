@@ -1,10 +1,29 @@
-import { titleKey } from "./content";
+import { releaseTitleHash, titleKey } from "./content";
 import type { Content } from "./content";
 import { invalidateNews } from "./invalidation";
 import type { FeedItem, Rights } from "./steam";
 
 export const SLOT_MS = 5 * 60_000;
 export const DAY_MS = 86_400_000;
+const RELEASE_HASH_BATCH = 500;
+
+/** Finish upgrading releases saved before publisher matching was available. */
+export async function backfillSteamReleaseHashes(db: D1Database): Promise<boolean> {
+  const primary = db.withSession("first-primary");
+  const { results } = await primary.prepare(`SELECT appid, event_id, title_key FROM steam_news_items
+    WHERE title_hash IS NULL ORDER BY appid, event_id LIMIT ?`)
+    .bind(RELEASE_HASH_BATCH).all<{ appid: number; event_id: string; title_key: string }>();
+  if (!results.length) return true;
+
+  const hashes = await Promise.all(results.map(async row => ({ ...row, hash: await releaseTitleHash(row.title_key) })));
+  await primary.prepare(`UPDATE steam_news_items AS item SET title_hash = digest.value ->> '$.hash'
+    FROM json_each(?) AS digest
+    WHERE (item.appid, item.event_id, item.title_key) =
+      (digest.value ->> '$.appid', digest.value ->> '$.event_id', digest.value ->> '$.title_key')
+      AND item.title_hash IS NULL`).bind(JSON.stringify(hashes)).run();
+
+  return await primary.prepare("SELECT 1 FROM steam_news_items WHERE title_hash IS NULL LIMIT 1").first() === null;
+}
 
 export interface Source {
   appid: number;
@@ -107,21 +126,24 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
   let writesIndex = -1;
   if (p.items.length) {
     writesIndex = statements.length;
-    const rows = p.items.map(({ item, content, apiPatch, backfill }) => ({
-      id: item.id, title: item.title, key: titleKey(item.title), url: item.url, date: item.publishedAt,
-      natural: !backfill && p.source.first_success !== null && item.publishedAt > p.source.first_success && item.publishedAt <= p.now ? 1 : 0,
-      kind: content.kind, apiPatch: +apiPatch, factsKind: content.factsKind, modelKind: content.modelKind, version: content.version, build: content.build,
-      change: content.change ? JSON.stringify(content.change) : null,
-      summary: content.summary, digest: content.bodyHash, rights: content.rights,
+    const rows = await Promise.all(p.items.map(async ({ item, content, apiPatch, backfill }) => {
+      const key = titleKey(item.title);
+      return {
+        id: item.id, title: item.title, key, titleHash: await releaseTitleHash(key), url: item.url, date: item.publishedAt,
+        natural: !backfill && p.source.first_success !== null && item.publishedAt > p.source.first_success && item.publishedAt <= p.now ? 1 : 0,
+        kind: content.kind, apiPatch: +apiPatch, factsKind: content.factsKind, modelKind: content.modelKind, version: content.version, build: content.build,
+        change: content.change ? JSON.stringify(content.change) : null,
+        summary: content.summary, digest: content.bodyHash, rights: content.rights,
+      };
     }));
     statements.push(db.prepare(`
       INSERT INTO steam_news_items (appid, event_id, game_id, published_at, first_seen_at, natural, title, title_key,
-        source_url, kind, facts_kind, model_kind, api_patch, version, build, changed_value, summary, body_hash, rights)
+        source_url, kind, facts_kind, model_kind, api_patch, version, build, changed_value, summary, body_hash, rights, title_hash)
       SELECT ?1, candidate.value ->> '$.id', ?3, candidate.value ->> '$.date', ?4, candidate.value ->> '$.natural',
         candidate.value ->> '$.title', candidate.value ->> '$.key', candidate.value ->> '$.url', candidate.value ->> '$.kind',
         candidate.value ->> '$.factsKind', candidate.value ->> '$.modelKind', candidate.value ->> '$.apiPatch',
         candidate.value ->> '$.version', candidate.value ->> '$.build', candidate.value ->> '$.change', candidate.value ->> '$.summary',
-        candidate.value ->> '$.digest', candidate.value ->> '$.rights'
+        candidate.value ->> '$.digest', candidate.value ->> '$.rights', candidate.value ->> '$.titleHash'
       FROM json_each(?5) AS candidate
       WHERE ${LIVE_LEASE} AND EXISTS (
         SELECT 1 FROM game_external_ids e JOIN games g ON g.id = e.game_id
@@ -133,13 +155,14 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
       ON CONFLICT(appid, event_id) DO UPDATE SET game_id = excluded.game_id,
         title = excluded.title, title_key = excluded.title_key, kind = excluded.kind, facts_kind = excluded.facts_kind, model_kind = excluded.model_kind, api_patch = excluded.api_patch,
         version = excluded.version, build = excluded.build, changed_value = excluded.changed_value,
-        summary = excluded.summary, body_hash = excluded.body_hash, rights = excluded.rights
+        summary = excluded.summary, body_hash = excluded.body_hash, rights = excluded.rights, title_hash = excluded.title_hash
       WHERE (steam_news_items.rights <> 'reserved' OR excluded.rights = 'reserved')
         AND (steam_news_items.rights IS NOT excluded.rights OR steam_news_items.game_id IS NOT excluded.game_id OR steam_news_items.title IS NOT excluded.title
           OR steam_news_items.kind IS NOT excluded.kind OR steam_news_items.facts_kind IS NOT excluded.facts_kind
           OR steam_news_items.model_kind IS NOT excluded.model_kind
           OR steam_news_items.changed_value IS NOT excluded.changed_value OR steam_news_items.api_patch IS NOT excluded.api_patch
-          OR steam_news_items.body_hash IS NOT excluded.body_hash OR steam_news_items.summary IS NOT excluded.summary)
+          OR steam_news_items.body_hash IS NOT excluded.body_hash OR steam_news_items.summary IS NOT excluded.summary
+          OR steam_news_items.title_hash IS NOT excluded.title_hash)
     `).bind(appid, lease, p.gameId, p.now, JSON.stringify(rows), aliases));
   }
   statements.push(

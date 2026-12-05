@@ -1,4 +1,5 @@
-import { NEWS_CURSOR_MAX, NEWS_DEFAULT_LIMIT, NEWS_FRESH_MS, NEWS_KINDS, NEWS_MAX_LIMIT } from "./read";
+import { PUBLISHER_SOURCES } from "./publisher-sources";
+import { NEWS_CURSOR_MAX, NEWS_DEFAULT_LIMIT, NEWS_FRESH_MS, NEWS_KINDS, NEWS_MAX_LIMIT, PUBLISHER_NEWS_FRESH_MS } from "./read";
 
 const text = { type: "string" };
 const uri = { type: "string", format: "uri" };
@@ -12,7 +13,7 @@ export const officialNewsPost = {
   additionalProperties: false,
   required: ["source", "source_url", "title", "kind", "published_at", "version", "build"],
   properties: {
-    source: { const: "Steam", description: "Official source name." },
+    source: { type: "string", enum: ["Steam", ...Object.values(PUBLISHER_SOURCES).map(source => source.name)], description: "Official source name." },
     source_url: uri,
     title: { ...text, description: "The original title, verbatim." },
     kind,
@@ -41,7 +42,7 @@ export const gameNewsResponse = {
       properties: {
         status: {
           enum: ["untracked", "pending", "stale", "fresh"],
-          description: `Untracked means no mapped Steam source is tracked. Pending means tracked sources have yet to succeed. Fresh means every tracked source succeeded within ${NEWS_FRESH_MS / 60_000} minutes. Other tracked coverage is stale.`,
+          description: `Untracked means no mapped source is tracked. Pending means tracked sources have yet to succeed. Fresh means every tracked source succeeded within its freshness window (${NEWS_FRESH_MS / 60_000} minutes for Steam and ${PUBLISHER_NEWS_FRESH_MS / 60_000} minutes for publisher feeds). Other tracked coverage is stale.`,
         },
         last_success_at: {
           ...epoch, type: ["integer", "null"],
@@ -55,7 +56,7 @@ export const gameNewsResponse = {
 };
 
 export const gameNewsOperation = {
-  description: "Starter, Pro and Business. Each admitted read spends one quota unit. Returns stored official update history, newest first. Ties use descending source event ID in text order, then descending Steam app ID. " +
+  description: "Starter, Pro and Business. Each admitted read spends one quota unit. Returns stored official update history, newest first, with a stable source identity breaking ties. " +
     "An old catalog ID resolves to its canonical game. Coverage is independent of kind and pagination, so a recently checked game may have an empty page. " +
     "TDM-reserved and unresolved posts carry attributed facts, the original title and the official link. Removed posts appear as link-only entries at the end of unfiltered history. " +
     "Pages reflect current publication and removal state. Responses use Cache-Control: no-store.",

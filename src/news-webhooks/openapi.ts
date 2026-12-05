@@ -15,6 +15,10 @@ const subscription = object({
   id: uuid, gameId: uuid, endpoint, createdAt: dateTime, verifiedAt: { ...dateTime, type: ["string", "null"] },
 });
 const view = object({ data: subscription });
+const steamNewsPost = {
+  ...officialNewsPost,
+  properties: { ...officialNewsPost.properties, source: { const: "Steam" } },
+};
 const error = (description: string) => ({
   description, content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
 });
@@ -55,7 +59,7 @@ export const gameNewsPublishedWebhook = {
       { in: "header", name: "X-GDA-Signature", required: true, schema: { ...text, pattern: "^v1=[a-f0-9]{64}$" } },
     ],
     requestBody: { required: true, content: { "application/json": { schema: object({
-      id: text, type: { const: "game.news.published" }, subscriptionId: uuid, gameId: uuid, item: officialNewsPost,
+      id: text, type: { const: "game.news.published" }, subscriptionId: uuid, gameId: uuid, item: steamNewsPost,
     }) } } },
     responses: { "2XX": { description: "Delivered." } },
   },

@@ -28,7 +28,10 @@ beforeAll(async () => {
   expect(deliveryMigration).toBeGreaterThan(0);
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS.slice(0, deliveryMigration));
   legacyGame = await fixture(LEGACY_APP);
-  expect(await poll(LEGACY_APP, NOW)).toBe("ok");
+  await env.DB.prepare(`INSERT INTO steam_news_items
+    (appid, event_id, game_id, published_at, first_seen_at, natural, title, title_key, source_url, kind, facts_kind, api_patch, rights)
+    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 'news', 'news', 0, 'clear')`)
+    .bind(LEGACY_APP, EVENT, legacyGame, PUBLISHED, NOW, TITLE, TITLE.toLowerCase(), sourceUrl(LEGACY_APP)).run();
   await migrate();
 });
 
@@ -263,6 +266,35 @@ it("reprojects a retry after reservation and stops queued sends on publisher rem
   expect(await receiver.dispatch(NOW + SLOT_MS)).toEqual([]);
   expect(receiver.receipts).toHaveLength(3);
   expect(await env.DB.prepare("SELECT id FROM news_webhook_deliveries WHERE id = ?").bind(removed.id).first()).toBeNull();
+});
+
+it("cancels a queued Steam webhook when a catalog merge reveals a removed publisher copy", async () => {
+  const appid = 971109;
+  const game = await fixture(appid);
+  const publisherGame = await fixture(971110);
+  const recipient = await subscriber(game);
+  expect(await poll(appid, NOW)).toBe("ok");
+  const receiver = lane();
+  const deliveries = await receiver.dispatch(NOW);
+  const delivery = deliveries.find(({ id }) => id.endsWith(recipient.id))!;
+
+  const url = "https://www.guildwars2.com/en/news/webhook-takedown-fixture/";
+  await env.DB.prepare(`INSERT INTO publisher_news_items
+    (source, source_url, game_id, title, title_key, title_hash, published_at, first_seen_at, kind, facts_kind, rights)
+    SELECT 'arenanet', ?, ?, title, title_key, title_hash, published_at, first_seen_at, 'news', 'news', 'unresolved'
+    FROM steam_news_items WHERE appid = ? AND event_id = ?`).bind(url, publisherGame, appid, EVENT).run();
+
+  const route = "/v1/admin/news/publisher-takedowns";
+  const id = "webhook-publisher-copy";
+  expect((await admin(route, "POST", { id, source_url: url, received_at: NOW, assigned_to: "fixture-support" })).status).toBe(201);
+  expect((await admin(`${route}/${id}/complete`, "POST", {
+    completed_by: "fixture-support", verification_ref: "synthetic-case" })).status).toBe(200);
+  await env.DB.prepare("UPDATE games SET merged_into = ? WHERE id = ?").bind(game, publisherGame).run();
+
+  expect((await receiver.consume(delivery, NOW)).ack).toHaveBeenCalledOnce();
+  expect(receiver.receipts).toEqual([]);
+  expect(await env.DB.prepare("SELECT state FROM news_webhook_deliveries WHERE id = ?").bind(delivery.id).first("state"))
+    .toBe("cancelled");
 });
 
 it("recovers a lost dispatch, fences stale queue and DLQ messages, and redrives the same event once", async () => {

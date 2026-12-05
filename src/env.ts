@@ -33,6 +33,7 @@ export interface WorkerEnv {
   NEWS_PAID_READ?: "on" | "off";
   /** Optional classification of eligible official posts only. */
   STEAM_NEWS_AI?: string;
+  PUBLISHER_NEWS?: string;
   /** Enables management and dispatch after the paid-news release gate. */
   NEWS_WEBHOOKS?: "on" | "off";
   METERING: AnalyticsEngineDataset;

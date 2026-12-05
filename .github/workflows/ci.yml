@@ -207,6 +207,7 @@ jobs:
           D1_PLANNED_MIGRATION_ATTEMPT: ${{ vars.D1_PLANNED_MIGRATION_ATTEMPT }}
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           STEAM_NEWS: ${{ vars.STEAM_NEWS }}
+          PUBLISHER_NEWS: ${{ vars.PUBLISHER_NEWS }}
           NEWS_PAID_READ: ${{ vars.NEWS_PAID_READ }}
           NEWS_WEBHOOKS: ${{ vars.NEWS_WEBHOOKS }}
           ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}

@@ -1,9 +1,11 @@
 import { HttpError, json, readJsonObject } from "../http";
 import type { Route } from "../routes";
+import { releaseTitleHash } from "./content";
 import { invalidateNews } from "./invalidation";
 import { readSteamNewsItem } from "./projection";
 import { OFFICIAL_FEED, permalink, STOREFRONT, validApp } from "./steam";
 import { businessDaysAfter } from "./takedown-clock";
+import { receivedAt, requiredReference } from "./takedown-request";
 
 interface Takedown {
   id: string;
@@ -22,16 +24,13 @@ interface Takedown {
   verification_ref: string | null;
 }
 
-const reference = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const path = "/v1/admin/news/takedowns";
 const aliasPath = new RegExp(`^/news/externalpost/${OFFICIAL_FEED}/([1-9]\\d{0,24})/?$`);
-
-function requiredReference(value: unknown, field: string): string {
-  if (typeof value !== "string" || !reference.test(value)) {
-    throw new HttpError(400, "invalid_request", `${field} must be a short operator or ticket reference`);
-  }
-  return value;
-}
+const completionTarget = `SELECT coalesce(c.event_id, a.event_id, t.event_id, ?2) AS event_id
+  FROM steam_news_takedowns c
+  LEFT JOIN steam_news_aliases a ON a.appid = c.appid AND a.api_gid = c.requested_gid
+  LEFT JOIN steam_news_tombstone_aliases t ON t.appid = c.appid AND t.api_gid = c.requested_gid
+  WHERE c.id = ?1 AND (?2 IS NULL OR coalesce(c.event_id, a.event_id, t.event_id, ?2) = ?2)`;
 
 function parseTarget(value: unknown, appid: unknown) {
   let url: URL | undefined;
@@ -94,10 +93,7 @@ async function intake(db: D1Database, body: Record<string, unknown>, now: number
   const id = requiredReference(body.id, "id");
   const assignedTo = requiredReference(body.assigned_to, "assigned_to");
   const target = parseTarget(body.source_url, body.appid);
-  const received = body.received_at;
-  if (typeof received !== "number" || !Number.isSafeInteger(received) || received <= 0 || received > now) {
-    throw new HttpError(400, "invalid_request", "received_at must be the support receipt time in UTC epoch milliseconds");
-  }
+  const received = receivedAt(body.received_at, now);
   const [insert, escalation] = await db.batch<Pick<Takedown, "id">>([
     db.prepare(`INSERT INTO steam_news_takedowns
         (id, appid, requested_url, requested_gid, event_id, assigned_to, received_at, recorded_at, escalate_at, deadline_at)
@@ -123,19 +119,25 @@ async function complete(db: D1Database, id: string, body: Record<string, unknown
   if (body.verified_source_url !== undefined && supplied === null) {
     throw new HttpError(400, "invalid_news_url", "verified_source_url must be the canonical Steam post URL");
   }
+  const legacy = prior.completed_at === null ? await db.prepare(`
+    WITH target AS (${completionTarget})
+    SELECT item.event_id, item.title_key FROM steam_news_items item JOIN target USING (event_id)
+    WHERE item.appid = ?3 AND item.title_hash IS NULL`
+  ).bind(id, supplied, prior.appid).first<{ event_id: string; title_key: string }>() : null;
   await db.batch([
+    // Older catalog rows gain the same removal fingerprint at completion.
+    // Use the observed title as a compare-and-set guard.
+    ...(legacy ? [db.prepare(`UPDATE steam_news_items SET title_hash = ?4
+      WHERE appid = ?1 AND event_id = ?2 AND title_key = ?3 AND title_hash IS NULL`)
+      .bind(prior.appid, legacy.event_id, legacy.title_key, await releaseTitleHash(legacy.title_key))] : []),
     db.prepare(`
-      WITH target AS (
-        SELECT coalesce(c.event_id, a.event_id, t.event_id, ?5) AS event_id
-        FROM steam_news_takedowns c
-        LEFT JOIN steam_news_aliases a ON a.appid = c.appid AND a.api_gid = c.requested_gid
-        LEFT JOIN steam_news_tombstone_aliases t ON t.appid = c.appid AND t.api_gid = c.requested_gid
-        WHERE c.id = ?1 AND (?5 IS NULL OR coalesce(c.event_id, a.event_id, t.event_id, ?5) = ?5)
-      )
+      WITH target AS (${completionTarget})
       UPDATE steam_news_takedowns SET event_id = (SELECT event_id FROM target),
-        completed_at = max(recorded_at, ?2), completed_by = ?3, verification_ref = ?4
+        completed_at = max(recorded_at, ?3), completed_by = ?4, verification_ref = ?5
       WHERE id = ?1 AND completed_at IS NULL AND (SELECT event_id FROM target) IS NOT NULL
-    `).bind(id, now, operator, verification, supplied),
+        AND NOT EXISTS (SELECT 1 FROM steam_news_items item JOIN target USING (event_id)
+          WHERE item.appid = steam_news_takedowns.appid AND item.title_hash IS NULL)
+    `).bind(id, supplied, now, operator, verification),
     ...invalidateNews(db, { caseId: id }),
     db.prepare(`
       INSERT INTO steam_news_tombstone_aliases (appid, api_gid, event_id)
