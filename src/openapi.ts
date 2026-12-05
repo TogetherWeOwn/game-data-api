@@ -80,7 +80,13 @@ const keyOp = (
   },
 });
 
-const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unknown> = {}, okStatus = "200") => ({
+const adminOp = (
+  summary: string,
+  okSchema: unknown,
+  extra: Record<string, unknown> = {},
+  okStatus = "200",
+  more: Record<string, unknown> = {},
+) => ({
   summary,
   tags: ["admin"],
   security: [{ adminToken: [] }],
@@ -90,6 +96,7 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
     "401": { description: "Bad admin token.", content: jsonContent(ref("Error")) },
     "404": { description: "Not found, or admin is disabled in this environment.", content: jsonContent(ref("Error")) },
     "503": databaseBusy,
+    ...more,
   },
 });
 
@@ -183,6 +190,35 @@ const sitePage = (summary: string) => ({
 const body = (schema: unknown, required = true) => ({ requestBody: { required, content: jsonContent(schema) } });
 const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
+const takedownReference = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" };
+const takedownCaseParam = { name: "caseId", in: "path", required: true, schema: takedownReference };
+const takedownTime = { type: "integer", minimum: 1, description: "UTC epoch milliseconds." };
+const nullableTakedownTime = { ...takedownTime, type: ["integer", "null"] };
+const takedownApp = { type: "integer", minimum: 1, maximum: 0xffffffff };
+const announcementUrl = { type: "string", format: "uri", maxLength: 1000 };
+const takedownFields = {
+  id: takedownReference,
+  appid: takedownApp,
+  requested_url: announcementUrl,
+  requested_gid: { type: ["string", "null"] },
+  event_id: { type: ["string", "null"] },
+  assigned_to: takedownReference,
+  received_at: takedownTime,
+  recorded_at: takedownTime,
+  escalate_at: takedownTime,
+  deadline_at: takedownTime,
+  escalated_at: nullableTakedownTime,
+  completed_at: nullableTakedownTime,
+  completed_by: { ...takedownReference, type: ["string", "null"] },
+  verification_ref: { ...takedownReference, type: ["string", "null"] },
+  completed_on_time: { type: ["boolean", "null"] },
+};
+const takedownDetail = { type: "object", required: ["data"], properties: { data: { type: "object", properties: {
+  ...takedownFields,
+  aliases: { type: "array", items: { type: "string" } },
+  removal: { type: ["object", "null"], properties: { source_url: announcementUrl } },
+} } } };
+const invalidTakedown = { "400": { description: "Invalid fields or Steam announcement URL.", content: jsonContent(ref("Error")) } };
 
 const dateTime = { type: "string", format: "date-time" };
 const saleEventParam = {
@@ -931,6 +967,39 @@ export function openApiDocument(publicStatus = true) {
         get: adminOp("Read signup and quota upgrade milestones over the last 90 days", {
           type: "object", properties: funnelProperties,
         }),
+      },
+      "/v1/admin/news/takedowns": {
+        get: adminOp("List up to 100 open publisher takedown cases in deadline order", {
+          type: "object", properties: { data: { type: "array", items: { type: "object", properties: takedownFields } } },
+        }),
+        post: adminOp(
+          "Record a publisher takedown request",
+          takedownDetail,
+          body({ type: "object", required: ["id", "assigned_to", "received_at", "source_url"], properties: {
+            id: takedownReference, assigned_to: takedownReference, received_at: takedownTime,
+            source_url: announcementUrl, appid: { ...takedownApp, description: "Required for a Steam external-post URL." },
+          } }),
+          "201",
+          {
+            "200": { description: "This request was already recorded.", content: jsonContent(takedownDetail) },
+            ...invalidTakedown,
+            ...conflict("`takedown_reference_in_use`"),
+          },
+        ),
+      },
+      "/v1/admin/news/takedowns/{caseId}": {
+        get: adminOp("Read a publisher takedown case and its Steam aliases", takedownDetail, {
+          parameters: [takedownCaseParam],
+        }, "200", invalidTakedown),
+      },
+      "/v1/admin/news/takedowns/{caseId}/complete": {
+        post: adminOp("Complete a verified publisher takedown and remove the news content", takedownDetail, {
+          parameters: [takedownCaseParam],
+          ...body({ type: "object", required: ["completed_by", "verification_ref"], properties: {
+            completed_by: takedownReference, verification_ref: takedownReference,
+            verified_source_url: { ...announcementUrl, description: "Canonical Steam URL required when the requested external-post alias is unknown." },
+          } }),
+        }, "200", { ...invalidTakedown, ...conflict("`unresolved_news_target`") }),
       },
       "/v1/admin/scorecard": {
         get: adminOp("Read weekly signup conversion, gross Stripe MRR, and attributable costs", scorecardSchema),

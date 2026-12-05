@@ -1,5 +1,6 @@
 import { titleKey } from "./content";
 import type { Content } from "./content";
+import { invalidateNews } from "./invalidation";
 import type { FeedItem, Rights } from "./steam";
 
 export const SLOT_MS = 5 * 60_000;
@@ -44,19 +45,30 @@ export async function claim(db: D1Database, app: number, slot: number, now: numb
 
 export async function readMatches(
   db: D1Database, app: number, rss: readonly FeedItem[], api: readonly FeedItem[], canonicalApi: readonly FeedItem[],
-): Promise<{ items: StoredItem[]; aliases: Alias[] }> {
-  if (!rss.length && !api.length) return { items: [], aliases: [] };
+): Promise<{ items: StoredItem[]; aliases: Alias[]; removed: string[] }> {
+  if (!rss.length && !api.length) return { items: [], aliases: [], removed: [] };
   const dates = JSON.stringify([...new Set([...rss, ...api].map(item => item.publishedAt))]);
-  const [stored, aliases] = await db.batch<StoredItem | Alias>([
+  const events = JSON.stringify([...rss, ...canonicalApi].map(item => item.id));
+  const gids = JSON.stringify(api.map(item => item.id));
+  const [stored, aliases, removed] = await db.batch<StoredItem | Alias | { event_id: string }>([
     db.prepare(`SELECT event_id, title_key, published_at, rights, api_patch, body_hash, model_kind FROM steam_news_items
       WHERE appid = ?1 AND (published_at IN (SELECT value FROM json_each(?2))
         OR event_id IN (SELECT value FROM json_each(?3)))`)
-      .bind(app, dates, JSON.stringify([...rss, ...canonicalApi].map(item => item.id))),
+      .bind(app, dates, events),
     db.prepare(`SELECT api_gid AS gid, event_id AS event FROM steam_news_aliases
-      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?2))`)
-      .bind(app, JSON.stringify(api.map(item => item.id))),
+      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?2))
+      UNION ALL SELECT api_gid, event_id FROM steam_news_tombstone_aliases
+      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?2))`).bind(app, gids),
+    db.prepare(`SELECT event_id FROM steam_news_tombstones
+      WHERE appid = ?1 AND event_id IN (SELECT value FROM json_each(?2))
+      UNION SELECT event_id FROM steam_news_tombstone_aliases
+      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?3))`).bind(app, events, gids),
   ]);
-  return { items: stored.results as StoredItem[], aliases: aliases.results as Alias[] };
+  return {
+    items: stored.results as StoredItem[],
+    aliases: aliases.results as Alias[],
+    removed: (removed.results as { event_id: string }[]).map(row => row.event_id),
+  };
 }
 
 export interface ItemWrite { item: FeedItem; content: Content; apiPatch: boolean; backfill?: boolean }
@@ -89,23 +101,8 @@ const LIVE_LEASE = `EXISTS (SELECT 1 FROM steam_news_sources WHERE appid = ?1 AN
 export async function save(db: D1Database, poll: Poll): Promise<number> {
   const p = poll;
   const { appid, lease, slot } = p.source;
-  const statements: D1PreparedStatement[] = [];
-  if (p.rights !== "clear") {
-    statements.push(db.prepare(`UPDATE steam_news_items
-      SET rights = CASE WHEN rights = 'reserved' THEN rights ELSE ?3 END,
-          summary = NULL, body_hash = NULL, changed_value = NULL, model_kind = NULL, kind = facts_kind
-      WHERE appid = ?1 AND ${LIVE_LEASE}
-        AND (rights = 'clear' OR rights = 'unresolved' AND ?3 = 'reserved')`).bind(appid, lease, p.rights));
-  }
-  if (p.restrictions.length) {
-    statements.push(db.prepare(`UPDATE steam_news_items AS item
-      SET rights = CASE WHEN item.rights = 'reserved' THEN item.rights ELSE json_extract(r.value, '$.rights') END,
-          summary = NULL, body_hash = NULL, changed_value = NULL, model_kind = NULL, kind = facts_kind
-      FROM json_each(?3) AS r
-      WHERE appid = ?1 AND ${LIVE_LEASE} AND event_id = json_extract(r.value, '$.event')
-        AND (rights = 'clear' OR rights = 'unresolved' AND json_extract(r.value, '$.rights') = 'reserved')`)
-      .bind(appid, lease, JSON.stringify(p.restrictions)));
-  }
+  const statements = invalidateNews(db, { appid, lease, rights: p.rights, items: p.restrictions });
+  const aliases = JSON.stringify(p.aliases);
 
   let writesIndex = -1;
   if (p.items.length) {
@@ -120,14 +117,18 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
     statements.push(db.prepare(`
       INSERT INTO steam_news_items (appid, event_id, game_id, published_at, first_seen_at, natural, title, title_key,
         source_url, kind, facts_kind, model_kind, api_patch, version, build, changed_value, summary, body_hash, rights)
-      SELECT ?1, value ->> '$.id', ?3, value ->> '$.date', ?4, value ->> '$.natural', value ->> '$.title',
-        value ->> '$.key', value ->> '$.url', value ->> '$.kind', value ->> '$.factsKind', value ->> '$.modelKind', value ->> '$.apiPatch',
-        value ->> '$.version', value ->> '$.build', value ->> '$.change', value ->> '$.summary',
-        value ->> '$.digest', value ->> '$.rights'
-      FROM json_each(?5)
+      SELECT ?1, candidate.value ->> '$.id', ?3, candidate.value ->> '$.date', ?4, candidate.value ->> '$.natural',
+        candidate.value ->> '$.title', candidate.value ->> '$.key', candidate.value ->> '$.url', candidate.value ->> '$.kind',
+        candidate.value ->> '$.factsKind', candidate.value ->> '$.modelKind', candidate.value ->> '$.apiPatch',
+        candidate.value ->> '$.version', candidate.value ->> '$.build', candidate.value ->> '$.change', candidate.value ->> '$.summary',
+        candidate.value ->> '$.digest', candidate.value ->> '$.rights'
+      FROM json_each(?5) AS candidate
       WHERE ${LIVE_LEASE} AND EXISTS (
         SELECT 1 FROM game_external_ids e JOIN games g ON g.id = e.game_id
         WHERE e.provider = 'steam' AND e.external_id = CAST(CAST(?1 AS INTEGER) AS TEXT) AND coalesce(g.merged_into, g.id) = ?3
+      ) AND NOT EXISTS (
+        SELECT 1 FROM json_each(?6) AS a JOIN steam_news_tombstone_aliases t ON t.appid = ?1 AND t.api_gid = a.value ->> '$.gid'
+        WHERE a.value ->> '$.event' = candidate.value ->> '$.id'
       )
       ON CONFLICT(appid, event_id) DO UPDATE SET game_id = excluded.game_id,
         title = excluded.title, title_key = excluded.title_key, kind = excluded.kind, facts_kind = excluded.facts_kind, model_kind = excluded.model_kind, api_patch = excluded.api_patch,
@@ -139,7 +140,7 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
           OR steam_news_items.model_kind IS NOT excluded.model_kind
           OR steam_news_items.changed_value IS NOT excluded.changed_value OR steam_news_items.api_patch IS NOT excluded.api_patch
           OR steam_news_items.body_hash IS NOT excluded.body_hash OR steam_news_items.summary IS NOT excluded.summary)
-    `).bind(appid, lease, p.gameId, p.now, JSON.stringify(rows)));
+    `).bind(appid, lease, p.gameId, p.now, JSON.stringify(rows), aliases));
   }
   statements.push(
     db.prepare(`INSERT INTO steam_news_polls (slot, appid, started_at, status, rss_status, api_status, rejected, unconfirmed, rights, accepted, item_writes)
@@ -149,13 +150,23 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
   );
   if (p.aliases.length) {
     statements.push(db.prepare(`
+      INSERT INTO steam_news_tombstone_aliases (appid, api_gid, event_id)
+      SELECT ?1, value ->> '$.gid', value ->> '$.event' FROM json_each(?3)
+      WHERE ${LIVE_LEASE} AND EXISTS (
+        SELECT 1 FROM steam_news_tombstones WHERE appid = ?1 AND event_id = value ->> '$.event'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM steam_news_aliases WHERE appid = ?1 AND api_gid = value ->> '$.gid'
+      )
+      ON CONFLICT(appid, api_gid) DO NOTHING
+    `).bind(appid, lease, aliases));
+    statements.push(db.prepare(`
       INSERT INTO steam_news_aliases (appid, api_gid, event_id)
       SELECT ?1, value ->> '$.gid', value ->> '$.event' FROM json_each(?3)
       WHERE ${LIVE_LEASE} AND EXISTS (
         SELECT 1 FROM steam_news_items WHERE appid = ?1 AND event_id = value ->> '$.event'
       )
       ON CONFLICT(appid, api_gid) DO NOTHING
-    `).bind(appid, lease, JSON.stringify(p.aliases)));
+    `).bind(appid, lease, aliases));
   }
   statements.push(
     db.prepare(`UPDATE steam_news_sources SET lease = NULL, lease_until = 0, next_at = ?3, api_due_at = ?4,

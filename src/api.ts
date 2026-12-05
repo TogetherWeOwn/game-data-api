@@ -64,6 +64,7 @@ import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId, sha256Hex } from "./keys";
 import type { UsageSnapshot } from "./limiter";
 import { analyticsConfigured, readUsage } from "./metering";
+import { newsTakedownRoutes } from "./news/takedowns";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
@@ -671,6 +672,7 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: plansView() }) },
   funnelRoute,
   scorecardRoute,
+  ...newsTakedownRoutes,
   { method: "POST", pattern: "/v1/billing/webhook", auth: "public", handler: handleWebhook },
   // Home-line collectors: HMAC-signed per store, Worker-issued single-use tickets (src/ingest.ts).
   {
