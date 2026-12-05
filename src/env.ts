@@ -101,6 +101,11 @@ export interface WorkerEnv {
   INGEST_TICKET_SECRET_ESHOP?: string;
   /** Battle.net collector runs only with the explicit opt-in and both ingest credentials. */
   BATTLENET_INGEST?: "on" | "off";
+  /**
+   * Comma-separated home-line stores whose signed ingest is open on a live deployment
+   * (`gmg,humble`). Each listed store also needs its key and `INGEST_TICKET_SECRET_<STORE>`.
+   */
+  INGEST_STORES?: string;
   /** Opt-in for the signed Nintendo regional price collector. */
   ESHOP_PRICE_INGEST?: "on" | "off";
   /** One explicitly selected non-sale UTC day (YYYY-MM-DD) for the GOG US pricing pilot. */
@@ -109,6 +114,8 @@ export interface WorkerEnv {
   EA_SUBSCRIPTION_WRITE_PILOT?: "on" | "off";
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
   [collectorKey: `INGEST_KEY_${string}`]: string | undefined;
+  /** Secrets: dedicated per-store ticket secrets (`INGEST_TICKET_SECRET_GMG`). Worker only. */
+  [ticketSecret: `INGEST_TICKET_SECRET_${string}`]: string | undefined;
 }
 
 export function stagingPriceSample(env: WorkerEnv): StagingPriceSample | undefined {
@@ -128,19 +135,46 @@ export function newsWebhooksEnabled(env: WorkerEnv): boolean {
 }
 
 export function battleNetIngestEnabled(env: WorkerEnv): boolean {
-  return env.BATTLENET_INGEST === "on" && Boolean(env.INGEST_KEY_BATTLENET && battleNetIngestTicketSecret(env));
+  return storeIngestEnabled(env, "battlenet");
+}
+
+function envSuffix(store: string): string {
+  return store.toUpperCase().replaceAll("-", "_");
+}
+
+/**
+ * Stores explicitly opened by `INGEST_STORES`. Battle.net answers only to its own `BATTLENET_INGEST`
+ * switch, so turning that switch off always closes it.
+ */
+export function ingestStoreListed(env: WorkerEnv, store: string): boolean {
+  if (store === "battlenet") return env.BATTLENET_INGEST === "on";
+  return (env.INGEST_STORES ?? "").split(",").some((entry) => entry.trim() === store);
+}
+
+/**
+ * Whether a home-line store may submit signed ingest. Live deployments accept only listed stores
+ * with their own key and dedicated ticket secret, so a staging or shared ticket can never sign
+ * production work. Test deployments keep the shared ticket secret; Battle.net always needs its switch.
+ */
+export function storeIngestEnabled(env: WorkerEnv, store: string): boolean {
+  if (store === "eshop") return eshopPriceIngestEnabled(env);
+  const gated = store === "battlenet" || env.KEY_ENV !== "test";
+  if (gated && !ingestStoreListed(env, store)) return false;
+  return Boolean(env[`INGEST_KEY_${envSuffix(store)}`] && ingestTicketSecret(env, store));
 }
 
 export function eshopPriceIngestEnabled(env: WorkerEnv): boolean {
   return env.ESHOP_PRICE_INGEST === "on" && Boolean(env.INGEST_KEY_ESHOP && env.INGEST_TICKET_SECRET_ESHOP);
 }
 
-export function battleNetIngestTicketSecret(env: WorkerEnv): string | undefined {
-  return env.INGEST_TICKET_SECRET_BATTLENET || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
-}
-
+/**
+ * The key that signs a store's work tickets: its dedicated secret when set, else the shared secret
+ * on test deployments only (eShop always uses its dedicated secret). The key is bound to the
+ * deployment's key environment, so a ticket issued by staging never verifies on live even if the
+ * two environments were given the same secret.
+ */
 export function ingestTicketSecret(env: WorkerEnv, store: string): string | undefined {
-  if (store === "battlenet") return battleNetIngestTicketSecret(env);
-  if (store === "eshop") return env.INGEST_TICKET_SECRET_ESHOP;
-  return env.INGEST_TICKET_SECRET;
+  const dedicated = env[`INGEST_TICKET_SECRET_${envSuffix(store)}`];
+  const secret = store === "eshop" ? dedicated : dedicated || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
+  return secret ? `gda-ticket:${env.KEY_ENV}:${secret}` : undefined;
 }

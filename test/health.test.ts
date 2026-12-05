@@ -47,6 +47,7 @@ describe("GET /v1/health", () => {
       commit: "local",
       d1Reachable: true,
       battlenetIngestEnabled: false,
+      ingestStores: [],
       catalog: {
         steam: { status: "pending", last_completed_at: null, mapped_count: null },
         gog: { status: "pending", last_completed_at: null, mapped_count: null },

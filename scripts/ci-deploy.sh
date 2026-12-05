@@ -101,6 +101,38 @@ if [[ "${BATTLENET_INGEST:-}" == on ]]; then
   battlenet_ingest=on
 fi
 
+# Per-store home-line ingest, off by default. Each store listed in INGEST_STORES needs its collector
+# key and, on production, its dedicated ticket secret (the Worker never accepts the shared one there).
+ingest_stores=off
+if [[ -n "${INGEST_STORES:-}" && "$INGEST_STORES" != off ]]; then
+  if [[ "$INGEST_STORES" == *$'\n'* || "$INGEST_STORES" == *$'\r'* ]]; then
+    echo '::error::INGEST_STORES must be a single comma-separated line'; exit 1
+  fi
+  declare -A listed=()
+  IFS=, read -ra requested <<< "$INGEST_STORES"
+  for store in "${requested[@]}"; do
+    store="${store#"${store%%[![:space:]]*}"}"
+    store="${store%"${store##*[![:space:]]}"}"
+    # Battle.net and eShop keep their own switches; anything else must be a home-line adapter.
+    if [[ ! "$store" =~ ^[a-z0-9]+$ || "$store" == battlenet || "$store" == eshop ]] ||
+      ! grep -rqs -- 'fetchStep: "home_proxy"' "src/stores/$store"; then
+      echo "::error::INGEST_STORES entry '$store' is not a home-line store id"; exit 1
+    fi
+    upper="${store^^}"
+    key_var="INGEST_KEY_$upper"
+    secret_var="INGEST_TICKET_SECRET_$upper"
+    : "${!key_var:?$store ingest requires $key_var}"
+    if [[ "$env_name" == production ]]; then
+      : "${!secret_var:?$store production ingest requires $secret_var}"
+    elif [[ -z "${!secret_var:-}" ]]; then
+      : "${INGEST_TICKET_SECRET:?$store staging ingest requires a ticket secret}"
+    fi
+    listed[$store]=1
+  done
+  ingest_stores="$(printf '%s\n' "${!listed[@]}" | sort | paste -sd, -)"
+fi
+echo "Ingest stores: $ingest_stores"
+
 eshop_price_ingest=off
 if [[ "${ESHOP_PRICE_INGEST:-}" == on ]]; then
   : "${INGEST_KEY_ESHOP:?eShop price ingest requires its collector key}"
@@ -113,7 +145,7 @@ secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
 trap 'rm -f -- "$secrets_file"' EXIT
 jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, IGDB_IMAGE_SIGNING_KEY,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_STARTER, STRIPE_PRICE_PRO, STRIPE_PRICE_BUSINESS,
-    INGEST_TICKET_SECRET, INGEST_TICKET_SECRET_BATTLENET, INGEST_TICKET_SECRET_ESHOP,
+    INGEST_TICKET_SECRET, INGEST_TICKET_SECRET_BATTLENET, INGEST_TICKET_SECRET_ESHOP, INGEST_TICKET_SECRET_GMG, INGEST_TICKET_SECRET_HUMBLE,
     INGEST_KEY_EPIC, INGEST_KEY_ESHOP, INGEST_KEY_GMG,
     INGEST_KEY_BATTLENET, INGEST_KEY_HUMBLE, INGEST_KEY_ALLYOUPLAY, INGEST_KEY_DREAMGAME,
     INGEST_KEY_NUUVEM, INGEST_KEY_NEWEGG, INGEST_KEY_MACGAMESTORE,
@@ -159,4 +191,4 @@ done
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "STRIPE_UPGRADE_CONFIGURATION:${STRIPE_UPGRADE_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "ESHOP_PRICE_INGEST:$eshop_price_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}" --var "STEAM_NEWS:${STEAM_NEWS:-off}" --var "GOG_US_HOT_PILOT_DAY:${GOG_US_HOT_PILOT_DAY:-off}" --var "EA_SUBSCRIPTION_WRITE_PILOT:${EA_SUBSCRIPTION_WRITE_PILOT:-off}" --var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}" --var "NEWS_WEBHOOKS:${NEWS_WEBHOOKS:-off}" --var "PUBLISHER_NEWS:${PUBLISHER_NEWS:-off}"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "STRIPE_UPGRADE_CONFIGURATION:${STRIPE_UPGRADE_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "INGEST_STORES:$ingest_stores" --var "ESHOP_PRICE_INGEST:$eshop_price_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}" --var "STEAM_NEWS:${STEAM_NEWS:-off}" --var "GOG_US_HOT_PILOT_DAY:${GOG_US_HOT_PILOT_DAY:-off}" --var "EA_SUBSCRIPTION_WRITE_PILOT:${EA_SUBSCRIPTION_WRITE_PILOT:-off}" --var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}" --var "NEWS_WEBHOOKS:${NEWS_WEBHOOKS:-off}" --var "PUBLISHER_NEWS:${PUBLISHER_NEWS:-off}"
