@@ -159,6 +159,11 @@ const scorecardSchema = {
       reason: { enum: ["missing", "invalid", "source_error", null] },
       window: { type: ["object", "null"], properties: {
         start: utcTimestamp, end: utcTimestamp, infrastructure: costComponent, ai: costComponent,
+        infrastructureSubtotal: {
+          ...costComponent,
+          type: "object",
+          description: "Optional infrastructure subtotal when the full infrastructure cost is unavailable. Excluded from cost coverage.",
+        },
       } },
     } },
     costCoverage: { type: "object", properties: {

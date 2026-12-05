@@ -17,8 +17,9 @@ const costSnapshot = z.object({
   start: z.iso.datetime({ precision: 3 }),
   end: z.iso.datetime({ precision: 3 }),
   infrastructure: costAmount.nullable(),
+  infrastructureSubtotal: costAmount.optional(),
   ai: costAmount.nullable(),
-});
+}).refine(({ infrastructure, infrastructureSubtotal }) => !infrastructure || !infrastructureSubtotal);
 
 async function latestCost(env: WorkerEnv, now: number) {
   const unavailable = (reason: "missing" | "invalid" | "source_error") => ({ status: "unavailable" as const, reason, window: null });
@@ -31,14 +32,15 @@ async function latestCost(env: WorkerEnv, now: number) {
     }
     const parsed = costSnapshot.safeParse(await object.json().catch(() => null));
     if (!parsed.success) return unavailable("invalid");
-    const { mode, start, end, infrastructure, ai } = parsed.data;
+    const { mode, ...window } = parsed.data;
+    const { start, end, infrastructure, infrastructureSubtotal, ai } = window;
     const endMs = Date.parse(end);
     if (mode !== env.KEY_ENV || Date.parse(start) >= endMs || endMs > now) return unavailable("invalid");
-    if (!infrastructure && !ai) return unavailable("missing");
+    if (!infrastructure && !infrastructureSubtotal && !ai) return unavailable("missing");
     return {
       status: infrastructure && ai ? "available" as const : "partial" as const,
       reason: null,
-      window: { start, end, infrastructure, ai },
+      window,
     };
   } catch {
     return unavailable("source_error");
