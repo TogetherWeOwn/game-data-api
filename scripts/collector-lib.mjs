@@ -145,3 +145,19 @@ export function pageReadMoved(stderr, url) {
     return true;
   }
 }
+
+/**
+ * One read with spaced retries: `attempt()` once, then again after each wait while it returns null
+ * (no store answer: page-read or the home line hiccuped, or the document was cut off). A store's
+ * own block or error page is an answer and is returned at once, and a read that cannot be retried
+ * (`retryable` false: an entry the collector never reads) is tried once.
+ */
+export async function readSpaced(attempt, retryable, waitsMs, sleep) {
+  let answer = await attempt();
+  for (const wait of waitsMs) {
+    if (answer !== null || !retryable) break;
+    await sleep(wait);
+    answer = await attempt();
+  }
+  return answer;
+}
