@@ -65,6 +65,7 @@ import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
 import { SALE_CALENDAR_PATH, saleCalendar } from "./prices/sale-calendar";
+import { requirementsRoute } from "./requirements/route";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
@@ -628,6 +629,7 @@ export const routes: Route[] = [
   ...mcpRoutes,
   ...portalRoutes({ syncLimiter, webhookProven, propagateKeyEnd }),
   ...catalogRoutes,
+  requirementsRoute,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,

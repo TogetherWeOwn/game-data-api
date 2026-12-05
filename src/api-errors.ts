@@ -73,6 +73,7 @@ export const API_ERRORS = {
   billing_unavailable: [503, "Try again later or check billing status at `GET /v1/health`."],
   export_unavailable: [503, "Try again later. Contact support with the request reference if the error persists."],
   sale_calendar_unavailable: [503, "Try again later."],
+  system_requirements_unavailable: [503, "Try again later."],
   billing_busy: [503, "Wait briefly and try again."],
   analytics_unavailable: [503, "Omit `breakdown` to read your quota without the analytics report."],
   schema_unavailable: [503, "Check service health again later."],

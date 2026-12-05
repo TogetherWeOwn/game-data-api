@@ -3,6 +3,7 @@ import { PRICE_ALERT_LIMITS } from "./alerts/limits";
 import { EXAMPLE_GAME, EXAMPLE_GAME_ID, PUBLIC_API_ORIGIN } from "./public-api";
 import { PLANS } from "./plans";
 import { SALE_CALENDAR_PATH } from "./prices/sale-calendar";
+import { REQUIREMENTS_PATH, REQUIREMENTS_SOURCE } from "./requirements/steam";
 
 // Fictional response values. The Steam product in the requests is a real lookup entry point.
 const id = EXAMPLE_GAME_ID;
@@ -88,6 +89,15 @@ const badJson: ErrorExample = ["invalid_json", "The request body is not valid JS
 const tooLarge: ErrorExample = ["body_too_large", "Request bodies are limited to 16384 bytes"];
 
 const examples: Record<string, Example> = {
+  [`GET ${REQUIREMENTS_PATH}`]: {
+    operationId: "getGameRequirements", params: { id }, response: { data: { id, requirements: [{
+      platform: "windows", tier: "minimum", field: "ram_gb", value: 12,
+      source: REQUIREMENTS_SOURCE, url: storeUrl, checked_at: at,
+    }] } },
+    errors: [badGame, noGame,
+      ["entitlement_required", "System requirements are available on Starter and higher. Upgrade to Starter to use this route.", "/docs#data"],
+      ["system_requirements_unavailable", "System requirements are paused"]],
+  },
   "GET /v1/health": {
     operationId: "getHealth", response: { version: "0.1.0", commit: "example-build", d1Reachable: true, catalog: { steam: { status: "ready", last_completed_at: at, mapped_count: 100 } }, igdbDump: { status: "disabled: no credentials" }, prices: {}, billing: { mode: "off" }, battlenetIngestEnabled: false },
     errors: [["database_unavailable", "Database health check failed"], ["schema_unavailable", "Database schema is unavailable"]],

@@ -114,6 +114,7 @@ jobs:
           INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
           INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
           SALE_CALENDAR: ${{ vars.SALE_CALENDAR }}
+          STEAM_SYSTEM_REQUIREMENTS: ${{ vars.STEAM_SYSTEM_REQUIREMENTS }}
           # Production only: checked before any production change. Empty in staging.
           GH_TOKEN: ${{ github.token }}
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
