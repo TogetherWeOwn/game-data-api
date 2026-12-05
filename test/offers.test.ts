@@ -251,9 +251,18 @@ describe("POST /v1/games/prices", () => {
   });
 
   it("resolves aliases of one game to one shared game", async () => {
-    const games = await resolveGames(env.DB, [GAME, MERGED]);
-    expect(games.get(MERGED)).toBe(games.get(GAME));
-    expect(games.get(GAME)?.listings.map((listing) => listing.productId).sort()).toEqual(["4100", "4200"]);
+    const root = "00000000-0000-4000-8000-000000000aa0";
+    const alias = "00000000-0000-4000-8000-000000000aa1";
+    const nestedAlias = "00000000-0000-4000-8000-000000000aa2";
+    await env.DB.batch([
+      game(root), game(alias, root), game(nestedAlias, alias),
+      mapping("steam", "4099", nestedAlias), mapping("steam", "4098", alias), mapping("gog", "4199", root),
+    ]);
+    const games = await resolveGames(env.DB, [root, nestedAlias, alias, BARE]);
+    expect(games.get(alias)).toBe(games.get(root));
+    expect(games.get(nestedAlias)).toBe(games.get(root));
+    expect(games.get(root)?.listings.map((listing) => listing.productId)).toEqual(["4199", "4098", "4099"]);
+    expect(games.get(BARE)?.listings).toEqual([]);
   });
 
   it("serves batch lows without history reads: all-time only", async () => {

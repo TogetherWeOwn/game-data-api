@@ -1,0 +1,62 @@
+{
+  "game": "Cyberpunk 2077",
+  "scope": {
+    "edition": "Ultimate Edition",
+    "platform": "macOS",
+    "product": { "store": "steam", "namespace": "bundle", "id": "32470" }
+  },
+  "steam_identity": {
+    "market": "US",
+    "checked_at": "2026-12-05T04:20:32Z",
+    "base_app": {
+      "id": "1091500",
+      "package_id": "367653",
+      "macos": true,
+      "url": "https://store.steampowered.com/api/appdetails?appids=1091500&cc=us&l=en&filters=basic,platforms,packages"
+    },
+    "dlc_app": {
+      "id": "2138330",
+      "parent_app_id": "1091500",
+      "url": "https://store.steampowered.com/api/appdetails?appids=2138330&cc=us&l=en&filters=basic,packages"
+    },
+    "bundle": {
+      "id": "32470",
+      "included_app_ids": ["1091500", "2138330"],
+      "url": "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=%7B%22ids%22%3A%5B%7B%22bundleid%22%3A32470%7D%5D%2C%22context%22%3A%7B%22language%22%3A%22english%22%2C%22country_code%22%3A%22US%22%7D%7D"
+    }
+  },
+  "source": {
+    "publisher": "CD Projekt Red",
+    "url": "https://support.cdprojektred.com/en/cyberpunk/mac/sp-technical/issue/2891/cyberpunk-2077-mac-system-requirements",
+    "checked_at": "2026-12-05T04:20:50Z"
+  },
+  "shared": {
+    "os": { "family": "macOS", "version": "15.5", "or_later": true },
+    "storage": {
+      "apple-app-store": { "amount": 159, "unit": "GB", "medium": "SSD" },
+      "epic": { "amount": 92, "unit": "GB", "medium": "SSD" },
+      "gog": { "amount": 92, "unit": "GB", "medium": "SSD" },
+      "steam": { "amount": 92, "unit": "GB", "medium": "SSD" }
+    }
+  },
+  "profiles": [
+    {
+      "tier": "minimum",
+      "cpu": [{ "model": "Apple M1" }],
+      "ram": { "amount": 16, "unit": "GB" },
+      "target": {
+        "fps": 30,
+        "resolutions": [{ "width": 1440, "height": 900 }, { "width": 1600, "height": 900 }]
+      }
+    },
+    {
+      "tier": "recommended",
+      "cpu": [{ "model": "Apple M3 Pro" }],
+      "ram": { "amount": 18, "unit": "GB" },
+      "target": {
+        "fps": 60,
+        "resolutions": [{ "width": 1800, "height": 1125 }, { "width": 1920, "height": 1080 }]
+      }
+    }
+  ]
+}

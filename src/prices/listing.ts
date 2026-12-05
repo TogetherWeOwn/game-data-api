@@ -20,6 +20,7 @@ import {
   readBounded,
   readStoreJson,
   recordFailure,
+  type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
 import { isStoreSaleActive } from "./sale-calendar";
@@ -53,6 +54,9 @@ const BROKEN = "broken";
 
 /** Sends one plan entry: its method, headers and body, never following a redirect. */
 export type EntryFetcher = (entry: PlanEntry) => Promise<Response>;
+type EntryReader = (entry: PlanEntry) => Promise<string | null>;
+/** Prepares a listing request at consumption time, with any prerequisite reads counted. */
+export type EntryAuthorizer = (entry: PlanEntry, read: EntryReader) => Promise<PlanEntry>;
 
 export const defaultEntryFetcher: EntryFetcher = (entry) =>
   fetch(entry.url, {
@@ -158,7 +162,13 @@ export async function refreshListingEntry(
   message: PriceListingMessage | PriceDetailMessage,
   fetchEntry: EntryFetcher,
   now: () => number,
-  options: { requireOpenGate?: boolean; onReadComplete?: () => void; health?: StoreHealth | null } = {},
+  options: {
+    requireOpenGate?: boolean;
+    onReadComplete?: () => void;
+    health?: StoreHealth | null;
+    recordDay?: RecordRefreshDay;
+    authorizeEntry?: EntryAuthorizer;
+  } = {},
 ): Promise<ListingOutcome> {
   const db = env.DB;
   const { entry } = message;
@@ -197,7 +207,7 @@ export async function refreshListingEntry(
 
   const fail = async (error: unknown, at: number): Promise<ListingOutcome> => {
     if (!(error instanceof FetchFailure)) throw error;
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked, options.recordDay);
     if (error.blocked) {
       await recordBlock(db, adapter.store, error.signal, at, entryFetchStep(adapter, entry));
       return { ...outcome, result: "blocked" };
@@ -214,19 +224,24 @@ export async function refreshListingEntry(
   // directly so large fan-outs do not need a separate R2 lookup for every product.
   const psnDetail = adapter.store === "psn" && message.kind === "price.detail";
   let observed: { body: string | null; fetchedAt: number; notModifiedReads: number };
-  outcome.storeCalls = 1;
+  const readPrerequisite: EntryReader = (request) => {
+    outcome.storeCalls += 1;
+    return readEntry(adapter, fetchEntry, request);
+  };
   try {
+    const request = options.authorizeEntry === undefined ? entry : await options.authorizeEntry(entry, readPrerequisite);
+    outcome.storeCalls += 1;
     const direct = adapter.fetchStep === "direct" || adapter.readsDirectly?.(entry) === true;
-    observed = !psnDetail && direct && entry.init?.method !== "POST" && entry.init?.body === undefined && !isKeyedSteamWebApi(entry.url)
+    observed = !psnDetail && direct && request.init?.method !== "POST" && request.init?.body === undefined && !isKeyedSteamWebApi(request.url)
       ? await readConditionalGet(
-          env.DATA, adapter.store, region.code, entry.url, new Headers(entry.init?.headers),
+          env.DATA, adapter.store, region.code, request.url, new Headers(request.init?.headers),
           (conditional) => fetchStoreResponse(() => fetchEntry(conditional
-            ? { ...entry, init: { ...entry.init, headers: { ...entry.init?.headers, ...conditional } } }
-            : entry)),
-          (response) => readEntryResponse(adapter, response, entry.url),
+            ? { ...request, init: { ...request.init, headers: { ...request.init?.headers, ...conditional } } }
+            : request)),
+          (response) => readEntryResponse(adapter, response, request.url),
           now,
         )
-      : { body: await readEntry(adapter, fetchEntry, entry), fetchedAt: now(), notModifiedReads: 0 };
+      : { body: await readEntry(adapter, fetchEntry, request), fetchedAt: now(), notModifiedReads: 0 };
   } catch (error) {
     return fail(error, now());
   }
@@ -436,7 +451,8 @@ export async function refreshListingEntry(
   }
 
   await recordRecovery(db, health, fetchedAt);
-  await addRefreshDay(db, utcDay(fetchedAt), adapter.store, region.code, {
+  const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
+  await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,
     productsChecked: outcome.productsChecked,
     unchangedBodies: 0,

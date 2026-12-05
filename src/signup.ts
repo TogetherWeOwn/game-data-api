@@ -336,20 +336,20 @@ async function sendSignupEmail(env: WorkerEnv, email: string, link: string, toke
   });
 }
 
+export async function sendAccountEmail(env: WorkerEnv, to: string, subject: string, text: string): Promise<void> {
+  if (!env.SIGNUP_EMAIL || !env.EMAIL_FROM) throw new Error("Email sender unavailable");
+  await env.SIGNUP_EMAIL.send({
+    to, from: { email: env.EMAIL_FROM, name: "Game Data API" }, subject, text: text + "\n\nTWO Gaming LLC",
+  });
+}
+
 export async function sendVerificationEmail(
   env: WorkerEnv,
   message: { email: string; tokenHash: string; subject: string; instruction: string },
 ): Promise<void> {
   try {
-    await (env.SIGNUP_EMAIL as SendEmail).send({
-      to: message.email,
-      from: { email: env.EMAIL_FROM as string, name: "Game Data API" },
-      subject: message.subject,
-      text:
-        message.instruction + "\n\n" +
-        "If you did not ask for it, ignore this email: nothing happens unless the link is opened and confirmed.\n\n" +
-        "TWO Gaming LLC",
-    });
+    await sendAccountEmail(env, message.email, message.subject, message.instruction + "\n\n" +
+      "If you did not ask for it, ignore this email: nothing happens unless the link is opened and confirmed.");
   } catch (error) {
     console.error({ code: "signup_email_failed", name: (error as Error)?.name });
     try {
@@ -459,6 +459,10 @@ export async function redeemSignupToken(
         ).bind(replaceKeyId, replaceKeyId, at, replaceKeyId, key.id,
           existing.id, replaceKeyId, replaceKeyId, at, key.id, key.hash, tokenHash, redemption));
       }
+      writes.push(db.prepare(`UPDATE accounts SET quota_verified_email = email
+        WHERE id = ? AND email = ? AND quota_verified_email IS NOT email
+          AND EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND account_id = accounts.id)`)
+        .bind(existing.id, row.email, key.id));
       const [spent, inserted] = await db.batch([...writes, unspendUnless(key.id)]);
       if (spent.meta.changes !== 1) throw INVALID_LINK();
       if (inserted.meta.changes === 1) {
@@ -488,8 +492,8 @@ export async function redeemSignupToken(
       spend,
       db
         .prepare(
-          `INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at, funnel_day)
-           SELECT ?, ?, ?, 'free', 'active', ?, ?, CASE WHEN new_account = 1 THEN funnel_day END
+          `INSERT INTO accounts (id, name, email, plan, status, created_at, updated_at, funnel_day, quota_verified_email)
+           SELECT ?, ?, ?, 'free', 'active', ?, ?, CASE WHEN new_account = 1 THEN funnel_day END, CASE WHEN delivery = 'email' THEN email END
            FROM signup_tokens WHERE token_hash = ? AND redemption = ?
              AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?))`,
         )

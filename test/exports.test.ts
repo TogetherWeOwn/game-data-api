@@ -1,6 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
+import { priceRows } from "../src/exports/data";
 import { buildExport, EXPORT_JOB } from "../src/exports/storage";
 import { router, type WorkerEnv } from "../src/index";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
@@ -203,4 +204,38 @@ it("keeps an issued download intact when publishing a multipart replacement", as
   expect(rows[0]).toHaveProperty("store_product_id", "1".padStart(255, "0"));
   expect(rows[27999]).toHaveProperty("store_product_id", "28000".padStart(255, "0"));
   expect((await get(urlPath(linkBefore.download_url))).status).toBe(200);
+});
+
+it("keeps regular-price export candidates in sync with current prices and appended history", async () => {
+  const product = "930001";
+  const at = start - DAY_MS;
+  const current = env.DB.prepare(`
+    INSERT INTO price_current (store, product_id, region, status, currency, initial_minor, final_minor,
+      discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
+    VALUES ('steam', ?1, 'us', 'priced', 'USD', 1000, 1000, 0, 'state', ?2, 'store_api', 'direct', 1, 'raw', ?2)
+  `).bind(product, at);
+  const snapshot = (observedAt: number, sellable: number, amount: number) => env.DB.prepare(`
+    INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
+      final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
+    VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', ?4, ?4, 0, 'previous', 'store_api', 'direct', ?3, 'raw')
+  `).bind(product, observedAt, sellable, amount);
+  const exported = async () => {
+    const usage = { d1_rows_read: 0 };
+    for await (const row of priceRows(env.DB, start, usage)) {
+      if (row.store_product_id === product) return row;
+    }
+  };
+  await env.DB.batch([mapping("steam", product), current, snapshot(at - 10, 1, 2000), snapshot(at, 1, 500)]);
+  expect(await exported()).toMatchObject({ previous_minor: 2000, final_minor: 1000 });
+
+  await snapshot(at - 5, 0, 2000).run();
+  expect(await exported()).toBeUndefined();
+  await snapshot(at - 2, 1, 1500).run();
+  expect(await exported()).toMatchObject({ previous_minor: 1500, final_minor: 1000 });
+  await env.DB.prepare("UPDATE price_current SET changed_at = ? WHERE store = 'steam' AND product_id = ?")
+    .bind(at + 1, product).run();
+  expect(await exported()).toBeUndefined();
+  const { results } = await env.DB.prepare("SELECT changed_at FROM steam_export_regular_price_drops WHERE product_id = ?")
+    .bind(product).all();
+  expect(results).toHaveLength(0);
 });

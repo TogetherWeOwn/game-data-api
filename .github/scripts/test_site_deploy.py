@@ -79,7 +79,7 @@ def provision(cf, key):
     return resources
 
 
-def worker_config(key, commit, bundle, resources):
+def worker_config(key, commit, bundle, resources, *, paid_news=False):
     source = json.loads(Path("wrangler.jsonc").read_text())
     staging = source["env"]["staging"]
     site = PREFIX + key
@@ -87,9 +87,16 @@ def worker_config(key, commit, bundle, resources):
                    for role, path, _, _ in RESOURCES if path == "queues"}
     producers = [{**binding, "queue": queue_names[binding["queue"]]}
                  for binding in staging["queues"]["producers"]]
+    price_alert_proof = os.environ.get("PRICE_ALERT_PROOF") == "true"
+    news_webhook_proof = os.environ.get("NEWS_WEBHOOK_PROOF") == "true"
     consumers = []
     for binding in staging["queues"]["consumers"]:
+        role = binding["queue"].removeprefix("game-data-api-staging-")
+        if role != "refresh" and not (role in ("alerts", "altdlq") and (price_alert_proof or news_webhook_proof)):
+            continue
         consumer = {**binding, "queue": queue_names[binding["queue"]]}
+        if role == "refresh":
+            consumer.update(max_batch_size=1, max_batch_timeout=1, max_retries=0, max_concurrency=1)
         if "dead_letter_queue" in binding:
             consumer["dead_letter_queue"] = queue_names[binding["dead_letter_queue"]]
         consumers.append(consumer)
@@ -102,8 +109,7 @@ def worker_config(key, commit, bundle, resources):
         limits.append({**limit, "namespace_id": str(namespace)})
     return {
         "name": f"{site}-api",
-        "main": str(bundle / "worker" / "index.js"),
-        "no_bundle": True,
+        "main": str(bundle / "worker" / "test-site-worker.mjs"),
         "compatibility_date": source["compatibility_date"],
         "compatibility_flags": staging.get("compatibility_flags", source.get("compatibility_flags", [])),
         "workers_dev": True,
@@ -115,7 +121,9 @@ def worker_config(key, commit, bundle, resources):
             "BUILD_COMMIT": commit,
             "KEY_ENV": "test",
             "BILLING": "off",
-            **({"NEWS_WEBHOOKS": "on", "NEWS_PAID_READ": "on"} if os.environ.get("NEWS_WEBHOOK_PROOF") == "true" else {}),
+            **({"TEST_SITE_PRICE_ALERT_PROOF": "on"} if price_alert_proof else {}),
+            "NEWS_PAID_READ": "on" if paid_news or news_webhook_proof else "off",
+            **({"NEWS_WEBHOOKS": "on"} if news_webhook_proof else {}),
             "SIGNUP_DELIVERY": "response",
             "METERING_DATASET": "",
         },
@@ -147,7 +155,9 @@ def main():
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"url=https://{PREFIX}{key}-api.{account_subdomain}.workers.dev", file=out)
     resources = provision(cf, key)
-    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources)))
+    print(f"D1 analytics database ID for {PREFIX}{key}: {resources['db']}")
+    paid_news = os.environ.get("TEST_SITE_PAID_NEWS") == "true"
+    Path(config).write_text(json.dumps(worker_config(key, commit, bundle, resources, paid_news=paid_news)))
 
 
 if __name__ == "__main__":

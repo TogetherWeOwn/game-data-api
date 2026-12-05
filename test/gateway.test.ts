@@ -524,6 +524,27 @@ describe("rate limits and quotas", () => {
     expect(limited.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it.each([["free", "starter", "Starter"], ["starter", "pro", "Pro"]])(
+    "shows the %s quota upgrade at 80% and at the cap",
+    async (plan, nextPlan, name) => {
+      const account = await createAccount({ plan, monthlyQuota: 5 });
+      const url = `${BASE}/pricing?upgrade=${nextPlan}#plan-${nextPlan}`;
+      const headers = [];
+      for (let i = 0; i < 5; i++) {
+        const response = await call("/v1/prices/steam?region=us&limit=1", { key: account.key });
+        expect(response.status).toBe(200);
+        headers.push(response.headers.get("X-Quota-Upgrade"));
+      }
+      expect(headers).toEqual([null, null, null, `<${url}>; plan="${name}"; threshold=80`, `<${url}>; plan="${name}"; threshold=100`]);
+      const usage = await (await call("/v1/usage", { key: account.key })).json();
+      expect(usage).toMatchObject({ upgrade: { threshold: 100, nextPlan, url } });
+      const denial = await call("/v1/prices/steam?region=us&limit=1", { key: account.key });
+      expect(denial.status).toBe(429);
+      expect(denial.headers.get("X-Quota-Upgrade")).toBe(headers.at(-1));
+      expect(await denial.json()).toMatchObject({ error: { code: "quota_exceeded", message: expect.stringContaining(name), help: url } });
+    },
+  );
+
   it("returns 429 quota_exceeded with Retry-After until the month ends", async () => {
     const account = await createAccount({ monthlyQuota: 2 });
     expect((await call(DATA_PATH, { key: account.key })).status).toBe(200);
@@ -533,7 +554,7 @@ describe("rate limits and quotas", () => {
     expect(limited.status).toBe(429);
     const { error } = (await limited.clone().json()) as { error: { message: string; help?: string } };
     expect(error.message).toContain("used all 2 requests of its quota for this month");
-    expect(error.help).toBe(`${BASE}/contact`);
+    expect(error.help).toBe(`${BASE}/pricing?upgrade=starter#plan-starter`);
     expect(await errorCode(limited)).toBe("quota_exceeded");
     const now = new Date();
     const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
@@ -675,6 +696,35 @@ describe("hot path", () => {
 });
 
 describe("usage readout", () => {
+  it("reports a paid account's lease grant and return against the same UTC reset", async () => {
+    const { accountId, key, keyId } = await createAccount({ plan: "starter" });
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(accountId));
+    await runInDurableObject(stub, (instance: AccountLimiter) => {
+      instance.clock = () => Date.UTC(2026, 11, 15, 12, 0, 10);
+    });
+    const expectQuota = async (used: number, reserved: number, remaining: number) => {
+      const response = await call("/v1/usage", { key });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        plan: "starter",
+        period: "2026-12",
+        quota: { limit: 250_000, used, reserved, remaining, resetsAt: "2027-01-01T00:00:00.000Z" },
+      });
+    };
+
+    await expectQuota(0, 0, 250_000);
+    const leaseId = crypto.randomUUID();
+    const grant = await stub.acquire({
+      leaseId, keyId, want: 8,
+      account: { limits: { requestsPerMinute: 300, monthlyQuota: 250_000 }, status: "active", revision: 1 },
+      key: { revoked: false, expiresAt: null },
+    });
+    expect(grant.granted).toBe(8);
+    await expectQuota(8, 8, 249_992);
+    await stub.returnUnits(keyId, { leaseId, units: 5 });
+    await expectQuota(3, 0, 249_997);
+  });
+
   it("reports exact counts, never spends quota, and says when analytics are off", async () => {
     const account = await createAccount({ monthlyQuota: 3 });
     for (let i = 0; i < 3; i++) await call(DATA_PATH, { key: account.key });

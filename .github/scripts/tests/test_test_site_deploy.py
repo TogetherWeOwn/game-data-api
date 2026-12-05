@@ -1,5 +1,7 @@
+import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from test_site_deploy import provision, worker_config, worker_secrets
 
@@ -55,8 +57,10 @@ class ProvisionTests(unittest.TestCase):
     def test_worker_config_forbids_shared_services_and_crons(self):
         resources = {"db": "private-db", "kv": "private-kv"}
         bundle = Path("/tmp/bundle")
-        config = worker_config("pr42", "a" * 40, bundle, resources)
-        other = worker_config("pr43", "b" * 40, bundle, resources)
+        with patch.dict(os.environ, {}, clear=True):
+            config = worker_config("pr42", "a" * 40, bundle, resources)
+            other = worker_config("pr43", "b" * 40, bundle, resources)
+            paid = worker_config("pr42", "a" * 40, bundle, resources, paid_news=True)
         self.assertEqual(config["name"], "ts-game-data-api-pr42-api")
         self.assertTrue(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
@@ -70,7 +74,26 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(config["vars"]["KEY_ENV"], "test")
         self.assertIn({"binding": "STEAM_NEWS_QUEUE", "queue": "ts-game-data-api-pr42-news"},
                       config["queues"]["producers"])
+        self.assertEqual(config["vars"]["NEWS_PAID_READ"], "off")
+        self.assertEqual(paid["vars"]["NEWS_PAID_READ"], "on")
+        self.assertNotIn("NEWS_WEBHOOKS", paid["vars"])
         self.assertIn({"binding": "PRICE_ALERT_QUEUE", "queue": "ts-game-data-api-pr42-alerts"},
                       config["queues"]["producers"])
-        self.assertEqual(config["queues"]["consumers"][1]["dead_letter_queue"], "ts-game-data-api-pr42-altdlq")
+        self.assertEqual(config["main"], str(bundle / "worker" / "test-site-worker.mjs"))
+        self.assertEqual([queue["queue"] for queue in config["queues"]["consumers"]], ["ts-game-data-api-pr42-refresh"])
+        self.assertEqual(config["queues"]["consumers"][0]["max_retries"], 0)
+        self.assertEqual(paid["queues"]["consumers"], config["queues"]["consumers"])
         self.assertNotEqual(config["ratelimits"], other["ratelimits"])
+
+    def test_webhook_proofs_enable_only_their_delivery_queues(self):
+        resources = {"db": "private-db", "kv": "private-kv"}
+        for flag, binding in (("PRICE_ALERT_PROOF", "TEST_SITE_PRICE_ALERT_PROOF"), ("NEWS_WEBHOOK_PROOF", "NEWS_WEBHOOKS")):
+            with self.subTest(flag=flag), patch.dict(os.environ, {flag: "true"}, clear=True):
+                config = worker_config("pr42", "a" * 40, Path("/tmp/bundle"), resources)
+                self.assertEqual(config["vars"][binding], "on")
+                self.assertEqual(config["vars"]["NEWS_PAID_READ"], "on" if flag == "NEWS_WEBHOOK_PROOF" else "off")
+                consumers = config["queues"]["consumers"]
+                self.assertEqual([queue["queue"] for queue in consumers], [
+                    "ts-game-data-api-pr42-refresh", "ts-game-data-api-pr42-alerts", "ts-game-data-api-pr42-altdlq",
+                ])
+                self.assertEqual(consumers[1]["dead_letter_queue"], "ts-game-data-api-pr42-altdlq")

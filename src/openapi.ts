@@ -13,6 +13,8 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
+import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
+import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
@@ -26,14 +28,21 @@ const databaseBusy = {
   content: jsonContent(ref("Error")),
 };
 
+const quotaUpgradeHeader = {
+  description: 'Set on metered Free and Starter responses at 80% or 100% of the monthly quota. The value is a pricing URL in angle brackets, followed by plan and threshold parameters.',
+  schema: { type: "string" },
+  example: '<https://api.example.com/pricing?upgrade=pro#plan-pro>; plan="Pro"; threshold=80',
+};
+
 const errorResponses = {
   "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
   "429": {
     description:
-      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; `help` links to the dashboard upgrade on the Free plan, or to contact on a paid plan), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
+      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; Free and Starter get the next plan in `error.message` and its pricing URL in `error.help`), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
     headers: {
       "Retry-After": { description: "Seconds until the request can succeed.", schema: { type: "integer" } },
+      "X-Quota-Upgrade": quotaUpgradeHeader,
     },
     content: jsonContent(ref("Error")),
   },
@@ -46,6 +55,7 @@ const limitHeaders = {
   "RateLimit-Reset": { description: "Seconds until the minute window resets.", schema: { type: "integer" } },
   "X-Quota-Limit": { description: "Monthly request quota for the account.", schema: { type: "integer" } },
   "X-Quota-Remaining": { description: "Upper bound on requests left this month.", schema: { type: "integer" } },
+  "X-Quota-Upgrade": quotaUpgradeHeader,
   "X-Quota-Reset": { description: "When the monthly quota resets (UTC).", schema: { type: "string", format: "date-time" } },
   "X-Request-Id": { description: "Reference for support.", schema: { type: "string" } },
 };
@@ -71,7 +81,13 @@ const keyOp = (
   },
 });
 
-const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unknown> = {}, okStatus = "200") => ({
+const adminOp = (
+  summary: string,
+  okSchema: unknown,
+  extra: Record<string, unknown> = {},
+  okStatus = "200",
+  more: Record<string, unknown> = {},
+) => ({
   summary,
   tags: ["admin"],
   security: [{ adminToken: [] }],
@@ -81,6 +97,7 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
     "401": { description: "Bad admin token.", content: jsonContent(ref("Error")) },
     "404": { description: "Not found, or admin is disabled in this environment.", content: jsonContent(ref("Error")) },
     "503": databaseBusy,
+    ...more,
   },
 });
 
@@ -99,6 +116,12 @@ const funnelProperties = {
   windowDays: { type: "integer" },
   cohort: { type: "string" },
   data: { type: "array", items: { type: "object", properties: { day: utcDay, ...cohortCounts } } },
+  quotaUpgrades: { type: "array", description: "Monthly UTC cohorts for months overlapping the 90-day report window. Each checkout is attributed to the highest threshold shown when it started. Starter subscriptions use Stripe's hosted upgrade confirmation.",
+    items: { type: "object", properties: {
+      period: { type: "string", examples: ["2026-12"] }, plan: { enum: ["free", "starter"] }, threshold: { enum: [80, 100] },
+      nudgesShown: count, checkoutStarted: count, paid: count,
+    } },
+  },
 };
 const conversionRate = { type: ["number", "null"], minimum: 0, maximum: 1 };
 const costComponent = {
@@ -168,6 +191,35 @@ const sitePage = (summary: string) => ({
 const body = (schema: unknown, required = true) => ({ requestBody: { required, content: jsonContent(schema) } });
 const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
+const takedownReference = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" };
+const takedownCaseParam = { name: "caseId", in: "path", required: true, schema: takedownReference };
+const takedownTime = { type: "integer", minimum: 1, description: "UTC epoch milliseconds." };
+const nullableTakedownTime = { ...takedownTime, type: ["integer", "null"] };
+const takedownApp = { type: "integer", minimum: 1, maximum: 0xffffffff };
+const announcementUrl = { type: "string", format: "uri", maxLength: 1000 };
+const takedownFields = {
+  id: takedownReference,
+  appid: takedownApp,
+  requested_url: announcementUrl,
+  requested_gid: { type: ["string", "null"] },
+  event_id: { type: ["string", "null"] },
+  assigned_to: takedownReference,
+  received_at: takedownTime,
+  recorded_at: takedownTime,
+  escalate_at: takedownTime,
+  deadline_at: takedownTime,
+  escalated_at: nullableTakedownTime,
+  completed_at: nullableTakedownTime,
+  completed_by: { ...takedownReference, type: ["string", "null"] },
+  verification_ref: { ...takedownReference, type: ["string", "null"] },
+  completed_on_time: { type: ["boolean", "null"] },
+};
+const takedownDetail = { type: "object", required: ["data"], properties: { data: { type: "object", properties: {
+  ...takedownFields,
+  aliases: { type: "array", items: { type: "string" } },
+  removal: { type: ["object", "null"], properties: { source_url: announcementUrl } },
+} } } };
+const invalidTakedown = { "400": { description: "Invalid fields or Steam announcement URL.", content: jsonContent(ref("Error")) } };
 
 const dateTime = { type: "string", format: "date-time" };
 const saleEventParam = {
@@ -386,16 +438,23 @@ export function openApiDocument(publicStatus = true) {
               required: ["limit", "used", "reserved", "remaining", "resetsAt"],
               properties: {
                 limit: { type: "integer" },
-                used: { type: "integer", description: "Units charged this month, including `reserved`." },
+                used: { type: "integer", description: "Accounted allocation for the month, including live lease reservations. Grants increase this value and unused units returned from leases decrease it." },
                 reserved: {
                   type: "integer",
-                  description: "Part of `used` held in live leases by Worker isolates; unused units are credited back within about 10 seconds.",
+                  description: "Part of `used` allocated to live leases, including any units already spent from those leases. Only returned unused units are credited back.",
                 },
-                remaining: { type: "integer" },
-                resetsAt: { type: "string", format: "date-time" },
+                remaining: { type: "integer", description: "Available quota: `limit` minus `used`, with a minimum of zero." },
+                resetsAt: { type: "string", format: "date-time", description: "Start of the next calendar month in UTC." },
               },
             },
             rateLimit: { type: "object", required: ["requestsPerMinute"], properties: { requestsPerMinute: { type: "integer" } } },
+            upgrade: {
+              type: "object", description: "Upgrade guidance for Free or Starter at 80% and at the monthly cap.",
+              required: ["threshold", "nextPlan", "url", "action"], properties: {
+                threshold: { enum: [80, 100] }, nextPlan: { enum: ["starter", "pro"] },
+                url: { type: "string", format: "uri" }, action: { enum: ["checkout", "subscription", "contact"] },
+              },
+            },
             breakdown: {
               type: "object",
               required: ["available"],
@@ -411,6 +470,32 @@ export function openApiDocument(publicStatus = true) {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/coverage": { get: sitePage("Free plan catalog and price coverage guide") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
+      [PRICE_ALERT_RECEIVER_PATH]: {
+        get: {
+          summary: "Download the price-drop webhook receiver example",
+          tags: ["site"],
+          responses: {
+            "200": {
+              description: "Standalone Cloudflare Worker module",
+              headers: { "Content-Disposition": { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
+      [PRICE_EXPORT_SAMPLE_PATH]: {
+        get: {
+          summary: "Download the Node.js Steam price export sample",
+          tags: ["site"],
+          responses: {
+            "200": {
+              description: "Node.js sample source as an attachment",
+              headers: { "Content-Disposition": { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
       "/sdk/{revision}/{file}": {
         get: {
           summary: "Download a versioned TypeScript SDK artifact linked from the docs",
@@ -443,16 +528,6 @@ export function openApiDocument(publicStatus = true) {
         },
       },
       "/pricing": { get: sitePage("Plans and limits") },
-      "/sitemap.xml": {
-        get: {
-          summary: "Production sitemap for the landing, docs and pricing pages",
-          tags: ["site"],
-          responses: {
-            "200": { description: "XML sitemap", content: { "application/xml": { schema: { type: "string" } } } },
-            "404": { description: "Sitemap unavailable on this host", content: jsonContent(ref("Error")) },
-          },
-        },
-      },
       "/about": { get: sitePage("About and data sources") },
       "/contact": { get: sitePage("Contact") },
       "/terms": { get: sitePage("API Terms") },
@@ -619,7 +694,8 @@ export function openApiDocument(publicStatus = true) {
       "/v1/account": { get: managementOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
         get: {
-          summary: "Exact quota usage this month, with optional per-route metering. Does not spend quota.",
+          summary: "Read monthly quota without spending it, with optional per-route metering.",
+          description: "`quota.used` is the accounted allocation, including `quota.reserved` for live leases. Grants raise the allocation, and returning unused units lowers it. `quota.remaining` is the available quota, calculated as `quota.limit` minus `quota.used` with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC.",
           security: [{ apiKey: [] }],
           parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
           responses: {
@@ -902,9 +978,42 @@ export function openApiDocument(publicStatus = true) {
         ),
       },
       "/v1/admin/funnel": {
-        get: adminOp("Read aggregate signup milestones by UTC signup day for the last 90 days", {
+        get: adminOp("Read signup and quota upgrade milestones over the last 90 days", {
           type: "object", properties: funnelProperties,
         }),
+      },
+      "/v1/admin/news/takedowns": {
+        get: adminOp("List up to 100 open publisher takedown cases in deadline order", {
+          type: "object", properties: { data: { type: "array", items: { type: "object", properties: takedownFields } } },
+        }),
+        post: adminOp(
+          "Record a publisher takedown request",
+          takedownDetail,
+          body({ type: "object", required: ["id", "assigned_to", "received_at", "source_url"], properties: {
+            id: takedownReference, assigned_to: takedownReference, received_at: takedownTime,
+            source_url: announcementUrl, appid: { ...takedownApp, description: "Required for a Steam external-post URL." },
+          } }),
+          "201",
+          {
+            "200": { description: "This request was already recorded.", content: jsonContent(takedownDetail) },
+            ...invalidTakedown,
+            ...conflict("`takedown_reference_in_use`"),
+          },
+        ),
+      },
+      "/v1/admin/news/takedowns/{caseId}": {
+        get: adminOp("Read a publisher takedown case and its Steam aliases", takedownDetail, {
+          parameters: [takedownCaseParam],
+        }, "200", invalidTakedown),
+      },
+      "/v1/admin/news/takedowns/{caseId}/complete": {
+        post: adminOp("Complete a verified publisher takedown and remove the news content", takedownDetail, {
+          parameters: [takedownCaseParam],
+          ...body({ type: "object", required: ["completed_by", "verification_ref"], properties: {
+            completed_by: takedownReference, verification_ref: takedownReference,
+            verified_source_url: { ...announcementUrl, description: "Canonical Steam URL required when the requested external-post alias is unknown." },
+          } }),
+        }, "200", { ...invalidTakedown, ...conflict("`unresolved_news_target`") }),
       },
       "/v1/admin/scorecard": {
         get: adminOp("Read weekly signup conversion, gross Stripe MRR, and attributable costs", scorecardSchema),

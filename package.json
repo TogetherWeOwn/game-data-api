@@ -7,13 +7,15 @@
     "node": "^24.0.0"
   },
   "scripts": {
+    "prepare": "sh scripts/install-git-hooks.sh",
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "npm run test:client && vitest run --coverage",
+    "test": "npm run test:client && npm run test:ops && node --test test/price-alert-receiver.node.mjs && vitest run --coverage",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "build:client": "node scripts/build-client.mjs && tsc -p packages/client/tsconfig.json",
-    "test:client": "npm run build:client && node --test packages/client/client.node.mjs"
+    "test:client": "npm run build:client && node --test packages/client/client.node.mjs",
+    "test:ops": "node --test scripts/optloop-scorecard.node.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.3",

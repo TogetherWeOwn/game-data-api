@@ -5,6 +5,8 @@ import type { OpenApiOperation } from "../openapi-examples";
 import { PLANS } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
 import { html, igdbGameLink, page, type SafeHtml } from "./html";
+import { PRICE_ALERT_INBOX_SCHEMA, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
+import { PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { requestExamples } from "./request-examples";
 import type { sdkRelease } from "./sdk";
 import { sdkQuickstart } from "./sdk-quickstart";
@@ -86,7 +88,7 @@ function exampleGameUrls(value: unknown): string[] {
   return [...(typeof igdb_url === "string" ? [igdb_url] : []), ...Object.values(fields).flatMap(exampleGameUrls)];
 }
 
-function renderOperation(op: DocOperation, origin: string, first: boolean): SafeHtml {
+function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAvailable: boolean): SafeHtml {
   const params = op.operation.parameters ?? [];
   const statuses = Object.entries(op.operation.responses ?? {});
   const examples = requestExamples(op, origin);
@@ -101,6 +103,7 @@ function renderOperation(op: DocOperation, origin: string, first: boolean): Safe
         )}</tbody></table>`
       : ""}
     ${op.operation.description ? html`<p>${inlineCode(op.operation.description)}</p>` : ""}
+    ${sdkAvailable && op.operation.operationId === "listDeals" ? html`<p><a href="#typescript-deals">TypeScript SDK deals pagination example</a></p>` : ""}
     ${statuses.length
       ? html`<p class="muted">Responses: ${statuses.map(([status, response], i) => html`${i ? "; " : ""}<code>${status}</code> ${inlineCode(response.description ?? "")}`)}</p>`
       : ""}
@@ -131,7 +134,7 @@ function quickStart(): SafeHtml {
   </ol>
   <p><a href="/docs/coverage">Check catalog and price coverage for your own products</a> on the Free plan.</p>
   <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a> with a one-request Free price check and the Starter sale-lows workflow.</p>
-  <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam sale lows in the US and Great Britain</a>.</p>
+  <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam lows in the US and Great Britain</a> before and during the Winter Sale.</p>
   <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
   <h3 id="authentication">Authentication</h3>
@@ -144,6 +147,7 @@ function errorsAndData(): SafeHtml {
   <p>Every response includes an <code>X-Request-Id</code> header. API errors contain an <code>error</code> object with a stable <code>code</code>, an actionable <code>message</code>, a matching <code>referenceId</code>, and a <code>help</code> link. Use <code>code</code> for branching and show <code>message</code> to people. Quote the request ID when you contact us.</p>
   <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
   <p>Account, usage, key management and checkout requests are free and available at zero data quota. They share a limit of 120 requests per minute across all keys on the account.</p>
+  <p>Free and Starter accounts get <code>X-Quota-Upgrade</code> on metered responses when their monthly quota reaches 80% or the cap. The header includes a pricing URL, the next plan and the threshold. Thresholds use the gateway’s quota view, which can include units reserved by other Workers. On <code>429 quota_exceeded</code>, <code>error.message</code> names that plan and <code>error.help</code> gives its pricing URL. View the same guidance in the dashboard or in <code>GET /v1/usage</code>.</p>
   <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(API_ERRORS).map(
     ([code, [status, fix]]) => html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
   )}</tbody></table>
@@ -168,6 +172,8 @@ function errorsAndData(): SafeHtml {
     <li>For each <code>price.drop</code> POST, verify <code>X-GDA-Signature</code> as <code>v1=</code> followed by the hex HMAC-SHA256 of <code>X-GDA-Timestamp</code>, a dot, and the raw body bytes. Use the signing secret as UTF-8 bytes and compare signatures in constant time. Reject stale timestamps and deduplicate by the signed body's <code>id</code> before returning 2xx.</li>
   </ol>
   <p>Get the last 30 days of delivery statuses and attempt counts from <code>GET /v1/price-alerts/deliveries</code>. An unsuccessful delivery gets up to three retries. Each keeps the same event ID and body. Daily event caps reset at midnight UTC. Rule management and delivery logs belong to the key that registered the rule. See <a href="/pricing">plan limits</a>.</p>
+  <p><a href="#price-alert-receiver">Run the price-drop webhook receiver example</a> on Cloudflare Workers.</p>
+  ${priceAlertQuickstart()}
   <h3>Rank and popularity</h3>
   <p>Public plans receive our ranks, trend scores and official chart positions. IGDB popularity is available for internal display through <code>GET /v1/games/{id}/rank?view=display</code>.</p>
   <h3 id="bulk-exports">Bulk exports on Pro and Business</h3>
@@ -178,10 +184,65 @@ function errorsAndData(): SafeHtml {
     <li><code>mappings</code> gives store product IDs joined by our <code>game_id</code>. The file contains store and Game Data API identifiers only.</li>
   </ul>
   <p>Files contain one JSON object per line. Price and mapping exports refresh on demand after 20 hours and can be served for up to 24 hours. Rank exports check for a new snapshot hourly. Credit “Game data: Together We Own” and keep each store name and link when displaying prices.</p>
+  <h4 id="steam-price-export">Steam price export recipe</h4>
+  <p>Run a daily server job to find Steam price drops for a watchlist. The export covers observed drops among tracked, mapped Steam storefront products and regions. It includes a row when the latest price change falls within seven days of <code>as_of</code> and the preceding direct-store price was higher in the same currency. A missing row gives you no current-price information. Use the <a href="#get-v1-prices-store-productid">current-price endpoint</a> to verify an offer before displaying it as current.</p>
+  <ol>
+    <li><a href="${PRICE_EXPORT_SAMPLE_PATH}" download>Download the Node.js price export sample</a>. Run it on a server with Node.js 24 and set <code>GDA_KEY</code> in its environment. A Starter key gets <code>403 entitlement_required</code> and the sample prints the upgrade path. <a href="/contact">Contact us</a> to move an existing subscription to Pro. See <a href="/pricing">Pricing</a> for plan limits.</li>
+    <li>Run <code>node price-export.mjs</code>. The sample defaults to production. Set <code>GDA_ORIGIN</code> to your test API origin if you use a test key. The sample uses the same key for both requests, refuses redirects, checks the download's origin, and leaves the signed URL out of output. Keep the key and signed URL on the server.</li>
+    <li>Filter <code>steam-price-drops.ndjson</code> by your watchlist's <code>store_product_id</code>, <code>region</code> and <code>currency</code>. Preserve the store name, unchanged store URL and “Game data: Together We Own” credit when showing exported prices. Amounts are in currency minor units, with <code>exponent</code> giving the number of decimal places.</li>
+  </ol>
+  <p>The sample streams and validates UTF-8, JSON, row fields and the advertised byte and row counts. It replaces the output file only after validation succeeds. An empty export is valid. Compare <code>as_of</code> across runs to detect a reused snapshot. The API can serve a file up to 24 hours old and starts refreshing it on demand after 20 hours. <code>observed_at</code> is the individual price change time.</p>
+  <p>On <code>202</code>, the sample waits for <code>Retry-After</code> when it is between 1 and 60 seconds. A link lasts 15 minutes. If a download reports <code>invalid_export_signature</code>, the sample asks for one fresh link. The limit is six link requests total, with 15 seconds per link request and two minutes per download. After a failure, leave the last validated file in place and retry on your next scheduled run.</p>
+  <p>In an isolated 12-product, one-region fixture, a ready export took <strong>2 requests</strong> and delivered 3 rows, including 2 watchlist drops. The same check using one history request for each product took <strong>12 requests</strong> and delivered 24 price observations, yielding the same 2 drops. With one <code>202</code>, the export took 3 requests. Counts depend on preparation polls and the watchlist. If you already store prior prices and only need current amounts, you can batch up to 100 product IDs in one <a href="#get-v1-prices-store">current-price request</a>.</p>
   <h3>Attribution</h3>
   <p>Name the store on every price you show and keep our store links as they are.</p>
   <p>Data from <a href="${IGDB_URL}">IGDB</a> is available for internal display only. Public plans receive IGDB IDs only as references within cross-store mappings.</p>
   <p>Credit cross-store references as “IDs: IGDB.com”. When a game has <code>igdb_url</code>, use it for the “View on IGDB.com” link. For internal display, also show the returned <code>attribution</code> with a link to its <code>url</code>.</p>`;
+}
+
+function priceAlertQuickstart(): SafeHtml {
+  return html`<h4 id="price-alert-receiver">Price-drop receiver quickstart</h4>
+  <p>Use a Starter, Pro or Business API key, a Cloudflare account with Wrangler signed in, and <code>curl</code> and <code>jq</code>. Set <code>GDA_URL</code> to the API origin and <code>GDA_KEY</code> to the matching key. In an empty directory, save the <a href="${PRICE_ALERT_RECEIVER_PATH}">receiver Worker module</a> as <code>price-drop-receiver.mjs</code>.</p>
+  <ol>
+    <li>Create the inbox database with <code>npx wrangler d1 create price-drop-inbox</code>. Save this as <code>wrangler.jsonc</code> and replace the database ID with the one Wrangler prints.
+    ${codeBlock("Receiver configuration", `{
+  "name": "price-drop-receiver",
+  "main": "price-drop-receiver.mjs",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "price-drop-inbox",
+    "database_id": "YOUR_DATABASE_ID"
+  }]
+}`)}
+    <p>Save the SQL as <code>inbox.sql</code>. Apply it with <code>npx wrangler d1 execute DB --remote --file inbox.sql</code> and deploy with <code>npx wrangler deploy</code>.</p>
+    ${codeBlock("Inbox schema", PRICE_ALERT_INBOX_SCHEMA)}</li>
+    <li>Set <code>RECEIVER_URL</code> to the HTTPS origin Wrangler prints, without a trailing slash. Register a rule for Steam US price drops of at least 20% and load its credentials as Worker secrets. This example serves one rule per receiver. Add a <code>gameId</code> to watch one game and conserve your daily event allowance.
+    ${codeBlock("Register and configure one rule in Bash", String.raw`ALERT_ID=$(
+  set -euo pipefail
+  registration=$(mktemp)
+  trap 'rm -f -- "$registration"' EXIT
+  printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+    curl --fail-with-body --silent --show-error -H @- -H 'Content-Type: application/json' \
+      --data "$(jq -n --arg endpoint "$RECEIVER_URL/price-drop" \
+        '{endpoint: $endpoint, store: "steam", region: "us", currency: "USD", dropPercent: 20}')" \
+      "$GDA_URL/v1/price-alerts" > "$registration"
+  jq -e '{GDA_ALERT_ID: .data.id, GDA_CHALLENGE: .challenge, GDA_SIGNING_SECRET: .signingSecret}
+    | select(all(.[]; type == "string" and length > 0))' "$registration" |
+    npx wrangler secret bulk >&2
+  jq -er '.data.id' "$registration"
+)`)}</li>
+    <li>Activate the rule, then check the delivery log after a qualifying price is observed.
+    ${codeBlock("Verify ownership and check deliveries", String.raw`printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+  curl --fail-with-body --silent --show-error -H @- -X POST "$GDA_URL/v1/price-alerts/$ALERT_ID/verify"
+printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+  curl --fail-with-body --silent --show-error -H @- "$GDA_URL/v1/price-alerts/deliveries"`)}</li>
+  </ol>
+  <p>The receiver verifies the raw bytes within a five-minute timestamp window and returns <code>204</code> after the event is stored. A retry or concurrent delivery with the same signed ID leaves one inbox row. Inspect the inbox with <code>npx wrangler d1 execute DB --remote --command 'SELECT event_id, received_at FROM price_drop_inbox'</code>. If you add downstream actions, use the same event ID as their idempotency key and keep inbox IDs at least through the API's 24-hour delivery window.</p>
+  <p>If delivery fails, check <code>attempts</code>, <code>lastHttpStatus</code> and <code>lastError</code> in the delivery log. When <a href="/contact">contacting support</a>, include the event ID and latest attempt status. Keep API keys and signing secrets private.</p>
+  <p>To stop the example, use the registration key to call <code>DELETE /v1/price-alerts/$ALERT_ID</code>, then delete the example Worker and its D1 database.</p>`;
 }
 
 function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdkRelease>>): SafeHtml {
@@ -193,7 +254,11 @@ function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdk
     <p>In a Node.js 24 project, install the package from its release URL.</p>
     ${codeBlock("Install the TypeScript client", `npm install ${origin}${tarball}`)}
     <p>Set <code>GDA_KEY</code> as above. Save this example as <code>lookup.mts</code> and run <code>node lookup.mts</code>. For staging, set <code>GDA_URL</code> to the staging origin and use a test key.</p>
-    ${codeBlock("Look up a Steam game with the TypeScript client", sdkQuickstart(EXAMPLE_GAME.steamAppId))}`;
+    ${codeBlock("Look up a Steam game with the TypeScript client", sdkQuickstart(EXAMPLE_GAME.steamAppId))}
+    <h3 id="typescript-deals">Page through current deals</h3>
+    <p>After installing the client above, set <code>GDA_KEY</code>, copy the bundled example into your project, and run it on Node.js 24.</p>
+    ${codeBlock("Run the bundled deals example", "cp node_modules/@togetherweown/game-data-client/examples/deals.mts ./deals.mts\nnode deals.mts")}
+    <p>The example walks Steam's US deals in USD with discounts of 50% or more. It keeps the filters fixed and follows <code>next</code> as <code>cursor</code> even after empty pages, until <code>next</code> is <code>null</code>. It prints the request count and request IDs. Press Ctrl+C to cancel. On an API error, it stops and reports when to try again if the response includes <code>Retry-After</code>.</p>`;
 }
 
 export function docsPage(origin: string, document: ReturnType<typeof openApiDocument> = openApiDocument(), sdk?: ReturnType<typeof sdkRelease>): Response {
@@ -214,7 +279,7 @@ export function docsPage(origin: string, document: ReturnType<typeof openApiDocu
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>
     ${[...groups.entries()].map(
-      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId"))}`,
+      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
     )}
     ${errorsAndData()}`,
   );

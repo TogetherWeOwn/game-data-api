@@ -59,5 +59,5 @@ fi
 export GDA_INGEST_URL="$url"
 export GDA_INGEST_KEY="${GDA_INGEST_KEY_BATTLENET:?Production Battle.net collector key is required}"
 export COLLECTOR_CONCURRENCY=3
-unset INGEST_TICKET_SECRET GDA_INGEST_KEY_BATTLENET
+unset INGEST_TICKET_SECRET INGEST_TICKET_SECRET_BATTLENET GDA_INGEST_KEY_BATTLENET
 exec node "$repo/scripts/collect-home-line.mjs" battlenet

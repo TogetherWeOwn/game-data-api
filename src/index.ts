@@ -10,6 +10,7 @@ import { snapshotPriceFreshness } from "./prices/overview";
 import { runScheduler } from "./prices/scheduler";
 import { handleQueue } from "./queue";
 import { handleSteamNewsQueue, NEWS_CRON, scheduleSteamNews } from "./news/queue";
+import { escalateTakedowns } from "./news/takedowns";
 import { Router } from "./routes";
 import { pruneSignupTokens } from "./signup";
 import { refreshEndpointStatus } from "./status/metrics";
@@ -31,6 +32,7 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     ["prices", () => runScheduler(env, scheduledTime)],
     ["price_freshness", () => snapshotPriceFreshness(env, scheduledTime)],
     ["price_alerts", () => schedulePriceAlerts(env, scheduledTime)],
+    ["news_takedowns", () => escalateTakedowns(env.DB, scheduledTime)],
     ["catalog", () => scheduleCatalogRefresh(env, scheduledTime)],
     ["subscriptions", () => scheduleSubscriptions(env, scheduledTime)],
     ["global", () => scheduleGlobal(env, scheduledTime)],

@@ -20,8 +20,8 @@ const keyOf = (title: string, date: number) => JSON.stringify([titleKey(title), 
 
 function matchAliases(
   app: number, rss: readonly FeedItem[], api: readonly FeedItem[],
-  existing: Awaited<ReturnType<typeof readMatches>>,
-): Map<string, FeedItem> {
+  existing: Awaited<ReturnType<typeof readMatches>>, removed: ReadonlySet<string>,
+): { matches: Map<string, FeedItem>; removedAliases: Alias[] } {
   const identities = new Map<string, Set<string>>();
   const byId = new Set<string>();
   const record = (key: string, event: string) => {
@@ -32,6 +32,7 @@ function matchAliases(
   };
   for (const prior of existing.items) record(JSON.stringify([prior.title_key, prior.published_at]), prior.event_id);
   for (const item of rss) record(keyOf(item.title, item.publishedAt), item.id);
+  for (const event of existing.removed) byId.add(event);
   const known = new Map(existing.aliases.map(alias => [alias.gid, alias.event]));
   const byKey = new Map<string, number>();
   const byGid = new Map<string, number>();
@@ -41,6 +42,7 @@ function matchAliases(
     byGid.set(item.id, (byGid.get(item.id) ?? 0) + 1);
   }
   const matches = new Map<string, FeedItem>();
+  const removedAliases: Alias[] = [];
   const ambiguous = new Set<string>();
   for (const item of api) {
     if (byGid.get(item.id) !== 1) continue;
@@ -48,6 +50,10 @@ function matchAliases(
     const prior = known.get(item.id);
     // An established alias cannot be reassigned by an edit or a duplicate title.
     if (prior && direct && prior !== direct) continue;
+    if (direct && removed.has(direct)) {
+      removedAliases.push({ gid: item.id, event: direct });
+      continue;
+    }
     const key = keyOf(item.title, item.publishedAt);
     const possible = identities.get(key);
     const unique = byKey.get(key) === 1 && possible?.size === 1 ? possible.values().next().value : undefined;
@@ -60,7 +66,7 @@ function matchAliases(
       matches.set(event, item);
     }
   }
-  return matches;
+  return { matches, removedAliases };
 }
 
 export async function hostReady(db: D1Database, host: Host, now: number): Promise<boolean> {
@@ -106,7 +112,7 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   await observeHost(db, "rss", rss, startedAt, jitter);
   const rssItems = (rss.feed?.items ?? []).filter(item => item.publishedAt <= startedAt);
   const knownRss = await readMatches(db, app, rssItems, [], []);
-  const knownEvents = new Set(knownRss.items.map(row => row.event_id));
+  const knownEvents = new Set([...knownRss.items.map(row => row.event_id), ...knownRss.removed]);
   const recent = (item: FeedItem) => item.publishedAt > startedAt - 30 * MINUTE;
   const needsVerification = rssItems.some(item => recent(item) && !item.official && !knownEvents.has(item.id));
   const api = (apiDue || needsVerification) && rss.feed && await hostReady(db, "api", startedAt) &&
@@ -129,15 +135,16 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   const canonicalApi = [...links.values()];
   const existing = apiItems.length ? await readMatches(db, app, rssItems, apiItems, canonicalApi) : knownRss;
   const current = new Map(existing.items.map(row => [row.event_id, row]));
-  const byEvent = matchAliases(app, rssItems, apiItems, existing);
-  const aliases: Alias[] = [];
+  const removed = new Set(existing.removed);
+  const { matches: byEvent, removedAliases: aliases } = matchAliases(app, rssItems, apiItems, existing, removed);
   const restrictions: Restriction[] = [];
   const apiRights = new Map<string, Rights>();
   for (const [event, item] of byEvent) {
+    aliases.push({ gid: item.id, event });
+    if (removed.has(event)) continue;
     const prior = current.get(event)?.rights;
     const combined = combineRights(rights, prior === "reserved" ? prior : "clear", item.rights, textRights(item.title));
     const itemRights = combined === "clear" ? (await inspectBody(item.body(), combined)).rights : combined;
-    aliases.push({ gid: item.id, event });
     if (itemRights !== "clear") restrictions.push({ event, rights: itemRights });
     apiRights.set(event, itemRights);
   }
@@ -145,6 +152,7 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   let unconfirmed = 0;
   let verifyAgain = false;
   for (const item of rssItems) {
+    if (removed.has(item.id)) continue;
     const apiItem = byEvent.get(item.id);
     const prior = current.get(item.id);
     // A storefront permalink alone is insufficient. Neither the title nor
@@ -168,7 +176,7 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   const knownAliases = new Map(existing.aliases.map(alias => [alias.gid, alias.event]));
   for (const original of apiItems) {
     const item = links.get(original.id);
-    if (!item || direct.get(item.id) !== 1 || current.has(item.id) || rssIds.has(item.id) ||
+    if (!item || direct.get(item.id) !== 1 || current.has(item.id) || removed.has(item.id) || rssIds.has(item.id) ||
         knownAliases.has(original.id) || apiItems.filter(row => row.id === original.id).length !== 1) continue;
     const apiPatch = original.tags.includes("patchnotes");
     const content = await normalizeItem(item, rights, original.tags, deps.digest);
