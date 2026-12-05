@@ -1,0 +1,137 @@
+import json
+import subprocess
+import unittest
+
+from production_candidate import ProductionCandidate
+
+
+OLD = "a" * 40
+CURRENT = "b" * 40
+NEWER = "c" * 40
+REPO = "repos/TogetherWeOwn/game-data-api"
+RUNS = f"{REPO}/actions/runs"
+CI_RUNS = f"{REPO}/actions/workflows/ci.yml/runs"
+
+
+def job(name, status, conclusion=None, steps=(), attempt=1):
+    return {"name": name, "status": status, "conclusion": conclusion, "steps": list(steps), "run_attempt": attempt}
+
+
+def staged():
+    return job("staging", "completed", "success", [
+        {"name": "Apply staging migrations and deploy", "conclusion": "success"},
+    ])
+
+
+class Fixture:
+    def __init__(self):
+        self.main = CURRENT
+        self.runs = {}
+        self.jobs = {}
+        self.cancelled = []
+        self.attempt_jobs = []
+        self.on_read = {}
+
+    def add_run(self, run_id, sha, status, *jobs):
+        self.runs[run_id] = {"id": run_id, "head_sha": sha, "status": status, "run_attempt": 1}
+        self.jobs[run_id] = list(jobs)
+
+    def __call__(self, *args):
+        endpoint = args[-1]
+        if endpoint == f"{REPO}/git/ref/heads/main":
+            return json.dumps({"object": {"sha": self.main}})
+        if endpoint.startswith(f"{CI_RUNS}?branch=main&event=push&status="):
+            status = endpoint.split("status=")[1].split("&")[0]
+            return json.dumps([{"workflow_runs": [run for run in self.runs.values() if run["status"] == status]}])
+        if endpoint.startswith(f"{REPO}/compare/"):
+            old_sha, _ = endpoint.rsplit("/", 1)[-1].split("...")
+            return json.dumps({"status": "ahead" if old_sha == OLD else "behind"})
+        if endpoint == f"{RUNS}/20/jobs?filter=all&per_page=100":
+            return json.dumps([{"jobs": self.attempt_jobs}])
+        run_id = int(endpoint.removeprefix(f"{RUNS}/").split("/")[0])
+        if endpoint.endswith("/cancel"):
+            self.cancelled.append(run_id)
+            self.runs[run_id]["status"] = "completed"
+            return ""
+        if endpoint.endswith("/jobs?per_page=100"):
+            return json.dumps([{"jobs": self.jobs[run_id]}])
+        if run_id in self.on_read:
+            self.on_read.pop(run_id)()
+        return json.dumps(self.runs[run_id])
+
+
+class ProductionCandidateTests(unittest.TestCase):
+    def setUp(self):
+        self.api = Fixture()
+        self.candidate = ProductionCandidate(REPO.removeprefix("repos/"), CURRENT, 20, 1, self.api)
+
+    def test_old_verify_finishing_after_main_moves_cannot_open_production(self):
+        self.api.main = NEWER
+        self.api.add_run(10, OLD, "waiting", job("production", "waiting"))
+        self.assertEqual(self.candidate.plan(retire=True), {})
+        self.assertEqual(self.candidate.plan(), {})
+        self.assertEqual(self.api.cancelled, [])
+
+    def test_current_staged_run_retires_waiters_but_keeps_deploys_in_progress(self):
+        self.api.add_run(10, OLD, "waiting", staged(), job("production", "waiting"))
+        self.api.add_run(11, OLD, "pending", staged(), job("production", "pending"))
+        self.api.add_run(12, OLD, "in_progress", staged())  # Production has yet to materialize.
+        self.api.add_run(13, OLD, "in_progress", job("staging", "in_progress"))
+        self.api.add_run(14, OLD, "in_progress", staged(), job("production", "in_progress"))
+        self.api.add_run(15, NEWER, "waiting", staged(), job("production", "waiting"))
+        self.api.add_run(20, CURRENT, "in_progress", staged())
+        self.assertEqual(self.candidate.plan(retire=True), {"deploy": "true"})
+        self.assertEqual(self.api.cancelled, [11, 10, 12])
+        self.assertEqual(self.candidate.plan(), {"deploy": "true"})  # Still current after approval.
+
+    def test_rechecks_approval_and_attempt_before_cancelling(self):
+        self.api.add_run(10, OLD, "waiting", staged(), job("production", "waiting"))
+        self.api.add_run(11, OLD, "waiting", staged(), job("production", "waiting"))
+        self.api.on_read[10] = lambda: self.api.jobs[10].append(job("production", "in_progress"))
+        self.api.on_read[11] = lambda: self.api.runs[11].update(run_attempt=2)
+        self.assertEqual(self.candidate.plan(retire=True), {"deploy": "true"})
+        self.assertEqual(self.api.cancelled, [])
+
+    def test_main_moving_during_cleanup_prevents_production_approval(self):
+        self.api.add_run(10, OLD, "waiting", staged(), job("production", "waiting"))
+        self.api.on_read[10] = lambda: setattr(self.api, "main", NEWER)
+        self.assertEqual(self.candidate.plan(retire=True), {})
+
+    def test_completed_production_is_not_deployed_again_on_rerun(self):
+        self.candidate.attempt = 2
+        self.api.attempt_jobs = [job("production", "completed", "success", [
+            {"name": "Verify the SDK published to production", "conclusion": "success"},
+        ])]
+        self.assertEqual(self.candidate.plan(retire=True), {})
+        self.assertEqual(self.candidate.plan(), {})
+
+    def test_failed_smoke_resumes_against_the_existing_deployment(self):
+        self.candidate.attempt = 3
+        self.api.attempt_jobs = [
+            job("production", "completed", "failure", [
+                {"name": "Apply production migrations and deploy", "conclusion": "success"},
+            ]),
+            job("production", "completed", "failure", [
+                {"name": "Apply production migrations and deploy", "conclusion": "skipped"},
+            ], attempt=2),
+        ]
+        self.assertEqual(self.candidate.plan(), {"deploy": "true", "resume_deploy_id": "20.1"})
+
+    def test_failed_release_can_be_retried(self):
+        self.candidate.attempt = 2
+        self.api.attempt_jobs = [job("production", "completed", "failure", [
+            {"name": "Apply production migrations and deploy", "conclusion": "failure"},
+        ])]
+        self.assertEqual(self.candidate.plan(retire=True), {"deploy": "true"})
+
+    def test_main_lookup_failure_never_admits_a_release(self):
+        def unavailable(*args):
+            raise subprocess.CalledProcessError(1, ["gh", "api", *args])
+
+        self.candidate.api = unavailable
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.candidate.plan(retire=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
