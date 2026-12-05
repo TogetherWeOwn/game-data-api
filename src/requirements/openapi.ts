@@ -44,7 +44,8 @@ const profile = object({
       id: { type: "string", pattern: "^[1-9][0-9]{0,20}$" },
     }, ["store", "namespace", "id"])),
     description: "Store product this publisher profile applies to, when it applies to one purchase coordinate. " +
-      "Match the product and the edition together. A lookup by a Steam app ID does not select a bundle.",
+      "Match the product and the edition together. A lookup by a Steam app ID does not select a bundle. " +
+      "When a profile states storage per storefront, also match `storage.storefronts` to the store the player uses.",
   },
   game_version: {
     ...fact(text),

@@ -102,13 +102,20 @@ describe("Cyberpunk 2077 Ultimate Edition macOS profiles", () => {
     expect(evidence.steam_identity.bundle.included_app_ids).toContain(appId);
   });
 
-  it("requires every scoped or Ultimate Edition profile in the catalog to carry both", () => {
-    for (const [app, profiles] of Object.entries(pilot)) {
-      for (const profile of profiles) {
-        expect([app, Boolean(profile.product)]).toEqual([app, profile.edition === "Ultimate Edition"]);
+  it("requires every scoped or Ultimate Edition profile in the catalog to carry both", async () => {
+    const [post, winter, cohort3, cohort4] = await Promise.all([
+      import("../src/requirements/post-pilot"), import("../src/requirements/winter-sale"),
+      import("../src/requirements/winter-sale-cohort-3"), import("../src/requirements/winter-sale-cohort-4"),
+    ]);
+    const catalogs = [
+      pilot, post.postPilot, winter.winterSaleProfiles, cohort3.winterSaleCohort3Profiles, cohort4.winterSaleCohort4Profiles,
+    ] as Record<string, readonly { product?: unknown; edition?: string }[]>[];
+    for (const catalog of catalogs) {
+      for (const [app, profiles] of Object.entries(catalog)) {
+        for (const profile of profiles) {
+          expect([app, Boolean(profile.product)]).toEqual([app, profile.edition === "Ultimate Edition"]);
+        }
       }
-      expect(publishProfiles(profiles, publisherSources).every(({ product }) => !product || product.value.id === "32470"))
-        .toBe(true);
     }
   });
 

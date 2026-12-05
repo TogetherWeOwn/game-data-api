@@ -80,7 +80,7 @@ it.each(["553850", "1091500"])("appends exactly the reviewed Windows tiers for %
   expect(response.status).toBe(200);
   const { data } = await response.json<{ data: { profiles: ReturnType<typeof publishProfiles> } }>();
   const [minimum, recommended, ...rest] = data.profiles;
-  const advanced = rest.filter((profile) => profile.os?.[0].value.family !== "macOS" || !profile.edition);
+  const advanced = rest.filter((profile) => profile.os?.[0].value.family !== "macOS");
   expect([minimum.tier.value, recommended.tier.value]).toEqual(["minimum", "recommended"]);
 
   const expected = windowsTiers.filter(({ steam_app_id }) => steam_app_id === app).map(({ source, scope, facts }) => {
@@ -100,8 +100,8 @@ it.each([
   ["helldivers", "553850", "1091500"],
   ["cyberpunk", "1091500", "553850"],
 ] as const)("withdraws baseline and advanced tiers together for %s", async (document, app, otherApp) => {
-  const macProfiles = (await (await call(pathFor(app), { key: starter })).json<{ data: { profiles: { edition?: unknown }[] } }>())
-    .data.profiles.filter(({ edition }) => edition);
+  const macProfiles = (await (await call(pathFor(app), { key: starter })).json<{ data: { profiles: { os?: { value: { family: string } }[] }[] } }>())
+    .data.profiles.filter(({ os }) => os?.[0].value.family === "macOS");
   const otherPath = pathFor(otherApp);
   const before = await (await call(otherPath, { key: starter })).json();
   const source: PublisherSource = publisherSources[document];
