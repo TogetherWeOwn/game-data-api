@@ -150,6 +150,7 @@ it("queues buckets again after back-off or failed reads, without duplicate histo
 it("limits catch-up after missed ticks to one regular WARM slot per tick, HOT first", async () => {
   const late = await plan(5);
   expect(late.messages).toHaveLength(12 * REGIONS.length);
+  for (const region of REGIONS) expect(late.messages.filter((message) => message.region === region)).toHaveLength(12);
   expect(late.hotChecks).toBe(1_000);
   expect(late.deferred).toBeGreaterThan(0);
   expect(late.messages.slice(0, 16).every((message) => message.bucket < OPENING_FIRST_BUCKET + OPENING_HOT_SHARDS)).toBe(true);

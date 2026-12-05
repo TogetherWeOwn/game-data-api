@@ -50,7 +50,7 @@ export async function dueSteamOpeningMessages(
   const event = await db.prepare(
     `SELECT id, starts_at FROM price_sale_event
      WHERE store = 'steam' AND source_url IS NOT NULL AND region IS NULL AND cancelled_at IS NULL
-       AND starts_at <= ?1 AND ?1 < ends_at AND ?1 < starts_at + ?2
+       AND starts_at > ?1 - ?2 AND starts_at <= ?1 AND ?1 < ends_at
      ORDER BY starts_at DESC, id LIMIT 1`,
   ).bind(now, OPENING_WINDOW_MS).first<{ id: string; starts_at: number }>();
   if (event === null) return emptyPlan(null);
@@ -87,15 +87,17 @@ export async function dueSteamOpeningMessages(
 
   // Lower buckets first: HOT, then WARM in slot order.
   const plan: OpeningPlan = { ...emptyPlan(slot), rowsRead: (ranked.meta.rows_read ?? 0) + (done.meta.rows_read ?? 0) };
-  // Catching up after back-off or failures never queues more than one regular WARM slot.
-  const limit = OPENING_WARM_SHARDS * regions.length;
+  // Catching up after back-off or failures never queues more than one regular WARM slot per region.
+  const queued = new Map<string, number>();
   for (const [bucket, ids] of [...buckets].sort(([a], [b]) => a - b)) {
     for (const region of regions) {
       if (finished.has(`${region}|${bucketCheckKey(bucket)}`)) continue;
-      if (plan.messages.length >= limit) {
+      const count = queued.get(region) ?? 0;
+      if (count >= OPENING_WARM_SHARDS) {
         plan.deferred += 1;
         continue;
       }
+      queued.set(region, count + 1);
       plan.messages.push({ kind: "price.refresh", store: "steam", region, bucket, productIds: ids, scheduledAt: now });
       if (bucket < OPENING_FIRST_BUCKET + OPENING_HOT_SHARDS) plan.hotChecks += ids.length;
       else plan.warmChecks += ids.length;

@@ -62,7 +62,7 @@ Steam tracks up to 10,000 products in six regions. The hourly scheduler uses the
 
 The daily hash buckets drive stale-region alerts. The additional Steam batches reuse the same store endpoint, back-off and ship gate. Consumers use the latest product confirmation across the daily and faster batches. The `price_heat_schedule` event records the planned reads and due products each hour. The operator status reports completed store reads by UTC day.
 
-When a confirmed store-wide Steamworks sale starts (a `price_sale_event` row with its Steamworks source and no cancellation), the first hourly tick at or after the start also reads every HOT app in all six regions, and the next five ticks each read one fifth of the other WARM apps. A tick queues a bucket and region again until it has a successful read since the start, so reads lost to back-off, blocked or failed upstream reads, or missed ticks are retried for 12 hours. Catch-up never queues more than a regular WARM tick (12 messages per region), HOT first. A repeated delivery of the same tick queues nothing, a moved start begins again, and a cancelled event stops. The `price_opening_schedule` event records each tick's planned reads.
+When a confirmed store-wide Steamworks sale starts (a `price_sale_event` row with its Steamworks source and no cancellation), the first hourly tick at or after the start also reads every HOT app in all six regions, and the next five ticks each read one fifth of the other WARM apps. A tick queues a bucket and region again until it has a successful read since the start, so reads lost to back-off, blocked or failed upstream reads, or missed ticks are retried for 12 hours. Catch-up never queues more than a regular WARM tick (12 messages per region per tick), HOT first. A repeated delivery of the same tick queues nothing, a moved start begins again, and a cancelled event stops. The `price_opening_schedule` event records each tick's planned reads.
 
 The opening-day replay (`STEAM_OPENING_REPLAY=on npx vitest run test/steam-opening-replay.test.ts`) runs the deployed planners and `refreshBucket` on local D1 with 10,000 tracked apps in six regions. It starts six hours before an 18:00 UTC opening, and 70% of apps go on sale at the start. Queue time assumes 2 s per storefront read, 0.5 s per message and two sequential consumers. The budget is the deployed schedule's own ceiling with every app HOT, measured in the same run.
 
@@ -73,9 +73,9 @@ The opening-day replay (`STEAM_OPENING_REPLAY=on npx vitest run test/steam-openi
 | Steam storefront reads | 2,010 | 2,502 | 3,900 |
 | Peak reads in one tick | 132 | 168 | 168 |
 | Queue messages (peak per tick) | 1,056 (48) | 1,464 (114) | — |
-| Estimated D1 rows written (prices and checks) | 342,876 | 309,570 | — |
+| D1 rows written (prices, sale minimums and checks) | 380,856 | 346,128 | — |
 
-The opening adds 408 queue messages and 408 check rows. Price rows follow price changes, so finding them sooner does not add rows. The busiest tick drains in 3.3 modelled minutes.
+Both runs keep the confirmed event and its sale minimums; the first skips only the opening planner. The opening adds 408 queue messages and 408 check rows. Price and minimum rows follow price changes, so finding them sooner adds none, and the run with the opening wrote fewer rows in total. The busiest tick drains in 3.3 modelled minutes.
 
 Xbox keeps its six-hour full batch sweep and three-hour sale and Game Pass sweeps. Other sale sweeps include PlayStation, Nintendo eShop, Fanatical and Epic. Signal-only listing adapters use spare capacity in their existing page-read budget to revalidate unchanged pages after seven days. Changed listings and pending confirmations take priority. Dense slices can take longer than a week. Discover and Zapagames keep their two-day revalidation. Stores whose listings supply exact prices use details when the adapter needs additional data, such as a member price or an edition.
 

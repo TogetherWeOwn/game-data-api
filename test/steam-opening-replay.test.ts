@@ -31,11 +31,10 @@ const SLOT_EXTRA_MESSAGES = 2 * 40;
 
 const onSale = (id: string) => bucketOf(`sale:${id}`) % 10 < 7;
 
-async function reset(cancelled: boolean) {
+async function reset() {
   await env.DB.batch([
-    ...["price_check", "price_current", "game_price_snapshot", "price_refresh_day", "job_lease", "global_app"]
+    ...["price_check", "price_current", "game_price_snapshot", "price_history_minimum", "price_refresh_day", "job_lease", "global_app"]
       .map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
-    env.DB.prepare("UPDATE price_sale_event SET cancelled_at = ?1 WHERE id = 'steam-winter-2026'").bind(cancelled ? START - HOUR_MS : null),
     // Global ranks for the top 6,000; the rest fall back to the manifest order.
     env.DB.prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i < 5999)
       INSERT INTO global_app (appid, sampled_at, peak_24h) SELECT 10000 + i * 7, ?1, 100000 - i FROM n`).bind(FIRST_TICK),
@@ -61,15 +60,16 @@ interface Slot {
   drainMinutes: number;
 }
 
-async function replay(withEvent: boolean) {
-  await reset(!withEvent);
+/** Both runs keep the confirmed event (and its sale minimums); the baseline only skips the opening planner. */
+async function replay(withOpening: boolean) {
+  await reset();
   const manifest = { store: "steam", generatedAt: FIRST_TICK, firstGeneratedAt: FIRST_TICK, productIds: APPS, sources: [] };
   const checked = new Map<string, number>();
   const slots: Slot[] = [];
   for (let tick = 0; tick < TICKS; tick += 1) {
     const now = FIRST_TICK + tick * HOUR_MS;
     const heat = await dueSteamHeatMessages(env.DB, APPS, REGIONS, now);
-    const opening = await dueSteamOpeningMessages(env.DB, APPS, REGIONS, now);
+    const opening = withOpening ? await dueSteamOpeningMessages(env.DB, APPS, REGIONS, now) : { messages: [] };
     const messages: PriceRefreshMessage[] = [...dueBucketMessages(manifest, REGIONS, now), ...heat.messages, ...opening.messages];
     const slot: Slot = {
       tick: new Date(now).toISOString().slice(11, 16), messages: messages.length, openingMessages: opening.messages.length,
