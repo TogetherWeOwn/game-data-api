@@ -70,6 +70,8 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(config["vars"]["KEY_ENV"], "test")
         self.assertIn({"binding": "STEAM_NEWS_QUEUE", "queue": "ts-game-data-api-pr42-news"},
                       config["queues"]["producers"])
+        self.assertEqual(config["vars"]["NEWS_PAID_READ"], "off")
+        self.assertEqual(worker_config("pr42", "a" * 40, bundle, resources, paid_news=True)["vars"]["NEWS_PAID_READ"], "on")
         self.assertIn({"binding": "PRICE_ALERT_QUEUE", "queue": "ts-game-data-api-pr42-alerts"},
                       config["queues"]["producers"])
         self.assertEqual(config["queues"]["consumers"][1]["dead_letter_queue"], "ts-game-data-api-pr42-altdlq")
