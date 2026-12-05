@@ -87,8 +87,9 @@ interface StoreCounts {
 }
 
 /**
- * Discounted products in a store's region whose price a successful read confirmed after `since`:
- * a check row's per-product confirmation time, or a signal-only store's product page read.
+ * Discounted products in a store's region whose price, already set by `since`, a successful read
+ * confirmed again after it: a check row's per-product confirmation time, or a signal-only store's
+ * product page read. A product first read, or repriced, after `since` has not been read twice.
  */
 const RECONFIRMED_DISCOUNTED = `WITH confirmed AS (
     SELECT p.key AS product_id FROM price_check AS checks, json_each(checks.confirmed) AS p
@@ -97,7 +98,8 @@ const RECONFIRMED_DISCOUNTED = `WITH confirmed AS (
     SELECT product_id FROM listing_signal WHERE store = ?1 AND region = ?2 AND read_at > ?3
   )
   SELECT COUNT(*) AS reconfirmed FROM price_current AS current JOIN confirmed USING (product_id)
-  WHERE current.store = ?1 AND current.region = ?2 AND current.status = 'priced' AND current.discount_percent > 0`;
+  WHERE current.store = ?1 AND current.region = ?2 AND current.status = 'priced' AND current.discount_percent > 0
+    AND current.changed_at <= ?3`;
 
 /**
  * Start of the unbroken run of elevated samples before `now` (each at most one sample interval
