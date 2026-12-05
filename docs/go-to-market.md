@@ -34,6 +34,8 @@ An empty Cloudflare result means no reported observations. A returned zero is a 
 
 The December 17 report includes page loads from the 18:00 UTC opening through midnight. The signup count covers the whole UTC day, including pre-opening hours, so the opening-hours row contains page loads only. December 18 is the first complete UTC day of the sale.
 
+Run the production keyed route report from 20:02 UTC on December 17 and compare it with the matched Thursday pre-sale window. [Winter Sale keyed route outcomes](./winter-sale-route-outcomes.md)
+
 ## Ready-to-paste text
 
 **Name:** Game Data API
