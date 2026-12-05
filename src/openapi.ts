@@ -131,6 +131,7 @@ const funnelProperties = {
         day: utcDay,
         ageDays: { ...count, description: "Number of UTC date boundaries since the signup cohort day." },
         ...cohortCounts,
+        checkoutReached: { ...count, description: "Issued accounts in this cohort with at least one recorded Checkout session, regardless of expiry or payment status." },
         keyIssuanceRate: { ...rate, description: "Issued accounts divided by signup attempts." },
         activationRate: { ...rate, description: "Accounts with a successful data call divided by issued accounts. Omitted until a key is issued." },
         paidConversionRate: { ...rate, description: "Accounts with a first paid conversion divided by issued accounts. Omitted until a key is issued." },
