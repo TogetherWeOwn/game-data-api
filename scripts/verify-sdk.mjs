@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXAMPLE_GAME } from "../src/public-api.ts";
 import { sdkQuickstart } from "../src/site/sdk-quickstart.ts";
+import { verifyDealsExample } from "./verify-sdk-deals.mjs";
 
 const [artifact, origin] = process.argv.slice(2);
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -29,6 +30,7 @@ if (origin) {
   for (const file of [filename, "openapi.json", "SHA256SUMS"]) {
     assert.ok(docs.includes(`href="${releasePath}/${file}"`), `Missing release link for ${file}`);
   }
+  assert.ok(docs.includes('href="#typescript-deals"'), "Missing SDK deals example link");
   assert.equal((await download(`${releasePath}/SHA256SUMS`)).toString(), manifest);
 }
 const archive = resolve(artifact, filename);
@@ -48,11 +50,13 @@ try {
   const installed = join(work, "node_modules/@togetherweown/game-data-client");
   assert.deepEqual(await readFile(join(installed, "dist/openapi.json")), spec);
   await writeFile(join(work, "lookup.mts"), sdkQuickstart(EXAMPLE_GAME.steamAppId) + "\n");
+  await copyFile(join(installed, "examples/deals.mts"), join(work, "deals.mts"));
   run(process.execPath, [
     join(root, "node_modules/typescript/bin/tsc"),
     "--noEmit", "--strict", "--module", "nodenext", "--target", "es2024",
-    "--typeRoots", join(root, "node_modules/@types"), "--types", "node", "lookup.mts",
+    "--typeRoots", join(root, "node_modules/@types"), "--types", "node", "lookup.mts", "deals.mts",
   ]);
+  await verifyDealsExample(work);
   if (process.env.GDA_KEY) {
     assert.ok(process.env.GDA_URL, "Set GDA_URL when verifying an authenticated lookup");
     run(process.execPath, ["lookup.mts"]);

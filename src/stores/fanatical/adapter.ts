@@ -1,7 +1,9 @@
+import type { EntryAuthorizer } from "../../prices/listing";
 import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, Region, ResponseClass } from "../../prices/types";
-import { parseHits, parseKeyEntry, parseKeyResponse, parseQueries } from "./parse";
+import { parseHits, parseKeyEntry, parseKeyResponse, parseQueries, type FanaticalKey } from "./parse";
 import {
   FANATICAL_PRODUCT_ID,
+  FANATICAL_QUERIES_URL,
   FANATICAL_REGIONS,
   entryKind,
   fanaticalProductUrl,
@@ -11,7 +13,7 @@ import {
 
 const HOUR_MS = 3_600_000;
 
-/** Full sweep of every region (WARM tier is 12 h; a sweep is 21 requests per region). */
+/** Full sweep of every region. */
 export const FANATICAL_SWEEP_EVERY_MS = 6 * HOUR_MS;
 /** On-sale products only: the HOT tier (2–4 h). */
 export const FANATICAL_HOT_SWEEP_EVERY_MS = 3 * HOUR_MS;
@@ -20,11 +22,31 @@ export const FANATICAL_HOT_SWEEP_EVERY_MS = 3 * HOUR_MS;
 const CANARY_MIN_PRICED = 50;
 /** The US on-sale index held 8,121 games, DLC and bundles on 2026-12-03. */
 const CANARY_MIN_ON_SALE = 1000;
+/** Leave time for the Algolia subrequest to finish before Fanatical's advertised expiry. */
+const KEY_MIN_REMAINING_MS = 30_000;
 
 function regionOf(code: string): Region {
   const region = FANATICAL_REGIONS.find((candidate) => candidate.code === code);
   if (region === undefined) throw new Error(`not a fanatical region: ${code}`);
   return region;
+}
+
+/** Reuse the search key only within one queue batch, refreshing it before it can expire. */
+export function fanaticalEntryAuthorizer(now: () => number): EntryAuthorizer {
+  let credential: FanaticalKey | undefined;
+  return async (entry, read) => {
+    if (entry.url !== FANATICAL_QUERIES_URL) return entry;
+    if (credential === undefined || credential.validUntil <= now() + KEY_MIN_REMAINING_MS) {
+      const body = await read(keyEntry(regionOf("us"), "hot"));
+      if (body === null) throw new Error("fanatical key response is empty");
+      credential = parseKeyResponse(body);
+      if (credential.validUntil <= now() + KEY_MIN_REMAINING_MS) {
+        throw new Error("fanatical key response expires too soon");
+      }
+    }
+    // Replace any key left in a message by the previous deployment.
+    return { ...entry, init: { ...entry.init, headers: { ...entry.init?.headers, "x-algolia-api-key": credential.key } } };
+  };
 }
 
 /**
@@ -34,9 +56,9 @@ function regionOf(code: string): Region {
  */
 export async function fanaticalCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const us = regionOf("us");
-  const { key } = parseKeyResponse(await read(keyEntry(us, "hot")));
-  const [entry] = queryEntries(us, "hot", key, [{ lo: 0, hi: 4_102_444_800, page: 0 }]);
-  const { results } = JSON.parse(await read({ ...entry, key: "fanatical:us:hot:canary" })) as {
+  const [entry] = queryEntries(us, "hot", [{ lo: 0, hi: 4_102_444_800, page: 0 }]);
+  const request = await fanaticalEntryAuthorizer(() => now)({ ...entry, key: "fanatical:us:hot:canary" }, read);
+  const { results } = JSON.parse(await read(request)) as {
     results?: { hits?: unknown; nbHits?: unknown }[];
   };
   const result = results?.[0];
@@ -79,10 +101,10 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
 
 /**
  * Fanatical: the storefront's own Algolia search index, read by the Worker itself (no block seen
- * from our server on 2026-12-03). A sweep of one region is 1 key read + 20 multi-query requests
- * (390 queries: 39 slices × 10 pages; ~15k products and ~5 MB full, ~8.1k on sale and ~2.8 MB
- * HOT). Measured 2026-12-03 across 5 regions, 0 rejected: 4 full + 8 HOT sweeps a day ≈ 1,260
- * requests and ~330 MB a day; D1 rows only where a price changed.
+ * from our server on 2026-12-03). A sweep of one region is 20 multi-query requests
+ * (390 queries: 39 slices × 10 pages) plus key reads as needed by the consumer. Measured on
+ * 2026-12-03 across 5 regions: 4 full + 8 HOT sweeps a day ≈ 1,200 multi-query requests and
+ * ~330 MB a day. D1 price rows are written only where a price changed.
  *
  * The search key is bound to the reader's IP country, and every query also filters on the
  * region, so a region sees the products sold both there and in the Worker's egress country.
@@ -99,10 +121,10 @@ export const fanaticalAdapter: ListingAdapter = {
   productIdPattern: FANATICAL_PRODUCT_ID,
   productUrl: (productId) => fanaticalProductUrl(productId),
   classify: classifyFanatical,
-  listingPlan: (region) => [keyEntry(region, "full")],
+  listingPlan: (region) => queryEntries(region, "full"),
   parseListing,
   sweepEveryMs: FANATICAL_SWEEP_EVERY_MS,
-  hotListingPlan: (region) => [keyEntry(region, "hot")],
+  hotListingPlan: (region) => queryEntries(region, "hot"),
   hotSweepEveryMs: FANATICAL_HOT_SWEEP_EVERY_MS,
   canary: fanaticalCanary,
 };
