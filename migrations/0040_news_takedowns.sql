@@ -76,4 +76,4 @@ BEGIN
   SELECT RAISE(IGNORE);
 END;
 
-INSERT INTO schema_version (version) VALUES (39);
+INSERT INTO schema_version (version) VALUES (40);

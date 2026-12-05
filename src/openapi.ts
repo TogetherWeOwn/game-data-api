@@ -27,14 +27,21 @@ const databaseBusy = {
   content: jsonContent(ref("Error")),
 };
 
+const quotaUpgradeHeader = {
+  description: 'Set on metered Free and Starter responses at 80% or 100% of the monthly quota. The value is a pricing URL in angle brackets, followed by plan and threshold parameters.',
+  schema: { type: "string" },
+  example: '<https://api.example.com/pricing?upgrade=pro#plan-pro>; plan="Pro"; threshold=80',
+};
+
 const errorResponses = {
   "401": { description: "Missing, malformed, unknown, revoked or expired API key.", headers: { "WWW-Authenticate": { schema: { type: "string" } } }, content: jsonContent(ref("Error")) },
   "403": { description: "Account suspended, or the plan lacks a required entitlement.", content: jsonContent(ref("Error")) },
   "429": {
     description:
-      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; `help` links to the dashboard upgrade on the Free plan, or to contact on a paid plan), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
+      "Per-key rate limit (`rate_limited`, retry after `Retry-After` seconds), monthly account quota (`quota_exceeded`, resets at the start of the next UTC month; Free and Starter get the next plan in `error.message` and its pricing URL in `error.help`), or too many requests with unrecognised keys from one IP (`too_many_auth_attempts`). Over-limit requests are refused, never billed; the API does not use 402.",
     headers: {
       "Retry-After": { description: "Seconds until the request can succeed.", schema: { type: "integer" } },
+      "X-Quota-Upgrade": quotaUpgradeHeader,
     },
     content: jsonContent(ref("Error")),
   },
@@ -47,6 +54,7 @@ const limitHeaders = {
   "RateLimit-Reset": { description: "Seconds until the minute window resets.", schema: { type: "integer" } },
   "X-Quota-Limit": { description: "Monthly request quota for the account.", schema: { type: "integer" } },
   "X-Quota-Remaining": { description: "Upper bound on requests left this month.", schema: { type: "integer" } },
+  "X-Quota-Upgrade": quotaUpgradeHeader,
   "X-Quota-Reset": { description: "When the monthly quota resets (UTC).", schema: { type: "string", format: "date-time" } },
   "X-Request-Id": { description: "Reference for support.", schema: { type: "string" } },
 };
@@ -128,6 +136,12 @@ const funnelProperties = {
   windowDays: { type: "integer" },
   cohort: { type: "string" },
   data: { type: "array", items: { type: "object", properties: { day: utcDay, ...cohortCounts } } },
+  quotaUpgrades: { type: "array", description: "Monthly UTC cohorts for months overlapping the 90-day report window. Each checkout is attributed to the highest threshold shown when it started. Starter subscriptions use Stripe's hosted upgrade confirmation.",
+    items: { type: "object", properties: {
+      period: { type: "string", examples: ["2026-12"] }, plan: { enum: ["free", "starter"] }, threshold: { enum: [80, 100] },
+      nudgesShown: count, checkoutStarted: count, paid: count,
+    } },
+  },
 };
 const conversionRate = { type: ["number", "null"], minimum: 0, maximum: 1 };
 const costComponent = {
@@ -425,6 +439,13 @@ export function openApiDocument(publicStatus = true, newsPaidRead = true) {
               },
             },
             rateLimit: { type: "object", required: ["requestsPerMinute"], properties: { requestsPerMinute: { type: "integer" } } },
+            upgrade: {
+              type: "object", description: "Upgrade guidance for Free or Starter at 80% and at the monthly cap.",
+              required: ["threshold", "nextPlan", "url", "action"], properties: {
+                threshold: { enum: [80, 100] }, nextPlan: { enum: ["starter", "pro"] },
+                url: { type: "string", format: "uri" }, action: { enum: ["checkout", "subscription", "contact"] },
+              },
+            },
             breakdown: {
               type: "object",
               required: ["available"],
@@ -924,7 +945,7 @@ export function openApiDocument(publicStatus = true, newsPaidRead = true) {
         ),
       },
       "/v1/admin/funnel": {
-        get: adminOp("Read aggregate signup milestones by UTC signup day for the last 90 days", {
+        get: adminOp("Read signup and quota upgrade milestones over the last 90 days", {
           type: "object", properties: funnelProperties,
         }),
       },

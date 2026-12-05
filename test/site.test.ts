@@ -298,7 +298,7 @@ describe("public site pages", () => {
     expect(pricing).not.toContain('/signup?plan=');
     expect(pricing).toContain('<td>Contact us for pricing</td>'.repeat(3));
     expect(pricing).toContain('<a href="/contact">Contact us</a>; self-serve checkout is not open yet.');
-    expect(pricing).toContain("points to your next step: our contact page.");
+    expect(pricing).toContain("links to pricing for the next plan");
   });
 
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
