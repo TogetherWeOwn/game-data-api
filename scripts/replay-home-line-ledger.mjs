@@ -13,6 +13,7 @@
 // HOT sale-change sweeps where the store has HOT hooks, an idle `due` poll, and the store's daily
 // R2 archive. Cloud D1 is never touched.
 import { execFile } from "node:child_process";
+import { rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -46,11 +47,26 @@ if (stores.length === 0) {
 const temp = await mkdtemp(join(tmpdir(), "home-line-ledger-"));
 const readLog = join(temp, "reads.jsonl");
 const pageRead = join(temp, "page-read");
+// Single-quoted so the shell expands nothing in a path.
+const quote = (value) => `'${String(value).replaceAll("'", `'\\''`)}'`;
 await writeFile(
   pageRead,
-  `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(resolve("scripts/page-read-replay.mjs"))} --cache ${JSON.stringify(cache)} --log ${JSON.stringify(readLog)} --delay-ms ${delayMs} "$@"\n`,
+  `#!/bin/sh\nexec ${[process.execPath, resolve("scripts/page-read-replay.mjs"), "--cache", cache, "--log", readLog, "--delay-ms", delayMs].map(quote).join(" ")} "$@"\n`,
   { mode: 0o755 },
 );
+
+// Ctrl-C or a kill stops the collector, workerd and the temp dir with the run. Miniflare's own signal
+// hook exits the process while workerd shuts down, so this runs first and removes the dir synchronously.
+const stop = new AbortController();
+let running;
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.prependOnceListener(signal, () => {
+    stop.abort();
+    rmSync(temp, { recursive: true, force: true });
+    void running?.dispose().finally(() => process.exit(130));
+    if (running === undefined) process.exit(130);
+  });
+}
 
 const bundle = await build({
   entryPoints: ["scripts/home-line-replay-worker.ts"],
@@ -73,11 +89,19 @@ const workerOptions = Object.fromEntries(
     .map((name) => [name, production[name]]),
 );
 
+// Reads the Worker makes itself go live only to public store search indexes (GMG's Algolia index).
+// Every other host (storefront pages, webhook receivers, IGDB) gets a 503 and is counted, so a replay
+// never reaches a store or a customer endpoint.
+const LIVE_HOSTS = [/\.algolia\.net$/, /\.algolianet\.com$/];
 const direct = {};
 async function outbound(request) {
   const host = new URL(request.url).hostname;
   const count = (direct[host] ??= { reads: 0, statuses: {} });
   count.reads += 1;
+  if (!LIVE_HOSTS.some((pattern) => pattern.test(host))) {
+    count.statuses.refused = (count.statuses.refused ?? 0) + 1;
+    return new Response("refused by the home-line replay", { status: 503 });
+  }
   try {
     // Miniflare's Request comes from its own undici: rebuild it for Node's fetch.
     const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
@@ -94,7 +118,7 @@ async function outbound(request) {
 async function startWorker(store, dir) {
   const secret = crypto.randomUUID();
   const key = crypto.randomUUID();
-  const mf = new Miniflare(convertV4MiniflareOptions({
+  const mf = (running = new Miniflare(convertV4MiniflareOptions({
     workers: [{
       ...workerOptions,
       name: "home-line-ledger",
@@ -117,7 +141,7 @@ async function startWorker(store, dir) {
     d1Persist: join(dir, "d1"),
     r2Persist: join(dir, "r2"),
     durableObjectsPersist: join(dir, "do"),
-  }));
+  })));
   const url = await mf.ready;
   const db = await mf.getD1Database("DB");
   for (const migration of await readD1Migrations("migrations")) {
@@ -184,6 +208,7 @@ async function phase(ctx, label, only, prepare) {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: ctx.dir, GDA_INGEST_URL: url.href, GDA_INGEST_KEY: key, PAGE_READ: pageRead, COLLECTOR_CONCURRENCY: "1" },
     maxBuffer: 64 * 1024 * 1024,
     timeout: 3 * HOUR,
+    signal: stop.signal,
   }).catch((error) => ({ stdout: error.stdout ?? "", stderr: `${error.stderr ?? ""}\nexit ${error.code}` }));
   const seconds = (performance.now() - started) / 1000;
   const meter = await settle(url);
@@ -241,6 +266,7 @@ async function replay(store) {
     const offers = await db.prepare("SELECT count(*) AS n, sum(status = 'priced') AS priced FROM price_current WHERE store = ?1").bind(store).first();
     return { store, plan, offers, phases, archive: { totals: archive, meter: archiveMeter } };
   } finally {
+    running = undefined;
     await mf.dispose();
   }
 }

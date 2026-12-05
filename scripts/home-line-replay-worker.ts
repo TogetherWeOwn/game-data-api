@@ -1,6 +1,8 @@
 // Local-only Worker entry for scripts/replay-home-line-ledger.mjs. It runs the real Worker with its
 // D1, R2, queue and metering bindings wrapped in counters, so a replayed collector run reports
 // what it would cost in production. Never deployed: wrangler.jsonc points at src/index.ts.
+// Durable Object calls are not metered: signed ingest authenticates with the collector key, so it
+// never calls the per-account limiter or the image mirror.
 import worker from "../src/index";
 import { archiveDay } from "../src/prices/archive";
 import { adapterFor } from "../src/prices/engine";
@@ -53,7 +55,9 @@ function statement(real: D1PreparedStatement): Wrapped {
     // first() returns no meta: read every row through all() and keep the first, as D1 does.
     first: async (column?: string) => {
       const row = (record(await real.all()).results[0] ?? null) as Record<string, unknown> | null;
-      return column === undefined || row === null ? row : (row[column] ?? null);
+      if (column === undefined || row === null) return row;
+      if (!(column in row)) throw new Error(`D1_COLUMN_NOTFOUND: ${column}`);
+      return row[column];
     },
     raw: (options?: { columnNames?: boolean }) => {
       meter.d1.unmetered += 1;
@@ -84,24 +88,30 @@ function database(real: D1Database | D1DatabaseSession): D1Database {
   return wrapped as unknown as D1Database;
 }
 
-// R2 pricing classes: writes and lists are Class A, reads Class B, deletes free.
-const CLASS_A = new Set(["put", "list", "createMultipartUpload", "resumeMultipartUpload"]);
-function bucket(real: R2Bucket): R2Bucket {
+// R2 pricing classes: writes, lists and multipart calls are Class A, reads Class B, deletes free.
+// resumeMultipartUpload only builds a handle locally, so it is not billed; its part calls are.
+const CLASS_A = new Set(["put", "list", "createMultipartUpload", "uploadPart", "complete"]);
+const UNBILLED = new Set(["delete", "abort", "resumeMultipartUpload"]);
+function metered<T extends object>(real: T): T {
   return new Proxy(real, {
     get(target, property) {
       const value = Reflect.get(target, property);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => {
         const name = String(property);
-        if (name === "delete") meter.r2.free += 1;
+        if (UNBILLED.has(name)) meter.r2.free += 1;
         else if (CLASS_A.has(name)) meter.r2.classA += 1;
         else meter.r2.classB += 1;
         bump(meter.r2.ops, name);
-        return value.apply(target, args);
+        const result = value.apply(target, args) as unknown;
+        if (name === "resumeMultipartUpload") return metered(result as R2MultipartUpload);
+        if (name === "createMultipartUpload") return (result as Promise<R2MultipartUpload>).then(metered);
+        return result;
       };
     },
   });
 }
+const bucket = (real: R2Bucket): R2Bucket => metered(real);
 
 function queue(name: string, real: Queue | undefined): Queue | undefined {
   if (real === undefined) return undefined;
