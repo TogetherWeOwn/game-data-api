@@ -1,5 +1,5 @@
 import { claimRating, collectionRequest, saveRating } from "./age-ratings/repository";
-import { battleNetIngestEnabled, ingestTicketSecret, stagingPriceSample, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, eshopPriceIngestEnabled, ingestTicketSecret, stagingPriceSample, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
@@ -43,6 +43,7 @@ import { ESHOP_PRICE_HEALTH, eshopPriceRelayAdapter, eshopPriceRelayKeys, isEsho
  *   { type: "canary", ticket, responses: { [entryKey]: { status, body } } }
  *       → { need: entry } until every read is relayed, then the canary result
  *   { type: "page", ticket, status, body } → the read's outcome, with `next` as [{ ticket, entry }]
+ *   eShop page relays also include observedAt, the signed epoch ms when the home-line read ended
  *   { type: "page", ticket } for a page handed out with `direct: true`: the Worker reads it itself
  *   { type: "usage", runId, days: { YYYY-MM-DD: count } } records a collector's home-line attempts
  *
@@ -76,7 +77,7 @@ interface PageTicket {
   a: number;
   f: boolean;
   e: PlanEntry;
-  /** Issued at (diagnostics; the observation time is the relay's arrival, within PAGE_TICKET_MS). */
+  /** Issued at. An eShop observation cannot predate its ticket. */
   i: number;
   x: number;
   n: string;
@@ -237,9 +238,6 @@ async function livePages(env: WorkerEnv, secret: string, store: string, earlier:
 }
 
 async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, now: number, canaryOnly: boolean): Promise<Response> {
-  if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
-    return json({ canary: null, pages: [], backingOff: true });
-  }
   if (adapter.store === "eshop") {
     if (isBackingOff(await getStoreHealth(env.DB, ESHOP_PRICE_HEALTH), now)) {
       return json({ canary: null, pages: [], backingOff: true });
@@ -248,6 +246,9 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
       ? await reissueFollowups(env, secret, eshopPriceRelayAdapter, now)
       : [];
     return json({ canary: null, pages });
+  }
+  if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
+    return json({ canary: null, pages: [], backingOff: true });
   }
   const work = await dueListingWork(env, adapter, now, { canaryOnly });
   let canary: { ticket: string } | null;
@@ -321,7 +322,9 @@ async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAd
   const claimed = rows.filter((_, index) => claims[index].meta.changes === 1);
   const jobs = claimed.map((row) => {
     const job = JSON.parse(row.job) as FollowupJob;
-    if (row.issues === 0) console.log({ event: "price_home_batch_planned", store: adapter.store, region: job.region, sweepAt: job.sweepAt, candidates: job.candidates });
+    if (row.issues === 0 && job.candidates !== undefined) {
+      console.log({ event: "price_home_batch_planned", store: adapter.store, region: job.region, sweepAt: job.sweepAt, candidates: job.candidates });
+    }
     return job;
   });
   const reissued = claimed.filter(({ issues }) => issues > 0).length;
@@ -428,7 +431,7 @@ async function handlePage(
   adapter: StoreAdapter,
   secret: string,
   ticket: PageTicket,
-  response: StoreResponse | null,
+  response: (StoreResponse & { observedAt?: number }) | null,
   now: number,
   direct: EntryFetcher,
   fail: IngestError,
@@ -454,7 +457,7 @@ async function handlePage(
     const source = exact ? eshopPriceRelayAdapter : adapter;
     outcome = await refreshListingEntry(env, source, message, relayFetcher(source, relayed, {}, direct), () => now, {
       requireOpenGate: true,
-      ...(exact && { healthScope: ESHOP_PRICE_HEALTH, observedAt: ticket.i, crossCheckKeys: eshopPriceRelayKeys(ticket.r) }),
+      ...(exact && { healthScope: ESHOP_PRICE_HEALTH, observedAt: response?.observedAt, crossCheckKeys: eshopPriceRelayKeys(ticket.r) }),
     });
   } catch (error) {
     // Whatever failed (a transient store failure, or D1 mid-write), the ticket is freed so the
@@ -509,6 +512,9 @@ export async function handleIngest(
   }
   if (store === "battlenet" && !battleNetIngestEnabled(env)) {
     return fail(503, "ingest_disabled", "Battle.net ingest is disabled");
+  }
+  if (store === "eshop" && !eshopPriceIngestEnabled(env)) {
+    return fail(503, "ingest_disabled", "eShop price ingest is disabled");
   }
   const key = ratings ? env.INGEST_KEY_AGE_RATINGS : env[`INGEST_KEY_${store.toUpperCase()}`];
   const ticketSecret = ingestTicketSecret(env, store);
@@ -594,7 +600,16 @@ export async function handleIngest(
   if (body.type === "page" && ticket.t !== "canary") {
     // A page the Worker reads itself needs no relayed copy (one sent anyway is never used).
     if (adapter.readsDirectly?.(ticket.e)) return handlePage(env, adapter, ticketSecret, ticket, null, now, direct, fail);
-    if (isStoreResponse(body)) return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body }, now, direct, fail);
+    if (isStoreResponse(body)) {
+      const observedAt = body.observedAt;
+      if (store === "eshop") {
+        if (typeof observedAt !== "number" || !Number.isSafeInteger(observedAt) || observedAt < ticket.i || observedAt > now) {
+          return fail(400, "bad_body", "Expected an eShop read time between ticket issue and relay arrival");
+        }
+        return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body, observedAt }, now, direct, fail);
+      }
+      return handlePage(env, adapter, ticketSecret, ticket, body, now, direct, fail);
+    }
   }
   return fail(400, "bad_body", "Unrecognised ingest body");
 }

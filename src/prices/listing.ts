@@ -2,7 +2,7 @@ import { isResellerLinkedProvider, isStoreLinkedProvider } from "../catalog/mode
 import { linkStoreProducts, storeProductsFromOffers } from "../catalog/storelinks";
 import { linkResellerPage } from "./slugs";
 import { recordSlugs } from "./slugstore";
-import { ingestTicketSecret, type WorkerEnv } from "../env";
+import { eshopPriceIngestEnabled, type WorkerEnv } from "../env";
 import { GOG_PILOT_DAY_MS, gogPilotCanaryReceipt, gogPilotWarmupDay } from "../stores/gog/pilot-window";
 import { challengeSignal, isBlockStatus, isLoginUrl } from "./block-signals";
 import { readConditionalGet } from "./conditional";
@@ -350,7 +350,7 @@ export async function refreshListingEntry(
       : [];
   const fullListing = message.kind === "price.listing" && message.sweep === "full";
   const home = parsed.homeFollowup;
-  if (fullListing && home !== undefined && env[`INGEST_KEY_${adapter.store.toUpperCase()}`] && ingestTicketSecret(env, adapter.store)) {
+  if (fullListing && home !== undefined && eshopPriceIngestEnabled(env)) {
     const job = { region: region.code, sweep: message.sweep, sweepAt: message.sweepAt, ...home };
     after.push(stageHomeFollowup(db, adapter.store, job, fetchedAt));
   }
@@ -366,7 +366,7 @@ export async function refreshListingEntry(
     // A product page writes only while no newer read of its product is recorded.
     ...(productPage && { pageReadAt: readAt }),
     after: after.filter((statement) => statement !== null),
-    unconfirmedIds: parsed.rejected.map((rejected) => rejected.productId),
+    unconfirmedIds: [...parsed.rejected.map((rejected) => rejected.productId), ...(parsed.omittedIds ?? [])],
     rawResponses,
     conditionalArchive: psnDetail,
     crossCheckKeys: crossCheckKeys === undefined ? undefined : () => crossCheckKeys,

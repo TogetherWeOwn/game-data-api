@@ -101,6 +101,13 @@ if [[ "${BATTLENET_INGEST:-}" == on ]]; then
   battlenet_ingest=on
 fi
 
+eshop_price_ingest=off
+if [[ "${ESHOP_PRICE_INGEST:-}" == on ]]; then
+  : "${INGEST_KEY_ESHOP:?eShop price ingest requires its collector key}"
+  : "${INGEST_TICKET_SECRET_ESHOP:?eShop price ingest requires its dedicated ticket secret}"
+  eshop_price_ingest=on
+fi
+
 umask 077
 secrets_file="$(mktemp "${RUNNER_TEMP:-/tmp}/worker-secrets.XXXXXX.json")"
 trap 'rm -f -- "$secrets_file"' EXIT
@@ -152,4 +159,4 @@ done
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "STRIPE_UPGRADE_CONFIGURATION:${STRIPE_UPGRADE_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}" --var "STEAM_NEWS:${STEAM_NEWS:-off}" --var "GOG_US_HOT_PILOT_DAY:${GOG_US_HOT_PILOT_DAY:-off}" --var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}" --var "NEWS_WEBHOOKS:${NEWS_WEBHOOKS:-off}"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "STRIPE_UPGRADE_CONFIGURATION:${STRIPE_UPGRADE_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "ESHOP_PRICE_INGEST:$eshop_price_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}" --var "STEAM_NEWS:${STEAM_NEWS:-off}" --var "GOG_US_HOT_PILOT_DAY:${GOG_US_HOT_PILOT_DAY:-off}" --var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}" --var "NEWS_WEBHOOKS:${NEWS_WEBHOOKS:-off}"

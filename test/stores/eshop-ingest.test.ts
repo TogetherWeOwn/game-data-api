@@ -1,7 +1,10 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
+import type { WorkerEnv } from "../../src/env";
 import { handleIngest, signIngest } from "../../src/ingest";
+import { recordBlock } from "../../src/prices/health";
 import { refreshListingEntry } from "../../src/prices/listing";
+import { priceHealth } from "../../src/prices/overview";
 import type { PlanEntry } from "../../src/prices/types";
 import { eshopAdapter } from "../../src/stores/eshop/adapter";
 import { ESHOP_REGIONS, solrRequest } from "../../src/stores/eshop/plan";
@@ -15,7 +18,7 @@ const omitted = "70010000000003";
 const unsolicited = "70010000000999";
 const ids = Array.from({ length: 60 }, (_, i) => `700100000${String(i + 1).padStart(5, "0")}`);
 const collectorKey = "test-eshop-collector";
-const target = { ...env, INGEST_KEY_ESHOP: collectorKey, INGEST_TICKET_SECRET_ESHOP: "test-eshop-tickets" };
+const target: WorkerEnv = { ...env, ESHOP_PRICE_INGEST: "on", INGEST_KEY_ESHOP: collectorKey, INGEST_TICKET_SECRET_ESHOP: "test-eshop-tickets" };
 const now = Date.now() - 60_000;
 const saleEnd = new Date(now + 3_600_000).toISOString();
 const direct = vi.fn(async () => { throw new Error("unexpected direct Nintendo request"); });
@@ -28,7 +31,7 @@ beforeAll(async () => {
 });
 
 let signatureOffset = 0;
-async function ingest(body: Record<string, unknown>, at: number) {
+async function ingest(body: Record<string, unknown>, at: number, status = 200, worker = target) {
   const text = JSON.stringify(body);
   const signedAt = at + signatureOffset++;
   const signature = await signIngest(collectorKey, signedAt, "eshop", text);
@@ -37,8 +40,8 @@ async function ingest(body: Record<string, unknown>, at: number) {
     headers: { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": signature },
     body: text,
   });
-  const response = await handleIngest(request, target, "eshop", at, direct);
-  expect(response.status).toBe(200);
+  const response = await handleIngest(request, worker, "eshop", at, direct);
+  expect(response.status).toBe(status);
   return response.json<{ result?: string; pages?: Ticket[]; backingOff?: true }>();
 }
 
@@ -71,18 +74,23 @@ it("stages one distinct batch per regional full sweep and serves only exact attr
     expect(url.searchParams.get("lang")).toBe(lang);
     expect(url.searchParams.get("ids")?.split(",")).toEqual(ids.slice(0, 50));
     const regular = { currency: region.currency, raw_value: "39.99" };
-    const answer = { type: "page", ticket: page.ticket, status: 200, body: JSON.stringify({
+    const observedAt = at + 2;
+    const body = JSON.stringify({
       country, personalized: false, prices: [
         { title_id: product, sales_status: "onsale", regular_price: regular,
-          discount_price: { ...regular, raw_value: "24.99", end_datetime: saleEnd } },
+          discount_price: { ...regular, raw_value: "24.99", start_datetime: new Date(at + 1).toISOString(), end_datetime: saleEnd } },
         { title_id: unavailable, sales_status: "not_found" },
         { title_id: unsolicited, sales_status: "onsale", regular_price: regular },
       ],
-    }) };
-    const result = await ingest(answer, at + 1);
+    });
+    const answer = { type: "page", ticket: page.ticket, status: 200, observedAt,
+      body: region === de ? `<html><body><pre>${body}</pre></body></html>` : body };
+    await ingest({ ...answer, observedAt: at - 1 }, at + 3, 400);
+    await ingest({ ...answer, observedAt: at + 4 }, at + 3, 400);
+    const result = await ingest(answer, at + 3);
     expect(result).toMatchObject({ result: "written", changes: 2 });
-    expect(await ingest(answer, at + 2)).toEqual(result);
-    await listing(region, "deals", at + 3, [
+    expect(await ingest(answer, at + 4)).toEqual(result);
+    await listing(region, "deals", at + 5, [
       { nsuid_txt: [product], price_regular_f: 39.99, price_discounted_f: 24.99, price_has_discount_b: true },
     ]);
     const { key } = await createAccount();
@@ -91,7 +99,7 @@ it("stages one distinct batch per regional full sweep and serves only exact attr
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ prices: [{
       region: region.code, status: "priced", price: { currency: region.currency, initialMinor: 3999, finalMinor: 2499 },
-      provenance: { store: "eshop", storeUrl: `https://ec.nintendo.com/${country}/${lang}/titles/${product}`, fetchStep: "home_proxy", fetchedAt: new Date(at).toISOString() },
+      provenance: { store: "eshop", storeUrl: `https://ec.nintendo.com/${country}/${lang}/titles/${product}`, fetchStep: "home_proxy", fetchedAt: new Date(observedAt).toISOString() },
     }] });
     expect(await env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE store = 'eshop' AND region = ? AND product_id = ?")
       .bind(region.code, product).first("sale_ends_at")).toBe(Date.parse(saleEnd));
@@ -103,16 +111,20 @@ it("stages one distinct batch per regional full sweep and serves only exact attr
   expect(direct).not.toHaveBeenCalled();
 });
 
-it("honors a Nintendo block without pausing direct listings", async () => {
+it("keeps back-off independent between the direct listing and the exact price API", async () => {
   const next = now + eshopAdapter.sweepEveryMs;
   await listing(gb, "all", next, [group], next);
   await listing(de, "all", next, [group], next);
+  await recordBlock(env.DB, "eshop", "http_429", next);
   const { pages } = await ingest({ type: "due" }, next + 1);
   expect(pages).toHaveLength(2);
-  const block = await ingest({ type: "page", ticket: pages![0].ticket, status: 403, body: "" }, next + 2);
+  const relayAt = next + 2;
+  const block = await ingest({ type: "page", ticket: pages![0].ticket, status: 403, body: "", observedAt: relayAt }, relayAt);
   expect(block.result).toBe("blocked");
   expect(await ingest({ type: "due" }, next + 3)).toMatchObject({ pages: [], backingOff: true });
-  expect((await listing(gb, "deals", next + 4, [{ title: "Physical title" }])).result).toBe("unchanged");
+  expect(await env.DB.prepare("SELECT blocked_until FROM store_health WHERE store = 'eshop'")
+    .first("blocked_until")).toBe(next + 15 * 60_000);
+  expect((await listing(gb, "deals", next + 15 * 60_000, [{ title: "Physical title" }])).result).toBe("unchanged");
 });
 
 it("keeps a newer direct confirmation when an older exact ticket is relayed late", async () => {
@@ -121,13 +133,41 @@ it("keeps a newer direct confirmation when an older exact ticket is relayed late
   await listing(gb, "all", sweep, [group, single], sweep);
   const { pages } = await ingest({ type: "due" }, sweep + 1);
   expect(pages).toHaveLength(1);
-  await listing(gb, "all", sweep + 2, [single], sweep);
-  const late = await ingest({ type: "page", ticket: pages![0].ticket, status: 200, body: JSON.stringify({
+  await listing(gb, "all", sweep + 3, [single], sweep);
+  const late = await ingest({ type: "page", ticket: pages![0].ticket, status: 200, observedAt: sweep + 2, body: JSON.stringify({
     country: "GB", personalized: false, prices: [
       { title_id: product, sales_status: "onsale", regular_price: { currency: "GBP", raw_value: "29.99" } },
     ],
-  }) }, sweep + 3);
+  }) }, sweep + 4);
   expect(late).toMatchObject({ result: "unchanged", changes: 0 });
   expect(await env.DB.prepare("SELECT final_minor, fetch_step FROM price_current WHERE store = 'eshop' AND region = 'gb' AND product_id = ?")
     .bind(product).first()).toEqual({ final_minor: 3999, fetch_step: "direct" });
+});
+
+it("keeps a previously confirmed requested ID when a later Nintendo response omits it", async () => {
+  const sweep = now + 3 * eshopAdapter.sweepEveryMs;
+  const confirmation = () => env.DB.prepare("SELECT json_extract(confirmed, ?) AS observed_at FROM price_check WHERE store = 'eshop' AND region = 'gb' AND check_key = 'eshop:exact:gb'")
+    .bind(`$."${unavailable}"`).first<number>("observed_at");
+  const previous = await confirmation();
+  expect(previous).toBe(now + 6);
+  await listing(gb, "all", sweep, [group], sweep);
+  const { pages } = await ingest({ type: "due" }, sweep + 1);
+  expect(pages).toHaveLength(1);
+  await ingest({ type: "page", ticket: pages![0].ticket, status: 200, observedAt: sweep + 2, body: JSON.stringify({
+    country: "GB", personalized: false, prices: [{ title_id: omitted, sales_status: "not_found" }],
+  }) }, sweep + 3);
+  expect(await confirmation()).toBe(previous);
+  expect((await priceHealth(env, sweep + 3)).eshop.last_success_at).toBe(new Date(sweep).toISOString());
+});
+
+it("refuses exact ingest and queues no work when the protected deploy has switched it off", async () => {
+  const worker: WorkerEnv = { ...target, ESHOP_PRICE_INGEST: "off" };
+  const sweep = now + 4 * eshopAdapter.sweepEveryMs;
+  await refreshListingEntry(worker, eshopAdapter, {
+    kind: "price.listing", store: "eshop", region: gb.code, sweep: "full",
+    entry: solrRequest(gb, "all", 0), sweepAt: sweep, first: true,
+  }, async () => Response.json({ response: { numFound: 1, start: 0, docs: [group] } }), () => sweep, { requireOpenGate: true });
+  await ingest({ type: "due" }, sweep + 1, 503, worker);
+  expect(await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'eshop' AND sweep_at = ?")
+    .bind(sweep).first("name")).toBeNull();
 });

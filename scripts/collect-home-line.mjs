@@ -213,7 +213,7 @@ function read(entry) {
           const code = problem === "no_answer" ? (error?.code ?? (error ? "page_read_failed" : "no_answer")) : problem;
           console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code }));
         }
-        resolve(answer);
+        resolve(answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer);
       },
     );
   });

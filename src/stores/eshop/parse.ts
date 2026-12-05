@@ -232,8 +232,12 @@ function parseSolrDoc(productId: string, doc: Record<string, unknown>, region: E
  */
 export function parsePriceApi(body: string, region: EshopRegion, now: number, requested: readonly string[]): ParseResult {
   const result: ParseResult = { offers: [], rejected: [] };
-  const pre = /<pre[^>]*>([\s\S]*)<\/pre>/i.exec(body);
-  const json = parseJson(pre ? decodeEntities(pre[1]) : body);
+  const pre = body.trimStart().startsWith("<") ? /<pre(?=[\s>])/i.exec(body) : null;
+  const start = pre === null ? -1 : body.indexOf(">", pre.index + pre[0].length);
+  const close = /<\/pre>/gi;
+  close.lastIndex = start + 1;
+  const end = start === -1 ? -1 : close.exec(body)?.index ?? -1;
+  const json = parseJson(end === -1 ? body : decodeEntities(body.slice(start + 1, end)));
   if (!isRecord(json) || !Array.isArray(json.prices)) {
     result.rejected.push({ productId: "*", reason: "malformed_body" });
     return result;

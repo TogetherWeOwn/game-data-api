@@ -26,7 +26,8 @@ import {
 
 const NSUID = /^7\d{13}$/;
 export const ESHOP_PRICE_HEALTH = "eshop:home_proxy";
-const exactPriceKey = (region: string) => `eshop:exact:${region}`;
+export const ESHOP_EXACT_CHECK_PREFIX = "eshop:exact:";
+const exactPriceKey = (region: string) => ESHOP_EXACT_CHECK_PREFIX + region;
 
 function eshopRegion(region: Pick<Region, "code">): EshopRegion {
   const found = ESHOP_REGIONS.find((candidate) => candidate.code === region.code);
@@ -87,6 +88,7 @@ export const eshopAdapter = {
   // requests), so it runs every 6 h: a title whose sale ended leaves the deals index, and only
   // the full sweep reads its price again.
   sweepEveryMs: 6 * HOUR_MS,
+  detailKeyPrefix: ESHOP_EXACT_CHECK_PREFIX,
   hotSweepEveryMs: 3 * HOUR_MS,
 
   listingPlan: (region: Region) => sweepPlan(region, "all"),
@@ -205,16 +207,19 @@ export const eshopPriceRelayAdapter = {
     const result = parsePriceApi(body, eshopRegion(region), fetchedAt, requested);
     const invalid = result.rejected.find(({ productId }) => productId === "*");
     if (invalid !== undefined) throw new FetchFailure(`broken_eshop_${invalid.reason}`, false);
+    const returned = new Set([...result.offers, ...result.rejected].map(({ productId }) => productId));
+    const omittedIds = requested.filter((id) => !returned.has(id));
+    if (returned.size === 0) throw new FetchFailure("broken_eshop_no_requested_prices", false);
     console.log({
       event: "eshop_exact_prices_received",
       region: region.code,
       requested: requested.length,
       recovered: priced(result.offers),
       unavailable: result.offers.filter(({ status }) => status === "unavailable").length,
-      missing: requested.length - result.offers.length - result.rejected.length,
+      missing: omittedIds.length,
       rejected: result.rejected.length,
       storeCalls: 1,
     });
-    return { ...result, confirmedEmpty: true };
+    return { ...result, omittedIds };
   },
 } satisfies ListingAdapter;
