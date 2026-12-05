@@ -4,7 +4,7 @@ import { beforeAll, expect, it } from "vitest";
 import { DAY_MS } from "../src/prices/engine";
 import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
-import { call, createAccount, migrate } from "./helpers";
+import { BASE, call, createAccount, migrate } from "./helpers";
 
 const now = Date.now();
 const daysAgo = (days: number) => now - days * DAY_MS;
@@ -89,8 +89,20 @@ it("serves attributed lows by store and currency, including mapped aliases and s
     expect((await call(path)).status).toBe(401);
     const blocked = await call(path, { key: keys.free });
     expect(blocked.status).toBe(403);
-    expect(await blocked.json()).toMatchObject({ error: { code: "entitlement_required" } });
+    const referenceId = blocked.headers.get("X-Request-Id");
+    expect(referenceId).toBeTruthy();
+    expect(await blocked.json()).toEqual({ error: {
+      code: "entitlement_required",
+      message: "Dedicated historical lows require Starter or higher. Upgrade your account, then retry with the same API key.",
+      referenceId,
+      help: `${BASE}/docs#historical-lows-upgrade`,
+    } });
+    expect(blocked.headers.has("X-Quota-Limit")).toBe(false);
   }
+  const docs = await (await call("/docs")).text();
+  expect(docs).toContain('id="historical-lows-upgrade"');
+  expect(docs).toContain('href="/dashboard?plan=starter">Starter upgrade in the dashboard');
+  expect(docs).toContain('href="/contact">contact support to upgrade');
   const response = await get<{ currencies: unknown[] }>(`${product}&event=history-test`);
   expect(response.currencies).toEqual(expect.arrayContaining([
     expect.objectContaining({ currency: "USD", allTime: expect.objectContaining({ finalMinor: 100, observedAt: occurred(200) }),
