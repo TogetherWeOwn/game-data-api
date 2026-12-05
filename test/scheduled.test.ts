@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
 import worker, { type WorkerEnv } from "../src/index";
+import { archiveMarkerKey } from "../src/prices/archive";
 import { bucketOf, HOUR_MS } from "../src/prices/engine";
 import type { PriceRefreshMessage } from "../src/prices/types";
 import { EXPORT_JOB } from "../src/exports/storage";
@@ -17,7 +18,8 @@ it("keeps hourly maintenance on staging and queues only the configured prices tw
     send: async (body: { kind: string }) => { sent.push(body); },
     sendBatch: async (batch: { body: { kind: string } }[]) => { sent.push(...batch.map(({ body }) => body)); },
   } as unknown as Queue };
-  const scheduledTime = Date.parse("2026-12-03T12:07:00Z");
+  const scheduledTime = Date.parse("2026-12-02T12:07:00Z");
+  for (const store of Object.keys(sample.products)) await env.DATA.put(archiveMarkerKey(store, "2026-12-01"), "{}");
   await env.DB.batch(Object.keys(sample.products).map((store) => env.DB.prepare(`INSERT INTO store_canary
     (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES (?, ?2, ?2, 6, 6, ?2)`)
     .bind(store, scheduledTime - HOUR_MS)));
@@ -37,6 +39,20 @@ it("keeps hourly maintenance on staging and queues only the configured prices tw
   expect(await (await admin("/v1/catalog/mappings/status")).json()).toMatchObject({
     computed_at: new Date(scheduledTime + HOUR_MS).toISOString(),
   });
+
+  sent.length = 0;
+  const archiveTime = Date.parse("2026-12-03T01:07:00Z");
+  await tick(archiveTime);
+  const archives = () => sent.filter(({ kind }) => kind === "price.archive");
+  expect(archives()).toMatchObject([
+    { store: "steam", day: "2026-12-02" }, { store: "xbox", day: "2026-12-02" },
+  ]);
+  sent.length = 0;
+  await tick(archiveTime + HOUR_MS);
+  expect(archives()).toEqual([]);
+  await env.DATA.put(archiveMarkerKey("steam", "2026-12-02"), "{}");
+  await tick(archiveTime + 2 * HOUR_MS);
+  expect(archives()).toMatchObject([{ store: "xbox", day: "2026-12-02" }]);
 });
 
 it("drains old bulk messages and still consumes the sampled price and export jobs", async () => {

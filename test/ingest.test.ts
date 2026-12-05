@@ -264,8 +264,11 @@ describe("ingest pages (Epic)", () => {
     const sample = { everyHours: 12, regions: ["us"], products: {} };
     const idle = { ...ingestEnv, STAGING_PRICE_SAMPLE: sample };
     const proof = { ...ingestEnv, STAGING_PRICE_SAMPLE: { ...sample, collectorCanaries: ["epic"] } };
+    const leaseCount = () => env.DB.prepare("SELECT count(*) AS n FROM job_lease").first("n");
+    const before = await leaseCount();
     expect((await ingest({ type: "due" }, { target: idle, key: "nope" })).status).toBe(401);
     expect((await ingest({ type: "due" }, { target: idle })).body).toEqual({ canary: null, pages: [] });
+    expect(await leaseCount()).toBe(before);
     expect((await ingest({ type: "due" }, { target: proof, at: t0 + HOUR_MS })).body).toMatchObject({
       canary: { ticket: expect.any(String) }, pages: [],
     });

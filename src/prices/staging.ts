@@ -1,8 +1,11 @@
 import type { StagingPriceSample, WorkerEnv } from "../env";
 import { EXPORT_JOB } from "../exports/storage";
+import { archiveMarkerKey } from "./archive";
 import { adapterFor, bucketOf, DAY_MS, HOUR_MS, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff } from "./health";
+import { acquireLease } from "./lease";
 import { canaryGateOpen, dueListingWork, queueBatches, releaseLeases } from "./listing";
+import { pruneExpiredIngestObjects } from "./scheduler";
 import type { PriceArchiveMessage, PriceCanaryMessage, PriceRefreshMessage } from "./types";
 
 type SampleJob = PriceArchiveMessage | PriceCanaryMessage | PriceRefreshMessage;
@@ -13,15 +16,22 @@ export async function scheduleStagingPrices(env: WorkerEnv, sample: StagingPrice
   await env.DB.prepare(`DELETE FROM job_lease WHERE name IN (
     SELECT name FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ? LIMIT 250
   )`).bind(now).run();
+  await pruneExpiredIngestObjects(env, now);
   const hour = Math.floor(now / HOUR_MS);
+  const archiveDay = utcDay(now - HOUR_MS - DAY_MS);
   const jobs: SampleJob[] = [];
   const leases: string[] = [];
   try {
     for (const [store, productIds] of Object.entries(sample.products)) {
       const adapter = adapterFor(store);
       if (adapter?.mode !== "batch" || adapter.fetchStep !== "direct" || !productIds?.length) continue;
-      // Archive yesterday's changes after the normal one-hour grace period.
-      if (hour % 24 === 1) jobs.push({ kind: "price.archive", store, day: utcDay(now - DAY_MS) });
+      // Allow the usual grace hour and retry on future ticks until the archive commits.
+      const archiveLease = `archive:${store}:${archiveDay}`;
+      if (!await env.DATA.head(archiveMarkerKey(store, archiveDay)) &&
+          await acquireLease(env.DB, archiveLease, now, 2 * HOUR_MS)) {
+        leases.push(archiveLease);
+        jobs.push({ kind: "price.archive", store, day: archiveDay });
+      }
       if (isBackingOff(await getStoreHealth(env.DB, store), now)) continue;
       const work = await dueListingWork(env, adapter, now, { canaryOnly: true });
       leases.push(...work.leases);
