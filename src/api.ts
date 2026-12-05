@@ -57,7 +57,7 @@ import {
   type StripeEvent,
 } from "./billing";
 import { billingUpgradeAvailable } from "./billing-portal";
-import { battleNetIngestEnabled, statusEnabled, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, newsPaidReadEnabled, statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
 import { scorecardRoute } from "./scorecard";
@@ -66,6 +66,7 @@ import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId, sha256Hex } from "./keys";
 import type { UsageSnapshot } from "./limiter";
 import { analyticsConfigured, readUsage } from "./metering";
+import { gameNewsRoute } from "./news/routes";
 import { newsTakedownRoutes } from "./news/takedowns";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, publicPlans, type PlanId } from "./plans";
@@ -655,10 +656,11 @@ export const routes: Route[] = [
   ...priceAlertRoutes,
   ...mappingRoutes,
   ...globalRoutes,
+  gameNewsRoute,
   ...exportRoutes,
   imageRoute,
   { method: "GET", pattern: "/v1/health", auth: "public", handler: health },
-  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
+  { method: "GET", pattern: "/v1/openapi.json", auth: "public", handler: async (c) => json(openApiDocument(statusEnabled(c.env), newsPaidReadEnabled(c.env)), 200, { "Cache-Control": "public, max-age=300" }) },
   { method: "GET", pattern: "/v1/plans", auth: "public", handler: async () => json({ data: publicPlans() }) },
   funnelRoute,
   scorecardRoute,

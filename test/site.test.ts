@@ -430,7 +430,11 @@ describe("docs page", () => {
     expect(ops.some((op) => op.path === "/v1/img/{size}/{image_id}")).toBe(false);
     expect(ops.some((op) => op.path === "/docs")).toBe(false);
     const routeId = (method: string, path: string) => `${method} ${path}`;
-    const customerRoutes = routes.filter((route) => route.pattern.startsWith("/v1/") && route.auth === "key" && route.entitlement !== "display");
+    const defaultEnv = { ...env, NEWS_PAID_READ: undefined };
+    const customerRoutes = routes.filter((route) =>
+      route.pattern.startsWith("/v1/") && route.auth === "key" && route.entitlement !== "display"
+      && (route.enabled?.(defaultEnv) ?? true),
+    );
     const documentedKeyRoutes = ops.filter((op) => op.auth === "key").map((op) => routeId(op.method, op.path));
     expect(documentedKeyRoutes.sort()).toEqual(customerRoutes.map((route) =>
       routeId(route.method, route.pattern.replace(/:(\w+)/g, "{$1}")),

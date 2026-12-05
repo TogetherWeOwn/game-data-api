@@ -18,7 +18,7 @@ async function statusData({ env }: BaseContext) {
     readEndpointStatus(env.DATA, now).catch(() => null),
     cachedPriceHealth(env, now).catch(() => null),
   ]);
-  const endpoints = statusOperations().map((operation) => {
+  const endpoints = statusOperations(env).map((operation) => {
     const result = snapshot?.endpoints.find(({ method, path }) => method === operation.method && path === operation.path);
     return { ...operation, uptime_pct: result?.uptime_pct ?? null, p95_latency_ms: result?.p95_latency_ms ?? null };
   });

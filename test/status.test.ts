@@ -142,9 +142,10 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
   expect(result.headers.get("Cache-Control")).toBe("no-store");
   const body = await result.json();
   const queries = fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
-  expect(queries.filter(({ parameters }) => parameters.calculations.length === 2)).toHaveLength(statusOperations().length);
+  const operationCount = statusOperations(statusEnv()).length;
+  expect(queries.filter(({ parameters }) => parameters.calculations.length === 2)).toHaveLength(operationCount);
   expect(queries.filter(({ parameters }) => parameters.groupBys)).toHaveLength(2);
-  expect(queries.length).toBeLessThan(2 * statusOperations().length);
+  expect(queries.length).toBeLessThan(2 * operationCount);
   expect(body).toMatchObject({
     endpoints: expect.arrayContaining([
       { method: "GET", path: "/v1/health", uptime_pct: 95, p95_latency_ms: 123 },

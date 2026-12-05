@@ -14,6 +14,8 @@ export const API_ERRORS = {
   invalid_platform: [400, "Choose a supported subscription platform, or omit platform for every platform."],
   subscription_service_not_found: [404, "Use game-pass, ea-play, ubisoft-plus, ps-plus or apple-arcade."],
   invalid_game_id: [400, "Use the catalog UUID returned by an external-ID or slug lookup."],
+  invalid_news_cursor: [400, "Pass the news response's next cursor for the same requested game ID and kind."],
+  invalid_news_kind: [400, "Use patch, hotfix, event or news as the kind filter."],
   invalid_slug: [400, "Use the slug returned by a catalog lookup."],
   invalid_provider: [400, "Use a supported store provider from the endpoint's parameter list."],
   invalid_external_id: [400, "Use a product ID in the selected store's format."],
