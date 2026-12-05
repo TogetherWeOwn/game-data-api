@@ -990,6 +990,12 @@ describe("routing and OpenAPI", () => {
     expect(response.status).toBe(200);
     const document = (await response.json()) as ReturnType<typeof openApiDocument>;
     expect(document.openapi).toBe("3.1.0");
+    expect(document.info).toMatchObject({
+      termsOfService: "/terms",
+      contact: { name: "TWO Gaming LLC", email: "api@togetherweown.com", url: "/contact" },
+    });
+    expect(document.info).not.toHaveProperty("license");
+    expect(document.info).not.toHaveProperty("x-attribution");
     const webhooksEnabled = paidRead === "on" && webhooks === "on";
     expect(Object.hasOwn(document.paths, "/v1/news-webhooks")).toBe(webhooksEnabled);
     expect(Object.hasOwn(document.webhooks, "gameNewsPublished")).toBe(webhooksEnabled);
