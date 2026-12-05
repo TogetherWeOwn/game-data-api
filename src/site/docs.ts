@@ -144,12 +144,16 @@ function errorsAndData(): SafeHtml {
   return html`<h2 id="errors">Limits and errors</h2>
   <p>Every response includes an <code>X-Request-Id</code> header. API errors contain an <code>error</code> object with a stable <code>code</code>, an actionable <code>message</code>, a matching <code>referenceId</code>, and a <code>help</code> link. Use <code>code</code> for branching and show <code>message</code> to people. Quote the request ID when you contact us.</p>
   <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
+  <p>Account, usage, key management and checkout requests are free and available at zero data quota. They share a limit of 120 requests per minute across all keys on the account.</p>
+  <p>Free and Starter accounts get <code>X-Quota-Upgrade</code> on metered responses when their monthly quota reaches 80% or the cap. The header includes a pricing URL, the next plan and the threshold. Thresholds use the gateway’s quota view, which can include units reserved by other Workers. On <code>429 quota_exceeded</code>, <code>error.message</code> names that plan and <code>error.help</code> gives its pricing URL. View the same guidance in the dashboard or in <code>GET /v1/usage</code>.</p>
   <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(API_ERRORS).map(
     ([code, [status, fix]]) => html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
   )}</tbody></table>
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
+  <h3 id="store-availability">Store availability</h3>
+  <p>Every keyed plan can <a href="#get-v1-games-id-platforms">discover store-observed platforms</a>. Starter, Pro and Business can <a href="#get-v1-games-id-availability">look up release states and dates</a> by storefront, market and platform. Each result links to its official source.</p>
   <h3>Game prices and deals</h3>
   <p><code>GET /v1/games/{id}/prices</code> returns every resellable store offer for a game with its checked time, lows and store link, and per region and currency the cheapest offer and lowest recorded price. <code>POST /v1/games/prices</code> looks up to 100 games in one region in one request. <code>GET /v1/deals</code> lists current discounts, filtered by store, region, currency, minimum discount or maximum price and paged with <code>cursor</code>. These responses carry no IGDB data beyond the credit.</p>
   <h3 id="price-history">Price history and historical lows</h3>

@@ -9,8 +9,10 @@ import { errorResponse, HttpError, requestIdFor } from "./http";
 import { sha256Hex, timingSafeEqualText } from "./keys";
 import { meter, type Outcome } from "./metering";
 import { PLANS, type Entitlement, type PlanId } from "./plans";
+import { quotaUpgrade, trackQuotaUpgrade, type QuotaUpgrade } from "./quota-upgrade";
 import { signupDelivery } from "./signup";
-import { observePage } from "./site/html";
+import { acquisitionCanonical, isProductionSite } from "./site/discovery";
+import { decoratePage } from "./site/html";
 
 export type { Principal } from "./auth";
 export type { Entitlement, PlanId } from "./plans";
@@ -161,6 +163,7 @@ export function denyError(
   plan: PlanId,
   limits: Pick<AdmissionResult, "requestsPerMinute" | "monthlyQuota" | "quotaResetsAt">,
   self: SelfService,
+  nudge?: QuotaUpgrade,
 ): PublicError {
   const { origin } = self;
   const current = PLANS[plan];
@@ -188,7 +191,9 @@ export function denyError(
       const used = planKnown
         ? `This account has used all ${count.format(limits.monthlyQuota)} requests of its ${current.name} plan for this month`
         : `This account has used all ${count.format(limits.monthlyQuota)} requests of its quota for this month`;
-      const nextStep = upgrade
+      const nextStep = nudge
+        ? `See ${PLANS[nudge.nextPlan].name} for a higher monthly quota.`
+        : upgrade
         ? dashboardUpgrade
           ? `To keep calling now, upgrade to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month) from the dashboard.`
           : `To keep calling now, contact us to move to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month).`
@@ -197,7 +202,7 @@ export function denyError(
         status: 429,
         code: "quota_exceeded",
         message: `${used}; the quota resets at ${new Date(limits.quotaResetsAt).toISOString()}. ${nextStep}`,
-        help: upgradeHelp,
+        help: nudge?.url ?? upgradeHelp,
       };
     }
     case "key_revoked":
@@ -299,15 +304,20 @@ export class Router {
 
   async handle(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     const requestId = requestIdFor(request);
-    const response = await this.dispatch(request, env, ctx, requestId);
-    const identified = response.headers.get("X-Request-Id") === requestId
-      ? response
-      : withHeaders(response, { "X-Request-Id": requestId });
-    return observePage(identified, requestId, env.CF_WEB_ANALYTICS_TOKEN, statusEnabled(env));
+    const url = new URL(request.url);
+    const response = await this.dispatch(request, env, ctx, url, requestId);
+    const productionSite = isProductionSite(url, env.KEY_ENV);
+    const headers: Record<string, string> = {};
+    if (response.headers.get("X-Request-Id") !== requestId) headers["X-Request-Id"] = requestId;
+    if (!productionSite) headers["X-Robots-Tag"] = "noindex";
+    const decorated = Object.keys(headers).length ? withHeaders(response, headers) : response;
+    const canonical = productionSite && request.method === "GET" && response.status === 200
+      ? acquisitionCanonical(url.pathname)
+      : undefined;
+    return decoratePage(decorated, requestId, env.CF_WEB_ANALYTICS_TOKEN, statusEnabled(env), canonical);
   }
 
-  private async dispatch(request: Request, env: WorkerEnv, ctx: ExecutionContext, requestId: string): Promise<Response> {
-    const url = new URL(request.url);
+  private async dispatch(request: Request, env: WorkerEnv, ctx: ExecutionContext, url: URL, requestId: string): Promise<Response> {
     const allowed: string[] = [];
     let matched: { route: Route; params: Record<string, string> } | undefined;
     for (const { route, regex, names } of this.compiled) {
@@ -402,8 +412,16 @@ export class Router {
     headers["Server-Timing"] = `gateway;dur=${overheadMs.toFixed(2)}`;
 
     const deny = admission?.deny;
+    const nudge = admission && (!deny || deny.code === "quota_exceeded")
+      ? quotaUpgrade(principal, admission.accountRevision, admission.monthlyQuota, admission.quotaRemaining, base.url.origin)
+      : undefined;
+    if (admission && nudge) {
+      headers["X-Quota-Upgrade"] = `<${nudge.url}>; plan="${PLANS[nudge.nextPlan].name}"; threshold=${nudge.threshold}`;
+      const period = new Date(admission.quotaResetsAt - 1).toISOString().slice(0, 7);
+      trackQuotaUpgrade(base, principal, period, nudge);
+    }
     if (admission && deny) {
-      const { status, code, message, help } = denyError(deny, principal.plan, admission, selfServiceFor(env, base.url.origin));
+      const { status, code, message, help } = denyError(deny, principal.plan, admission, selfServiceFor(env, base.url.origin), nudge);
       if (status === 429) headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
       if (status === 401) headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
       meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, billable: false });

@@ -121,7 +121,7 @@ for file in "$sdk_filename" openapi.json SHA256SUMS; do
   npx --no-install wrangler r2 object put "$data_bucket/sdk/$sdk_revision/$file" --env "$env_name" --remote --file "$sdk_dir/$file"
 done
 require_current_main
-for queue in "game-data-api-$env_name-alerts" "game-data-api-$env_name-altdlq"; do
+for queue in "game-data-api-$env_name-alerts" "game-data-api-$env_name-altdlq" "game-data-api-$env_name-news"; do
   if ! info="$(npx --no-install wrangler queues info "$queue" --env "$env_name" 2>&1)"; then
     if [[ "$info" != *"Queue \"$queue\" does not exist."* ]]; then
       printf '%s\n' "$info" >&2
@@ -134,4 +134,4 @@ done
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "STRIPE_UPGRADE_CONFIGURATION:${STRIPE_UPGRADE_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}" --var "STEAM_NEWS:${STEAM_NEWS:-off}" --var "GOG_US_HOT_PILOT_DAY:${GOG_US_HOT_PILOT_DAY:-off}"

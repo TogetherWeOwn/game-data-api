@@ -6,6 +6,7 @@ import { handleIngest } from "./ingest";
 import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
+import { availabilityRoutes } from "./availability/routes";
 import { catalogRoutes } from "./catalog/routes";
 import { subscriptionRoutes } from "./subscriptions/routes";
 import { subscriptionHealth } from "./subscriptions/refresh";
@@ -53,6 +54,7 @@ import {
   type BillingConfig,
   type StripeEvent,
 } from "./billing";
+import { billingUpgradeAvailable } from "./billing-portal";
 import { battleNetIngestEnabled, statusEnabled, type WorkerEnv } from "./env";
 import { exportRoutes } from "./exports/routes";
 import { funnelRoute } from "./funnel";
@@ -60,6 +62,7 @@ import { scorecardRoute } from "./scorecard";
 import { errorResponse, HttpError, json, optionalString, readBoundedText, readJsonObject } from "./http";
 import { imageRoute } from "./images/route";
 import { isAccountId, isKeyId, sha256Hex } from "./keys";
+import type { UsageSnapshot } from "./limiter";
 import { analyticsConfigured, readUsage } from "./metering";
 import { openApiDocument } from "./openapi";
 import { isPlanId, PLANS, type PlanId } from "./plans";
@@ -67,11 +70,12 @@ import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
 import { SALE_CALENDAR_PATH, saleCalendar } from "./prices/sale-calendar";
+import { quotaCheckout, quotaLinkCheckout, quotaPaid, quotaUpgrade, trackQuotaUpgrade } from "./quota-upgrade";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
 import { mcpRoutes } from "./mcp/route";
-import { forgetKey, limiterStub, type BaseContext, type Route, type RouteContext } from "./routes";
+import { forgetKey, limiterStub, type BaseContext, type Method, type Route, type RouteContext } from "./routes";
 
 
 /**
@@ -133,6 +137,7 @@ function plansView() {
     bulkExports: plan.entitlements.includes("bulk_exports"),
     priceHistoryDays: plan.priceHistoryDays,
     historicalLows: plan.entitlements.includes("historical_lows"),
+    regionalAvailability: plan.entitlements.includes("regional_availability"),
   }));
 }
 
@@ -174,17 +179,21 @@ async function billingHealth(env: WorkerEnv): Promise<{ mode: string; deploy: st
 }
 
 /**
- * Throttle for routes that skip the quota lease (usage, checkout): the limiter's
- * per-account read budget, then a direct D1 check of the key. A customer who used up the
- * month's quota can still see usage and upgrade.
+ * Management routes share the limiter's per-account throttle and check the key against
+ * D1 before running. Credential changes recheck the caller in the write itself.
  */
 async function managementGate(c: RouteContext) {
   const { principal, env } = c;
-  const snapshot = await limiterStub(env, principal.accountId).usage(
-    principal.keyId,
-    { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
-    { revoked: false, expiresAt: principal.keyExpiresAt },
-  );
+  let snapshot: UsageSnapshot;
+  try {
+    snapshot = await limiterStub(env, principal.accountId).usage(
+      principal.keyId,
+      { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
+      { revoked: false, expiresAt: principal.keyExpiresAt },
+    );
+  } catch {
+    throw new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" });
+  }
   if (snapshot.denied === "account_suspended") throw new HttpError(403, "account_suspended", "This account is suspended. Contact support.");
   if (snapshot.denied) {
     const code = snapshot.denied === "key_expired" ? "api_key_expired" : "api_key_revoked";
@@ -192,7 +201,7 @@ async function managementGate(c: RouteContext) {
   }
   if (snapshot.limited) {
     const retryAfter = String(Math.max(1, Math.ceil(snapshot.limited.retryAfterMs / 1000)));
-    throw new HttpError(429, "rate_limited", "Too many usage or checkout requests; try again shortly", { "Retry-After": retryAfter });
+    throw new HttpError(429, "rate_limited", `Too many account management requests. Retry after ${retryAfter} seconds.`, { "Retry-After": retryAfter });
   }
   // After the read throttle, check D1 directly: a cached principal may predate a revoke or
   // suspension whose limiter update failed.
@@ -202,14 +211,29 @@ async function managementGate(c: RouteContext) {
   return snapshot;
 }
 
-async function getUsage(c: RouteContext): Promise<Response> {
+function managementRoute(method: Method, pattern: string, handler: (c: RouteContext, snapshot: UsageSnapshot) => Promise<Response>): Route {
+  return { method, pattern, auth: "key", quota: false, handler: async (c) => handler(c, await managementGate(c)) };
+}
+
+async function getUsage(c: RouteContext, snapshot: UsageSnapshot): Promise<Response> {
   const { principal, env } = c;
-  const snapshot = await managementGate(c);
   const analyticsConfig = { accountId: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET };
   let breakdown: unknown = { available: analyticsConfigured(analyticsConfig) };
   if (c.url.searchParams.get("breakdown") === "true") {
     const since = new Date(`${snapshot.period}-01T00:00:00Z`);
     breakdown = { available: true, since: since.toISOString(), rows: await readUsage(analyticsConfig, principal.accountId, since) };
+  }
+  const nudge = quotaUpgrade(principal, snapshot.accountRevision, snapshot.monthlyQuota, snapshot.quotaRemaining, c.url.origin);
+  let upgrade;
+  if (nudge) {
+    const account = await requireAccount(env.DB, principal.accountId);
+    if (account.plan === principal.plan && account.revision === principal.revision) {
+      const action = account.stripe_subscription_id
+        ? account.plan === "starter" && billingUpgradeAvailable(env) ? "subscription" : "contact"
+        : checkoutEnabled(billingConfig(env)) ? "checkout" : "contact";
+      upgrade = { ...nudge, action };
+      trackQuotaUpgrade(c, principal, snapshot.period, nudge);
+    }
   }
   return json({
     accountId: principal.accountId,
@@ -223,6 +247,7 @@ async function getUsage(c: RouteContext): Promise<Response> {
       resetsAt: new Date(snapshot.quotaResetsAt).toISOString(),
     },
     rateLimit: { requestsPerMinute: snapshot.requestsPerMinute },
+    ...(upgrade ? { upgrade } : {}),
     breakdown,
   });
 }
@@ -447,15 +472,16 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
         continue;
       }
       const plan = await entitled(row.plan, subscription, access);
-      const result = await db
+      const [result] = await db.batch([db
         .prepare(
           `UPDATE accounts SET plan = ?1, stripe_subscription_id = CASE WHEN ? THEN NULL ELSE stripe_subscription_id END,
              funnel_paid = ${PAID_FUNNEL_FLAG},
              revision = revision + 1, billing_event_at = ?, updated_at = ?
            WHERE id = ? AND stripe_subscription_id = ? AND plan != 'internal' AND revision = ?`,
         )
-        .bind(plan, access.ended ? 1 : 0, event.created, now(), accountId, subscriptionId, row.revision)
-        .run();
+        .bind(plan, access.ended ? 1 : 0, event.created, now(), accountId, subscriptionId, row.revision),
+        quotaPaid(db, accountId, subscriptionId, plan, Date.now()),
+      ]);
       if (result.meta.changes === 1) return { wrote: true, changed: access.ended || plan !== row.plan };
       if ((await revisionOf()) === row.revision) return { wrote: false, changed: false };
     }
@@ -522,6 +548,7 @@ async function handleWebhook(c: BaseContext): Promise<Response> {
               "UPDATE checkout_sessions SET completed_at = ? WHERE id = ? AND completed_at IS NULL AND changes() = 1",
             )
             .bind(now(), sessionId),
+          quotaLinkCheckout(db, accountId, sessionId, subscriptionId, grant),
         ]);
         applied = linked.meta.changes === 1;
         settled = applied;
@@ -632,6 +659,7 @@ export const routes: Route[] = [
   ...portalRoutes({ syncLimiter, webhookProven, propagateKeyEnd }),
   ...catalogRoutes,
   ...subscriptionRoutes,
+  ...availabilityRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,
@@ -660,47 +688,28 @@ export const routes: Route[] = [
   { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", entitlementDenial: HISTORICAL_LOWS_DENIAL, handler: productHistoricalLows },
   { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", entitlementDenial: HISTORICAL_LOWS_DENIAL, handler: gameHistoricalLows },
 
-  {
-    method: "GET",
-    pattern: "/v1/account",
-    auth: "key",
-    handler: async (c) => json({ account: accountView(await requireAccount(c.env.DB, c.principal.accountId)), keyId: c.principal.keyId }),
-  },
-  { method: "GET", pattern: "/v1/usage", auth: "key", quota: false, handler: getUsage },
-  {
-    method: "GET",
-    pattern: "/v1/keys",
-    auth: "key",
-    handler: async (c) => json({ data: (await listKeys(c.env.DB, c.principal.accountId)).map((row) => keyView(row, c.env.KEY_ENV)) }),
-  },
-  {
-    method: "POST",
-    pattern: "/v1/keys",
-    auth: "key",
-    handler: async (c) => {
-      const name = optionalString(await readJsonObject(c.request), "name", 100) ?? null;
-      const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, name, customer(c));
-      return json({ key: issuedKeyView(key, name, createdAt) }, 201);
-    },
-  },
-  {
-    method: "POST",
-    pattern: "/v1/keys/:keyId/rotate",
-    auth: "key",
-    handler: async (c) => {
-      const keyId = keyIdParam(c);
-      const graceSeconds = parseGrace(await readJsonObject(c.request));
-      const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds, customer(c));
-      await propagateKeyEnd(c, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
-      return json({ key: issuedKeyView(key, name, createdAt), previousKey: { id: keyId, expiresAt: oldExpiresAt } }, 201);
-    },
-  },
-  {
-    method: "DELETE",
-    pattern: "/v1/keys/:keyId",
-    auth: "key",
-    handler: async (c) => json({ key: keyView(await revokeAndPropagate(c, c.principal.accountId, keyIdParam(c), customer(c)), c.env.KEY_ENV) }),
-  },
+  managementRoute("GET", "/v1/account", async (c) =>
+    json({ account: accountView(await requireAccount(c.env.DB, c.principal.accountId)), keyId: c.principal.keyId }),
+  ),
+  managementRoute("GET", "/v1/usage", getUsage),
+  managementRoute("GET", "/v1/keys", async (c) =>
+    json({ data: (await listKeys(c.env.DB, c.principal.accountId)).map((row) => keyView(row, c.env.KEY_ENV)) }),
+  ),
+  managementRoute("POST", "/v1/keys", async (c) => {
+    const name = optionalString(await readJsonObject(c.request), "name", 100) ?? null;
+    const { key, createdAt } = await createKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, name, customer(c));
+    return json({ key: issuedKeyView(key, name, createdAt) }, 201);
+  }),
+  managementRoute("POST", "/v1/keys/:keyId/rotate", async (c) => {
+    const keyId = keyIdParam(c);
+    const graceSeconds = parseGrace(await readJsonObject(c.request));
+    const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds, customer(c));
+    await propagateKeyEnd(c, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
+    return json({ key: issuedKeyView(key, name, createdAt), previousKey: { id: keyId, expiresAt: oldExpiresAt } }, 201);
+  }),
+  managementRoute("DELETE", "/v1/keys/:keyId", async (c) =>
+    json({ key: keyView(await revokeAndPropagate(c, c.principal.accountId, keyIdParam(c), customer(c)), c.env.KEY_ENV) }),
+  ),
   {
     method: "POST",
     pattern: "/v1/billing/checkout",
@@ -817,6 +826,11 @@ export const routes: Route[] = [
         // An identical request can record the same Stripe session first. Never expire it.
         if (recorded === null) await expireCheckoutSession(config, session.sessionId);
         throw checkoutChanged();
+      }
+      if (account.plan === "free" || account.plan === "starter") {
+        await quotaCheckout(db, account.id, account.plan, session.plan, session.sessionId, Date.parse(now)).run().catch(() => {
+          console.error({ code: "quota_checkout_count_failed" });
+        });
       }
       return json({ checkoutUrl: session.url, sessionId: session.sessionId, plan: session.plan }, 201);
     },

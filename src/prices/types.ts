@@ -239,8 +239,8 @@ export interface ListingAdapter extends AdapterBase {
    */
   detailRequest?(productId: string, region: Region): PlanEntry;
   /**
-   * Every `detailRequest` check key starts with this. Detail reads run on change, not on a
-   * schedule, so the stale-region alert leaves their checks out.
+   * Detail checks and other optional refreshes can use this prefix to stay out of the
+   * stale-region alert, which tracks regularly scheduled coverage.
    */
   detailKeyPrefix?: string;
   /**
@@ -316,6 +316,12 @@ export interface PriceCanaryMessage {
   kind: "price.canary";
   store: string;
   scheduledAt: number;
+}
+
+export interface PriceGogHotMessage {
+  kind: "price.gog-hot";
+  scheduledAt: number;
+  replacesSweep: boolean;
 }
 
 export interface PriceSeedMessage {
