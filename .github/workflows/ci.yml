@@ -40,8 +40,8 @@ jobs:
         shell: bash
         env:
           GITLEAKS_BIN: ${{ runner.temp }}/gitleaks
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash .github/scripts/gitleaks-scan.sh "$PR_BASE_SHA"
+          SCAN_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash .github/scripts/gitleaks-scan.sh "$SCAN_BASE_SHA"
 
   verify:
     needs: changes

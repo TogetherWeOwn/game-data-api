@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base_sha=${1:-$(git rev-parse HEAD^1)}
+base_sha=${1:?Pass the pull request base or previous main tip.}
 git cat-file -e "$base_sha^{commit}"
 if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
   echo "Gitleaks requires a full Git checkout." >&2
+  exit 1
+fi
+if [[ ${GITHUB_EVENT_NAME:-} == push ]] && ! git merge-base --is-ancestor "$base_sha" HEAD; then
+  echo "Gitleaks requires the previous main tip to be an ancestor of the pushed commit." >&2
   exit 1
 fi
 
