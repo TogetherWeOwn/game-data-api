@@ -13,4 +13,4 @@ CREATE TABLE signup_listing_days (
   PRIMARY KEY (day, source)
 ) STRICT, WITHOUT ROWID;
 
-INSERT INTO schema_version (version) VALUES (49);
+INSERT INTO schema_version (version) VALUES (50);

@@ -1592,6 +1592,9 @@ describe("test-mode purchase end to end", () => {
     expect(signupPath).toBe("/signup?source=public-apis");
     const home = load(await (await call("/?source=public-apis", undefined, emailDelivery)).text());
     expect(home(".actions a").map((_, a) => home(a).attr("href")).get()).toEqual(["/signup?source=public-apis", "/docs?source=public-apis"]);
+    const planLinks = home(".plan a.button").map((_, a) => home(a).attr("href")).get();
+    expect(planLinks.filter((href) => href?.startsWith("/signup"))).not.toHaveLength(0);
+    for (const href of planLinks.filter((link) => link?.startsWith("/signup"))) expect(href).toContain("source=public-apis");
     for (const other of ["/docs?source=steam-winter-sale-2026", "/docs?source=Public-APIs", "/docs?source=public-apis&source=reddit"]) {
       expect(load(await (await call(other)).text())("#quick-start + ol a").first().attr("href")).toBe("/signup");
     }

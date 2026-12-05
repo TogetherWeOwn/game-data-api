@@ -25,15 +25,15 @@ export interface PricingOptions {
   checkout: boolean;
 }
 
-function planCta(plan: Plan, options: PricingOptions, upgrade?: string | null): SafeHtml {
+function planCta(plan: Plan, options: PricingOptions, upgrade?: string | null, listing: ListingSource | null = null): SafeHtml {
   if (plan.id === upgrade && (upgrade === "starter" || upgrade === "pro")) {
     return options.checkout
       ? html`<a id="plan-${plan.id}" class="button" href="/dashboard?plan=${plan.id}#upgrade">Upgrade to ${plan.name}</a>`
       : html`<a id="plan-${plan.id}" class="button" href="/contact">Ask about upgrading to ${plan.name}</a>`;
   }
-  if (plan.id === "free" && options.selfServe) return html`<a class="button" href="/signup">Get a free key</a>`;
+  if (plan.id === "free" && options.selfServe) return html`<a class="button" href="/signup${listing ? `?source=${listing}` : ""}">Get a free key</a>`;
   if (!options.selfServe || !options.checkout) return html`<a class="button secondary" href="/contact">Contact us</a>`;
-  return html`<a class="button" href="/signup?plan=${plan.id}">Choose ${plan.name}</a>`;
+  return html`<a class="button" href="/signup?${listing ? `source=${listing}&` : ""}plan=${plan.id}">Choose ${plan.name}</a>`;
 }
 
 function monthlyPrice(plan: Plan, options: PricingOptions): string {
@@ -47,7 +47,7 @@ function priceAlertAllowance(plan: Plan): string {
   return `${number.format(subscriptions)} rules per key and ${number.format(deliveriesPerDay)} events per key per day`;
 }
 
-function planCards(options: PricingOptions): SafeHtml {
+function planCards(options: PricingOptions, listing: ListingSource | null = null): SafeHtml {
   return html`<div class="grid">${publicPlans().map(
     (plan) => html`<section class="card plan" aria-labelledby="plan-${plan.id}">
       <h3 id="plan-${plan.id}">${plan.name}</h3>
@@ -63,7 +63,7 @@ function planCards(options: PricingOptions): SafeHtml {
         ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}
         ${plan.purchasable && html`<li><a href="/docs#price-alerts">Price-drop webhooks</a> with ${priceAlertAllowance(plan)}</li>`}
       </ul>
-      ${planCta(plan, options)}
+      ${planCta(plan, options, undefined, listing)}
     </section>`,
   )}</div>`;
 }
@@ -163,7 +163,7 @@ export function landingPage(origin: string, options: PricingOptions, listing: Li
     ${sampleMapping(origin)}
 
     <h2 id="pricing">Pricing</h2>
-    ${planCards(options)}
+    ${planCards(options, listing)}
     <p class="muted">Data requests count against your key's per-minute limit and your account's monthly quota. Check both with <code>GET /v1/usage</code>, which is free and uses the separate account management limit.</p>`,
   );
 }

@@ -24,7 +24,7 @@ The `workers.dev` links stay valid if a custom domain is added later (`workers_d
 
 ## Tagged links per channel
 
-Every listing links with `?source=<channel>`. `/docs` and `/` carry the tag into their "Get a free key" links, and `/signup` keeps it through the emailed link. The funnel (`GET /v1/admin/funnel`, `listingSignups`) then counts new-account link requests, keys issued, first data calls, Checkout reached and paid plans per channel over 90 days. Only the channels in `LISTING_SIGNUP_SOURCES` (`src/signup-source.ts`) are recorded; any other value is ignored. Add a channel there before listing on a new site. Sign-in links for existing accounts are never counted.
+Every listing links with `?source=<channel>`. `/docs` and `/` carry the tag into their "Get a free key" links (the landing page also tags its plan cards), and `/signup` keeps it through the emailed link. The funnel (`GET /v1/admin/funnel`, `listingSignups`) then counts new-account link requests, keys issued, first data calls, Checkout reached and paid plans per channel over 90 days. Only the channels in `LISTING_SIGNUP_SOURCES` (`src/signup-source.ts`) are recorded; any other value is ignored. Add a channel there before listing on a new site. Sign-in links for existing accounts are never counted.
 
 | Channel | `source` | Link to submit |
 |---|---|---|
