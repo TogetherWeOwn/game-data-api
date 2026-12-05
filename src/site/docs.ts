@@ -10,7 +10,7 @@ import { POSTMAN_QUICKSTART_PATH } from "./postman";
 import { STEAM_WATCHLIST_PATH } from "./steam-watchlist";
 import { PRICE_ALERT_INBOX_SCHEMA, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
-import { requestExamples } from "./request-examples";
+import { EXAMPLE_USER_AGENT, requestExamples } from "./request-examples";
 import type { sdkRelease } from "./sdk";
 import { sdkQuickstart } from "./sdk-quickstart";
 import { WINTER_SALE_PATH } from "./winter-sale";
@@ -117,6 +117,7 @@ function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAv
       <h4>curl</h4>${codeBlock("curl request", examples.curl)}
       <h4>TypeScript (fetch)</h4>${codeBlock("TypeScript fetch request", examples.typescript)}
       <h4>Python (requests)</h4>${codeBlock("Python requests example", examples.python)}
+      <h4>Python (standard library)</h4>${codeBlock("Python standard library example", examples.pythonStdlib)}
     `)}
     ${Object.entries(Object.values(media ?? {})[0]?.examples ?? {}).map(([name, { value }]) => {
       const label = `${success?.[0]} response example${name === "default" ? "" : ` (${name})`}`;
@@ -140,7 +141,8 @@ function quickStart(listing: ListingSource | null): SafeHtml {
   <p><a href="${POSTMAN_QUICKSTART_PATH}" download>Download the Steam Sale Postman collection</a>. Import it in Postman and set <code>apiKey</code> locally to try the Free current price or Starter sale lows.</p>
   <p><a href="${STEAM_WATCHLIST_PATH}" download>Download the Node.js Steam watchlist</a> or <a href="${WINTER_SALE_PATH}#sale-watchlist">see how to check up to 100 Steam apps in the US and Great Britain on Free</a>.</p>
   <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam lows in the US and Great Britain</a> before and during the Winter Sale.</p>
-  <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
+  <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>, or use the standard-library <code>urllib</code> example with no install).</p>
+  <p>Send a descriptive <code>User-Agent</code> header such as <code>${EXAMPLE_USER_AGENT}</code>. <a href="#troubleshooting-1010">Python's default <code>urllib</code> User-Agent is refused with 403 error 1010</a>.</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
   <h3 id="authentication">Authentication</h3>
   <p>Send <code>Authorization: Bearer &lt;key&gt;</code> on endpoints marked API key. Manage keys in the <a href="/dashboard">dashboard</a>, or with <code>/v1/keys</code>: create up to 10 per account, rotate with a grace period, revoke. Production keys start with <code>gda_live_</code>, staging keys with <code>gda_test_</code>; neither works on the other.</p>
@@ -156,6 +158,8 @@ function errorsAndData(): SafeHtml {
   <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(API_ERRORS).map(
     ([code, [status, fix]]) => html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
   )}</tbody></table>
+  <h3 id="troubleshooting-1010">403 with <code>error code: 1010</code></h3>
+  <p>A plain-text <code>403</code> body of <code>error code: 1010</code> comes from Cloudflare before the request reaches the API, so it has no <code>X-Request-Id</code> and spends no quota. Cloudflare refuses some default client signatures, including Python's <code>urllib</code> (<code>Python-urllib/3.x</code>). Set your own <code>User-Agent</code> header, for example <code>User-Agent: ${EXAMPLE_USER_AGENT}</code>, as in the Python standard library examples. curl, Node.js <code>fetch</code> and Python <code>requests</code> work with their defaults.</p>
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
