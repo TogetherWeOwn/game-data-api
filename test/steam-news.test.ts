@@ -411,6 +411,49 @@ describe("Steam news poll replay", () => {
 });
 
 describe("canary dispatch", () => {
+  it.each(["disabled", "succeeded", "failed"])("meters only attempted Steam news classifier calls (%s)", async (outcome) => {
+    await setup();
+    expect(await harness(() => response(rss("")), () => json(api([]))).run()).toBe("ok");
+    const title = "Community announcement";
+    const body = "A new community announcement for players.";
+    const date = NOW + 60_000;
+    const slot = NOW + SLOT_MS;
+    const run = vi.fn(async () => {
+      if (outcome === "failed") throw new Error("private upstream detail");
+      return { usage: { input_tokens: 18 }, answers: { kind: { choice: "event", probabilities: { event: 0.99 } } } };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const clock = vi.spyOn(Date, "now").mockReturnValue(slot);
+    const http = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => url === rssUrl(APP)
+      ? response(rss(item(body, "", URL, title, date)))
+      : json(api([jsonRow({ title, contents: body, date: date / 1000 })])));
+    const withNews = {
+      ...env, AI: { run }, KEY_ENV: "test", STEAM_NEWS: "canary", STEAM_NEWS_QUEUE: {},
+      STEAM_NEWS_AI: outcome === "disabled" ? "off" : "on",
+    } as unknown as WorkerEnv;
+    const ack = vi.fn();
+    const message = { body: { kind: "steam.news", slot, apps: [APP] }, timestamp: new Date(slot), ack };
+    try {
+      await worker.queue({ queue: "test-news", messages: [message] } as unknown as MessageBatch<unknown>, withNews);
+      expect(ack).toHaveBeenCalledTimes(1);
+      const events = log.mock.calls.map(([record]) => record).filter((record) => record?.event === "workers_ai_call");
+      if (outcome === "disabled") {
+        expect(run).not.toHaveBeenCalled();
+        expect(events).toEqual([]);
+      } else {
+        expect(run).toHaveBeenCalledExactlyOnceWith("@cf/cloudflare/clef", expect.anything(), { tags: ["game-data-api:test:steam-news"] });
+        expect(events).toEqual([{
+          event: "workers_ai_call", tag: "game-data-api:test:steam-news", model: "@cf/cloudflare/clef",
+          outcome, inputTokens: outcome === "succeeded" ? 18 : null,
+        }]);
+      }
+    } finally {
+      http.mockRestore();
+      clock.mockRestore();
+      log.mockRestore();
+    }
+  });
+
   it("routes the five-minute trigger and uses only mapped apps in a bounded dedicated queue", async () => {
     await setup();
     await env.DB.prepare("INSERT INTO global_app (appid, peak_24h) VALUES (?, 100), (1, 200)").bind(APP).run();

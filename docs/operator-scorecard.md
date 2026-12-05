@@ -71,6 +71,24 @@ npx wrangler r2 object delete "$cost_object" --env production --remote
 
 `cost` shows the published amounts with their window and basis. An infrastructure subtotal appears separately and gives the window `partial` status. `costCoverage` converts complete window spend to a 30-day run rate and shows the gap between gross MRR and that rate when both are available. MRR is a current subscription snapshot and a cost window can include unusual one-time work.
 
+### Capture and reconcile Workers AI by feature
+
+Catalog mapping and Steam news classification tag their existing Workers AI calls with `game-data-api:live:catalog-mapping` and `game-data-api:live:steam-news` in production. Test-key Workers use `test` in place of `live`. Each returned or failed call produces a `workers_ai_call` record with the feature tag, model, outcome, and Clef's returned input tokens when available. A model response counts as a successful call even if the feature discards it. Disabled classification and other work that skips the binding produce no call records.
+
+Capture each completed UTC day while Workers Logs still retains it. Use the actual time the measured build became active. All fully covered days must have continuous instrumentation. Set `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` (Account Analytics Read), and `CF_OBSERVABILITY_TOKEN` (Workers Observability Read) in the shell. Run in a private directory or redirect the output there.
+
+```sh
+umask 077
+node scripts/read-workers-ai-cost.mjs capture "$utc_day" "$live_since_utc" > "$cost_dir/ai-day.json"
+node scripts/read-workers-ai-cost.mjs reconcile "$cost_dir/ai-day.json" "$cost_dir/billing-cycle.json" > "$cost_dir/ai-receipt.json"
+```
+
+Use the original successful v1 Billable Usage responses for the billing cycles that cover the day. The second command accepts up to two cycle files. Run it without a billing file for a provisional readout, then rerun it with the rated receipt as it becomes available. For the weekly cost input, provide a JSON array with the seven saved daily captures in place of `ai-day.json`.
+
+The report compares scoped call counts and available input tokens against Workers AI Analytics, and shows provider neurons for each feature. `estimatedNeurons` converts observed input tokens at the [published model rate](https://developers.cloudflare.com/workers-ai/platform/pricing/). Use `callsWithInputTokens` to see how much of the local usage that estimate covers. `grossRatedUsd` values observed provider neurons at the public rate before the account's free allocation. The billed amount comes from the daily account-wide neuron row. The script compares consumed neurons to the account analytics total to within half a neuron for whole-unit billing, then allocates that day's USD charge in proportion to each feature's provider neurons. The receipt includes measured amounts and differences for investigation. Missing ledger days, unsupported billing scope or units, partial measurement windows, and reconciliation mismatches leave affected attributable amounts unavailable.
+
+Copy the report's `ai` field into the existing scorecard input when its start and end match the infrastructure window. The script rounds only the summed attributable USD to cents for this field. Keep the report, captures, and provider receipts private with the cost review. Keep `ai` null while the window has a gap and leave cost coverage unavailable whenever either component is incomplete.
+
 ## Add the scorecard to the Cost / Performance / CX Optloop
 
 `scripts/optloop-scorecard.mjs` takes the existing `t3-optloop` report as its Markdown base. Its weekly section covers the seven completed UTC signup days as of the report timestamp. The shared Optloop's rolling measurements retain their original scope.
