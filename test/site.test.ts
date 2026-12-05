@@ -144,8 +144,11 @@ describe("public site pages", () => {
     expect(await (await get("/pricing")).text()).toContain('id="upgrade-from-free"');
   });
 
-  it("keeps the Free Winter Sale signup available when Checkout is closed", async () => {
-    const response = await worker.fetch(new Request(`${origin}/steam-winter-sale`), { ...env, BILLING: "off" }, createExecutionContext());
+  it.each([
+    { BILLING: "off" as const },
+    { STRIPE_PRICE_STARTER: undefined },
+  ])("keeps Free Winter Sale signup available when Starter Checkout is unavailable (%j)", async (overrides) => {
+    const response = await worker.fetch(new Request(`${origin}/steam-winter-sale`), { ...env, ...overrides }, createExecutionContext());
     const body = await response.text();
     expect(body).toContain('href="/signup?source=steam-winter-sale-2026">Get a free API key');
     expect(body).not.toContain("Choose Starter");
