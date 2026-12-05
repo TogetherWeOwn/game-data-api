@@ -1,6 +1,6 @@
 // Writes src/site/share-assets.generated.ts: the link-preview image and favicon.ico bytes.
 // Run `npm run build:share-assets` after editing scripts/share-art.ts, then commit the result.
-// test/share-assets.test.ts renders the art again and fails if the committed bytes differ.
+// test/share-assets.test.ts renders the art again and fails if the committed pixels differ.
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
