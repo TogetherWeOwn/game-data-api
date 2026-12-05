@@ -369,10 +369,7 @@ export class Router {
     let headers: Record<string, string> = {};
     try {
       if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
-        const message = route.entitlement === "system_requirements"
-          ? "System requirements are available on Starter and higher. Upgrade to Starter to use this route."
-          : `This route needs the '${route.entitlement}' entitlement on your plan`;
-        throw new HttpError(403, "entitlement_required", message);
+        throw new HttpError(403, "entitlement_required", `This route needs the '${route.entitlement}' entitlement on your plan`);
       }
       if (route.quota !== false) {
         admission = await admissionFor(env).admit(

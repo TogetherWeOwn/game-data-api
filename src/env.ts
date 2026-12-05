@@ -36,8 +36,6 @@ export interface WorkerEnv {
   BILLING?: string;
   /** Enables Starter+ sale calendar responses. */
   SALE_CALENDAR?: "on" | "off";
-  /** Turns off both Steam system requirements collection and serving. */
-  STEAM_SYSTEM_REQUIREMENTS?: "on" | "off";
   /** `test` on local and staging, `live` on production. Keys carry it and must match. */
   KEY_ENV: "test" | "live";
   /** Analytics Engine dataset bound to METERING, for SQL readback. */
