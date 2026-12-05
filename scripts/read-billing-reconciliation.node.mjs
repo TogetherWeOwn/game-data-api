@@ -123,6 +123,8 @@ test("signup opens one incident across overlapping polls and rearms after a quie
 
   const first = await pollSignupDelivery(options);
   assert.equal(first.alert_pending, false);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].title, /signup delivery failures/);
   assert.equal(first.signals.signup_email_failed.count, 1);
   assert.equal(first.signals.signup_email_failed.oldest_age_seconds, 1200);
   assert.equal(first.signals.signup_link_failed.oldest_at, new Date(signupLink.timestamp).toISOString());
@@ -156,6 +158,7 @@ test("a failed signup query preserves the last report and a failed send retries 
       throw new Error("private ops response");
     },
   }), { message: "Could not deliver the signup incident to ops" });
+  assert.match(alerts[0].id, /^gda-signup-delivery-game-data-api-staging-\d+$/);
   const pending = await readFile(path, "utf8");
   assert.equal(JSON.parse(pending).alert_pending, true);
   await assert.rejects(pollSignupDelivery({

@@ -84,6 +84,7 @@ installing the cron entry, read production logs with `--signup --dry-run` and th
 report path. The dry-run writes no report and sends no incident. Check that the first
 scheduled poll advances the report window. Exercise the incident route with synthetic
 log events and an isolated report, and label the ops message as a test.
+For a manual poll that writes to the scheduled report path, use the same `flock` command.
 
 ```cron
 2,12,22,32,42,52 * * * * /usr/bin/flock -n /home/ubuntu/.local/state/game-data-api/billing-reconciliation/signup.lock /usr/bin/env OMB_CLI_BIN=/home/ubuntu/.local/bin/openmausbot /usr/bin/node --env-file=/home/ubuntu/secure-drop/t3-trace-workers-observability-read.env /home/ubuntu/.local/lib/game-data-api/read-billing-reconciliation.mjs game-data-api-production /home/ubuntu/.local/state/game-data-api/billing-reconciliation/signup.json --signup >>/home/ubuntu/.local/state/game-data-api/billing-reconciliation/signup.log 2>&1
