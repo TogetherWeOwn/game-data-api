@@ -130,6 +130,14 @@ describe("JoyBuggy canary", () => {
       expect(result.failures).toHaveLength(1);
       expect(result.failures[0]).toMatch(new RegExp(`^${first.productId}: listing`));
     });
+
+    it("fails when discounts lose their sale flag", async () => {
+      const unflagged = page1.map((entry) => ({ ...entry, isSaleActive: undefined }));
+      const result = await joyBuggyCanary(async (entry) =>
+        entry.key === "joybuggy:canary:page" ? body(unflagged) : body({ platforms: [{ price: regular, salePrice: null }] }),
+      );
+      expect(result.failures.some((failure) => / discounted without isSaleActive on page 1$/.test(failure))).toBe(true);
+    });
   });
 });
 
