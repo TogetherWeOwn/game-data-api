@@ -198,8 +198,23 @@ const SNAPSHOT_SQL = `WITH incoming AS (
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
       AND c.member_price_minor < i.final_minor AS inherit_member
   FROM incoming i LEFT JOIN price_current c ON c.store = ?2 AND c.region = ?3 AND c.product_id = i.product_id
-  WHERE (c.changed_at IS NULL OR c.changed_at < ?4)
-    AND (i.other_check_keys IS NULL OR NOT EXISTS (
+  WHERE c.changed_at IS NULL OR c.changed_at < ?4
+), resolved AS (
+  SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
+    other_check_keys,
+    CASE WHEN inherit_sale_end THEN previous_sale_end ELSE sale_end END AS sale_ends_at,
+    CASE WHEN inherit_member THEN previous_member_program ELSE member_program END AS member_program,
+    CASE WHEN inherit_member THEN previous_member_minor ELSE member_minor END AS member_price_minor,
+    CASE WHEN inherit_member THEN previous_member_ends ELSE member_ends END AS member_price_ends_at
+  FROM eligible
+), keyed AS (
+  SELECT *, base_key || COALESCE(sale_ends_at, '') || CASE WHEN member_program IS NULL THEN '' ELSE
+    '|member:' || member_program || ':' || member_price_minor || ':' || COALESCE(member_price_ends_at, '') END AS state_key
+  FROM resolved
+), changed AS (
+  SELECT * FROM keyed i
+  WHERE CASE WHEN previous_key IS state_key THEN false ELSE
+    (i.other_check_keys IS NULL OR NOT EXISTS (
       SELECT 1 FROM json_each(?11) AS key
       CROSS JOIN price_check AS checks
       WHERE checks.store = ?2 AND checks.region = ?3 AND checks.check_key = key.value
@@ -213,26 +228,14 @@ const SNAPSHOT_SQL = `WITH incoming AS (
     ))
     AND (?10 IS NULL OR NOT EXISTS (
       SELECT 1 FROM listing_signal WHERE store = ?2 AND region = ?3 AND product_id = i.product_id AND read_at > ?10
-    ))
-), resolved AS (
-  SELECT product_id, status, currency, initial_minor, final_minor, discount_percent, base_key, previous_key,
-    CASE WHEN inherit_sale_end THEN previous_sale_end ELSE sale_end END AS sale_ends_at,
-    CASE WHEN inherit_member THEN previous_member_program ELSE member_program END AS member_program,
-    CASE WHEN inherit_member THEN previous_member_minor ELSE member_minor END AS member_price_minor,
-    CASE WHEN inherit_member THEN previous_member_ends ELSE member_ends END AS member_price_ends_at
-  FROM eligible
-), keyed AS (
-  SELECT *, base_key || COALESCE(sale_ends_at, '') || CASE WHEN member_program IS NULL THEN '' ELSE
-    '|member:' || member_program || ':' || member_price_minor || ':' || COALESCE(member_price_ends_at, '') END AS state_key
-  FROM resolved
+    )) END
 )
 INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
   member_program, member_price_minor, member_price_ends_at)
 SELECT ?2, product_id, ?3, ?4, status, currency, initial_minor, final_minor, discount_percent, sale_ends_at,
   state_key, ?5, ?6, ?7, ?8, member_program, member_price_minor, member_price_ends_at
-FROM keyed
-WHERE previous_key IS NULL OR previous_key <> state_key
+FROM changed
 RETURNING product_id`;
 
 // The all-time low restarts when the currency changes; its `since` is the start of the latest
@@ -299,8 +302,8 @@ const CHECK_FAILURE_SQL = `
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, last_error)
 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5)
 ON CONFLICT (store, region, check_key) DO UPDATE SET
-  checked_at = MAX(price_check.checked_at, ?4),
-  last_error = CASE WHEN ?4 >= price_check.checked_at THEN ?5 ELSE price_check.last_error END`;
+  checked_at = ?4, last_error = ?5
+WHERE ?4 > price_check.checked_at OR (?4 = price_check.checked_at AND ?5 IS NOT price_check.last_error)`;
 
 export interface DayCounters {
   storeCalls: number;
@@ -314,23 +317,24 @@ export interface DayCounters {
   bookkeepingBatches: number;
 }
 
-export function addRefreshDay(
+function refreshDayStatement(
   db: D1Database,
   day: string,
   store: string,
   region: string,
   counters: DayCounters,
-): Promise<D1Result> {
+): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO price_refresh_day (day, store, region, store_calls, products_checked, unchanged_bodies,
-         changes, rejected, failures, price_rows_written, bookkeeping_batches, check_rows_written)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         changes, rejected, failures, price_rows_written, bookkeeping_batches, check_rows_written, counter_rows_saved)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11 - 1)
        ON CONFLICT (day, store, region) DO UPDATE SET
          store_calls = store_calls + ?4, products_checked = products_checked + ?5,
          unchanged_bodies = unchanged_bodies + ?6, changes = changes + ?7, rejected = rejected + ?8,
          failures = failures + ?9, price_rows_written = price_rows_written + ?10,
-         bookkeeping_batches = bookkeeping_batches + ?11, check_rows_written = check_rows_written + ?12`,
+         bookkeeping_batches = bookkeeping_batches + ?11, check_rows_written = check_rows_written + ?12,
+         counter_rows_saved = counter_rows_saved + excluded.counter_rows_saved`,
     )
     .bind(
       day,
@@ -345,8 +349,33 @@ export function addRefreshDay(
       counters.priceRowsWritten,
       counters.bookkeepingBatches,
       counters.checkRowsWritten,
-    )
-    .run();
+    );
+}
+
+export function addRefreshDay(db: D1Database, day: string, store: string, region: string, counters: DayCounters): Promise<D1Result> {
+  return refreshDayStatement(db, day, store, region, counters).run();
+}
+
+export type RecordRefreshDay = (day: string, store: string, region: string, counters: DayCounters) => Promise<unknown>;
+
+/** Queue-batch telemetry. Price confirmations and leases still commit as each job runs. */
+export function collectRefreshDays(db: D1Database) {
+  const pending = new Map<string, { day: string; store: string; region: string; counters: DayCounters }>();
+  const record: RecordRefreshDay = (day, store, region, counters) => {
+    const key = JSON.stringify([day, store, region]);
+    const entry = pending.get(key);
+    if (entry === undefined) pending.set(key, { day, store, region, counters: { ...counters } });
+    else for (const field of Object.keys(counters) as (keyof DayCounters)[]) entry.counters[field] += counters[field];
+    return Promise.resolve();
+  };
+  return {
+    record,
+    async flush() {
+      if (pending.size === 0) return;
+      await db.batch([...pending.values()].map(({ day, store, region, counters }) =>
+        refreshDayStatement(db, day, store, region, counters)));
+    },
+  };
 }
 
 /**
@@ -633,7 +662,7 @@ export async function refreshBucket(
   message: PriceRefreshMessage,
   fetcher: Fetcher,
   now: () => number,
-  options: { requireOpenGate?: boolean } = {},
+  options: { requireOpenGate?: boolean; recordDay?: RecordRefreshDay } = {},
 ): Promise<RefreshOutcome> {
   const db = env.DB;
   const region = adapter.regions.find((candidate) => candidate.code === message.region);
@@ -684,7 +713,7 @@ export async function refreshBucket(
       throw error;
     }
     const at = now();
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked, options.recordDay);
     if (error.blocked) {
       await recordBlock(db, adapter.store, error.signal, at);
       return { ...outcome, result: "blocked" };
@@ -721,7 +750,7 @@ export async function refreshBucket(
   outcome.rejected = rejected.length;
   if (offers.length < MIN_PARSE_RATE * message.productIds.length) {
     const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, signal, fetchedAt, true);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, signal, fetchedAt, true, options.recordDay);
     await recordBlock(db, adapter.store, signal, fetchedAt);
     return { ...outcome, result: "blocked" };
   }
@@ -753,7 +782,8 @@ export async function refreshBucket(
   outcome.result = applied.changes > 0 ? "written" : "unchanged";
 
   await recordRecovery(db, health, fetchedAt);
-  await addRefreshDay(db, utcDay(fetchedAt), adapter.store, region.code, {
+  const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
+  await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,
     productsChecked: outcome.productsChecked,
     unchangedBodies: unchangedBody ? 1 : 0,
@@ -776,10 +806,11 @@ export async function recordFailure(
   signal: string,
   at: number,
   blocked = false,
+  recordDay: RecordRefreshDay = addRefreshDay.bind(null, env.DB),
 ): Promise<void> {
   // A null key (a signal-only store's product page) is counted and logged without a check row.
   const check = checkKey === null ? null : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
-  await addRefreshDay(env.DB, utcDay(at), store, region, {
+  await recordDay(utcDay(at), store, region, {
     checkRowsWritten: check?.meta.rows_written ?? 0,
     storeCalls: outcome.storeCalls,
     productsChecked: 0,

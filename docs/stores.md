@@ -19,6 +19,12 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 - Set the GitHub environment variable `SALE_CALENDAR=off` and use the protected deploy to close the public calendar with HTTP 503. Set it to `on` to reopen.
 - Rehearse recovery from a pre-migration snapshot in local D1. Check the schema version, event IDs, price snapshot counts and sale and all-time minima against their pre-migration values. Capture a D1 Time Travel bookmark before the protected migration. If price writes have landed after migration, use a forward fix to preserve them. Time Travel restores the entire database to its bookmark.
 
+### D1 index builds
+
+Put each index build on a populated table in its own numbered migration with the line `-- d1: planned index build`. Size and rehearse it on local D1. For a planned staging or production build, set that GitHub environment's `D1_PLANNED_MIGRATION_ATTEMPT` to the approved `<run-id>.<run-attempt>`. The protected deploy checks pending migrations before uploading artifacts or applying SQL. Applied migrations are skipped by the D1 ledger, including on retries. After a failed build, check the ledger and schema before authorizing a new attempt. Clear the variable after the planned run.
+
+Staging and production already applied the two price history index migrations. The public history paging index remains in place. The history candidate trigger uses its primary key to maintain each product, market and currency.
+
 `GET /v1/prices/status?view=stores` uses the operator token and returns one record per registered store. `current_route` identifies where prices are read, and `home_line_reads_today` counts Camoufox attempts reported by completed collector runs, including canaries and retries. The count resets at UTC midnight. The UTC-day refresh success rate counts successful listing, detail and batch refresh attempts over recorded attempts. It is null before the first attempt.
 
 A store becomes `stale` once it has been enabled for 24 hours and has no current price confirmed in the last 24 hours. An unchanged price confirmed by a live read is fresh. Empty, unpriced and canary-only responses leave the freshness clock running. The Worker snapshots the state each hour for `GET /v1/health`. The operator view calculates it on demand.
