@@ -7,6 +7,7 @@ import type { BaseContext, Route } from "../routes";
 import { signupDelivery } from "../signup";
 import { assetResponse, SITE_CSS } from "./assets";
 import { coveragePage } from "./coverage";
+import { isProductionSite, sitemapResponse } from "./discovery";
 import { docsPage } from "./docs";
 import { mcpDocsPage } from "./mcp";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
@@ -45,6 +46,10 @@ export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c))),
   get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env))),
   get("/docs", (c) => docsPage(c.url.origin, openApiDocument(statusEnabled(c.env)), sdkRelease(c.env.SDK_RELEASE))),
+  get("/sitemap.xml", (c) => {
+    if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");
+    return sitemapResponse();
+  }),
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
   get(WINTER_SALE_PATH, (c) => winterSalePage(c.url.origin, signupDelivery(c.env) !== null, c.env.KEY_ENV === "live")),

@@ -6,7 +6,7 @@ import { refreshListingEntry, type EntryFetcher } from "../../src/prices/listing
 import { priceHandlers } from "../../src/prices/read";
 import type { PriceListingMessage } from "../../src/prices/types";
 import { nuuvemAdapter } from "../../src/stores/nuuvem/adapter";
-import { NUUVEM_REGIONS, listingEntry } from "../../src/stores/nuuvem/plan";
+import { NUUVEM_REGIONS, sellersEntry } from "../../src/stores/nuuvem/plan";
 import promo from "../fixtures/nuuvem/br_promo_p1.html?raw";
 
 const br = NUUVEM_REGIONS[0];
@@ -28,12 +28,16 @@ describe("nuuvem prices", () => {
       kind: "price.listing",
       store: "nuuvem",
       region: "br",
-      entry: listingEntry(br, "hot", { kind: "promo" }, 1),
-      sweep: "hot",
+      entry: sellersEntry(br),
+      sweep: "full",
       sweepAt: now - HOUR_MS,
       first: true,
     };
-    await refreshListingEntry(env, nuuvemAdapter, message, serve(promo), () => now - HOUR_MS);
+    const cards = promo.match(/<article[\s\S]*<\/article>/)?.[0] ?? "";
+    const active = cards.replaceAll("2026-12-04T23:59:59.000-03:00", new Date(now + HOUR_MS).toISOString());
+    const widget = `<section id="home-products-best-sellers">${active}</section>`;
+    const outcome = await refreshListingEntry(env, nuuvemAdapter, message, serve(widget), () => now - HOUR_MS);
+    expect(outcome).toMatchObject({ result: "written", storeCalls: 1 });
     const product = async () => {
       const path = `/v1/prices/nuuvem/${DARKSIDERS}?region=br`;
       const response = await priceHandlers.product({

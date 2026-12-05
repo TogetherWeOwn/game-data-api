@@ -12,12 +12,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  changes:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.ref == 'main' &&
       contains(github.event.pull_request.labels.*.name, 'test-site') &&
       (github.event.action != 'labeled' || github.event.label.name == 'test-site' || github.event.label.name == 'proof:global-trends')
+    uses: ./.github/workflows/pr-changes.yml
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.worker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
