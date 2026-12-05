@@ -7,10 +7,18 @@ import type { IgdbGame } from "../src/catalog/model";
 import { catalogHealth, runCatalogRefresh, scheduleCatalogRefresh } from "../src/catalog/refresh";
 import { fetchStorePage } from "../src/catalog/stores";
 import { getGame, importIgdbGames, importStoreGames, readGameMetadata, resolveExternalGameId, searchGames } from "../src/catalog/repository";
+import { applyOffers } from "../src/prices/refresh";
+import { eshopAdapter } from "../src/stores/eshop/adapter";
+import { parseAlgoliaResults, parsePriceApi, parseSolrPage } from "../src/stores/eshop/parse";
+import { ESHOP_REGIONS } from "../src/stores/eshop/plan";
+import { call, createAccount } from "./helpers";
 import externalGamesFixture from "./fixtures/catalog/igdb-external-games.json";
 import externalGamesRecording from "./fixtures/catalog/igdb-external-games-recorded.json";
 import gamesFixture from "./fixtures/catalog/igdb-games.json";
 import tokenFixture from "./fixtures/catalog/twitch-token.json";
+import usIndex from "./fixtures/eshop/algolia-slice-us.json";
+import gbPrices from "./fixtures/eshop/price-api-gb.json";
+import gbIndex from "./fixtures/eshop/solr-en-gb.json";
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
@@ -119,6 +127,84 @@ describe("IGDB client", () => {
     const client = new IgdbClient("fixture-client-b", "test-secret", fetcher);
     await expect(client.page(0)).resolves.toEqual({ games: [], nextCursor: null });
     expect(tokenRequests).toBe(2);
+  });
+
+  it("joins exact Nintendo references to priced US and GB titles through a keyed lookup after replay", async () => {
+    const [us, , gb] = ESHOP_REGIONS;
+    const gbTitle = "70010000033557";
+    const usTitle = "70010000112254";
+    const source = { external_game_source: { name: "Nintendo eShop" } };
+    const gbUrl = eshopAdapter.productUrl(gbTitle, gb.code);
+    const usUrl = eshopAdapter.productUrl(usTitle, us.code);
+    const slug = "https://www.nintendo.com/store/products/disney-dreamlight-valley-switch/";
+    const fakeHost = `https://www.nintendo.com.example/us/store/products/${gbTitle}/`;
+    const gameRows = [
+      { id: 501, name: "Disney Dreamlight Valley", url: "https://www.igdb.com/games/disney-dreamlight-valley",
+        websites: [{ url: gbUrl }, { url: slug }, { url: fakeHost }] },
+      { id: 502, name: "Granblue Fantasy: Relink - Endless Ragnarok (Standard Edition)" },
+      { id: 503, name: "Ambiguous references" },
+    ];
+    const externalRows = [
+      { id: 1, game: 501, uid: "2232608", url: gbUrl },
+      { id: 2, game: 502, url: usUrl },
+      { id: 3, game: 502, uid: Number(usTitle), url: usUrl, ...source },
+      { id: 4, game: 503, uid: "70010000000691", url: gbUrl, ...source },
+      { id: 5, game: 503, uid: "70010000000691", url: "https://ec.nintendo.com/GB/en/titles/70050000000583", ...source },
+      { id: 6, game: 503, url: "https://ec.nintendo.com/GB/en/titles/70050000000583", ...source },
+      { id: 7, game: 503, uid: "70070000027899", ...source },
+      { id: 8, game: 503, uid: "disney-dreamlight-valley-switch", url: slug },
+      { id: 9, game: 503, url: fakeHost, ...source },
+      { id: 10, game: 503, url: `https://www.nintendo.com/us/store/products/bundle-${gbTitle}/?nsuid=${gbTitle}`, ...source },
+      { id: 11, game: 503, url: "https://www.nintendo.com/en-gb/Games/Nintendo-Switch-download-software/RIVE-Ultimate-Edition-1025152.html", ...source },
+    ];
+    const fetcher: typeof fetch = async (input) => {
+      const { hostname, pathname } = new URL(String(input));
+      if (hostname === "id.twitch.tv") return Response.json(tokenFixture);
+      return Response.json(pathname === "/v4/games" ? gameRows : externalRows);
+    };
+    const { games } = await new IgdbClient("fixture-nintendo-client", "test-secret", fetcher).page(500);
+    expect(games.map(({ external_ids }) => external_ids)).toEqual([
+      [{ provider: "eshop", external_id: gbTitle }],
+      [{ provider: "eshop", external_id: usTitle }],
+      [],
+    ]);
+
+    const now = Date.parse("2026-12-05T00:00:00Z");
+    const usBody = JSON.stringify({ results: [usIndex] });
+    const gbBody = JSON.stringify(gbPrices);
+    const gbOffer = parsePriceApi(gbBody, gb, now).offers.find(({ productId }) => productId === gbTitle);
+    expect(gbOffer).toMatchObject({ status: "priced", currency: "GBP", finalMinor: 2009 });
+    expect(parseSolrPage(JSON.stringify(gbIndex), gb).offers.find(({ productId }) => productId === gbTitle))
+      .toMatchObject({ status: "priced", currency: "GBP" });
+    await importIgdbGames(env.DB, games);
+    await importIgdbGames(env.DB, games);
+    for (const [region, body, offer, url] of [
+      [gb, gbBody, gbOffer, gbUrl],
+      [us, usBody, parseAlgoliaResults(usBody, us, now).offers.find(({ productId }) => productId === usTitle), usUrl],
+    ] as const) {
+      if (!offer || offer.status !== "priced") throw new Error(`Fixture is missing a ${region.code} price`);
+      await applyOffers(env, eshopAdapter, {
+        region: region.code, checkKey: "eshop-catalog-test", fetchedAt: now, bodyHash: "fixture",
+        offers: [offer], unconfirmedIds: [], rawResponses: [{ url, body }],
+      });
+    }
+
+    const { key } = await createAccount({ plan: "free" });
+    for (const [productId, region, url] of [[gbTitle, "gb", gbUrl], [usTitle, "us", usUrl]]) {
+      const lookup = await call(`/v1/games/external/eshop/${productId}`, { key });
+      expect(lookup.status).toBe(200);
+      const { data } = await lookup.json<{ data: { id: string; external_ids: { eshop: string[] } } }>();
+      expect(data.external_ids.eshop).toEqual([productId]);
+      const prices = await call(`/v1/games/${data.id}/prices?region=${region}`, { key });
+      expect(prices.status).toBe(200);
+      expect(await prices.json()).toMatchObject({ data: {
+        attribution: { source: "IGDB" },
+        offers: [{ store: "eshop", productId, region, storeUrl: url, status: "priced" }],
+      } });
+    }
+    for (const id of ["2232608", "70010000000691", "70050000000583", "70070000027899", "disney-dreamlight-valley-switch"]) {
+      expect((await call(`/v1/games/external/eshop/${id}`, { key })).status).toBe(404);
+    }
   });
 });
 

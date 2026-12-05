@@ -14,6 +14,8 @@ const REQUEST_INTERVAL_MS = 1_010;
 const SMALL_RESPONSE_BYTES = 1024 * 1024;
 /** A token response is a few hundred bytes. */
 const TOKEN_RESPONSE_BYTES = 16 * 1024;
+// Nintendo's 7001 title IDs exclude DLC (7005) and bundles (7007).
+const ESHOP_TITLE_ID = /^7001\d{10}$/;
 
 export interface IgdbCredentials {
   IGDB_CLIENT_ID?: string;
@@ -42,6 +44,26 @@ function idNumber(value: unknown): number {
     throw new CatalogSourceError("invalid_igdb_cursor");
   }
   return value;
+}
+
+function eshopIdFromUrl(value: unknown): string | undefined {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  if (url?.origin === "https://ec.nintendo.com" && !url.username && !url.password) {
+    return /^\/[a-z]{2}\/[a-z]{2}\/titles\/(7\d{13})\/?$/i.exec(url.pathname)?.[1];
+  }
+  if ((url?.origin === "https://www.nintendo.com" || url?.origin === "https://nintendo.com") &&
+      !url.username && !url.password) {
+    return /^\/(?:(?:[a-z]{2}|[a-z]{2}-[a-z]{2})\/)?store\/products\/(7\d{13})\/?$/i.exec(url.pathname)?.[1];
+  }
+}
+
+function eshopExternalId(uid: unknown, url: unknown): string | null {
+  const id = normalizeNumericExternalId(uid);
+  const explicitUid = id && /^7\d{13}$/.test(id) ? id : null;
+  const urlId = eshopIdFromUrl(url);
+  if (explicitUid && urlId && explicitUid !== urlId) return null;
+  const candidate = explicitUid ?? urlId;
+  return candidate && ESHOP_TITLE_ID.test(candidate) ? candidate : null;
 }
 
 function sourceProvider(row: Record<string, unknown>): Provider | "appstore" | undefined {
@@ -86,8 +108,9 @@ export function readIgdbGame(raw: unknown): IgdbGame {
   const gameUrl = igdbGameUrl(row.url);
   const cover = object(row.cover).image_id;
   const screenshots = Array.isArray(row.screenshots) ? row.screenshots : [];
-  const appStoreIds = (Array.isArray(row.websites) ? row.websites : [])
-    .map((website) => appStoreIdFromUrl(object(website).url)).filter((id) => id !== null);
+  const websiteUrls = (Array.isArray(row.websites) ? row.websites : []).map((website) => object(website).url);
+  const appStoreIds = websiteUrls.map(appStoreIdFromUrl).filter((id) => id !== null);
+  const eshopIds = [...new Set(websiteUrls.map((url) => eshopExternalId(null, url)).filter((id) => id !== null))];
   return {
     external_id,
     name,
@@ -100,7 +123,7 @@ export function readIgdbGame(raw: unknown): IgdbGame {
       screenshot_image_ids: [...new Set(screenshots.map((shot) => object(shot).image_id).filter(isIgdbImageId))],
       ...(gameUrl ? { igdb_game_url: gameUrl } : {}),
     },
-    external_ids: [],
+    external_ids: eshopIds.map((external_id) => ({ provider: "eshop", external_id })),
     ...(appStoreIds.length ? { app_store_ids: [...new Set(appStoreIds)].sort() } : {}),
   };
 }
@@ -237,7 +260,7 @@ export class IgdbClient {
           const appId = appStoreIdFromUrl(row.url) ?? normalizeNumericExternalId(row.uid);
           if (appId) appStoreByGame.get(gameId)?.add(appId);
         } else if (provider) {
-          const external_id = normalizeExternalId(provider, row.uid);
+          const external_id = provider === "eshop" ? eshopExternalId(row.uid, row.url) : normalizeExternalId(provider, row.uid);
           if (!external_id) continue;
           const mapping = { provider, external_id };
           mappings.set(externalKey(mapping), mapping);
