@@ -158,6 +158,8 @@ describe("collector: redirects off the store's hosts", () => {
     const { stderr } = stub("https://www.nuuvem.com/us-en/catalog/page/2");
     const cut = '<!DOCTYPE html><html lang="en"><head>\n<title>Deals</title>\n<script src="/bundles/site.min.js"></script></head></html>';
     expect(storeAnswer(false, cut, stderr, hosts)).toEqual({ answer: null, problem: "truncated_document" });
+    expect(storeAnswer(false, cut.replace("</html>", "</HTML \t>"), stderr, hosts))
+      .toEqual({ answer: null, problem: "truncated_document" });
     expect(storeAnswer(false, "<html><head></head><body class=x>ok</body></html>", stderr, hosts).problem).toBeNull();
     // A complete document whose <body> tag is omitted still has content after its head.
     expect(storeAnswer(false, "<!doctype html><html><head><title>x</title></head><main>ok</main></html>", stderr, hosts).problem).toBeNull();
@@ -167,6 +169,21 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(false, "<!doctype html><!-- build --><html><head><title>Deals</title></head></html>", stderr, hosts).problem).toBe("truncated_document");
     // JSON (unwrapped from the viewer) and fragments are not documents.
     expect(storeAnswer(false, '<html><head></head><body><pre>{"a":1}</pre></body></html>', stderr, hosts).answer).toEqual({ status: 200, body: '{"a":1}' });
+  });
+
+  it("scans long document prefixes and trailing whitespace without changing the collector verdict", () => {
+    const { stderr } = stub("https://www.nuuvem.com/us-en/catalog/page/2");
+    const comments = "<!-- catalog banner -->\n".repeat(12_000);
+    const prefix = `\n${comments}<!DOCTYPE html>\n${comments}<HTML lang="en"><HEAD><title>Deals</title></HEAD>`;
+    const trailing = " ".repeat(128_000);
+    expect(storeAnswer(false, `${prefix}\n</HTML>${trailing}`, stderr, hosts))
+      .toEqual({ answer: null, problem: "truncated_document" });
+    const complete = `${prefix}<main>Deals</main></HTML>${trailing}`;
+    expect(storeAnswer(false, complete, stderr, hosts))
+      .toEqual({ answer: { status: 200, body: complete }, problem: null });
+    const fragment = "<!-- unfinished comment <html><head></head>";
+    expect(storeAnswer(false, fragment, stderr, hosts))
+      .toEqual({ answer: { status: 200, body: fragment }, problem: null });
   });
 
   it("relays nothing when page-read does not report the final URL", () => {
