@@ -241,7 +241,7 @@ export function checkoutPresentation(plan: PlanId): Record<string, string> {
   const { name, monthlyQuota } = PLANS[plan];
   return {
     "adaptive_pricing[enabled]": "false",
-    "custom_text[submit][message]": `Game Data API ${name} plan: ${monthlyQuota.toLocaleString("en-US")} requests a month, billed monthly in the price shown. Cancel any time from your account.`,
+    "custom_text[submit][message]": `Game Data API ${name} plan: ${monthlyQuota.toLocaleString("en-US")} requests a month, billed monthly in the price shown.`,
   };
 }
 

@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import proofScript from "../scripts/ci-stripe-proof.sh?raw";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   accessFor,
@@ -9,6 +10,7 @@ import {
   fetchSubscription,
   parseSignatureHeader,
   stripeHttp,
+  checkoutPresentation,
   createCheckoutSession,
   planForPrice,
   verifyStripeSignature,
@@ -187,6 +189,11 @@ describe("checkout", () => {
       expect(form.get("adaptive_pricing[enabled]")).toBe("false");
       expect(form.get("custom_text[submit][message]")).toContain(`Game Data API ${name} plan: ${quota} requests a month`);
     }
+  });
+
+  it("keeps the CI proof session's plan text in step with the Worker's", () => {
+    const message = checkoutPresentation("starter")["custom_text[submit][message]"];
+    expect(proofScript).toContain(`custom_text[submit][message]=${message}`);
   });
 
   it("reuses an existing customer", async () => {
