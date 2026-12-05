@@ -10,6 +10,9 @@ bundle="${3:?bundle path required}"
 : "${CLOUDFLARE_API_TOKEN:?Configure it in the staging GitHub environment}"
 : "${TEST_SITE_SIGNING_SEED:?Configure INGEST_TICKET_SECRET in the staging GitHub environment}"
 
+env -u CLOUDFLARE_API_TOKEN -u TEST_SITE_SIGNING_SEED \
+  node .github/scripts/test-site-seed-check.mjs "$bundle/migrations"
+
 umask 077
 config="$(mktemp "$RUNNER_TEMP/test-site.XXXXXX.json")"
 secret_file="$(mktemp "$RUNNER_TEMP/test-site-secrets.XXXXXX.json")"
@@ -19,7 +22,5 @@ python3 -B .github/scripts/test_site_deploy.py "$key" "$sha" "$bundle" "$config"
 unset TEST_SITE_SIGNING_SEED
 
 npx --no-install wrangler d1 migrations apply DB --config "$config" --remote
-npx --no-install wrangler d1 execute DB --config "$config" --remote --command \
-  "INSERT OR IGNORE INTO accounts (id, name, plan, created_at, updated_at)
-   VALUES ('acct_testsitefixturea', 'Synthetic test-site account', 'free', datetime('now'), datetime('now'))"
+cp .github/scripts/test-site-worker.mjs "$bundle/worker/test-site-worker.mjs"
 npx --no-install wrangler deploy --config "$config" --secrets-file "$secret_file"

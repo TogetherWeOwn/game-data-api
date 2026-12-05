@@ -84,10 +84,12 @@ function button(label, onClick) {
 async function load() {
   const usage = await api("GET", "/v1/usage");
   $("first-price").hidden = usage.plan !== "free";
+  const { used, limit, reserved, remaining, resetsAt } = usage.quota;
   fill($("usage"), [
-    ["Used", number.format(usage.quota.used) + " of " + number.format(usage.quota.limit)],
-    ["Remaining", number.format(usage.quota.remaining)],
-    ["Resets", new Date(usage.quota.resetsAt).toLocaleString()],
+    ["Accounted allocation", number.format(used) + " of " + number.format(limit) + " requests"],
+    ["Lease reservations (included above)", number.format(reserved) + " requests"],
+    ["Available quota", number.format(remaining) + " requests"],
+    ["Resets", new Date(resetsAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC"],
   ]);
   const upgrade = usage.upgrade;
   $("limit-upgrade").hidden = !upgrade;

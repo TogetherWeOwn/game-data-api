@@ -86,6 +86,7 @@ async function importPage(
         : db.prepare(`
           INSERT INTO catalog_page_hashes (source, cursor, hash) VALUES (?, ?, ?)
           ON CONFLICT(source, cursor) DO UPDATE SET hash = excluded.hash
+          WHERE catalog_page_hashes.hash IS NOT excluded.hash
         `).bind(state.source, state.cursor, hash),
     };
     if (imported.source === "igdb") await importIgdbGames(db, imported.page.games, checkpoint, { observedAt });

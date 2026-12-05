@@ -592,7 +592,8 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
       `SELECT day, store, SUM(store_calls) AS storeCalls, SUM(products_checked) AS productsChecked,
          SUM(unchanged_bodies) AS unchangedBodies, SUM(changes) AS changes, SUM(rejected) AS rejected,
          SUM(failures) AS failures, SUM(price_rows_written) AS priceRowsWritten,
-         SUM(check_rows_written) AS checkRowsWritten, SUM(bookkeeping_batches) AS counterRowsWritten
+         SUM(check_rows_written) AS checkRowsWritten,
+         SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten
        FROM price_refresh_day WHERE day >= ?1 GROUP BY day, store ORDER BY day DESC, store`,
     ).bind(since),
     env.DB.prepare("SELECT store, state, consecutive_blocks, blocked_until, last_signal FROM store_health"),
@@ -608,7 +609,7 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
     ),
   ]);
   return json({
-    // Price and check rows are what D1 reported per statement, plus one counter-row write per batch.
+    // Price and check rows are what D1 reported per statement, plus one write per counter flush.
     // Not counted: job leases, store-health transitions and seed state (a few rows a day), and a
     // batch whose counter update fails after its price transaction committed.
     d1RowsWrittenIsEstimate: true,

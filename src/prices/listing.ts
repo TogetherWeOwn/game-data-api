@@ -20,6 +20,7 @@ import {
   readBounded,
   readStoreJson,
   recordFailure,
+  type RecordRefreshDay,
   type RefreshOutcome,
 } from "./refresh";
 import { isStoreSaleActive } from "./sale-calendar";
@@ -158,7 +159,7 @@ export async function refreshListingEntry(
   message: PriceListingMessage | PriceDetailMessage,
   fetchEntry: EntryFetcher,
   now: () => number,
-  options: { requireOpenGate?: boolean; onReadComplete?: () => void; health?: StoreHealth | null } = {},
+  options: { requireOpenGate?: boolean; onReadComplete?: () => void; health?: StoreHealth | null; recordDay?: RecordRefreshDay } = {},
 ): Promise<ListingOutcome> {
   const db = env.DB;
   const { entry } = message;
@@ -197,7 +198,7 @@ export async function refreshListingEntry(
 
   const fail = async (error: unknown, at: number): Promise<ListingOutcome> => {
     if (!(error instanceof FetchFailure)) throw error;
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked);
+    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked, options.recordDay);
     if (error.blocked) {
       await recordBlock(db, adapter.store, error.signal, at, entryFetchStep(adapter, entry));
       return { ...outcome, result: "blocked" };
@@ -436,7 +437,8 @@ export async function refreshListingEntry(
   }
 
   await recordRecovery(db, health, fetchedAt);
-  await addRefreshDay(db, utcDay(fetchedAt), adapter.store, region.code, {
+  const recordDay = options.recordDay ?? addRefreshDay.bind(null, db);
+  await recordDay(utcDay(fetchedAt), adapter.store, region.code, {
     storeCalls: outcome.storeCalls,
     productsChecked: outcome.productsChecked,
     unchangedBodies: 0,

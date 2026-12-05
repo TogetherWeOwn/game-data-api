@@ -436,13 +436,13 @@ export function openApiDocument(publicStatus = true) {
               required: ["limit", "used", "reserved", "remaining", "resetsAt"],
               properties: {
                 limit: { type: "integer" },
-                used: { type: "integer", description: "Units charged this month, including `reserved`." },
+                used: { type: "integer", description: "Accounted allocation for the month, including live lease reservations. Grants increase this value and unused units returned from leases decrease it." },
                 reserved: {
                   type: "integer",
-                  description: "Part of `used` held in live leases by Worker isolates; unused units are credited back within about 10 seconds.",
+                  description: "Part of `used` allocated to live leases, including any units already spent from those leases. Only returned unused units are credited back.",
                 },
-                remaining: { type: "integer" },
-                resetsAt: { type: "string", format: "date-time" },
+                remaining: { type: "integer", description: "Available quota: `limit` minus `used`, with a minimum of zero." },
+                resetsAt: { type: "string", format: "date-time", description: "Start of the next calendar month in UTC." },
               },
             },
             rateLimit: { type: "object", required: ["requestsPerMinute"], properties: { requestsPerMinute: { type: "integer" } } },
@@ -666,7 +666,8 @@ export function openApiDocument(publicStatus = true) {
       "/v1/account": { get: managementOp("The calling key's account", { type: "object", required: ["account", "keyId"], properties: { account: ref("Account"), keyId: { type: "string" } } }) },
       "/v1/usage": {
         get: {
-          summary: "Exact quota usage this month, with optional per-route metering. Does not spend quota.",
+          summary: "Read monthly quota without spending it, with optional per-route metering.",
+          description: "`quota.used` is the accounted allocation, including `quota.reserved` for live leases. Grants raise the allocation, and returning unused units lowers it. `quota.remaining` is the available quota, calculated as `quota.limit` minus `quota.used` with a minimum of zero. `quota.resetsAt` is the start of the next calendar month in UTC.",
           security: [{ apiKey: [] }],
           parameters: [{ name: "breakdown", in: "query", schema: { type: "boolean" } }],
           responses: {
