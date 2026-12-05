@@ -193,7 +193,7 @@ const SNAPSHOT_SQL = `WITH incoming AS (
     i.keep_sale_end AND c.status = 'priced' AND c.currency = i.currency
       AND c.initial_minor = i.initial_minor AND c.final_minor = i.final_minor
       AND c.discount_percent = i.discount_percent AND c.final_minor < c.initial_minor
-      AND c.sale_ends_at > ?4 AS inherit_sale_end,
+      AND c.sale_ends_at IS NOT NULL AND (c.sale_ends_at > ?4 OR ?13) AS inherit_sale_end,
     i.keep_member AND c.status = 'priced' AND c.currency = i.currency AND c.member_program IS NOT NULL
       AND (c.member_price_ends_at IS NULL OR c.member_price_ends_at > ?4)
       AND c.member_price_minor < i.final_minor AS inherit_member
@@ -569,6 +569,8 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     await ensureSource();
     const snapshot = db.prepare(SNAPSHOT_SQL);
     const upsert = db.prepare(CURRENT_SQL);
+    // A batch can still echo the HOT discount after its published end without reporting a new end.
+    const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
     for (const group of groups) {
       const incoming = group.map((offer) => snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)));
       const otherCheckKeys = [...new Set(incoming.flatMap((offer) => offer.otherCheckKeys ?? []))];
@@ -586,6 +588,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
           input.pageReadAt ?? null,
           JSON.stringify(otherCheckKeys),
           input.pageProductUuid ?? null,
+          keepExpiredSaleEnd ? 1 : 0,
         ),
         upsert.bind(JSON.stringify(group.map((offer) => offer.productId)), adapter.store, input.region, input.fetchedAt, sourceRef),
       );

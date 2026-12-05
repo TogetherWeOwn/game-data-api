@@ -27,6 +27,7 @@ export const xboxAdapter = {
   route: "store_api" as const,
   fetchStep: "direct" as const,
   apiSellable: true,
+  saleEndsAreFirm: true,
   regions: XBOX_MARKETS.map(({ code, currency }) => ({ code, currency })),
   productIdPattern: PRODUCT_ID,
   productUrl: (productId, region) =>

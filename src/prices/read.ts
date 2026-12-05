@@ -65,12 +65,11 @@ const iso = (epochMs: number | null): string | null => (epochMs === null ? null 
 /**
  * Served without an amount: a price nothing has confirmed for STALE_AFTER_MS, and a discount past
  * its stored end at a signal-only store (GMG: the index lags, so only its product page is evidence
- * of the price after the sale) or a store whose sale ends are firm (Nuuvem: an ended sale drops
- * the product from the promo listing, and only the next full sweep reads its price again).
+ * of the price after the sale) or a store whose published sale ends are firm.
  */
 export function staleAt(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number): number {
   const freshnessEnd = confirmedAt + STALE_AFTER_MS + 1;
-  const firmEnd = adapter.mode === "listing" && (adapter.listingIsSignalOnly === true || adapter.saleEndsAreFirm === true);
+  const firmEnd = adapter.saleEndsAreFirm === true || (adapter.mode === "listing" && adapter.listingIsSignalOnly === true);
   return firmEnd ? Math.min(freshnessEnd, row.sale_ends_at ?? Infinity) : freshnessEnd;
 }
 
