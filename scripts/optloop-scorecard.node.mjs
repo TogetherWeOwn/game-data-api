@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = new URL("../", import.meta.url);
+const fixture = (name) => JSON.parse(readFileSync(new URL(`test/fixtures/optloop-${name}.json`, root), "utf8"));
+const tmp = mkdtempSync(join(tmpdir(), "gda-optloop-"));
+const base = "# Cost / Performance / CX loop\n\n| Project | TTFB ms |\n|---|---:|\n| game-data-api | 179 |";
+const report = join(tmp, "REPORT.md");
+writeFileSync(report, `${base}\n`);
+after(() => rmSync(tmp, { recursive: true, force: true }));
+
+function invoke({ card = fixture("scorecard"), ops = fixture("operations"), funnel = null, source = "fixture",
+  at = "2026-12-05T07:00:00Z" } = {}) {
+  const args = ["--report", report, "--at", at];
+  if (source) args.push("--source", source);
+  for (const [label, value] of [["scorecard", card], ["measurements", ops], ["funnel", funnel]]) {
+    if (value === null) continue;
+    const path = join(tmp, `${label}.json`);
+    writeFileSync(path, JSON.stringify(value));
+    args.push(`--${label}`, path);
+  }
+  return spawnSync(process.execPath, [fileURLToPath(new URL("scripts/optloop-scorecard.mjs", root)), ...args], { encoding: "utf8" });
+}
+
+function run(options) {
+  const result = invoke(options);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  return result.stdout;
+}
+
+test("appends the fixture scorecard to the existing Optloop report", () => {
+  const card = fixture("scorecard");
+  card.funnel.data[1].email = "private-marker@example.invalid";
+  card.revenue.byPlan[0].subscription = "sub_private_marker";
+  const ops = fixture("operations");
+  ops.week.d1.query = "private query marker";
+  const report = run({ card, ops, funnel: fixture("scorecard").funnel });
+  assert.ok(report.startsWith(`${base}\n\n### Game Data API`));
+  assert.match(report, /synthetic fixture/);
+  assert.match(report, /2026-11-28T00:00:00.000Z to 2026-12-05T00:00:00.000Z/);
+  assert.match(report, /Cohort ages at capture: 6\.0–150\.0 hours/);
+  assert.match(report, /Closed-week counts reconcile/);
+  assert.match(report, /Accepted signup attempts \| 8/);
+  assert.match(report, /Issued accounts \| 4 \| 8 attempts \| 50\.0%/);
+  assert.match(report, /Activated accounts \| 3 \| 4 issued \| 75\.0%/);
+  assert.match(report, /Paid accounts \| 1 \| 4 issued \| 25\.0%/);
+  assert.match(report, /Starter · \$29\.00/);
+  assert.match(report, /monthly target · \$4,971\.00/);
+  assert.match(report, /Infrastructure · \$3\.50 \(billing attribution\)/);
+  assert.match(report, /AI · \$0\.70 \(provider usage estimate\)/);
+  assert.match(report, /30-day cost run rate · \$18\.00/);
+  assert.match(report, /Gross MRR less 30-day cost run rate · \$11\.00/);
+  assert.match(report, /167 observed \/ 168 expected/);
+  assert.match(report, /Workers Analytics \| 95,000 ms across 168 invocations/);
+  assert.match(report, /D1 Analytics \| 26,900,000 rows read \/ 5,770,000 rows written/);
+  assert.match(report, /R2 Analytics \| HEAD 17,624, GET 41, LIST 10, PUT 11,245, DELETE Unavailable/);
+  assert.match(report, /12,044 events \/ 4,050,220 bytes/);
+  assert.match(report, /69,578 events \/ 12,048,722 bytes/);
+  assert.match(report, /build `0123456789abcdef0123456789abcdef01234567`/);
+  assert.match(report, /1 observed \/ 1 expected/);
+  assert.match(report, /200 events \/ bytes unavailable/);
+  assert.doesNotMatch(report, /private.marker/);
+});
+
+test("renders confirmed zero counts and zero MRR with undefined rates", () => {
+  const card = fixture("scorecard");
+  card.funnel.data = [];
+  for (const key of Object.keys(card.funnel.week.counts)) card.funnel.week.counts[key] = 0;
+  for (const key of ["keyIssuanceRate", "activationRate", "paidConversionRate"]) card.funnel.week[key] = null;
+  for (const plan of card.revenue.byPlan) plan.mrrUsdCents = 0;
+  card.revenue.totalMrrUsdCents = 0;
+  card.target.remainingUsdCents = 500000;
+  card.costCoverage.grossMrrLessMonthlyCostUsdCents = -1800;
+  const report = run({ card, funnel: { fixture: true, data: [] } });
+  assert.match(report, /Accepted signup attempts \| 0/);
+  assert.match(report, /Activated accounts \| 0 \| 0 issued \| —/);
+  assert.match(report, /Total · \$0\.00/);
+  assert.match(report, /monthly target · \$5,000\.00/);
+  assert.match(report, /Gross MRR less 30-day cost run rate · -\$18\.00/);
+  assert.match(report, /100,000 rows read \/ 0 rows written/);
+  assert.match(report, /GET 0, LIST 2, PUT 0, DELETE 0/);
+});
+
+test("keeps unavailable revenue and partial cost separate from funnel results", () => {
+  const card = fixture("scorecard");
+  card.revenue = { status: "unavailable", totalMrrUsdCents: null, byPlan: null };
+  card.target.remainingUsdCents = null;
+  card.cost.status = "partial";
+  card.cost.window.ai = null;
+  card.cost.window.infrastructure.usdCents = 0;
+  Object.assign(card.costCoverage, { status: "unavailable", monthlyCostUsdCents: null, grossMrrLessMonthlyCostUsdCents: null });
+  const report = run({ card, ops: null });
+  assert.match(report, /Paid accounts \| 1 \| 4 issued/);
+  assert.match(report, /Independent funnel read unavailable/);
+  assert.match(report, /Total · Unavailable/);
+  assert.match(report, /monthly target · Unavailable/);
+  assert.match(report, /Infrastructure · \$0\.00/);
+  assert.match(report, /AI · Unavailable/);
+  assert.match(report, /Coverage unavailable \(partial cost\)/);
+  assert.match(report, /Measurements unavailable/);
+  assert.match(run({ card: null }), /Scorecard unavailable \(missing or invalid aggregate\)/);
+});
+
+test("gates production values on a recent live capture", () => {
+  const card = fixture("scorecard");
+  delete card.fixture;
+  delete card.funnel.fixture;
+  const production = { card, ops: null, source: "operator" };
+  assert.match(run(production), /private operator aggregates/);
+  assert.match(run(production), /Starter · \$29\.00/);
+  card.mode = "test";
+  assert.match(run(production), /Production scorecard unavailable \(test mode\)/);
+  assert.doesNotMatch(run(production), /\$29\.00/);
+  card.mode = "live";
+  card.asOf = "2026-12-04T06:00:00Z";
+  assert.match(run(production), /stale capture/);
+  card.asOf = "2026-12-04T23:59:59Z";
+  assert.match(run(production), /capture and report window mismatch/);
+  card.asOf = "2026-12-05T07:00:01Z";
+  assert.match(run(production), /capture is in the future/);
+});
+
+test("requires explicit provenance and rejects fixtures in operator mode", () => {
+  const card = fixture("scorecard");
+  const ops = fixture("operations");
+  const funnel = card.funnel;
+  for (const [options, message] of [
+    [{ source: null }, /--source fixture\|operator/],
+    [{ source: "operator", card, ops: null }, /unmarked scorecard aggregate/],
+    [{ source: "operator", card: null, ops }, /unmarked measurements aggregate/],
+    [{ source: "operator", card: null, ops: null, funnel }, /unmarked funnel aggregate/],
+    [{ card: { ...card, fixture: undefined }, ops: null }, /Mark the synthetic scorecard input/],
+  ]) {
+    const result = invoke(options);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, message);
+  }
+});
+
+test("rejects mismatched windows independently", () => {
+  const card = fixture("scorecard");
+  const ops = fixture("operations");
+  card.funnel.week.fromDay = "2026-11-27";
+  card.cost.window.start = "2026-11-27T00:00:00Z";
+  ops.week.end = "2026-12-05T01:00:00Z";
+  const report = run({ card, ops });
+  assert.match(report, /Conversion unavailable \(cohort window mismatch\)/);
+  assert.match(report, /Coverage unavailable \(window mismatch\)/);
+  assert.match(report, /Measurements unavailable \(window mismatch\)/);
+  assert.doesNotMatch(report, /\$18\.00|95,000 ms/);
+  assert.match(report, /Starter · \$29\.00/);
+  assert.match(report, /34,546 ms/);
+});
+
+test("keeps measured cron slots when invocation analytics is unavailable", () => {
+  const ops = fixture("operations");
+  ops.week.cron.invocations = null;
+  ops.week.cron.wallP95Ms = null;
+  const report = run({ ops });
+  assert.match(report, /167 observed \/ 168 expected/);
+  assert.match(report, /Workers Analytics \| Unavailable across Unavailable invocations/);
+});
+
+test("leaves implausible cron slots unavailable", () => {
+  const ops = fixture("operations");
+  ops.week.cron.observedSlots = 170;
+  ops.currentBuild.cron.invocations = 0;
+  ops.currentBuild.cron.wallP95Ms = null;
+  const report = run({ ops });
+  assert.match(report, /Unavailable observed \/ 168 expected/);
+  assert.match(report, /Unavailable observed \/ 1 expected/);
+});
+
+test("rejects a future, old, reversed or oversized current-build window and an invalid commit", () => {
+  for (const fields of [
+    { end: "2026-12-05T07:01:00Z" },
+    { start: "2026-12-04T05:00:00Z", end: "2026-12-04T06:00:00Z" },
+    { start: "2026-12-05T01:00:01Z" },
+    { start: "2026-12-04T00:00:00Z" },
+    { commit: "f4ae415" },
+  ]) {
+    const ops = fixture("operations");
+    Object.assign(ops.currentBuild, fields);
+    const report = run({ ops });
+    assert.match(report, /95,000 ms across 168 invocations/);
+    assert.match(report, /#### Current-build operations[\s\S]*Measurements unavailable/);
+    assert.doesNotMatch(report, /34,546 ms|f4ae415/);
+  }
+});
+
+test("requires both daily reconciliation and valid scorecard totals", () => {
+  const card = fixture("scorecard");
+  const funnel = fixture("scorecard").funnel;
+  assert.match(run({ card, funnel: { fixture: true, data: "invalid" } }), /operator funnel and scorecard do not reconcile/);
+  // The totals still match when accepted attempts move between two measured days.
+  funnel.data[1].signupAttempts++;
+  funnel.data[2].signupAttempts--;
+  assert.match(run({ card, funnel }), /operator funnel and scorecard do not reconcile/);
+  card.funnel.week.activationRate = 1;
+  assert.match(run({ card }), /rates disagree with their cohort counts/);
+  card.funnel.week.counts.keysIssued++;
+  assert.match(run({ card }), /weekly counts disagree with the scorecard cohorts/);
+  card.revenue.totalMrrUsdCents = 3000;
+  const report = run({ card });
+  assert.match(report, /Total · Unavailable/);
+  assert.match(report, /Gross MRR less 30-day cost run rate · Unavailable/);
+});

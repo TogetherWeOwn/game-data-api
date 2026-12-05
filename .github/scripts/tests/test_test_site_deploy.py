@@ -72,17 +72,17 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(config["d1_databases"][0]["database_id"], "private-db")
         self.assertEqual(config["kv_namespaces"][0]["id"], "private-kv")
         self.assertEqual(config["vars"]["KEY_ENV"], "test")
+        self.assertIn({"binding": "STEAM_NEWS_QUEUE", "queue": "ts-game-data-api-pr42-news"},
+                      config["queues"]["producers"])
         self.assertEqual(config["vars"]["NEWS_PAID_READ"], "off")
         self.assertEqual(paid["vars"]["NEWS_PAID_READ"], "on")
         self.assertNotIn("NEWS_WEBHOOKS", paid["vars"])
-        self.assertEqual(paid["queues"]["consumers"], config["queues"]["consumers"])
-        self.assertIn({"binding": "STEAM_NEWS_QUEUE", "queue": "ts-game-data-api-pr42-news"},
-                      config["queues"]["producers"])
         self.assertIn({"binding": "PRICE_ALERT_QUEUE", "queue": "ts-game-data-api-pr42-alerts"},
                       config["queues"]["producers"])
         self.assertEqual(config["main"], str(bundle / "worker" / "test-site-worker.mjs"))
         self.assertEqual([queue["queue"] for queue in config["queues"]["consumers"]], ["ts-game-data-api-pr42-refresh"])
         self.assertEqual(config["queues"]["consumers"][0]["max_retries"], 0)
+        self.assertEqual(paid["queues"]["consumers"], config["queues"]["consumers"])
         self.assertNotEqual(config["ratelimits"], other["ratelimits"])
 
     def test_webhook_proofs_enable_only_their_delivery_queues(self):

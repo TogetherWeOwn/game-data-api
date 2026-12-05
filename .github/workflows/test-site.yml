@@ -72,9 +72,9 @@ jobs:
           REQUESTED_SHA: ${{ inputs.sha }}
           CLEANUP: ${{ inputs.cleanup_after_smoke }}
           PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
+          PAID_NEWS_PROOF: ${{ inputs.verify_paid_news }}
           NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
           AGE_RATING_PROOF: ${{ inputs.verify_age_ratings }}
-          PAID_NEWS_PROOF: ${{ inputs.verify_paid_news }}
           AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
         run: |
           set -euo pipefail

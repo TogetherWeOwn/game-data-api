@@ -42,10 +42,10 @@ export type Route =
       auth: "key";
       /** Required plan entitlement for the whole route. */
       entitlement?: Entitlement;
-      /** An unset or disabled feature switch leaves the route unavailable. */
-      enabled?: (env: WorkerEnv) => boolean;
       /** Customer guidance when the route's entitlement is missing. */
       entitlementDenial?: { message: string; help: string };
+      /** An unset or disabled feature switch leaves the route unavailable. */
+      enabled?: (env: WorkerEnv) => boolean;
       /** Only for handlers whose D1 queries read catalog, price or rank data. */
       replicaRead?: true;
       /**

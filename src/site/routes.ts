@@ -11,6 +11,7 @@ import { isProductionSite, sitemapResponse } from "./discovery";
 import { docsPage } from "./docs";
 import { mcpDocsPage } from "./mcp";
 import { aboutPage, contactPage, landingPage, pricingPage, privacyPage, termsPage, type PricingOptions } from "./pages";
+import { PRICE_EXPORT_SAMPLE, PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { sdkDownload, sdkRelease } from "./sdk";
 import { statusJson, statusPage } from "./status";
 import { WINTER_SALE_PATH, winterSalePage } from "./winter-sale";
@@ -45,6 +46,11 @@ export const siteRoutes: Route[] = [
   }),
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
+  get(PRICE_EXPORT_SAMPLE_PATH, () => {
+    const response = assetResponse(PRICE_EXPORT_SAMPLE, "text/plain; charset=utf-8");
+    response.headers.set("Content-Disposition", 'attachment; filename="price-export.mjs"');
+    return response;
+  }),
   get(WINTER_SALE_PATH, (c) => winterSalePage(c.url.origin, signupDelivery(c.env) !== null, c.env.KEY_ENV === "live")),
   get("/sdk/:revision/:file", sdkDownload),
   statusRoute("/status", statusPage),

@@ -14,6 +14,7 @@ import { ADAPTERS } from "./prices/engine";
 import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
+import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
@@ -80,7 +81,13 @@ const keyOp = (
   },
 });
 
-const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unknown> = {}, okStatus = "200") => ({
+const adminOp = (
+  summary: string,
+  okSchema: unknown,
+  extra: Record<string, unknown> = {},
+  okStatus = "200",
+  more: Record<string, unknown> = {},
+) => ({
   summary,
   tags: ["admin"],
   security: [{ adminToken: [] }],
@@ -90,37 +97,10 @@ const adminOp = (summary: string, okSchema: unknown, extra: Record<string, unkno
     "401": { description: "Bad admin token.", content: jsonContent(ref("Error")) },
     "404": { description: "Not found, or admin is disabled in this environment.", content: jsonContent(ref("Error")) },
     "503": databaseBusy,
+    ...more,
   },
 });
 
-const takedownCase = { type: "object", required: ["data"], properties: { data: { type: "object" } } };
-const takedownList = { type: "object", required: ["data"], properties: { data: { type: "array", items: { type: "object" } } } };
-const takedownRef = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" };
-const takedownUrl = { type: "string", format: "uri" };
-const takedownCaseId = { name: "caseId", in: "path", required: true, schema: takedownRef };
-const steamAppId = { type: "integer", minimum: 1, maximum: 0xffffffff };
-
-function takedownPaths(path: string, steam: boolean) {
-  const label = steam ? "Steam" : "pinned publisher";
-  const intake = adminOp(`Record a ${label} news takedown request`, takedownCase, body({
-    type: "object", required: ["id", "source_url", "assigned_to", "received_at"], properties: {
-      id: takedownRef, source_url: takedownUrl, assigned_to: takedownRef, received_at: { type: "integer", minimum: 1 },
-      ...(steam ? { appid: steamAppId } : {}),
-    },
-  }), "201");
-  return {
-    [path]: {
-      get: adminOp(`List open ${label} news takedown requests`, takedownList),
-      post: { ...intake, responses: { "200": { description: "Previously recorded request", content: jsonContent(takedownCase) }, ...intake.responses } },
-    },
-    [`${path}/{caseId}`]: { get: adminOp(`Read a ${label} news takedown case`, takedownCase, { parameters: [takedownCaseId] }) },
-    [`${path}/{caseId}/complete`]: { post: adminOp(`Complete a verified ${label} news takedown`, takedownCase, {
-      parameters: [takedownCaseId], ...body({ type: "object", required: ["completed_by", "verification_ref"], properties: {
-        completed_by: takedownRef, verification_ref: takedownRef, ...(steam ? { verified_source_url: takedownUrl } : {}),
-      } }),
-    }) },
-  };
-}
 const count = { type: "integer", minimum: 0 };
 const utcDay = { type: "string", format: "date" };
 const utcTimestamp = { type: "string", format: "date-time" };
@@ -211,6 +191,36 @@ const sitePage = (summary: string) => ({
 const body = (schema: unknown, required = true) => ({ requestBody: { required, content: jsonContent(schema) } });
 const keyIdParam = { name: "keyId", in: "path", required: true, schema: { type: "string", pattern: "^[a-z2-7]{16}$" } };
 const accountIdParam = { name: "accountId", in: "path", required: true, schema: { type: "string", pattern: "^acct_[a-z2-7]{16}$" } };
+const takedownReference = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" };
+const takedownCaseParam = { name: "caseId", in: "path", required: true, schema: takedownReference };
+const takedownTime = { type: "integer", minimum: 1, description: "UTC epoch milliseconds." };
+const nullableTakedownTime = { ...takedownTime, type: ["integer", "null"] };
+const takedownApp = { type: "integer", minimum: 1, maximum: 0xffffffff };
+const announcementUrl = { type: "string", format: "uri", maxLength: 1000 };
+const takedownFields = {
+  id: takedownReference,
+  appid: takedownApp,
+  requested_url: announcementUrl,
+  requested_gid: { type: ["string", "null"] },
+  event_id: { type: ["string", "null"] },
+  assigned_to: takedownReference,
+  received_at: takedownTime,
+  recorded_at: takedownTime,
+  escalate_at: takedownTime,
+  deadline_at: takedownTime,
+  escalated_at: nullableTakedownTime,
+  completed_at: nullableTakedownTime,
+  completed_by: { ...takedownReference, type: ["string", "null"] },
+  verification_ref: { ...takedownReference, type: ["string", "null"] },
+  completed_on_time: { type: ["boolean", "null"] },
+};
+const takedownDetail = { type: "object", required: ["data"], properties: { data: { type: "object", properties: {
+  ...takedownFields,
+  aliases: { type: "array", items: { type: "string" } },
+  removal: { type: ["object", "null"], properties: { source_url: announcementUrl } },
+} } } };
+const invalidTakedown = { "400": { description: "Invalid fields or Steam announcement URL.", content: jsonContent(ref("Error")) } };
+const publisherTakedownCase = { type: "object", required: ["data"], properties: { data: { type: "object" } } };
 
 const dateTime = { type: "string", format: "date-time" };
 const saleEventParam = {
@@ -461,6 +471,19 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false) {
       "/docs": { get: sitePage("API documentation and data attribution") },
       "/docs/coverage": { get: sitePage("Free plan catalog and price coverage guide") },
       "/docs/mcp": { get: sitePage("Model Context Protocol documentation") },
+      [PRICE_EXPORT_SAMPLE_PATH]: {
+        get: {
+          summary: "Download the Node.js Steam price export sample",
+          tags: ["site"],
+          responses: {
+            "200": {
+              description: "Node.js sample source as an attachment",
+              headers: { "Content-Disposition": { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+          },
+        },
+      },
       "/sdk/{revision}/{file}": {
         get: {
           summary: "Download a versioned TypeScript SDK artifact linked from the docs",
@@ -950,8 +973,60 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false) {
           type: "object", properties: funnelProperties,
         }),
       },
-      ...takedownPaths("/v1/admin/news/takedowns", true),
-      ...takedownPaths("/v1/admin/news/publisher-takedowns", false),
+      "/v1/admin/news/takedowns": {
+        get: adminOp("List up to 100 open publisher takedown cases in deadline order", {
+          type: "object", properties: { data: { type: "array", items: { type: "object", properties: takedownFields } } },
+        }),
+        post: adminOp(
+          "Record a publisher takedown request",
+          takedownDetail,
+          body({ type: "object", required: ["id", "assigned_to", "received_at", "source_url"], properties: {
+            id: takedownReference, assigned_to: takedownReference, received_at: takedownTime,
+            source_url: announcementUrl, appid: { ...takedownApp, description: "Required for a Steam external-post URL." },
+          } }),
+          "201",
+          {
+            "200": { description: "This request was already recorded.", content: jsonContent(takedownDetail) },
+            ...invalidTakedown,
+            ...conflict("`takedown_reference_in_use`"),
+          },
+        ),
+      },
+      "/v1/admin/news/takedowns/{caseId}": {
+        get: adminOp("Read a publisher takedown case and its Steam aliases", takedownDetail, {
+          parameters: [takedownCaseParam],
+        }, "200", invalidTakedown),
+      },
+      "/v1/admin/news/takedowns/{caseId}/complete": {
+        post: adminOp("Complete a verified publisher takedown and remove the news content", takedownDetail, {
+          parameters: [takedownCaseParam],
+          ...body({ type: "object", required: ["completed_by", "verification_ref"], properties: {
+            completed_by: takedownReference, verification_ref: takedownReference,
+            verified_source_url: { ...announcementUrl, description: "Canonical Steam URL required when the requested external-post alias is unknown." },
+          } }),
+        }, "200", { ...invalidTakedown, ...conflict("`unresolved_news_target`") }),
+      },
+      "/v1/admin/news/publisher-takedowns": {
+        get: adminOp("List open takedown requests for pinned publishers", {
+          type: "object", required: ["data"], properties: { data: { type: "array", items: { type: "object" } } },
+        }),
+        post: adminOp("Record a pinned publisher news takedown request", publisherTakedownCase, body({
+          type: "object", required: ["id", "source_url", "assigned_to", "received_at"], properties: {
+            id: takedownReference, source_url: { type: "string", format: "uri" }, assigned_to: takedownReference, received_at: takedownTime,
+          },
+        }), "201", { "200": { description: "Previously recorded request", content: jsonContent(publisherTakedownCase) } }),
+      },
+      "/v1/admin/news/publisher-takedowns/{caseId}": {
+        get: adminOp("Read a pinned publisher news takedown case", publisherTakedownCase, { parameters: [takedownCaseParam] }),
+      },
+      "/v1/admin/news/publisher-takedowns/{caseId}/complete": {
+        post: adminOp("Complete a verified takedown for a pinned publisher", publisherTakedownCase, {
+          parameters: [takedownCaseParam],
+          ...body({ type: "object", required: ["completed_by", "verification_ref"], properties: {
+            completed_by: takedownReference, verification_ref: takedownReference,
+          } }),
+        }),
+      },
       "/v1/admin/scorecard": {
         get: adminOp("Read weekly signup conversion, gross Stripe MRR, and attributable costs", scorecardSchema),
       },

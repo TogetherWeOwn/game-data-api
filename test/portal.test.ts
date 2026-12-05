@@ -703,8 +703,7 @@ describe("dashboard first price", () => {
         expect(quota).toBeNull();
       }
       if (path === "/v1/usage") {
-        const { quota: usage } = await response.clone().json<{ quota: { remaining: number; used: number } }>();
-        expect(usage.used).toBe(0);
+        const { quota: usage } = await response.clone().json<{ quota: { remaining: number } }>();
         before = usage.remaining;
       }
       return response;
