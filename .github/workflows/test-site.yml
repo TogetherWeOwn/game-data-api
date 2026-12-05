@@ -115,21 +115,25 @@ jobs:
                   echo "::error::PR #$PR must have that exact head in this repository and target main"
                   exit 1
                 }
-            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/test-site-build.yml/runs" \
-              -f event=pull_request -f status=success -f head_sha="$REQUESTED_SHA" \
-              -f exclude_pull_requests=true -F per_page=20)"
             artifact=''
-            while IFS= read -r run_id; do
-              artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" |
-                jq -r --arg name "test-site-pr$PR" '
-                  [.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] |
-                  first | .id // empty')"
-              if [[ -n "$artifact" ]]; then break; fi
-            done < <(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" '
-              .workflow_runs[] | select(.event == "pull_request" and .head_repository.full_name == $repo
-              and .head_sha == $sha and .conclusion == "success") | .id' <<< "$runs")
+            # Label runs and older builds use Test site build. A new CI run can
+            # publish its finished bundle while verification is still running.
+            for workflow in test-site-build.yml ci.yml; do
+              runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+                -f event=pull_request -f head_sha="$REQUESTED_SHA" \
+                -f exclude_pull_requests=true -F per_page=20)"
+              while IFS= read -r run_id; do
+                artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" |
+                  jq -r --arg name "test-site-pr$PR" '
+                    [.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] |
+                    first | .id // empty')"
+                if [[ -n "$artifact" ]]; then break 2; fi
+              done < <(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" --arg workflow "$workflow" '
+                .workflow_runs[] | select(.event == "pull_request" and .head_repository.full_name == $repo
+                and .head_sha == $sha and ($workflow == "ci.yml" or .conclusion == "success")) | .id' <<< "$runs")
+            done
             [[ "$artifact" =~ ^[0-9]+$ ]] || {
-              echo "::error::No Test site build artifact for PR #$PR at $REQUESTED_SHA. Check the test-site label and whether the Worker build ran and passed for this head."
+              echo "::error::No test-site bundle for PR #$PR at $REQUESTED_SHA. Check the test-site label and the artifact upload in Test site build or CI's test-site-build job."
               exit 1
             }
             echo "artifact=$artifact" >> "$GITHUB_OUTPUT"

@@ -67,7 +67,7 @@ class T(unittest.TestCase):
         self.assertEqual(cf.deleted, []); self.assertIn("would delete worker ts-game-data-api-pr1-api", out)
     def test_other_projects_and_real_staging_untouched(self):
         cf = FakeCF(scripts=[{"id": "game-data-api-api-staging", "created_on": iso(500), "modified_on": iso(500)},
-                             {"id": "ts-nntune-pr1-api", "created_on": iso(500), "modified_on": iso(500)},
+                             {"id": "ts-otherapp-pr1-api", "created_on": iso(500), "modified_on": iso(500)},
                              {"id": "ts-game-data-api-v2-pr1-api", "created_on": iso(500)}])
         run(cf, "--apply"); self.assertEqual(cf.deleted, [])
 
@@ -77,7 +77,7 @@ class T(unittest.TestCase):
         self.assertEqual(cf.deleted, [])
     def test_custom_domain_on_test_site_is_red(self):
         cf = FakeCF(scripts=[{"id": "ts-game-data-api-pr3-api", "created_on": iso(1), "modified_on": iso(1)}],
-                    domains=[{"id": "d1", "service": "ts-game-data-api-pr3-api", "hostname": "x.pyr8zdl.com"}])
+                    domains=[{"id": "d1", "service": "ts-game-data-api-pr3-api", "hostname": "x.example.com"}])
         rc, out = run(cf, "--apply")
         self.assertEqual(rc, 2); self.assertIn("workers/domains/d1", cf.deleted)
     def test_nonempty_bucket_is_drained(self):
@@ -103,7 +103,7 @@ class KV(unittest.TestCase):
         run(cf, "--apply", prs={4: "merged"})
         self.assertEqual(cf.deleted, ["workers/scripts/ts-game-data-api-pr4-api?force=true", "storage/kv/namespaces/k4"])
     def test_kv_of_other_project_untouched(self):
-        cf = FakeCF(kv=[{"title": "game-data-api-credentials", "id": "k9"}, {"title": "ts-nntunev2-pr1-kv", "id": "k8"}])
+        cf = FakeCF(kv=[{"title": "game-data-api-credentials", "id": "k9"}, {"title": "ts-otherapp-pr1-kv", "id": "k8"}])
         run(cf, "--apply"); self.assertEqual(cf.deleted, [])
 class P(unittest.TestCase):
     def test_paging_follows_pages_and_cursor_and_stops_on_repeat(self):
