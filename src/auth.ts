@@ -120,21 +120,29 @@ export class KeyResolver {
    * Reloads a cached key row from D1 so a plan change that another isolate settled shows up
    * before this one denies a request for a missing entitlement. Returns whether the row is
    * newly loaded, so the caller can authenticate again; false when the cached row is younger
-   * than ENTITLEMENT_RELOAD_MIN_AGE_MS or the load failed (the denial then stands).
+   * than ENTITLEMENT_RELOAD_MIN_AGE_MS or the gate or the load failed (the denial then stands).
+   * If another lookup or forget() replaced the entry during the load, that newer state is kept
+   * and the result is true so the caller authenticates against it.
+   * @param beforeLoad rate limits the primary read, like the one in authenticate().
    * Concurrent callers for one key share a single load.
    */
-  refresh(keyId: string): Promise<boolean> {
+  refresh(keyId: string, beforeLoad?: () => Promise<void>): Promise<boolean> {
     const pending = this.reloading.get(keyId);
     if (pending) return pending;
     const cached = this.cache.get(keyId);
     if (!cached || this.clock() - cached.fetchedAt < ENTITLEMENT_RELOAD_MIN_AGE_MS) return Promise.resolve(false);
-    const reload = this.load(keyId).then(
-      (record) => {
+    const reload = (async () => {
+      try {
+        await beforeLoad?.();
+        const record = await this.load(keyId);
+        // A forget() or lookup() that ran during the load wins: this row may be older than theirs.
+        if (this.cache.get(keyId) !== cached) return true;
         this.store(keyId, record, this.clock());
         return true;
-      },
-      () => false,
-    ).finally(() => this.reloading.delete(keyId));
+      } catch {
+        return false;
+      }
+    })().finally(() => this.reloading.delete(keyId));
     this.reloading.set(keyId, reload);
     return reload;
   }

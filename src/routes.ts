@@ -383,7 +383,7 @@ export class Router {
     if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
       // A plan change settled in another isolate is not visible here until the cache expires.
       // Reload before denying; authenticate again so revocation and suspension still apply.
-      if (await resolverFor(env).refresh(principal.keyId)) {
+      if (await resolverFor(env).refresh(principal.keyId, () => gateKeyLookup(request, env))) {
         try {
           principal = await resolverFor(env).authenticate(request, env.KEY_ENV);
         } catch (error) {
