@@ -21,15 +21,15 @@ We worked down the [December 5, 2026 20:00 UTC Global chart](https://game-data-a
 
 ## Scope decisions
 
-- Farming Simulator 25 and Borderlands Game of the Year Enhanced have a single publisher block, so each profile covers the minimum tier only. The 2K article for Borderlands also lists the original Game of the Year release with legacy Windows XP and Vista targets. The profile uses only the block 2K labels Enhanced.
+- Farming Simulator 25 and Borderlands Game of the Year Enhanced each have a single publisher block with no tier label, so each profile covers the minimum tier only. We assigned that tier from the floor wording: the GIANTS page says "min. 3 GB VRAM" and 2K says the computer "needs to match the following". The 2K article for Borderlands also lists the original Game of the Year release with legacy Windows XP and Vista targets. The profile uses only the block 2K labels Enhanced.
 - The Dawn of War IV article sits in the game's own help center and does not name an edition, so the profile applies it to the base game. The article states video memory only as a lower bound (more than 6 GB and more than 8 GB), so the profile records no video memory.
-- The BATTLETECH page follows each graphics line with one VRAM figure that could describe either card, so that profile records no video memory. The Paradox pages for BATTLETECH and Age of Wonders: Planetfall list the base game, deluxe and collection editions with one requirements block, and the profiles cover the base game. Planetfall names CPU generations rather than models, and the profile records them as published.
+- The BATTLETECH page follows each graphics line with one VRAM figure that could describe either card, so that profile records no video memory. The Paradox pages for BATTLETECH and Age of Wonders: Planetfall list several editions with one requirements block (BATTLETECH: Main Game, Digital Deluxe Edition and Mercenary Collection; Planetfall: Base Game, Deluxe Edition and Premium Edition), and the profiles cover the base game. Planetfall names CPU generations rather than models, and the profile records them as published.
 - The XCOM: Chimera Squad CPU lines give a clock speed and core count without a model. The minimum tier lists only Windows 7, which is what the profile records.
-- The Tiny Tina's Wonderlands profile keeps 2K's wording for the CPU and GPU names. The article labels its disk line "HDD" without requiring a medium, so no storage medium is recorded.
+- The Tiny Tina's Wonderlands profile writes the Intel parts as Core i5 and Core i7, and spaces the AMD GPU name, to match the Borderlands 3 profile. The article's disk line reads "HDD – 75 GB", which the profile records as an HDD medium, as the Borderlands 3 profile does.
 - PGA TOUR 2K25 ends each graphics line with "4GB RAM" and "8GB RAM" without calling it video memory, so no video memory is recorded.
 - The Farming Simulator 25 page shares its OS, CPU and graphics lines with macOS. The profile keeps only the Windows values.
 - The WARDOGS profile applies Team17's tier-wide 64-bit statement. The game is in Early Access, and the article names it without an edition.
-- Each profile is Windows-only and carries no publisher notes, targets or graphics.
+- Each profile is Windows-only and carries no publisher notes or graphics targets.
 
 ## Exclusions
 
