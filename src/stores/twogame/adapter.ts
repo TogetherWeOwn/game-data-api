@@ -3,6 +3,7 @@ import {
   parseTwoGameManifest,
   parseTwoGameSaleList,
   parseTwoGameShard,
+  replaceTwoGameShard,
   shardOfUrl,
   twoGameShardPlan,
   twoGameSlugFromLocation,
@@ -65,6 +66,7 @@ export const twoGameAdapter: ListingAdapter = {
   productIdPattern: TWOGAME_PRODUCT_ID,
   productUrl: twoGameProductUrl,
   listingPlan: (region) => [twoGameManifestEntry(region)],
+  replaceConflictedListing: replaceTwoGameShard,
   // The price book has no titles: a product's slug (from its id URL's redirect) is the title hint.
   slugRedirect: { url: (productId) => twoGameProductUrl(productId, "us"), slugOf: twoGameSlugFromLocation },
   // A slug without the `-steam-key` title form (a gift card, a key) is judged with no evidence.

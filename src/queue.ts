@@ -15,7 +15,7 @@ import {
   type CanaryState, type EntryAuthorizer, type EntryFetcher, type ListingOutcome,
 } from "./prices/listing";
 import { collectRefreshDays, defaultFetcher, refreshBucket, type Fetcher, type RecordRefreshDay } from "./prices/refresh";
-import { dispatchPsnDetails, PSN_DETAIL_DISPATCH } from "./prices/psn-dispatch";
+import { dispatchListings, LISTING_DISPATCH } from "./prices/listing-dispatch";
 import { seedSteamTopList } from "./prices/seed";
 import { allowsStagingJob } from "./prices/staging";
 import type {
@@ -165,7 +165,7 @@ const HANDLERS: Record<string, Handler> = {
     ...await refreshGogHot(env, body, countGogUsCalls(deps.fetchEntry ?? defaultEntryFetcher, "hot", body.scheduledAt), deps.now),
   }),
   "price.detail": async (body: PriceDetailMessage, env, deps) => sweepEntry(body, env, deps),
-  [PSN_DETAIL_DISPATCH]: (_body, env, deps) => dispatchPsnDetails(env, deps.now()),
+  [LISTING_DISPATCH]: (_body, env, deps) => dispatchListings(env, deps.now()),
   "price.canary": async (body: PriceCanaryMessage, env, deps) => {
     const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
     const adapter = directAdapter(body.store);

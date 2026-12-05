@@ -10,7 +10,9 @@ import { DAY_MS, HOUR_MS, sha256Hex, stateKey, utcDay } from "./engine";
 import { followupClaimStatements } from "./followups";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery, type StoreHealth } from "./health";
 import { acquireLease } from "./lease";
-import { queuePsnDetailDispatch, stagePsnDetails } from "./psn-dispatch";
+import {
+  IMMEDIATE_FOLLOWUP_LIMIT, queueListingDispatch, sendListingMessages, stageListingPages, stagePsnDetails,
+} from "./listing-dispatch";
 import {
   addRefreshDay,
   applyOffers,
@@ -40,7 +42,6 @@ import {
 
 /** Below this share of parseable entries a page is treated as a block, not as price data. */
 const MIN_PARSE_RATE = 0.8;
-const QUEUE_SEND_BATCH = 100;
 /** More follow-ups than this from one page is a runaway continuation, not a listing. */
 const MAX_NEXT_PER_PAGE = 1000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -51,6 +52,12 @@ export const CANARY_EVERY_MS = 6 * HOUR_MS;
 export const CANARY_GATE_RUNS = 6;
 /** Signal prefix of `broken` responses (a retired query hash, a changed page): alert, no back-off, no retry. */
 const BROKEN = "broken";
+
+class RetiredListing extends FetchFailure {
+  constructor(readonly replacement: PlanEntry) {
+    super(`${BROKEN}_listing_rotated_again`, false);
+  }
+}
 
 /** Sends one plan entry: its method, headers and body, never following a redirect. */
 export type EntryFetcher = (entry: PlanEntry) => Promise<Response>;
@@ -113,41 +120,6 @@ export interface ListingOutcome extends Omit<RefreshOutcome, "result"> {
   /** Follow-up pages (`next`) and changed products' detail requests this read produced. */
   next: PlanEntry[];
   details: PlanEntry[];
-}
-
-/**
- * Cloudflare Queues takes at most 100 messages and 256 KB per sendBatch. Plan entries can carry
- * request bodies (a Fanatical multi-query is ~15 KB), so batches are cut by size as well as count,
- * with headroom for per-message overhead.
- */
-const QUEUE_SEND_BYTES = 200_000;
-
-export function queueBatches<T extends object>(bodies: readonly T[]): T[][] {
-  const encoder = new TextEncoder();
-  const batches: T[][] = [];
-  let batch: T[] = [];
-  let bytes = 0;
-  for (const body of bodies) {
-    const size = encoder.encode(JSON.stringify(body)).byteLength;
-    if (batch.length > 0 && (batch.length >= QUEUE_SEND_BATCH || bytes + size > QUEUE_SEND_BYTES)) {
-      batches.push(batch);
-      batch = [];
-      bytes = 0;
-    }
-    batch.push(body);
-    bytes += size;
-  }
-  if (batch.length > 0) batches.push(batch);
-  return batches;
-}
-
-async function sendAll(queue: Queue, bodies: readonly (PriceListingMessage | PriceDetailMessage)[]): Promise<void> {
-  for (const batch of queueBatches(bodies)) {
-    await queue.sendBatch(batch.map((body) => ({
-      body,
-      contentType: "json",
-    })));
-  }
 }
 
 /**
@@ -224,24 +196,42 @@ export async function refreshListingEntry(
   // directly so large fan-outs do not need a separate R2 lookup for every product.
   const psnDetail = adapter.store === "psn" && message.kind === "price.detail";
   let observed: { body: string | null; fetchedAt: number; notModifiedReads: number };
+  let observedEntry = entry;
   const readPrerequisite: EntryReader = (request) => {
     outcome.storeCalls += 1;
     return readEntry(adapter, fetchEntry, request);
   };
-  try {
-    const request = options.authorizeEntry === undefined ? entry : await options.authorizeEntry(entry, readPrerequisite);
+  const read = async (request: PlanEntry) => {
     outcome.storeCalls += 1;
     const direct = adapter.fetchStep === "direct" || adapter.readsDirectly?.(entry) === true;
-    observed = !psnDetail && direct && request.init?.method !== "POST" && request.init?.body === undefined && !isKeyedSteamWebApi(request.url)
-      ? await readConditionalGet(
+    const readResponse = async (response: Response) => {
+      if (response.status === 409 && message.kind === "price.listing" && adapter.replaceConflictedListing) {
+        const replacement = adapter.replaceConflictedListing(request, region, await readBounded(response, 1024));
+        if (replacement !== null) throw new RetiredListing(replacement);
+        throw new FetchFailure("http_409", false);
+      }
+      return readEntryResponse(adapter, response, request.url);
+    };
+    return !psnDetail && direct && request.init?.method !== "POST" && request.init?.body === undefined && !isKeyedSteamWebApi(request.url)
+      ? readConditionalGet(
           env.DATA, adapter.store, region.code, request.url, new Headers(request.init?.headers),
           (conditional) => fetchStoreResponse(() => fetchEntry(conditional
             ? { ...request, init: { ...request.init, headers: { ...request.init?.headers, ...conditional } } }
             : request)),
-          (response) => readEntryResponse(adapter, response, request.url),
+          readResponse,
           now,
         )
-      : { body: await readEntry(adapter, fetchEntry, request), fetchedAt: now(), notModifiedReads: 0 };
+      : { body: await readResponse(await fetchStoreResponse(() => fetchEntry(request))), fetchedAt: now(), notModifiedReads: 0 };
+  };
+  try {
+    const request = options.authorizeEntry === undefined ? entry : await options.authorizeEntry(entry, readPrerequisite);
+    try {
+      observed = await read(request);
+    } catch (error) {
+      if (!(error instanceof RetiredListing)) throw error;
+      observedEntry = error.replacement;
+      observed = await read(observedEntry);
+    }
   } catch (error) {
     return fail(error, now());
   }
@@ -250,7 +240,7 @@ export async function refreshListingEntry(
   let parsed: ListingParse = { offers: [], rejected: [] };
   if (body !== null) {
     try {
-      parsed = parse(body, region, entry, fetchedAt);
+      parsed = parse(body, region, observedEntry, fetchedAt);
     } catch (error) {
       return fail(error, fetchedAt);
     }
@@ -352,7 +342,7 @@ export async function refreshListingEntry(
     : productPage
       ? [pageReadStatement(db, adapter.store, region.code, entry, parsed.offers, readAt)]
       : [];
-  const rawResponses = [{ url: entry.url, body: body ?? "" }];
+  const rawResponses = [{ url: observedEntry.url, body: body ?? "" }];
   const applied = await applyOffers(env, adapter, {
     region: region.code,
     // A product page's own key orders nothing (no row is written): see `recordCheck`.
@@ -410,9 +400,12 @@ export async function refreshListingEntry(
       adapter.fetchStep === "home_proxy" && message.kind === "price.listing"
         ? followupClaimStatements(db, adapter.store, { region: region.code, sweep: message.sweep, sweepAt: message.sweepAt }, dispatchName, entry, fetchedAt)
         : [];
-    const paceDetails = adapter.store === "psn" && adapter.fetchStep === "direct";
+    const direct = adapter.fetchStep === "direct";
+    const paceDetails = direct && adapter.store === "psn";
+    const canPacePages = direct && !paceDetails;
     const results = await db.batch<{ payload: string }>([
       ...followups,
+      ...(canPacePages ? [stageListingPages(db, dispatchName, message, fetchedAt)] : []),
       ...(paceDetails ? [stagePsnDetails(db, dispatchName, message, fetchedAt)] : []),
       db.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1 AND sent_at IS NULL RETURNING payload").bind(dispatchName, fetchedAt),
     ]);
@@ -421,10 +414,11 @@ export async function refreshListingEntry(
       const planned = JSON.parse(claim) as Planned;
       outcome.next = planned.next;
       outcome.details = planned.details;
-      if (adapter.fetchStep === "direct") {
+      if (direct) {
+        const pacePages = canPacePages && planned.next.length > IMMEDIATE_FOLLOWUP_LIMIT;
         try {
-          await sendAll(env.REFRESH_QUEUE, [
-            ...planned.next.map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
+          await sendListingMessages(env.REFRESH_QUEUE, [
+            ...(pacePages ? [] : planned.next).map((page): PriceListingMessage => ({ ...message, entry: page, first: false })),
             ...(paceDetails ? [] : planned.details).map(
               (detail): PriceDetailMessage => ({
                 kind: "price.detail",
@@ -435,8 +429,11 @@ export async function refreshListingEntry(
               }),
             ),
           ]);
-          if (paceDetails && planned.details.length > 0) {
-            await queuePsnDetailDispatch(env.REFRESH_QUEUE);
+          if (pacePages || (paceDetails && planned.details.length > 0)) {
+            await queueListingDispatch(env.REFRESH_QUEUE);
+          }
+          if (pacePages) {
+            console.log({ event: "price_listing_paced", store: adapter.store, region: region.code, pages: planned.next.length });
           }
         } catch (error) {
           await db.prepare("UPDATE listing_dispatch SET sent_at = NULL WHERE name = ?1").bind(dispatchName).run();

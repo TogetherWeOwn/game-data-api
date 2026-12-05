@@ -4,7 +4,8 @@ import { archiveMarkerKey } from "./archive";
 import { adapterFor, bucketOf, DAY_MS, HOUR_MS, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff } from "./health";
 import { acquireLease } from "./lease";
-import { canaryGateOpen, dueListingWork, queueBatches, releaseLeases } from "./listing";
+import { canaryGateOpen, dueListingWork, releaseLeases } from "./listing";
+import { queueBatches } from "./listing-dispatch";
 import { pruneExpiredIngestObjects } from "./scheduler";
 import type { PriceArchiveMessage, PriceCanaryMessage, PriceRefreshMessage } from "./types";
 
