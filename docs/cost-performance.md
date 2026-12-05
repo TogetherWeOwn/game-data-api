@@ -77,9 +77,10 @@ and review counts succeed. The snapshot keeps its existing conditional-write and
 
 For the rollout, record the first complete, single-build production UTC day with 24 fulfilled
 mapping jobs. Use the mapping job's wall p95 and the readout's `mapping_status_usage` totals
-for D1 rows and R2 HEAD and PUT attempts. Require 24 usage samples and 24 publications for
-the comparison. For the pre-change baseline, sum D1 Query Analytics for the boundary lookup,
-coverage range query and review count over comparable slots. A successful legacy publication
+for D1 rows and R2 HEAD and PUT attempts. Require 24 usage samples for the comparison and
+verify that the snapshot advances during rollout. For the pre-change baseline, sum D1 Query
+Analytics for the boundary lookup, coverage range query and review count over comparable
+slots. A successful legacy publication
 without a race used one HEAD and one PUT. Record legacy R2 counts as derived from that path.
 
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
