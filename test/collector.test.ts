@@ -169,6 +169,21 @@ describe("collector: redirects off the store's hosts", () => {
     expect(storeAnswer(false, '<html><head></head><body><pre>{"a":1}</pre></body></html>', stderr, hosts).answer).toEqual({ status: 200, body: '{"a":1}' });
   });
 
+  it("scans long document prefixes and trailing whitespace without changing the collector verdict", () => {
+    const { stderr } = stub("https://www.nuuvem.com/us-en/catalog/page/2");
+    const comments = "<!-- catalog banner -->\n".repeat(12_000);
+    const prefix = `\n${comments}<!DOCTYPE html>\n${comments}<HTML lang="en"><HEAD><title>Deals</title></HEAD>`;
+    const trailing = " ".repeat(128_000);
+    expect(storeAnswer(false, `${prefix}\n</HTML>${trailing}`, stderr, hosts))
+      .toEqual({ answer: null, problem: "truncated_document" });
+    const complete = `${prefix}<main>Deals</main></HTML>${trailing}`;
+    expect(storeAnswer(false, complete, stderr, hosts))
+      .toEqual({ answer: { status: 200, body: complete }, problem: null });
+    const fragment = "<!-- unfinished comment <html><head></head>";
+    expect(storeAnswer(false, fragment, stderr, hosts))
+      .toEqual({ answer: { status: 200, body: fragment }, problem: null });
+  });
+
   it("relays nothing when page-read does not report the final URL", () => {
     expect(storeAnswer(false, "<p>x</p>", "[page-read] ok tier=home status=200 tried=home+", hosts)).toEqual({ answer: null, problem: "final_url_missing" });
     expect(storeAnswer(false, "<p>x</p>", "[page-read] ok tier=home status=200 tried=home+ final=-", hosts).answer).toBeNull();

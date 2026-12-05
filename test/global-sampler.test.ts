@@ -454,9 +454,9 @@ describe("hourly upkeep", () => {
     await env.DB.prepare("INSERT INTO global_igdb_popularity VALUES (99, 1, 1.0, 1, 0)").run();
     const queries: string[] = [];
     const igdbFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.startsWith("https://id.twitch.tv")) return json({ access_token: "token", expires_in: 3600, token_type: "bearer" });
-      if (url.startsWith("https://api.twitch.tv/helix/")) return json({ data: [] });
+      const url = new URL(String(input));
+      if (url.origin === "https://id.twitch.tv") return json({ access_token: "token", expires_in: 3600, token_type: "bearer" });
+      if (url.origin === "https://api.twitch.tv" && url.pathname.startsWith("/helix/")) return json({ data: [] });
       const body = String(init?.body);
       queries.push(body);
       const type = Number(/popularity_type = (\d+)/.exec(body)![1]);
@@ -481,11 +481,14 @@ describe("hourly upkeep", () => {
     expect(await env.DB.prepare("SELECT DISTINCT fetched_at FROM global_igdb_popularity_freshness").all()
       .then((result) => result.results)).toEqual([{ fetched_at: t0 + 2 * HOUR_MS }]);
 
-    const bad = (async (input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith("https://id.twitch.tv")
-      ? json({ access_token: "token", expires_in: 3600, token_type: "bearer" })
-      : String(input).startsWith("https://api.twitch.tv") ? json({ data: [] })
-      : String(init?.body).includes("popularity_type = 1;") ? json([{ game_id: 77, value: 0.5, popularity_type: 1 }])
-      : json([{ game_id: 77, value: "high", popularity_type: 2 }])) as typeof fetch;
+    const bad = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { origin } = new URL(String(input));
+      if (origin === "https://id.twitch.tv") return json({ access_token: "token", expires_in: 3600, token_type: "bearer" });
+      if (origin === "https://api.twitch.tv") return json({ data: [] });
+      return String(init?.body).includes("popularity_type = 1;")
+        ? json([{ game_id: 77, value: 0.5, popularity_type: 1 }])
+        : json([{ game_id: 77, value: "high", popularity_type: 2 }]);
+    }) as typeof fetch;
     await env.DB.prepare("DELETE FROM job_lease").run();
     await expect(runHourly(igdbEnv, { ...deps(steam({}), t0 + 3 * HOUR_MS), igdbFetch: bad })).rejects.toThrow("invalid_igdb_popularity");
     const { results: freshness } = await env.DB.prepare("SELECT * FROM global_igdb_popularity_freshness ORDER BY popularity_type").all();
@@ -615,11 +618,11 @@ describe("Global blend and Twitch", () => {
     // Workers' global fetch throws "Illegal invocation" when called with any other `this`.
     const strictFetch = async function (this: unknown, input: RequestInfo | URL) {
       if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
-      const url = String(input);
-      if (url.startsWith("https://id.twitch.tv")) return token.clone();
-      if (!url.startsWith("https://api.twitch.tv")) return json([]);
-      urls.push(url);
-      if (url.includes("/helix/games/top")) return json({ data: [{ id: "1", igdb_id: "77" }] });
+      const url = new URL(String(input));
+      if (url.origin === "https://id.twitch.tv") return token.clone();
+      if (url.origin !== "https://api.twitch.tv") return json([]);
+      urls.push(url.href);
+      if (url.pathname === "/helix/games/top") return json({ data: [{ id: "1", igdb_id: "77" }] });
       return json({ data: [{ id: "5", game_id: "1", viewer_count: 3 }], pagination: {} });
     } as typeof fetch;
     await runHourly(igdbEnv(), { ...deps(steam({})), igdbFetch: strictFetch });
@@ -662,7 +665,7 @@ describe("Global blend and Twitch", () => {
     // Twitch never reaches the blend.
     expect(await env.DB.prepare("SELECT count(*) AS n FROM global_blend WHERE subject LIKE '%twitch%'").first("n")).toBe(0);
 
-    const broken = (async (input: RequestInfo | URL) => String(input).startsWith("https://id.twitch.tv")
+    const broken = (async (input: RequestInfo | URL) => new URL(String(input)).origin === "https://id.twitch.tv"
       ? token.clone() : json({ data: [{ id: "x" }] })) as typeof fetch;
     await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'global.twitch%' OR name LIKE 'global.hourly-done:%'").run();
     await expect(runHourly(igdbEnv(), { ...deps(steam({}), t0 + HOUR_MS), igdbFetch: broken })).rejects.toThrow("twitch: invalid_twitch_page");
@@ -671,9 +674,9 @@ describe("Global blend and Twitch", () => {
 
   it("rejects oversized or looping Helix pages", async () => {
     const pages = (streams: unknown) => (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith("https://id.twitch.tv")) return token.clone();
-      if (url.includes("/helix/games/top")) return json({ data: [{ id: "1", igdb_id: "" }] });
+      const url = new URL(String(input));
+      if (url.origin === "https://id.twitch.tv") return token.clone();
+      if (url.pathname === "/helix/games/top") return json({ data: [{ id: "1", igdb_id: "" }] });
       return json(streams);
     }) as typeof fetch;
     const tooMany = { data: Array.from({ length: 101 }, (_, i) => ({ id: String(i + 1), game_id: "1", viewer_count: 1 })) };
@@ -684,9 +687,9 @@ describe("Global blend and Twitch", () => {
     // An empty page that repeats the cursor, or a malformed pagination block, is not an end of list.
     let first = true;
     const emptyLoop = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith("https://id.twitch.tv")) return token.clone();
-      if (url.includes("/helix/games/top")) return json({ data: [{ id: "1", igdb_id: "" }] });
+      const url = new URL(String(input));
+      if (url.origin === "https://id.twitch.tv") return token.clone();
+      if (url.pathname === "/helix/games/top") return json({ data: [{ id: "1", igdb_id: "" }] });
       const body = first ? { data: [{ id: "5", game_id: "1", viewer_count: 1 }], pagination: { cursor: "c1" } } : { data: [], pagination: { cursor: "c1" } };
       first = false;
       return json(body);
@@ -860,10 +863,10 @@ describe("Global blend and Twitch", () => {
 
     const urls: string[] = [];
     const twitch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith("https://id.twitch.tv")) return token.clone();
-      if (url.startsWith("https://api.twitch.tv")) {
-        urls.push(url);
+      const url = new URL(String(input));
+      if (url.origin === "https://id.twitch.tv") return token.clone();
+      if (url.origin === "https://api.twitch.tv") {
+        urls.push(url.href);
         return json({ data: [] });
       }
       return json([]);
@@ -1017,13 +1020,13 @@ describe("Global blend and Twitch", () => {
     // The clock crosses into the next hour during earlier steps or the token request (the token
     // may already be cached), before the first Helix call.
     const twitch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith("https://id.twitch.tv")) {
+      const url = new URL(String(input));
+      if (url.origin === "https://id.twitch.tv") {
         late = true;
         return token.clone();
       }
-      if (!url.startsWith("https://api.twitch.tv")) return json([]);
-      helix.push(url);
+      if (url.origin !== "https://api.twitch.tv") return json([]);
+      helix.push(url.href);
       return json({ data: [] });
     }) as typeof fetch;
     const steamFetch = steam({});
