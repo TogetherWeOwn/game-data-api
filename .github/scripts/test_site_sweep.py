@@ -25,10 +25,32 @@ is detached, the site deleted, and the run exits 2 so it shows red.
 Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, GITHUB_TOKEN (PR lookups),
 GITHUB_REPOSITORY. Dry run unless --apply or --dispatch.
 """
-import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+import argparse, datetime as dt, json, os, random, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 CF = "https://api.cloudflare.com/client/v4"
 SITE_KEY = re.compile(r"[a-z0-9]{1,38}", re.ASCII)
+RETRY_DELAYS = (0, 1, 2, 4, 8, 16)
+
+
+class CloudflareError(RuntimeError):
+    def __init__(self, method, path, status, payload):
+        self.method = method
+        self.status = status
+        errors = payload.get("errors", [])
+        codes = [error.get("code") for error in errors]
+        detail = ""
+        if method == "POST" and path == "queues":
+            messages = [str(error["message"])[:200] for error in errors if error.get("message")]
+            detail = f" {messages}" if messages else ""
+        super().__init__(f"{method} {path}: HTTP {status}, Cloudflare codes {codes}{detail}")
+
+    def retryable(self):
+        return self.status == 429 or 500 <= self.status < 600
+
+
+def wait_to_retry(delay):
+    if delay:
+        time.sleep(random.uniform(delay, 1.5 * delay))
 
 def http(method, url, token, body=None, ctype="application/json", *, user_agent=None):
     data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
@@ -70,7 +92,7 @@ class Cloudflare:
             q = f"cursor={urllib.parse.quote(cursor)}" if cursor else f"page={page}"
             code, body = self.http("GET", f"{CF}/accounts/{self.a}/{path}{sep}{q}&per_page=100", self.t)
             if code != 200 or body.get("success") is False:
-                raise RuntimeError(f"GET {path}: {code} {str(body)[:200]}")
+                raise CloudflareError("GET", path, code, body)
             res = body.get("result") or []
             if isinstance(res, dict):  # R2 buckets
                 res = res.get(key or "buckets", [])
@@ -96,28 +118,31 @@ class Cloudflare:
 def owned_resource(name, prefix):
     return name.startswith(prefix) and bool(re.fullmatch(r"[a-z0-9]{1,38}-[a-z0-9]+", name[len(prefix):]))
 
-def inventory(cf, prefix):
+def inventory(cf, prefix, only=None):
     """All ts- resources: list of dicts kind/name/id/time."""
+    def owned(name):
+        return owned_resource(name, prefix) and (only is None or site_key(name, prefix) == only)
+
     items = []
     for w in cf.get_all("workers/scripts"):
-        if owned_resource(w["id"], prefix):
+        if owned(w["id"]):
             items.append({"kind": "worker", "name": w["id"], "id": w["id"],
                           "created": ts(w.get("created_on")), "modified": ts(w.get("modified_on"))})
     for d in cf.get_all("d1/database"):
-        if owned_resource(d["name"], prefix):
+        if owned(d["name"]):
             items.append({"kind": "d1", "name": d["name"], "id": d["uuid"], "created": ts(d.get("created_at")), "modified": None})
     for b in cf.get_all("r2/buckets"):
-        if owned_resource(b["name"], prefix):
+        if owned(b["name"]):
             items.append({"kind": "r2", "name": b["name"], "id": b["name"], "created": ts(b.get("creation_date")), "modified": None})
     for q in cf.get_all("queues"):
-        if owned_resource(q["queue_name"], prefix):
+        if owned(q["queue_name"]):
             items.append({"kind": "queue", "name": q["queue_name"], "id": q["queue_id"],
                           "created": ts(q.get("created_on")), "modified": ts(q.get("modified_on"))})
     for k in cf.get_all("storage/kv/namespaces"):
-        if owned_resource(k["title"], prefix):
+        if owned(k["title"]):
             items.append({"kind": "kv", "name": k["title"], "id": k["id"], "created": None, "modified": None})
     for h in cf.get_all("hyperdrive/configs"):
-        if owned_resource(h["name"], prefix):
+        if owned(h["name"]):
             items.append({"kind": "hyperdrive", "name": h["name"], "id": h["id"],
                           "created": ts(h.get("created_on")), "modified": ts(h.get("modified_on"))})
     return items
@@ -165,9 +190,10 @@ def detach_queue_consumers(cf, items):
         for consumer in cf.get_all(path):
             if workers.isdisjoint((consumer.get("script"), consumer.get("service"))):
                 continue
-            ok, code, _ = cf.delete(f"{path}/{consumer['consumer_id']}")
+            consumer_path = f"{path}/{consumer['consumer_id']}"
+            ok, code, body = cf.delete(consumer_path)
             if not ok:
-                raise RuntimeError(f"Could not detach consumer from {queue['name']}: HTTP {code}")
+                raise CloudflareError("DELETE", consumer_path, code, body)
             print(f"  detached Worker consumer from {queue['name']} ({code})")
 
 def remove(cf, item):
@@ -199,6 +225,38 @@ def remove(cf, item):
 def custom_domain_breaches(cf, prefix):
     doms = cf.get_all("workers/domains")
     return [d for d in doms if owned_resource(str(d.get("service", "")), prefix)]
+
+
+def delete_site(cf, prefix, key, items):
+    """Retry teardown with fresh inventory when a Worker or queue is still propagating."""
+    deleted = set()
+    for delay in RETRY_DELAYS:
+        wait_to_retry(delay)
+        try:
+            if delay:
+                items = inventory(cf, prefix, only=key)
+            detach_queue_consumers(cf, items)
+            for item in sorted(items, key=lambda i: ORDER[i["kind"]]):
+                ok, code, body = remove(cf, item)
+                name = item["name"]
+                print(f"  {'deleted' if ok else 'FAILED'} {item['kind']} {name} ({code})")
+                if ok:
+                    deleted.add((item["kind"], name))
+                    continue
+                raise CloudflareError("DELETE", name, code, body)
+            items = inventory(cf, prefix, only=key)
+            if not items:
+                return len(deleted), 0
+        except (CloudflareError, OSError) as error:
+            if isinstance(error, CloudflareError):
+                # Bound queues can return 400 until the producer is visible or
+                # its deletion has propagated. Re-list to find that Worker.
+                dependency_pending = error.method == "DELETE" and error.status in (400, 409)
+                if not dependency_pending and error.status != 404 and not error.retryable():
+                    raise
+            print(f"  {key} cleanup: {error}")
+    print(f"Could not verify deletion of {key}. Last inventory: {', '.join(i['name'] for i in items)}")
+    return len(deleted), max(1, len(items))
 
 def dispatch(repo, token, key):
     status, _ = http("POST", f"https://api.github.com/repos/{repo}/actions/workflows/test-site.yml/dispatches",
@@ -259,22 +317,13 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
             continue
         items = groups.get(key, [])
         if a.apply:
-            detach_queue_consumers(cf, items)
-        for it in sorted(items, key=lambda i: ORDER[i["kind"]]):
-            if not a.apply:
+            removed, remaining = delete_site(cf, prefix, key, items)
+            deleted += removed
+            failed += remaining
+        else:
+            for it in sorted(items, key=lambda i: ORDER[i["kind"]]):
                 print(f"  would delete {it['kind']} {it['name']}")
-                continue
-            ok, code, body = remove(cf, it)
-            print(f"  {'deleted' if ok else 'FAILED'} {it['kind']} {it['name']} ({code})")
-            deleted += ok; failed += (not ok)
-            if not ok and it["kind"] == "worker":
-                break
     print(f"summary: {len(groups)} test sites, {len(doomed)} due, {deleted} resources deleted, {failed} failed")
-    if a.apply and not failed and doomed:
-        remaining = [i["name"] for i in inventory(cf, prefix) if site_key(i["name"], prefix) in doomed]
-        if remaining:
-            print(f"Still present after deletion: {', '.join(remaining)}")
-            failed += len(remaining)
     return 2 if breached else int(bool(failed))
 
 if __name__ == "__main__":

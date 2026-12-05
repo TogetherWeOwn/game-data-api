@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 import sys
 
-from test_site_sweep import CF, SITE_KEY, Cloudflare, custom_domain_breaches, site_key
+from test_site_sweep import (
+    CF, RETRY_DELAYS, SITE_KEY, Cloudflare, CloudflareError, custom_domain_breaches, site_key, wait_to_retry,
+)
 
 PREFIX = "ts-game-data-api-"
 RESOURCES = (
@@ -40,8 +42,7 @@ def worker_secrets(key, staging_seed):
 def request(cf, method, path, body=None):
     status, payload = cf.http(method, f"{CF}/accounts/{cf.a}/{path}", cf.t, body)
     if status not in (200, 201, 204) or payload.get("success") is False:
-        errors = [error.get("code") for error in payload.get("errors", [])]
-        raise RuntimeError(f"{method} {path}: HTTP {status}, Cloudflare codes {errors}")
+        raise CloudflareError(method, path, status, payload)
     return payload.get("result")
 
 
@@ -52,20 +53,44 @@ def existing_resource(items, field, name):
     return existing[0] if existing else None
 
 
+def create_queue(cf, name, queue_count):
+    for attempt, delay in enumerate(RETRY_DELAYS, 1):
+        wait_to_retry(delay)
+        try:
+            if delay:
+                # A failed response can follow a successful create. Reconcile
+                # by exact name before sending another POST.
+                queues = cf.get_all("queues")
+                queue_count = len(queues)
+                existing = existing_resource(queues, "queue_name", name)
+                if existing is not None:
+                    print(f"recovered {name} after an ambiguous create")
+                    return existing
+            return request(cf, "POST", "queues", {"queue_name": name})
+        except (CloudflareError, OSError) as error:
+            print(f"{name} attempt {attempt}/{len(RETRY_DELAYS)} (account queues listed: {queue_count}): {error}")
+            if attempt == len(RETRY_DELAYS) or (
+                isinstance(error, CloudflareError) and error.status != 409 and not error.retryable()
+            ):
+                raise
+
+
 def provision(cf, key):
     site = PREFIX + key
     if any(site_key(domain["service"], PREFIX) == site for domain in custom_domain_breaches(cf, PREFIX)):
         raise RuntimeError(f"{site} has a custom domain. The test-site sweep will remove it.")
     resources = {}
-    pending = []
-    for role, path, name_field, id_field in RESOURCES:
-        name = f"{site}-{role}"
-        existing = existing_resource(cf.get_all(path), name_field, name)
-        pending.append((role, path, name_field, id_field, name, existing))
+    inventory = {path: cf.get_all(path) for path in dict.fromkeys(path for _, path, _, _ in RESOURCES)}
+    print(f"Cloudflare account queues before provisioning {site}: {len(inventory['queues'])}")
     # Create D1 first so partial sites have an age for cleanup.
-    for role, path, field, id_field, name, existing in pending:
+    for role, path, field, id_field in RESOURCES:
+        name = f"{site}-{role}"
+        existing = existing_resource(inventory[path], field, name)
         if existing is None:
-            existing = request(cf, "POST", path, {field: name})
+            if path == "queues":
+                existing = create_queue(cf, name, len(inventory[path]))
+            else:
+                existing = request(cf, "POST", path, {field: name})
             print(f"created {role} {name}")
         else:
             print(f"reused {role} {name}")

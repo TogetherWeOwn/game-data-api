@@ -1,4 +1,5 @@
 import datetime as dt, io, contextlib, unittest
+from unittest.mock import patch
 import test_site_sweep as S
 
 NOW = dt.datetime(2026, 12, 4, 15, 0, tzinfo=dt.timezone.utc)
@@ -70,6 +71,37 @@ class T(unittest.TestCase):
                              {"id": "ts-otherapp-pr1-api", "created_on": iso(500), "modified_on": iso(500)},
                              {"id": "ts-game-data-api-v2-pr1-api", "created_on": iso(500)}])
         run(cf, "--apply"); self.assertEqual(cf.deleted, [])
+
+    @patch("test_site_sweep.wait_to_retry")
+    def test_cleanup_retries_queue_after_late_worker_becomes_visible(self, wait):
+        key = "ts-game-data-api-pr42"
+        worker = f"{key}-api"
+        cf = FakeCF(queues=[{"queue_name": f"{key}-refresh", "queue_id": "q1", "created_on": iso(1)},
+                            {"queue_name": "ts-game-data-api-pr43-refresh", "queue_id": "q2"},
+                            {"queue_name": "game-data-api-production-refresh", "queue_id": "prod"}])
+        delete = cf.delete
+
+        def delayed_worker(path):
+            if path == "queues/q1" and not cf.deleted:
+                cf.deleted.append(path)
+                cf.data["workers/scripts"].append({"id": worker, "created_on": iso(1)})
+                return False, 400, {}
+            return delete(path)
+
+        with patch.object(cf, "delete", side_effect=delayed_worker):
+            rc, out = run(cf, "--apply", "--only", key, "--delete")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cf.deleted, ["queues/q1", f"workers/scripts/{worker}?force=true", "queues/q1"])
+        self.assertIn("2 resources deleted, 0 failed", out)
+        wait.assert_called_with(1)
+
+    def test_idle_queue_only_site_is_swept(self):
+        cf = FakeCF(queues=[{"queue_name": "ts-game-data-api-old-refresh", "queue_id": "q1", "created_on": iso(25)},
+                            {"queue_name": "ts-game-data-api-active-refresh", "queue_id": "q2", "created_on": iso(1)},
+                            {"queue_name": "game-data-api-staging-refresh", "queue_id": "staging", "created_on": iso(50)}])
+        rc, _ = run(cf, "--apply")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cf.deleted, ["queues/q1"])
 
     def test_row_key_with_leading_zero_does_not_match_a_pr(self):
         cf = FakeCF(scripts=[{"id": "ts-game-data-api-pr05-api", "created_on": iso(1)}])

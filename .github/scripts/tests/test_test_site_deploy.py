@@ -3,7 +3,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from test_site_deploy import provision, worker_config, worker_secrets
+from test_site_deploy import create_queue, provision, worker_config, worker_secrets
+from test_site_sweep import CloudflareError
 
 
 class StubCloudflare:
@@ -53,6 +54,38 @@ class ProvisionTests(unittest.TestCase):
             {"title": "ts-game-data-api-pr42-kv"},
         ])
         self.assertEqual(cf.writes[-1][2]["rules"][0]["deleteObjectsTransition"]["condition"]["maxAge"], 604800)
+
+    @patch("test_site_deploy.wait_to_retry")
+    def test_queue_creation_retries_transient_error(self, wait):
+        cf = StubCloudflare()
+        name = "ts-game-data-api-pr42-refresh"
+        with patch.object(cf, "http", side_effect=[
+            (500, {"errors": [{"code": 10013}]}),
+            (200, {"result": {"queue_name": name, "queue_id": "new"}}),
+        ]) as api:
+            self.assertEqual(create_queue(cf, name, 12)["queue_id"], "new")
+        self.assertEqual(api.call_count, 2)
+        wait.assert_called_with(1)
+
+    @patch("test_site_deploy.wait_to_retry")
+    def test_queue_creation_reuses_only_exact_name_after_unknown_outcome(self, wait):
+        cf = StubCloudflare({"queues": [
+            {"queue_name": "ts-game-data-api-pr43-refresh", "queue_id": "other"},
+            {"queue_name": "ts-game-data-api-pr42-refresh", "queue_id": "created"},
+        ]})
+        with patch.object(cf, "http", side_effect=TimeoutError()) as api:
+            self.assertEqual(create_queue(cf, "ts-game-data-api-pr42-refresh", 12)["queue_id"], "created")
+        api.assert_called_once()
+        wait.assert_called_with(1)
+
+    @patch("test_site_deploy.wait_to_retry")
+    def test_queue_creation_fails_on_permissions_without_retrying(self, wait):
+        cf = StubCloudflare()
+        with patch.object(cf, "http", return_value=(403, {"errors": [{"code": 10000}]})) as api:
+            with self.assertRaisesRegex(CloudflareError, "HTTP 403"):
+                create_queue(cf, "ts-game-data-api-pr42-refresh", 12)
+        api.assert_called_once()
+        wait.assert_called_once_with(0)
 
     def test_worker_config_forbids_shared_services_and_crons(self):
         resources = {"db": "private-db", "kv": "private-kv"}
