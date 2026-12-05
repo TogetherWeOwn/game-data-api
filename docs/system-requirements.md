@@ -69,8 +69,12 @@ Each Windows edition below has minimum and recommended profiles. The [reviewed s
 | 2531310 | The Last of Us Part II Remastered | Sony Interactive Entertainment |
 | 2651280 | Marvel's Spider-Man 2 | Sony Interactive Entertainment |
 
+## Winter Sale cohort 3
+
+Starter and higher can look up minimum and recommended Windows profiles for ten additional tracked games, including Hogwarts Legacy, EA SPORTS FC 27 and Diablo IV. The [evidence manifest](evidence/system-requirements/winter-sale-cohort-3.md) lists all ten Steam app IDs, their exact scope, and the source documents.
+
 ## Refresh and source withdrawal
 
-The Worker serves reviewed snapshots for the [pilot](../src/requirements/pilot.ts), [first expansion](../src/requirements/post-pilot.ts) and [Winter Sale expansion](../src/requirements/winter-sale.ts). Recheck current publisher sources quarterly and when the publisher changes its specifications. Use the publisher’s public JSON first. For publisher HTML use a fresh `page-read --tier home --caller game-data-api:DATA-SYSREQ-FACTS` read. Keep the final publisher document URL and the actual check time. Transfer only the explicitly stated normalized values for the verified edition and platform. Leave a field or profile empty when the publisher evidence is insufficient. Collection uses zero paid requests.
+The Worker serves reviewed snapshots for the [pilot](../src/requirements/pilot.ts), [first expansion](../src/requirements/post-pilot.ts), [Winter Sale expansion](../src/requirements/winter-sale.ts) and [Winter Sale cohort 3](../src/requirements/winter-sale-cohort-3.ts). Recheck current publisher sources quarterly and when the publisher changes its specifications. Use the publisher’s public JSON first. For publisher HTML use a fresh `page-read --tier home --caller game-data-api:DATA-SYSREQ-FACTS` read. Keep the final publisher document URL and the actual check time. Transfer only the explicitly stated normalized values for the verified edition and platform. Leave a field or profile empty when the publisher evidence is insufficient. Collection uses zero paid requests.
 
 Set a source’s `enabled` flag to `false` and ship it through the protected workflow to withdraw all profiles from that document. If an updated document covers only some profiles, update those profiles and move new or independently verified facts to their own source entry. The route serves `Cache-Control: no-store`, so the response changes with the deployment.
