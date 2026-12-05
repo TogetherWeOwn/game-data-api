@@ -173,7 +173,7 @@ describe("IGDB client", () => {
     const now = Date.parse("2026-12-05T00:00:00Z");
     const usBody = JSON.stringify({ results: [usIndex] });
     const gbBody = JSON.stringify(gbPrices);
-    const gbOffer = parsePriceApi(gbBody, gb, now).offers.find(({ productId }) => productId === gbTitle);
+    const gbOffer = parsePriceApi(gbBody, gb, now, [gbTitle]).offers.find(({ productId }) => productId === gbTitle);
     expect(gbOffer).toMatchObject({ status: "priced", currency: "GBP", finalMinor: 2009 });
     expect(parseSolrPage(JSON.stringify(gbIndex), gb).offers.find(({ productId }) => productId === gbTitle))
       .toMatchObject({ status: "priced", currency: "GBP" });

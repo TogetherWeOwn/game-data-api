@@ -98,8 +98,12 @@ export interface WorkerEnv {
   INGEST_TICKET_SECRET?: string;
   /** Secret: signs Battle.net work tickets independently of the other stores. */
   INGEST_TICKET_SECRET_BATTLENET?: string;
+  /** Secret: signs Nintendo regional price tickets independently of the other stores. */
+  INGEST_TICKET_SECRET_ESHOP?: string;
   /** Battle.net collector runs only with the explicit opt-in and both ingest credentials. */
   BATTLENET_INGEST?: "on" | "off";
+  /** Opt-in for the signed Nintendo regional price collector. */
+  ESHOP_PRICE_INGEST?: "on" | "off";
   /** One explicitly selected non-sale UTC day (YYYY-MM-DD) for the GOG US pricing pilot. */
   GOG_US_HOT_PILOT_DAY?: string;
   /** Secrets: one collector key per home-line store (`INGEST_KEY_EPIC`). Unset disables that ingest. */
@@ -126,6 +130,16 @@ export function battleNetIngestEnabled(env: WorkerEnv): boolean {
   return env.BATTLENET_INGEST === "on" && Boolean(env.INGEST_KEY_BATTLENET && battleNetIngestTicketSecret(env));
 }
 
+export function eshopPriceIngestEnabled(env: WorkerEnv): boolean {
+  return env.ESHOP_PRICE_INGEST === "on" && Boolean(env.INGEST_KEY_ESHOP && env.INGEST_TICKET_SECRET_ESHOP);
+}
+
 export function battleNetIngestTicketSecret(env: WorkerEnv): string | undefined {
   return env.INGEST_TICKET_SECRET_BATTLENET || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
+}
+
+export function ingestTicketSecret(env: WorkerEnv, store: string): string | undefined {
+  if (store === "battlenet") return battleNetIngestTicketSecret(env);
+  if (store === "eshop") return env.INGEST_TICKET_SECRET_ESHOP;
+  return env.INGEST_TICKET_SECRET;
 }

@@ -259,7 +259,7 @@ describe("ingest due work (Epic)", () => {
       get(target, property) {
         if (property === "prepare") {
           return (sql: string) => {
-            if (sql.includes("SELECT name, job FROM ingest_followup")) throw new Error("D1 reissue unavailable");
+            if (sql.startsWith("SELECT name, job,")) throw new Error("D1 reissue unavailable");
             return target.prepare(sql);
           };
         }

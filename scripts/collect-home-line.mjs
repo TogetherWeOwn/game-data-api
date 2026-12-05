@@ -23,6 +23,7 @@ const READ_HOSTS = {
   // Its Spree JSON answers the official API on the plain tier.
   fireflower: ["fireflowergames.com"],
   epic: ["store.epicgames.com", "store-site-backend-static-ipv4.ak.epicgames.com"],
+  eshop: ["api.ec.nintendo.com"],
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
   humble: ["www.humblebundle.com"],
@@ -47,6 +48,7 @@ const SAME_PAGE_PRODUCTS = new Set(["gamebillet"]);
 const HOME_LINE_HOSTS = {
   fireflower: [],
   epic: ["store.epicgames.com"],
+  eshop: READ_HOSTS.eshop,
   battlenet: BNET_SHOP_HOSTS,
   gmg: ["www.greenmangaming.com"],
   humble: ["www.humblebundle.com"],
@@ -64,7 +66,7 @@ const HOME_LINE_HOSTS = {
 };
 /** page-read caller per store (the job names on the owner's queue). */
 const CALLER_JOB = {
-  epic: "PRICE-EPIC", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
+  epic: "PRICE-EPIC", eshop: "PRICE-ESHOP", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
   dreamgame: "PRICE-DREAMGAME", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
   wingamestore: "PRICE-WINGAMESTORE", gamersgate: "PRICE-GAMERSGATE", gamebillet: "PRICE-GAMEBILLET",
   gamesporium: "PRICE-GAMESPORIUM", fireflower: "PRICE-FIREFLOWER", playsum: "PRICE-PLAYSUM",
@@ -211,7 +213,7 @@ function read(entry) {
           const code = problem === "no_answer" ? (error?.code ?? (error ? "page_read_failed" : "no_answer")) : problem;
           console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code }));
         }
-        resolve(answer);
+        resolve(answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer);
       },
     );
   });
@@ -320,7 +322,7 @@ async function worker() {
 }
 try {
   await collectCanary();
-  const results = await Promise.allSettled(Array.from({ length: concurrency }, worker));
+  const results = await Promise.allSettled(Array.from({ length: store === "eshop" ? 1 : concurrency }, worker));
   const failure = results.find((result) => result.status === "rejected");
   if (failure !== undefined) throw failure.reason;
 } finally {

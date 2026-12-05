@@ -1,5 +1,5 @@
 import { claimRating, collectionRequest, saveRating } from "./age-ratings/repository";
-import { battleNetIngestEnabled, battleNetIngestTicketSecret, stagingPriceSample, type WorkerEnv } from "./env";
+import { battleNetIngestEnabled, eshopPriceIngestEnabled, ingestTicketSecret, stagingPriceSample, type WorkerEnv } from "./env";
 import { errorResponse, json, requestIdFor } from "./http";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, isBackingOff } from "./prices/health";
@@ -27,6 +27,7 @@ import {
   type StoreAdapter,
   type SweepKind,
 } from "./prices/types";
+import { ESHOP_PRICE_HEALTH, eshopPriceRelayAdapter, eshopPriceRelayKeys, isEshopPriceRelay } from "./stores/eshop/adapter";
 
 /**
  * Signed ingest for home-line collectors (pipeline §0). A store the Worker cannot read itself is
@@ -42,6 +43,7 @@ import {
  *   { type: "canary", ticket, responses: { [entryKey]: { status, body } } }
  *       → { need: entry } until every read is relayed, then the canary result
  *   { type: "page", ticket, status, body } → the read's outcome, with `next` as [{ ticket, entry }]
+ *   eShop page relays also include observedAt, the signed epoch ms when the home-line read ended
  *   { type: "page", ticket } for a page handed out with `direct: true`: the Worker reads it itself
  *   { type: "usage", runId, days: { YYYY-MM-DD: count } } records a collector's home-line attempts
  *
@@ -75,7 +77,7 @@ interface PageTicket {
   a: number;
   f: boolean;
   e: PlanEntry;
-  /** Issued at (diagnostics; the observation time is the relay's arrival, within PAGE_TICKET_MS). */
+  /** Issued at. An eShop observation cannot predate its ticket. */
   i: number;
   x: number;
   n: string;
@@ -236,6 +238,15 @@ async function livePages(env: WorkerEnv, secret: string, store: string, earlier:
 }
 
 async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, now: number, canaryOnly: boolean): Promise<Response> {
+  if (adapter.store === "eshop") {
+    if (isBackingOff(await getStoreHealth(env.DB, ESHOP_PRICE_HEALTH), now)) {
+      return json({ canary: null, pages: [], backingOff: true });
+    }
+    const pages = !canaryOnly && await canaryGateOpen(env.DB, adapter)
+      ? await reissueFollowups(env, secret, eshopPriceRelayAdapter, now)
+      : [];
+    return json({ canary: null, pages });
+  }
   if (isBackingOff(await getStoreHealth(env.DB, adapter.store), now)) {
     return json({ canary: null, pages: [], backingOff: true });
   }
@@ -275,12 +286,14 @@ async function handleDue(env: WorkerEnv, adapter: StoreAdapter, secret: string, 
  */
 async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAdapter, now: number): Promise<IssuedPage[]> {
   const maxAge = Math.min(adapter.followupReissueMs ?? FOLLOWUP_MAX_AGE_MS, FOLLOWUP_MAX_AGE_MS);
+  // Keep the reservation for a direct sweep even when its relay expired or exhausted retries.
+  const drop = adapter.store === "eshop" ? "UPDATE ingest_followup SET settled_at = ?2" : "DELETE FROM ingest_followup";
   // Both range over the `due` index: expired unsettled rows, and settled rows by age.
   const [dropped] = await env.DB.batch([
     // Given up: too many issues, a sweep too old (measured from its start, so no store credential
     // planned in it can be older), or a newer sweep of its kind has started.
     env.DB.prepare(
-      `DELETE FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 AND (issues >= ?3 OR sweep_at <= ?4 OR EXISTS (
+      `${drop} WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 AND (issues >= ?3 OR sweep_at <= ?4 OR EXISTS (
          SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?1 AND newer.region = ingest_followup.region
            AND newer.sweep = ingest_followup.sweep AND newer.sweep_at > ingest_followup.sweep_at))`,
     ).bind(adapter.store, now, MAX_FOLLOWUP_ISSUES, now - maxAge),
@@ -292,9 +305,9 @@ async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAd
     console.warn({ event: "ingest_followup_dropped", store: adapter.store, count: dropped.meta.changes });
   }
   const rows = (
-    await env.DB.prepare("SELECT name, job FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 ORDER BY expires_at LIMIT ?3")
+    await env.DB.prepare("SELECT name, job, issues FROM ingest_followup WHERE store = ?1 AND settled_at IS NULL AND expires_at <= ?2 ORDER BY expires_at LIMIT ?3")
       .bind(adapter.store, now, MAX_FOLLOWUPS_PER_DUE)
-      .all<{ name: string; job: string }>()
+      .all<{ name: string; job: string; issues: number }>()
   ).results;
   if (rows.length === 0) return [];
   const claims = await env.DB.batch(
@@ -306,8 +319,16 @@ async function reissueFollowups(env: WorkerEnv, secret: string, adapter: StoreAd
       ),
     ),
   );
-  const jobs = rows.filter((_, index) => claims[index].meta.changes === 1).map((row) => JSON.parse(row.job) as FollowupJob);
-  if (jobs.length > 0) console.log({ event: "ingest_followup_reissued", store: adapter.store, count: jobs.length });
+  const claimed = rows.filter((_, index) => claims[index].meta.changes === 1);
+  const jobs = claimed.map((row) => {
+    const job = JSON.parse(row.job) as FollowupJob;
+    if (row.issues === 0 && job.candidates !== undefined) {
+      console.log({ event: "price_home_batch_planned", store: adapter.store, region: job.region, sweepAt: job.sweepAt, candidates: job.candidates });
+    }
+    return job;
+  });
+  const reissued = claimed.filter(({ issues }) => issues > 0).length;
+  if (reissued > 0) console.log({ event: "ingest_followup_reissued", store: adapter.store, count: reissued });
   return pageTickets(secret, adapter, jobs.map(({ first, ...job }) => ({ kind: "listing", ...job, first: first === true })), now);
 }
 
@@ -410,7 +431,7 @@ async function handlePage(
   adapter: StoreAdapter,
   secret: string,
   ticket: PageTicket,
-  response: StoreResponse | null,
+  response: (StoreResponse & { observedAt?: number }) | null,
   now: number,
   direct: EntryFetcher,
   fail: IngestError,
@@ -432,7 +453,12 @@ async function handlePage(
   let outcome;
   try {
     const relayed: Record<string, StoreResponse> = response === null ? {} : { [ticket.e.key]: response };
-    outcome = await refreshListingEntry(env, adapter, message, relayFetcher(adapter, relayed, {}, direct), () => now, { requireOpenGate: true });
+    const exact = adapter.store === "eshop";
+    const source = exact ? eshopPriceRelayAdapter : adapter;
+    outcome = await refreshListingEntry(env, source, message, relayFetcher(source, relayed, {}, direct), () => now, {
+      requireOpenGate: true,
+      ...(exact && { healthScope: ESHOP_PRICE_HEALTH, observedAt: response?.observedAt, crossCheckKeys: eshopPriceRelayKeys(ticket.r) }),
+    });
   } catch (error) {
     // Whatever failed (a transient store failure, or D1 mid-write), the ticket is freed so the
     // collector may relay again and a `due` hands a sweep start out again: every write is idempotent.
@@ -481,14 +507,17 @@ export async function handleIngest(
   const time = typeof clock === "number" ? () => clock : clock;
   const ratings = store === "age-ratings";
   const adapter = adapterFor(store);
-  if (!ratings && (adapter === null || adapter.fetchStep !== "home_proxy")) {
+  if (!ratings && (adapter === null || (adapter.fetchStep !== "home_proxy" && store !== "eshop"))) {
     return fail(404, "not_found", "No collector ingest for this store");
   }
   if (store === "battlenet" && !battleNetIngestEnabled(env)) {
     return fail(503, "ingest_disabled", "Battle.net ingest is disabled");
   }
+  if (store === "eshop" && !eshopPriceIngestEnabled(env)) {
+    return fail(503, "ingest_disabled", "eShop price ingest is disabled");
+  }
   const key = ratings ? env.INGEST_KEY_AGE_RATINGS : env[`INGEST_KEY_${store.toUpperCase()}`];
-  const ticketSecret = store === "battlenet" ? battleNetIngestTicketSecret(env) : env.INGEST_TICKET_SECRET;
+  const ticketSecret = ingestTicketSecret(env, store);
   if (!key || (!ratings && !ticketSecret)) return fail(503, "ingest_disabled", "Ingest is not configured");
   const timestamp = Number(request.headers.get("X-GDA-Timestamp"));
   const signature = request.headers.get("X-GDA-Signature") ?? "";
@@ -553,6 +582,9 @@ export async function handleIngest(
   }
   const ticket = await openTicket(ticketSecret, store, body?.ticket, now).catch(() => null);
   if (ticket === null) return fail(400, "bad_ticket", "Unknown, expired or foreign ticket");
+  if (store === "eshop" && (ticket.t !== "listing" || ticket.w !== "full" || !isEshopPriceRelay(ticket.e, ticket.r))) {
+    return fail(400, "bad_ticket", "Expected a regional eShop price ticket");
+  }
   if (body.type === "canary" && ticket.t === "canary") {
     const responses = body.responses as Record<string, unknown> | undefined;
     if (
@@ -568,7 +600,16 @@ export async function handleIngest(
   if (body.type === "page" && ticket.t !== "canary") {
     // A page the Worker reads itself needs no relayed copy (one sent anyway is never used).
     if (adapter.readsDirectly?.(ticket.e)) return handlePage(env, adapter, ticketSecret, ticket, null, now, direct, fail);
-    if (isStoreResponse(body)) return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body }, now, direct, fail);
+    if (isStoreResponse(body)) {
+      const observedAt = body.observedAt;
+      if (store === "eshop") {
+        if (typeof observedAt !== "number" || !Number.isSafeInteger(observedAt) || observedAt < ticket.i || observedAt > now) {
+          return fail(400, "bad_body", "Expected an eShop read time between ticket issue and relay arrival");
+        }
+        return handlePage(env, adapter, ticketSecret, ticket, { status: body.status, body: body.body, observedAt }, now, direct, fail);
+      }
+      return handlePage(env, adapter, ticketSecret, ticket, body, now, direct, fail);
+    }
   }
   return fail(400, "bad_body", "Unrecognised ingest body");
 }

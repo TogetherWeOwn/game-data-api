@@ -1,5 +1,6 @@
 import type { WorkerEnv } from "../env";
 import { gogPilotWarmupDay } from "../stores/gog/pilot-window";
+import { ESHOP_EXACT_CHECK_PREFIX } from "../stores/eshop/adapter";
 import { ADAPTERS, DAY_MS, HOUR_MS } from "./engine";
 import { canaryCadenceMs, type CanaryState } from "./listing";
 import { storeSaleWindows, type SaleWindow } from "./sale-calendar";
@@ -80,7 +81,9 @@ async function observePrices(db: D1Database, at: number): Promise<PriceSnapshot>
   const [fresh, checks] = await db.batch<{ store: string } | CheckSummary>([
     storesWithFreshPrices(db, at - DAY_MS),
     db.prepare(`SELECT store, MAX(checked_at) AS last_checked_at, MAX(last_success_at) AS last_success_at,
-                  MIN(last_success_at) AS earliest_success_at FROM price_check GROUP BY store`),
+                  MIN(last_success_at) AS earliest_success_at FROM price_check
+                WHERE store <> 'eshop' OR substr(check_key, 1, length(?1)) <> ?1
+                GROUP BY store`).bind(ESHOP_EXACT_CHECK_PREFIX),
   ]);
   return { at, stores: fresh.results.map(({ store }) => store), checks: checks.results as CheckSummary[] };
 }

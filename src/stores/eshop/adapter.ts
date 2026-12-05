@@ -9,19 +9,25 @@ import {
   type Region,
 } from "../../prices/types";
 import { HOUR_MS, MIN_PARSE_RATE } from "../shared";
-import { parseAlgoliaResults, parseSolrPage } from "./parse";
+import { parseAlgoliaResults, parsePriceApi, parseSolrPage } from "./parse";
 import {
   algoliaRequests,
   ESHOP_REGIONS,
+  PRICE_API_MAX_BATCH,
+  priceApiPlan,
   seedSlices,
   solrFollowPages,
   SOLR_PAGE_SIZE,
+  SOLR_MAX_PAGES,
   solrRequest,
   type EshopRegion,
   type SliceScope,
 } from "./plan";
 
 const NSUID = /^7\d{13}$/;
+export const ESHOP_PRICE_HEALTH = "eshop:home_proxy";
+export const ESHOP_EXACT_CHECK_PREFIX = "eshop:exact:";
+const exactPriceKey = (region: string) => ESHOP_EXACT_CHECK_PREFIX + region;
 
 function eshopRegion(region: Pick<Region, "code">): EshopRegion {
   const found = ESHOP_REGIONS.find((candidate) => candidate.code === region.code);
@@ -82,6 +88,7 @@ export const eshopAdapter = {
   // requests), so it runs every 6 h: a title whose sale ended leaves the deals index, and only
   // the full sweep reads its price again.
   sweepEveryMs: 6 * HOUR_MS,
+  detailKeyPrefix: ESHOP_EXACT_CHECK_PREFIX,
   hotSweepEveryMs: 3 * HOUR_MS,
 
   listingPlan: (region: Region) => sweepPlan(region, "all"),
@@ -104,10 +111,11 @@ export const eshopAdapter = {
       position !== null && position.page === 0 && page.total !== undefined
         ? solrFollowPages(eshop, position.scope, page.total)
         : undefined;
-    if (page.deferred.length > 0) {
-      // Multi-nsuid docs carry a group price; they are priced by the home-line price API step.
-      console.log({ event: "eshop_deferred_nsuids", region: region.code, key: entry.key, count: page.deferred.length });
-    }
+    const deferred = position?.scope === "all" ? [...new Set(page.deferred)] : [];
+    const [exact] = priceApiPlan(eshop, deferred.sort().slice(0, PRICE_API_MAX_BATCH));
+    const homeFollowup = exact === undefined ? undefined : {
+      entry: { ...exact, key: exactPriceKey(region.code) }, candidates: deferred.length,
+    };
     // The runner reads a total with no entries as an empty page (a block signal). Only page 0 can
     // owe docs it did not send, and a page 0 whose docs were all physical-only or deferred is a
     // valid read with nothing to price; follow-up pages (which may legitimately run past a
@@ -115,7 +123,7 @@ export const eshopAdapter = {
     const entries = page.offers.length + page.rejected.length;
     const total = position?.page === 0 && (entries > 0 || page.rawDocs === 0) ? page.total : undefined;
     const confirmedEmpty = entries === 0 && page.total !== undefined && (page.rawDocs > 0 || start >= page.total);
-    return { offers: page.offers, rejected: page.rejected, total, next, ...(confirmedEmpty && { confirmedEmpty: true }) };
+    return { offers: page.offers, rejected: page.rejected, total, next, homeFollowup, ...(confirmedEmpty && { confirmedEmpty: true }) };
   },
 
   /**
@@ -172,5 +180,46 @@ export const eshopAdapter = {
       }
     }
     return { failures, storeCalls, productsChecked };
+  },
+} satisfies ListingAdapter;
+
+export function eshopPriceRelayKeys(region: string): string[] {
+  return (["all", "deals"] as const).flatMap((scope) =>
+    Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`));
+}
+
+export function isEshopPriceRelay(entry: PlanEntry, region: string): boolean {
+  return (region === "gb" || region === "de") && entry.key === exactPriceKey(region);
+}
+
+/** Only signed exact-price tickets use this adapter view. The catalog listings stay direct. */
+export const eshopPriceRelayAdapter = {
+  ...eshopAdapter,
+  fetchStep: "home_proxy",
+  followupReissueMs: eshopAdapter.sweepEveryMs,
+  maxBodyBytes: 128 * 1024,
+  classify({ status }) {
+    if (status === 200) return "ok";
+    return status >= 500 || (status >= 300 && status < 400) ? "blocked" : "broken";
+  },
+  parseListing(body, region, entry, fetchedAt = Date.now()) {
+    const requested = new URL(entry.url).searchParams.get("ids")?.split(",") ?? [];
+    const result = parsePriceApi(body, eshopRegion(region), fetchedAt, requested);
+    const invalid = result.rejected.find(({ productId }) => productId === "*");
+    if (invalid !== undefined) throw new FetchFailure(`broken_eshop_${invalid.reason}`, false);
+    const returned = new Set([...result.offers, ...result.rejected].map(({ productId }) => productId));
+    const omittedIds = requested.filter((id) => !returned.has(id));
+    if (returned.size === 0) throw new FetchFailure("broken_eshop_no_requested_prices", false);
+    console.log({
+      event: "eshop_exact_prices_received",
+      region: region.code,
+      requested: requested.length,
+      recovered: priced(result.offers),
+      unavailable: result.offers.filter(({ status }) => status === "unavailable").length,
+      missing: omittedIds.length,
+      rejected: result.rejected.length,
+      storeCalls: 1,
+    });
+    return { ...result, omittedIds };
   },
 } satisfies ListingAdapter;

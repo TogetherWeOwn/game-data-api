@@ -230,19 +230,36 @@ function parseSolrDoc(productId: string, doc: Record<string, unknown>, region: E
  * Nintendo's price API (`api.ec.nintendo.com/v1/price`), read through the home line. page-read's
  * browser tier can hand back the JSON inside the viewer's `<pre>`, so the body is unwrapped first.
  */
-export function parsePriceApi(body: string, region: EshopRegion, now: number): ParseResult {
+export function parsePriceApi(body: string, region: EshopRegion, now: number, requested: readonly string[]): ParseResult {
   const result: ParseResult = { offers: [], rejected: [] };
-  const pre = /<pre[^>]*>([\s\S]*)<\/pre>/i.exec(body);
-  const json = parseJson(pre ? decodeEntities(pre[1]) : body);
+  const pre = body.trimStart().startsWith("<") ? /<pre(?=[\s>])/i.exec(body) : null;
+  const start = pre === null ? -1 : body.indexOf(">", pre.index + pre[0].length);
+  const close = /<\/pre>/gi;
+  close.lastIndex = start + 1;
+  const end = start === -1 ? -1 : close.exec(body)?.index ?? -1;
+  const json = parseJson(end === -1 ? body : decodeEntities(body.slice(start + 1, end)));
   if (!isRecord(json) || !Array.isArray(json.prices)) {
     result.rejected.push({ productId: "*", reason: "malformed_body" });
     return result;
   }
+  if (region.source !== "solr" || json.country !== region.country || json.personalized !== false) {
+    result.rejected.push({ productId: "*", reason: "wrong_price_market" });
+    return result;
+  }
+  const expected = new Set(requested);
+  const byId = new Map<string, Record<string, unknown> | null>();
   for (const entry of json.prices) {
     if (!isRecord(entry) || (typeof entry.title_id !== "number" && typeof entry.title_id !== "string")) {
       continue;
     }
     const productId = String(entry.title_id);
+    if (expected.has(productId)) byId.set(productId, byId.has(productId) ? null : entry);
+  }
+  for (const [productId, entry] of byId) {
+    if (entry === null) {
+      result.rejected.push({ productId, reason: "duplicate_id" });
+      continue;
+    }
     const status = entry.sales_status;
     if (status === "not_found" || status === "unreleased" || status === "sales_termination") {
       result.offers.push({ productId, status: "unavailable" });
@@ -253,6 +270,10 @@ export function parsePriceApi(body: string, region: EshopRegion, now: number): P
       continue;
     }
     const regular = isRecord(entry.regular_price) ? entry.regular_price : undefined;
+    if ((entry.regular_price != null && regular === undefined) || (entry.discount_price != null && !isRecord(entry.discount_price))) {
+      result.rejected.push({ productId, reason: "malformed_price" });
+      continue;
+    }
     if (regular === undefined) {
       result.offers.push({ productId, status: "no_price" });
       continue;
@@ -261,8 +282,13 @@ export function parsePriceApi(body: string, region: EshopRegion, now: number): P
       result.rejected.push({ productId, reason: "currency_mismatch" });
       continue;
     }
-    const regularMajor = Number(regular.raw_value);
     const discount = isRecord(entry.discount_price) ? entry.discount_price : undefined;
+    if (discount !== undefined && discount.currency !== region.currency) {
+      result.rejected.push({ productId, reason: "currency_mismatch" });
+      continue;
+    }
+    const regularMajor = rawPrice(regular.raw_value);
+    const discountMajor = discount === undefined ? 0 : rawPrice(discount.raw_value);
     const start = discount ? isoTime(discount.start_datetime) : null;
     const end = discount ? isoTime(discount.end_datetime) : null;
     // A date that is present but unreadable could hide an expired sale: reject rather than guess.
@@ -271,8 +297,8 @@ export function parsePriceApi(body: string, region: EshopRegion, now: number): P
       continue;
     }
     const active = discount !== undefined && (start === null || start <= now) && (end === null || end > now);
-    const sale = active ? { major: Number(discount.raw_value), endsAt: end } : null;
-    if (!Number.isFinite(regularMajor) || (sale !== null && !Number.isFinite(sale.major))) {
+    const sale = active ? { major: discountMajor, endsAt: end } : null;
+    if (!Number.isFinite(regularMajor) || !Number.isFinite(discountMajor)) {
       result.rejected.push({ productId, reason: "non_numeric_price" });
       continue;
     }
@@ -289,6 +315,10 @@ export function parsePriceApi(body: string, region: EshopRegion, now: number): P
     }
   }
   return result;
+}
+
+function rawPrice(value: unknown): number {
+  return typeof value === "string" && /^\d{1,8}(?:\.\d{1,2})?$/.test(value) ? Number(value) : NaN;
 }
 
 function decodeEntities(text: string): string {
