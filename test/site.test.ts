@@ -21,6 +21,63 @@ afterAll(() => {
 
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
+describe("search discovery", () => {
+  const production = "https://game-data-api-production.5150.workers.dev";
+  const acquisition = ["/", "/docs", "/pricing"];
+  const fetchSite = (url: string, keyEnv: "live" | "test") =>
+    worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined }, createExecutionContext());
+
+  it("serves a production sitemap with exactly the public acquisition canonicals", async () => {
+    const sitemap = await fetchSite(`${production}/sitemap.xml`, "live");
+    expect(sitemap.status).toBe(200);
+    expect(sitemap.headers.get("Content-Type")).toBe("application/xml; charset=utf-8");
+    expect(sitemap.headers.has("X-Robots-Tag")).toBe(false);
+    const xml = await sitemap.text();
+    expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+    const urls = Array.from(xml.matchAll(/<loc>(.*?)<\/loc>/g), (match) => match[1]);
+    expect(urls).toEqual(acquisition.map((path) => production + path));
+
+    for (const url of urls) {
+      const page = await fetchSite(`${url}?utm_source=test`, "live");
+      expect(page.status).toBe(200);
+      expect(page.headers.has("X-Robots-Tag")).toBe(false);
+      const head = (await page.text()).split("</head>")[0];
+      expect(head.match(/<link rel="canonical"[^>]+>/g)).toEqual([`<link rel="canonical" href="${url}">`]);
+    }
+
+    for (const path of ["/signup", "/signup/verify", "/dashboard"]) {
+      const page = await fetchSite(production + path, "live");
+      expect(await page.text()).not.toContain('rel="canonical"');
+    }
+  });
+
+  it("preserves the production request reference on an unknown route", async () => {
+    const response = await fetchSite(`${production}/docs/unknown`, "live");
+    expect(response.status).toBe(404);
+    expect(response.headers.has("X-Robots-Tag")).toBe(false);
+    const requestId = response.headers.get("X-Request-Id");
+    expect(requestId).toBeTruthy();
+    expect(await response.json()).toMatchObject({ error: { code: "not_found", referenceId: requestId } });
+  });
+
+  it.each([
+    ["https://game-data-api-staging.5150.workers.dev", "test"],
+    ["https://ts-game-data-api-search.5150.workers.dev", "test"],
+    ["https://alternate.example", "live"],
+    [production, "test"],
+  ] as const)("keeps %s in %s mode out of indexing", async (host, keyEnv) => {
+    for (const path of acquisition) {
+      const page = await fetchSite(host + path, keyEnv);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("X-Robots-Tag")).toBe("noindex");
+      expect(await page.text()).not.toContain('rel="canonical"');
+    }
+    const sitemap = await fetchSite(`${host}/sitemap.xml`, keyEnv);
+    expect(sitemap.status).toBe(404);
+    expect(sitemap.headers.get("X-Robots-Tag")).toBe("noindex");
+  });
+});
+
 describe("public site pages", () => {
   it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy", "/signup", "/signup/verify", "/dashboard", "/steam-winter-sale"])(
     "loads one Web Analytics beacon with a matching CSP on %s",
