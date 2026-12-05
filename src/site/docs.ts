@@ -184,6 +184,7 @@ function priceAlertQuickstart(): SafeHtml {
   "main": "price-drop-receiver.mjs",
   "compatibility_date": "2026-11-29",
   "workers_dev": true,
+  "preview_urls": false,
   "d1_databases": [{
     "binding": "DB",
     "database_name": "price-drop-inbox",
@@ -192,23 +193,26 @@ function priceAlertQuickstart(): SafeHtml {
 }`)}
     <p>Save the SQL as <code>inbox.sql</code>. Apply it with <code>npx wrangler d1 execute DB --remote --file inbox.sql</code> and deploy with <code>npx wrangler deploy</code>.</p>
     ${codeBlock("Inbox schema", PRICE_ALERT_INBOX_SCHEMA)}</li>
-    <li>Set <code>RECEIVER_URL</code> to the HTTPS origin Wrangler prints, without a trailing slash. Register a rule for Steam US price drops of at least 20% and load its credentials as Worker secrets. This example serves one rule per receiver.
-    ${codeBlock("Register and configure one rule", String.raw`umask 077
-curl --fail-with-body --silent --show-error \
-  -H "Authorization: Bearer $GDA_KEY" -H 'Content-Type: application/json' \
-  --data "$(jq -n --arg endpoint "$RECEIVER_URL/price-drop" \
-    '{endpoint: $endpoint, store: "steam", region: "us", currency: "USD", dropPercent: 20}')" \
-  "$GDA_URL/v1/price-alerts" > registration.json
-
-ALERT_ID=$(jq -er '.data.id' registration.json)
-jq '{GDA_ALERT_ID: .data.id, GDA_CHALLENGE: .challenge, GDA_SIGNING_SECRET: .signingSecret}' \
-  registration.json | npx wrangler secret bulk`)}
-    <p>Keep the signing secret in your secret manager and delete <code>registration.json</code> after setup.</p></li>
+    <li>Set <code>RECEIVER_URL</code> to the HTTPS origin Wrangler prints, without a trailing slash. Register a rule for Steam US price drops of at least 20% and load its credentials as Worker secrets. This example serves one rule per receiver. Add a <code>gameId</code> to watch one game and conserve your daily event allowance.
+    ${codeBlock("Register and configure one rule in Bash", String.raw`ALERT_ID=$(
+  set -euo pipefail
+  registration=$(mktemp)
+  trap 'rm -f -- "$registration"' EXIT
+  printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+    curl --fail-with-body --silent --show-error -H @- -H 'Content-Type: application/json' \
+      --data "$(jq -n --arg endpoint "$RECEIVER_URL/price-drop" \
+        '{endpoint: $endpoint, store: "steam", region: "us", currency: "USD", dropPercent: 20}')" \
+      "$GDA_URL/v1/price-alerts" > "$registration"
+  jq -e '{GDA_ALERT_ID: .data.id, GDA_CHALLENGE: .challenge, GDA_SIGNING_SECRET: .signingSecret}
+    | select(all(.[]; type == "string" and length > 0))' "$registration" |
+    npx wrangler secret bulk >&2
+  jq -er '.data.id' "$registration"
+)`)}</li>
     <li>Activate the rule, then check the delivery log after a qualifying price is observed.
-    ${codeBlock("Verify ownership and check deliveries", String.raw`curl --fail-with-body --silent --show-error -X POST \
-  -H "Authorization: Bearer $GDA_KEY" "$GDA_URL/v1/price-alerts/$ALERT_ID/verify"
-curl --fail-with-body --silent --show-error \
-  -H "Authorization: Bearer $GDA_KEY" "$GDA_URL/v1/price-alerts/deliveries"`)}</li>
+    ${codeBlock("Verify ownership and check deliveries", String.raw`printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+  curl --fail-with-body --silent --show-error -H @- -X POST "$GDA_URL/v1/price-alerts/$ALERT_ID/verify"
+printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+  curl --fail-with-body --silent --show-error -H @- "$GDA_URL/v1/price-alerts/deliveries"`)}</li>
   </ol>
   <p>The receiver verifies the raw bytes within a five-minute timestamp window and returns <code>204</code> after the event is stored. A retry or concurrent delivery with the same signed ID leaves one inbox row. Inspect the inbox with <code>npx wrangler d1 execute DB --remote --command 'SELECT event_id, received_at FROM price_drop_inbox'</code>. If you add downstream actions, use the same event ID as their idempotency key and keep inbox IDs at least through the API's 24-hour delivery window.</p>
   <p>If delivery fails, check <code>attempts</code>, <code>lastHttpStatus</code> and <code>lastError</code> in the delivery log. When <a href="/contact">contacting support</a>, include the event ID and latest attempt status. Keep API keys and signing secrets private.</p>
