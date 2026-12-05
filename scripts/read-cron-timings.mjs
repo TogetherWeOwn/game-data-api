@@ -76,6 +76,7 @@ async function main() {
   const payloadSizes = [];
   const builds = new Set();
   const slots = new Set();
+  const mappingUsage = { samples: 0, d1_rows_read: 0, r2_heads: 0, r2_puts: 0 };
   for (const { source, timestamp } of events.events) {
     if (!Number.isFinite(timestamp)) throw new Error("Invalid cron log timestamp");
     if (timestamp < from || timestamp >= to) continue;
@@ -85,7 +86,7 @@ async function main() {
       throw new Error("Invalid cron summary");
     }
     const seen = new Set();
-    for (const { name, outcome, wall_ms } of source.jobs) {
+    for (const { name, outcome, wall_ms, d1_rows_read, r2_heads, r2_puts } of source.jobs) {
       if (typeof name !== "string" || seen.has(name) || !["fulfilled", "rejected"].includes(outcome) ||
           !duration(wall_ms) || wall_ms > source.wall_ms) {
         throw new Error("Invalid cron job timing");
@@ -95,6 +96,15 @@ async function main() {
       job.walls.push(wall_ms);
       if (outcome === "rejected") job.rejected++;
       jobs.set(name, job);
+      if (name === "mapping_status" && d1_rows_read !== undefined) {
+        if (outcome !== "fulfilled" || ![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
+          throw new Error("Invalid mapping status resource counts");
+        }
+        mappingUsage.samples++;
+        mappingUsage.d1_rows_read += d1_rows_read;
+        mappingUsage.r2_heads += r2_heads;
+        mappingUsage.r2_puts += r2_puts;
+      }
     }
     handlerWalls.push(source.wall_ms);
     payloadSizes.push(Buffer.byteLength(JSON.stringify(source)));
@@ -122,6 +132,7 @@ async function main() {
     invocation_wall_ms: { requests, p50: invocation ? wallTimeP50 / 1_000 : null, p95: invocation ? wallTimeP95 / 1_000 : null },
     handler_wall_ms: stats(handlerWalls),
     jobs: rankedJobs,
+    mapping_status_usage: mappingUsage.samples > 0 ? mappingUsage : null,
     slowest_observed_job_by_wall_p95: rankedJobs[0]?.name ?? null,
     logging_overhead: {
       events: payloadSizes.length,

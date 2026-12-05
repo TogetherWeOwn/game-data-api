@@ -22,6 +22,24 @@ what was measured, what changed (with before and after numbers) and the next can
   by database. Pin join order (`CROSS JOIN`, `INDEXED BY`) where it matters and assert the plan in
   a test.
 
+## Catalog mapping batch (10X-MAPPING-BATCH)
+
+`npx vitest run test/batch-mappings.test.ts --reporter=verbose` compares 100 sequential keyed
+single-ID requests with one keyed batch for the same 100 store IDs. The local Worker and D1
+fixture covers 30 canonical games with three store IDs each, including merged aliases, and
+10 misses. Authentication is warm and the single-ID catalog responses are uncached.
+
+| Local run | HTTP requests and metered units | Catalog D1 statements | D1 rows read | Elapsed |
+|---|---:|---:|---:|---:|
+| Single-ID lookups | 100 | 100 | 1,434 | 367 ms |
+| Batch | 1 | 1 | 788 | 5 ms |
+
+Elapsed time covers routing and response parsing in the local Worker harness, using the same D1
+read session setup on both paths. The batch binds
+one JSON value and drives primary-key seeks from at most 100 unique submitted IDs. It groups
+hits by canonical game and uses the existing indexes for merged aliases and their mapping
+rows. Work grows with the submitted IDs and the mappings attached to their games.
+
 ## Global popularity refresh writes
 
 Migration 0031 is additive. The new Worker reads the existing per-row timestamps at cutover.
@@ -68,6 +86,20 @@ its jobs settle can appear in Analytics without a matching summary.
 Logging overhead is one event per completed cron and zero additional Worker requests or writes.
 The readout measures UTF-8 bytes of the structured application payload, before Cloudflare metadata
 and storage accounting. Use the payload total for the day and the event count in the next cost pass.
+
+### Mapping status coverage
+
+The hourly mapping job reads up to 8,000 regional prices per D1 keyset page. It counts a
+product once if any region has a price and publishes a complete R2 snapshot after all pages
+and review counts succeed. The snapshot keeps its existing conditional-write and tick checks.
+
+For the rollout, record the first complete, single-build production UTC day with 24 fulfilled
+mapping jobs. Use the mapping job's wall p95 and the readout's `mapping_status_usage` totals
+for D1 rows and R2 HEAD and PUT attempts. Require 24 usage samples for the comparison and
+verify that the snapshot advances during rollout. For the pre-change baseline, sum D1 Query
+Analytics for the boundary lookup, coverage range query and review count over comparable
+slots. A successful legacy publication
+without a race used one HEAD and one PUT. Record legacy R2 counts as derived from that path.
 
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 

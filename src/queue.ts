@@ -15,6 +15,7 @@ import {
   type CanaryState, type EntryFetcher, type ListingOutcome,
 } from "./prices/listing";
 import { defaultFetcher, refreshBucket, type Fetcher } from "./prices/refresh";
+import { dispatchPsnDetails, PSN_DETAIL_DISPATCH } from "./prices/psn-dispatch";
 import { seedSteamTopList } from "./prices/seed";
 import type {
   PriceArchiveMessage,
@@ -133,6 +134,7 @@ const HANDLERS: Record<string, Handler> = {
   },
   "price.listing": async (body: PriceListingMessage, env, deps) => sweepEntry(body, env, deps),
   "price.detail": async (body: PriceDetailMessage, env, deps) => sweepEntry(body, env, deps),
+  [PSN_DETAIL_DISPATCH]: (_body, env, deps) => dispatchPsnDetails(env, deps.now()),
   "price.canary": async (body: PriceCanaryMessage, env, deps) =>
     runCanary(env, directAdapter(body.store), body, deps.fetchEntry ?? defaultEntryFetcher, deps.now),
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),
