@@ -1,0 +1,247 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { DAY_MS, HOUR_MS } from "../src/prices/engine";
+import { dueListingWork, refreshListingEntry, releaseLeases } from "../src/prices/listing";
+import {
+  baselineShare, MIN_BASELINE_SAMPLES, observeSaleWindows, isHalfHourSample,
+} from "../src/prices/observed-sale";
+import worker from "../src/index";
+import { priceHealth } from "../src/prices/overview";
+import type { PlanEntry, PriceListingMessage, StoreAdapter } from "../src/prices/types";
+import { dreamgameAdapter } from "../src/stores/dreamgame/adapter";
+import { nuuvemAdapter } from "../src/stores/nuuvem/adapter";
+import { NUUVEM_REGIONS, sellersEntry } from "../src/stores/nuuvem/plan";
+import games from "./fixtures/dreamgame/games_p2.html?raw";
+import promo from "./fixtures/nuuvem/br_promo_p1.html?raw";
+
+// Replays of recorded store pages through the real listing write path on local D1.
+// Nuuvem (direct): the 20 best-seller cards of a live promo page (2026-12-02), all on sale.
+// Dreamgame (home line): games page 2 from the home line (2026-12-03), 24 products, none on sale.
+
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  await env.DB.batch(["store_discount_sample", "store_observed_sale", "price_current", "game_price_snapshot", "price_check", "store_canary", "job_lease"]
+    .map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+});
+
+const promoCards = promo.match(/<article[\s\S]*<\/article>/)![0]
+  .replace(/&quot;e&quot;:&quot;[^&]*&quot;/g, "&quot;e&quot;:&quot;2027-06-30T23:59:59.000-03:00&quot;");
+/** The promo cards with the first `onSale` still discounted and the rest back at their base price. */
+function nuuvemPage(onSale: number): string {
+  let index = 0;
+  const cards = promoCards.replace(/data-price="([^"]*)" data-base-price="([^"]*)"/g, (whole, _price, base: string) =>
+    index++ < onSale ? whole : `data-price="${base}" data-base-price="${base}"`);
+  return `<section id="home-products-best-sellers">${cards}</section>`;
+}
+
+/** Games page 2 with its first `onSale` products 40% off. */
+function dreamgamePage(onSale: number): string {
+  let index = 0;
+  return games.replace(
+    /"OldPrice": null, "OldPriceValue": 0\.0, "CatalogPrice": null, "Price": "\$([\d.]+)", "PriceValue": ([\d.]+)/g,
+    (whole, shown: string, value: string) => {
+      if (index++ >= onSale) return whole;
+      const final = (Math.round(Number(value) * 60) / 100).toFixed(2);
+      return `"OldPrice": "$${shown}", "OldPriceValue": ${value}, "CatalogPrice": null, "Price": "$${final}", "PriceValue": ${final}`;
+    });
+}
+
+interface Replay {
+  adapter: StoreAdapter;
+  entry: PlanEntry;
+  page: (onSale: number) => string;
+  /** Products on sale outside the store-wide sale. */
+  usual: number;
+  storeWide: number;
+}
+
+const replays: Record<"direct" | "home_line", Replay> = {
+  direct: { adapter: nuuvemAdapter, entry: sellersEntry(NUUVEM_REGIONS[0]), page: nuuvemPage, usual: 4, storeWide: 20 },
+  home_line: {
+    adapter: dreamgameAdapter,
+    entry: { key: "dreamgame:us:full:p2", url: "https://www.dreamgame.com/en/games?orderby=5&pagenumber=2" },
+    page: dreamgamePage,
+    usual: 3,
+    storeWide: 20,
+  },
+};
+
+async function sweep({ adapter, entry, page }: Replay, onSale: number, at: number) {
+  const message: PriceListingMessage = {
+    kind: "price.listing", store: adapter.store, region: adapter.regions[0].code, entry, sweep: "full", sweepAt: at, first: false,
+  };
+  const outcome = await refreshListingEntry(env, adapter, message, async () => new Response(page(onSale)), () => at);
+  expect(outcome.result).not.toBe("failed");
+}
+
+async function canaryEveryHours(adapter: StoreAdapter, at: number): Promise<number | null> {
+  const work = await dueListingWork(env, adapter, at, { canaryOnly: true });
+  await releaseLeases(env.DB, work.leases);
+  const lease = work.leases.find((key) => key.startsWith(`canary:${adapter.store}:`));
+  return lease === undefined ? null : Number(lease.split(":")[2]) / HOUR_MS;
+}
+
+const openGate = (store: string, at: number) => env.DB.prepare(
+  "INSERT INTO store_canary (store, last_run_at, last_pass_at, streak_started_at, enabled_at) VALUES (?1, ?2, ?2, ?2, ?2)",
+).bind(store, at).run();
+
+/** Monday 2026-12-07 00:07 UTC: the hourly cron's minute. */
+const T0 = Date.UTC(2026, 11, 7, 0, 7);
+
+/** Four days of samples every 6 h at the usual discount share. */
+async function warmBaseline(replay: Replay) {
+  await sweep(replay, replay.usual, T0 - HOUR_MS);
+  for (let i = 0; i < 16; i += 1) {
+    expect(await observeSaleWindows(env.DB, T0 + i * 6 * HOUR_MS)).toMatchObject({ opened: [], closed: [] });
+  }
+  return T0 + 4 * DAY_MS;
+}
+
+describe.each(Object.entries(replays))("observed sale window (%s store)", (_kind, replay) => {
+  const { adapter } = replay;
+
+  it("opens on a persistent store-wide rise, runs the canary hourly and closes when the share falls back", async () => {
+    await openGate(adapter.store, T0 - DAY_MS);
+    const t = await warmBaseline(replay);
+    expect(await canaryEveryHours(adapter, t)).toBe(6);
+
+    // A false-positive spike: one sweep reads the whole page discounted, the next one does not.
+    await sweep(replay, replay.storeWide, t - 10 * 60_000);
+    expect(await observeSaleWindows(env.DB, t)).toMatchObject({ opened: [], closed: [] });
+    await sweep(replay, replay.usual, t + 10 * 60_000);
+    expect(await observeSaleWindows(env.DB, t + 28 * 60_000)).toMatchObject({ opened: [], closed: [] });
+
+    // A partial refresh: two more products on sale stay under the threshold.
+    await sweep(replay, replay.usual + 2, t + HOUR_MS);
+    expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [] });
+    expect(await observeSaleWindows(env.DB, t + HOUR_MS + 35 * 60_000)).toMatchObject({ opened: [] });
+
+    // The store-wide sale starts at 18:00 and the sweep after it reads it. The 19:07 hourly sample
+    // sees the rise and the 19:35 half-hour sample confirms it, so health shows it before 20:00.
+    const opening = t + 18 * HOUR_MS;
+    const opened = opening + HOUR_MS + 35 * 60_000;
+    await sweep(replay, replay.storeWide, opening + 20 * 60_000);
+    expect(await observeSaleWindows(env.DB, opening + 35 * 60_000, { confirmOnly: true })).toMatchObject({ sampled: 0 });
+    expect(await observeSaleWindows(env.DB, opening + HOUR_MS + 7 * 60_000)).toMatchObject({ sampled: 1, opened: [] });
+    expect(await observeSaleWindows(env.DB, opened, { confirmOnly: true })).toMatchObject({ opened: [adapter.store] });
+    // A retried cron at the same time changes nothing.
+    expect(await observeSaleWindows(env.DB, opened)).toMatchObject({ sampled: 0, opened: [] });
+    expect(await canaryEveryHours(adapter, opened + 60_000)).toBe(1);
+    const during = (await priceHealth(env, opening + 2 * HOUR_MS - 60_000))[adapter.store].canary;
+    expect(during).toMatchObject({
+      cadence_hours: 1,
+      observed_sale_window: {
+        source: "observed_discount_share",
+        state: "open",
+        opened_at: new Date(opened).toISOString(),
+        closed_at: null,
+      },
+      sale_window: null,
+    });
+    expect(during?.observed_sale_window?.baseline_share).toBeLessThan(0.25);
+    expect(during?.observed_sale_window?.opened_share).toBeGreaterThan(0.75);
+
+    // Days into the sale the window stays open and its samples stay out of the baseline.
+    expect(await observeSaleWindows(env.DB, opening + 5 * DAY_MS)).toMatchObject({ opened: [], closed: [] });
+
+    // The sale ends; the next sweep reads the usual prices and the next sample closes the window.
+    const closing = opening + 7 * DAY_MS;
+    await sweep(replay, replay.usual, closing + 20 * 60_000);
+    expect(await observeSaleWindows(env.DB, closing + 35 * 60_000)).toMatchObject({ closed: [adapter.store] });
+    expect(await canaryEveryHours(adapter, closing + HOUR_MS)).toBe(6);
+    expect((await priceHealth(env, closing + HOUR_MS))[adapter.store].canary).toMatchObject({
+      cadence_hours: 6,
+      observed_sale_window: { state: "closed", closed_at: new Date(closing + 35 * 60_000).toISOString() },
+    });
+  });
+
+  it("does not open for a new store without a baseline", async () => {
+    await openGate(adapter.store, T0);
+    await sweep(replay, replay.storeWide, T0 - HOUR_MS);
+    for (let i = 0; i < 8; i += 1) {
+      expect(await observeSaleWindows(env.DB, T0 + i * 30 * 60_000)).toMatchObject({ sampled: 1, opened: [] });
+    }
+  });
+});
+
+describe("observed sale window with a closed gate or a Steam event", () => {
+  it("keeps the closed gate's hourly canary and opens from the data alone", async () => {
+    const replay = replays.home_line;
+    const t = await warmBaseline(replay);
+    expect(await canaryEveryHours(replay.adapter, t)).toBe(1);
+    await sweep(replay, replay.storeWide, t + 10 * 60_000);
+    await observeSaleWindows(env.DB, t + 35 * 60_000);
+    expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({ opened: ["dreamgame"] });
+    expect(await canaryEveryHours(replay.adapter, t + HOUR_MS + 8 * 60_000)).toBe(1);
+    // The gate check comes first: sweeps stay off until the canary passes again.
+    const work = await dueListingWork(env, replay.adapter, t + HOUR_MS + 8 * 60_000);
+    await releaseLeases(env.DB, work.leases);
+    expect(work.pages).toEqual([]);
+  });
+
+  it("shows both Steam windows by source and stays hourly while either is open", async () => {
+    const opens = Date.parse("2026-12-17T18:00:00Z");
+    await openGate("steam", opens - DAY_MS);
+    await env.DB.prepare(`INSERT INTO store_observed_sale (store, opened_at, baseline_share, opened_share)
+      VALUES ('steam', ?1, 0.1, 0.6)`).bind(opens + HOUR_MS).run();
+    const health = await priceHealth(env, opens + 2 * HOUR_MS);
+    expect(health.steam.canary).toMatchObject({
+      cadence_hours: 1,
+      observed_sale_window: { source: "observed_discount_share", state: "open", baseline_share: 0.1 },
+      sale_window: { source: "steamworks_calendar", starts_at: "2026-12-17T18:00:00.000Z" },
+    });
+    await env.DB.prepare("UPDATE store_observed_sale SET closed_at = ?1, closed_share = 0.1").bind(opens + DAY_MS).run();
+    const steam = (await import("../src/prices/steam")).steamAdapter;
+    expect(await canaryEveryHours(steam, opens + 2 * DAY_MS)).toBe(1);
+    // The calendar is untouched: price_sale_event stays Steamworks-only.
+    const { results } = await env.DB.prepare("SELECT DISTINCT store FROM price_sale_event").all<{ store: string }>();
+    expect(results.map(({ store }) => store)).toEqual(["steam"]);
+  });
+});
+
+describe("observed sale cron", () => {
+  it("confirms elevated stores from the five-minute cron at minute 35 only", async () => {
+    await sweep(replays.direct, replays.direct.usual, T0);
+    await sweep(replays.home_line, replays.home_line.usual, T0);
+    const run = (scheduledTime: number) =>
+      worker.scheduled({ cron: "*/5 * * * *", scheduledTime, noRetry() {} } as ScheduledController, env);
+    const samples = async () => (await env.DB.prepare("SELECT store, sampled_at FROM store_discount_sample ORDER BY sampled_at, store").all()).results;
+    // Nothing is pending: the half-hour sample reads no prices.
+    await run(T0 + 28 * 60_000);
+    expect(await samples()).toEqual([]);
+    await observeSaleWindows(env.DB, T0 + HOUR_MS);
+    await env.DB.prepare("UPDATE store_discount_sample SET elevated = 1 WHERE store = 'nuuvem'").run();
+    await run(T0 + HOUR_MS + 23 * 60_000);
+    await run(T0 + HOUR_MS + 28 * 60_000);
+    expect(await samples()).toEqual([
+      { store: "dreamgame", sampled_at: T0 + HOUR_MS },
+      { store: "nuuvem", sampled_at: T0 + HOUR_MS },
+      { store: "nuuvem", sampled_at: T0 + HOUR_MS + 28 * 60_000 },
+    ]);
+  });
+});
+
+describe("observed sale baseline", () => {
+  const sample = (at: number, discounted: number, inWindow = 0) =>
+    ({ store: "x", sampled_at: at, priced: 100, discounted, elevated: 0, in_window: inWindow });
+
+  it("needs enough samples over three days and ignores samples taken in a window", () => {
+    const now = 10 * DAY_MS;
+    const spread = Array.from({ length: MIN_BASELINE_SAMPLES }, (_, i) => sample(now - 4 * DAY_MS + i * 6 * HOUR_MS, 10));
+    expect(baselineShare(spread, now)).toBe(0.1);
+    expect(baselineShare(spread.slice(1), now)).toBeNull();
+    const recent = Array.from({ length: 40 }, (_, i) => sample(now - (i + 1) * HOUR_MS, 10));
+    expect(baselineShare(recent, now)).toBeNull();
+    expect(baselineShare([...spread, ...spread.map((s) => ({ ...s, sampled_at: s.sampled_at + 1, discounted: 90, in_window: 1 }))], now)).toBe(0.1);
+  });
+
+  it("adds the half-hour sample at minute 35 of the five-minute cron", () => {
+    expect(isHalfHourSample(Date.UTC(2026, 11, 17, 18, 35))).toBe(true);
+    expect(isHalfHourSample(Date.UTC(2026, 11, 17, 18, 30))).toBe(false);
+    expect(isHalfHourSample(Date.UTC(2026, 11, 17, 18, 5))).toBe(false);
+  });
+});

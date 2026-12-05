@@ -151,6 +151,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
   const [summary] = summaries;
   expect(summary).toMatchObject({ scheduled_time: scheduledTime, build: env.BUILD_COMMIT });
   expect(summary.jobs.map(({ name, outcome }: { name: string; outcome: string }) => [name, outcome])).toEqual([
+    ["sale_windows", "fulfilled"],
     ["prices", "fulfilled"],
     ["price_freshness", "fulfilled"],
     ["price_alerts", "fulfilled"],
@@ -176,6 +177,9 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
   });
   expect(summary.jobs.find(({ name }: { name: string }) => name === "mapping_status")).toMatchObject({
     d1_rows_read: expect.any(Number), r2_heads: 1, r2_puts: 1,
+  });
+  expect(summary.jobs.find(({ name }: { name: string }) => name === "sale_windows")).toMatchObject({
+    sampled: 0, opened: [], closed: [], d1_rows_read: expect.any(Number), d1_rows_written: 0,
   });
   expect(JSON.stringify(summary)).not.toContain("prune failed");
 });
