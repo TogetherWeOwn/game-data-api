@@ -621,7 +621,10 @@ describe("signup pages", () => {
 // Run the served script with a small DOM stand-in. Each instance has its own document
 // and session storage, and its fetch is routed through the real Worker for the signup test.
 function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit) => Promise<Response>,
-  { key, hasOpener = false, issuedKey }: { key?: string; hasOpener?: boolean; issuedKey?: string } = {}) {
+  { key, hasOpener = false, issuedKey, search = "", checkoutPlan, onDelay }: {
+    key?: string; hasOpener?: boolean; issuedKey?: string; search?: string; checkoutPlan?: string;
+    onDelay?: (delay: number) => void;
+  } = {}) {
   class Element {
     dataset: Record<string, string> = {};
     href = "";
@@ -642,7 +645,9 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
   };
   get("first-price").hidden = true;
   get("app").hidden = true;
+  get("checkout-return").hidden = true;
   const storage = new Map(key ? [["gda.key", key]] : []);
+  if (checkoutPlan) storage.set("gda.checkoutPlan", checkoutPlan);
   const sessionStorage = {
     getItem: (id: string) => storage.get(id) ?? null,
     setItem: (id: string, value: string) => storage.set(id, value),
@@ -654,10 +659,13 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
     querySelectorAll: () => [], createElement: () => new Element(),
   };
   const window = { opener: hasOpener ? {} : null };
-  const evaluate = runInThisContext("(document, window, sessionStorage, fetch, location, confirm) => {\n" + script + "\n}") as
+  const evaluate = runInThisContext("(document, window, sessionStorage, fetch, location, confirm, setTimeout) => {\n" + script + "\n}") as
     (doc: typeof document, win: typeof window, storage: typeof sessionStorage, fetch: typeof fetcher,
-      location: { search: string }, confirm: () => boolean) => void;
-  evaluate(document, window, sessionStorage, fetcher, { search: "" }, () => true);
+      location: { search: string }, confirm: () => boolean, timer: (callback: () => void, delay: number) => void) => void;
+  evaluate(document, window, sessionStorage, fetcher, { search }, () => true, (callback, delay) => {
+    onDelay?.(delay);
+    queueMicrotask(callback);
+  });
   return {
     get, storage, window,
     click: (id: string) => get(id).events.get("click")!(),
@@ -668,6 +676,87 @@ function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit
     },
   };
 }
+
+describe("dashboard Checkout return", () => {
+  const success = "?checkout=success";
+  const account = (plan: string) => Response.json({
+    account: { plan, status: "active", limits: {}, billing: { subscriptionActive: plan !== "free" } },
+  });
+  const details = (path: string) => {
+    if (path === "/v1/keys") return Response.json({ data: [] });
+    expect(path).toBe("/v1/usage");
+    return Response.json({ plan: "free", quota: { used: 1, limit: 1, remaining: 0 } });
+  };
+  const script = async () => (await call("/assets/dashboard.js")).text();
+
+  it.each([false, true])("confirms Starter from the account with the original key (delayed: %s)", async (delayed) => {
+    const settled = Promise.withResolvers<Response>();
+    const requests: string[] = [];
+    const delays: number[] = [];
+    const tab = dashboardTab(await script(), async (path, init) => {
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer original-key");
+      requests.push(path);
+      if (path !== "/v1/account") return details(path);
+      if (!delayed) return account("starter");
+      return delays.length < 2 ? account("free") : settled.promise;
+    }, { key: "original-key", search: success, checkoutPlan: "starter", onDelay: (delay) => delays.push(delay) });
+    expect(tab.get("checkout-status").textContent).toBe("Checking whether Starter is active…");
+    if (delayed) {
+      await expect.poll(() => delays).toEqual([2000, 4000]);
+      expect(tab.get("checkout-status").textContent).toBe("Starter is pending. Current plan: Free.");
+      settled.resolve(account("starter"));
+    }
+    await expect.poll(() => tab.get("checkout-status").textContent).toBe("Starter is active. Keep using your existing API key.");
+    expect(tab.get("account").children[5]).toMatchObject({ textContent: "Starter" });
+    expect(tab.get("checkout-check-again").hidden).toBe(true);
+    expect(requests.filter((path) => path === "/v1/account")).toHaveLength(delayed ? 3 : 1);
+    expect(tab.storage.has("gda.checkoutPlan")).toBe(false);
+  });
+
+  it.each(["other plan", "read failure"])("stops automatic checking and offers recovery after %s", async (scenario) => {
+    const delays: number[] = [];
+    const tab = dashboardTab(await script(), async (path) => {
+      if (path !== "/v1/account") return details(path);
+      return scenario === "other plan"
+        ? account("pro")
+        : Response.json({}, { status: 503, headers: { "X-Request-Id": "account-check" } });
+    }, { key: "original-key", search: success, checkoutPlan: "starter", onDelay: (delay) => delays.push(delay) });
+    await expect.poll(() => tab.get("checkout-check-again").hidden).toBe(false);
+    expect(delays).toEqual([2000, 4000, 8000, 16000]);
+    expect(tab.get("checkout-status").textContent).toBe(scenario === "other plan"
+      ? "Starter is pending. Current plan: Pro."
+      : "We couldn't check your plan. Please try again. (Request ID account-check)");
+    expect(tab.storage.get("gda.checkoutPlan")).toBe("starter");
+  });
+
+  it.each(["free", "starter"])("shows only the current %s plan on a direct success visit", async (plan) => {
+    const tab = dashboardTab(await script(), async (path) => path === "/v1/account" ? account(plan) : details(path), {
+      key: "original-key", search: success, onDelay: () => { throw new Error("Unexpected retry"); },
+    });
+    await expect.poll(() => tab.get("checkout-check-again").hidden).toBe(false);
+    expect(tab.get("checkout-status").textContent).toBe("Current plan: " + (plan === "free" ? "Free" : "Starter") + ".");
+  });
+
+  it("cancels the return check and clears the target on cancel", async () => {
+    const tab = dashboardTab(await script(), async (path) => path === "/v1/account" ? account("free") : details(path), {
+      key: "original-key", search: "?checkout=cancel", checkoutPlan: "starter",
+    });
+    await expect.poll(() => tab.get("status").textContent).toBe("You can resume Checkout or choose a different plan.");
+    expect(tab.get("checkout-return").hidden).toBe(true);
+    expect(tab.storage.has("gda.checkoutPlan")).toBe(false);
+  });
+
+  it("drops an account response after the key is forgotten", async () => {
+    const read = Promise.withResolvers<Response>();
+    const tab = dashboardTab(await script(), () => read.promise, { key: "original-key", search: success, checkoutPlan: "starter" });
+    tab.click("signout");
+    read.resolve(account("starter"));
+    await read.promise;
+    expect(tab.get("checkout-return").hidden).toBe(true);
+    expect(tab.get("checkout-status").textContent).toBe("");
+    expect(tab.storage.size).toBe(0);
+  });
+});
 
 describe("dashboard first price", () => {
   const pricePath = "/v1/prices/steam?region=us&limit=1";
@@ -750,6 +839,15 @@ describe("dashboard first price", () => {
         children: expect.arrayContaining([expect.objectContaining({ textContent: "Rotate" }), expect.objectContaining({ textContent: "Revoke" })]),
       })]),
     });
+
+    const returning = dashboardTab(await readScript(), async (path, init) => {
+      const response = await call(path, { headers: init?.headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.has("X-Quota-Remaining")).toBe(false);
+      return response;
+    }, { key: key.plaintext, search: "?checkout=success", checkoutPlan: "starter" });
+    await expect.poll(() => returning.get("checkout-check-again").hidden).toBe(false);
+    expect(returning.get("checkout-status").textContent).toBe("Starter is pending. Current plan: Free.");
   });
 
   it.each([false, true])("uses only the current tab key and drops old completions (network error: %s)", async (networkError) => {
