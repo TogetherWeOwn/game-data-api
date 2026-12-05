@@ -4,7 +4,7 @@ import { ALL_REGIONS } from "../offers/stores";
 import { adapterFor } from "../prices/engine";
 import { currencyExponent } from "../prices/money";
 import type { Route, RouteContext } from "../routes";
-import { alertEndpoint, newAlertSecret, verifyAlertEndpoint } from "./endpoint";
+import { alertEndpoint, newAlertSecret, verifyWebhookEndpoint } from "./endpoint";
 import { alertLimitSql, currentAlertKey, PRICE_ALERT_LIMITS } from "./limits";
 import { DAY_MS } from "./outbox";
 
@@ -137,7 +137,7 @@ async function verifyAlert({ env, principal, params }: RouteContext): Promise<Re
   if (!row) throw alertNotFound();
   if (row.verified_at !== null) return json({ data: alertView(row) });
   const endpoint = alertEndpoint(row.endpoint);
-  if (!endpoint || !await verifyAlertEndpoint(endpoint, id, row.challenge)) {
+  if (!endpoint || !await verifyWebhookEndpoint(endpoint, "gda-price-alerts", id, row.challenge)) {
     throw new HttpError(422, "price_alert_verification_failed", "The endpoint did not return the expected webhook challenge");
   }
   const now = Date.now();

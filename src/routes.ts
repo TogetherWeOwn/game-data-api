@@ -40,6 +40,8 @@ export type Route =
       auth: "key";
       /** Required plan entitlement for the whole route. */
       entitlement?: Entitlement;
+      /** Customer guidance when the route's entitlement is missing. */
+      entitlementDenial?: { message: string; help: string };
       /** Only for handlers whose D1 queries read catalog, price or rank data. */
       replicaRead?: true;
       /**
@@ -365,12 +367,18 @@ export class Router {
       colo,
     };
 
+    if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
+      const { message, help } = route.entitlementDenial ?? {
+        message: `This route needs the '${route.entitlement}' entitlement on your plan`,
+        help: "/docs#data",
+      };
+      meter(env.METERING, { ...event, outcome: "forbidden", status: 403, overheadMs: performance.now() - started, billable: false });
+      return errorResponse(403, "entitlement_required", message, {}, requestId, base.url.origin + help);
+    }
+
     let admission: AdmissionResult | undefined;
     let headers: Record<string, string> = {};
     try {
-      if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
-        throw new HttpError(403, "entitlement_required", `This route needs the '${route.entitlement}' entitlement on your plan`);
-      }
       if (route.quota !== false) {
         admission = await admissionFor(env).admit(
           {

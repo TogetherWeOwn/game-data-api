@@ -14,6 +14,7 @@ import {
   type EntryFetcher,
   runCanary,
 } from "../src/prices/listing";
+import { dispatchPsnDetails, PSN_DETAIL_DISPATCH, wakePsnDetails } from "../src/prices/psn-dispatch";
 import type { BatchAdapter, ListingAdapter, PriceDetailMessage, PriceListingMessage } from "../src/prices/types";
 import { isStoreSaleActive } from "../src/prices/sale-calendar";
 import { runScheduler } from "../src/prices/scheduler";
@@ -396,11 +397,11 @@ describe("dueListingMessages", () => {
   it("takes Steam from six-hour slots to hourly sale slots and back without pausing sweeps", async () => {
     const opens = Date.parse("2026-12-17T18:00:00Z");
     const closes = Date.parse("2027-01-04T18:00:00Z");
-    expect(isStoreSaleActive("steam", opens - 1)).toBe(false);
-    expect(isStoreSaleActive("steam", opens)).toBe(true);
-    expect(isStoreSaleActive("steam", closes - 1)).toBe(true);
-    expect(isStoreSaleActive("steam", closes)).toBe(false);
-    expect(isStoreSaleActive("gog", opens)).toBe(false);
+    expect(await isStoreSaleActive(env.DB, "steam", opens - 1)).toBe(false);
+    expect(await isStoreSaleActive(env.DB, "steam", opens)).toBe(true);
+    expect(await isStoreSaleActive(env.DB, "steam", closes - 1)).toBe(true);
+    expect(await isStoreSaleActive(env.DB, "steam", closes)).toBe(false);
+    expect(await isStoreSaleActive(env.DB, "gog", opens)).toBe(false);
 
     await env.DB.prepare(
       "INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?1, ?1, 6, 6, ?1)",
@@ -831,28 +832,62 @@ describe("round-3 follow-ups", () => {
   });
 });
 
-describe("PSN T0 round-2 follow-ups", () => {
-  it("spreads a large PSN detail fan-out while sending the next listing page immediately", async () => {
+describe("PSN detail follow-ups", () => {
+  it("persists two simultaneous PSN fan-outs and sends only one bounded detail batch per minute", async () => {
     const sent: MessageSendRequest<PriceListingMessage | PriceDetailMessage>[] = [];
-    const queue = { sendBatch: async (batch: typeof sent) => { sent.push(...batch); } };
+    const wake = vi.fn(async () => {});
+    const queue = { send: wake, sendBatch: async (batch: typeof sent) => { sent.push(...batch); } };
+    const runtime = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
     const psn = { ...fakeAdapter, store: "psn" };
     const next = { key: "fake:us:2", url: "https://store.test/list?page=2" };
     const offers = Array.from({ length: 101 }, (_, index) => priced(`product${index}`, 999));
     await refreshListingEntry(
-      { ...env, REFRESH_QUEUE: queue as unknown as Queue },
+      runtime,
       psn,
       { ...fakeMessage(), store: "psn" },
       status(200, JSON.stringify({ rejected: [], offers, next: [next] })),
       () => t0,
     );
+    const more = offers.map((offer) => ({ ...offer, productId: `${offer.productId}-other` }));
+    await refreshListingEntry(
+      runtime,
+      psn,
+      { ...fakeMessage(), store: "psn", entry: next },
+      status(200, JSON.stringify({ rejected: [], offers: more, next: [] })),
+      () => t0,
+    );
 
-    expect(sent[0].body).toMatchObject({ kind: "price.listing", entry: next });
-    expect(sent[0].delaySeconds).toBeUndefined();
-    const details = sent.slice(1);
-    expect(details).toHaveLength(101);
-    expect(details.every(({ body, delaySeconds }) =>
-      body.kind === "price.detail" && delaySeconds !== undefined && delaySeconds >= 900 && delaySeconds < 1200,
-    )).toBe(true);
+    expect(sent.map((item) => item.body)).toEqual([expect.objectContaining({ kind: "price.listing", entry: next })]);
+    expect(wake).toHaveBeenCalledWith({ kind: PSN_DETAIL_DISPATCH }, { delaySeconds: 60 });
+    const first = await Promise.all([dispatchPsnDetails(runtime, t0 + 60_000), dispatchPsnDetails(runtime, t0 + 60_000)]);
+    expect(first.map(({ sent }) => sent).sort((a, b) => a - b)).toEqual([0, 24]);
+    expect(await dispatchPsnDetails(runtime, t0 + 119_999)).toEqual({ sent: 0 });
+    for (let minute = 2; minute <= 10; minute += 1) {
+      expect((await dispatchPsnDetails(runtime, t0 + minute * 60_000)).sent).toBeLessThanOrEqual(24);
+    }
+    const details = sent.filter(({ body }) => body.kind === "price.detail");
+    expect(details).toHaveLength(202);
+    expect(new Set(details.map(({ body }) => body.entry.key)).size).toBe(202);
+    expect(await dispatchPsnDetails(runtime, t0 + 11 * 60_000)).toEqual({ sent: 0 });
+  });
+
+  it("retains deferred details after a send failure and restarts the dispatcher from cron", async () => {
+    const wake = vi.fn(async () => {});
+    const sendBatch = vi.fn<Queue["sendBatch"]>().mockRejectedValueOnce(new Error("queue down"));
+    const runtime = { ...env, REFRESH_QUEUE: { send: wake, sendBatch } as unknown as Queue };
+    await refreshListingEntry(
+      runtime,
+      { ...fakeAdapter, store: "psn" },
+      { ...fakeMessage(), store: "psn" },
+      status(200, JSON.stringify({ rejected: [], offers: [priced("a", 999)] })),
+      () => t0,
+    );
+    await expect(dispatchPsnDetails(runtime, t0 + 60_000)).rejects.toThrow("queue down");
+    wake.mockClear();
+    await wakePsnDetails(runtime, t0 + HOUR_MS);
+    expect(wake).toHaveBeenCalledWith({ kind: PSN_DETAIL_DISPATCH }, { delaySeconds: 60 });
+    expect(await dispatchPsnDetails(runtime, t0 + HOUR_MS + 60_000)).toEqual({ sent: 1, waitedMs: HOUR_MS + 60_000 });
+    expect(sendBatch.mock.calls[0]).toEqual(sendBatch.mock.calls[1]);
   });
 
   it("sends each changed product's detail read once, however often the page lists it", async () => {

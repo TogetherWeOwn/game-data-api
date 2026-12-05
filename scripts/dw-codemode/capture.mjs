@@ -96,29 +96,35 @@ async function snapshot() {
   console.log(`Captured staging at ${now.toISOString()}, commit ${health.commit}, ${Buffer.byteLength(serialized)} bytes`);
 }
 
-const billingSchema = `{
-  sum: __type(name: "AccountWorkersInvocationsByOwnerAndScriptGroupsSum") { fields { name description } }
+const billing = `query TrialBilling($account: String!, $start: Time!, $end: Time!, $script: String!) {
+  viewer { accounts(filter: { accountTag: $account }) {
+    trial: workersInvocationsAdaptive(limit: 30, filter: { scriptName: $script,
+      datetime_geq: $start, datetime_lt: $end }) {
+      dimensions { eventType httpResponseStatus status }
+      sum { requests cpuTimeUs startupCpuTimeUs }
+    }
+    account: workersInvocationsByOwnerAndScriptGroups(limit: 1, filter: {
+      datetime_geq: $start, datetime_lt: $end }) {
+      uniq { distinctDynamicWorkerCount }
+    }
+  } }
 }`;
 
-async function metrics(day) {
+async function metrics(day, from, until) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new Error("Specify a UTC metrics date");
-  const schema = await cloudflare("/graphql", analyticsToken, { query: billingSchema });
-  const fields = (schema.data?.sum?.fields ?? [])
-    .filter(({ name }) => /cpu|startup|^requests$/i.test(name) && /^[_A-Za-z][_0-9A-Za-z]*$/.test(name));
-  const cpu = fields.length ? `sum { ${fields.map(({ name }) => name).join(" ")} }` : "";
-  const groups = await analytics(`query DynamicWorkers($account: String!, $start: Date!, $end: Date!) {
-    viewer { accounts(filter: { accountTag: $account }) {
-      workersInvocationsByOwnerAndScriptGroups(limit: 10000, filter: { date_geq: $start, date_leq: $end }) {
-        dimensions { scriptName }
-        uniq { distinctDynamicWorkerCount }
-        ${cpu}
-      }
-    } }
-  }`, { start: day, end: day });
-  const rows = groups.workersInvocationsByOwnerAndScriptGroups
-    .filter(({ dimensions }) => dimensions.scriptName === "ts-gda-codemode");
-  console.log(JSON.stringify({ day, fields, rows }));
+  const midnight = new Date(`${day}T00:00:00Z`);
+  const next = new Date(+midnight + 86_400_000);
+  const start = new Date(from ?? midnight);
+  const end = new Date(until ?? next);
+  if (!(midnight <= start && start < end && end <= next)) {
+    throw new Error("Metrics window must be inside the specified UTC day");
+  }
+  const variables = { script: "ts-gda-codemode", start: start.toISOString(), end: end.toISOString() };
+  // The account billing dataset has time dimensions only. Its unique count can
+  // include Dynamic Workers owned by other scripts and cannot be scoped to the trial.
+  const result = await analytics(billing, variables);
+  console.log(JSON.stringify({ ...variables, ...result }, null, 2));
 }
 
-if (process.argv[2] === "metrics") await metrics(process.argv[3]);
+if (process.argv[2] === "metrics") await metrics(process.argv[3], process.argv[4], process.argv[5]);
 else await snapshot();

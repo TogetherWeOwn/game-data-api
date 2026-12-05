@@ -4,13 +4,15 @@ export const API_ERRORS = {
   invalid_json: [400, "Send a JSON object with Content-Type `application/json`."],
   invalid_request: [400, "Check the request body against the endpoint schema."],
   invalid_query: [400, "Check which query parameters can be used together."],
-  invalid_region: [400, "Choose a supported lowercase region code for this store."],
+  invalid_region: [400, "Choose a region supported by the endpoint."],
   region_required: [400, "Supply a lowercase region code."],
   invalid_limit: [400, "Choose a limit within the endpoint's documented range."],
   invalid_offset: [400, "Choose an offset within the endpoint's documented range."],
   invalid_after: [400, "Pass the listing's `next` value as `after`."],
   invalid_before: [400, "Pass the history response's `next` value as `before` in epoch milliseconds."],
-  invalid_cursor: [400, "Pass the deals response's `next` as `cursor` and keep the previous filters and sort."],
+  invalid_cursor: [400, "Pass the response's `next` as `cursor` and keep the previous filters and sort."],
+  invalid_platform: [400, "Choose a supported subscription platform, or omit platform for every platform."],
+  subscription_service_not_found: [404, "Use game-pass, ea-play, ubisoft-plus, ps-plus or apple-arcade."],
   invalid_game_id: [400, "Use the catalog UUID returned by an external-ID or slug lookup."],
   invalid_slug: [400, "Use the slug returned by a catalog lookup."],
   invalid_provider: [400, "Use a supported store provider from the endpoint's parameter list."],
@@ -18,7 +20,7 @@ export const API_ERRORS = {
   invalid_product_id: [400, "Use a product ID in the selected store's format."],
   invalid_view: [400, "Omit `view` to request the public response."],
   ids_required: [400, "Supply at least one product or catalog ID in `ids`."],
-  too_many_ids: [400, "Split the IDs into batches of at most 100 distinct IDs."],
+  too_many_ids: [400, "Split the IDs into batches of at most 100 IDs each."],
   too_many_offers: [400, "Split your game IDs into smaller batches."],
   invalid_store: [400, "Choose a store from the endpoint's supported stores."],
   invalid_currency: [400, "Use an uppercase ISO 4217 currency code such as `USD`."],
@@ -72,6 +74,7 @@ export const API_ERRORS = {
   temporarily_unavailable: [503, "Wait for `Retry-After` before trying again."],
   billing_unavailable: [503, "Try again later or check billing status at `GET /v1/health`."],
   export_unavailable: [503, "Try again later. Contact support with the request reference if the error persists."],
+  sale_calendar_unavailable: [503, "Try again later."],
   billing_busy: [503, "Wait briefly and try again."],
   analytics_unavailable: [503, "Omit `breakdown` to read your quota without the analytics report."],
   schema_unavailable: [503, "Check service health again later."],
@@ -83,3 +86,9 @@ export type ApiErrorCode = keyof typeof API_ERRORS;
 export function apiErrorDoc(code: string): string {
   return Object.hasOwn(API_ERRORS, code) ? `/docs#error-${code}` : "/docs#errors";
 }
+
+export const HISTORICAL_LOWS_UPGRADE_ANCHOR = "historical-lows-upgrade";
+export const HISTORICAL_LOWS_DENIAL = {
+  message: "Dedicated historical lows require Starter or higher. Upgrade your account, then retry with the same API key.",
+  help: `/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}`,
+};
