@@ -89,6 +89,32 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
   return { answer, problem: null };
 }
 
+/** Whether a plan entry's URL is a store search page (`/search`, any query). */
+export function isSearchUrl(url) {
+  try {
+    return new URL(url).pathname === "/search";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a Humble search page was captured before its results rendered: a product card whose
+ * pulsing placeholder comes before any product link (see isPlaceholderCard in
+ * src/stores/humble/parse.ts, which the unit tests keep in step). page-read returned 9 of 40 search
+ * pages like this in the 2026-12-05 01:46 sweep and the 18:47 canary read, all with status 200;
+ * the page's footer links must not pass for products. It is page-read's hiccup, not the store's
+ * answer, so the collector re-reads it after a pause like a cut-off document.
+ */
+export function humbleSearchLoading(body) {
+  return body.split('data-testid="product-card"').slice(1).some((block) => {
+    const pulse = block.indexOf("animate-pulse");
+    if (pulse === -1) return false;
+    const link = block.indexOf('data-testid="product-link"');
+    return link === -1 || pulse < link;
+  });
+}
+
 /**
  * An HTML document (doctype or <html> first, comments aside) that ends right after its </head>, nothing but a
  * closing </html> after it: a read cut off before the page's content.

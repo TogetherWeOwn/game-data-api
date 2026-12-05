@@ -5,9 +5,12 @@ import { parseSearchCards } from "../../src/stores/humble/parse";
 import { HUMBLE_REGIONS, entryKind, productEntry, searchEntry } from "../../src/stores/humble/plan";
 import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, MissingRelayBody, type PlanEntry } from "../../src/prices/types";
+// @ts-expect-error plain ESM module of the ops-server collector, no type declarations
+import { humbleSearchLoading, isSearchUrl } from "../../scripts/collector-lib.mjs";
 import ageGate from "../fixtures/humble/product_age_gate.html?raw";
 import fullPrice from "../fixtures/humble/product_full_price.html?raw";
 import sale from "../fixtures/humble/product_sale.html?raw";
+import loading from "../fixtures/humble/search_loading_p1.html?raw";
 import search from "../fixtures/humble/search_bestselling_p1.html?raw";
 import storeFront from "../fixtures/humble/store_front.html?raw";
 
@@ -250,5 +253,53 @@ describe("humble plan, classify and canary", () => {
       .toContain("search page 1: only 20 products");
     const late = await humbleCanary(pages(sale, () => sale), Date.parse("2026-12-04T00:00:00Z"));
     expect(late.failures).toContain("dragon-quest-vii-reimagined: sale ended 2026-12-03T18:00:00.000Z");
+  });
+});
+
+// search_loading_p1.html is the shape page-read returned for 9 of 40 search pages in the 2026-12-05
+// 01:46 sweep and for the 18:47 canary read (status 200, ~180 KB instead of ~535 KB): the results
+// had not rendered, so the page held six pulsing placeholder cards, no counter, and the footer's
+// popular-game links, which the parser took for "1 product".
+describe("humble search page captured before its results rendered", () => {
+  const placeholder = loading.match(/<div class="bg-card[^>]*data-testid="product-card">.*?<\/div><\/div><\/div>/s)![0];
+
+  it("counts placeholders, never the footer's links, as what the page holds", () => {
+    expect(parseSearchCards(loading)).toEqual({ slugs: [], cards: 0, placeholders: 6, results: null });
+    // The unchanged, fully rendered page.
+    expect(parseSearchCards(search)).toMatchObject({ cards: 50, placeholders: 0, results: 14636 });
+    expect(parseSearchCards(search).slugs).toHaveLength(50);
+  });
+
+  it("refuses to read a loading page as a short, empty or paging search page", () => {
+    expect(() => read(loading, "humble:us:full:bestselling:1")).toThrow(/still loading/);
+    expect(() => read(loading, "humble:us:full:newest:7")).toThrow(/still loading/);
+    // Half hydrated: real cards ahead of placeholders is still a page missing products.
+    const half = search.replace(/(<div data-testid="product-card">.*?<\/div>){30}/s, (cards) => cards + placeholder.repeat(3));
+    expect(() => read(half, "humble:us:full:bestselling:1")).toThrow(/still loading/);
+    // The rendered page keeps planning as before.
+    expect(read(search, "humble:us:full:bestselling:1").next).toHaveLength(69);
+  });
+
+  it("names the cause in the canary instead of reporting one product", async () => {
+    const at = Date.parse("2026-12-03T00:30:00Z");
+    const result = await humbleCanary(async (entry) => (entry.url.includes("/search?") ? loading : storeFront), at);
+    expect(result.failures).toContain("search page 1: still loading (6 placeholder cards)");
+    expect(result.failures.join(";")).not.toMatch(/only 1 products/);
+    // A rendered, thin page keeps its own message.
+    const thin = search.replace(/(<div data-testid="product-card">.*?<\/div>){30}/s, "");
+    expect((await humbleCanary(async (entry) => (entry.url.includes("/search?") ? thin : storeFront), at)).failures)
+      .toContain("search page 1: only 20 products");
+  });
+
+  it("is judged the same by the collector, which re-reads such a page instead of relaying it", () => {
+    const half = search.replace(/(<div data-testid="product-card">.*?<\/div>){30}/s, (cards) => cards + placeholder);
+    const thin = search.replace(/(<div data-testid="product-card">.*?<\/div>){30}/s, "");
+    for (const [body, loadingPage] of [[loading, true], [half, true], [search, false], [thin, false], ["<html></html>", false]] as const) {
+      expect(humbleSearchLoading(body)).toBe(loadingPage);
+      expect(parseSearchCards(body).placeholders > 0).toBe(loadingPage);
+    }
+    expect(isSearchUrl("https://www.humblebundle.com/search?sortBy=prd_products_sort_bestselling&page=1")).toBe(true);
+    expect(isSearchUrl("https://www.humblebundle.com/store/hades")).toBe(false);
+    expect(isSearchUrl("not a url")).toBe(false);
   });
 });

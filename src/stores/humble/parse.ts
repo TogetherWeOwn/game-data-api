@@ -114,20 +114,41 @@ export function parseEmbeddedPrices(html: string, region: Region): ParseResult {
 const PAGE_SIZES = [25, 50] as const;
 
 /**
- * The product slugs a rendered search page links to, in page order, how many cards it rendered,
- * and its result counter. A card whose link is not a plain slug is skipped (not rejected: a
- * search page carries no offers, so one rejection would read as a failed parse).
+ * A card that is still a loading placeholder: its pulsing block comes before any product link.
+ * page-read can capture a search page before the results hydrate (2026-12-05: 9 of 40 pages of
+ * the 01:46 sweep, and the 18:47 canary read): five or six such cards and the footer's own
+ * `/store/` links, which sit after the last card and must never count as products.
+ * scripts/collector-lib.mjs (`humbleSearchLoading`) applies the same rule; test/stores/humble.test.ts
+ * checks that the two agree.
  */
-export function parseSearchCards(html: string): { slugs: string[]; cards: number; results: number | null } {
+function isPlaceholderCard(block: string): boolean {
+  const pulse = block.indexOf("animate-pulse");
+  if (pulse === -1) return false;
+  const link = block.indexOf('data-testid="product-link"');
+  return link === -1 || pulse < link;
+}
+
+/**
+ * The product slugs a rendered search page links to, in page order, how many cards it rendered,
+ * how many were still loading placeholders, and its result counter. A card whose link is not a
+ * plain slug is skipped (not rejected: a search page carries no offers, so one rejection would
+ * read as a failed parse).
+ */
+export function parseSearchCards(html: string): { slugs: string[]; cards: number; placeholders: number; results: number | null } {
   const slugs: string[] = [];
   const blocks = html.split('data-testid="product-card"').slice(1);
+  let placeholders = 0;
   for (const block of blocks) {
+    if (isPlaceholderCard(block)) {
+      placeholders += 1;
+      continue;
+    }
     const slug = /href="\/store\/([^"?#]+)"/.exec(block)?.[1];
     if (slug !== undefined && HUMBLE_PRODUCT_ID.test(slug) && !slugs.includes(slug)) slugs.push(slug);
   }
   // "50 of 14636 products viewed" (the page's own counter; "1000 results" elsewhere is UI copy).
   const results = /\b\d[\d,]* of (\d[\d,]*) products viewed\b/.exec(html)?.[1];
-  return { slugs, cards: blocks.length, results: results === undefined ? null : Number(results.replace(/,/g, "")) };
+  return { slugs, cards: blocks.length - placeholders, placeholders, results: results === undefined ? null : Number(results.replace(/,/g, "")) };
 }
 
 /**
@@ -138,7 +159,10 @@ export function parseSearchCards(html: string): { slugs: string[]; cards: number
  * when it rendered), at the page size it rendered.
  */
 export function parseSearchPage(html: string, region: Region, sort: HumbleSort, page: number): ListingParse {
-  const { slugs, cards, results } = parseSearchCards(html);
+  const { slugs, cards, placeholders, results } = parseSearchCards(html);
+  // A page captured before its results rendered discovers nothing and would plan the wrong number
+  // of pages: never read it as a short or empty page.
+  if (placeholders > 0) throw new Error("humble search page still loading");
   if (cards === 0 && results === null) throw new Error("humble search page without cards or counter");
   const next = slugs.map((slug) => productEntry(region, slug));
   if (page === 1 && cards > 0) {
