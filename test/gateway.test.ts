@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../src/http";
 import worker, { router } from "../src/index";
 import { formatKey, issueKey, parseKey } from "../src/keys";
-import type { AccountLimiter } from "../src/limiter";
+import { LEASE_TTL_MS, type AccountLimiter } from "../src/limiter";
 import { openApiDocument } from "../src/openapi";
 import { denyError } from "../src/routes";
 import { admin, BASE, call, createAccount, migrate } from "./helpers";
@@ -737,6 +737,45 @@ describe("hot path", () => {
     expect(p95).toBeLessThan(2);
   });
 
+  it("meters response time, not the lease return that keeps the invocation open for 10 s", async () => {
+    const account = await createAccount({ requestsPerMinute: 100_000, monthlyQuota: 1_000_000 });
+    const probe = instrumentedEnv();
+    const deferred: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (work: Promise<unknown>) => void deferred.push(work), passThroughOnException() {} } as unknown as ExecutionContext;
+    // Record the lease return's sleep instead of running it, so the deferred work stays open like waitUntil work in production.
+    const realSetTimeout = globalThis.setTimeout;
+    const sleeps: number[] = [];
+    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((handler: TimerHandler, ms?: number) => {
+      if ((ms ?? 0) < 1_000) return realSetTimeout(handler, ms);
+      sleeps.push(ms ?? 0);
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    try {
+      const response = await worker.fetch(new Request(`${BASE}${DATA_PATH}`, { headers: { Authorization: `Bearer ${account.key}` } }), probe.env, ctx);
+      expect(response.status).toBe(200);
+      // Cause: the invocation, and so $workers.wallTimeMs, lasts until the lease expires.
+      expect(deferred.length).toBeGreaterThan(0);
+      // The sleep is what remains of the lease. A loaded runner can spend seconds of it before the response, so bound it only by the TTL.
+      expect(sleeps).toHaveLength(1);
+      expect(sleeps[0]).toBeGreaterThan(0);
+      expect(sleeps[0]).toBeLessThanOrEqual(LEASE_TTL_MS);
+      const state = await Promise.race([
+        Promise.allSettled(deferred).then(() => "settled"),
+        new Promise((resolve) => realSetTimeout(() => resolve("open"), 50)),
+      ]);
+      expect(state).toBe("open");
+    } finally {
+      timer.mockRestore();
+    }
+    // Fix: the point was written with the response while the lease return was still open, and its
+    // duration stays below the 10 s lease the invocation waits for.
+    expect(probe.points).toHaveLength(1);
+    const [point] = probe.points;
+    expect(point.blobs?.[3]).toBe("ok");
+    expect(point.doubles?.[4]).toBeGreaterThan(0);
+    expect(point.doubles?.[4]).toBeLessThan(LEASE_TTL_MS);
+  });
+
   it("writes one metering point per authenticated request, with the documented layout", async () => {
     const account = await createAccount({ requestsPerMinute: 2 });
     const probe = instrumentedEnv();
@@ -753,6 +792,12 @@ describe("hot path", () => {
     expect(ok.doubles?.[0]).toBe(1);
     expect(ok.doubles?.[1]).toBe(200);
     expect(ok.doubles?.[3]).toBe(1);
+    // Request duration (ms) follows gateway overhead and is never below it. Zero is reserved for older rows.
+    for (const point of [ok, limited, usage]) {
+      expect(point.doubles).toHaveLength(5);
+      expect(point.doubles?.[4]).toBeGreaterThan(0);
+      expect(point.doubles?.[4]).toBeGreaterThanOrEqual(point.doubles?.[2] ?? Infinity);
+    }
     expect(limited.blobs?.[3]).toBe("rate_limited");
     expect(limited.doubles?.slice(0, 2)).toEqual([1, 429]);
     expect(limited.doubles?.[3]).toBe(0);

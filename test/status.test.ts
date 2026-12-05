@@ -10,6 +10,14 @@ import { call, migrate } from "./helpers";
 const statusEnv = () => ({
   ...env, CF_ACCOUNT_ID: "analytics-account", CF_STATUS_LOGS_TOKEN: "test-token", METERING_DATASET: "game_data_api_staging_metering",
 });
+const analyticsEnv = () => ({ ...statusEnv(), CF_ANALYTICS_TOKEN: "analytics-token" });
+const ANALYTICS_URL = "https://api.cloudflare.com/client/v4/accounts/analytics-account/analytics_engine/sql";
+const isAnalytics = (url: RequestInfo | URL) => String(url).includes("/analytics_engine/sql");
+const braces = (pattern: string) => pattern.replace(/:(\w+)/g, "{$1}");
+const keyedOperations = () => {
+  const keyed = new Set(routes.filter((route) => route.auth === "key").map((route) => `${route.method} ${braces(route.pattern)}`));
+  return statusOperations(statusEnv()).filter(({ method, path }) => keyed.has(`${method} ${path}`));
+};
 
 function emptyAggregates(init?: RequestInit) {
   const { calculations, groupBys } = JSON.parse(String(init?.body)).parameters;
@@ -113,13 +121,22 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
     env.DB.prepare("INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?, ?, ?, 6, 6, ?)").bind(now, now, now, now),
   ]);
   await snapshotPriceFreshness(env, now);
-  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+  const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (isAnalytics(url)) {
+      expect(url).toBe(ANALYTICS_URL);
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer analytics-token");
+      return Response.json({ data: [
+        { method: "GET", route: "/v1/games/:id", requests: "40", durationP95Ms: "87.5" },
+        { method: "GET", route: "/v1/prices/:store", requests: "12", durationP95Ms: 410 },
+        { method: "POST", route: "/v1/not-a-status-route", requests: "3", durationP95Ms: 9_999 },
+      ] });
+    }
     const request = JSON.parse(String(init?.body));
     const { filters, calculations, groupBys } = request.parameters;
     expect(request.dry).toBe(true);
     expect(request.view).toBe("calculations");
     expect(filters).toContainEqual({ key: "$metadata.service", operation: "eq", value: "game-data-api-staging", type: "string" });
-    if (calculations.length === 1) {
+    if (calculations.length === 1 && !filters.some((filter: { operation: string }) => filter.operation === "gte")) {
       for (const value of ["canceled", "responseStreamDisconnected"]) {
         expect(filters).toContainEqual({ key: "$workers.outcome", operation: "neq", value, type: "string" });
       }
@@ -142,20 +159,26 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
       alias, aggregates: [{ value: alias === "latency" && count > 0 ? 123 : count, count }],
     })) } });
   });
-  await refreshEndpointStatus(statusEnv(), now, routes, fetcher);
+  await refreshEndpointStatus(analyticsEnv(), now, routes, fetcher);
   const result = await call("/v1/status");
   expect(result.status).toBe(200);
   expect(result.headers.get("Cache-Control")).toBe("no-store");
   const body = await result.json();
-  const queries = fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
   const operationCount = statusOperations(statusEnv()).length;
-  expect(queries.filter(({ parameters }) => parameters.calculations.length === 2)).toHaveLength(operationCount);
+  const queries = fetcher.mock.calls.filter(([url]) => !isAnalytics(url)).map(([, init]) => JSON.parse(String(init?.body)));
+  // Wall time is read only for routes that defer no lease return. Keyed routes read the metering dataset once.
+  expect(queries.filter(({ parameters }) => parameters.calculations.length === 2)).toHaveLength(operationCount - keyedOperations().length);
   expect(queries.filter(({ parameters }) => parameters.groupBys)).toHaveLength(2);
-  expect(queries.length).toBeLessThan(2 * operationCount);
+  expect(fetcher.mock.calls.filter(([url]) => isAnalytics(url))).toHaveLength(1);
+  expect(fetcher.mock.calls.length).toBeLessThan(2 * operationCount);
   expect(body).toMatchObject({
     endpoints: expect.arrayContaining([
       { method: "GET", path: "/v1/health", uptime_pct: 95, p95_latency_ms: 123 },
       { method: "GET", path: "/v1/plans", uptime_pct: null, p95_latency_ms: null },
+      { method: "GET", path: "/v1/games/{id}", uptime_pct: null, p95_latency_ms: 87.5 },
+      { method: "GET", path: "/v1/prices/{store}", uptime_pct: null, p95_latency_ms: 410 },
+      // Keyed with no metered successes: unmeasured, never the wall time of deferred work.
+      { method: "GET", path: "/v1/deals", uptime_pct: null, p95_latency_ms: null },
     ]),
     stores: expect.arrayContaining([
       { store: "steam", active: true, last_success_at: new Date(now).toISOString(), canary: "passing", canary_checked_at: new Date(now).toISOString() },
@@ -170,7 +193,7 @@ it("publishes D1 freshness and only aggregates of invocation logs", { timeout: 1
 
   fetcher.mockImplementation(async () => new Response(null, { status: 429 }));
   fetcher.mockClear();
-  await expect(refreshEndpointStatus(statusEnv(), now + 3_600_000, routes, fetcher)).rejects.toThrow("HTTP 429");
+  await expect(refreshEndpointStatus(analyticsEnv(), now + 3_600_000, routes, fetcher)).rejects.toThrow("HTTP 429");
   expect(fetcher).toHaveBeenCalledTimes(4);
   expect(await (await call("/v1/status")).json()).toEqual(body);
 });
@@ -264,4 +287,87 @@ it("keeps the newer snapshot when an older cron slot finishes last", async () =>
   fetcher.mockClear();
   await refreshEndpointStatus(statusEnv(), now + 3_600_000, routes, fetcher);
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+const analyticsRows = (data: unknown[]) => async (url: RequestInfo | URL, init?: RequestInit) =>
+  isAnalytics(url) ? Response.json({ data }) : emptyAggregates(init);
+
+/** An in-memory snapshot object, so these cases do not depend on each other's R2 state. */
+function snapshotBucket() {
+  let stored: { payload: string; end: string } | undefined;
+  const DATA = {
+    head: async () => stored ? { etag: "e", customMetadata: { end: stored.end } } : null,
+    put: async (_key: string, payload: string, options: R2PutOptions) => {
+      stored = { payload, end: options.customMetadata!.end };
+      return {};
+    },
+  } as unknown as R2Bucket;
+  const endpoints = () => (JSON.parse(stored!.payload) as { endpoints: { path: string; p95_latency_ms: number | null }[] }).endpoints;
+  return { DATA, endpoints, p95: (path: string) => endpoints().find((endpoint) => endpoint.path === path)?.p95_latency_ms };
+}
+
+it("maps every status operation to a log route or a metered keyed route", () => {
+  const known = new Set(routes.map((route) => `${route.method} ${braces(route.pattern)}`));
+  for (const { method, path } of statusOperations(statusEnv())) expect(known, `${method} ${path}`).toContain(`${method} ${path}`);
+  expect(keyedOperations().map(({ path }) => path)).toEqual(expect.arrayContaining(["/v1/games/{id}", "/v1/deals", "/v1/prices/{store}"]));
+  expect(keyedOperations().map(({ path }) => path)).not.toContain("/v1/health");
+});
+
+it("reads keyed p95 from the metering dataset for the snapshot window, not from Workers wall time", async () => {
+  const now = Date.parse("2026-12-05T20:07:00.000Z");
+  const wallTimePaths: string[] = [];
+  const bucket = snapshotBucket();
+  const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (isAnalytics(url)) {
+      return Response.json({ data: [{ method: "GET", route: "/v1/games/:id", requests: "2", durationP95Ms: "61.25" }] });
+    }
+    const { filters, calculations } = JSON.parse(String(init?.body)).parameters;
+    if (calculations.some(({ key }: { key?: string }) => key === "$workers.wallTimeMs")) {
+      wallTimePaths.push(filters.find((filter: { operation: string }) => filter.operation === "regex")?.value);
+    }
+    return emptyAggregates(init);
+  });
+  await refreshEndpointStatus({ ...analyticsEnv(), DATA: bucket.DATA }, now, routes, fetcher);
+  const [url, init] = fetcher.mock.calls.find(([target]) => isAnalytics(target))!;
+  expect(url).toBe(ANALYTICS_URL);
+  const sql = String(init?.body);
+  expect(sql).toContain("FROM game_data_api_staging_metering");
+  expect(sql).toContain("blob4 = 'ok'");
+  expect(sql).toContain("double5 > 0");
+  expect(sql).toContain("quantileExactWeighted(0.95)(double5, _sample_interval)");
+  expect(sql).toContain("timestamp >= toDateTime('2026-12-04 20:02:00') AND timestamp < toDateTime('2026-12-05 20:02:00')");
+  // Only routes that defer nothing still read wall time.
+  expect(wallTimePaths).toContain("^/v1/health$");
+  expect(wallTimePaths.some((path) => /games|deals|prices/.test(path))).toBe(false);
+  expect(bucket.p95("/v1/games/{id}")).toBe(61.25);
+});
+
+it("shows no latency for a keyed endpoint without metered traffic", async () => {
+  const bucket = snapshotBucket();
+  await refreshEndpointStatus({ ...analyticsEnv(), DATA: bucket.DATA }, Date.now(), routes, analyticsRows([]));
+  for (const { path } of keyedOperations()) expect(bucket.p95(path), path).toBeNull();
+});
+
+it("reports no keyed latency, and calls no analytics API, without the analytics token", async () => {
+  const bucket = snapshotBucket();
+  const fetcher = vi.fn(analyticsRows([{ method: "GET", route: "/v1/games/:id", requests: 5, durationP95Ms: 10_008 }]));
+  await refreshEndpointStatus({ ...statusEnv(), DATA: bucket.DATA }, Date.now(), routes, fetcher);
+  expect(fetcher.mock.calls.some(([url]) => isAnalytics(url))).toBe(false);
+  expect(bucket.p95("/v1/games/{id}")).toBeNull();
+});
+
+it.each([
+  ["an HTTP error", async () => new Response(null, { status: 500 }), "Status latency query returned HTTP 500"],
+  ["a malformed body", async () => Response.json({ success: false }), "Status latency query failed"],
+  ["a negative duration", async () => Response.json({ data: [{ method: "GET", route: "/v1/deals", requests: 1, durationP95Ms: -1 }] }), "Invalid status latency aggregate"],
+  ["a duplicate route", async () => Response.json({ data: [
+    { method: "GET", route: "/v1/deals", requests: 1, durationP95Ms: 5 }, { method: "GET", route: "/v1/deals", requests: 1, durationP95Ms: 6 },
+  ] }), "Invalid status latency aggregate"],
+])("keeps the last snapshot when the metering latency query returns %s", async (_name, answer, message) => {
+  const put = vi.fn();
+  const DATA = { head: async () => ({ customMetadata: { end: "1" } }), put } as unknown as R2Bucket;
+  const refresh = refreshEndpointStatus({ ...analyticsEnv(), DATA }, Date.now(), routes,
+    async (url, init) => isAnalytics(url) ? answer() : emptyAggregates(init));
+  await expect(refresh).rejects.toThrow(message);
+  expect(put).not.toHaveBeenCalled();
 });

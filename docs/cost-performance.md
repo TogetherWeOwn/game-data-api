@@ -262,7 +262,7 @@ D1 query log for the 3 hours after it). The local guard measures 2,511,012 → 5
 Cloudflare GraphQL, 02:29–14:19 UTC on December 4. Production health reported `b22ebf3`;
 the code audit and staging baseline used `85ef0ff` from `origin/main`. CPU percentiles
 are for successful invocations. Analytics Engine route percentiles cover gateway overhead
-(authentication and admission). The dataset does not measure handler latency.
+(authentication and admission). The dataset did not measure handler latency at this baseline. It now also records the request duration in `double5`, which the public status page reads.
 
 | Production signal | Observed |
 |---|---:|
