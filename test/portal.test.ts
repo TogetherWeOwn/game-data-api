@@ -752,10 +752,25 @@ describe("dashboard Checkout return", () => {
 
   it("drops an account response after the key is forgotten", async () => {
     const read = Promise.withResolvers<Response>();
-    const tab = dashboardTab(await script(), () => read.promise, { key: "original-key", search: success, checkoutPlan: "starter" });
+    const requests: string[] = [];
+    const tab = dashboardTab(await script(), (path) => {
+      requests.push(path);
+      return read.promise;
+    }, { key: "original-key", search: success, checkoutPlan: "starter" });
+    expect(requests).toEqual(["/v1/account"]);
     tab.click("signout");
-    read.resolve(account("starter"));
-    await read.promise;
+    const response = account("starter");
+    const payload = await response.json();
+    const consumed = Promise.withResolvers<void>();
+    response.json = async () => {
+      consumed.resolve();
+      return payload;
+    };
+    read.resolve(response);
+    await consumed.promise;
+    // Let the dashboard handle the parsed result after the key is gone.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(requests).toEqual(["/v1/account"]);
     expect(tab.get("checkout-return").hidden).toBe(true);
     expect(tab.get("checkout-status").textContent).toBe("");
     expect(tab.storage.size).toBe(0);
