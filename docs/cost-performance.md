@@ -632,6 +632,57 @@ reproduce it.
   admits JSON bodies of up to 256 Ki UTF-16 code units and caps per-isolate storage at 128 entries
   and 8 Mi code units including keys. Heavy 100-game reads can exceed the response-size cutoff.
 
+### December 5 follow-up
+
+The local Worker at `fdadde4` served **1,650 of 1,650 valid responses at 1,100 requests/minute**
+over 90 seconds. Overall p50 / p95 was **2.7 / 15.1 ms**, with **0.0% errors** and no 429s,
+5xx responses, timeouts or invalid payloads. The driver stayed within 21 ms of its schedule.
+These are full-body timings from Miniflare with local D1. The fixture held 100,000 catalog games,
+15,000 US offers across six stores and 675,000 price changes. The six routes had equal traffic.
+Three out of four requests per route reused a small pool of inputs. The rest rotated inputs,
+including 100-deal pages and 100-ID price batches. Five routes used synthetic Pro accounts. Catalog
+name search used a synthetic internal display account, and a separate Pro probe got the expected
+403. Paid users can filter `/v1/deals` without the internal display entitlement.
+
+| Route | Valid / sent | Errors | p95, all inputs | p95, rotating inputs |
+|---|---:|---:|---:|---:|
+| `GET /v1/deals` | 275 / 275 | 0% | 20.1 ms | 29.2 ms |
+| `GET /v1/games/{id}/prices` | 275 / 275 | 0% | 11.1 ms | 17.5 ms |
+| `GET /v1/prices/steam/{id}/history` | 275 / 275 | 0% | 9.3 ms | 14.0 ms |
+| `POST /v1/games/prices` | 275 / 275 | 0% | 23.6 ms | 32.2 ms |
+| `GET /v1/prices/steam?ids=…` | 275 / 275 | 0% | 16.7 ms | 21.7 ms |
+| `GET /v1/games?q=…` (internal) | 275 / 275 | 0% | 9.2 ms | 22.8 ms |
+
+The isolated workers.dev deployment of the same commit passed eight content checks per route
+and the Pro search denial. Its fixture added 40 games, 40 US prices and 120 changes. D1 reported
+980 rows written, including account setup. Teardown deleted all eight isolated resources, and
+workers.dev health returned 404 afterward. Sale-scale traffic ran on local D1.
+[Deploy](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47477578838) ·
+[Teardown](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47478017658)
+
+The 100-game price batch had the highest p95. All 68 rotating 100-game calls missed cache.
+The response was about 525 kB for 600 offers. A six-call replay of identical inputs through
+different Pro keys confirmed that the 25-game shape hit cache five times and the 100-game
+shape missed all six times. In the 68 rotating calls, current-offer hydration used 171 of
+227 ms of reported SQL time and read about 2,406 rows per call. Catalog ID and alias resolution
+read 3,102 rows per call. The same calls performed no rolling-low history reads. Across the
+whole load mix, rolling lows in deals, single-game offers and Steam batches accounted for the
+largest query family by rows read (756,982).
+
+1. Profile the existing current-offer query at 25 and 100 IDs with D1 metadata and
+   `EXPLAIN QUERY PLAN`. Compare its current plan against a query driven by the requested
+   product and region keys. Preserve the existing sellability and historical-low checks,
+   and include cases with merged IDs, hidden observations and stale prices.
+2. Keep the existing response fields, request order, metering and cache deadlines. Compare
+   response parity and the 100-game p95 in three paired local runs at 1,100 requests/minute.
+   The proposed acceptance bar is at least 20% lower median p95 across runs, zero unexpected
+   errors, and no increase in D1 rows read. Measure current-offer hydration and catalog
+   resolution separately to confirm where the gain comes from.
+3. Ship the qualifying change in one PR. Run the exact head through the bounded workers.dev
+   fixture and remove the site. Then verify the merged build through staging and the protected
+   release gate before December 18. Watch paid-read latency, errors and D1 usage through the
+   first scheduled cycle.
+
 ## GOG US HOT pricing pilot
 
 Use the protected deploy to set `GOG_US_HOT_PILOT_DAY` to one confirmed non-sale date in UTC.
