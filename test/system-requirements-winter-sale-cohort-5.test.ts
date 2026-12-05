@@ -78,7 +78,7 @@ it("serves ten distinct tracked Windows games with complete, attributed tiers on
 it("withdraws each 2K Mafia document independently", () => {
   const withdrawn = {
     ...winterSaleCohort5Sources,
-    mafia3DefinitiveEdition: { ...winterSaleCohort5Sources.mafia3DefinitiveEdition, enabled: false },
+    mafia3: { ...winterSaleCohort5Sources.mafia3, enabled: false },
   };
   expect(publishProfiles(winterSaleCohort5Profiles["360430"], withdrawn)).toEqual([]);
   expect(publishProfiles(winterSaleCohort5Profiles["1030840"], withdrawn))
@@ -94,4 +94,23 @@ it("keeps publisher-stated edition scope and tier-wide video memory", () => {
   expect(winterSaleCohort5Profiles["457140"][0].os).toEqual([
     { family: "Windows", version: "10", minimum_release: "21H1" },
   ]);
+});
+
+it("pins publisher-stated values for representative profiles", () => {
+  expect(winterSaleCohort5Profiles["1203620"][0]).toMatchObject({
+    os: [{ family: "Windows", version: "10", bits: 64 }],
+    cpu: [{ model: "Intel Core i5-6400", clock_ghz: 2.7, cores: 4 }, { model: "AMD Ryzen 5 1500X", clock_ghz: 3.5, cores: 4 }],
+    ram: { amount: 16, unit: "GB" },
+    storage: { amount: 60, unit: "GB" },
+  });
+  expect(winterSaleCohort5Profiles["255710"][1]).toMatchObject({
+    ram: { amount: 6, unit: "GB" },
+    storage: { amount: 4, unit: "GB" },
+    gpu: [
+      { model: "NVIDIA GeForce GTX 660", vram: { amount: 2, unit: "GB" } },
+      { model: "AMD Radeon HD 7870", vram: { amount: 2, unit: "GB" } },
+    ],
+  });
+  expect(winterSaleCohort5Profiles["368260"][0].gpu_vram).toBeUndefined();
+  expect(winterSaleCohort5Profiles["200510"][1].cpu?.[0]).toEqual({ clock_ghz: 2, cores: 2 });
 });

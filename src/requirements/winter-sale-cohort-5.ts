@@ -31,7 +31,7 @@ export const winterSaleCohort5Sources = {
     checked_at: "2026-12-05T18:39:45Z",
     enabled: true,
   },
-  mafia3DefinitiveEdition: {
+  mafia3: {
     publisher: "2K",
     url: "https://support.2k.com/hc/en-us/articles/226127108-Mafia-III-PC-System-Requirements",
     checked_at: "2026-12-05T18:39:15Z",
@@ -183,7 +183,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
   ],
   "360430": [ // Mafia III: Definitive Edition
     {
-      source: "mafia3DefinitiveEdition", tier: "minimum",
+      source: "mafia3", tier: "minimum",
       os: windows7,
       cpu: [{ model: "Intel Core i5-2500K" }],
       gpu: [{ model: "NVIDIA GeForce GTX 660" }, { model: "AMD Radeon HD 7870" }],
@@ -192,7 +192,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 50, unit: "GB" },
     },
     {
-      source: "mafia3DefinitiveEdition", tier: "recommended",
+      source: "mafia3", tier: "recommended",
       os: windows7,
       cpu: [{ model: "Intel Core i7-3770" }],
       gpu: [{ model: "NVIDIA GeForce GTX 780" }, { model: "AMD Radeon R9 290X" }],
@@ -207,7 +207,6 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       os: windows10,
       cpu: [{ model: "AMD Ryzen 3 2200G" }, { model: "Intel Core i5-4430" }],
       gpu: [{ model: "AMD Radeon RX 470" }, { model: "NVIDIA GeForce GTX 960" }],
-      gpu_vram: { amount: 4, unit: "GB" },
       ram: { amount: 8, unit: "GB" },
       storage: { amount: 60, unit: "GB" },
     },
@@ -252,7 +251,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
     {
       source: "xcomEnemyUnknown", tier: "recommended", edition: "Base game",
       os: [{ family: "Windows", version: "7" }],
-      cpu: [{ model: "Intel Core 2 Duo", clock_ghz: 2.4 }, { model: "AMD Athlon X2", clock_ghz: 2.7 }],
+      cpu: [{ clock_ghz: 2, cores: 2 }, { model: "Intel Core 2 Duo", clock_ghz: 2.4 }, { model: "AMD Athlon X2", clock_ghz: 2.7 }],
       gpu: [{ model: "NVIDIA GeForce 9000 series" }, { model: "ATI Radeon HD 3000 series" }],
       ram: { amount: 4, unit: "GB" },
       storage: { amount: 20, unit: "GB" },
