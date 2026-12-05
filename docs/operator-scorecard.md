@@ -71,6 +71,35 @@ npx wrangler r2 object delete "$cost_object" --env production --remote
 
 `cost` shows the published amounts with their window and basis. An infrastructure subtotal appears separately and gives the window `partial` status. `costCoverage` converts complete window spend to a 30-day run rate and shows the gap between gross MRR and that rate when both are available. MRR is a current subscription snapshot and a cost window can include unusual one-time work.
 
+### Reconcile production cost from Billable Usage
+
+`scripts/reconcile-production-cost.mjs` applies these rules to whole UTC charge days. It reads Cloudflare v1 Billable Usage for each billing cycle that overlaps the window. It also reads the account's GraphQL analytics in the billed units, for production and for the whole account. Each billed line is handled in this order:
+
+- A $0 billed charge is a confirmed zero. On a paid line, the account analytics must first measure the billed quantity within 0.5%. An empty or disagreeing read is a gap, even when production shows no usage.
+- A billed charge on a service without a production resource (for example KV or Containers) is also zero.
+- A measured paid line is then split by production's share of that day; zero production usage gives zero.
+- Anything else is a gap. The window then publishes `infrastructureSubtotal`, or a null `ai`, instead of a total.
+
+Workers AI uses the `Regular Twitch Neurons` row and neurons tagged `game-data-api:live:*`.
+
+A day counts only after its core rows exist: D1, Queues, R2 storage, Workers requests and CPU, and Durable Object requests. Workers requests can land a day after the others. Every run recomputes the whole window, so late rows are picked up the next day.
+
+```sh
+# Frozen inputs of the Dec 3-4 launch window: 516 cents infrastructure, 0 cents AI.
+node scripts/reconcile-production-cost.mjs --input test/fixtures/production-cost-2026-12-03.json
+
+# Live, publishing the window from --start up to the latest landed day (never past --until).
+node --env-file=cost-reconcile.env --env-file=admin-production.env scripts/reconcile-production-cost.mjs \
+  --start 2026-12-05 --until 2026-12-12 --out "$cost_dir" --publish
+```
+
+The cost environment file holds `CF_ACCOUNT_ID`, `CF_COST_TOKEN` and `CF_TOKEN_ID` for a token with these permissions:
+
+- account-level Billing Read, Account Analytics Read, Queues Metadata Read and Workers Scripts Read;
+- Bucket Item Read and Write on the production DATA bucket only.
+
+The command writes the object through R2's S3 API with that token. The admin file supplies `GDA_URL` and `GDA_ADMIN_TOKEN` for the readback. Each run writes `input-*.json`, `ledger-*.json` and `scorecard-cost.json` to `--out`. Pass an `input-*.json` back with `--input` to reproduce that run. Publishing skips an unchanged object. Before it writes, it saves the current object as `prior-cost.json`. It then reads the authenticated scorecard back and restores the prior object if the window does not match.
+
 ### Capture and reconcile Workers AI by feature
 
 Catalog mapping and Steam news classification tag their existing Workers AI calls with `game-data-api:live:catalog-mapping` and `game-data-api:live:steam-news` in production. Test-key Workers use `test` in place of `live`. Each returned or failed call produces a `workers_ai_call` record with the feature tag, model, outcome, and Clef's returned input tokens when available. A model response counts as a successful call even if the feature discards it. Disabled classification and other work that skips the binding produce no call records.
