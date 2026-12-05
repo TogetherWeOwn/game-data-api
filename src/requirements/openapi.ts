@@ -1,3 +1,4 @@
+import { REQUIREMENTS_EDITIONS } from "./model";
 import { REQUIREMENTS_PATH } from "./route";
 
 const text = { type: "string", minLength: 1 };
@@ -30,10 +31,15 @@ const capacity = {
 
 const profile = object({
   tier: fact({ type: "string", enum: ["minimum", "recommended"] }),
+  edition: {
+    ...fact({ type: "string", enum: REQUIREMENTS_EDITIONS }),
+    description: "Edition covered by this publisher profile, when specified.",
+  },
   os: alternatives(object({
     family: { type: "string", enum: ["Windows", "macOS", "Linux"] },
     distribution: text,
     version: text,
+    minimum_release: text,
     bits: { type: "integer", enum: [32, 64] },
     or_later: { type: "boolean", const: true },
   }, ["family"])),
@@ -49,8 +55,12 @@ const profile = object({
     ...fact(object(capacity, ["amount", "unit"])),
     description: "A video-memory threshold stated for the whole tier.",
   },
-  ram: fact(object(capacity, ["amount", "unit"])),
-  storage: fact(object({ ...capacity, medium: { type: "string", enum: ["HDD", "SSD", "NVMe"] } }, ["amount", "unit"])),
+  ram: fact(object({ ...capacity, channels: { type: "integer", const: 2 } }, ["amount", "unit"])),
+  storage: fact(object({
+    ...capacity,
+    medium: { type: "string", enum: ["HDD", "SSD", "NVMe"] },
+    direct_storage_compatible: { type: "boolean", const: true },
+  }, ["amount", "unit"])),
 }, ["tier"]);
 
 export const systemRequirementsSchema = object({
@@ -70,16 +80,17 @@ export function requirementsOpenApiPaths(keyOp: KeyOperation) {
       get: keyOp("Get publisher system requirements", systemRequirementsSchema, {
         description: "Requires Starter, Pro or Business. Looks up one game by its Steam app ID. " +
           "Each fact includes the publisher, source URL and UTC time checked. " +
-          "Missing fields have no published fact in the pilot. An empty profiles array means this pilot game has no verified requirements available. " +
+          "An edition, when present, applies to the whole profile. Missing fields have no published fact. " +
+          "An empty profiles array means the catalog covers this game but has no verified requirements available. " +
           "The publisher defines each tier and its targets. Refer to the source for the conditions that apply.",
         parameters: [{
           name: "appId", in: "path", required: true,
-          description: "Steam app ID identifying the pilot game.",
+          description: "Steam app ID identifying a game in the system requirements catalog.",
           schema: { type: "string", pattern: "^[1-9][0-9]{0,20}$" },
         }],
       }, "200", {
         "404": {
-          description: "The Steam app ID is outside the pilot.",
+          description: "The Steam app ID is outside the system requirements catalog.",
           content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
         },
       }),
