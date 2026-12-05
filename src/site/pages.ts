@@ -1,8 +1,10 @@
 import { IGDB_URL } from "../catalog/attribution";
 import { PRICE_ALERT_LIMITS } from "../alerts/limits";
 import { PLANS, type Plan, type PlanId } from "../plans";
+import { BATCH_IDS_MAX } from "../prices/read";
 import { EXAMPLE_GAME } from "../public-api";
 import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
+import { WINTER_SALE_PATH } from "./winter-sale";
 
 /** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
@@ -11,7 +13,7 @@ export function publicPlans(): Plan[] {
 
 const number = new Intl.NumberFormat("en-US");
 
-/** A display price per plan, e.g. "$49 / month". Missing means "shown at checkout". */
+/** A display price per plan, e.g. "$49 / month". Stripe may omit unavailable prices. */
 export type PlanAmounts = Partial<Record<PlanId, string>>;
 
 export interface PricingOptions {
@@ -28,23 +30,84 @@ function planCta(plan: Plan, options: PricingOptions): SafeHtml {
   return html`<a class="button" href="/signup?plan=${plan.id}">Choose ${plan.name}</a>`;
 }
 
+function monthlyPrice(plan: Plan, options: PricingOptions): string {
+  if (plan.id === "free") return "$0 / month";
+  return options.amounts[plan.id] ?? (options.selfServe && options.checkout ? "Monthly price shown at checkout" : "Contact us for pricing");
+}
+
+function priceAlertAllowance(plan: Plan): string {
+  if (!plan.purchasable) return "—";
+  const { subscriptions, deliveriesPerDay } = PRICE_ALERT_LIMITS[plan.id];
+  return `${number.format(subscriptions)} rules per key and ${number.format(deliveriesPerDay)} events per key per day`;
+}
+
 function planCards(options: PricingOptions): SafeHtml {
   return html`<div class="grid">${publicPlans().map(
     (plan) => html`<section class="card plan" aria-labelledby="plan-${plan.id}">
       <h3 id="plan-${plan.id}">${plan.name}</h3>
-      <p class="price">${plan.id === "free" ? "$0 / month" : options.amounts[plan.id] ?? (options.selfServe && options.checkout ? "Monthly price shown at checkout" : "Contact us for pricing")}</p>
+      <p class="price">${monthlyPrice(plan, options)}</p>
       <ul>
         <li>${number.format(plan.monthlyQuota)} requests a month per account</li>
         <li>${number.format(plan.requestsPerMinute)} requests a minute per key</li>
         <li>Prices, ranks and cross-store ID mappings</li>
+        <li><a href="/docs#store-availability">Store-observed platforms</a></li>
+        ${plan.entitlements.includes("regional_availability") ? html`<li><a href="/docs#store-availability">Regional availability and release dates</a></li>` : ""}
         <li><a href="/docs#price-history">${plan.priceHistoryDays === null ? "All recorded" : `${plan.priceHistoryDays} days of`} price history</a></li>
         ${plan.entitlements.includes("historical_lows") ? html`<li><a href="/docs#price-history">Dedicated store and game lows, including sale events</a></li>` : ""}
         ${plan.entitlements.includes("bulk_exports") ? html`<li><a href="/docs#bulk-exports">Bulk downloads of prices, ranks and store IDs</a></li>` : ""}
-        ${plan.purchasable && html`<li><a href="/docs#price-alerts">Price-drop webhooks</a> with ${number.format(PRICE_ALERT_LIMITS[plan.id].subscriptions)} rules per key and ${number.format(PRICE_ALERT_LIMITS[plan.id].deliveriesPerDay)} events per key per day</li>`}
+        ${plan.purchasable && html`<li><a href="/docs#price-alerts">Price-drop webhooks</a> with ${priceAlertAllowance(plan)}</li>`}
       </ul>
       ${planCta(plan, options)}
     </section>`,
   )}</div>`;
+}
+
+function planComparison(options: PricingOptions, plans: readonly Plan[]): SafeHtml {
+  return html`<div class="plan-comparison" tabindex="0" role="region" aria-labelledby="plan-comparison">
+    <table>
+      <caption id="plan-comparison">Compare plans</caption>
+      <thead><tr><th scope="col">Plan feature</th>${plans.map((plan) => html`<th scope="col">${plan.name}</th>`)}</tr></thead>
+      <tbody>
+        <tr><th scope="row">Monthly price</th>${plans.map((plan) => html`<td>${monthlyPrice(plan, options)}</td>`)}</tr>
+        <tr><th scope="row">Requests per account per month</th>${plans.map((plan) => html`<td>${number.format(plan.monthlyQuota)}</td>`)}</tr>
+        <tr><th scope="row">Requests per key per minute</th>${plans.map((plan) => html`<td>${number.format(plan.requestsPerMinute)}</td>`)}</tr>
+        <tr><th scope="row"><a href="/docs#price-history">Price history</a></th>${plans.map((plan) => html`<td>${plan.priceHistoryDays === null ? "All recorded history" : `${plan.priceHistoryDays} days`}</td>`)}</tr>
+        <tr><th scope="row"><a href="/docs#price-alerts">Price-drop webhooks</a></th>${plans.map((plan) => html`<td>${priceAlertAllowance(plan)}</td>`)}</tr>
+        <tr><th scope="row">Get started</th>${plans.map((plan) => html`<td>${planCta(plan, options)}</td>`)}</tr>
+      </tbody>
+    </table>
+  </div>`;
+}
+
+const pollingExamples = [
+  { title: "Hourly price watchlist", products: 120, regions: "US and UK", regionCount: 2, intervalHours: 1, historyDays: 7 },
+  { title: "Two-hour storefront sync", products: 8_000, regions: "US, UK, Germany and Japan", regionCount: 4, intervalHours: 2, historyDays: 30 },
+];
+
+function planExamples(plans: readonly Plan[]): SafeHtml {
+  const daysPerMonth = 31;
+  const examples = pollingExamples.map(({ title, products, regions, regionCount, intervalHours, historyDays }) => {
+    const batches = Math.ceil(products / BATCH_IDS_MAX);
+    const peak = batches * regionCount;
+    const pollsPerDay = 24 / intervalHours;
+    const monthly = peak * pollsPerDay * daysPerMonth;
+    const plan = plans.find((tier) => tier.monthlyQuota >= monthly && tier.requestsPerMinute >= peak
+      && (tier.priceHistoryDays === null || tier.priceHistoryDays >= historyDays));
+    return html`<section class="card">
+      <h3>${title}</h3>
+      <p>${number.format(products)} Steam products in ${regions}, with access to ${historyDays} days of recorded price history.</p>
+      <ul>
+        <li>${batches} batches per region × ${regionCount} regions = ${peak} requests per poll</li>
+        <li>${peak} requests × ${pollsPerDay} polls per day × ${daysPerMonth} days = <strong>${number.format(monthly)} requests per month</strong></li>
+        <li><strong>${peak} requests in the peak minute</strong></li>
+      </ul>
+      <p>Lowest eligible plan: <strong>${plan?.name ?? "Contact us for custom limits"}</strong></p>
+    </section>`;
+  });
+  return html`<h2>Which plan fits your polling schedule?</h2>
+    <p>These estimates use one API key and a ${daysPerMonth}-day UTC month. Each poll of <code>GET /v1/prices/steam?ids=…&amp;region=…</code> uses one request per batch of up to ${BATCH_IDS_MAX} products per region. Peak minute assumes all batches for a poll run in the same minute.</p>
+    <div class="grid">${examples}</div>
+    <p class="muted">Budget separately for retries, history lookups and other traffic. If you can use prices for all regions in one response, omit <code>region</code> from the batch request to reduce call volume.</p>`;
 }
 
 function sampleMapping(origin: string): SafeHtml {
@@ -78,6 +141,7 @@ export function landingPage(origin: string, options: PricingOptions): Response {
       ${options.selfServe ? html`<a class="button" href="/signup">Get a free API key</a>` : html`<a class="button" href="/contact">Request access</a>`}
       <a class="button secondary" href="/docs">Read the docs</a>
     </div>
+    <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a></p>
 
     <h2>What you get</h2>
     <div class="grid">
@@ -97,18 +161,21 @@ export function landingPage(origin: string, options: PricingOptions): Response {
 }
 
 export function pricingPage(options: PricingOptions, billingAvailable = false): Response {
+  const plans = publicPlans();
   return page(
     { title: "Pricing · Game Data API", description: "Game Data API plans and limits.", path: "/pricing" },
     html`<h1>Pricing</h1>
     <p class="lead">Start free with an email address. Paid plans include price-drop webhooks and raise your monthly quota and per-key rate limit. Pro and Business include bulk exports. Paid plans renew monthly and can be cancelled at any time.</p>
-    ${planCards(options)}
+    ${planComparison(options, plans)}
+    <p>All plans include store prices, ranks and cross-store ID mappings. Paid plans include <a href="/docs#price-history">dedicated historical lows and sale events</a>.</p>
     <p>Starter, Pro and Business include <a href="/docs/mcp">MCP access for AI agents</a>. REST and MCP share your plan's request limits.</p>
+    ${planExamples(plans)}
     <h2>Questions</h2>
     <p><strong>Is the free plan enough to evaluate?</strong> Yes. Try prices, price history, ranks and store ID lookups with ${number.format(PLANS.free.monthlyQuota)} requests a month and no card.</p>
     <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
     <p><strong>What counts as a request?</strong> Every authenticated API call except <code>GET /v1/usage</code> and starting a checkout, so you can always check usage and upgrade.</p>
     <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>; over the monthly quota it is <code>quota_exceeded</code>. The error's <code>help</code> link points to your next step: ${options.selfServe && options.checkout ? "the upgrade in your dashboard on the Free plan, or our contact page on a paid plan" : "our contact page"}. Requests over a limit are refused, never billed.</p>
-    <p><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
+    <p id="upgrade-from-free"><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
     <p><strong>How do I manage my subscription?</strong> ${billingAvailable
       ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. <a href="/contact">Contact us</a> for plan changes or help with billing.`
       : html`<a href="/contact">Contact us</a> to update your payment method, change plans, or cancel your renewal.`}

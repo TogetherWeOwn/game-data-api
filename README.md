@@ -21,6 +21,7 @@ Open `/docs#quick-start` for curl, TypeScript and Python examples. The full cont
 - **Keys** look like `gda_test_<id>_<secret><crc>` (`gda_live_` on production). The 16-character id is public and is the key's prefix in listings. The CRC lets the Worker reject typos and random strings without touching D1. Only SHA-256 of the full key is stored, and it is compared in constant time. The secret is returned once on create or rotate. Send it as `Authorization: Bearer <key>` or `X-API-Key`. Query strings are never read.
 - **Lifecycle:** `POST /v1/keys`, `GET /v1/keys`, `POST /v1/keys/{id}/rotate` (the old key works for `graceSeconds`, 24 h by default) and `DELETE /v1/keys/{id}`. An account can have at most 10 active keys, and a rotated key still in its grace period does not count. A key can be rotated only after its own predecessor's grace has ended. Revoking a replacement also ends its predecessor's grace. Every credential change re-checks the calling key and account in the same D1 statement. A revoked or expired key stops working everywhere within 10 seconds, or 30 seconds if the limiter could not be told.
 - **Unknown keys:** D1 lookups of key ids an isolate has not cached are rate limited per client IP (`429 too_many_auth_attempts`), so random well-formed keys cannot flood D1.
+- **Recovery:** If you lose your keys, request an email sign-in link at `/signup` and open it in the browser you used to request it. At the active key limit, choose which key to revoke and receive its replacement. Your other keys, existing rotation deadlines and plan stay in place. Recovery for existing accounts requires email delivery and is unavailable for internal or suspended accounts.
 - **Plans** (`GET /v1/plans`) set a per-key requests-per-minute limit and a per-account monthly quota (UTC calendar month). Admins can set per-account overrides for custom contracts. `internal` is TWO web's plan. It is metered like any other plan and carries the `display` entitlement.
 - **Bulk exports** (`GET /v1/exports/{dataset}`) are included with Pro and Business. Files contain store-attributed price drops, derived Global ranks and trends, or cross-store product ID mappings.
 - **Enforcement:** each account has one `AccountLimiter` Durable Object that holds the exact counters. A Worker isolate leases a few units at a time (slow start from 1, up to 100) and spends them from memory, so a typical request does no network I/O and no D1 write. A grant never exceeds an eighth of what remains, rounded up. However many isolates send at once, the total admitted never passes the limit. Unused units go back once, against the lease that granted them, at lease expiry or on the next refill. Units held by an isolate that crashes stay counted. Account changes carry a revision, so the limiter applies only the newest one, and a lost update is repaired on the next refill.
@@ -50,6 +51,7 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 |---|---|
 | `GET /v1/prices/steam/{appid}[?region=us]` | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount. |
 | `GET /v1/prices/steam/{appid}/history?region=us` | Recorded public price changes, newest first, up to the plan's history depth. Pass `next` as `before` until `next` is null. |
+| `GET /v1/prices/sale-calendar?region=us&store=steam` | Starter+. Official Steamworks seasonal sales with UTC windows, event IDs, states and source links. |
 | `GET /v1/prices/{store}/{productId}/lows?region=us` | Paid. All-time, rolling 90-day and store sale-event lows per currency. |
 | `GET /v1/games/{id}/prices/lows?region=us` | Paid. The same lows for all mapped store products and the best across stores in each currency. |
 | `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
@@ -61,7 +63,9 @@ Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and r
 
 Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all recorded public changes on Business. History excludes affiliate feeds and returns an empty page when a tracked product has no public changes in the plan window. The same depth applies in MCP.
 
-Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started calendar event per store by default. Pass its event ID with `event` to select an earlier event. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
+Current-price low summaries are available on every plan. The dedicated paid lows endpoints use the full recorded history for all-time lows and the latest started sale per store and region by default. Pass an active or historical calendar ID with `event` to select that sale. Comparisons stay within one region and currency, and each low names and links the store where it was observed.
+
+The sale calendar requires a region and accepts optional `store`, `state`, `from` and `to` filters. Events overlap a UTC date range starting 90 days ago by default and spanning at most 366 days. Narrow the date range or filters when `truncated` is true. An event with `region: null` applies to every region supported by its store. Its state is `upcoming` before the opening instant, `active` from opening until close, `historical` from close onward, or `cancelled` if withdrawn. A sale window describes store timing. The lows routes report only tracked observations in the requested region and currency.
 
 For cross-store prices, resolve a catalog ID with one of the catalog routes below.
 
@@ -119,6 +123,10 @@ Record the proof, then run **Test site** with `operation=delete` and the same ke
 
 A rollback to a Worker version before the first SDK release temporarily removes the `/sdk/` routes. The release files stay in R2, and deploying a version that serves those routes restores the pinned npm install URLs.
 
+**Bulk export retention.** CI installs and reads back the enabled `bulk-export-files-v1` rule on the existing `DATA` bucket before uploading the Worker. Give the deploy token `Workers R2 Storage Write` for lifecycle configuration. Only `exports/v1/files/` objects become eligible at three days after upload. R2 normally deletes them within 24 hours of eligibility. Latest markers, raw responses, history archives, image mirrors and SDK artifacts are outside that prefix. Signed downloads expire after 15 minutes.
+
+To roll back the retention change, first restore the Worker version that runs the hourly export pruner and confirm it runs. Then remove only `bulk-export-files-v1` from the bucket through the protected rollout, keeping all other lifecycle rules. A Worker rollback alone leaves bucket configuration in place.
+
 **D1 replica switch.** The protected deploy enables replication after the Worker has pinned key
 lookups to the primary and passed health and Stripe verification. Set the GitHub environment
 variable `D1_READ_REPLICATION` to `disabled`
@@ -137,7 +145,12 @@ Use an API key in the `Authorization: Bearer` header for catalog requests.
 | `GET /v1/games/{id}` | Game ID, slug and external IDs |
 | `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
 | `GET /v1/games/external/{provider}/{externalId}` | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
+| `POST /v1/games/mappings` | Resolve 1–100 store product IDs across providers in one metered request on any plan. |
+| `GET /v1/games/{id}/platforms` | Store-observed platforms on all keyed plans. |
+| `GET /v1/games/{id}/availability` | Starter+ release states and dates by storefront, market and platform. [Availability guide](docs/availability.md) |
 | `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
+
+Send `{"ids":[{"provider":"steam","external_id":"620"},{"provider":"gog","external_id":"1207658691"}]}`. The response has an `items` array in submission order, including duplicates. Each item echoes the submitted `provider` and `external_id` and supplies the same canonical `mapping` as single-ID lookup. An unmapped product has `mapping: null` and `error: "game_not_found"`. Invalid input, including a submitted `igdb` provider, returns HTTP 400.
 
 Each provider maps to an array of strings so a game can have several app or product IDs. Stores IGDB has no IDs for link their products from their own listings: an ID the store lists (Steam app ID, IGDB ID) decides; otherwise the title, then the title without marks and store tags, then without its edition (an edition maps to its game; add-ons never do). When several games share the name, only one on the store's platform is taken; anything still ambiguous is left unmapped and listed for review. Each hour, while undecided review rows exist, a queue job asks a Workers AI decision model (Clef, at most 40 rows per run) to pick among a row's candidates; a pick with probability of at least 0.9 is applied, everything else stays on the review list. A decision is dropped when the product's title or candidates change. If IGDB establishes a match between independently seeded store products, previously issued catalog IDs still resolve to the matched game.
 

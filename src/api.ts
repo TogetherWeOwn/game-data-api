@@ -1,4 +1,4 @@
-import { apiErrorDoc } from "./api-errors";
+import { apiErrorDoc, HISTORICAL_LOWS_DENIAL } from "./api-errors";
 import { priceAlertRoutes } from "./alerts/routes";
 import { isD1BusyError } from "./d1-errors";
 import { mappingRoutes } from "./catalog/mapstatus";
@@ -6,7 +6,10 @@ import { handleIngest } from "./ingest";
 import { version } from "../package.json";
 import { igdbDumpHealth } from "./catalog/dump";
 import { catalogHealth } from "./catalog/refresh";
+import { availabilityRoutes } from "./availability/routes";
 import { catalogRoutes } from "./catalog/routes";
+import { subscriptionRoutes } from "./subscriptions/routes";
+import { subscriptionHealth } from "./subscriptions/refresh";
 import { globalRoutes } from "./global/routes";
 import {
   accountView,
@@ -64,6 +67,7 @@ import { isPlanId, PLANS, type PlanId } from "./plans";
 import { cachedPriceHealth } from "./prices/overview";
 import { priceHandlers } from "./prices/read";
 import { gameHistoricalLows, productHistoricalLows } from "./prices/historical";
+import { SALE_CALENDAR_PATH, saleCalendar } from "./prices/sale-calendar";
 import { portalRoutes } from "./portal";
 import { siteRoutes } from "./site/routes";
 import { offerRoutes } from "./offers/routes";
@@ -83,13 +87,15 @@ export async function syncLimiter(env: WorkerEnv, account: AccountRow): Promise<
   }
 }
 
-/** Tells the limiter a key ends at `at`. Best effort, like syncLimiter: refills carry D1's view. */
-async function endKeyInLimiter(env: WorkerEnv, accountId: string, keyId: string, at: number, code: "key_revoked" | "key_expired") {
+/** Publishes a key's end to the limiter and drops this isolate's cached key.
+ * If the push fails, new refills use the key state from D1. */
+async function propagateKeyEnd(c: BaseContext, accountId: string, keyId: string, at: number, code: "key_revoked" | "key_expired") {
   try {
-    await limiterStub(env, accountId).endKeyAt(keyId, at, code);
+    await limiterStub(c.env, accountId).endKeyAt(keyId, at, code);
   } catch {
     console.error({ code: "limiter_key_end_failed" });
   }
+  forgetKey(c.env, keyId, (work) => c.ctx.waitUntil(work));
 }
 
 function keyIdParam(c: BaseContext): string {
@@ -107,11 +113,9 @@ function accountIdParam(c: BaseContext): string {
 async function revokeAndPropagate(c: BaseContext, accountId: string, keyId: string, actor: Actor) {
   const { key, endedPredecessors } = await revokeKey(c.env.DB, accountId, keyId, actor);
   const now = Date.now();
-  await endKeyInLimiter(c.env, accountId, keyId, now, "key_revoked");
-  forgetKey(c.env, keyId, (work) => c.ctx.waitUntil(work));
+  await propagateKeyEnd(c, accountId, keyId, now, "key_revoked");
   for (const predecessor of endedPredecessors) {
-    await endKeyInLimiter(c.env, accountId, predecessor, now, "key_expired");
-    forgetKey(c.env, predecessor, (work) => c.ctx.waitUntil(work));
+    await propagateKeyEnd(c, accountId, predecessor, now, "key_expired");
   }
   return key;
 }
@@ -130,6 +134,7 @@ function plansView() {
     bulkExports: plan.entitlements.includes("bulk_exports"),
     priceHistoryDays: plan.priceHistoryDays,
     historicalLows: plan.entitlements.includes("historical_lows"),
+    regionalAvailability: plan.entitlements.includes("regional_availability"),
   }));
 }
 
@@ -141,14 +146,15 @@ async function health(c: BaseContext): Promise<Response> {
     if (schemaVersion === null) {
       return errorResponse(503, "schema_unavailable", "Database schema is unavailable", {}, c.requestId, c.url.origin + apiErrorDoc("schema_unavailable"));
     }
-    const [catalog, igdbDump, prices, billing] = await Promise.all([
+    const [catalog, igdbDump, prices, billing, subscriptions] = await Promise.all([
       catalogHealth(c.env),
       igdbDumpHealth(c.env),
       cachedPriceHealth(c.env, Date.now()),
       billingHealth(c.env),
+      subscriptionHealth(c.env.DB),
     ]);
     return json({
-      version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing,
+      version, commit: c.env.BUILD_COMMIT, d1Reachable: true, catalog, igdbDump, prices, billing, subscriptions,
       battlenetIngestEnabled: battleNetIngestEnabled(c.env),
     });
   } catch (error) {
@@ -625,8 +631,10 @@ function parseGrace(body: Record<string, unknown>): number {
 export const routes: Route[] = [
   ...siteRoutes,
   ...mcpRoutes,
-  ...portalRoutes({ syncLimiter, webhookProven }),
+  ...portalRoutes({ syncLimiter, webhookProven, propagateKeyEnd }),
   ...catalogRoutes,
+  ...subscriptionRoutes,
+  ...availabilityRoutes,
   ...offerRoutes,
   ...priceAlertRoutes,
   ...mappingRoutes,
@@ -646,13 +654,14 @@ export const routes: Route[] = [
     auth: "public",
     handler: (c) => handleIngest(c.request, c.env, c.params.store, Date.now, undefined, c.requestId),
   },
-  // Prices. The operator status route comes before /v1/prices/:store so "status" is never a store.
+  // Prices. Literal paths come before /v1/prices/:store.
   { method: "GET", pattern: "/v1/prices/status", auth: "admin", handler: priceHandlers.status },
+  { method: "GET", pattern: SALE_CALENDAR_PATH, auth: "key", replicaRead: true, entitlement: "historical_lows", handler: saleCalendar },
   { method: "GET", pattern: "/v1/prices/:store", auth: "key", replicaRead: true, handler: priceHandlers.list },
   { method: "GET", pattern: "/v1/prices/:store/:productId", auth: "key", replicaRead: true, handler: priceHandlers.product },
   { method: "GET", pattern: "/v1/prices/:store/:productId/history", auth: "key", replicaRead: true, handler: priceHandlers.history },
-  { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: productHistoricalLows },
-  { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", handler: gameHistoricalLows },
+  { method: "GET", pattern: "/v1/prices/:store/:productId/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", entitlementDenial: HISTORICAL_LOWS_DENIAL, handler: productHistoricalLows },
+  { method: "GET", pattern: "/v1/games/:id/prices/lows", auth: "key", replicaRead: true, entitlement: "historical_lows", entitlementDenial: HISTORICAL_LOWS_DENIAL, handler: gameHistoricalLows },
 
   {
     method: "GET",
@@ -685,8 +694,7 @@ export const routes: Route[] = [
       const keyId = keyIdParam(c);
       const graceSeconds = parseGrace(await readJsonObject(c.request));
       const { key, createdAt, oldExpiresAt, name } = await rotateKey(c.env.DB, c.env.KEY_ENV, c.principal.accountId, keyId, graceSeconds, customer(c));
-      await endKeyInLimiter(c.env, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
-      forgetKey(c.env, keyId, (work) => c.ctx.waitUntil(work));
+      await propagateKeyEnd(c, c.principal.accountId, keyId, Date.parse(oldExpiresAt), "key_expired");
       return json({ key: issuedKeyView(key, name, createdAt), previousKey: { id: keyId, expiresAt: oldExpiresAt } }, 201);
     },
   },

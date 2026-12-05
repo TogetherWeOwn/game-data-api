@@ -1,4 +1,4 @@
-import { API_ERRORS } from "../api-errors";
+import { API_ERRORS, HISTORICAL_LOWS_UPGRADE_ANCHOR } from "../api-errors";
 import { IGDB_URL } from "../catalog/attribution";
 import { openApiDocument } from "../openapi";
 import type { OpenApiOperation } from "../openapi-examples";
@@ -8,6 +8,7 @@ import { html, igdbGameLink, page, type SafeHtml } from "./html";
 import { requestExamples } from "./request-examples";
 import type { sdkRelease } from "./sdk";
 import { sdkQuickstart } from "./sdk-quickstart";
+import { WINTER_SALE_PATH } from "./winter-sale";
 
 interface ParameterSchema {
   type?: string | string[];
@@ -24,7 +25,11 @@ const PUBLIC_PATHS = new Set(["/v1/health", "/v1/plans", "/v1/openapi.json", "/v
  * API-key operations that need the internal `display` entitlement for every request, so no
  * public plan can call them. Kept in step with the route table by a test.
  */
-export const INTERNAL_OPERATIONS = new Set(["GET /v1/games"]);
+export const INTERNAL_OPERATIONS = new Set([
+  "GET /v1/games",
+  "GET /v1/games/{id}/subscriptions",
+  "GET /v1/subscriptions/{service}/games",
+]);
 
 export interface DocOperation {
   method: string;
@@ -125,6 +130,8 @@ function quickStart(): SafeHtml {
     <li><a href="#get-v1-games-external-provider-externalid">Look up Steam app ${EXAMPLE_GAME.steamAppId}</a>, then reuse its <code>data.id</code> to fetch <a href="#get-v1-games-id-prices">cross-store prices</a>. ${igdbGameLink(EXAMPLE_GAME.igdbUrl)}</li>
   </ol>
   <p><a href="/docs/coverage">Check catalog and price coverage for your own products</a> on the Free plan.</p>
+  <p><a href="${WINTER_SALE_PATH}">Steam Winter Sale developer guide</a> with a one-request Free price check and the Starter sale-lows workflow.</p>
+  <p>On a paid plan, <a href="/docs/coverage#sale-lows">compare Steam sale lows in the US and Great Britain</a>.</p>
   <p>Every endpoint below has examples for curl, TypeScript (save as <code>quickstart.mts</code> and run <code>node quickstart.mts</code> on Node.js 24+), and Python (install <code>requests</code> with <code>python -m pip install requests</code>).</p>
   <p>Prices use currency minor units. Divide <code>finalMinor</code> by 10 to the power of <code>exponent</code>.</p>
   <h3 id="authentication">Authentication</h3>
@@ -142,12 +149,17 @@ function errorsAndData(): SafeHtml {
   <h2 id="data">Data and attribution</h2>
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
+  <h3 id="store-availability">Store availability</h3>
+  <p>Every keyed plan can <a href="#get-v1-games-id-platforms">discover store-observed platforms</a>. Starter, Pro and Business can <a href="#get-v1-games-id-availability">look up release states and dates</a> by storefront, market and platform. Each result links to its official source.</p>
   <h3>Game prices and deals</h3>
   <p><code>GET /v1/games/{id}/prices</code> returns every resellable store offer for a game with its checked time, lows and store link, and per region and currency the cheapest offer and lowest recorded price. <code>POST /v1/games/prices</code> looks up to 100 games in one region in one request. <code>GET /v1/deals</code> lists current discounts, filtered by store, region, currency, minimum discount or maximum price and paged with <code>cursor</code>. These responses carry no IGDB data beyond the credit.</p>
   <h3 id="price-history">Price history and historical lows</h3>
-  <p>Free includes ${PLANS.free.priceHistoryDays} days of public store price changes, Starter ${PLANS.starter.priceHistoryDays} days, Pro ${PLANS.pro.priceHistoryDays} days, and Business all recorded public changes. The history endpoint excludes affiliate feeds and can return an empty page for a tracked product whose price stayed the same within the plan window. Pass <code>next</code> back as <code>before</code> until it is <code>null</code>. The same history depth applies in MCP. <a href="#get-v1-prices-store-productid-history">Price history endpoint and examples</a></p>
-  <p>Current-price responses include their low-price summaries on every plan. Starter, Pro and Business can also call the dedicated lows endpoints for all-time, rolling 90-day and named sale-event lows by currency. Each low credits the store and links to the product. <a href="#get-v1-prices-store-productid-lows">Store product lows</a> · <a href="#get-v1-games-id-prices-lows">Cross-store game lows</a></p>
+  <p>Free includes ${PLANS.free.priceHistoryDays} days of recorded public store price changes, Starter ${PLANS.starter.priceHistoryDays} days, Pro ${PLANS.pro.priceHistoryDays} days, and Business all recorded public changes. The same history depth applies in MCP. Pass <code>next</code> back as <code>before</code> until it is <code>null</code>. A tracked product can return an empty page if there are no recorded changes in that window. <a href="#get-v1-prices-store-productid-history">Price history endpoint and examples</a></p>
+  <p>Current-price responses include low-price summaries on every plan. Starter, Pro and Business can also call the dedicated lows endpoints for all-time, rolling 90-day and named sale-event lows by currency. These summaries can cover observations older than your plan's change history window. “All recorded” starts with the eligible observations we have for the product, market and currency. Collection can start after release and can have gaps. Each low credits the store and links to the product. <a href="#get-v1-prices-store-productid-lows">Store product lows</a> · <a href="#get-v1-games-id-prices-lows">Cross-store game lows</a></p>
+  <p>Public history and historical lows use directly collected storefront prices. Affiliate-feed and keyed Steam Web API prices are excluded.</p>
   <p>Sale lows use the most recent started event for each store by default. To choose a started event, send its ID as <code>event</code>, for example <code>steam-winter-2026</code> from December 17, 2026 at 18:00 UTC. A price carries into the start of a window if we last saw it in effect there and its known sale end has yet to pass. An unavailable or restricted observation ends that carryover.</p>
+  <h4 id="${HISTORICAL_LOWS_UPGRADE_ANCHOR}">Unlock historical lows on Starter</h4>
+  <p>On Free, open the <a href="/dashboard?plan=starter">Starter upgrade in the dashboard</a>, load your existing API key and choose Starter. If Checkout is unavailable, <a href="/contact">contact support to upgrade</a>. When the dashboard shows Starter, retry the same request with your existing API key.</p>
   <h3 id="price-alerts">Price-drop webhooks</h3>
   <ol>
     <li>On Starter, Pro or Business, send <code>POST /v1/price-alerts</code> with your public HTTPS <code>endpoint</code>, <code>region</code>, <code>currency</code>, and a <code>gameId</code>, <code>store</code>, or both. Choose a minimum percentage drop from the previous observed price (<code>dropPercent</code>) or a crossing from above to at or below your target (<code>targetMinor</code>, in currency minor units).</li>

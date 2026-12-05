@@ -1,11 +1,15 @@
+import { runInThisContext } from "node:vm";
 import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { MAX_ACTIVE_KEYS } from "../src/accounts";
+import { createAccount, createKey, getAccount, MAX_ACTIVE_KEYS } from "../src/accounts";
 import { createCheckoutSession, fetchCheckoutSession, fetchSubscription, formatPrice, planAmounts, stripeHttp, webhookProofId } from "../src/billing";
 import worker from "../src/index";
 import { sha256Hex } from "../src/keys";
-import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
+import { bucketCheckKey, bucketOf } from "../src/prices/engine";
+import { applyOffers } from "../src/prices/refresh";
+import { steamAdapter } from "../src/prices/steam";
+import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, recoveryForm, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
 import { admin } from "./helpers";
 
@@ -375,6 +379,8 @@ describe("signup pages", () => {
     expect(body).toContain('<input id="key" type="password"');
     expect(body).not.toMatch(/name="key"/);
     expect(body).toContain('id="key-submit" disabled');
+    expect(body).toContain('id="first-price" aria-labelledby="first-price-title" hidden');
+    expect(body).toContain('id="price-result" role="status"');
     const closed = await (await call("/dashboard", undefined, { STRIPE_WEBHOOK_SECRET: undefined })).text();
     expect(closed).toContain("Paid plans are not open for checkout here.");
     const script = await call("/assets/dashboard.js");
@@ -388,6 +394,202 @@ describe("signup pages", () => {
     expect(source).toContain("const message = withRequestId(error.message, error.requestId);");
     expect(source).toContain('alert(message + (error.help ? "\\n" + error.help : ""));');
     expect(source).toContain("const FREE_QUOTA = 10000;");
+  });
+});
+
+// Run the served script with a small DOM stand-in. Each instance has its own document
+// and session storage, and its fetch is routed through the real Worker for the signup test.
+function dashboardTab(script: string, fetcher: (path: string, init?: RequestInit) => Promise<Response>,
+  { key, hasOpener = false, issuedKey }: { key?: string; hasOpener?: boolean; issuedKey?: string } = {}) {
+  class Element {
+    dataset: Record<string, string> = {};
+    hidden = false;
+    disabled = false;
+    textContent = "";
+    value = "";
+    events = new Map<string, () => unknown>();
+    addEventListener(name: string, callback: () => unknown) { this.events.set(name, callback); }
+    children: (Element | string)[] = [];
+    append(...children: (Element | string)[]) { this.children.push(...children); }
+    replaceChildren(...children: Element[]) { this.children = children; }
+  }
+  const elements = new Map<string, Element>();
+  const get = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id)!;
+  };
+  get("first-price").hidden = true;
+  get("app").hidden = true;
+  const storage = new Map(key ? [["gda.key", key]] : []);
+  const sessionStorage = {
+    getItem: (id: string) => storage.get(id) ?? null,
+    setItem: (id: string, value: string) => storage.set(id, value),
+    removeItem: (id: string) => storage.delete(id),
+  };
+  if (issuedKey) get("issued-key").dataset.key = issuedKey;
+  const document = {
+    getElementById: (id: string) => issuedKey && id === "key-form" ? null : get(id),
+    querySelectorAll: () => [], createElement: () => new Element(),
+  };
+  const window = { opener: hasOpener ? {} : null };
+  const evaluate = runInThisContext("(document, window, sessionStorage, fetch, location, confirm) => {\n" + script + "\n}") as
+    (doc: typeof document, win: typeof window, storage: typeof sessionStorage, fetch: typeof fetcher,
+      location: { search: string }, confirm: () => boolean) => void;
+  evaluate(document, window, sessionStorage, fetcher, { search: "" }, () => true);
+  return {
+    get, storage, window,
+    click: (id: string) => get(id).events.get("click")!(),
+    signIn: (newKey: string) => {
+      get("key").value = newKey;
+      const submit = get("key-form").events.get("submit") as (event: { preventDefault(): void }) => void;
+      submit({ preventDefault() {} });
+    },
+  };
+}
+
+describe("dashboard first price", () => {
+  const pricePath = "/v1/prices/steam?region=us&limit=1";
+  const price = (items: unknown[]) => Response.json({ store: "steam", region: "us", items });
+  const readScript = async () => (await call("/assets/dashboard.js")).text();
+
+  it("uses one quota unit and activates a new Free signup only after an explicit price check", async () => {
+    const { key } = await redeem(await requestLink(uniqueEmail()));
+    expect(key).toBeTruthy();
+    const priceId = "10";
+    await applyOffers(env, steamAdapter, {
+      region: "us", checkKey: bucketCheckKey(bucketOf(priceId)), fetchedAt: Date.now(),
+      bodyHash: "dashboard-fixture", rawResponses: [], unconfirmedIds: [],
+      offers: [{ productId: priceId, status: "priced", currency: "USD", initialMinor: 999, finalMinor: 999, discountPercent: 0 }],
+    });
+    async function firstCalls() {
+      const { data } = await (await admin("/v1/admin/funnel")).json<{ data: { firstCalls: number }[] }>();
+      return data.reduce((sum, day) => sum + day.firstCalls, 0);
+    }
+    const baseline = await firstCalls();
+    const requests: string[] = [];
+    const remaining = new Map<string, number>();
+    const tab = dashboardTab(await readScript(), async (path, init) => {
+      requests.push(path);
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + key);
+      const response = await call(path, { method: init?.method, headers: init?.headers, body: init?.body });
+      const quota = response.headers.get("X-Quota-Remaining");
+      if (quota !== null) remaining.set(path, Number(quota));
+      return response;
+    }, { key: key! });
+    await expect.poll(() => ({ metered: remaining.size, status: tab.get("status").textContent }))
+      .toEqual({ metered: 2, status: "" });
+    expect(tab.get("first-price").hidden).toBe(false);
+    expect(requests).toEqual(["/v1/usage", "/v1/account", "/v1/keys"]);
+    expect(await firstCalls()).toBe(baseline);
+    const before = Math.min(...remaining.values());
+
+    const check = tab.click("check-price");
+    await tab.click("check-price");
+    await check;
+    expect(requests.slice(3)).toEqual([pricePath]);
+    expect(remaining.get(pricePath)).toBe(before - 1);
+    expect(tab.get("price-result").textContent).toMatch(/Steam US product 10 costs USD\s9\.99\. Last checked /);
+    await expect.poll(firstCalls).toBe(baseline + 1);
+
+    await tab.click("check-price");
+    expect(remaining.get(pricePath)).toBe(before - 2);
+    expect(await firstCalls()).toBe(baseline + 1);
+  });
+
+  it.each([false, true])("uses only the current tab key and drops old completions (network error: %s)", async (networkError) => {
+    const script = await readScript();
+    const response = Promise.withResolvers<Response>();
+    const keys: string[] = [];
+    const fetcher = async (path: string, init?: RequestInit) => {
+      if (path === pricePath) {
+        keys.push(new Headers(init?.headers).get("Authorization")!);
+        expect(init?.mode).toBe("same-origin");
+        expect(init?.redirect).toBe("error");
+        return keys.length === 1 ? response.promise : price([]);
+      }
+      if (path === "/v1/usage") return Response.json({ plan: "free", quota: { used: 0, limit: 10000, remaining: 10000 } });
+      if (path === "/v1/keys") return Response.json({ data: [] });
+      return Response.json({ account: { plan: "free", limits: {}, billing: {} } });
+    };
+    const first = dashboardTab(script, fetcher, { key: "tab-one-key" });
+    const second = dashboardTab(script, fetcher, { key: "tab-one-key", hasOpener: true });
+    expect(second.storage.size).toBe(0);
+    expect(second.window.opener).toBeNull();
+    second.get("first-price").hidden = false;
+    await second.click("check-price");
+    expect(keys).toEqual([]);
+    await expect.poll(() => first.get("first-price").hidden).toBe(false);
+
+    const old = first.click("check-price");
+    first.click("signout");
+    expect(first.storage.size).toBe(0);
+    expect(first.get("price-result").textContent).toBe("");
+    first.signIn("replacement-key");
+    second.signIn("tab-two-key");
+    await expect.poll(() => first.get("first-price").hidden || second.get("first-price").hidden).toBe(false);
+    await second.click("check-price");
+    await first.click("check-price");
+    if (networkError) response.reject(new Error("old network error"));
+    else response.resolve(price([{ status: "stale" }]));
+    await old;
+    expect(keys).toEqual(["Bearer tab-one-key", "Bearer tab-two-key", "Bearer replacement-key"]);
+    for (const tab of [first, second]) expect(tab.get("price-result").textContent).toBe("Your key worked. No Steam US price was returned.");
+    expect(first.storage.get("gda.key")).toBe("replacement-key");
+    expect(second.storage.get("gda.key")).toBe("tab-two-key");
+  });
+
+  it("keeps a freshly issued signup key when the tab has an opener", async () => {
+    const tab = dashboardTab(await readScript(), async () => { throw new Error("Unexpected request"); }, {
+      key: "opener-key", hasOpener: true, issuedKey: "freshly-issued-key",
+    });
+    expect(tab.window.opener).toBeNull();
+    expect([...tab.storage]).toEqual([["gda.key", "freshly-issued-key"]]);
+  });
+
+  it("reports a dashboard reload failure after rotating the current key", async () => {
+    const tab = dashboardTab(await readScript(), async (path, init) => {
+      const newKey = new Headers(init?.headers).get("Authorization") === "Bearer rotated-key";
+      if (path === "/v1/usage") return newKey
+        ? Response.json({ error: { message: "Usage temporarily unavailable" } }, { status: 503 })
+        : Response.json({ plan: "free", quota: { used: 0, limit: 10000, remaining: 10000 } });
+      if (path === "/v1/keys/current/rotate") return Response.json({ key: { secret: "rotated-key" } });
+      if (path === "/v1/keys") return Response.json({ data: [{ id: "current", status: "active" }] });
+      return Response.json({ keyId: "current", account: { plan: "free", limits: {}, billing: {} } });
+    }, { key: "original-key" });
+    await expect.poll(() => tab.get("keys").children.length).toBe(1);
+    const [row] = tab.get("keys").children;
+    if (typeof row === "string") throw new Error("Expected a key row");
+    const actions = row.children.at(-1);
+    if (!actions || typeof actions === "string") throw new Error("Expected key actions");
+    const [rotate] = actions.children;
+    if (typeof rotate === "string") throw new Error("Expected a rotate button");
+    await rotate.events.get("click")!();
+    expect(tab.get("status").textContent).toBe("Usage temporarily unavailable");
+    expect(tab.storage.get("gda.key")).toBe("rotated-key");
+  });
+
+  it("shows stale data and rate or quota denials with no retries", async () => {
+    const limited = (code: string, message: string) =>
+      Response.json({ error: { code, message } }, { status: 429, headers: { "X-Request-Id": "price-check" } });
+    const results = [
+      price([{ status: "stale", price: null, checkedAt: "2026-12-01T04:05:06Z" }]),
+      limited("rate_limited", "Rate limit reached. Retry after 12 seconds."),
+      limited("quota_exceeded", "This month's quota is used up."),
+    ];
+    const tab = dashboardTab(await readScript(), async (path) => {
+      if (path === pricePath) return results.shift()!;
+      return path === "/v1/usage"
+        ? Response.json({ plan: "free", quota: { used: 0, limit: 10000, remaining: 10000 } })
+        : limited("rate_limited", "Rate limit reached");
+    }, { key: "tab-key" });
+    await expect.poll(() => tab.get("first-price").hidden).toBe(false);
+    await tab.click("check-price");
+    expect(tab.get("price-result").textContent).toMatch(/^Your key worked\. The Steam US price is stale\. Last checked /);
+    await tab.click("check-price");
+    expect(tab.get("price-result").textContent).toBe("Rate limit reached. Retry after 12 seconds. (Request ID price-check)");
+    await tab.click("check-price");
+    expect(tab.get("price-result").textContent).toBe("This month's quota is used up. (Request ID price-check)");
+    expect(results).toHaveLength(0);
   });
 });
 
@@ -481,6 +683,104 @@ describe("signup and sign-in", () => {
     const full = await redeem(token);
     expect(full.status).toBe(409);
     expect((await tokenRow(token))?.used_at).toBeNull();
+  });
+
+  it("replaces a chosen key on a capped paid account exactly once and preserves its other keys", async () => {
+    const email = uniqueEmail();
+    const { account, key: predecessor } = await createAccount(env.DB, "test", {
+      name: "Paid recovery", email, plan: "pro", rpmOverride: null, quotaOverride: null,
+    });
+    const rotated = await call(`/v1/keys/${predecessor.id}/rotate`, {
+      ...bearer(predecessor.plaintext), method: "POST", body: '{"graceSeconds":3600}',
+    });
+    expect(rotated.status).toBe(201);
+    const { key: chosen, previousKey } = await rotated.json<{ key: { id: string; secret: string }; previousKey: { expiresAt: string } }>();
+    const otherKeys = await Promise.all(Array.from({ length: MAX_ACTIVE_KEYS - 1 }, (_, index) =>
+      createKey(env.DB, "test", account.id, `Integration ${index}`, "admin")));
+    const untouched = otherKeys[0].key.plaintext;
+    // Prime the real API's authentication and limiter caches before revocation.
+    expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(200);
+
+    const token = await emailLink(email);
+    const secondToken = await emailLink(email);
+    const session = await formSession("/signup/verify");
+    const cookie = `${session.cookie}; ${browsers.get(token)}`;
+    const choice = await call("/signup/verify", post({ token }, session, { Cookie: cookie }), { CF_WEB_ANALYTICS_TOKEN: "ab".repeat(16) });
+    expect(choice.status).toBe(409);
+    expect(choice.headers.get("Cache-Control")).toBe("no-store");
+    const recoveryCookie = choice.headers.get("Set-Cookie")!;
+    expect(recoveryCookie).toContain("; Path=/; Secure; HttpOnly; SameSite=Strict;");
+    const form = await choice.text();
+    expect(form).toContain(`<option value="${chosen.id}">`);
+    expect(form).not.toContain(`<option value="${predecessor.id}">`);
+    expect(form).toContain(`Previous key works until ${previousKey.expiresAt}`);
+    expect(form).not.toContain(token);
+    expect(form).not.toContain(chosen.secret);
+    expect(form).toContain("data-cf-beacon=");
+    const recovery = /name="recovery" value="([a-f0-9]{64})"/.exec(form)![1];
+    const replace = (keyId: string, browserCookie = cookie, formId = recovery) => call(
+      "/signup/verify", post({ recovery: formId, replace_key: keyId }, session, { Cookie: `${browserCookie}; ${recoveryCookie.split(";")[0]}` }),
+    );
+    expect((await replace(chosen.id, session.cookie)).status).toBe(403);
+    expect((await replace(chosen.id, cookie, "a".repeat(64))).status).toBe(400);
+    expect((await replace(predecessor.id)).status).toBe(409);
+    expect((await tokenRow(token))?.used_at).toBeNull();
+    const secondBrowser = `${session.cookie}; ${browsers.get(secondToken)}`;
+    const secondChoice = await call("/signup/verify", post({ token: secondToken }, session, { Cookie: secondBrowser }));
+    expect(secondChoice.status).toBe(409);
+    const secondCookie = secondChoice.headers.get("Set-Cookie")!.split(";")[0];
+    const secondRecovery = /name="recovery" value="([a-f0-9]{64})"/.exec(await secondChoice.text())![1];
+
+    const results = await Promise.all([replace(chosen.id), replace(chosen.id)]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 400]);
+    const success = results.find((result) => result.ok)!;
+    expect(success.headers.get("Set-Cookie")).toBe(`__Host-gda_recovery_${recovery}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
+    const body = await success.text();
+    const [, replacement, replacementId] = /data-key="(gda_test_([a-z2-7]{16})_[^"]+)"/.exec(body)!;
+    expect(body).toContain("Your selected key was revoked");
+    expect((await replace(otherKeys[0].key.id)).status).toBe(400);
+    const stale = await call("/signup/verify", post({ recovery: secondRecovery, replace_key: chosen.id }, session, {
+      Cookie: `${secondBrowser}; ${secondCookie}`,
+    }));
+    expect(stale.status).toBe(409);
+    expect(await stale.text()).toContain("Choose a key from the updated list.");
+    expect((await tokenRow(secondToken))?.used_at).toBeNull();
+    expect((await call("/v1/account", bearer(chosen.secret))).status).toBe(401);
+    expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(200);
+    expect((await call("/v1/account", bearer(untouched))).status).toBe(200);
+    const restored = await call("/v1/account", bearer(replacement));
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toMatchObject({ account: { id: account.id, plan: "pro" } });
+    expect(await getAccount(env.DB, account.id)).toEqual(account);
+    const keys = await env.DB.prepare("SELECT id, status, rotated_to, expires_at FROM api_keys WHERE account_id = ?").bind(account.id).all();
+    expect(keys.results).toHaveLength(MAX_ACTIVE_KEYS + 2);
+    expect(keys.results.filter((key) => key.status === "revoked").map((key) => key.id)).toEqual([chosen.id]);
+    expect(keys.results.filter((key) => key.status === "active" && key.rotated_to === null)).toHaveLength(MAX_ACTIVE_KEYS);
+    expect(keys.results.find((key) => key.id === predecessor.id)).toMatchObject({
+      rotated_to: replacementId, expires_at: previousKey.expiresAt,
+    });
+    expect((await call(`/v1/keys/${replacementId}`, { ...bearer(untouched), method: "DELETE" })).status).toBe(200);
+    expect((await call("/v1/account", bearer(predecessor.plaintext))).status).toBe(401);
+  });
+
+  it("keeps capped internal accounts excluded from both key selection and replacement", async () => {
+    const email = uniqueEmail();
+    const { account, key } = await createAccount(env.DB, "test", {
+      name: "Internal", email, plan: "internal", rpmOverride: null, quotaOverride: null,
+    });
+    await Promise.all(Array.from({ length: MAX_ACTIVE_KEYS - 1 }, () => createKey(env.DB, "test", account.id, null, "admin")));
+    const token = await emailLink(email);
+    const session = await formSession("/signup/verify");
+    const recovery = await recoveryForm(token);
+    const headers = { Cookie: `${session.cookie}; ${browsers.get(token)}; ${recovery.cookie.split(";")[0]}` };
+    const forms: Record<string, string>[] = [{ token }, { recovery: recovery.formId, replace_key: key.id }];
+    for (const fields of forms) {
+      const result = await call("/signup/verify", post(fields, session, headers));
+      expect(result.status).toBe(403);
+      expect(await result.text()).not.toContain('name="replace_key"');
+    }
+    expect((await tokenRow(token))?.used_at).toBeNull();
+    expect((await call("/v1/account", bearer(key.plaintext))).status).toBe(200);
   });
 
   it("lets only the browser that asked for a link spend it", async () => {

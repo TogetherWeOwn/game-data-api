@@ -1,13 +1,16 @@
 import { version } from "../package.json";
 import { priceAlertOpenApiPaths, priceAlertWebhooks } from "./alerts/openapi";
+import { availabilityOpenApiPaths } from "./availability/openapi";
 import { IGDB_URL } from "./catalog/attribution";
 import { catalogOpenApiPaths, igdbAttributionSchema } from "./catalog/openapi";
+import { subscriptionOpenApiPaths } from "./subscriptions/openapi";
 import { EXPORT_KINDS, NDJSON, SNAPSHOT_ID } from "./exports/storage";
 import { globalOpenApiPaths } from "./global/openapi";
 import { offerOpenApiPaths, priceAgeProperties } from "./offers/openapi";
 import { ALL_REGIONS } from "./offers/stores";
 import { addOpenApiExamples } from "./openapi-examples";
 import { ADAPTERS } from "./prices/engine";
+import { MAX_SALE_CALENDAR_DAYS, MAX_SALE_CALENDAR_EVENTS, SALE_CALENDAR_PATH, SALE_STATES } from "./prices/sale-calendar";
 import { IGDB_IMAGE_ID, IGDB_IMAGE_SIZES, IMAGE_CLIENT_CACHE_CONTROL } from "./images/model";
 import { IMAGE_EXPIRY, IMAGE_URL_TTL_SECONDS } from "./images/signing";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
@@ -169,7 +172,13 @@ const accountIdParam = { name: "accountId", in: "path", required: true, schema: 
 const dateTime = { type: "string", format: "date-time" };
 const saleEventParam = {
   name: "event", in: "query", schema: { type: "string" },
-  description: "Started store-wide sale event ID. Defaults to the latest started event for each store.",
+  description: "Started sale event ID for the requested region. Use an active or historical ID from the sale calendar. Defaults to the latest started event for each store and region.",
+};
+const calendarEvent = {
+  id: { type: "string" }, name: { type: "string" }, store: { type: "string" }, storeName: { type: "string" },
+  region: { type: ["string", "null"], description: "Null means all regions supported by the store." },
+  startsAt: dateTime, endsAt: dateTime, state: { type: "string", enum: SALE_STATES },
+  source: { type: "object", required: ["name", "url"], properties: { name: { type: "string" }, url: { type: "string", format: "uri" } } },
 };
 const historyStore = {
   store: { type: "string" }, storeName: { type: "string" }, productId: { type: "string" }, storeUrl: { type: "string", format: "uri" },
@@ -192,7 +201,9 @@ const storeHistoryLows = {
   properties: { ...historyStore, ...historyCurrency, saleEvent: { anyOf: [ref("HistoricalSaleLow"), { type: "null" }] } },
 };
 const historyLowsDescription =
-  "Requires Starter, Pro or Business. Amounts are in currency minor units. All-time covers the full recorded history. " +
+  "Requires Starter, Pro or Business. Each currency uses its own minor units and observations for the requested region. " +
+  "All-time means all eligible observations we have recorded, including observations older than your plan's change history window. Collection can start after release and can have gaps. " +
+  "Only directly collected public storefront prices qualify. Affiliate-feed and keyed Steam Web API prices are excluded. " +
   "The 90-day window is rolling and includes a price still in effect at its start. Sale lows cover discounted prices during the named event, " +
   "including a discount still in effect at its opening. Ties use the most recent observation. A missing low is null.";
 const exportDataset = { type: "string", enum: EXPORT_KINDS };
@@ -309,7 +320,7 @@ export function openApiDocument(publicStatus = true) {
         },
         Plan: {
           type: "object",
-          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows"],
+          required: ["id", "name", "requestsPerMinute", "monthlyQuota", "purchasable", "bulkExports", "priceHistoryDays", "historicalLows", "regionalAvailability"],
           properties: {
             id: { type: "string", enum: ["free", "starter", "pro", "business"] },
             name: { type: "string" },
@@ -319,6 +330,7 @@ export function openApiDocument(publicStatus = true) {
             bulkExports: { type: "boolean", description: "Whether the plan includes bulk exports." },
             priceHistoryDays: { type: ["integer", "null"], description: "Days of observed price changes available. Null means all stored history." },
             historicalLows: { type: "boolean", description: "Whether the plan can call the historical low endpoints." },
+            regionalAvailability: { type: "boolean", description: "Whether the plan can look up store availability and release dates by market." },
           },
         },
         HistoricalLow: historyLow,
@@ -412,6 +424,17 @@ export function openApiDocument(publicStatus = true) {
       },
       "/status": { get: sitePage("Public service status") },
       "/": { get: sitePage("Landing page with pricing") },
+      "/steam-winter-sale": { get: sitePage("Steam Winter Sale developer guide") },
+      "/sitemap.xml": {
+        get: {
+          summary: "Production sitemap for public site pages",
+          tags: ["site"],
+          responses: {
+            "200": { description: "XML sitemap", content: { "application/xml": { schema: { type: "string" } } } },
+            "404": { description: "Sitemap unavailable outside production", content: jsonContent(ref("Error")) },
+          },
+        },
+      },
       "/pricing": { get: sitePage("Plans and limits") },
       "/about": { get: sitePage("About and data sources") },
       "/contact": { get: sitePage("Contact") },
@@ -438,6 +461,8 @@ export function openApiDocument(publicStatus = true) {
       "/assets/dashboard.js": { get: { summary: "Dashboard script", tags: ["site"], responses: { "200": { description: "JavaScript", content: { "text/javascript": { schema: { type: "string" } } } } } } },
       "/assets/site.css": { get: { summary: "Site stylesheet", tags: ["site"], responses: { "200": { description: "CSS", content: { "text/css": { schema: { type: "string" } } } } } } },
       ...catalogOpenApiPaths(keyOp),
+      ...subscriptionOpenApiPaths(keyOp),
+      ...availabilityOpenApiPaths(keyOp),
       ...offerOpenApiPaths(keyOp),
       ...priceAlertOpenApiPaths(keyOp),
       ...globalOpenApiPaths(keyOp, adminOp),
@@ -478,6 +503,12 @@ export function openApiDocument(publicStatus = true) {
             version: { type: "string" }, commit: { type: "string" }, d1Reachable: { const: true },
             battlenetIngestEnabled: { type: "boolean", description: "Whether the Battle.net collector can submit signed ingest requests." },
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
+            subscriptions: { type: "object", additionalProperties: {
+              type: "object", required: ["status", "last_verified"], properties: {
+                status: { enum: ["pending", "ready", "pending_confirmation", "incomplete"] },
+                last_verified: { type: ["string", "null"], format: "date-time" },
+              },
+            } },
             prices: { type: "object", additionalProperties: true }, billing: { type: "object", additionalProperties: true },
           },
         }) }, "503": { ...databaseBusy, description: "Unhealthy, or the database is temporarily busy. Honor `Retry-After` when supplied." } } },
@@ -748,11 +779,36 @@ export function openApiDocument(publicStatus = true) {
             },
           },
           {
-            description: "Free includes 7 days, Starter 90 days, Pro 365 days and Business all stored changes. Pass `next` as `before` to fetch the next page. A tracked product with no changes in the plan window returns an empty list.",
+            description: "Free includes 7 days, Starter 90 days, Pro 365 days and Business all recorded changes for the product and region. " +
+              "History starts with our first eligible observation and can have gaps. Affiliate-feed and keyed Steam Web API prices are excluded. Pass `next` as `before` to fetch the next page. " +
+              "A tracked product with no changes in the plan window returns an empty list. An unavailable observation has `price: null`.",
             parameters: [storeParam, productIdParam, regionParam(true), { name: "before", in: "query", schema: { type: "integer", minimum: 0 } }, { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 1000, default: 1000 } }],
           },
           "200",
           priceErrors,
+        ),
+      },
+      [SALE_CALENDAR_PATH]: {
+        get: keyOp(
+          "Official store sale calendar",
+          { type: "object", required: ["data", "truncated"], properties: {
+            data: { type: "array", maxItems: MAX_SALE_CALENDAR_EVENTS, items: {
+              type: "object", required: Object.keys(calendarEvent), properties: calendarEvent,
+            } },
+            truncated: { type: "boolean", description: "More events match. Narrow the date range or filters." },
+          } },
+          {
+            description: "Requires Starter or higher. Steamworks seasonal sales are returned in start-time order. " +
+              "Windows are start-inclusive and end-exclusive. Use an active or historical event's ID as `event` on either lows route with the same region. " +
+              "Calendar dates are UTC and include events that overlap the requested range.",
+            parameters: [
+              regionParam(true),
+              { ...storeParam, in: "query", required: false },
+              { name: "state", in: "query", schema: { type: "string", enum: SALE_STATES } },
+              { name: "from", in: "query", schema: { type: "string", format: "date" }, description: "Inclusive UTC date. Defaults to 90 days ago." },
+              { name: "to", in: "query", schema: { type: "string", format: "date" }, description: `Exclusive UTC date. Defaults to ${MAX_SALE_CALENDAR_DAYS} days after from.` },
+            ],
+          },
         ),
       },
       "/v1/prices/{store}/{productId}/lows": {
@@ -762,7 +818,8 @@ export function openApiDocument(publicStatus = true) {
             store: { type: "string" }, productId: { type: "string" }, region: { type: "string" },
             currencies: { type: "array", items: ref("StoreHistoricalLows") },
           } },
-          { description: historyLowsDescription, parameters: [storeParam, productIdParam, regionParam(true), saleEventParam] },
+          { description: historyLowsDescription + " An empty currencies list means public history exists without a qualifying priced observation in the requested region.",
+            parameters: [storeParam, productIdParam, regionParam(true), saleEventParam] },
           "200",
           { ...priceErrors, "404": { description: "Unknown store, untracked product or no matching started sale event.", content: jsonContent(ref("Error")) } },
         ),

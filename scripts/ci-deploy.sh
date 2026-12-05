@@ -113,10 +113,12 @@ jq -n 'env | {ADMIN_TOKEN_SHA256, CF_ANALYTICS_TOKEN, CF_STATUS_LOGS_TOKEN, IGDB
 sdk_dir="${RUNNER_TEMP:?RUNNER_TEMP is not set}/sdk"
 sdk_filename="togetherweown-game-data-client-$(node -p "require('./packages/client/package.json').version").tgz"
 sdk_revision="$(cd "$sdk_dir" && sha256sum "$sdk_filename" openapi.json | cmp - SHA256SUMS && sha256sum SHA256SUMS | cut -d ' ' -f 1)"
-sdk_bucket="$(jq -er --arg env "$env_name" '.env[$env].r2_buckets[] | select(.binding == "DATA") | .bucket_name' wrangler.jsonc)"
+data_bucket="$(jq -er --arg env "$env_name" '.env[$env].r2_buckets[] | select(.binding == "DATA") | .bucket_name' wrangler.jsonc)"
+require_current_main
+node scripts/ci-r2-export-retention.mjs "$data_bucket"
 for file in "$sdk_filename" openapi.json SHA256SUMS; do
   require_current_main
-  npx --no-install wrangler r2 object put "$sdk_bucket/sdk/$sdk_revision/$file" --env "$env_name" --remote --file "$sdk_dir/$file"
+  npx --no-install wrangler r2 object put "$data_bucket/sdk/$sdk_revision/$file" --env "$env_name" --remote --file "$sdk_dir/$file"
 done
 require_current_main
 for queue in "game-data-api-$env_name-alerts" "game-data-api-$env_name-altdlq"; do
@@ -132,4 +134,4 @@ done
 require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
-npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest"
+npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}"

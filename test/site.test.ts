@@ -1,4 +1,4 @@
-import { createExecutionContext } from "cloudflare:test";
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { version as clientVersion } from "../packages/client/package.json";
@@ -22,7 +22,7 @@ afterAll(() => {
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
 describe("public site pages", () => {
-  it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy", "/signup", "/signup/verify", "/dashboard"])(
+  it.each(["/", "/pricing", "/docs", "/about", "/contact", "/terms", "/privacy", "/signup", "/signup/verify", "/dashboard", "/steam-winter-sale"])(
     "loads one Web Analytics beacon with a matching CSP on %s",
     async (path) => {
       const token = "ab".repeat(16);
@@ -38,7 +38,7 @@ describe("public site pages", () => {
     },
   );
 
-  it.each(["/", "/pricing", "/docs", "/docs/coverage", "/about", "/contact", "/terms", "/privacy"])("serves %s as locked-down HTML", async (path) => {
+  it.each(["/", "/pricing", "/docs", "/docs/coverage", "/about", "/contact", "/terms", "/privacy", "/steam-winter-sale"])("serves %s as locked-down HTML", async (path) => {
     const response = await get(path);
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
@@ -56,6 +56,46 @@ describe("public site pages", () => {
     for (const link of ["/about", "/contact", "/terms", "/privacy"]) expect(body).toContain(`href="${link}"`);
     expect(body).toContain("TWO Gaming LLC");
     expect(body).not.toMatch(/<script>|style="/);
+  });
+
+  it("links the Winter Sale guide, its sample and the Starter entry points", async () => {
+    const path = "/steam-winter-sale";
+    const response = await get(path);
+    expect(response.headers.get("X-Robots-Tag")).toBe("noindex");
+    const body = await response.text();
+    expect(body).toContain('href="/signup">Get a free API key');
+    expect(body).toContain('datetime="2026-12-17T18:00:00Z"');
+    expect(body).toContain('datetime="2027-01-04T18:00:00Z"');
+    expect(body).toContain('href="https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale"');
+    expect(body).toContain('href="https://store.steampowered.com/app/1245620/"');
+    expect(body).toContain(`${origin}/v1/prices/steam/1245620?region=us`);
+    expect(body).toContain('href="/docs#get-v1-prices-store-productid-lows"');
+    expect(body).toContain('href="/pricing#upgrade-from-free"');
+
+    expect(await (await get("/")).text()).toContain(`href="${path}"`);
+    const docs = await (await get("/docs")).text();
+    expect(docs).toContain(`href="${path}"`);
+    expect(docs).toContain('id="get-v1-prices-store-productid"');
+    expect(docs).toContain('id="get-v1-prices-store-productid-lows"');
+    expect(await (await get("/pricing")).text()).toContain('id="upgrade-from-free"');
+  });
+
+  it("sends Winter Sale evaluators to contact when signup is closed and lists the campaign only in the live sitemap", async () => {
+    const liveEnv = { ...env, KEY_ENV: "live" as const, SIGNUP_DELIVERY: "response" as const };
+    const closed = await worker.fetch(new Request(`${origin}/steam-winter-sale`), liveEnv, createExecutionContext());
+    expect(closed.headers.get("X-Robots-Tag")).toBeNull();
+    const body = await closed.text();
+    expect(body).toContain('href="/contact">Request access');
+    expect(body).not.toContain('href="/signup"');
+    expect(await (await get("/contact")).text()).toContain('href="mailto:api@togetherweown.com"');
+
+    expect((await get("/sitemap.xml")).status).toBe(404);
+    const response = await worker.fetch(new Request(`${origin}/sitemap.xml`), liveEnv, createExecutionContext());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("application/xml; charset=utf-8");
+    const sitemap = await response.text();
+    expect(sitemap).toContain("<loc>https://game-data-api-production.5150.workers.dev/steam-winter-sale</loc>");
+    expect(sitemap).not.toMatch(/\.test|\/signup|\/dashboard/);
   });
 
   it("serves the stylesheet with a CSS type", async () => {
@@ -103,6 +143,54 @@ describe("public site pages", () => {
     }
   });
 
+  it("reuses warm SDK files byte for byte and keeps revisions and filenames separate", async () => {
+    const revision = "01".repeat(32);
+    const next = "02".repeat(32);
+    const filename = `togetherweown-game-data-client-${clientVersion}.tgz`;
+    const fixtures = new Map([
+      [`/sdk/${revision}/${filename}`, Uint8Array.of(0x1f, 0x8b, 0x00, 0xff)],
+      [`/sdk/${revision}/openapi.json`, new TextEncoder().encode('{"openapi":"3.1.0"}')],
+      [`/sdk/${revision}/SHA256SUMS`, new TextEncoder().encode("first checksums\n")],
+      [`/sdk/${next}/${filename}`, Uint8Array.of(0x1f, 0x8b, 0x00, 0xfe)],
+    ]);
+    for (const [path, bytes] of fixtures) await env.DATA.put(path.slice(1), bytes);
+
+    const gets: string[] = [];
+    const data = { get(key: string) { gets.push(key); return env.DATA.get(key); } } as R2Bucket;
+    const download = async (path: string, headers?: HeadersInit) => {
+      const ctx = createExecutionContext();
+      const response = await worker.fetch(new Request(`${origin}${path}`, { headers }), { ...env, DATA: data }, ctx);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      await waitOnExecutionContext(ctx);
+      return { bytes, response };
+    };
+
+    for (const [path, bytes] of fixtures) {
+      const cold = await download(path);
+      const warm = await download(`${path}?source=test`, {
+        Range: "bytes=0-0", "If-None-Match": "*", Authorization: "Bearer ignored",
+      });
+      expect(cold.response.status).toBe(200);
+      expect(warm.response.status).toBe(200);
+      expect(cold.bytes).toEqual(bytes);
+      expect(warm.bytes).toEqual(bytes);
+      expect(warm.response.headers.get("X-Request-Id")).not.toBe(cold.response.headers.get("X-Request-Id"));
+      const artifactHeaders = (response: Response) => [...response.headers].filter(([name]) => name !== "x-request-id");
+      expect(artifactHeaders(warm.response)).toEqual(artifactHeaders(cold.response));
+    }
+    expect(gets).toEqual([...fixtures.keys()].map((path) => path.slice(1)));
+
+    const publishedLater = `/sdk/${next}/SHA256SUMS`;
+    const missing = await download(publishedLater);
+    expect(missing.response.status).toBe(404);
+    expect(missing.response.headers.get("Cache-Control")).not.toContain("immutable");
+    await env.DATA.put(publishedLater.slice(1), "next checksums\n");
+    const published = await download(publishedLater);
+    expect(published.response.status).toBe(200);
+    expect(new TextDecoder().decode(published.bytes)).toBe("next checksums\n");
+    expect(gets.slice(-2)).toEqual([publishedLater.slice(1), publishedLater.slice(1)]);
+  });
+
   it("links the example game to IGDB and sells only our own data", async () => {
     const body = await (await get("/")).text();
     expect(body).toContain('<a class="igdb-link" href="https://www.igdb.com/games/elden-ring">View on IGDB.com</a>');
@@ -113,9 +201,11 @@ describe("public site pages", () => {
   it("prices every public plan from the plan catalog and hides the internal plan", async () => {
     const body = await (await get("/pricing")).text();
     expect(publicPlans().map((plan) => plan.id)).toEqual(["free", "starter", "pro", "business"]);
-    for (const name of ["Free", "Starter", "Pro", "Business"]) expect(body).toContain(`>${name}</h3>`);
+    expect(body).toContain('<th scope="col">Free</th><th scope="col">Starter</th><th scope="col">Pro</th><th scope="col">Business</th>');
     expect(body).not.toContain("Internal");
-    expect(body).toContain("250,000 requests a month per account");
+    expect(body).toContain('Requests per account per month</th><td>10,000</td><td>250,000</td><td>2,000,000</td><td>10,000,000</td>');
+    expect(body).toContain('Requests per key per minute</th><td>60</td><td>300</td><td>1,200</td><td>3,000</td>');
+    expect(body).toContain('Price history</a></th><td>7 days</td><td>90 days</td><td>365 days</td><td>All recorded history</td>');
     expect(body).toContain("$0 / month");
     // Tests run with a Stripe test key and signup open, so paid plans offer Checkout.
     expect(body).toContain("Monthly price shown at checkout");
@@ -123,13 +213,31 @@ describe("public site pages", () => {
     expect(body).toContain("Try prices, price history, ranks and store ID lookups with 10,000 requests a month");
     expect(body).toContain("Pro and Business include bulk exports.");
     expect(body).toContain('<a href="/docs/mcp">MCP access for AI agents</a>');
-    expect(body).toContain("Price-drop webhooks</a> with 5 rules per key and 100 events per key per day");
+    expect(body).toContain("Price-drop webhooks</a></th><td>—</td><td>5 rules per key and 100 events per key per day");
     expect(body).toContain("over the monthly quota it is <code>quota_exceeded</code>");
     expect(body).toContain("How do I upgrade from Free?");
   });
 
+  it("finds the lowest plan that fits both polling volume and peak minute", async () => {
+    const body = await (await get("/pricing")).text();
+    const watchlist = body.match(/<h3>Hourly price watchlist<\/h3>[\s\S]*?<\/section>/)?.[0];
+    expect(watchlist).toContain("2 batches per region × 2 regions = 4 requests per poll");
+    expect(watchlist).toContain("4 requests × 24 polls per day × 31 days = <strong>2,976 requests per month</strong>");
+    expect(watchlist).toContain("<strong>4 requests in the peak minute</strong>");
+    expect(watchlist).toContain("Lowest eligible plan: <strong>Free</strong>");
+    const sync = body.match(/<h3>Two-hour storefront sync<\/h3>[\s\S]*?<\/section>/)?.[0];
+    expect(sync).toContain("80 batches per region × 4 regions = 320 requests per poll");
+    expect(sync).toContain("320 requests × 12 polls per day × 31 days = <strong>119,040 requests per month</strong>");
+    expect(sync).toContain("<strong>320 requests in the peak minute</strong>");
+    expect(sync).toContain("Lowest eligible plan: <strong>Pro</strong>");
+  });
+
   it("sends upgrades to contact while Checkout is closed", async () => {
     const pricing = await pricingPage({ amounts: {}, selfServe: true, checkout: false }).text();
+    expect(pricing).toContain('href="/signup">Get a free key');
+    expect(pricing.match(/<td><a class="button secondary" href="\/contact">Contact us<\/a><\/td>/g)).toHaveLength(3);
+    expect(pricing).not.toContain('/signup?plan=');
+    expect(pricing).toContain('<td>Contact us for pricing</td>'.repeat(3));
     expect(pricing).toContain('<a href="/contact">Contact us</a>; self-serve checkout is not open yet.');
     expect(pricing).toContain("points to your next step: our contact page.");
   });
@@ -137,8 +245,7 @@ describe("public site pages", () => {
   it("offers signup and shows Stripe amounts when self-serve is on", async () => {
     const options = { amounts: { starter: "$49 / month" }, selfServe: true, checkout: true };
     const pricing = await pricingPage(options).text();
-    expect(pricing).toContain("$49 / month");
-    expect(pricing).toContain("Monthly price shown at checkout");
+    expect(pricing).toContain('Monthly price</th><td>$0 / month</td><td>$49 / month</td>' + '<td>Monthly price shown at checkout</td>'.repeat(2));
     expect(pricing).toContain('href="/signup">Get a free key');
     expect(pricing).toContain('href="/signup?plan=pro">Choose Pro');
     expect(await landingPage(origin, options).text()).toContain('href="/signup">Get a free API key');
@@ -165,14 +272,16 @@ describe("public site pages", () => {
 });
 
 describe("docs page", () => {
-  it("links the Free coverage recipe from the quick start and back to the live reference", async () => {
+  it("links the coverage and paid sale recipes from the quick start and back to the live reference", async () => {
     const docs = await (await get("/docs")).text();
     const quickStart = docs.slice(docs.indexOf('id="quick-start"'), docs.indexOf('id="reference"'));
     expect(quickStart).toContain('href="/docs/coverage"');
+    expect(quickStart).toContain('href="/docs/coverage#sale-lows"');
 
     const guide = await (await get("/docs/coverage")).text();
     expect(guide).toContain(`const origin = &quot;${origin}&quot;`);
-    for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store"]) {
+    expect(guide).toContain('id="sale-lows"');
+    for (const id of ["get-v1-games-external-provider-externalid", "get-v1-prices-store", "get-v1-prices-store-productid-lows", "get-v1-prices-store-productid-history"]) {
       expect(guide).toContain(`href="/docs#${id}"`);
       expect(docs).toContain(`id="${id}"`);
     }

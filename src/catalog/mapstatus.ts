@@ -4,7 +4,7 @@ import type { Route } from "../routes";
 
 const REVIEW_PAGE = 200;
 const COVERAGE_PAGE = 8_000;
-const COVERAGE_PAUSE_MS = 250;
+const COVERAGE_PAUSE_MS = 175;
 const STATUS_KEY = "catalog/mapping-status.json";
 
 interface Coverage {
@@ -18,52 +18,62 @@ interface MappingStatus {
   stores: (Coverage & { mappedPercent: number | null; reviewPending: number })[];
 }
 
-/** Split the hourly scan so live queries can run between small primary-key ranges. */
-async function readCoverage(db: D1Database, pageSize: number): Promise<Coverage[]> {
+interface CoverageProduct {
+  store: string;
+  product_id: string;
+  last_region: string;
+  regions: number;
+  priced: 0 | 1;
+  mapped: 0 | 1;
+}
+
+/** Leave room for live reads between bounded primary-key ranges. */
+async function readCoverage(db: D1Database, pageSize: number) {
   const counts = new Map<string, Coverage>();
-  type Cursor = { store: string; product_id: string };
-  let after: Cursor | null = null;
+  let after: CoverageProduct | undefined;
+  let lastPriced: CoverageProduct | undefined;
+  let rowsRead = 0;
   for (;;) {
-    const lower: string = after ? "(store, product_id) > (?1, ?2)" : "(store, product_id) >= (?1, ?2)";
-    const start: [string, string] = [after?.store ?? "", after?.product_id ?? ""];
-    const end: Cursor | null = await db.prepare(
-      `SELECT store, product_id FROM price_current WHERE ${lower}
-       ORDER BY store, product_id, region LIMIT 1 OFFSET ?3`,
-    ).bind(...start, pageSize - 1).first<Cursor>();
-    // Include the end product's remaining regions here. Each product belongs to one page.
-    const upper = end ? " AND (store, product_id) <= (?3, ?4)" : "";
-    const args = end ? [...start, end.store, end.product_id] : start;
-    const { results } = await db.prepare(
-      `SELECT c.store, count(*) AS priced, count(ids.game_id) AS mapped
+    const lower = after ? "WHERE (store, product_id, region) > (?2, ?3, ?4)" : "";
+    const cursor = after ? [after.store, after.product_id, after.last_region] : [];
+    const { results, meta } = await db.prepare(
+      `SELECT p.store, p.product_id, max(p.region) AS last_region, count(*) AS regions,
+         max(p.status = 'priced') AS priced, CASE WHEN max(p.status = 'priced') THEN EXISTS (
+         SELECT 1 FROM game_external_ids WHERE provider = p.store AND external_id = p.product_id
+       ) ELSE 0 END AS mapped
        FROM (
-         SELECT DISTINCT store, product_id FROM price_current WHERE ${lower}${upper} AND status = 'priced'
-       ) AS c
-       LEFT JOIN game_external_ids AS ids ON ids.provider = c.store AND ids.external_id = c.product_id
-       GROUP BY c.store ORDER BY c.store`,
-    ).bind(...args).all<Coverage>();
+         SELECT store, product_id, region, status FROM price_current ${lower}
+         ORDER BY store, product_id, region LIMIT ?1
+       ) AS p GROUP BY p.store, p.product_id ORDER BY p.store, p.product_id`,
+    ).bind(pageSize, ...cursor).all<CoverageProduct>();
+    rowsRead += meta.rows_read;
+    let regions = 0;
     for (const row of results) {
-      const current = counts.get(row.store);
-      if (current) {
-        current.priced += row.priced;
-        current.mapped += row.mapped;
-      } else {
-        counts.set(row.store, row);
-      }
+      regions += row.regions;
+      // The boundary product can span pages, including pages with no priced region.
+      if (!row.priced || (row.store === lastPriced?.store && row.product_id === lastPriced.product_id)) continue;
+      const current = counts.get(row.store) ?? { store: row.store, priced: 0, mapped: 0 };
+      current.priced += 1;
+      current.mapped += row.mapped;
+      counts.set(row.store, current);
+      lastPriced = row;
     }
-    if (end === null) return [...counts.values()];
-    after = end;
-    // Leave room for customer queries in D1's shared ten-second resource window.
+    if (regions < pageSize) return { coverage: [...counts.values()], rowsRead };
+    after = results.at(-1);
+    // One scan per page leaves room to shorten the pause within D1's shared ten-second window.
     await new Promise<void>((resolve) => setTimeout(resolve, COVERAGE_PAUSE_MS));
   }
 }
 
 /** Publish a complete snapshot once per cron slot, keeping the previous one if a page fails. */
-export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">, at: number, pageSize = COVERAGE_PAGE): Promise<void> {
+export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">, at: number, pageSize = COVERAGE_PAGE) {
+  const usage = { d1_rows_read: 0, r2_heads: 1, r2_puts: 0 };
   const previous = await env.DATA.head(STATUS_KEY);
-  if (Number(previous?.customMetadata?.at ?? 0) >= at) return;
-  const coverage = await readCoverage(env.DB, pageSize);
+  if (Number(previous?.customMetadata?.at ?? 0) >= at) return usage;
+  const { coverage, rowsRead } = await readCoverage(env.DB, pageSize);
   const review = await env.DB.prepare("SELECT provider, count(*) AS pending FROM catalog_map_review GROUP BY provider ORDER BY provider")
     .all<{ provider: string; pending: number }>();
+  usage.d1_rows_read = rowsRead + review.meta.rows_read;
   const pending = new Map(review.results.map((row) => [row.provider, row.pending]));
   const stores: MappingStatus["stores"] = coverage.map((row) => ({
     store: row.store,
@@ -76,15 +86,20 @@ export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">,
     if (!stores.some((row) => row.store === store)) stores.push({ store, priced: 0, mapped: 0, mappedPercent: null, reviewPending: count });
   }
   const payload = JSON.stringify({ computed_at: new Date(at).toISOString(), stores } satisfies MappingStatus);
-  const put = (object: R2Object | null) => env.DATA.put(STATUS_KEY, payload, {
-    customMetadata: { at: String(at) },
-    onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" },
-  });
-  if (await put(previous)) return;
+  const put = (object: R2Object | null) => {
+    usage.r2_puts++;
+    return env.DATA.put(STATUS_KEY, payload, {
+      customMetadata: { at: String(at) },
+      onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" },
+    });
+  };
+  if (await put(previous)) return usage;
+  usage.r2_heads++;
   const current = await env.DATA.head(STATUS_KEY);
   if (Number(current?.customMetadata?.at ?? 0) < at && !(await put(current))) {
     throw new Error("Mapping status snapshot changed during refresh");
   }
+  return usage;
 }
 
 async function status(data: R2Bucket): Promise<MappingStatus> {

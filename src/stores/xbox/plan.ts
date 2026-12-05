@@ -98,8 +98,26 @@ export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, con
   if (listing === "sale" && !market.saleFilter) {
     throw new RangeError(`emerald ignores the sale filter in ${market.locale}`);
   }
+  return browseEntry(listingFilters(listing), listing, market, continuation);
+}
+
+export const XBOX_SUBSCRIPTION_SKU = { pc: "CFQ7TTC0KGQ8", ultimate: ULTIMATE } as const;
+export const XBOX_SUBSCRIPTION_ORDERS = ["Title Asc", "Title Desc", "ReleaseDate desc"] as const;
+
+export function emeraldSubscriptionEntry(
+  plan: keyof typeof XBOX_SUBSCRIPTION_SKU, platform: string, market: XboxMarket, continuation: EmeraldContinuation | undefined,
+  order: (typeof XBOX_SUBSCRIPTION_ORDERS)[number],
+): PlanEntry {
+  const filters = listingFilters("gamepass");
+  filters.orderby = { id: "orderby", choices: [{ id: order }] };
+  filters.IncludedInSubscription = { id: "IncludedInSubscription", choices: [{ id: XBOX_SUBSCRIPTION_SKU[plan] }] };
+  filters.PlayWith = { id: "PlayWith", choices: [{ id: platform }] };
+  return browseEntry(filters, `subscription-${plan}-${platform}`, market, continuation);
+}
+
+function browseEntry(filters: Record<string, unknown>, listing: string, market: XboxMarket, continuation?: EmeraldContinuation): PlanEntry {
   const body: Record<string, unknown> = {
-    Filters: base64Json(listingFilters(listing)),
+    Filters: base64Json(filters),
     ReturnFilters: false,
     ChannelKeyToBeUsedInResponse: "BROWSE",
     ChannelId: "",

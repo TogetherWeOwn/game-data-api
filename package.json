@@ -35,7 +35,7 @@
       "js-yaml": "4.3.2"
     },
     "@hey-api/shared": {
-      "cross-spawn": "7.1.0"
+      "cross-spawn": "7.1.2"
     }
   },
   "dependencies": {

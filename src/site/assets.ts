@@ -43,12 +43,18 @@ p { text-wrap: pretty; }
 .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 0.75rem; padding: 1.1rem 1.25rem; }
 .card h3 { margin-top: 0; }
+.price-sample { margin-inline: 0; }
 .plan .price { font-size: 1.5rem; font-weight: 700; margin: 0.25rem 0; }
 .plan ul { padding-left: 1.1rem; }
 pre, code { font-family: var(--mono); font-size: 0.9em; }
 pre { background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.9rem 1rem; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.plan-comparison { overflow-x: auto; margin-block: 1rem; }
+.plan-comparison caption { text-align: left; font-weight: 700; }
+.plan-comparison table { border-collapse: separate; border-spacing: 0; }
+.plan-comparison th { min-inline-size: 8rem; }
+.plan-comparison tr > :first-child { position: sticky; inset-inline-start: 0; background: var(--bg); }
 .status-table { overflow: auto; max-block-size: 32rem; margin-block: 1rem; }
 .status-table caption { text-align: left; color: var(--muted); }
 .status-table table { border-collapse: separate; border-spacing: 0; }
@@ -63,7 +69,7 @@ th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var
 .muted { color: var(--muted); }
 form.stack { display: grid; gap: 0.75rem; max-width: 28rem; }
 label { font-weight: 600; }
-input[type="email"], input[type="text"], input[type="password"] {
+input[type="email"], input[type="text"], input[type="password"], select {
   font: inherit; padding: 0.55rem 0.7rem; border-radius: 0.4rem; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%;
 }
 input:user-invalid { border-color: #d33; }
