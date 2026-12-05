@@ -229,6 +229,8 @@ Raw Steam player counts (now, 24 h, 7 d and 30 d peaks) are display-only and req
 
 Pro and Business include bulk exports at the listed monthly price. Send `GET /v1/exports/prices`, `/ranks` or `/mappings` with your API key. A `202` response means preparation is in progress. Repeat the request after the number of seconds in `Retry-After`. The `200` response gives you `download_url`, `expires_at`, `as_of`, the row and byte counts, and the schema version.
 
+The [Steam price export recipe](https://game-data-api-production.5150.workers.dev/docs#steam-price-export) includes a runnable Node.js sample that keeps signed links out of logs and validates the streamed file before publishing it locally.
+
 Download with the same API key within 15 minutes. Each link request, poll and download uses one request from the key's minute limit and account's monthly quota.
 
 ```sh

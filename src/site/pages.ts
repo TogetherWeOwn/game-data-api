@@ -177,7 +177,7 @@ export function pricingPage(options: PricingOptions, billingAvailable = false, u
     ${planExamples(plans)}
     <h2>Questions</h2>
     <p><strong>Is the free plan enough to evaluate?</strong> Yes. Try prices, price history, ranks and store ID lookups with ${number.format(PLANS.free.monthlyQuota)} requests a month and no card.</p>
-    <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota.</p>
+    <p><strong>How much do bulk exports cost?</strong> They're included with Pro and Business. Each link request and file download uses one request from your plan quota. See the <a href="/docs#steam-price-export">Steam price export recipe</a> for a runnable example and a request count comparison.</p>
     <p><strong>What counts as a request?</strong> Data calls count toward the monthly quota and per-key rate limit. Account, usage, key management and checkout calls are free and share a separate limit of 120 requests per minute per account.</p>
     <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>, and over the monthly quota it is <code>quota_exceeded</code>. Starting at 80% of monthly quota, Free and Starter data responses include <code>X-Quota-Upgrade</code>. For those plans, the <code>quota_exceeded</code> error links to pricing for the next plan. Requests over a limit are refused and incur no charge.</p>
     <p id="upgrade-from-free"><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
@@ -206,7 +206,8 @@ export function contactPage(): Response {
   return page(
     { title: "Contact · Game Data API", path: "/contact" },
     html`<h1>Contact</h1>
-    <p>Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for sales, custom limits, billing or support. Include your account ID (from the dashboard or <code>GET /v1/account</code>), never your API key.</p>
+    <p>Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> for sales, custom limits, billing or support. For account questions, include your account ID (from the dashboard or <code>GET /v1/account</code>), never your API key.</p>
+    <p>Publishers can request removal of a news summary at the same address. Use the subject “Publisher takedown” and include the official post URL, any alternate links, and your role with the publisher. We remove the content within two business days of receipt once we verify the request.</p>
     <p>${COMPANY}, Texas, USA.</p>
     <p>Game ID references are credited to <a href="${IGDB_URL}">IGDB.com</a>. See <a href="/about">About</a> for our data sources.</p>`,
   );

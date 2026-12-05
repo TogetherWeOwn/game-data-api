@@ -138,6 +138,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     ["prices", "fulfilled"],
     ["price_freshness", "fulfilled"],
     ["price_alerts", "fulfilled"],
+    ["news_takedowns", "fulfilled"],
     ["catalog", "fulfilled"],
     ["subscriptions", "fulfilled"],
     ["global", "fulfilled"],
