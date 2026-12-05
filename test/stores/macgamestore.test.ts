@@ -119,8 +119,16 @@ describe("MacGameStore responses", () => {
     expect(classifyMacGameStore({ status: 302, location: "https://www.macgamestore.com/", body: "" })).toBe("empty");
     expect(classifyMacGameStore({ status: 302, location: "https://www.macgamestore.com/login/", body: "" })).toBe("blocked");
     expect(classifyMacGameStore({ status: 200, location: null, body: regular })).toBe("ok");
+    expect(classifyMacGameStore({ status: 200, location: null, body: actionPage })).toBe("ok");
     expect(classifyMacGameStore({ status: 200, location: null, body: "<html>Just a moment...</html>" })).toBe("blocked");
     expect(classifyMacGameStore({ status: 503, location: null, body: "" })).toBe("blocked");
+  });
+
+  it("requires the official OnlineStore URL instead of a domain mention elsewhere in the page", () => {
+    for (const url of ["https://www.macgamestore.com.evil.example", "https://example.test/?next=macgamestore.com", "https://www.macgamestore.com@example.test"]) {
+      const body = `<html><script type="application/ld+json">${JSON.stringify({ "@type": "OnlineStore", url })}</script></html>`;
+      expect(classifyMacGameStore({ status: 200, location: null, body })).toBe("blocked");
+    }
   });
 });
 

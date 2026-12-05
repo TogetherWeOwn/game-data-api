@@ -158,12 +158,19 @@ describe("gmg product pages", () => {
   });
 
   it("ignores commented-out and non-JavaScript copies of the product data", () => {
-    const stale = dawnwalkerPage.replaceAll('"Price": 61.59', '"Price": 50.39').replace(/<\/?script>/g, "");
+    const stale = 'var games = {"Currency":"EUR","platforms":[]};';
     const entry = gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us"));
-    for (const decoy of [`<script>/* ${stale} */</script>`, `<script>\n// ${stale.replace(/\n/g, " ")}\n</script>`, `<script type="text/template">${stale}</script>`,
-      `<script>var old = \`${stale}\`;</script>`, `<script>var old = '${stale.replace(/\n/g, " ").replace(/'/g, "\\'")}';</script>`]) {
+    for (const decoy of [`<script>/* ${stale} */</script>`, `<script>\n// ${stale}\n</script>`, `<script type="text/template">${stale}</script>`,
+      `<script>var old = \`${stale}\`;</script>`, `<script>var old = ${JSON.stringify(stale)};</script>`]) {
       expect(parseGmgProductPage(decoy + dawnwalkerPage, region("us"), entry).offers[0]).toMatchObject({ finalMinor: 6159 });
     }
+  });
+
+  it("recognizes script tag casing and end-tag whitespace without reading script-like elements", () => {
+    const decoy = '<script-template>var games = {"Currency":"EUR","platforms":[]};</script-template>';
+    const page = decoy + dawnwalkerPage.replace("<script>", "<SCRIPT>").replace("</script>", "</SCRIPT \n>");
+    expect(parseGmgProductPage(page, region("us"), gmgDetailEntry("the-blood-of-dawnwalker-pc", region("us"))).offers[0])
+      .toMatchObject({ productId: "the-blood-of-dawnwalker-pc", currency: "USD", finalMinor: 6159 });
   });
 
   it("finds the end of the product data even with braces and `};` inside strings", () => {

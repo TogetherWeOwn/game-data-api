@@ -170,8 +170,7 @@ export function parseGamebilletProduct(html: string, region: Region, entry: Plan
   // page's other products, whose prices come later.
   const blockEnd = divEnd(html, blockStart);
   if (blockEnd === null) return fail("unclosed buy block");
-  const script = /^\s*<script\b[^>]*>([\s\S]*?)<\/script>/.exec(html.slice(blockEnd));
-  const block = html.slice(blockStart, blockEnd) + (script?.[1] ?? "");
+  const block = html.slice(blockStart, blockEnd);
   const activates = ACTIVATES.exec(html);
   if (activates !== null && !/\bUS\b/.test(activates[1])) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   const button = BUY_BUTTON.exec(block);
@@ -187,7 +186,8 @@ export function parseGamebilletProduct(html: string, region: Region, entry: Plan
   const regular = was === null ? now : gamebilletAmount(was[1], region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was?.[1])}`);
   if (button[2] !== undefined && Number(button[2]) > 0 && was === null) return fail("discount without a regular price");
-  const endsAt = gamebilletSaleEnd(block);
+  const script = /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(html.slice(blockEnd));
+  const endsAt = gamebilletSaleEnd(block) ?? gamebilletSaleEnd(script?.[1] ?? "");
   // A running countdown whose end cannot be read is a changed page, not an untimed sale.
   if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(block)) return fail("countdown without a readable end");
   const priced = pricedOffer(productId, region.currency, regular, regular === now ? null : { major: now, endsAt }, meta);

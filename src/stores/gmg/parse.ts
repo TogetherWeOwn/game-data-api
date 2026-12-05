@@ -183,7 +183,7 @@ function codeMask(code: string): string {
  * expected shape.
  */
 export function gmgProductPageData(html: string): Json | null {
-  for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+  for (const script of html.matchAll(/<script(?=[\t\n\f\r />])([^>]*)>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi)) {
     const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(script[1])?.[1].toLowerCase();
     if (type !== undefined && type !== "text/javascript" && type !== "application/javascript" && type !== "module") continue;
     // The declaration must be code; its object is then read from the original text.
