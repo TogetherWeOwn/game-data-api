@@ -70,7 +70,7 @@ export async function statusPage(c: BaseContext): Promise<Response> {
     <p><a href="/v1/status">Status JSON</a></p>
     <h2>API endpoints</h2>
     ${window_end
-      ? html`<p>${time(window_start)} to ${time(window_end)}. Uptime is the share of observed requests that succeeded, excluding client errors and disconnects. P95 measures Worker wall time for successful requests.</p>
+      ? html`<p>${time(window_start)} to ${time(window_end)}. Uptime is the share of observed requests that succeeded, excluding client errors and disconnects. P95 is the time to a successful response. API-key routes are measured from the request reaching the gateway until the response is ready. Other pages use Worker wall time.</p>
         ${statusTable("Endpoint uptime and latency", ["Endpoint", "Uptime", "P95 latency"], endpoints.map((endpoint) => html`
           <tr><th scope="row"><code>${endpoint.method} ${endpoint.path}</code></th>
           <td>${endpoint.uptime_pct === null ? "—" : `${endpoint.uptime_pct.toFixed(2)}%`}</td>

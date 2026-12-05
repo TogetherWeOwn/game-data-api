@@ -12,6 +12,9 @@ import { isAccountId } from "./keys";
  *   blob4   outcome           blob5  request id    blob6  colo
  *   double1 1 (request)       double2 HTTP status  double3 gateway overhead (ms)
  *   double4 billable units (1 when the request was admitted, else 0)
+ *   double5 request duration (ms): from the request reaching the gateway until the response is
+ *           built. It excludes work deferred with waitUntil (the lease return sleeps ~10 s), which
+ *           Workers wall time includes. 0 means the row predates this field, so readers skip zeros.
  */
 
 export type Outcome =
@@ -35,15 +38,20 @@ export interface MeterEvent {
   colo: string;
   status: number;
   overheadMs: number;
+  /** Time until the response was ready. Excludes deferred work. */
+  durationMs: number;
   billable: boolean;
 }
+
+/** The Workers clock only moves on I/O, so a fast response can read 0. Zero marks an unmeasured row. */
+const MIN_DURATION_MS = 0.01;
 
 export function meter(dataset: AnalyticsEngineDataset, event: MeterEvent): void {
   try {
     dataset.writeDataPoint({
       indexes: [event.accountId],
       blobs: [event.keyId, event.method, event.route, event.outcome, event.requestId, event.colo],
-      doubles: [1, event.status, event.overheadMs, event.billable ? 1 : 0],
+      doubles: [1, event.status, event.overheadMs, event.billable ? 1 : 0, Math.max(event.durationMs, MIN_DURATION_MS)],
     });
   } catch {
     // Metering must never fail a request. The limiter holds the billing-grade counters.
@@ -81,6 +89,23 @@ WHERE index1 = '${accountId}' AND timestamp >= toDateTime('${sinceIso}')
 GROUP BY route, outcome
 ORDER BY requests DESC
 LIMIT 100
+FORMAT JSON`;
+}
+
+/** Weighted p95 of request duration for successful requests, per route, over [fromIso, toIso). */
+export function routeLatencyQuery(dataset: string, fromIso: string, toIso: string): string {
+  if (!DATASET_PATTERN.test(dataset)) throw new Error("invalid dataset name");
+  for (const timestamp of [fromIso, toIso]) {
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(timestamp)) throw new Error("invalid timestamp");
+  }
+  return `SELECT blob2 AS method, blob3 AS route,
+  SUM(_sample_interval) AS requests,
+  quantileExactWeighted(0.95)(double5, _sample_interval) AS durationP95Ms
+FROM ${dataset}
+WHERE blob4 = 'ok' AND double5 > 0
+  AND timestamp >= toDateTime('${fromIso}') AND timestamp < toDateTime('${toIso}')
+GROUP BY method, route
+LIMIT 1000
 FORMAT JSON`;
 }
 

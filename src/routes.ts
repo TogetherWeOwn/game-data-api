@@ -398,7 +398,8 @@ export class Router {
         message: `This route needs the '${route.entitlement}' entitlement on your plan`,
         help: "/docs#data",
       };
-      meter(env.METERING, { ...event, outcome: "forbidden", status: 403, overheadMs: performance.now() - started, billable: false });
+      const overheadMs = performance.now() - started;
+      meter(env.METERING, { ...event, outcome: "forbidden", status: 403, overheadMs, durationMs: overheadMs, billable: false });
       return errorResponse(403, "entitlement_required", message, {}, requestId, base.url.origin + help);
     }
 
@@ -420,7 +421,7 @@ export class Router {
     } catch (error) {
       const overheadMs = performance.now() - started;
       const response = error instanceof HttpError ? toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin)) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId, base.url.origin);
-      meter(env.METERING, { ...event, outcome: outcomeFor(response.status), status: response.status, overheadMs, billable: false });
+      meter(env.METERING, { ...event, outcome: outcomeFor(response.status), status: response.status, overheadMs, durationMs: overheadMs, billable: false });
       return response;
     }
 
@@ -440,7 +441,7 @@ export class Router {
       const { status, code, message, help } = denyError(deny, principal.plan, admission, selfServiceFor(env, base.url.origin), nudge);
       if (status === 429) headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
       if (status === 401) headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
-      meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, billable: false });
+      meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, durationMs: overheadMs, billable: false });
       return errorResponse(status, code, message, headers, requestId, help);
     }
 
@@ -457,6 +458,8 @@ export class Router {
     } catch (error) {
       response = toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
     }
+    // The response is ready here. Work deferred with waitUntil (the lease return) keeps the invocation open for up to 10 s but is not response time.
+    const durationMs = performance.now() - started;
     if (observer) logD1Serve(observer, { build: env.BUILD_COMMIT, route: route.pattern, colo, status: response.status, handlerMs: performance.now() - handlerStarted });
     trackFirstCall(base, principal, route.pattern, response);
     meter(env.METERING, {
@@ -464,6 +467,7 @@ export class Router {
       outcome: outcomeFor(response.status),
       status: response.status,
       overheadMs,
+      durationMs,
       billable: admission?.allowed === true,
     });
     return withHeaders(response, { ...headers, "X-Request-Id": requestId });

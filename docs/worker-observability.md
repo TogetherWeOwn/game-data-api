@@ -34,7 +34,14 @@ cron, queue, and Durable Object handlers. Staging uses the same sampling setting
 - Workers Traces use 100% head sampling. Cloudflare chooses the sample at invocation
   start, before status or duration is known.
 - Workers Logs retain native invocation events and diagnostic application events.
-  The public status snapshot uses invocation events for route uptime and latency.
+  The public status snapshot uses invocation events for route uptime, and for the p95 of
+  routes that need no API key. Invocation `$workers.wallTimeMs` includes work deferred with
+  `waitUntil`, and every API-key request defers its 10 s lease return, so those routes
+  report p95 from the metering dataset instead: the `double5` request duration (the time
+  until the response is ready) of successful requests, read with `CF_ANALYTICS_TOKEN`. A
+  keyed route with no metered traffic, or a deployment without that token, shows `—`.
+  Rows written before `double5` existed hold 0 and are skipped, so the first complete hour
+  after a release reports only requests the new build served.
   Clean first-attempt price refresh, listing, and detail jobs that leave prices
   unchanged emit their routine `queue_done` line 10% of the time. Retries, changed
   prices, skips, rejected products, and abnormal results keep their completion line.
