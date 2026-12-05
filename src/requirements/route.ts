@@ -4,11 +4,12 @@ import type { Route } from "../routes";
 import { publishProfiles } from "./model";
 import { pilot, publisherSources } from "./pilot";
 import { postPilot, postPilotSources } from "./post-pilot";
+import { winterSaleProfiles, winterSaleSources } from "./winter-sale";
 
 export const REQUIREMENTS_PATH = "/v1/games/external/steam/{appId}/system-requirements";
 
-const catalog = { ...pilot, ...postPilot };
-const sources = { ...publisherSources, ...postPilotSources };
+const catalog = { ...pilot, ...postPilot, ...winterSaleProfiles };
+const sources = { ...publisherSources, ...postPilotSources, ...winterSaleSources };
 
 export const requirementsRoute: Route = {
   method: "GET",
