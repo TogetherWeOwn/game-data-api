@@ -1,0 +1,392 @@
+[
+  {
+    "steam_app_id": "730",
+    "game": "Counter-Strike 2",
+    "source_checks": [
+      {"publisher": "Valve", "url": "https://www.counter-strike.net/cs2", "checked_at": "2026-12-05T05:42:04Z", "finding": "no_client_tier"},
+      {"publisher": "Valve", "url": "https://help.steampowered.com/en/wizard/HelpWithGameTechnicalIssue/?appid=730", "checked_at": "2026-12-05T05:43:00Z", "finding": "no_independent_client_tier"},
+      {"publisher": "Valve Developer Community", "url": "https://developer.valvesoftware.com/wiki/Counter-Strike_2", "checked_at": "2026-12-05T05:46:45Z", "finding": "community_edited"}
+    ],
+    "profiles": []
+  },
+  {
+    "steam_app_id": "588650",
+    "game": "Dead Cells",
+    "product": {"store": "gog", "id": "1237807960", "edition": "base_game"},
+    "source": {"publisher": "Motion Twin", "url": "https://www.gog.com/en/game/dead_cells", "checked_at": "2026-12-05T05:43:56Z"},
+    "source_checks": [
+      {"publisher": "Motion Twin", "url": "https://motiontwin.com/presskit/81", "checked_at": "2026-12-05T05:43:03Z", "finding": "no_client_tier"},
+      {"publisher": "GOG", "url": "https://api.gog.com/products/1237807960?expand=description", "checked_at": "2026-12-05T05:45:17Z", "finding": "base_game_identity"}
+    ],
+    "profiles": [
+      {
+        "platform": "Windows",
+        "tier": "minimum",
+        "os": [{"family": "Windows", "version": "7"}, {"family": "Windows", "version": "8"}, {"family": "Windows", "version": "10"}],
+        "ram": {"amount": 2, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "cpu": [{"family": "Intel Core i5"}],
+        "gpu": [{"model": "NVIDIA GeForce GTS 450"}, {"model": "AMD Radeon HD 5750"}],
+        "graphics_api": [{"name": "OpenGL", "version": "3.2", "or_later": true}]
+      },
+      {
+        "platform": "Linux",
+        "tier": "minimum",
+        "os": [{"family": "Linux", "version": "16.04", "distribution": "Ubuntu"}, {"family": "Linux", "version": "18.04", "distribution": "Ubuntu", "or_later": true}],
+        "ram": {"amount": 2, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "gpu": [{"model": "NVIDIA GeForce GTS 450"}, {"model": "AMD Radeon HD 5750"}],
+        "graphics_api": [{"name": "OpenGL", "version": "3.2", "or_later": true}]
+      },
+      {
+        "platform": "macOS",
+        "tier": "minimum",
+        "os": [{"family": "macOS", "version": "10.9", "or_later": true}],
+        "ram": {"amount": 2, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "graphics_api": [{"name": "OpenGL", "version": "3.2", "or_later": true}]
+      },
+      {
+        "platform": "Windows",
+        "tier": "recommended",
+        "os": [{"family": "Windows", "version": "7"}, {"family": "Windows", "version": "8"}, {"family": "Windows", "version": "10"}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "cpu": [{"family": "Intel Core i5"}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 460"}, {"family": "AMD Radeon HD 7800"}],
+        "graphics_api": [{"name": "OpenGL", "version": "3.2", "or_later": true}]
+      },
+      {
+        "platform": "Linux",
+        "tier": "recommended",
+        "os": [{"family": "Linux", "version": "16.04", "distribution": "Ubuntu"}, {"family": "Linux", "version": "18.04", "distribution": "Ubuntu", "or_later": true}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "gpu": [{"model": "NVIDIA GeForce GTX 460"}, {"family": "AMD Radeon HD 7800"}],
+        "graphics_api": [{"name": "OpenGL", "version": "3.2", "or_later": true}]
+      },
+      {
+        "platform": "macOS",
+        "tier": "recommended",
+        "os": [{"family": "macOS", "version": "10.9", "or_later": true}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "graphics_api": [{"name": "OpenGL", "version": "3.2", "or_later": true}]
+      }
+    ]
+  },
+  {
+    "steam_app_id": "570",
+    "game": "Dota 2",
+    "source_checks": [
+      {"publisher": "Valve", "url": "https://www.dota2.com/home", "checked_at": "2026-12-05T05:42:01Z", "finding": "no_client_tier"},
+      {"publisher": "Valve", "url": "https://help.steampowered.com/en/wizard/HelpWithGameTechnicalIssue/?appid=570", "checked_at": "2026-12-05T05:43:00Z", "finding": "no_independent_client_tier"},
+      {"publisher": "Valve", "url": "https://github.com/ValveSoftware/Dota-2", "checked_at": "2026-12-05T05:47:27Z", "finding": "no_client_tier"},
+      {"publisher": "Valve", "url": "https://github.com/ValveSoftware/Dota-2-Vulkan", "checked_at": "2026-12-05T05:46:44Z", "finding": "renderer_requirements_only"}
+    ],
+    "profiles": []
+  },
+  {
+    "steam_app_id": "367520",
+    "game": "Hollow Knight",
+    "product": {"store": "gog", "id": "1308320804", "edition": "base_game"},
+    "source": {"publisher": "Team Cherry", "url": "https://www.gog.com/en/game/hollow_knight", "checked_at": "2026-12-05T05:43:44Z"},
+    "source_checks": [
+      {"publisher": "Team Cherry", "url": "https://www.teamcherry.com.au/faq", "checked_at": "2026-12-05T05:43:00Z", "finding": "no_client_tier"},
+      {"publisher": "Team Cherry", "url": "https://docs.google.com/document/d/1RCiyT927w-bH3Pp_HbaEy5dE4PKdF5vUxq9uI4WhF3o/mobilebasic", "checked_at": "2026-12-05T05:45:18Z", "finding": "no_client_tier"},
+      {"publisher": "GOG", "url": "https://api.gog.com/products/1308320804?expand=description", "checked_at": "2026-12-05T05:45:17Z", "finding": "base_game_identity"}
+    ],
+    "profiles": [
+      {
+        "platform": "Windows",
+        "tier": "minimum",
+        "os": [{"family": "Windows", "version": "7"}, {"family": "Windows", "version": "8"}, {"family": "Windows", "version": "10"}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 9, "unit": "GB"},
+        "cpu": [{"model": "Intel Core 2 Duo E5200"}],
+        "gpu": [
+          {
+            "model": "NVIDIA GeForce 9800 GTX",
+            "vram": {"amount": 1, "unit": "GB"}
+          }
+        ],
+        "graphics_api": [{"name": "DirectX", "version": "10"}]
+      },
+      {
+        "platform": "Windows",
+        "tier": "recommended",
+        "os": [{"family": "Windows", "version": "10"}],
+        "ram": {"amount": 8, "unit": "GB"},
+        "storage": {"amount": 9, "unit": "GB"},
+        "cpu": [{"family": "Intel Core i5"}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 560"}],
+        "graphics_api": [{"name": "DirectX", "version": "11"}]
+      },
+      {
+        "platform": "Linux",
+        "tier": "minimum",
+        "os": [{"family": "Linux", "version": "14.04", "distribution": "Ubuntu"}, {"family": "Linux", "version": "16.04", "distribution": "Ubuntu", "or_later": true}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 9, "unit": "GB"},
+        "cpu": [{"family": "Intel Core i3"}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 470"}]
+      },
+      {
+        "platform": "Linux",
+        "tier": "recommended",
+        "os": [{"family": "Linux", "version": "14.04", "distribution": "Ubuntu"}, {"family": "Linux", "version": "16.04", "distribution": "Ubuntu", "or_later": true}],
+        "ram": {"amount": 8, "unit": "GB"},
+        "storage": {"amount": 9, "unit": "GB"},
+        "cpu": [{"family": "Intel Core i5"}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 570"}]
+      },
+      {
+        "platform": "macOS",
+        "tier": "minimum",
+        "os": [{"family": "macOS", "version": "10.13", "or_later": true}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 9, "unit": "GB"},
+        "cpu": [{"family": "Intel Core i3"}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 470"}]
+      },
+      {
+        "platform": "macOS",
+        "tier": "recommended",
+        "os": [{"family": "macOS", "version": "10.13", "or_later": true}],
+        "ram": {"amount": 8, "unit": "GB"},
+        "storage": {"amount": 9, "unit": "GB"},
+        "cpu": [{"family": "Intel Core i5"}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 570"}]
+      }
+    ]
+  },
+  {
+    "steam_app_id": "400",
+    "game": "Portal",
+    "source_checks": [
+      {"publisher": "Valve", "url": "https://www.thinkwithportals.com/", "checked_at": "2026-12-05T05:42:59Z", "finding": "different_product"},
+      {"publisher": "Valve", "url": "https://help.steampowered.com/en/wizard/HelpWithGameTechnicalIssue/?appid=400", "checked_at": "2026-12-05T05:42:00Z", "finding": "steam_store_mirror"},
+      {"publisher": "Valve Developer Community", "url": "https://developer.valvesoftware.com/wiki/Portal", "checked_at": "2026-12-05T05:46:44Z", "finding": "community_edited"}
+    ],
+    "profiles": []
+  },
+  {
+    "steam_app_id": "620",
+    "game": "Portal 2",
+    "source_checks": [
+      {"publisher": "Valve", "url": "https://www.thinkwithportals.com/about.php", "checked_at": "2026-12-05T05:41:57Z", "finding": "no_client_tier"},
+      {"publisher": "Valve", "url": "https://help.steampowered.com/en/wizard/HelpWithGameTechnicalIssue/?appid=620", "checked_at": "2026-12-05T05:42:46Z", "finding": "steam_store_mirror"},
+      {"publisher": "Valve Developer Community", "url": "https://developer.valvesoftware.com/wiki/Portal_2", "checked_at": "2026-12-05T05:45:20Z", "finding": "community_edited"}
+    ],
+    "profiles": []
+  },
+  {
+    "steam_app_id": "252490",
+    "game": "Rust",
+    "source_checks": [
+      {"publisher": "Facepunch Studios", "url": "https://rust.facepunch.com/play", "checked_at": "2026-12-05T05:42:48Z", "finding": "no_client_tier"},
+      {"publisher": "Facepunch Studios", "url": "https://support.facepunchstudios.com/api/v2/help_center/articles/search.json?query=Rust%20minimum%20system%20requirements", "checked_at": "2026-12-05T05:42:44Z", "finding": "no_client_tier"},
+      {"publisher": "Facepunch Studios", "url": "https://support.facepunchstudios.com/hc/en-us/articles/29737736165149-Managing-your-Virtual-Memory-Pagefile", "checked_at": "2026-12-05T05:47:26Z", "finding": "troubleshooting_only"},
+      {"publisher": "Facepunch Studios", "url": "https://rust.facepunch.com/news/printed_and_polished", "checked_at": "2026-12-05T05:43:40Z", "finding": "platform_support_only"},
+      {"publisher": "Facepunch Studios", "url": "https://rust.facepunch.com/news/excavator-update?category=devblog", "checked_at": "2026-12-05T05:45:20Z", "finding": "historical_ram_warning"},
+      {"publisher": "Facepunch Studios", "url": "https://wiki.facepunch.com/rust/Creating-a-server", "checked_at": "2026-12-05T05:45:18Z", "finding": "dedicated_server_only"}
+    ],
+    "profiles": []
+  },
+  {
+    "steam_app_id": "413150",
+    "game": "Stardew Valley",
+    "product": {"store": "gog", "id": "1453375253", "edition": "base_game"},
+    "source": {"publisher": "ConcernedApe", "url": "https://www.gog.com/en/game/stardew_valley", "checked_at": "2026-12-05T05:43:44Z"},
+    "source_checks": [
+      {"publisher": "ConcernedApe", "url": "https://www.stardewvalley.net/faq/", "checked_at": "2026-12-05T05:42:59Z", "finding": "no_client_tier"},
+      {"publisher": "ConcernedApe", "url": "https://www.stardewvalley.net/compatibility/", "checked_at": "2026-12-05T05:45:17Z", "finding": "legacy_branch_only"},
+      {"publisher": "GOG", "url": "https://api.gog.com/products/1453375253?expand=description", "checked_at": "2026-12-05T05:45:17Z", "finding": "base_game_identity"}
+    ],
+    "profiles": [
+      {
+        "platform": "Windows",
+        "tier": "minimum",
+        "os": [{"family": "Windows", "version": "7"}, {"family": "Windows", "version": "8"}, {"family": "Windows", "version": "10"}],
+        "ram": {"amount": 2, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "cpu": [{"clock_ghz": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 256, "unit": "MB"},
+            "shader_model": "3.0+"
+          }
+        ],
+        "graphics_api": [{"name": "DirectX", "version": "10"}]
+      },
+      {
+        "platform": "Linux",
+        "tier": "minimum",
+        "os": [{"family": "Linux", "version": "14.04", "distribution": "Ubuntu"}, {"family": "Linux", "version": "16.04", "distribution": "Ubuntu", "or_later": true}],
+        "ram": {"amount": 2, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "cpu": [{"clock_ghz": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 256, "unit": "MB"}
+          }
+        ],
+        "graphics_api": [{"name": "OpenGL", "version": "2"}]
+      },
+      {
+        "platform": "macOS",
+        "tier": "minimum",
+        "os": [{"family": "macOS", "version": "10.10", "or_later": true}],
+        "ram": {"amount": 2, "unit": "GB"},
+        "storage": {"amount": 500, "unit": "MB"},
+        "cpu": [{"clock_ghz": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 256, "unit": "MB"}
+          }
+        ],
+        "graphics_api": [{"name": "OpenGL", "version": "2"}]
+      }
+    ]
+  },
+  {
+    "steam_app_id": "440",
+    "game": "Team Fortress 2",
+    "source_checks": [
+      {"publisher": "Valve", "url": "https://www.teamfortress.com/faq.php", "checked_at": "2026-12-05T05:41:59Z", "finding": "steam_store_referral"},
+      {"publisher": "Valve", "url": "https://github.com/ValveSoftware/Source-1-Games", "checked_at": "2026-12-05T05:47:27Z", "finding": "no_client_tier"},
+      {"publisher": "Valve Developer Community", "url": "https://developer.valvesoftware.com/wiki/Team_Fortress_2", "checked_at": "2026-12-05T05:46:44Z", "finding": "community_edited"}
+    ],
+    "profiles": []
+  },
+  {
+    "steam_app_id": "105600",
+    "game": "Terraria",
+    "product": {"store": "gog", "id": "1207665503", "edition": "base_game"},
+    "source": {"publisher": "Re-Logic", "url": "https://www.gog.com/en/game/terraria", "checked_at": "2026-12-05T05:43:44Z"},
+    "source_checks": [
+      {"publisher": "Re-Logic", "url": "https://www.terraria.org/", "checked_at": "2026-12-05T05:43:02Z", "finding": "no_client_tier"},
+      {"publisher": "Re-Logic", "url": "https://forums.terraria.org/index.php?threads/terraria-1-3-0-7-mac-linux-open-beta.27418/", "checked_at": "2026-12-05T05:43:40Z", "finding": "historical_beta_only"},
+      {"publisher": "GOG", "url": "https://api.gog.com/products/1207665503?expand=description", "checked_at": "2026-12-05T05:45:17Z", "finding": "base_game_identity"}
+    ],
+    "profiles": [
+      {
+        "platform": "Windows",
+        "tier": "minimum",
+        "os": [{"family": "Windows", "version": "7"}, {"family": "Windows", "version": "8"}, {"family": "Windows", "version": "10"}],
+        "ram": {"amount": 2, "unit": "GB"},
+        "storage": {"amount": 1, "unit": "GB"},
+        "cpu": [{"clock_ghz": 1.6}],
+        "gpu": [
+          {
+            "vram": {"amount": 128, "unit": "MB"},
+            "shader_model": "1.1"
+          }
+        ],
+        "graphics_api": [{"name": "DirectX", "version": "9.0c", "or_later": true}]
+      },
+      {
+        "platform": "Windows",
+        "tier": "recommended",
+        "os": [{"family": "Windows", "version": "7"}, {"family": "Windows", "version": "8"}, {"family": "Windows", "version": "10"}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 1, "unit": "GB"},
+        "cpu": [{"clock_ghz": 3, "cores": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 256, "unit": "MB"},
+            "shader_model": "2.0+"
+          }
+        ],
+        "graphics_api": [{"name": "DirectX", "version": "9.0c", "or_later": true}]
+      },
+      {
+        "platform": "Linux",
+        "tier": "minimum",
+        "os": [{"family": "Linux", "version": "16.04", "distribution": "Ubuntu"}, {"family": "Linux", "version": "18.04", "distribution": "Ubuntu", "or_later": true}],
+        "ram": {"amount": 2.5, "unit": "GB"},
+        "storage": {"amount": 200, "unit": "MB"},
+        "cpu": [{"clock_ghz": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 128, "unit": "MB"}
+          }
+        ],
+        "graphics_api": [{"name": "OpenGL", "version": "3.0", "or_later": true}, {"name": "OpenGL", "version": "2.1", "extensions": "ARB"}]
+      },
+      {
+        "platform": "Linux",
+        "tier": "recommended",
+        "os": [{"family": "Linux", "version": "16.04", "distribution": "Ubuntu"}, {"family": "Linux", "version": "18.04", "distribution": "Ubuntu", "or_later": true}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 200, "unit": "MB"},
+        "cpu": [{"clock_ghz": 3, "cores": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 256, "unit": "MB"}
+          }
+        ],
+        "graphics_api": [{"name": "OpenGL", "version": "3.0", "or_later": true}, {"name": "OpenGL", "version": "2.1", "extensions": "ARB"}]
+      },
+      {
+        "platform": "macOS",
+        "tier": "minimum",
+        "os": [{"family": "macOS", "version": "10.11", "or_later": true}],
+        "ram": {"amount": 2.5, "unit": "GB"},
+        "storage": {"amount": 200, "unit": "MB"},
+        "cpu": [{"clock_ghz": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 128, "unit": "MB"}
+          }
+        ],
+        "graphics_api": [{"name": "OpenGL", "version": "3.0", "or_later": true}, {"name": "OpenGL", "version": "2.1", "extensions": "ARB"}]
+      },
+      {
+        "platform": "macOS",
+        "tier": "recommended",
+        "os": [{"family": "macOS", "version": "10.11", "or_later": true}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "storage": {"amount": 200, "unit": "MB"},
+        "cpu": [{"clock_ghz": 3, "cores": 2}],
+        "gpu": [
+          {
+            "vram": {"amount": 256, "unit": "MB"}
+          }
+        ],
+        "graphics_api": [{"name": "OpenGL", "version": "3.0", "or_later": true}, {"name": "OpenGL", "version": "2.1", "extensions": "ARB"}]
+      }
+    ]
+  },
+  {
+    "steam_app_id": "892970",
+    "game": "Valheim",
+    "product": {"store": "microsoft", "id": "9NCBL78CG9N7", "edition": "base_game"},
+    "source": {"publisher": "Coffee Stain Publishing", "url": "https://www.xbox.com/en-US/games/store/valheim/9NCBL78CG9N7", "checked_at": "2026-12-05T05:45:39Z"},
+    "source_checks": [
+      {"publisher": "Coffee Stain Publishing", "url": "https://coffeestain.com/game/valheim/", "checked_at": "2026-12-05T05:45:20Z", "finding": "no_client_tier"},
+      {"publisher": "Iron Gate", "url": "https://www.valheimgame.com/support/valheim-1-0-faq/", "checked_at": "2026-12-05T05:42:09Z", "finding": "platforms_and_download_size_only"},
+      {"publisher": "Microsoft Store", "url": "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=9NCBL78CG9N7&market=US&languages=en-US", "checked_at": "2026-12-05T05:42:43Z", "finding": "matching_windows_sku"}
+    ],
+    "profiles": [
+      {
+        "platform": "Windows",
+        "tier": "minimum",
+        "os": [{"family": "Windows", "version": "10", "bits": 64, "build": "18362.0", "or_later": true}],
+        "ram": {"amount": 4, "unit": "GB"},
+        "cpu": [{"clock_ghz": 2.6, "cores": 4}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 950"}, {"model": "AMD Radeon HD 7970"}],
+        "graphics_api": [{"name": "DirectX", "version": "11"}]
+      },
+      {
+        "platform": "Windows",
+        "tier": "recommended",
+        "os": [{"family": "Windows", "version": "10", "bits": 64, "build": "18362.0", "or_later": true}],
+        "ram": {"amount": 8, "unit": "GB"},
+        "cpu": [{"family": "Intel Core i5", "clock_ghz": 3}, {"family": "AMD Ryzen 5", "clock_ghz": 3}],
+        "gpu": [{"model": "NVIDIA GeForce GTX 1060"}, {"model": "AMD Radeon RX 580"}],
+        "graphics_api": [{"name": "DirectX", "version": "11"}]
+      }
+    ]
+  }
+]

@@ -113,7 +113,7 @@ export interface ScheduleSummary {
  * Stored ingest replies and canary snapshots (src/ingest.ts) carry an `expires` time; up to 1,000
  * expired ones are deleted per tick, which outpaces the ~2.7k a day a full collector day writes.
  */
-async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Promise<void> {
+export async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Promise<void> {
   try {
     const listed = await env.DATA.list({ prefix: "ingest/", limit: 1000, include: ["customMetadata"] });
     const expired = listed.objects.filter((object) => Number(object.customMetadata?.expires ?? Infinity) < now).map((object) => object.key);

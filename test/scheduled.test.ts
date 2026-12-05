@@ -1,10 +1,84 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it, vi } from "vitest";
 import worker, { type WorkerEnv } from "../src/index";
-import { HOUR_MS } from "../src/prices/engine";
+import { archiveMarkerKey } from "../src/prices/archive";
+import { bucketOf, HOUR_MS } from "../src/prices/engine";
+import type { PriceRefreshMessage } from "../src/prices/types";
+import { EXPORT_JOB } from "../src/exports/storage";
+import { handleQueue } from "../src/queue";
 import { admin, migrate } from "./helpers";
 
 beforeAll(migrate);
+
+const sample = { everyHours: 12, regions: ["us", "gb"], products: { steam: ["1091500"], xbox: ["9NJ6F163VF8C"] } };
+
+it("keeps hourly maintenance on staging and queues only the configured prices twice a day", async () => {
+  const sent: { kind: string }[] = [];
+  const target = { ...env, STAGING_PRICE_SAMPLE: sample, REFRESH_QUEUE: {
+    send: async (body: { kind: string }) => { sent.push(body); },
+    sendBatch: async (batch: { body: { kind: string } }[]) => { sent.push(...batch.map(({ body }) => body)); },
+  } as unknown as Queue };
+  const scheduledTime = Date.parse("2026-12-02T12:07:00Z");
+  for (const store of Object.keys(sample.products)) await env.DATA.put(archiveMarkerKey(store, "2026-12-01"), "{}");
+  await env.DB.batch(Object.keys(sample.products).map((store) => env.DB.prepare(`INSERT INTO store_canary
+    (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES (?, ?2, ?2, 6, 6, ?2)`)
+    .bind(store, scheduledTime - HOUR_MS)));
+  const tick = (at: number) => worker.scheduled({ cron: "7 * * * *", scheduledTime: at, noRetry() {} }, target);
+
+  await tick(scheduledTime);
+  expect(sent.filter(({ kind }) => kind !== "price.canary")).toEqual(Object.entries(sample.products).flatMap(
+    ([store, productIds]) => sample.regions.map((region) => ({
+      kind: "price.refresh", store, region, productIds, bucket: bucketOf(productIds[0]), scheduledAt: scheduledTime,
+    })),
+  ));
+  expect(sent.filter(({ kind }) => kind === "price.canary")).toHaveLength(2);
+
+  sent.length = 0;
+  await tick(scheduledTime + HOUR_MS);
+  expect(sent).toEqual([]);
+  expect(await (await admin("/v1/catalog/mappings/status")).json()).toMatchObject({
+    computed_at: new Date(scheduledTime + HOUR_MS).toISOString(),
+  });
+
+  sent.length = 0;
+  const archiveTime = Date.parse("2026-12-03T01:07:00Z");
+  await tick(archiveTime);
+  const archives = () => sent.filter(({ kind }) => kind === "price.archive");
+  expect(archives()).toMatchObject([
+    { store: "steam", day: "2026-12-02" }, { store: "xbox", day: "2026-12-02" },
+  ]);
+  sent.length = 0;
+  await tick(archiveTime + HOUR_MS);
+  expect(archives()).toEqual([]);
+  await env.DATA.put(archiveMarkerKey("steam", "2026-12-02"), "{}");
+  await tick(archiveTime + 2 * HOUR_MS);
+  expect(archives()).toMatchObject([{ store: "xbox", day: "2026-12-02" }]);
+});
+
+it("drains old bulk messages and still consumes the sampled price and export jobs", async () => {
+  const scheduledAt = Date.parse("2026-12-03T12:07:00Z");
+  const price: PriceRefreshMessage = {
+    kind: "price.refresh", store: "steam", region: "us", productIds: ["1091500"], bucket: bucketOf("1091500"), scheduledAt,
+  };
+  const messages = [
+    { ...price, productIds: ["1091500", "730"] }, { ...price, region: "de" },
+    { kind: "price.seed", store: "steam" }, { kind: "price.listing", store: "xbox" },
+    { kind: "price.detail", store: "psn" }, { kind: "catalog.refresh" }, { kind: "catalog.igdb-dump" },
+    { kind: "global.hourly" }, { kind: "global.sample" }, price, { kind: EXPORT_JOB, dataset: "prices" },
+  ].map((body) => ({ body, attempts: 1, ack: vi.fn(), retry: vi.fn() }));
+  await env.DB.prepare(`INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at)
+    VALUES ('steam', ?1, ?1, 6, 6, ?1) ON CONFLICT (store) DO UPDATE SET enabled_at = excluded.enabled_at`).bind(scheduledAt).run();
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ "1091500": { success: false } })));
+  await handleQueue({ queue: "refresh", messages } as unknown as MessageBatch, { ...env, STAGING_PRICE_SAMPLE: sample },
+    { fetcher, now: () => scheduledAt });
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(await env.DB.prepare("SELECT status FROM price_current WHERE store = 'steam' AND product_id = '1091500' AND region = 'us'")
+    .first("status")).toBe("unavailable");
+  for (const { ack, retry } of messages) {
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  }
+});
 
 it("reports one slow job and a separate failed job after all hourly jobs finish", async ({ onTestFinished }) => {
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -47,7 +121,7 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
       return typeof value === "function" ? value.bind(target) : value;
     },
   }) as R2Bucket;
-  await expect(worker.scheduled(controller, { ...env, DB: db, DATA: data, REFRESH_QUEUE: queue } as WorkerEnv))
+  await expect(worker.scheduled(controller, { ...env, KEY_ENV: "live", STAGING_PRICE_SAMPLE: sample, DB: db, DATA: data, REFRESH_QUEUE: queue } as WorkerEnv))
     .rejects.toThrow("scheduled jobs failed: signup_prune");
 
   expect(listedPrefixes).not.toContain("exports/v1/files/");
