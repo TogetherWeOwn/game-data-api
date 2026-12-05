@@ -28,15 +28,19 @@
   "source": {
     "publisher": "CD Projekt Red",
     "url": "https://support.cdprojektred.com/en/cyberpunk/mac/sp-technical/issue/2891/cyberpunk-2077-mac-system-requirements",
-    "checked_at": "2026-12-05T04:20:50Z"
+    "checked_at": "2026-12-05T09:35:03Z"
   },
   "shared": {
     "os": { "family": "macOS", "version": "15.5", "or_later": true },
     "storage": {
-      "apple-app-store": { "amount": 159, "unit": "GB", "medium": "SSD" },
+      "apple-app-store": { "amount": 159, "unit": "GB", "medium": "SSD", "includes_all_voiceovers": true },
       "epic": { "amount": 92, "unit": "GB", "medium": "SSD" },
       "gog": { "amount": 92, "unit": "GB", "medium": "SSD" },
       "steam": { "amount": 92, "unit": "GB", "medium": "SSD" }
+    },
+    "installation_space": {
+      "allow_additional_space": true,
+      "varies_by": ["files", "storefront", "install_or_update"]
     }
   },
   "profiles": [
