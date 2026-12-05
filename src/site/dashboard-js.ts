@@ -312,6 +312,7 @@ async function checkCheckoutReturn() {
   actions.hidden = true;
   status.textContent = name ? "Checking whether " + name + " is active…" : "Checking your current plan…";
   let shownPlan;
+  let detailsError;
   let message;
   for (const delay of name ? CHECKOUT_RETRY_DELAYS : [0]) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
@@ -334,8 +335,17 @@ async function checkCheckoutReturn() {
     if (status.textContent !== message) status.textContent = message;
     if (active) sessionStorage.removeItem(CHECKOUT_PLAN);
     if (shownPlan !== account.plan) {
-      shownPlan = account.plan;
-      await run(() => load(result, AbortSignal.timeout(5000)));
+      await run(async () => {
+        await load(result, AbortSignal.timeout(5000));
+        if (started !== generation) return;
+        shownPlan = account.plan;
+        if (detailsError && $("status").textContent === detailsError) say("");
+        detailsError = undefined;
+      }, (error) => {
+        if (started !== generation) return;
+        detailsError = error;
+        say(error);
+      });
       if (started !== generation) return;
     }
     if (active) return;

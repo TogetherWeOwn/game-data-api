@@ -696,6 +696,9 @@ describe("dashboard Checkout return", () => {
     const tab = dashboardTab(await script(), async (path, init) => {
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer original-key");
       requests.push(path);
+      if (delayed && path === "/v1/usage" && delays.length === 0) {
+        return Response.json({ error: { message: "Usage temporarily unavailable" } }, { status: 503 });
+      }
       if (path !== "/v1/account") return details(path);
       if (!delayed) return account("starter");
       return delays.length < 2 ? account("free") : settled.promise;
@@ -704,6 +707,7 @@ describe("dashboard Checkout return", () => {
     if (delayed) {
       await expect.poll(() => delays).toEqual([2000, 4000]);
       expect(tab.get("checkout-status").textContent).toBe("Starter is pending. Current plan: Free.");
+      expect(tab.get("status").textContent).toBe("");
       settled.resolve(account("starter"));
     }
     await expect.poll(() => tab.get("checkout-status").textContent).toBe("Starter is active. Keep using your existing API key.");
