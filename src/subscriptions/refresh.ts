@@ -1,9 +1,11 @@
 import { CatalogSourceError } from "../catalog/stores";
+import { sha256Hex } from "../keys";
 import { PROVIDER, REGION, SERVICES, type Membership, type Service } from "./model";
 import { collectMemberships } from "./sources";
 
 export const SUBSCRIPTION_REFRESH = "subscription.refresh";
 const HOUR = 60 * 60 * 1000;
+const CONFIRM_AFTER = HOUR / 2;
 const ROWS_PER_STATEMENT = 100;
 
 interface RefreshEnv {
@@ -17,14 +19,40 @@ interface RefreshMessage {
   slot: number;
 }
 
+interface RefreshState {
+  service: Service;
+  slot: number;
+  last_verified: number;
+  pending_at: number | null;
+  pending_slot: number | null;
+}
+
+const selectState = "SELECT service, slot, last_verified, pending_at, pending_slot FROM subscription_refreshes WHERE region = ?";
+
+async function subscriptionState(db: D1Database) {
+  const { results } = await db.prepare(selectState).bind(REGION).all<RefreshState>();
+  return new Map(results.map((state) => [state.service, state]));
+}
+
+export async function subscriptionHealth(db: D1Database) {
+  const states = await subscriptionState(db);
+  return Object.fromEntries(SERVICES.map((service) => {
+    const state = states.get(service);
+    return [service, {
+      status: !state ? "pending" : state.pending_at === null ? "ready" : "pending_confirmation",
+      last_verified: state ? new Date(state.last_verified).toISOString() : null,
+    }];
+  }));
+}
+
 export async function scheduleSubscriptions(env: RefreshEnv, now: number): Promise<void> {
-  const { results } = await env.DB.prepare("SELECT service, slot FROM subscription_refreshes WHERE region = ?")
-    .bind(REGION).all<{ service: Service; slot: number }>();
-  const accepted = new Map(results.map(({ service, slot }) => [service, slot]));
+  const states = await subscriptionState(env.DB);
   const messages = SERVICES.flatMap((service) => {
     const interval = (service === "game-pass" ? 6 : 24) * HOUR;
     const slot = Math.floor(now / interval) * interval;
-    return (accepted.get(service) ?? -1) < slot ? [{ body: { kind: SUBSCRIPTION_REFRESH, service, slot } }] : [];
+    const state = states.get(service);
+    const due = (state?.slot ?? -1) < slot && !awaitingConfirmation(state, now);
+    return due ? [{ body: { kind: SUBSCRIPTION_REFRESH, service, slot } }] : [];
   });
   if (messages.length > 0) await env.REFRESH_QUEUE.sendBatch(messages);
 }
@@ -49,17 +77,24 @@ async function publish(db: D1Database, { service, slot }: RefreshMessage, rows: 
     const key = `${plan}/${platform}`;
     counts[key] = (counts[key] ?? 0) + 1;
   }
+  const digest = await sha256Hex(JSON.stringify(rows.map(({ plan, platform, storeId }) => [plan, platform, storeId].join("/")).sort()));
   // In addition to source-specific page validation, quarantine drops of more than half of any
-  // previous plan/platform. Apple has no declared total and a plausible partial body can parse.
+  // plan/platform until an independent later refresh confirms the same set of memberships.
   const batch = [db.prepare(`
-    INSERT INTO subscription_refreshes (service, region, slot, run_token, counts) VALUES (?1, ?2, ?3, ?4, ?5)
-    ON CONFLICT(service, region) DO UPDATE SET slot = excluded.slot, run_token = excluded.run_token, counts = excluded.counts
-    WHERE excluded.slot > subscription_refreshes.slot AND NOT EXISTS (
-      SELECT 1 FROM json_each(subscription_refreshes.counts) AS old
-      LEFT JOIN json_each(excluded.counts) AS incoming ON incoming.key = old.key
-      WHERE old.value > 2 * coalesce(incoming.value, 0)
-    )
-  `).bind(service, REGION, slot, token, JSON.stringify(counts))];
+    INSERT INTO subscription_refreshes (service, region, slot, run_token, counts, last_verified) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    ON CONFLICT(service, region) DO UPDATE SET slot = excluded.slot, run_token = excluded.run_token, counts = excluded.counts,
+      last_verified = excluded.last_verified, pending_digest = NULL, pending_at = NULL, pending_slot = NULL
+    WHERE excluded.slot > subscription_refreshes.slot AND excluded.slot >= coalesce(subscription_refreshes.pending_slot, 0)
+      AND ((subscription_refreshes.pending_digest = ?7 AND subscription_refreshes.pending_at <= ?8) OR NOT EXISTS (
+        SELECT 1 FROM json_each(subscription_refreshes.counts) AS old
+        LEFT JOIN json_each(excluded.counts) AS incoming ON incoming.key = old.key
+        WHERE old.value > 2 * coalesce(incoming.value, 0)
+      ))
+  `).bind(service, REGION, slot, token, JSON.stringify(counts), now, digest, now - CONFIRM_AFTER), db.prepare(`
+    UPDATE subscription_refreshes SET pending_digest = ?4, pending_slot = ?3,
+      pending_at = CASE WHEN pending_digest = ?4 THEN pending_at ELSE ?5 END
+    WHERE service = ?1 AND region = ?2 AND slot < ?3 AND coalesce(pending_slot, 0) <= ?3
+  `).bind(service, REGION, slot, digest, now)];
   const ownsSlot = `EXISTS (SELECT 1 FROM subscription_refreshes WHERE service = ?1 AND region = ?2 AND run_token = ?3)`;
   for (let offset = 0; offset < rows.length; offset += ROWS_PER_STATEMENT) {
     batch.push(db.prepare(`
@@ -76,13 +111,14 @@ async function publish(db: D1Database, { service, slot }: RefreshMessage, rows: 
   batch.push(db.prepare(`
     DELETE FROM subscription_memberships WHERE service = ?1 AND region = ?2 AND slot < ?4 AND ${ownsSlot}
   `).bind(service, REGION, token, slot));
-  const [accepted] = await db.batch(batch);
-  return accepted.meta.changes > 0;
+  const [accepted, pending] = await db.batch(batch);
+  if (accepted.meta.changes > 0) return { service, result: "published", observed: rows.length };
+  return { service, result: pending.meta.changes > 0 ? "pending_confirmation" : "already_current" };
 }
 
-const acceptedSlot = (db: D1Database, service: Service) => db.prepare(
-  "SELECT slot FROM subscription_refreshes WHERE service = ? AND region = ?",
-).bind(service, REGION).first<number>("slot");
+function awaitingConfirmation(state: RefreshState | null | undefined, now: number): boolean {
+  return state?.pending_at != null && state.pending_at > now - CONFIRM_AFTER;
+}
 
 export async function refreshSubscriptions(
   env: Pick<RefreshEnv, "DB">,
@@ -94,10 +130,10 @@ export async function refreshSubscriptions(
   if (!SERVICES.includes(service) || !Number.isSafeInteger(slot) || slot < 0 || slot > now()) {
     throw new CatalogSourceError("invalid_subscription_message");
   }
-  if ((await acceptedSlot(env.DB, service) ?? -1) >= slot) return { service, result: "already_current" };
+  const state = await env.DB.prepare(`${selectState} AND service = ?`).bind(REGION, service).first<RefreshState>();
+  if (state && (state.slot >= slot || (state.pending_slot ?? -1) > slot)) return { service, result: "already_current" };
+  if (awaitingConfirmation(state, now())) return { service, result: "pending_confirmation" };
   const rows = distinctMemberships(await collectMemberships(service, fetcher));
   if (rows.length === 0) throw new CatalogSourceError("subscription_empty");
-  if (await publish(env.DB, message, rows, now())) return { service, result: "published", observed: rows.length };
-  if ((await acceptedSlot(env.DB, service) ?? -1) >= slot) return { service, result: "already_current" };
-  throw new CatalogSourceError("subscription_unexpected_catalog_drop");
+  return publish(env.DB, message, rows, now());
 }

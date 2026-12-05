@@ -18,7 +18,7 @@ const properties = {
 };
 const data = { type: "array", items: { type: "object", additionalProperties: false, properties,
   required: Object.keys(properties).filter((key) => key !== "store_concept_id" && key !== "streaming_supported") } };
-const region = { name: "region", in: "query", schema: { ...text, const: REGION, default: REGION } };
+const region = { name: "region", in: "query", description: "US storefront. Case-insensitive.", schema: { ...text, pattern: "^[Uu][Ss]$", default: REGION } };
 const response = (paged: boolean) => ({
   type: "object", required: paged ? ["data", "next"] : ["data"],
   properties: { data, ...(paged ? { next: { type: ["string", "null"], description: "Pass as cursor with the same service and platform." } } : {}) },

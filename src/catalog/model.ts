@@ -1,4 +1,4 @@
-export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve", "gamesporium", "zoom", "fireflower", "playsum", "rockstar", "zapagames", "ubisoft", "ea", "battlenet", "appstore"] as const;
+export const PROVIDERS = ["igdb", "steam", "gog", "epic", "xbox", "psn", "eshop", "humble", "fanatical", "gmg", "2game", "allyouplay", "dreamgame", "gamesplanet", "indiegala", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg", "wingamestore", "gamersgate", "gamebillet", "fortuna", "discover", "muve", "gamesporium", "zoom", "fireflower", "playsum", "rockstar", "zapagames", "ubisoft", "ea", "battlenet"] as const;
 /** Providers linked from the store's own listing (src/catalog/storelinks.ts), never from IGDB. */
 export const STORE_LINKED_PROVIDERS = ["humble", "fanatical", "allyouplay", "joybuggy", "planetplay", "nuuvem", "macgamestore", "newegg"] as const;
 export type StoreLinkedProvider = (typeof STORE_LINKED_PROVIDERS)[number];
@@ -20,7 +20,7 @@ export function isResellerLinkedProvider(value: string): value is ResellerLinked
 
 /** Every provider whose links come from a store's own data, which IGDB imports leave alone. */
 export const LISTING_LINKED_PROVIDERS = [...STORE_LINKED_PROVIDERS, ...RESELLER_LINKED_PROVIDERS] as const;
-export type Provider = (typeof PROVIDERS)[number];
+export type Provider = (typeof PROVIDERS)[number] | "appstore";
 export type StoreSource = "steam" | "gog";
 export type CatalogSource = StoreSource | "igdb";
 
@@ -48,7 +48,7 @@ export interface IgdbGame {
   external_ids: ExternalId[];
 }
 
-export function isProvider(value: string): value is Provider {
+export function isProvider(value: string): value is (typeof PROVIDERS)[number] {
   return PROVIDERS.some((provider) => provider === value);
 }
 

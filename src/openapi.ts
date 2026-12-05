@@ -487,6 +487,12 @@ export function openApiDocument(publicStatus = true) {
             version: { type: "string" }, commit: { type: "string" }, d1Reachable: { const: true },
             battlenetIngestEnabled: { type: "boolean", description: "Whether the Battle.net collector can submit signed ingest requests." },
             catalog: { type: "object", additionalProperties: true }, igdbDump: { type: "object", additionalProperties: true },
+            subscriptions: { type: "object", additionalProperties: {
+              type: "object", required: ["status", "last_verified"], properties: {
+                status: { enum: ["pending", "ready", "pending_confirmation"] },
+                last_verified: { type: ["string", "null"], format: "date-time" },
+              },
+            } },
             prices: { type: "object", additionalProperties: true }, billing: { type: "object", additionalProperties: true },
           },
         }) }, "503": { ...databaseBusy, description: "Unhealthy, or the database is temporarily busy. Honor `Retry-After` when supplied." } } },

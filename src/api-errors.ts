@@ -4,7 +4,7 @@ export const API_ERRORS = {
   invalid_json: [400, "Send a JSON object with Content-Type `application/json`."],
   invalid_request: [400, "Check the request body against the endpoint schema."],
   invalid_query: [400, "Check which query parameters can be used together."],
-  invalid_region: [400, "Choose a supported lowercase region code for this store."],
+  invalid_region: [400, "Choose a region supported by the endpoint."],
   region_required: [400, "Supply a lowercase region code."],
   invalid_limit: [400, "Choose a limit within the endpoint's documented range."],
   invalid_offset: [400, "Choose an offset within the endpoint's documented range."],

@@ -5,6 +5,10 @@ CREATE TABLE subscription_refreshes (
   slot INTEGER NOT NULL,
   run_token TEXT NOT NULL,
   counts TEXT NOT NULL CHECK (json_valid(counts)),
+  last_verified INTEGER NOT NULL,
+  pending_digest TEXT,
+  pending_at INTEGER,
+  pending_slot INTEGER,
   PRIMARY KEY (service, region)
 ) STRICT, WITHOUT ROWID;
 
@@ -45,5 +49,8 @@ WHERE NOT EXISTS (
   WHERE verified.service = membership.service AND verified.region = membership.region
     AND verified.platform = membership.platform AND verified.plan = membership.plan AND verified.store_id = membership.store_id
 );
+
+-- Give the App Store ID importer a first pass at launch, preserving in-progress and retry state.
+UPDATE catalog_refresh SET next_at = 0 WHERE source = 'igdb' AND cursor = 0 AND failures = 0;
 
 INSERT INTO schema_version (version) VALUES (32);
