@@ -10,6 +10,7 @@ import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
 
 const origin = "https://game-data-api.test";
+const production = "https://game-data-api-production.5150.workers.dev";
 const realFetch = stripeHttp.fetch;
 // Pages read plan prices through stripeHttp; never reach the real Stripe from tests.
 beforeAll(() => {
@@ -22,8 +23,7 @@ afterAll(() => {
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
 describe("search discovery", () => {
-  const production = "https://game-data-api-production.5150.workers.dev";
-  const acquisition = ["/", "/docs", "/pricing"];
+  const acquisition = ["/", "/docs", "/pricing", "/steam-winter-sale"];
   const fetchSite = (url: string, keyEnv: "live" | "test") =>
     worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined }, createExecutionContext());
 
@@ -139,7 +139,7 @@ describe("public site pages", () => {
 
   it("sends Winter Sale evaluators to contact when signup is closed and lists the campaign only in the live sitemap", async () => {
     const liveEnv = { ...env, KEY_ENV: "live" as const, SIGNUP_DELIVERY: "response" as const };
-    const closed = await worker.fetch(new Request(`${origin}/steam-winter-sale`), liveEnv, createExecutionContext());
+    const closed = await worker.fetch(new Request(`${production}/steam-winter-sale`), liveEnv, createExecutionContext());
     expect(closed.headers.get("X-Robots-Tag")).toBeNull();
     const body = await closed.text();
     expect(body).toContain('href="/contact">Request access');
@@ -147,7 +147,7 @@ describe("public site pages", () => {
     expect(await (await get("/contact")).text()).toContain('href="mailto:api@togetherweown.com"');
 
     expect((await get("/sitemap.xml")).status).toBe(404);
-    const response = await worker.fetch(new Request(`${origin}/sitemap.xml`), liveEnv, createExecutionContext());
+    const response = await worker.fetch(new Request(`${production}/sitemap.xml`), liveEnv, createExecutionContext());
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("application/xml; charset=utf-8");
     const sitemap = await response.text();

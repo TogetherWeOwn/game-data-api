@@ -1,6 +1,8 @@
+import { WINTER_SALE_PATH } from "./winter-sale";
+
 export const PRODUCTION_SITE_ORIGIN = "https://game-data-api-production.5150.workers.dev";
 
-const ACQUISITION_PATHS = ["/", "/docs", "/pricing"];
+const ACQUISITION_PATHS = ["/", "/docs", "/pricing", WINTER_SALE_PATH];
 
 export function isProductionSite(url: URL, keyEnv: "live" | "test"): boolean {
   return keyEnv === "live" && url.origin === PRODUCTION_SITE_ORIGIN;
