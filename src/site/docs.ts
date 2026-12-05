@@ -24,7 +24,11 @@ const PUBLIC_PATHS = new Set(["/v1/health", "/v1/plans", "/v1/openapi.json", "/v
  * API-key operations that need the internal `display` entitlement for every request, so no
  * public plan can call them. Kept in step with the route table by a test.
  */
-export const INTERNAL_OPERATIONS = new Set(["GET /v1/games"]);
+export const INTERNAL_OPERATIONS = new Set([
+  "GET /v1/games",
+  "GET /v1/games/{id}/subscriptions",
+  "GET /v1/subscriptions/{service}/games",
+]);
 
 export interface DocOperation {
   method: string;

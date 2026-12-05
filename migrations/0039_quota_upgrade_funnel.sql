@@ -18,4 +18,4 @@ CREATE INDEX quota_upgrade_period ON quota_upgrade_funnel (period);
 -- Apply the email cap across plan changes within a UTC month.
 CREATE UNIQUE INDEX quota_upgrade_one_email ON quota_upgrade_funnel (account_id, period, threshold) WHERE email_attempted = 1;
 
-INSERT INTO schema_version (version) VALUES (33);
+INSERT INTO schema_version (version) VALUES (39);
