@@ -590,6 +590,8 @@ describe("signup pages", () => {
     expect(page.headers.get("Cache-Control")).toBe("no-store");
     const body = await page.text();
     expect(body).toContain('<script type="module" src="/assets/dashboard.js"></script>');
+    expect(body).toContain("Returning 5 unused requests lowers the allocation by 5 and makes those 5 available again.");
+    expect(body).toContain('href="/docs#get-v1-usage"');
     expect(body).toContain('data-checkout="business"');
     expect(body).toContain('<p id="limit-upgrade" class="notice" hidden>');
     expect(body).toContain("at zero data quota");

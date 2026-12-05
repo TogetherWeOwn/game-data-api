@@ -50,3 +50,5 @@ A standalone, sellable Game Data API run by TWO Gaming LLC: official-store price
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
 - Run typecheck, lint and focused unit tests locally before pushing. Deploy staging through CI after the merged commit passes verification, including the D1 migration check. Run production changes through the release gate in §2 step 8.
+- Cloud D1 is never a load-test bench. Each disposable cloud database has a 5,000-row write budget over its lifetime, including migrations, fixture writes, index writes, triggers and smoke requests. Use tiny synthetic fixtures and bounded jobs for cloud proofs. Keep scheduled collection and bulk queue replays off test sites.
+- Run scale, timing, restore, migration, index-build and 10x rehearsals on local D1 with `wrangler --local`, Miniflare or the Vitest Workers pool. Use `scripts/benchmark-deals-history.mjs` as a local example. Reuse an existing local fixture where practical.
