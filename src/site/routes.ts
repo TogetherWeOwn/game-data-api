@@ -15,6 +15,13 @@ import { sdkDownload, sdkRelease } from "./sdk";
 import { statusJson, statusPage } from "./status";
 import { WINTER_SALE_PATH, winterSalePage } from "./winter-sale";
 
+const productionOrigin = "https://game-data-api-production.5150.workers.dev";
+const sitemapPaths = ["/", "/pricing", "/docs", "/docs/coverage", "/docs/mcp", WINTER_SALE_PATH] as const;
+const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${sitemapPaths.map((path) => `  <url><loc>${productionOrigin}${path}</loc></url>`).join("\n")}
+</urlset>`;
+
 /** Signup and Checkout availability, and display prices read from Stripe (cached). */
 async function pricing(c: BaseContext): Promise<PricingOptions> {
   const config = billingConfig(c.env);
@@ -46,6 +53,10 @@ export const siteRoutes: Route[] = [
   get("/docs/coverage", (c) => coveragePage(c.url.origin)),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin)),
   get(WINTER_SALE_PATH, (c) => winterSalePage(c.url.origin, signupDelivery(c.env) !== null, c.env.KEY_ENV === "live")),
+  get("/sitemap.xml", (c) => {
+    if (c.env.KEY_ENV !== "live") throw new HttpError(404, "not_found", "Route not found");
+    return assetResponse(sitemap, "application/xml; charset=utf-8");
+  }),
   get("/sdk/:revision/:file", sdkDownload),
   statusRoute("/status", statusPage),
   statusRoute("/v1/status", statusJson),

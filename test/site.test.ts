@@ -10,7 +10,6 @@ import { escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
 
 const origin = "https://game-data-api.test";
-const production = "https://game-data-api-production.5150.workers.dev";
 const realFetch = stripeHttp.fetch;
 // Pages read plan prices through stripeHttp; never reach the real Stripe from tests.
 beforeAll(() => {
@@ -23,12 +22,12 @@ afterAll(() => {
 const get = (path: string) => exports.default.fetch(`${origin}${path}`);
 
 describe("search discovery", () => {
+  const production = "https://game-data-api-production.5150.workers.dev";
   const acquisition = ["/", "/docs", "/pricing"];
-  const sitemapPaths = [...acquisition, "/docs/coverage", "/docs/mcp", "/steam-winter-sale"];
   const fetchSite = (url: string, keyEnv: "live" | "test") =>
     worker.fetch(new Request(url), { ...env, KEY_ENV: keyEnv, CF_WEB_ANALYTICS_TOKEN: undefined }, createExecutionContext());
 
-  it("lists public pages in the production sitemap and sets acquisition canonicals", async () => {
+  it("serves a production sitemap with exactly the public acquisition canonicals", async () => {
     const sitemap = await fetchSite(`${production}/sitemap.xml`, "live");
     expect(sitemap.status).toBe(200);
     expect(sitemap.headers.get("Content-Type")).toBe("application/xml; charset=utf-8");
@@ -36,10 +35,9 @@ describe("search discovery", () => {
     const xml = await sitemap.text();
     expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
     const urls = Array.from(xml.matchAll(/<loc>(.*?)<\/loc>/g), (match) => match[1]);
-    expect(urls).toEqual(sitemapPaths.map((path) => production + path));
+    expect(urls).toEqual(acquisition.map((path) => production + path));
 
-    for (const path of acquisition) {
-      const url = production + path;
+    for (const url of urls) {
       const page = await fetchSite(`${url}?utm_source=test`, "live");
       expect(page.status).toBe(200);
       expect(page.headers.has("X-Robots-Tag")).toBe(false);
@@ -141,7 +139,7 @@ describe("public site pages", () => {
 
   it("sends Winter Sale evaluators to contact when signup is closed and lists the campaign only in the live sitemap", async () => {
     const liveEnv = { ...env, KEY_ENV: "live" as const, SIGNUP_DELIVERY: "response" as const };
-    const closed = await worker.fetch(new Request(`${production}/steam-winter-sale`), liveEnv, createExecutionContext());
+    const closed = await worker.fetch(new Request(`${origin}/steam-winter-sale`), liveEnv, createExecutionContext());
     expect(closed.headers.get("X-Robots-Tag")).toBeNull();
     const body = await closed.text();
     expect(body).toContain('href="/contact">Request access');
@@ -149,11 +147,11 @@ describe("public site pages", () => {
     expect(await (await get("/contact")).text()).toContain('href="mailto:api@togetherweown.com"');
 
     expect((await get("/sitemap.xml")).status).toBe(404);
-    const response = await worker.fetch(new Request(`${production}/sitemap.xml`), liveEnv, createExecutionContext());
+    const response = await worker.fetch(new Request(`${origin}/sitemap.xml`), liveEnv, createExecutionContext());
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("application/xml; charset=utf-8");
     const sitemap = await response.text();
-    expect(sitemap).toContain(`<loc>${production}/steam-winter-sale</loc>`);
+    expect(sitemap).toContain("<loc>https://game-data-api-production.5150.workers.dev/steam-winter-sale</loc>");
     expect(sitemap).not.toMatch(/\.test|\/signup|\/dashboard/);
   });
 
