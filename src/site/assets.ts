@@ -43,6 +43,7 @@ p { text-wrap: pretty; }
 .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 0.75rem; padding: 1.1rem 1.25rem; }
 .card h3 { margin-top: 0; }
+.price-sample { margin-inline: 0; }
 .plan .price { font-size: 1.5rem; font-weight: 700; margin: 0.25rem 0; }
 .plan ul { padding-left: 1.1rem; }
 pre, code { font-family: var(--mono); font-size: 0.9em; }
