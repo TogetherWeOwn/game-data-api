@@ -1,0 +1,62 @@
+[
+  {
+    "store": "steam",
+    "namespace": "app",
+    "product_id": "1245620",
+    "market": "jp",
+    "platform": "windows",
+    "release_date": "2022-02-24",
+    "source_url": "https://store.steampowered.com/api/appdetails?appids=1245620&cc=jp&l=en",
+    "checked_at": "2026-12-05T01:03:17.249Z"
+  },
+  {
+    "store": "steam",
+    "namespace": "app",
+    "product_id": "1245620",
+    "market": "us",
+    "platform": "windows",
+    "release_date": "2022-02-24",
+    "source_url": "https://store.steampowered.com/api/appdetails?appids=1245620&cc=us&l=en",
+    "checked_at": "2026-12-05T01:03:15.259Z"
+  },
+  {
+    "store": "steam",
+    "namespace": "app",
+    "product_id": "1888160",
+    "market": "jp",
+    "platform": "windows",
+    "release_date": "2023-08-24",
+    "source_url": "https://store.steampowered.com/api/appdetails?appids=1888160&cc=jp&l=en",
+    "checked_at": "2026-12-05T01:03:21.160Z"
+  },
+  {
+    "store": "steam",
+    "namespace": "app",
+    "product_id": "1888160",
+    "market": "us",
+    "platform": "windows",
+    "release_date": "2023-08-24",
+    "source_url": "https://store.steampowered.com/api/appdetails?appids=1888160&cc=us&l=en",
+    "checked_at": "2026-12-05T01:03:19.188Z"
+  },
+  {
+    "store": "steam",
+    "namespace": "app",
+    "product_id": "782330",
+    "market": "jp",
+    "platform": "windows",
+    "release_date": "2020-03-19",
+    "source_url": "https://store.steampowered.com/api/appdetails?appids=782330&cc=jp&l=en",
+    "checked_at": "2026-12-05T01:03:25.189Z"
+  },
+  {
+    "store": "steam",
+    "namespace": "app",
+    "product_id": "782330",
+    "market": "us",
+    "platform": "windows",
+    "release_date": "2020-03-19",
+    "source_url": "https://store.steampowered.com/api/appdetails?appids=782330&cc=us&l=en",
+    "checked_at": "2026-12-05T01:03:23.154Z"
+  }
+]
