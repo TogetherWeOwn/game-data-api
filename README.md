@@ -224,6 +224,10 @@ Twitch is **not** an input: Twitch's Developer Services Agreement bars selling i
 
 The trend compares the 24 h peak with the average daily peak of the prior 7 days. It needs 3 days of history. `change_7d_pct` is that change in percent, `score` runs from -100 to 100, and `label` is `rising` or `falling` at ±10 %.
 
+On Starter, Pro and Business, each Steam rank and blended Global entry also includes `steam_trend`. It gives the latest successful sample time (`sampled_at`), the number of retained observations in the 24 hours ending at that sample (`sample_count_24h`), and the number of observed days in the prior seven UTC dates (`observed_days_7d`). `direction` uses the same thresholds as `trend.label` and is null with fewer than three observed days. Missing days contribute no value. A blended entry has `steam_trend: null` when it lacks an eligible Steam sample. Its Steam sample time can differ from the blended snapshot's `as_of` time. Free responses omit `steam_trend`.
+
+Positive rank changes mean positions gained, zero means the same rank, and negative changes mean positions lost. For Steam ranks, `rank_change_1d` and `rank_change_7d` compare against the daily UTC snapshots. Equal Steam peaks are ordered by ascending app ID. A missing comparison returns null. Blended entries use the hourly snapshot comparisons described above.
+
 Global scores and ranks, rank and score changes, trend scores and chart positions can be resold. IGDB popularity is available only with the internal `display` entitlement and `?view=display`. Use the linked “Data from IGDB” credit supplied in `attribution.igdb`.
 
 Raw Steam player counts (now, 24 h, 7 d and 30 d peaks) are display-only and require the display entitlement and `?view=display`. Credit them “Data: Steam” with a followed link to the store page. Never imply that Valve endorses the API. When configured, the `STEAM_WEB_API_KEY` secret is sent in Steam's `x-webapi-key` header so calls count against our key.
