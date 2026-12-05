@@ -86,6 +86,18 @@ export interface CatalogCheckpoint {
   storeHash?: (hasConflicts: boolean) => D1PreparedStatement;
 }
 
+function writeLinks(db: D1Database, links: Link[], onConflict: "preserve" | "replace"): D1PreparedStatement {
+  const conflict = onConflict === "preserve" ? "DO NOTHING" : `DO UPDATE SET
+    game_id=excluded.game_id, store_game_id=excluded.store_game_id
+    WHERE game_external_ids.game_id IS NOT excluded.game_id OR game_external_ids.store_game_id IS NOT excluded.store_game_id`;
+  return db.prepare(`
+    INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
+    SELECT value->>'provider', value->>'external_id', value->>'game_id', value->>'store_game_id'
+    FROM json_each(?) WHERE true
+    ON CONFLICT(provider, external_id) ${conflict}
+  `).bind(JSON.stringify(links));
+}
+
 async function writeChanges(db: D1Database, changes: Changes, checkpoint: CatalogCheckpoint, hasConflicts = false): Promise<void> {
   const statements: D1PreparedStatement[] = [];
   if (checkpoint.guard) statements.push(checkpoint.guard);
@@ -132,13 +144,7 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
     else deleted.push(link);
   }
   for (let offset = 0; offset < links.length; offset += LINK_BATCH_SIZE) {
-    statements.push(db.prepare(`
-      INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id)
-      SELECT value->>'provider', value->>'external_id', value->>'game_id', value->>'store_game_id'
-      FROM json_each(?) WHERE true
-      ON CONFLICT(provider, external_id) DO UPDATE SET game_id=excluded.game_id, store_game_id=excluded.store_game_id
-      WHERE game_external_ids.game_id IS NOT excluded.game_id OR game_external_ids.store_game_id IS NOT excluded.store_game_id
-    `).bind(JSON.stringify(links.slice(offset, offset + LINK_BATCH_SIZE))));
+    statements.push(writeLinks(db, links.slice(offset, offset + LINK_BATCH_SIZE), "replace"));
   }
   for (let offset = 0; offset < deleted.length; offset += LINK_BATCH_SIZE) {
     statements.push(db.prepare(`
@@ -182,15 +188,15 @@ export async function publishXbox360Mappings(db: D1Database, guard: D1PreparedSt
     { provider: "igdb", external_id: igdbId },
     ...[productId, ...legacyIds].map((external_id) => ({ provider: "xbox" as const, external_id })),
   ]));
-  const changes: Changes = { games: [], links: new Map(), aliases: new Map() };
+  const additions: Link[] = [];
   for (const { igdbId, productId, legacyIds } of xbox360Mappings) {
     const gameId = links.get(`igdb:${igdbId}`)?.game_id;
     const key = `xbox:${productId}`;
     if (gameId && !links.has(key) && legacyIds.every((id) => links.get(`xbox:${id}`)?.game_id === gameId)) {
-      changes.links.set(key, { provider: "xbox", external_id: productId, game_id: gameId, store_game_id: null });
+      additions.push({ provider: "xbox", external_id: productId, game_id: gameId, store_game_id: null });
     }
   }
-  if (changes.links.size > 0) await writeChanges(db, changes, { guard });
+  if (additions.length > 0) await db.batch([guard, writeLinks(db, additions, "preserve")]);
 }
 
 function sameMetadata(current: IgdbGame["metadata"] | null | undefined, incoming: IgdbGame["metadata"]): boolean {

@@ -130,4 +130,23 @@ it("publishes seven exact priced IDs via catalog refresh and keeps deal joins on
   await importIgdbGames(env.DB, [{ ...split, external_ids: split.external_ids.slice(0, 1) }]);
   await refresh();
   expect(await coverage(4)).toEqual([expect.objectContaining({ store: "xbox", priced: 8, mapped: 6 })]);
+
+  await importIgdbGames(env.DB, [split]);
+  const foreignId = await resolveExternalGameId(env.DB, "igdb", foreign.external_id);
+  const { productId } = xbox360Mappings[0];
+  const competing = env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('xbox', ?, ?)")
+    .bind(productId, foreignId);
+  const batch = vi.fn(async (statements: D1PreparedStatement[]) => {
+    await competing.run();
+    return env.DB.batch(statements);
+  });
+  const racingDb = { prepare: env.DB.prepare.bind(env.DB), batch } as unknown as D1Database;
+  const replayOwner = (await acquireCatalogLease(env.DB, Date.now()))!;
+  try {
+    await publishXbox360Mappings(racingDb, guardCatalogLease(env.DB, replayOwner));
+    expect(batch).toHaveBeenCalledOnce();
+    expect(await resolveExternalGameId(env.DB, "xbox", productId)).toBe(foreignId);
+  } finally {
+    await releaseCatalogLease(env.DB, replayOwner);
+  }
 });
