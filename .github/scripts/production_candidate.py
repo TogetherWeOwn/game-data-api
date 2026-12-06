@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -60,7 +61,9 @@ class ProductionCandidate:
             return True
         try:
             live = self.live(self.production_url)
-            return bool(live) and self.get(f"{self.repo}/compare/{live}...{self.sha}")["status"] in {"ahead", "identical"}
+            if not re.fullmatch(r"[0-9a-f]{40}", live or ""):
+                return False
+            return self.get(f"{self.repo}/compare/{live}...{self.sha}")["status"] in {"ahead", "identical"}
         except Exception:  # noqa: BLE001 - an unreadable live commit must not admit an older release
             return False
 
