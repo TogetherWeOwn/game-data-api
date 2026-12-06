@@ -3,7 +3,9 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { routes } from "../src/api";
 import worker from "../src/index";
-import { snapshotPriceFreshness } from "../src/prices/overview";
+import { ADAPTERS } from "../src/prices/engine";
+import { cachedPriceHealth, snapshotPriceFreshness } from "../src/prices/overview";
+import { storeLaunchState } from "../src/site/status";
 import { refreshEndpointStatus, statusOperations } from "../src/status/metrics";
 import { call, migrate } from "./helpers";
 
@@ -370,4 +372,94 @@ it.each([
     async (url, init) => isAnalytics(url) ? answer() : emptyAggregates(init));
   await expect(refresh).rejects.toThrow(message);
   expect(put).not.toHaveBeenCalled();
+});
+
+const SITE_PAGES = ["/", "/pricing", "/docs", "/docs/coverage", "/steam-winter-sale"];
+const STATUS_LINK = '<a href="/status">';
+const siteFetch = (path: string, extra: Record<string, unknown>) =>
+  worker.fetch(new Request(`https://game-data-api.test${path}`), { ...env, ...extra }, createExecutionContext());
+
+it("links /status from every public page only while the status page answers", async () => {
+  await migrate();
+  for (const path of SITE_PAGES) {
+    const open = await siteFetch(path, { KEY_ENV: "test" });
+    expect(open.status).toBe(200);
+    expect(await open.text(), `${path} open`).toContain(`${STATUS_LINK}Status</a>`);
+    const openLive = await siteFetch(path, { KEY_ENV: "live", PUBLIC_STATUS: "on" });
+    expect(await openLive.text(), `${path} live on`).toContain(`${STATUS_LINK}Status</a>`);
+    const closed = await siteFetch(path, { KEY_ENV: "live" });
+    expect(closed.status).toBe(200);
+    expect(await closed.text(), `${path} closed`).not.toContain('href="/status"');
+  }
+});
+
+it("derives live and awaiting stores from one rule shared by the status table and the coverage page", async () => {
+  await migrate();
+  const at = Date.parse("2030-01-01T00:00:00.000Z");
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('steam', ?1, ?1, ?1, 6, 6, ?1)").bind(at),
+  ]);
+  const now = vi.spyOn(Date, "now").mockReturnValue(at);
+  try {
+    const health = await cachedPriceHealth(env, at);
+    const launch = storeLaunchState(health);
+    expect(launch.live).toContain("steam");
+    expect(launch.awaiting).toContain("gog");
+    expect([...launch.live, ...launch.awaiting].sort()).toEqual(Object.keys(ADAPTERS).sort());
+    expect(launch.live.filter((store) => launch.awaiting.includes(store))).toEqual([]);
+
+    const table = await (await siteFetch("/v1/status", { KEY_ENV: "test" })).json<{ stores: { store: string; active: boolean }[] }>();
+    expect(table.stores.filter(({ active }) => active).map(({ store }) => store).sort()).toEqual(launch.live);
+    expect(table.stores.filter(({ active }) => !active).map(({ store }) => store).sort()).toEqual(launch.awaiting);
+
+    const body = await (await siteFetch("/docs/coverage", { KEY_ENV: "test" })).text();
+    const section = (id: string) => [...(body.split(`id="${id}"`)[1]?.split("</ul>")[0] ?? "").matchAll(/<li><code>([^<]+)<\/code>/g)].map(([, store]) => store);
+    expect(section("live-stores")).toEqual(launch.live);
+    expect(section("awaiting-stores")).toEqual(launch.awaiting);
+  } finally {
+    now.mockRestore();
+    await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
+  }
+});
+
+it("applies the launch rule to a closed gate and to a store without a canary", () => {
+  const health = {
+    a: { canary: null }, b: { canary: { gate_opened_at: null } }, c: { canary: { gate_opened_at: "2030-01-01T00:00:00.000Z" } },
+  } as unknown as Parameters<typeof storeLaunchState>[0];
+  expect(storeLaunchState(health)).toEqual({ live: ["a", "c"], awaiting: ["b"] });
+});
+
+it("keeps /docs/coverage at 200 with a pointer to /status when the health read fails", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2031-01-01T00:00:00.000Z"));
+  try {
+    const broken = { KEY_ENV: "test", DB: env.UNMIGRATED_DB };
+    const page = await siteFetch("/docs/coverage", broken);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
+    const body = await page.text();
+    expect(body).toContain("The list of live stores is unavailable right now.");
+    expect(body).toContain('Check <a href="/status">service status</a> for the current list.');
+    expect(body).not.toContain('id="live-stores"');
+    const closed = await (await siteFetch("/docs/coverage", { ...broken, KEY_ENV: "live" })).text();
+    expect(closed).toContain("The list of live stores is unavailable right now.");
+    expect(closed).not.toContain('href="/status"');
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("points /docs and the OpenAPI store parameter at /status only while it answers", async () => {
+  const note = "Not every store listed is live yet.";
+  const open = await siteFetch("/docs", { KEY_ENV: "test" });
+  expect(await open.text()).toContain(`${note} See <a href="/docs/coverage#store-launch">which stores are live</a> or <a href="/status">service status</a>`);
+  const closed = await (await siteFetch("/docs", { KEY_ENV: "live" })).text();
+  expect(closed).toContain(`${note} See <a href="/docs/coverage#store-launch">which stores are live</a> for the current list.`);
+  const param = (spec: { paths: Record<string, { get?: { parameters?: { name: string; description?: string; schema: { enum?: string[] } }[] } }> }) =>
+    spec.paths["/v1/prices/{store}/{productId}"].get?.parameters?.find(({ name }) => name === "store");
+  const openSpec = param(await (await siteFetch("/v1/openapi.json", { KEY_ENV: "test" })).json());
+  const closedSpec = param(await (await siteFetch("/v1/openapi.json", { KEY_ENV: "live" })).json());
+  expect(openSpec?.description).toBe(`${note} See /status for the current list.`);
+  expect(closedSpec?.description).toBe(note);
+  expect(openSpec?.schema.enum).toEqual(Object.keys(ADAPTERS));
+  expect(closedSpec?.schema.enum).toEqual(openSpec?.schema.enum);
 });
