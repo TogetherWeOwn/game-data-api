@@ -212,8 +212,16 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.ref }}
 
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
 
       - name: Check
         run: |
@@ -236,8 +244,16 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.ref }}
 
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
 
       - name: Test
         run: |
@@ -274,8 +290,16 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.ref }}
 
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
 
       # The deploy uploads this SDK to the environment's R2 bucket and links it from /docs.
       - name: Build, pack and verify the SDK
@@ -402,8 +426,16 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.ref }}
 
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
 
       # The deploy uploads this SDK to the environment's R2 bucket and links it from /docs.
       - name: Build, pack and verify the SDK
