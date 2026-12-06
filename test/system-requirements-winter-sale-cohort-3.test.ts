@@ -65,7 +65,7 @@ it("adds ten tracked games with two complete, publisher-attributed Windows tiers
     expect(await excluded.json()).toMatchObject({ error: { code: "entitlement_required" } });
   }
   expect((await call(pathFor("72850"), { key: starter })).status).toBe(404);
-  expect((await call(pathFor("1203620"), { key: starter })).status).toBe(404);
+  expect((await call(pathFor("1623730"), { key: starter })).status).toBe(404);
   expect((await call(pathFor("4080220"))).status).toBe(401);
 });
 

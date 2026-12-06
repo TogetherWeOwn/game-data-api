@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Every public page links to the status page in its footer while the status page is open. The coverage guide now lists which stores are live and which await launch, using the same rule as the status table. The docs and the OpenAPI store parameter note that not every store is live yet.
+
 A link to the home, pricing, docs, coverage, MCP, Steam Winter Sale, status, About or API Terms page now shows a titled preview card with an image on directories, forums and chat apps, and every public page has a favicon. The sitemap lists the status, About and API Terms pages.
 
 A Steam game with a verified price-alert rule is now read every four hours in the rule's region, so a Pro or Business webhook fires within about four hours of a store price change instead of up to a day.

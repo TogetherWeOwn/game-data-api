@@ -171,3 +171,27 @@ it("refuses exact ingest and queues no work when the protected deploy has switch
   expect(await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'eshop' AND sweep_at = ?")
     .bind(sweep).first("name")).toBeNull();
 });
+
+it("records every deferred ID a 50-ID batch leaves out, in the reservation and in the batch log", async () => {
+  const sweep = now + 5 * eshopAdapter.sweepEveryMs;
+  const deferred = Array.from({ length: 120 }, (_, i) => `700100001${String(i + 1).padStart(5, "0")}`);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    // Listed in reverse: the batch is the 50 lowest IDs, not the first 50 read.
+    await listing(gb, "all", sweep, [{ ...group, nsuid_txt: [...deferred].reverse() }], sweep);
+    const reservation = await env.DB.prepare(
+      "SELECT json_extract(job, '$.candidates') AS candidates, json_extract(job, '$.entry.url') AS url FROM ingest_followup WHERE store = 'eshop' AND region = 'gb' AND sweep_at = ?",
+    ).bind(sweep).first<{ candidates: number; url: string }>();
+    const batch = new URL(reservation!.url).searchParams.get("ids")!.split(",");
+    expect(batch).toEqual(deferred.slice(0, 50));
+    expect(reservation!.candidates).toBe(120);
+    expect(reservation!.candidates - batch.length).toBe(70);
+
+    const { pages } = await ingest({ type: "due" }, sweep + 1);
+    expect(pages).toHaveLength(1);
+    expect(new URL(pages![0].entry.url).searchParams.get("ids")?.split(",")).toEqual(batch);
+    expect(log).toHaveBeenCalledWith({ event: "price_home_batch_planned", store: "eshop", region: "gb", sweepAt: sweep, candidates: 120 });
+  } finally {
+    log.mockRestore();
+  }
+});

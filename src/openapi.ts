@@ -215,7 +215,7 @@ const scorecardSchema = {
   },
 };
 
-const storeParam = { name: "store", in: "path", required: true, schema: { type: "string", enum: Object.keys(ADAPTERS) } };
+const storeSchema = { type: "string", enum: Object.keys(ADAPTERS) };
 const productIdParam = { description: "Product identifier in the selected store’s format.", name: "productId", in: "path", required: true, schema: { type: "string", minLength: 1 } };
 const regionParam = (required: boolean) => ({
   name: "region",
@@ -337,6 +337,12 @@ const managementOp = (summary: string, schema: unknown, extra = {}, okStatus = "
   keyOp(summary, schema, extra, okStatus, { "429": managementLimit, "503": managementUnavailable, ...more }, false);
 
 export function openApiDocument(publicStatus = true, newsPaidRead = false, newsWebhooks = false) {
+  // Text only, the enum is unchanged. The pointer exists only while /status answers.
+  const storeParam = {
+    name: "store",
+    description: `Not every store listed is live yet.${publicStatus ? " See /status for the current list." : ""}`,
+    in: "path", required: true, schema: storeSchema,
+  };
   const document = {
     openapi: "3.1.0",
     info: {

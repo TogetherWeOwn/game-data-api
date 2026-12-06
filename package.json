@@ -16,7 +16,7 @@
     "build:client": "node scripts/build-client.mjs && tsc -p packages/client/tsconfig.json",
     "build:share-assets": "node scripts/build-share-assets.mjs",
     "test:client": "npm run build:client && node --test packages/client/client.node.mjs",
-    "test:ops": "node --test scripts/optloop-scorecard.node.mjs scripts/read-change-detect.node.mjs scripts/read-billing-reconciliation.node.mjs scripts/read-cron-timings.node.mjs scripts/read-d1-serve.node.mjs scripts/reconcile-production-cost.node.mjs scripts/read-winter-sale-route-outcomes.node.mjs scripts/read-winter-sale-visits.node.mjs scripts/check-sale-opening.node.mjs scripts/check-keyed-synthetic.node.mjs scripts/winter-sale-opening-runbook.node.mjs scripts/read-workers-ai-cost.node.mjs",
+    "test:ops": "node --test scripts/optloop-scorecard.node.mjs scripts/read-change-detect.node.mjs scripts/read-billing-reconciliation.node.mjs scripts/read-cron-timings.node.mjs scripts/read-d1-serve.node.mjs scripts/reconcile-production-cost.node.mjs scripts/read-winter-sale-route-outcomes.node.mjs scripts/read-winter-sale-visits.node.mjs scripts/check-sale-opening.node.mjs scripts/check-keyed-synthetic.node.mjs scripts/winter-sale-opening-runbook.node.mjs scripts/read-workers-ai-cost.node.mjs scripts/readback-eshop-exact.node.mjs",
     "test:mapping-import": "node --test scripts/mapping-import.node.mjs"
   },
   "devDependencies": {

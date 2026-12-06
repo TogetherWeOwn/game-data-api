@@ -97,9 +97,16 @@ export function decoratePage(response: Response, requestId: string, token: strin
   if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) return response;
   const beacon = token && /^[0-9a-f]{32}$/i.test(token);
   const error = response.status >= 400;
-  if (!beacon && !error && !canonical && !card) return response;
+  if (!beacon && !error && !canonical && !card && !publicStatus) return response;
 
   const rewriter = new HTMLRewriter();
+  // The footer is the one place every page shares, so evaluators can reach /status from any of them
+  // while it answers. When it is closed the link is never added.
+  if (publicStatus) {
+    rewriter.on('footer.site-footer nav[aria-label="Company"]', {
+      element(nav) { nav.append('\n      <a href="/status">Status</a>', { html: true }); },
+    });
+  }
   if (canonical || card) {
     // The card repeats the page's own title and description, so read them as they stream past
     // and add everything at the end of the head, after the title and description meta.

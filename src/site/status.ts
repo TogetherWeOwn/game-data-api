@@ -4,6 +4,18 @@ import type { BaseContext } from "../routes";
 import { readEndpointStatus, statusOperations } from "../status/metrics";
 import { html, page, type SafeHtml } from "./html";
 
+type PriceHealth = NonNullable<Awaited<ReturnType<typeof cachedPriceHealth>>>;
+
+/** A store is live once its canary gate has opened (or it has no canary). One rule for the status table and the coverage notes. */
+export function storeLaunchState(priceHealth: PriceHealth): { live: string[]; awaiting: string[] } {
+  const live: string[] = [];
+  const awaiting: string[] = [];
+  for (const [store, row] of Object.entries(priceHealth)) {
+    (row.canary === null || row.canary.gate_opened_at !== null ? live : awaiting).push(store);
+  }
+  return { live: live.sort(), awaiting: awaiting.sort() };
+}
+
 const PRICE_FRESHNESS_LABELS = {
   fresh: "Fresh",
   stale: "Stale",
@@ -22,12 +34,13 @@ async function statusData({ env }: BaseContext) {
     const result = snapshot?.endpoints.find(({ method, path }) => method === operation.method && path === operation.path);
     return { ...operation, uptime_pct: result?.uptime_pct ?? null, p95_latency_ms: result?.p95_latency_ms ?? null };
   });
+  const live = priceHealth && new Set(storeLaunchState(priceHealth).live);
   const stores = priceHealth && Object.entries(priceHealth).map(([store, row]) => {
     const until = row.blocked_until ?? null;
     return {
       summary: {
         store,
-        active: row.canary === null || row.canary.gate_opened_at !== null,
+        active: live?.has(store) ?? false,
         last_success_at: row.last_success_at,
         canary: row.canary?.status ?? null,
         canary_checked_at: row.canary?.last_run_at ?? null,
