@@ -181,6 +181,14 @@ describe("checkout", () => {
     expect(form.get("metadata[plan]")).toBe("pro");
   });
 
+  it("sends no tax or address fields, so the Terms and /pricing statement that Checkout collects no sales tax or VAT stays true", async () => {
+    const { requests, fetcher } = fakeStripe();
+    await createCheckoutSession(config, input, fetcher);
+    for (const request of requests) {
+      expect([...new URLSearchParams(request.body).keys()].filter((key) => /tax|billing_address|customer_update/i.test(key))).toEqual([]);
+    }
+  });
+
   it("names the plan and quota at Checkout and keeps the Price's currency", async () => {
     for (const [plan, name, quota] of [["starter", "Starter", "250,000"], ["pro", "Pro", "2,000,000"], ["business", "Business", "10,000,000"]] as const) {
       const { requests, fetcher } = fakeStripe();

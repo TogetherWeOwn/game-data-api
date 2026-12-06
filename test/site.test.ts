@@ -475,6 +475,7 @@ describe("public site pages", () => {
       const body = await (await get(path)).text();
       expect(body).not.toMatch(/draft/i);
       expect(body).toContain(`Effective ${effective}.`);
+      if (path === "/terms") expect(effective).toBe("2026-12-06");
       expect(body).toMatch(/TWO Gaming LLC/);
       expect(body).toMatch(/Texas/);
     }
@@ -482,6 +483,12 @@ describe("public site pages", () => {
     expect(terms).toContain("IDs: IGDB.com");
     expect(terms).toContain("Bell County, Texas");
     expect(terms).toContain("OUR TOTAL LIABILITY IS LIMITED");
+    const taxSentence = "Prices are in US dollars and exclude any sales tax, VAT or similar tax you may owe on your purchase. We do not collect sales tax or VAT at Checkout";
+    expect(terms).toContain(taxSentence);
+    expect(terms).not.toMatch(/we add|(add|include)s? (any )?tax|tax(es)? (is|are) added/i);
+    const pricingBody = await (await get("/pricing")).text();
+    expect(pricingBody).toContain("Prices are in US dollars and exclude any sales tax, VAT or similar tax you may owe. We do not collect sales tax or VAT at Checkout.");
+    expect(pricingBody).not.toMatch(/we add|(add|include)s? (any )?tax|tax(es)? (is|are) added/i);
     const privacy = await (await get("/privacy")).text();
     expect(privacy).toContain("709 Stewart St, Killeen, TX 76541");
     expect(privacy).toContain("Kept up to 3 months.");
