@@ -53,6 +53,10 @@ function duration(value) {
   return Number.isFinite(value) && value >= 0;
 }
 
+function count(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
 async function main() {
   const [worker, day, extra] = process.argv.slice(2);
   const from = Date.parse(`${day}T00:00:00Z`);
@@ -101,14 +105,14 @@ async function main() {
       throw new CronTimingError("Invalid cron summary");
     }
     const seen = new Set();
-    for (const { name, outcome, error_class, wall_ms, d1_rows_read, r2_heads, r2_puts } of source.jobs) {
+    for (const { name, outcome, error_class, wall_ms, d1_rows_read, d1_rows_written, r2_heads, r2_puts } of source.jobs) {
       if (typeof name !== "string" || seen.has(name) || !["fulfilled", "rejected"].includes(outcome) ||
           !duration(wall_ms) || wall_ms > source.wall_ms ||
           (error_class !== undefined && (outcome !== "rejected" || !ERROR_CLASSES.includes(error_class)))) {
         throw new CronTimingError("Invalid cron job timing");
       }
       seen.add(name);
-      const job = jobs.get(name) ?? { walls: [], rejected: 0, rejected_by_class: {} };
+      const job = jobs.get(name) ?? { walls: [], rejected: 0, rejected_by_class: {}, rowsRead: [], rowsWritten: [] };
       job.walls.push(wall_ms);
       if (outcome === "rejected") {
         job.rejected++;
@@ -116,8 +120,15 @@ async function main() {
         job.rejected_by_class[errorClass] = (job.rejected_by_class[errorClass] ?? 0) + 1;
       }
       jobs.set(name, job);
-      if (name === "mapping_status" && d1_rows_read !== undefined) {
-        if (outcome !== "fulfilled" || ![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
+      // Builds before the per-job D1 counter report no rows; a summary with only one of the two is corrupt.
+      if (d1_rows_read !== undefined || d1_rows_written !== undefined) {
+        if (!count(d1_rows_read) || !count(d1_rows_written)) throw new CronTimingError("Invalid cron job D1 row counts");
+        job.rowsRead.push(d1_rows_read);
+        job.rowsWritten.push(d1_rows_written);
+      }
+      // A failed run reports the rows it read but no R2 counts, so only a completed one carries mapping usage.
+      if (name === "mapping_status" && outcome === "fulfilled" && d1_rows_read !== undefined) {
+        if (![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
           throw new CronTimingError("Invalid mapping status resource counts");
         }
         mappingUsage.samples++;
@@ -134,6 +145,8 @@ async function main() {
   const rankedJobs = [...jobs].map(([name, job]) => ({
     name,
     wall_ms: stats(job.walls),
+    d1_rows_read: stats(job.rowsRead),
+    d1_rows_written: stats(job.rowsWritten),
     rejected: job.rejected,
     rejected_by_class: Object.fromEntries(Object.entries(job.rejected_by_class).sort(([a], [b]) => a.localeCompare(b))),
   })).sort((a, b) => b.wall_ms.p95 - a.wall_ms.p95 || a.name.localeCompare(b.name));
@@ -147,14 +160,18 @@ async function main() {
   const missingSlots = expectedSlots.filter((slot) => !slots.has(slot));
   const complete = missingSlots.length === 0 && handlerWalls.length === 24 && requests === 24 &&
     rankedJobs.every((job) => job.wall_ms.samples === 24);
+  const rowsComplete = rankedJobs.length > 0 && rankedJobs.every((job) =>
+    job.d1_rows_read.samples === job.wall_ms.samples && job.d1_rows_written.samples === job.wall_ms.samples);
   console.log(JSON.stringify({
     worker, utc_window: { from: start, to: end }, builds: [...builds].sort(),
-    complete, missing_scheduled_slots: missingSlots.map((slot) => new Date(slot).toISOString()),
+    complete, d1_rows_reported_by_every_job: rowsComplete, missing_scheduled_slots: missingSlots.map((slot) => new Date(slot).toISOString()),
     invocation_wall_ms: { requests, p50: invocation ? wallTimeP50 / 1_000 : null, p95: invocation ? wallTimeP95 / 1_000 : null },
     handler_wall_ms: stats(handlerWalls),
     jobs: rankedJobs,
     mapping_status_usage: mappingUsage.samples > 0 ? mappingUsage : null,
     slowest_observed_job_by_wall_p95: rankedJobs[0]?.name ?? null,
+    heaviest_observed_job_by_d1_rows_read_p95: rankedJobs.filter((job) => job.d1_rows_read.p95 !== null).toSorted((a, b) =>
+      b.d1_rows_read.p95 - a.d1_rows_read.p95 || a.name.localeCompare(b.name))[0]?.name ?? null,
     logging_overhead: {
       events: payloadSizes.length,
       payload_bytes: { ...stats(payloadSizes), total: payloadSizes.reduce((sum, size) => sum + size, 0) },
