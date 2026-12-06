@@ -13,6 +13,7 @@ import { applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
 import { LINKS_PER_DAY, LINKS_PER_EMAIL_PER_HOUR, LINKS_PER_NETWORK_PER_DAY, LINKS_PER_WIDE_NETWORK_PER_DAY, clientNetworksOf, normalizeEmail, pruneSignupTokens, recoveryForm, signupDelivery, TOKEN_RETENTION_MS, TOKEN_TTL_MS } from "../src/signup";
 import type { WorkerEnv } from "../src/env";
+import { CONTACT_EMAIL } from "../src/site/html";
 import { admin } from "./helpers";
 import { quotaCheckout, trackQuotaUpgrade } from "../src/quota-upgrade";
 import { resolverFor, type BaseContext } from "../src/routes";
@@ -103,7 +104,7 @@ async function requestLink(email: string, plan?: string, source?: string): Promi
   return match![1];
 }
 
-const sent: { to: string; from: { email: string }; subject: string; text: string }[] = [];
+const sent: { to: string; from: { email: string }; replyTo?: string; subject: string; text: string }[] = [];
 const mailer = { send: async (message: (typeof sent)[number]) => (sent.push(message), { messageId: "m1" }) } as unknown as SendEmail;
 const emailDelivery = { SIGNUP_DELIVERY: "email" as const, SIGNUP_EMAIL: mailer, EMAIL_FROM: "no-reply@example.com" };
 
@@ -187,6 +188,7 @@ describe("quota notification email", () => {
         "Game Data API monthly quota at 80%", "Game Data API monthly quota at 100%", "Game Data API monthly quota at 80%",
       ] : []);
       expect(messages.every((message) => message.text.includes("/pricing?upgrade=starter"))).toBe(true);
+      expect(messages.every((message) => message.replyTo === CONTACT_EMAIL && message.text.includes(`Questions: ${CONTACT_EMAIL}`))).toBe(true);
     }
   });
 });
@@ -1378,7 +1380,8 @@ describe("signup and sign-in", () => {
     expect(response.status).toBe(200);
     expect(body).toContain("Check your email");
     expect(body).not.toContain("/signup/verify#token=");
-    expect(sent.at(-1)).toMatchObject({ to: email, from: { email: "no-reply@example.com" } });
+    expect(sent.at(-1)).toMatchObject({ to: email, from: { email: "no-reply@example.com" }, replyTo: CONTACT_EMAIL });
+    expect(sent.at(-1)!.text).toContain(`Questions: ${CONTACT_EMAIL}`);
     expect(sent.at(-1)!.text).toMatch(/https:\/\/game-data-api\.test\/signup\/verify#token=[A-Za-z0-9_-]{43}/);
     const token = /#token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1)!.text)![1];
     expect((await redeem(token)).status).toBe(200);

@@ -3,6 +3,7 @@ import type { WorkerEnv } from "./env";
 import { HttpError, readBoundedText } from "./http";
 import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey } from "./keys";
 import { listingSource, OPENING_END, OPENING_START, WINTER_SALE_SIGNUP_SOURCE, type SignupSource } from "./signup-source";
+import { CONTACT_EMAIL } from "./site/html";
 
 /**
  * Self-serve signup and email sign-in (GDA-PORTAL). A visitor asks for a link; opening
@@ -386,7 +387,8 @@ async function sendSignupEmail(env: WorkerEnv, email: string, link: string, toke
 export async function sendAccountEmail(env: WorkerEnv, to: string, subject: string, text: string): Promise<void> {
   if (!env.SIGNUP_EMAIL || !env.EMAIL_FROM) throw new Error("Email sender unavailable");
   await env.SIGNUP_EMAIL.send({
-    to, from: { email: env.EMAIL_FROM, name: "Game Data API" }, subject, text: text + "\n\nTWO Gaming LLC",
+    to, from: { email: env.EMAIL_FROM, name: "Game Data API" }, replyTo: CONTACT_EMAIL, subject,
+    text: `${text}\n\nQuestions: ${CONTACT_EMAIL}\n\nTWO Gaming LLC`,
   });
 }
 
