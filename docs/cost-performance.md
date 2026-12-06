@@ -88,6 +88,44 @@ Logging overhead is one event per completed cron and zero additional Worker requ
 The readout measures UTF-8 bytes of the structured application payload, before Cloudflare metadata
 and storage accounting. Use the payload total for the day and the event count in the next cost pass.
 
+### Rows each job read
+
+Every job in `runScheduled` runs on its own counting handle over `env.DB` (`src/d1-usage.ts`), so
+`cron_summary` reports `d1_rows_read` and `d1_rows_written` for all 14 jobs, with no double count.
+The counter adds `meta.rows_read` and `rows_written` from `all`, `run`, `first` (run as `all`, since
+D1 returns no `meta` for `first`), `batch` and sessions. It does not count `raw()` or `exec()`, which
+no hourly job calls. `read-cron-timings.mjs` prints per-job p50 and p95 rows and fails on a job that
+reports only one of the two fields. `d1_rows_reported_by_every_job` is false for builds before this.
+
+`test/cron-scan-budget.test.ts` runs `runScheduled` on local D1 with about 500 priced products per store
+(N) and 2,000 (4N), with queues stubbed, at a midday tick and at a sale-opening tick. A job passes when
+`rows_read(4N) <= max(1.5 x rows_read(N), 200)`. A job that has to read in proportion to the catalog
+is named in `SCALING_JOBS` with an absolute ceiling at 4N and a reason; the test fails for a job that is
+neither measured nor listed, and for a listed job that no longer scales. Local measurement, rows read at
+N / 4N (the sale-opening tick differs from midday only in `prices`, 19,854 / 78,674):
+
+| Job | N | 4N | Rule |
+| --- | ---: | ---: | --- |
+| sale_windows | 1,507 | 6,007 | scales, ceiling 9,000 |
+| prices | 19,228 | 76,538 | scales, ceiling 120,000 |
+| price_freshness | 382 | 1,282 | scales, ceiling 2,000 |
+| mapping_status | 3,501 | 14,001 | scales, ceiling 21,000 |
+| price_alerts | 6 | 6 | bounded |
+| news_takedowns | 6 | 6 | bounded |
+| catalog | 6 | 6 | bounded |
+| subscriptions, igdb_dump, signup_prune, signup_opening_tracking, map_decisions | 1 | 1 | bounded |
+| global, endpoint_status | 0 | 0 | bounded |
+
+The ceilings start about 1.5 x the local 4N figure. Tighten them from the first production
+`cron_summary` days. The largest single readers inside `prices` at N=500 are the `listing_dispatch`
+cleanup (`DELETE ... WHERE name LIKE ...`, 16,500 rows, a full scan of the ledger) and the per-store
+check-page reads; the first is the next candidate for an index.
+
+Limits: queue consumers run in their own invocations and are not covered. A path behind a gate (hour,
+flag, canary, credentials) counts only if the fixture opens the gate. To prove the guard, add
+`SELECT COUNT(*) FROM price_current` to a job that is not in `SCALING_JOBS` (for example `price_alerts`);
+the test fails for that job, and passes again when the line is removed.
+
 ### Mapping status coverage
 
 The hourly mapping job reads up to 8,000 regional prices per D1 keyset page. It counts a
