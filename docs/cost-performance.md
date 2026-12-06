@@ -73,7 +73,8 @@ node scripts/read-cron-timings.mjs game-data-api-production YYYY-MM-DD
 ```
 
 The readout includes nearest-rank p50 and p95 in milliseconds, sample counts, rejected counts
-per job, and the job with the highest observed p95. Jobs run concurrently, so their times overlap.
+per job (broken out by `error_class`: `d1_busy`, `d1_error`, `r2`, `subrequests`, `timeout`, `other`, or
+`unclassified` for a run by a build before the class existed), and the job with the highest observed p95. Jobs run concurrently, so their times overlap.
 Job and handler timers measure elapsed time visible to the Worker. Cloudflare's clocks advance
 after I/O. The independent whole-invocation wall percentiles and request count come from
 Workers Analytics for the same UTC window and include failed invocations.

@@ -182,4 +182,51 @@ it("reports one slow job and a separate failed job after all hourly jobs finish"
     sampled: 0, opened: [], closed: [], d1_rows_read: expect.any(Number), d1_rows_written: 0,
   });
   expect(JSON.stringify(summary)).not.toContain("prune failed");
+  // A rejected job says why in a fixed class; a job that fulfilled carries none.
+  expect(summary.jobs.find(({ name }: { name: string }) => name === "signup_prune")).toMatchObject({ error_class: "other" });
+  expect(summary.jobs.filter(({ outcome }: { outcome: string }) => outcome === "fulfilled")
+    .some((job: object) => "error_class" in job)).toBe(false);
+});
+
+it("classifies every rejected hourly job, including a failed store schedule, and never logs exception text", async ({ onTestFinished }) => {
+  const canary = "ZZ-CANARY-7f3a91 SELECT secret FROM accounts";
+  const calls: unknown[] = [];
+  for (const level of ["log", "warn", "error"] as const) {
+    const spy = vi.spyOn(console, level).mockImplementation((entry: unknown) => { calls.push(entry); });
+    onTestFinished(() => { spy.mockRestore(); });
+  }
+  const db = new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          if (sql.includes("DELETE FROM signup_tokens")) throw new Error(`R2 operation failed ${canary}`);
+          const statement = target.prepare(sql);
+          if (!sql.startsWith("SELECT * FROM store_health")) return statement;
+          return { bind: (...args: unknown[]) => {
+            if (args[0] === "steam") throw new Error(`D1_ERROR: D1 DB is overloaded. ${canary}`);
+            return statement.bind(...args);
+          } };
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as D1Database;
+  const queue = { send: async () => undefined, sendBatch: async () => undefined } as unknown as Queue;
+  const scheduledTime = Date.parse("2026-12-05T08:07:00Z");
+  const controller = { cron: "7 * * * *", scheduledTime, noRetry() {} } as ScheduledController;
+  await expect(worker.scheduled(controller, { ...env, DB: db, REFRESH_QUEUE: queue } as WorkerEnv))
+    .rejects.toThrow("scheduled jobs failed: prices, signup_prune");
+
+  const [summary] = calls.map((entry) => entry as { event?: string; jobs: { name: string; outcome: string; error_class?: string }[] })
+    .filter((entry) => entry?.event === "cron_summary");
+  const rejected = summary.jobs.filter(({ outcome }) => outcome === "rejected").map(({ name, error_class }) => [name, error_class]);
+  // The prices job aggregates the store failures; its class is that of the first one (the busy D1).
+  expect(rejected).toEqual([["prices", "d1_busy"], ["signup_prune", "r2"]]);
+  expect(calls.some((entry) => (entry as { event?: string })?.event === "price_schedule_failed")).toBe(true);
+  // An Error stringifies to {}: spell out its message and cause so a logged one cannot hide.
+  const logged = JSON.stringify(calls, (_key, value: unknown) =>
+    value instanceof Error ? { name: value.name, message: value.message, cause: value.cause } : value);
+  expect(logged).not.toContain("ZZ-CANARY");
+  expect(logged).not.toContain("secret");
 });
