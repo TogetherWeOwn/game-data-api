@@ -72,7 +72,7 @@ if [[ "$env_name" == production ]]; then
 fi
 
 # Production deploys only the current main commit, or the one SHA the release owner pinned in
-# `production-release` tag while main still contains it; checked before each production change.
+# the `production-release` tag while main still contains it; checked before each production change.
 require_current_main() {
   [[ "$env_name" == production ]] || return 0
   local main_sha status pin

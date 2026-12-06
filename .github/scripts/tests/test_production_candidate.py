@@ -222,6 +222,12 @@ class PinnedTagTests(unittest.TestCase):
             raise subprocess.CalledProcessError(1, "gh")
         self.assertEqual(pinned_release("TogetherWeOwn/game-data-api", api), "")
 
+    def test_an_annotated_tag_object_never_matches_a_commit(self):
+        api = lambda *args: json.dumps({"object": {"sha": NEWER, "type": "tag"}})
+        candidate = ProductionCandidate(REPO.removeprefix("repos/"), CURRENT, 20, 1, Fixture(),
+                                        pinned=pinned_release("TogetherWeOwn/game-data-api", api))
+        self.assertNotEqual(candidate.pinned, CURRENT)
+
     def test_a_malformed_tag_target_pins_nothing(self):
         api = lambda *args: json.dumps({"object": {"sha": "not-a-sha"}})
         self.assertEqual(pinned_release("TogetherWeOwn/game-data-api", api), "")
