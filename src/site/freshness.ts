@@ -50,14 +50,14 @@ export function freshnessSection(statusPage: boolean): SafeHtml {
   <h3 id="steam-refresh-cadence">Steam refresh cadence</h3>
   <p>These are targets, not guarantees. A read can be delayed, blocked or fail, and then <code>checkedAt</code> does not move. An old <code>checkedAt</code> on a less popular app is expected, not a defect.</p>
   <ul>
-    <li><strong>HOT, every ${f.hotHours} hours:</strong> the top ${number(f.hotProducts)} tracked Steam apps by popularity, and any tracked app we have seen discounted or whose sale ends within ${f.saleLookaheadHours} hours.</li>
+    <li><strong>HOT, every ${f.hotHours} hours:</strong> the top ${number(f.hotProducts)} tracked Steam apps by popularity, and any tracked app whose latest stored price in any region shows a discount or whose sale ends within ${f.saleLookaheadHours} hours.</li>
     <li><strong>WARM, every ${f.warmHours} hours:</strong> the top ${number(f.warmProducts)} tracked Steam apps by popularity.</li>
     <li><strong>All other tracked Steam apps, every ${f.dailyHours} hours.</strong> We track up to ${number(f.trackedProducts)} Steam apps; an app outside that list is not refreshed on a schedule.</li>
-    <li><strong>Price-alert rules, every ${f.hotHours} hours:</strong> a tracked app named by a verified single-game price-alert rule on a plan with webhook deliveries is read on the HOT cadence in that rule's region, for up to ${number(f.watchedPerHour)} apps an hour per region, newest rules first. Store-wide rules do not count, and the rest keep their normal cadence.</li>
+    <li><strong>Price-alert rules, every ${f.hotHours} hours:</strong> a tracked app named by a verified single-game price-alert rule for Steam or any store, on an active key whose plan has webhook deliveries, is read on the HOT cadence in that rule's region, for up to ${number(f.watchedPerHour)} apps an hour per region, newest rules first. Store-wide rules do not count, and the rest keep their normal cadence.</li>
     <li><strong>Stale after ${f.staleHours} hours:</strong> a price not confirmed for ${f.staleHours} hours is returned as <code>stale</code> with <code>price: null</code>.</li>
   </ul>
   <h3 id="steam-sale-opening">When a store-wide Steam sale opens</h3>
-  <p>Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top ${number(f.hotProducts)} apps are read in the first hourly slot, the next ${number(f.warmProducts - f.hotProducts)} within ${f.openingWarmWithinHours} hours, and reads still missing are queued again until ${f.openingWindowHours} hours after the start. After that the cadence above applies. Read <code>checkedAt</code> to see whether a given price has been confirmed since the start.</p>
+  <p>Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top ${number(f.hotProducts)} tracked apps are read in the first hourly slot, the next ${number(f.warmProducts - f.hotProducts)} within ${f.openingWarmWithinHours} hours, and reads still missing are queued again until ${f.openingWindowHours} hours after the start. The cadence above keeps running throughout; after ${f.openingWindowHours} hours it is the only schedule. Read <code>checkedAt</code> to see whether a given price has been confirmed since the start.</p>
   <h3 id="other-store-refresh">Other stores</h3>
   <p>Other stores refresh on their own schedules, not on the Steam cadence above. Read <code>checkedAt</code> on each offer${statusPage && html` and see <a href="/status">service status</a> for the current state`}.</p>`;
 }
@@ -65,5 +65,5 @@ export function freshnessSection(statusPage: boolean): SafeHtml {
 /** One line for the Winter Sale guide. */
 export function freshnessLine(): SafeHtml {
   const f = freshnessFacts;
-  return html`<p><a href="/docs#${FRESHNESS_ANCHOR}">How fresh are Steam prices during the sale?</a> Targets from the confirmed start: the top ${number(f.hotProducts)} apps in the first hour, the top ${number(f.warmProducts)} within ${f.openingWarmWithinHours} hours, then every ${f.hotHours}, ${f.warmHours} or ${f.dailyHours} hours. Read <code>checkedAt</code> for the time of the latest successful check.</p>`;
+  return html`<p><a href="/docs#${FRESHNESS_ANCHOR}">How fresh are Steam prices during the sale?</a> Targets from the confirmed start: the top ${number(f.hotProducts)} tracked apps in the first hour, the top ${number(f.warmProducts)} within ${f.openingWarmWithinHours} hours, then every ${f.hotHours}, ${f.warmHours} or ${f.dailyHours} hours for the up to ${number(f.trackedProducts)} Steam apps we track. Read <code>checkedAt</code> for the time of the latest successful check.</p>`;
 }

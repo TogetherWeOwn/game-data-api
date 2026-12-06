@@ -510,12 +510,12 @@ describe("price freshness contract", () => {
     expect(docs).toContain(section);
     expect(docs).toContain(`id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>`);
     for (const text of [
-      "every 4 hours:</strong> the top 500 tracked Steam apps by popularity, and any tracked app we have seen discounted or whose sale ends within 48 hours",
+      "every 4 hours:</strong> the top 500 tracked Steam apps by popularity, and any tracked app whose latest stored price in any region shows a discount or whose sale ends within 48 hours",
       "every 12 hours:</strong> the top 5,000 tracked Steam apps by popularity",
       "All other tracked Steam apps, every 24 hours.</strong> We track up to 10,000 Steam apps",
-      "single-game price-alert rule on a plan with webhook deliveries is read on the HOT cadence in that rule's region, for up to 400 apps an hour per region",
+      "single-game price-alert rule for Steam or any store, on an active key whose plan has webhook deliveries, is read on the HOT cadence in that rule's region, for up to 400 apps an hour per region",
       "Stale after 72 hours:</strong> a price not confirmed for 72 hours is returned as <code>stale</code>",
-      "Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top 500 apps are read in the first hourly slot, the next 4,500 within 6 hours, and reads still missing are queued again until 12 hours after the start.",
+      "Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top 500 tracked apps are read in the first hourly slot, the next 4,500 within 6 hours, and reads still missing are queued again until 12 hours after the start. The cadence above keeps running throughout; after 12 hours it is the only schedule.",
       "These are targets, not guarantees.",
       "Other stores refresh on their own schedules",
     ]) expect(section).toContain(text);
@@ -525,7 +525,7 @@ describe("price freshness contract", () => {
 
     const guide = await (await get("/steam-winter-sale")).text();
     expect(guide).toContain(freshnessLine().toString());
-    expect(guide).toContain("the top 500 apps in the first hour, the top 5,000 within 6 hours, then every 4, 12 or 24 hours");
+    expect(guide).toContain("the top 500 tracked apps in the first hour, the top 5,000 within 6 hours, then every 4, 12 or 24 hours for the up to 10,000 Steam apps we track");
     expect(guide).toContain(`href="/docs#${FRESHNESS_ANCHOR}"`);
   });
 });
