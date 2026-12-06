@@ -50,8 +50,8 @@ body:
       label: Steps to reproduce
       description: Provide a minimal, deterministic repro.
       placeholder: |
-1. Call GET /v1/games/123/prices with a gda_test_ key
-2. ...
+        1. Call GET /v1/games/123/prices with a gda_test_ key
+        2. ...
     validations:
       required: true
 

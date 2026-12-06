@@ -1,7 +1,8 @@
 # Security
 
-Report vulnerabilities to [api@togetherweown.com](mailto:api@togetherweown.com). The
-[security policy](.github/SECURITY.md) covers disclosure and safe harbor.
+Report vulnerabilities privately through GitHub:
+[report a vulnerability](https://github.com/TogetherWeOwn/game-data-api/security/advisories/new). The
+[security policy](.github/SECURITY.md) covers disclosure.
 
 The rest of this file is for agents and maintainers auditing Game Data API or triaging
 reports. It defines who is trusted with what, which boundaries a real finding
