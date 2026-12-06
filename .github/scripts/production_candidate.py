@@ -16,6 +16,16 @@ def github(*args):
     return subprocess.check_output(["gh", "api", *args], text=True)
 
 
+def pinned_release(repository, api=github):
+    """The reviewed SHA the release owner pinned with a lightweight `production-release` tag.
+    Read at run time, so a pin set after the run was created still counts."""
+    try:
+        sha = json.loads(api(f"repos/{repository}/git/ref/tags/production-release"))["object"]["sha"]
+    except Exception:  # noqa: BLE001 - no tag, or an unreadable one, means nothing is pinned
+        return ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
 def live_commit(production_url):
     with urllib.request.urlopen(f"{production_url.rstrip('/')}/v1/health", timeout=20) as response:
         return json.load(response)["commit"]
@@ -30,8 +40,8 @@ class ProductionCandidate:
         self.run_id = run_id
         self.attempt = attempt
         self.api = api
-        # The release owner pins one reviewed SHA (repository variable
-        # PRODUCTION_RELEASE_SHA). A pinned run may ship while main moves on.
+        # The release owner pins one reviewed SHA (lightweight tag
+        # production-release). A pinned run may ship while main moves on.
         self.pinned = pinned
         self.production_url = production_url
         self.live = live
@@ -157,7 +167,7 @@ if __name__ == "__main__":
         sys.exit("Usage: production_candidate.py {check|retire}")
     candidate = ProductionCandidate(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"],
                                     int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                                    pinned=os.environ.get("PRODUCTION_RELEASE_SHA", ""),
+                                    pinned=pinned_release(os.environ["GITHUB_REPOSITORY"]),
                                     production_url=os.environ.get("PRODUCTION_URL", ""))
     outputs = candidate.plan(retire=mode == "retire")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
