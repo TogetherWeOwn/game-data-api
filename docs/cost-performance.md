@@ -122,7 +122,9 @@ cleanup (`DELETE ... WHERE name LIKE ...`, 16,500 rows, a full scan of the ledge
 check-page reads; the first is the next candidate for an index.
 
 Limits: queue consumers run in their own invocations and are not covered. A path behind a gate (hour,
-flag, canary, credentials) counts only if the fixture opens the gate. To prove the guard, add
+flag, canary, credentials) counts only if the fixture opens the gate: `endpoint_status` returns before
+reading D1 without Cloudflare credentials, `signup_opening_tracking` reads the real clock, and the
+price-alert delivery, usage and subscription tables stay empty, so a new scan of those is not caught. To prove the guard, add
 `SELECT COUNT(*) FROM price_current` to a job that is not in `SCALING_JOBS` (for example `price_alerts`);
 the test fails for that job, and passes again when the line is removed.
 

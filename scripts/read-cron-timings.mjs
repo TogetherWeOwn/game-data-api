@@ -126,8 +126,9 @@ async function main() {
         job.rowsRead.push(d1_rows_read);
         job.rowsWritten.push(d1_rows_written);
       }
-      if (name === "mapping_status" && d1_rows_read !== undefined) {
-        if (outcome !== "fulfilled" || ![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
+      // A failed run reports the rows it read but no R2 counts, so only a completed one carries mapping usage.
+      if (name === "mapping_status" && outcome === "fulfilled" && d1_rows_read !== undefined) {
+        if (![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
           throw new CronTimingError("Invalid mapping status resource counts");
         }
         mappingUsage.samples++;

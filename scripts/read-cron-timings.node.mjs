@@ -38,13 +38,14 @@ const mockFetch = `
       case "class_on_success": return Response.json({ success: true, result: { events: { count: 1, events: [
         summary(7, [["prices", "fulfilled", "d1_busy"]]),
       ] } } });
-      case "rows": case "partial-rows": {
+      case "rows": case "partial-rows": case "failed-mapping": {
         const partial = process.env.CRON_TIMINGS_TEST_CASE === "partial-rows";
         const at = Date.parse("2026-12-01T00:07:00Z");
         const job = (name, read, written) => ({ name, outcome: "fulfilled", wall_ms: 5, d1_rows_read: read, ...(partial ? {} : { d1_rows_written: written }) });
         const events = [100, 300].map((read, i) => ({ timestamp: at + i * 3_600_000, source: {
           event: "cron_summary", build: "abc", scheduled_time: at + i * 3_600_000, wall_ms: 50,
-          jobs: [job("sale_windows", read, 0), job("prices", 2 * read, 7)],
+          jobs: [job("sale_windows", read, 0), job("prices", 2 * read, 7),
+            ...(process.env.CRON_TIMINGS_TEST_CASE === "failed-mapping" ? [{ ...job("mapping_status", 40, 0), outcome: "rejected" }] : [])],
         } }));
         return Response.json({ success: true, result: { events: { count: 2, events } } });
       }
@@ -124,6 +125,16 @@ test("cron timings reports each job's D1 rows and rejects a summary with half th
   assert.equal(partial.status, 1);
   assert.equal(partial.stdout, "");
   assert.equal(partial.stderr, "Invalid cron job D1 row counts\n");
+});
+
+test("cron timings counts a failed mapping_status run's rows without mapping usage", () => {
+  const result = run("failed-mapping");
+  assert.equal(result.status, 0);
+  const report = JSON.parse(result.stdout);
+  const mapping = report.jobs.find(({ name }) => name === "mapping_status");
+  assert.equal(mapping.rejected, 2);
+  assert.deepEqual(mapping.d1_rows_read, { samples: 2, p50: 40, p95: 40 });
+  assert.equal(report.mapping_status_usage, null);
 });
 
 test("cron timings marks a day without per-job rows as not reporting them", () => {

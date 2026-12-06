@@ -15,7 +15,9 @@ import { migrate } from "./helpers";
  * the catalog is named in SCALING_JOBS with an absolute ceiling and the reason it scales.
  *
  * Limits: the queue consumers (price refresh, seed, archive, mapping decisions) run in their own
- * invocations and are not covered. Paths behind a gate (hour, flag, canary, credentials) only count if
+ * invocations and are not covered. `endpoint_status` returns before reading D1 without Cloudflare
+ * credentials, `signup_opening_tracking` reads the real clock, and the delivery, usage and subscription
+ * tables stay empty, so a new scan of those is not caught. Paths behind a gate (hour, flag, canary, credentials) only count if
  * the fixture opens the gate; the fixture below opens the ones the hourly jobs have.
  */
 
@@ -109,6 +111,15 @@ async function seed(apps: number, at: number): Promise<void> {
     add(`INSERT INTO catalog_map_review (provider, external_id, title, candidates, observed_at, decision, decided_at)
       VALUES ('steam', ?1, 'Decided', '[]', ?2, 'applied', ?2)`, `d${i}`, seededAt);
     add(`INSERT INTO listing_dispatch (name, payload, created_at, sent_at) VALUES (?1, '{}', ?2, ?2)`, `price-listing:${i}`, seededAt);
+    // Tables the alert and takedown jobs read: a scan of one of them in those jobs grows with these rows.
+    add(`INSERT INTO price_alert_drops (id, store, product_id, region, currency, game_id, previous_minor, final_minor, observed_at)
+      VALUES (?1, 'steam', ?2, 'US', 'USD', ?3, 1000, 500, ?4)`, `drop${i}`, productId(i), `g${i}`, seededAt);
+    add(`INSERT INTO steam_news_takedowns (id, appid, requested_url, event_id, assigned_to, received_at, recorded_at,
+      escalate_at, deadline_at, escalated_at) VALUES (?1, ?2, 'https://store.steampowered.com/news/app/1', 'e', 'ops', ?3, ?3, ?4, ?5, ?4)`,
+      `t${i}`, 100_000 + i, seededAt - 3_600_000, seededAt, seededAt + 3_600_000);
+    add(`INSERT INTO publisher_news_takedowns (id, source, source_url, assigned_to, received_at, recorded_at,
+      escalate_at, deadline_at, escalated_at) VALUES (?1, 'pub', 'https://example.test/news', 'ops', ?2, ?2, ?3, ?4, ?3)`,
+      `p${i}`, seededAt - 3_600_000, seededAt, seededAt + 3_600_000);
     add(`INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)`, `ingest-${i}`, seededAt);
     add(`INSERT INTO signup_tokens (token_hash, email, delivery, created_at, expires_at, browser_hash)
       VALUES (?1, 'a@example.test', 'email', ?2, ?3, ?4)`, String(i).padStart(64, "0"), at - 60_000, at + 600_000, "b".repeat(64));
