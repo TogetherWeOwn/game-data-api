@@ -137,7 +137,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
+          pinned_state=
+          pin="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/production-release" --jq .object.sha 2>/dev/null || true)"
+          if [[ "$main_sha" != "$GITHUB_SHA" && "$pin" == "$GITHUB_SHA" ]]; then
+            pinned_state="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)"
+          fi
+          if [[ "$main_sha" == "$GITHUB_SHA" || "$pinned_state" == ahead ]]; then
             echo 'deploy=true' >> "$GITHUB_OUTPUT"
           else
             echo '::notice::A newer main commit superseded this release'
@@ -214,7 +219,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           D1_PLANNED_MIGRATION_ATTEMPT: ${{ vars.D1_PLANNED_MIGRATION_ATTEMPT }}
-          PRODUCTION_RELEASE_SHA: ${{ vars.PRODUCTION_RELEASE_SHA }}
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           STEAM_NEWS: ${{ vars.STEAM_NEWS }}
           PUBLISHER_NEWS: ${{ vars.PUBLISHER_NEWS }}
@@ -316,7 +320,6 @@ jobs:
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-          PRODUCTION_RELEASE_SHA: ${{ vars.PRODUCTION_RELEASE_SHA }}
         run: python3 -B .github/scripts/production_candidate.py retire
 
   # Release gate (T3-WORKING-MODEL §2 step 8): this job waits for approval in the
@@ -346,7 +349,6 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          PRODUCTION_RELEASE_SHA: ${{ vars.PRODUCTION_RELEASE_SHA }}
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
         run: python3 -B .github/scripts/production_candidate.py check
       - *setup-node

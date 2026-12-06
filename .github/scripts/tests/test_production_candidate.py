@@ -2,7 +2,7 @@ import json
 import subprocess
 import unittest
 
-from production_candidate import ProductionCandidate
+from production_candidate import ProductionCandidate, pinned_release
 
 
 OLD = "a" * 40
@@ -208,6 +208,29 @@ class PinnedReleaseTests(unittest.TestCase):
         self.api.compare[(OLD, NEWER)] = "ahead"
         newer.plan(retire=True)
         self.assertEqual(self.api.cancelled, [10])
+
+
+class PinnedTagTests(unittest.TestCase):
+    TAG = "repos/TogetherWeOwn/game-data-api/git/ref/tags/production-release"
+
+    def test_reads_the_lightweight_tag(self):
+        api = lambda *args: json.dumps({"object": {"sha": CURRENT, "type": "commit"}}) if args[-1] == self.TAG else ""
+        self.assertEqual(pinned_release("TogetherWeOwn/game-data-api", api), CURRENT)
+
+    def test_no_tag_means_nothing_is_pinned(self):
+        def api(*args):
+            raise subprocess.CalledProcessError(1, "gh")
+        self.assertEqual(pinned_release("TogetherWeOwn/game-data-api", api), "")
+
+    def test_an_annotated_tag_object_never_matches_a_commit(self):
+        api = lambda *args: json.dumps({"object": {"sha": NEWER, "type": "tag"}})
+        candidate = ProductionCandidate(REPO.removeprefix("repos/"), CURRENT, 20, 1, Fixture(),
+                                        pinned=pinned_release("TogetherWeOwn/game-data-api", api))
+        self.assertNotEqual(candidate.pinned, CURRENT)
+
+    def test_a_malformed_tag_target_pins_nothing(self):
+        api = lambda *args: json.dumps({"object": {"sha": "not-a-sha"}})
+        self.assertEqual(pinned_release("TogetherWeOwn/game-data-api", api), "")
 
 
 if __name__ == "__main__":
