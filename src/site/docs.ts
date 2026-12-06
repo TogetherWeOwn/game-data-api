@@ -149,7 +149,7 @@ function quickStart(listing: ListingSource | null): SafeHtml {
 `;
 }
 
-function errorsAndData(): SafeHtml {
+function errorsAndData(publicStatus: boolean): SafeHtml {
   return html`<h2 id="errors">Limits and errors</h2>
   <p>Every response includes an <code>X-Request-Id</code> header. API errors contain an <code>error</code> object with a stable <code>code</code>, an actionable <code>message</code>, a matching <code>referenceId</code>, and a <code>help</code> link. Use <code>code</code> for branching and show <code>message</code> to people. Quote the request ID when you contact us.</p>
   <p>Every request that spends quota returns <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code>, <code>X-Quota-Limit</code>, <code>X-Quota-Remaining</code> and <code>X-Quota-Reset</code>. Requests over a limit are refused, never billed, so the API never answers <code>402</code>.</p>
@@ -165,6 +165,7 @@ function errorsAndData(): SafeHtml {
   <h3>Game catalog</h3>
   <p>Public plans can look up cross-store ID mappings by catalog ID, slug, or store ID. Name search, direct IGDB ID lookups and <code>?view=display</code> require the internal display entitlement.</p>
   <h3 id="store-availability">Store availability</h3>
+  <p>Not every store listed is live yet. See <a href="/docs/coverage#store-launch">which stores are live</a>${publicStatus && html` or <a href="/status">service status</a>`} for the current list.</p>
   <p>Every keyed plan can <a href="#get-v1-games-id-platforms">discover store-observed platforms</a>. Starter, Pro and Business can <a href="#get-v1-games-id-availability">look up release states and dates</a> by storefront, market and platform. Each result links to its official source.</p>
   <h3 id="system-requirements">Publisher system requirements</h3>
   <p>Starter, Pro and Business can <a href="#get-v1-games-external-steam-appid-system-requirements">look up one game's system requirements by Steam app ID</a>. Coverage includes the 20 pilot games and eight Windows releases in the first expansion. Each available fact includes the publisher, the source URL and the UTC time we checked it. Keep this credit with the fact when you display it.</p>
@@ -299,6 +300,6 @@ export function docsPage(
     ${[...groups.entries()].map(
       ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
     )}
-    ${errorsAndData()}`,
+    ${errorsAndData("/v1/status" in document.paths)}`,
   );
 }

@@ -2,8 +2,9 @@ import { HISTORICAL_LOWS_UPGRADE_ANCHOR } from "../api-errors";
 import { MAX_MAPPING_BATCH_IDS } from "../catalog/model";
 import { ALL_REGIONS } from "../offers/stores";
 import { EXAMPLE_GAME, STEAM_WINTER_SALE_2026 } from "../public-api";
-import { html, page } from "./html";
+import { html, page, type SafeHtml } from "./html";
 import { MAPPING_IMPORT_SCRIPT } from "./mapping-import";
+import type { storeLaunchState } from "./status";
 
 function recipe(origin: string): string {
   return `const origin = ${JSON.stringify(origin)};
@@ -139,13 +140,27 @@ console.log(JSON.stringify({ appId, event: event || null, markets: report }, nul
 `;
 }
 
-export function coveragePage(origin: string): Response {
+/** Which stores answer with current prices today. Falls back to a pointer when the health read is unavailable. */
+function storeLaunch(launch: ReturnType<typeof storeLaunchState> | null, statusOpen: boolean): SafeHtml {
+  const statusLink = statusOpen && html` See <a href="/status">service status</a> for freshness.`;
+  if (launch === null) {
+    return html`<p>The list of live stores is unavailable right now.${statusOpen ? html` Check <a href="/status">service status</a> for the current list.` : ""}</p>`;
+  }
+  const list = (stores: string[]) => stores.length ? html`<ul>${stores.map((store) => html`<li><code>${store}</code></li>`)}</ul>` : html`<p>None.</p>`;
+  return html`<p>Not every store in the API is live yet. A store goes live after its price checks pass six runs in a row.${statusLink}</p>
+  <h3 id="live-stores">Live stores</h3>${list(launch.live)}
+  <h3 id="awaiting-stores">Awaiting launch</h3>${list(launch.awaiting)}`;
+}
+
+export function coveragePage(origin: string, launch: ReturnType<typeof storeLaunchState> | null, statusOpen: boolean): Response {
   return page({
     title: "Check catalog and price coverage · Game Data API",
     description: "Check catalog and price coverage, compare observed sale lows, or import a Pro store ID mapping snapshot.",
     path: "/docs/coverage",
   }, html`<h1>Check catalog and price coverage</h1>
   <p class="lead">Use a Free key to see which of your store products map to the catalog and which have current prices in your target markets.</p>
+  <h2 id="store-launch">Which stores are live</h2>
+  ${storeLaunch(launch, statusOpen)}
   <h2>Run a sample</h2>
   <ol>
     <li><a href="/signup">Get a Free key</a> and set <code>GDA_KEY</code> in your shell as shown in the <a href="/docs#quick-start">quick start</a>.</li>

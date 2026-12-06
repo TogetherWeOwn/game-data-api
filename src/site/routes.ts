@@ -1,6 +1,7 @@
 import { listingSource, signupSource } from "../signup-source";
 import { billingConfig, checkoutEnabled, planAmounts } from "../billing";
 import { billingManagementAvailable } from "../billing-portal";
+import { cachedPriceHealth } from "../prices/overview";
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled } from "../env";
 import { HttpError } from "../http";
 import { openApiDocument } from "../openapi";
@@ -17,7 +18,7 @@ import { postmanQuickstart, POSTMAN_QUICKSTART_PATH } from "./postman";
 import { PRICE_ALERT_RECEIVER, PRICE_ALERT_RECEIVER_PATH } from "./price-alert-example";
 import { PRICE_EXPORT_SAMPLE, PRICE_EXPORT_SAMPLE_PATH } from "./price-export-sample";
 import { sdkDownload, sdkRelease } from "./sdk";
-import { statusJson, statusPage } from "./status";
+import { statusJson, statusPage, storeLaunchState } from "./status";
 import { STEAM_WATCHLIST, STEAM_WATCHLIST_FILENAME, STEAM_WATCHLIST_PATH } from "./steam-watchlist";
 import { WINTER_SALE_PATH, winterSalePage } from "./winter-sale";
 
@@ -52,7 +53,10 @@ export const siteRoutes: Route[] = [
     if (!isProductionSite(c.url, c.env.KEY_ENV)) throw new HttpError(404, "not_found", "Route not found");
     return sitemapResponse(statusEnabled(c.env));
   }),
-  get("/docs/coverage", (c) => coveragePage(c.url.origin)),
+  get("/docs/coverage", async (c) => {
+    const health = await cachedPriceHealth(c.env, Date.now()).catch(() => null);
+    return coveragePage(c.url.origin, health && storeLaunchState(health), statusEnabled(c.env));
+  }),
   get("/docs/mcp", (c) => mcpDocsPage(c.url.origin, listingSource(signupSource(c.url.searchParams)))),
   get(PRICE_ALERT_RECEIVER_PATH, () => {
     const response = assetResponse(PRICE_ALERT_RECEIVER, "text/plain; charset=utf-8");
