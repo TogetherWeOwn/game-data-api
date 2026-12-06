@@ -172,6 +172,10 @@ for migration in migrations/*.sql; do
     exit 1
   fi
 done
+# Staging row-write budget (COST-TEST-SEED-D1-GUARD): a planned attempt is the only way past it.
+if [[ "$env_name" == staging && "${D1_PLANNED_MIGRATION_ATTEMPT:-}" != "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" ]]; then
+  node scripts/ci-d1-row-budget.mjs migrations --max 100000 --pending "$pending_migrations"
+fi
 node scripts/ci-r2-export-retention.mjs "$data_bucket"
 for file in "$sdk_filename" openapi.json SHA256SUMS; do
   require_current_main

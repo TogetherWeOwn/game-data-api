@@ -94,6 +94,9 @@ jobs:
       - name: Apply migrations in local D1
         if: github.event_name != 'pull_request' || needs.secret-scan.outputs.migrations == 'true'
         run: npm run db:migrate:local -- --persist-to "$RUNNER_TEMP/game-data-api-d1"
+      - name: Check the D1 migration row budget
+        if: github.event_name != 'pull_request' || needs.secret-scan.outputs.migrations == 'true'
+        run: node scripts/ci-d1-row-budget.mjs migrations --max 100000
       - run: npm test
         if: github.event_name != 'pull_request'
       - name: Test the SDK
