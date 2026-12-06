@@ -34,7 +34,7 @@ async function link(c: RouteContext) {
   const kind = kindFor(c.params.dataset);
   const key = await signingKey(c.env.IGDB_IMAGE_SIGNING_KEY);
   const now = Date.now();
-  const snapshot = await latestExport(c.env.DATA, kind, now);
+  const snapshot = await latestExport(c.env.DATA, kind, now, c.db);
   if (!snapshot || snapshot.refresh) await enqueueExport(c.env, kind, now);
   if (!snapshot) {
     return json({ status: "preparing" }, 202, { "Retry-After": RETRY_AFTER });

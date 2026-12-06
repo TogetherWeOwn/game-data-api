@@ -1,6 +1,7 @@
-import type { WorkerEnv } from "../env";
+import type { D1Reader, WorkerEnv } from "../env";
 import { DAY_MS, HOUR_MS } from "../prices/engine";
 import { acquireLease } from "../prices/lease";
+import { OPENING_WINDOW_MS } from "../prices/opening";
 import { mappingRows, priceRows, rankRows } from "./data";
 
 export const EXPORT_KINDS = ["prices", "ranks", "mappings"] as const;
@@ -21,7 +22,33 @@ export function isExportKind(value: unknown): value is ExportKind {
 export const snapshotKey = (kind: ExportKind, id: string) => `${EXPORTS}/files/${kind}/${id}.ndjson`;
 const latestKey = (kind: ExportKind) => `${EXPORTS}/latest/${kind}`;
 
-export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: number) {
+/** Price and mapping exports are refreshed on demand once they are this old. */
+const REFRESH_AGE = 20 * HOUR_MS;
+/**
+ * While a confirmed Steam sale opens, prices change with every hourly opening read. A snapshot
+ * older than this is rebuilt on demand but still served until the replacement is ready. One hour
+ * is the cadence of the reads, so a shorter floor would rebuild without new data. A build reads
+ * about 250,000 D1 rows at 10,000 tracked apps in six regions and finishes in seconds, far inside
+ * the build lease (test/exports-sale-opening-replay.test.ts).
+ */
+export const SALE_OPENING_REFRESH_AGE = HOUR_MS;
+/** After the opening window and until this long after the start, the floor is SALE_RAMP_REFRESH_AGE. */
+export const SALE_RAMP_END_MS = 48 * HOUR_MS;
+export const SALE_RAMP_REFRESH_AGE = 4 * HOUR_MS;
+
+/**
+ * Start of the confirmed store-wide Steam sale that is open now, or null. The same rows set the
+ * store's canary cadence and the sale calendar; a cancelled, unconfirmed or regional row does not count.
+ */
+export async function openSteamSaleStart(db: D1Reader, now: number): Promise<number | null> {
+  const event = await db.prepare(`SELECT starts_at FROM price_sale_event
+    WHERE store = 'steam' AND source_url IS NOT NULL AND region IS NULL AND cancelled_at IS NULL
+      AND starts_at <= ?1 AND ?1 < ends_at ORDER BY starts_at DESC LIMIT 1`).bind(now).first<{ starts_at: number }>();
+  return event?.starts_at ?? null;
+}
+
+/** The snapshot to serve for a dataset, or null when none may be served. */
+export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: number, db: D1Reader) {
   const latest = await bucket.head(latestKey(kind));
   const meta = latest?.customMetadata;
   if (!meta || !SNAPSHOT_ID.test(meta.id)) return null;
@@ -30,7 +57,19 @@ export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: numb
   // snapshot if the sampling job hasn't produced a newer one yet.
   const maxAge = kind === "ranks" ? 3 * HOUR_MS : DAY_MS;
   if (now - asOf >= maxAge) return null;
-  const refresh = kind === "ranks" ? now - latest.uploaded.getTime() >= HOUR_MS : now - asOf >= 20 * HOUR_MS;
+  let refreshAge = REFRESH_AGE;
+  if (kind === "prices") {
+    const opened = await openSteamSaleStart(db, now);
+    if (opened !== null) {
+      // A snapshot taken before the sale opened has none of its drops. Treat it as missing so the
+      // caller prepares a new one instead of handing the old file out.
+      if (asOf < opened) return null;
+      const since = now - opened;
+      refreshAge = since < OPENING_WINDOW_MS ? SALE_OPENING_REFRESH_AGE
+        : since < SALE_RAMP_END_MS ? SALE_RAMP_REFRESH_AGE : REFRESH_AGE;
+    }
+  }
+  const refresh = kind === "ranks" ? now - latest.uploaded.getTime() >= HOUR_MS : now - asOf >= refreshAge;
   return { id: meta.id, asOf, rows: Number(meta.rows), bytes: Number(meta.bytes), refresh };
 }
 
@@ -94,7 +133,7 @@ export async function buildExport(env: WorkerEnv, kind: unknown, now: number) {
   const lease = `bulk.export.build:${kind}`;
   if (!(await acquireLease(env.DB, lease, now, BUILD_LEASE))) return { result: "already_building" };
   try {
-    const latest = await latestExport(env.DATA, kind, now);
+    const latest = await latestExport(env.DATA, kind, now, env.DB);
     if (latest && !latest.refresh) return { result: "already_ready" };
     const rank = kind === "ranks" ? await rankRows(env.DB, now) : null;
     if (kind === "ranks" && !rank) return { result: "no_new_ranks" };
