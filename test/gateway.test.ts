@@ -530,6 +530,40 @@ describe("unauthenticated lookup gate", () => {
     const ungated = await worker.fetch(new Request(`${BASE}/v1/account`, { headers: { Authorization: `Bearer ${(await issueKey("test")).plaintext}` } }), { ...env, AUTH_LIMITER: undefined }, createExecutionContext());
     expect(ungated.status).toBe(401);
   });
+
+  it("logs one sampled auth_gate_denied line without any key, account or path, and answers as before", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 60_000); // past any interval an earlier denial opened
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const account = await createAccount();
+      const gated = { ...env, AUTH_LIMITER: { limit: async () => ({ success: false }) } as RateLimit };
+      const unknown = await Promise.all([issueKey("test"), issueKey("test"), issueKey("test")]);
+      const responses = [];
+      for (const key of unknown) {
+        responses.push(await worker.fetch(
+          new Request(`${BASE}/v1/deals?secret_query=1`, { headers: { Authorization: `Bearer ${key.plaintext}`, "CF-Connecting-IP": "203.0.113.9" } }),
+          gated, createExecutionContext(),
+        ));
+      }
+      for (const response of responses) {
+        expect(response.status).toBe(429);
+        expect(response.headers.get("Retry-After")).toBe("10");
+        expect(await errorCode(response)).toBe("too_many_auth_attempts");
+      }
+      const lines = log.mock.calls.map(([line]) => line).filter((line) => line?.event === "auth_gate_denied");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatchObject({ route: "/v1/deals", ip_bucket: "203.0.113.0/24" });
+      expect(lines[0].denials).toBeGreaterThanOrEqual(1);
+      const text = JSON.stringify(lines);
+      for (const secret of [...unknown.flatMap((key) => [key.plaintext, key.id, key.hash]), account.key, account.accountId, account.keyId, "secret_query", "203.0.113.9", "Bearer"]) {
+        expect(text).not.toContain(secret);
+      }
+    } finally {
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("rate limits and quotas", () => {

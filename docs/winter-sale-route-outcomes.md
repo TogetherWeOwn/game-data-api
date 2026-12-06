@@ -26,7 +26,7 @@ node --env-file=/home/ubuntu/secure-drop/cf-game-data-api-production-analytics-r
 
 The production population includes all metered GET requests that passed key authentication,
 including entitlement and admission denials, across all accounts, stores, regions and query
-variants. An initial authentication failure produces no metering point. Route patterns are
+variants. An initial authentication failure produces no metering point, including a 429 `too_many_auth_attempts` from the per-IP key-lookup gate. Those denials appear in Workers Logs as `auth_gate_denied` (see [Worker and queue alerts](worker-alerts.md)). Route patterns are
 the literal values stored by the gateway.
 
 | Route pattern | Traffic included |

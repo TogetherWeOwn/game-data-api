@@ -32,6 +32,8 @@ const saleLagMs = 10 * minute;
 // Aliases whose failure leaves the Worker and refresh metrics usable and counts as a failed poll.
 const optionalAliases = new Set(["saleBacklog", "saleLag", "saleDeadLetters", "d1Window", "d1Days"]);
 const failuresBeforeAlert = 3;
+const minGateDenials = 20;
+const gateDenialShare = 0.01;
 const deliver = promisify(execFile);
 
 // Production D1 monitoring. Production only: shared staging pauses bulk collection and would page on noise.
@@ -140,6 +142,38 @@ function deadLetterSamples(rows, end) {
     // Queue payloads are small delivery pointers, each billed as one write operation.
     return { time, writes: measured([row], "sum", "billableOperations") };
   });
+}
+
+/**
+ * Sum of the `denials` the Worker logged on `auth_gate_denied` lines in the window (see
+ * src/auth-gate-log.ts). Needs a Workers Observability Read token, which the Analytics Read token lacks.
+ */
+export async function readGateDenials(environment, end, token, request = fetch) {
+  if (!Object.hasOwn(queues, environment) || !token) throw new Error("Workers Observability configuration is missing");
+  const response = await request(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/observability/telemetry/query`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({
+      queryId: "gda-auth-gate-denials", dry: true, view: "calculations", limit: 1,
+      timeframe: { from: end - metricsWindow, to: end },
+      parameters: {
+        filters: [
+          { key: "$metadata.service", value: `game-data-api-${environment}`, type: "string", operation: "eq" },
+          { key: "event", value: "auth_gate_denied", type: "string", operation: "eq" },
+        ],
+        calculations: [{ operator: "sum", key: "denials", keyType: "number" }],
+      },
+    }),
+  });
+  if (!response.ok) throw new Error(`Workers Logs returned HTTP ${response.status}`);
+  const result = await response.json();
+  const value = result?.result?.calculations?.[0]?.aggregates?.[0]?.value;
+  if (result?.success === false || result?.errors?.length || !Number.isFinite(value) || value < 0) {
+    throw new Error("Invalid Workers Logs result");
+  }
+  return value;
 }
 
 function d1Metrics(row, end) {
@@ -277,6 +311,8 @@ export function evaluate(state, environment, end, metrics) {
     active: { ...active }, pending: [...pending],
     cron: state.cron.filter((time) => time >= end - incidentLookback),
     saleDeadLetterAt: (state.saleDeadLetterAt ?? []).filter((time) => time >= end - incidentLookback),
+    gateFailures: !metrics ? (state.gateFailures ?? 0)
+      : metrics.gateError ? Math.min((state.gateFailures ?? 0) + 1, failuresBeforeAlert) : 0,
     d1Alerts: { ...state.d1Alerts },
     // A poll with missing sale or D1 analytics counts as failed; D1 is absent from metrics where it is not monitored.
     failures: complete(metrics) ? 0 : Math.min(state.failures + 1, failuresBeforeAlert),
@@ -319,6 +355,19 @@ export function evaluate(state, environment, end, metrics) {
   incident("lag", metrics.lagMs === null ? null : metrics.lagMs >= lagMs,
     "refresh queue lag", `Delivered messages waited an average of ${(metrics.lagMs / minute).toFixed(1)} minutes.`,
     `${lagMs / minute} minutes on average`, queueMetrics(refresh), metricsWindow);
+
+  incident("gate-monitor", next.gateFailures >= failuresBeforeAlert, "gate denial monitor failing",
+    "Workers Logs reads for auth_gate_denied failed. Check the Observability Read token and the ops monitor log.",
+    `${failuresBeforeAlert} consecutive failed reads with CF_OBSERVABILITY_TOKEN set`, workerMetrics);
+
+  // Logged denials are a floor: an isolate's last denials inside its 10 s interval go unlogged.
+  // Total HTTP invocations stand in for keyed requests, so the share is an underestimate.
+  const denials = metrics.gateDenials ?? null;
+  const gateShare = denials !== null && metrics.requests ? denials / metrics.requests : null;
+  incident("auth-gate", denials === null ? null : denials >= minGateDenials && (gateShare === null || gateShare >= gateDenialShare),
+    "key-lookup gate denials",
+    `${denials} requests with unrecognised API keys were refused by the per-IP gate${gateShare === null ? "" : ` (${(100 * gateShare).toFixed(1)}% of ${metrics.requests} HTTP invocations)`}. Filter Workers Logs to event auth_gate_denied for route, colo and address bucket.`,
+    `${minGateDenials} denials and ${100 * gateDenialShare}% of HTTP invocations`, `${worker}/observability`, metricsWindow);
 
   if (metrics.sale) {
     const { backlog, lagMs: saleLag, deadLetters } = metrics.sale;
@@ -395,7 +444,7 @@ export async function sendAlert({ id, title, detail }) {
   await deliver(process.env.OMB_CLI_BIN ?? "openmausbot", [
     "send", "--port", "8799", "Head of Engineering", "--task", "new", "--send-id", id,
     "--title", title, "--text", detail,
-  ], { timeout: 30_000 });
+  ], { timeout: 30_000, env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^CF_.*TOKEN$/.test(name))) });
 }
 
 function validD1Alerts(alerts) {
@@ -465,8 +514,22 @@ if (import.meta.main) {
     process.exitCode = 1;
   } else {
     const end = evaluationEnd(Date.now());
-    await runCheck(environment, statePath, end,
-      () => readMetrics(environment, end, process.env.CF_ANALYTICS_TOKEN), sendAlert, mode === "--dry-run")
+    await runCheck(environment, statePath, end, async () => {
+      const metrics = await readMetrics(environment, end, process.env.CF_ANALYTICS_TOKEN);
+      if (process.env.CF_OBSERVABILITY_TOKEN) {
+        try {
+          metrics.gateDenials = await readGateDenials(environment, end, process.env.CF_OBSERVABILITY_TOKEN);
+        } catch (error) {
+          if (mode === "--dry-run") throw error;
+          // Only the gate alert depends on this read; the others keep working.
+          metrics.gateError = true;
+          console.error(`Could not read Workers Logs for key-lookup gate denials: ${error.message}`);
+        }
+      } else {
+        console.error("Key-lookup gate alert is off: CF_OBSERVABILITY_TOKEN is not set");
+      }
+      return metrics;
+    }, sendAlert, mode === "--dry-run")
       .then((ok) => {
         if (!ok) process.exitCode = 1;
         else if (mode !== "--dry-run") console.log(JSON.stringify({

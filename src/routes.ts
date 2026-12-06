@@ -1,6 +1,7 @@
 import { Admission, type AdmissionResult } from "./admission";
 import { apiErrorDoc } from "./api-errors";
 import { d1KeyLoader, KeyResolver, type Principal } from "./auth";
+import { recordAuthGateDenial } from "./auth-gate-log";
 import { billingConfig, checkoutEnabled } from "./billing";
 import { isD1BusyError } from "./d1-errors";
 import { logD1Serve, observeD1Serves, sampleD1Serve, type D1ServeObserver } from "./d1-serve";
@@ -239,11 +240,12 @@ function publicError(error: HttpError, self: SelfService): PublicError {
 }
 
 /** Lookups of uncached key ids per client IP; unauthenticated traffic can force these. */
-async function gateKeyLookup(request: Request, env: WorkerEnv): Promise<void> {
+async function gateKeyLookup(request: Request, env: WorkerEnv, route: string): Promise<void> {
   if (!env.AUTH_LIMITER) return;
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  const { success } = await env.AUTH_LIMITER.limit({ key: ip });
+  const ip = request.headers.get("CF-Connecting-IP");
+  const { success } = await env.AUTH_LIMITER.limit({ key: ip ?? "unknown" });
   if (!success) {
+    recordAuthGateDenial({ route, colo: String((request as Request & { cf?: { colo?: string } }).cf?.colo ?? ""), ip, build: env.BUILD_COMMIT });
     throw new HttpError(429, "too_many_auth_attempts", "Too many requests with unrecognised API keys", { "Retry-After": "10" });
   }
 }
@@ -366,7 +368,7 @@ export class Router {
   private async handleKeyRoute(route: Extract<Route, { auth: "key" }>, base: BaseContext): Promise<Response> {
     const { request, env, requestId } = base;
     const started = performance.now();
-    const gate = () => gateKeyLookup(request, env);
+    const gate = () => gateKeyLookup(request, env, route.pattern);
     let principal: Principal;
     try {
       principal = await resolverFor(env).authenticate(request, env.KEY_ENV, gate);
