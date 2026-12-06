@@ -6,11 +6,11 @@ import { STEAM_REGIONS } from "./steam";
 import type { PriceRefreshMessage } from "./types";
 
 export const STEAM_DAILY_HOURS = 24;
-const HOT_HOURS = 4;
-const WARM_HOURS = 12;
+export const HOT_HOURS = 4;
+export const WARM_HOURS = 12;
 export const HOT_PRODUCTS = 500;
 export const WARM_PRODUCTS = 5_000;
-const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
+export const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
 /**
  * Apps with a verified price-alert rule are checked on the HOT cadence so a paid webhook fires within
  * hours of the store change. The newest rules win when either cap is reached; the rest keep their

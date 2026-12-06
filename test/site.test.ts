@@ -8,6 +8,8 @@ import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
 import worker from "../src/index";
 import { migrate } from "./helpers";
+import { HOT_HOURS, HOT_PRODUCTS, WARM_HOURS, WARM_PRODUCTS } from "../src/prices/heat";
+import { checkedAtRule, FRESHNESS_ANCHOR, freshnessFacts, freshnessLine, freshnessSection } from "../src/site/freshness";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { decoratePage, escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
@@ -490,6 +492,38 @@ describe("public site pages", () => {
     expect(privacy).toContain("the developer listing channel you signed up from (only when you came through a tagged link)");
     expect(privacy).toContain("anonymous daily counts of signup attempts, in total and for each listing channel");
     expect(privacy).toContain("the link record also holds that channel and is deleted with it at the same cleanup");
+  });
+});
+
+describe("price freshness contract", () => {
+  it("pins the public numbers: changing a scheduler constant needs a reviewed wording change", () => {
+    // A public commitment. If one of these changes, re-sign the wording on /docs and /steam-winter-sale.
+    expect({ ...freshnessFacts }).toEqual({
+      hotHours: 4, hotProducts: 500, warmHours: 12, warmProducts: 5_000, dailyHours: 24, staleHours: 72,
+      saleLookaheadHours: 48, watchedPerHour: 400, openingWarmWithinHours: 6, openingWindowHours: 12,
+    });
+    expect([HOT_HOURS, WARM_HOURS, HOT_PRODUCTS, WARM_PRODUCTS]).toEqual([4, 12, 500, 5_000]);
+  });
+
+  it("renders the docs section, the checkedAt rule and the sale guide line from the same source", async () => {
+    const docs = await (await get("/docs")).text();
+    const section = freshnessSection().toString();
+    expect(docs).toContain(section);
+    expect(section).toContain(`id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>`);
+    expect(section).toContain(`every ${HOT_HOURS} hours:</strong> the top ${HOT_PRODUCTS} Steam apps`);
+    expect(section).toContain(`every ${WARM_HOURS} hours:</strong> the top ${WARM_PRODUCTS.toLocaleString("en-US")} Steam apps`);
+    expect(section).toContain("All other Steam apps, every 24 hours");
+    expect(section).toContain("Stale after 72 hours");
+    expect(section).toContain("verified price-alert rule");
+    expect(section).toContain("targets, not guarantees");
+    expect(section).toContain('<a href="/status">service status</a>');
+    expect(section).not.toMatch(/gamesplanet|indiegala|muve/i);
+    expect(section).toContain(checkedAtRule().toString());
+
+    const guide = await (await get("/steam-winter-sale")).text();
+    expect(guide).toContain(freshnessLine().toString());
+    expect(guide).toContain(`href="/docs#${FRESHNESS_ANCHOR}"`);
+    expect(docs).toContain(`id="${FRESHNESS_ANCHOR}"`);
   });
 });
 
