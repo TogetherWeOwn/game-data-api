@@ -11,6 +11,8 @@ export default defineConfig({
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
           // `STEAM_OPENING_REPLAY=on npx vitest run test/steam-opening-replay.test.ts` runs the opening-day budget replay.
           STEAM_OPENING_REPLAY: process.env.STEAM_OPENING_REPLAY ?? "off",
+          // `EXPORT_OPENING_REPLAY=on npx vitest run test/exports-sale-opening-replay.test.ts` prices one export build at opening scale.
+          EXPORT_OPENING_REPLAY: process.env.EXPORT_OPENING_REPLAY ?? "off",
           // `STEAM_WATCHED_REPLAY=on npx vitest run test/steam-watched-replay.test.ts` runs the watched-app budget replay.
           STEAM_WATCHED_REPLAY: process.env.STEAM_WATCHED_REPLAY ?? "off",
           SALE_CALENDAR: "on",
