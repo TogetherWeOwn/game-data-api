@@ -1,0 +1,6 @@
+---
+description: Cloud agent setup
+alwaysApply: true
+---
+
+Install Node.js 24, then run `npm ci` and `npm run db:migrate:local`. Run checks with `make lint typecheck` and the narrowest test (`npx --no-install vitest run <path>`). Never use cloud D1 or `wrangler secret put` from a cloud agent.

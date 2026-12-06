@@ -1,0 +1,4 @@
+interface:
+  display_name: "Game Data API Testing"
+  short_description: "Run the Worker locally on local D1 and call the changed routes"
+  default_prompt: "Use $test-app to verify the affected routes in a local run of the Game Data API Worker."

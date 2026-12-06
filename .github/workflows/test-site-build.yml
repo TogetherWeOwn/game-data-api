@@ -1,0 +1,54 @@
+name: Test site build
+
+# Builds the isolated test-site bundle for a same-repository PR labeled `test-site`, on the
+# label and on every later push, without staging credentials. Deploy it with Test site.
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      contains(github.event.pull_request.labels.*.name, 'test-site') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'test-site' || github.event.label.name == 'proof:global-trends')
+    concurrency:
+      group: build-ts-pr${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Build without staging credentials
+        run: bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
+      - name: Add synthetic Global trend data to the isolated bundle
+        if: contains(github.event.pull_request.labels.*.name, 'proof:global-trends')
+        run: |
+          node .github/scripts/test-site-global-trends.mjs seed \
+            "$RUNNER_TEMP/test-site-bundle/migrations/9999_test_site_global_trends.sql" \
+            "$RUNNER_TEMP/test-site-global-trend-keys.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: contains(github.event.pull_request.labels.*.name, 'proof:global-trends')
+        with:
+          name: test-site-global-trend-keys-pr${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/test-site-global-trend-keys.json
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-site-pr${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/test-site-bundle
+          if-no-files-found: error
+          retention-days: 7

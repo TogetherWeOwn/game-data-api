@@ -1,0 +1,269 @@
+name: Test site
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Deploy, explicitly delete, or apply the hourly sweep's expiry rules
+        type: choice
+        options: [deploy, delete, sweep]
+        default: deploy
+      key:
+        description: pr<N> or a lowercase alphanumeric row slug (up to 38 characters)
+        required: true
+      sha:
+        description: Exact same-repository PR head SHA, or blank for a row on main
+      pull_request:
+        description: Use this PR head for a row slug (pr<N> keys infer the PR)
+      cleanup_after_smoke:
+        description: Delete after smoke, including for a merged PR
+        type: boolean
+        default: false
+      verify_price_alerts:
+        description: Verify the Starter receiver quickstart with a live Steam drop and retry, then delete the site
+        type: boolean
+        default: false
+      verify_age_ratings:
+        description: Verify the fixture age-rating workflow, then delete the site
+        type: boolean
+        default: false
+      verify_paid_news:
+        description: Verify paid official news reads with synthetic data, then delete the site
+        type: boolean
+        default: false
+      verify_news_webhooks:
+        description: Verify signed official-news webhook fixtures, then delete the site
+        type: boolean
+        default: false
+      verify_release_availability:
+        description: Verify the keyed regional availability fixtures, then delete the site
+        type: boolean
+        default: false
+      verify_system_requirements:
+        description: Verify the Starter system requirements for Cyberpunk 2077 on macOS, then delete the site
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: deploy-ts-${{ inputs.key }}
+  queue: max
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    env:
+      SITE_KEY: ${{ inputs.key }}
+    steps:
+      - name: Resolve approved source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ inputs.key }}
+          PR: ${{ inputs.pull_request }}
+          REQUESTED_SHA: ${{ inputs.sha }}
+          CLEANUP: ${{ inputs.cleanup_after_smoke }}
+          PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
+          PAID_NEWS_PROOF: ${{ inputs.verify_paid_news }}
+          NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
+          AGE_RATING_PROOF: ${{ inputs.verify_age_ratings }}
+          AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
+          REQUIREMENTS_PROOF: ${{ inputs.verify_system_requirements }}
+        run: |
+          set -euo pipefail
+          [[ "$PRICE_ALERT_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The price-alert proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$AGE_RATING_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The age-rating proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$PAID_NEWS_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The paid-news proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$NEWS_WEBHOOK_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The news webhook proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$AVAILABILITY_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The release availability proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$REQUIREMENTS_PROOF" != true || "$CLEANUP" == true ]] || {
+            echo '::error::The system requirements proof requires cleanup_after_smoke'
+            exit 1
+          }
+          [[ "$KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
+          if [[ "$KEY" =~ ^pr([1-9][0-9]*)$ ]]; then
+            [[ -z "$PR" || "$PR" == "${BASH_REMATCH[1]}" ]] || exit 1
+            PR="${BASH_REMATCH[1]}"
+          fi
+          if [[ -n "$PR" ]]; then
+            [[ "$PR" =~ ^[1-9][0-9]{0,9}$ && "$REQUESTED_SHA" =~ ^[a-f0-9]{40}$ ]] || {
+              echo '::error::Specify a valid PR number and its full head SHA'
+              exit 1
+            }
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+              jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" --arg cleanup "$CLEANUP" '
+                .head.repo.full_name == $repo and .head.sha == $sha and .base.ref == "main" and
+                (.state == "open" or (.merged and $cleanup == "true"))' > /dev/null || {
+                  echo "::error::PR #$PR must have that exact head in this repository and target main"
+                  exit 1
+                }
+            artifact=''
+            # Test site build publishes the bundle for each labeled PR head.
+            for workflow in test-site-build.yml; do
+              runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+                -f event=pull_request -f head_sha="$REQUESTED_SHA" \
+                -f exclude_pull_requests=true -F per_page=20)"
+              while IFS= read -r run_id; do
+                artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" |
+                  jq -r --arg name "test-site-pr$PR" '
+                    [.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] |
+                    first | .id // empty')"
+                if [[ -n "$artifact" ]]; then break 2; fi
+              done < <(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" --arg workflow "$workflow" '
+                .workflow_runs[] | select(.event == "pull_request" and .head_repository.full_name == $repo
+                and .head_sha == $sha and .conclusion == "success") | .id' <<< "$runs")
+            done
+            [[ "$artifact" =~ ^[0-9]+$ ]] || {
+              echo "::error::No test-site bundle for PR #$PR at $REQUESTED_SHA. Check the test-site label and the artifact upload in Test site build."
+              exit 1
+            }
+            echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+            echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
+            echo "Using test-site build $run_id, artifact $artifact, for PR #$PR at $REQUESTED_SHA"
+          else
+            [[ -z "$REQUESTED_SHA" || "$REQUESTED_SHA" == "$GITHUB_SHA" ]] || {
+              echo '::error::A row without a PR uses the workflow main SHA'
+              exit 1
+            }
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Build the selected main commit
+        if: steps.source.outputs.artifact == ''
+        run: bash .github/scripts/test-site-build.sh "$RUNNER_TEMP/test-site-bundle"
+      - name: Fetch and validate the PR build artifact
+        if: steps.source.outputs.artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.source.outputs.artifact }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/test-site.zip"
+          python3 -B .github/scripts/test_site_bundle.py "$RUNNER_TEMP/test-site.zip" "$RUNNER_TEMP/test-site-bundle"
+      - name: Apply migrations and deploy the isolated Worker
+        id: deploy
+        env:
+          SITE_SHA: ${{ steps.source.outputs.sha }}
+          PRICE_ALERT_PROOF: ${{ inputs.verify_price_alerts }}
+          NEWS_WEBHOOK_PROOF: ${{ inputs.verify_news_webhooks }}
+          AVAILABILITY_PROOF: ${{ inputs.verify_release_availability }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+          TEST_SITE_PAID_NEWS: ${{ inputs.verify_paid_news }}
+        run: bash .github/scripts/test-site-deploy.sh "$SITE_KEY" "$SITE_SHA" "$RUNNER_TEMP/test-site-bundle"
+      - name: Verify the exact head on workers.dev
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          SITE_SHA: ${{ steps.source.outputs.sha }}
+        run: bash .github/scripts/test-site-smoke.sh "$SITE_URL" "$SITE_SHA"
+      - name: Verify the Starter price-drop receiver quickstart on workers.dev
+        if: inputs.verify_price_alerts
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_price_alerts.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify the board age-rating fixtures on workers.dev
+        if: inputs.verify_age_ratings
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_age_ratings.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify paid official news on workers.dev
+        if: inputs.verify_paid_news
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_news_paid_read.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify the official-news webhooks on workers.dev
+        if: inputs.verify_news_webhooks
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_news_webhooks.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify the keyed regional availability fixtures on workers.dev
+        if: inputs.verify_release_availability
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_release_availability.py "$SITE_KEY" "$SITE_URL"
+      - name: Verify the Starter system requirements on workers.dev
+        if: inputs.verify_system_requirements
+        env:
+          SITE_URL: ${{ steps.deploy.outputs.url }}
+          TEST_SITE_SIGNING_SEED: ${{ secrets.INGEST_TICKET_SECRET }}
+        run: python3 -B .github/scripts/test_site_system_requirements.py "$SITE_KEY" "$SITE_URL"
+      - name: Delete the site after the proof
+        if: always() && inputs.cleanup_after_smoke && steps.source.outputs.sha != ''
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 .github/scripts/test_site_sweep.py --project game-data-api --apply --only "ts-game-data-api-$SITE_KEY" --delete
+
+  delete:
+    if: github.ref == 'refs/heads/main' && (inputs.operation == 'delete' || inputs.operation == 'sweep')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: staging
+      deployment: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      SITE_KEY: ${{ inputs.key }}
+      OPERATION: ${{ inputs.operation }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Delete and verify Cloudflare resources
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$SITE_KEY" =~ ^[a-z0-9]{1,38}$ ]] || { echo '::error::Invalid test-site key'; exit 1; }
+          args=(--project game-data-api --apply --only "ts-game-data-api-$SITE_KEY")
+          if [[ "$OPERATION" == delete ]]; then args+=(--delete); fi
+          python3 .github/scripts/test_site_sweep.py "${args[@]}"

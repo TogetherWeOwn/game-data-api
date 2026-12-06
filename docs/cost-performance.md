@@ -2,7 +2,7 @@
 
 Standing cost, performance and customer-experience loop for the Game Data API. Each pass records
 what was measured, what changed (with before and after numbers) and the next candidates. Read
-`AGENTS.md` → Production facts first.
+[`docs/internals/01_architecture.md`](internals/01_architecture.md) and [`docs/operations/10_deployments.md`](operations/10_deployments.md) first.
 
 ## How to measure
 

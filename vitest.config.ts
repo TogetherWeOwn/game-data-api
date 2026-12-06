@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [
@@ -35,6 +35,8 @@ export default defineConfig({
     }),
   ],
   test: {
+    // The repo blueprint's .github/scripts tests run under node --test in CI, not in the Workers pool.
+    exclude: [...configDefaults.exclude, ".github/**"],
     // D1 migration and Worker RPCs can exceed Vitest's defaults on shared runners.
     hookTimeout: 30_000,
     testTimeout: 20_000,

@@ -1,0 +1,150 @@
+# Manual: put one environment back on the Worker version it ran before the latest deploy, in
+# minutes, without a forward revert through staging (docs/fast-rollback.md). Needs no current-main
+# check, because the target is an older commit by design. It refuses a target the database has
+# moved past (a destructive or unknown newer migration, a Durable Object migration difference).
+# The environment's protection rules apply: the production job waits for the required reviewer
+# and runs from main only. It deploys no code, applies no migration and never uses
+# `wrangler secret put`: the earlier version carries the vars and secrets it was deployed with.
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment whose Worker goes back one version
+        type: choice
+        options: [staging, production]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Not the deploy group: a production deploy waiting for approval would hold this run back.
+  group: game-data-api-rollback-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ (inputs.environment == 'production' && vars.PRODUCTION_URL || vars.STAGING_URL) }}/v1/health
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      BASE_URL: ${{ inputs.environment == 'production' && vars.PRODUCTION_URL || vars.STAGING_URL }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      D1_READ_REPLICATION: ${{ vars.D1_READ_REPLICATION }}
+    steps:
+      - name: Start the rollback clock
+        run: echo "ROLLBACK_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: npm-cache-details
+        run: |
+          {
+            echo "path=$(npm config get cache)"
+            echo "arch=$(node -p process.arch)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ steps.npm-cache-details.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.npm-cache-details.outputs.arch }}-npm-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Plan the rollback and check it is safe
+        id: plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/ci-rollback.mjs plan "$ENVIRONMENT" "${BASE_URL:?Configure the environment URL variable}"
+      - name: Confirm nothing changed since the plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          LIVE_VERSION: ${{ steps.plan.outputs.live_version }}
+          APPLIED_DIGEST: ${{ steps.plan.outputs.applied_digest }}
+        run: node scripts/ci-rollback.mjs recheck "$ENVIRONMENT"
+      - name: Roll back the Worker to the previous version
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TARGET_VERSION: ${{ steps.plan.outputs.target_version }}
+          TARGET_COMMIT: ${{ steps.plan.outputs.target_commit }}
+        run: |
+          echo "ROLLBACK_DEPLOYING=$(date +%s)" >> "$GITHUB_ENV"
+          npx --no-install wrangler rollback "$TARGET_VERSION" --env "$ENVIRONMENT" --yes \
+            --message "Rollback to ${TARGET_COMMIT:0:12} (run $GITHUB_RUN_ID)" 2>&1 | tee "$RUNNER_TEMP/rollback.log"
+      - name: Report secrets the rollback restored
+        run: node scripts/ci-rollback.mjs secrets "$RUNNER_TEMP/rollback.log"
+      - name: Verify live health serves the target commit
+        env:
+          TARGET_COMMIT: ${{ steps.plan.outputs.target_commit }}
+          TARGET_PACKAGE_VERSION: ${{ steps.plan.outputs.target_package_version }}
+        run: GITHUB_SHA="$TARGET_COMMIT" EXPECTED_VERSION="${TARGET_PACKAGE_VERSION:?}" scripts/ci-verify.sh health "$BASE_URL"
+      - name: Prove the Stripe webhook secret (opens Checkout)
+        env:
+          TARGET_COMMIT: ${{ steps.plan.outputs.target_commit }}
+          TARGET_DEPLOY_ID: ${{ steps.plan.outputs.target_deploy_id }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+        run: |
+          # The rolled-back Worker keeps the DEPLOY_ID it was deployed with (or the commit when it had none).
+          GITHUB_SHA="$TARGET_COMMIT" PROOF_DEPLOY_ID="${TARGET_DEPLOY_ID:-$TARGET_COMMIT}" scripts/ci-stripe-proof.sh "$BASE_URL"
+      - name: Confirm the commit and the verified webhook
+        env:
+          TARGET_COMMIT: ${{ steps.plan.outputs.target_commit }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+        run: |
+          node scripts/ci-rollback.mjs confirm "$BASE_URL"
+          echo "ROLLBACK_CONFIRMED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Set the D1 read-replica mode
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_ENV: ${{ inputs.environment }}
+        run: |
+          database_id="$(jq -er --arg env "$D1_ENV" '.env[$env].d1_databases[] | select(.binding == "DB") | .database_id' wrangler.jsonc)"
+          node scripts/ci-d1-read-replication.mjs "$database_id" "${D1_READ_REPLICATION:-auto}"
+      - name: Fail when the rollback restored secrets nothing re-checked
+        if: always() && env.ROLLBACK_RESTORED_SECRETS != ''
+        run: |
+          echo "::error::The rollback restored rotated secrets that no check re-proves: $ROLLBACK_RESTORED_SECRETS. Rotate them again or roll forward."
+          exit 1
+      - name: Record the rollback time
+        if: always()
+        env:
+          LIVE_COMMIT: ${{ steps.plan.outputs.live_commit }}
+          TARGET_COMMIT: ${{ steps.plan.outputs.target_commit }}
+          TARGET_VERSION: ${{ steps.plan.outputs.target_version }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          now="$(date +%s)"
+          {
+            echo "### Rollback of $ENVIRONMENT: $OUTCOME"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| From | \`${LIVE_COMMIT:-unknown}\` |"
+            echo "| To | \`${TARGET_COMMIT:-none}\` (Worker version \`${TARGET_VERSION:-none}\`) |"
+            echo "| Job start to rollback issued | $(( ${ROLLBACK_DEPLOYING:-$now} - ROLLBACK_STARTED )) s |"
+            if [[ -n "${ROLLBACK_CONFIRMED:-}" ]]; then confirmed="$(( ROLLBACK_CONFIRMED - ROLLBACK_STARTED )) s"; else confirmed="not reached"; fi
+            echo "| Job start to commit serving and webhook verified | $confirmed |"
+            echo "| Job start to end | $(( now - ROLLBACK_STARTED )) s |"
+            echo
+            echo "The clock starts when the job starts, after any environment approval; the approval wait is the gap between the run's creation and this job's start."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # A run from another branch skips the job above, which reads as a quiet success. Say so instead.
+  not-main:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo "::error::Run the Rollback workflow on main; nothing was rolled back."
+          exit 1

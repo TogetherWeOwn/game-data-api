@@ -1,16 +1,16 @@
 # Fast rollback
 
-How to put an environment back on the Worker version it ran before the latest deploy, in minutes, instead of a forward revert through staging. The deploy path refuses any commit that is not current main, so before this workflow a bad opening-day build could only be answered with a new main commit.
+How to put an environment back on the Worker version it ran before the latest deploy, in minutes, instead of a forward revert through staging. Without it, a bad opening-day build could only be answered with a new main commit shipped through a nightly and a stable release.
 
 ## When to use it
 
-A deploy broke something users see (errors, wrong prices, closed Checkout) and the fix is not ready. The rollback changes only the Worker version. It does not touch D1, R2, Queues or any secret, so use it when the database still works under the older code. It is not a substitute for the release gate's watch: a rollback is itself a production change that the release thread records (`T3-WORKING-MODEL` §2 step 8).
+A deploy broke something users see (errors, wrong prices, closed Checkout) and the fix is not ready. The rollback changes only the Worker version. It does not touch D1, R2, Queues or any secret, so use it when the database still works under the older code. A rollback is itself a production change: record it with the release it reverts.
 
 ## Run it
 
 1. Actions, **Rollback**, *Run workflow* on `main`, choose `staging` or `production`. The `production` job waits for the same required reviewer and main-only rule as a deploy.
 2. The job plans first and stops, with the reasons in its summary, if the rollback is not safe. It then re-reads the live version and the applied migrations, so a deploy that ran in between stops it, and runs `wrangler rollback <version id>`. It reports any secrets Wrangler restored, checks `/v1/health`, proves the Stripe webhook, sets the configured D1 replica mode and writes its timings to the summary.
-3. After a production rollback, cancel the pending production run of the bad commit (`gh run cancel`, and see `.github/scripts/production_candidate.py`) or approving it would deploy it again, then merge a fix and release it through the normal gate.
+3. After a production rollback, reject or cancel any pending `Deploy to production` approval of the bad commit in the Release workflow (`gh run cancel`), or approving it would deploy it again. Then merge a fix and ship it through the next nightly and stable release ([10_deployments.md](operations/10_deployments.md)).
 
 Every deploy's job summary names its own Worker version and `BUILD_COMMIT` and the previous ones, so the target is known before it is needed. The previous version is the newest earlier 100% deployment of a different version, the one `wrangler rollback` itself would pick. Running Rollback again returns to the version you left, which is a roll forward.
 

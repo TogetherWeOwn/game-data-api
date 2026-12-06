@@ -108,7 +108,7 @@ const HOME_PAGE = /<body id="home-page"/;
 /**
  * WinGameStore: the store's public listing and product pages. It has no feed or JSON API, so the
  * pages are scraped, and scraping goes only through Camoufox on the owner's home line (page-read,
- * caller `game-data-api:PRICE-WINGAMESTORE`; AGENTS.md, Data sources). USD only. The listing shows
+ * caller `game-data-api:PRICE-WINGAMESTORE`; docs/internals/01_architecture.md, Data sources). USD only. The listing shows
  * only the price now and the discount percent, so its entries are change signals
  * (`listingIsSignalOnly`): every new or changed product is read from its own page, which has the
  * regular price and a timed sale's end, and only that page's price is written. Full sweep (87 pages of 100, chained) every 12 h and the Specials (34 pages) every
