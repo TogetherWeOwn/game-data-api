@@ -499,7 +499,7 @@ describe("price freshness contract", () => {
     // A public target. If one of these changes, re-sign the wording on /docs and /steam-winter-sale.
     expect({ ...freshnessFacts }).toEqual({
       hotHours: 4, hotProducts: 500, warmHours: 12, warmProducts: 5_000, dailyHours: 24, staleHours: 72,
-      saleLookaheadHours: 48, watchedPerHour: 400, openingWarmWithinHours: 6, openingWindowHours: 12,
+      saleLookaheadHours: 48, watchedPerHour: 400, trackedProducts: 10_000, openingWarmWithinHours: 6, openingWindowHours: 12,
     });
   });
 
@@ -510,12 +510,12 @@ describe("price freshness contract", () => {
     expect(docs).toContain(section);
     expect(docs).toContain(`id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>`);
     for (const text of [
-      "every 4 hours:</strong> the top 500 Steam apps by popularity, and any app on sale or with a sale ending within 48 hours",
-      "every 12 hours:</strong> the top 5,000 Steam apps by popularity",
-      "All other Steam apps, every 24 hours",
-      "up to 400 apps an hour in each region",
+      "every 4 hours:</strong> the top 500 tracked Steam apps by popularity, and any tracked app we have seen discounted or whose sale ends within 48 hours",
+      "every 12 hours:</strong> the top 5,000 tracked Steam apps by popularity",
+      "All other tracked Steam apps, every 24 hours.</strong> We track up to 10,000 Steam apps",
+      "single-game price-alert rule on a plan with webhook deliveries is read on the HOT cadence in that rule's region, for up to 400 apps an hour per region",
       "Stale after 72 hours:</strong> a price not confirmed for 72 hours is returned as <code>stale</code>",
-      "Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top 500 apps are read in the first hourly slot, the next 4,500 within 6 hours, and any read that failed is retried for up to 12 hours.",
+      "Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top 500 apps are read in the first hourly slot, the next 4,500 within 6 hours, and reads still missing are queued again until 12 hours after the start.",
       "These are targets, not guarantees.",
       "Other stores refresh on their own schedules",
     ]) expect(section).toContain(text);
