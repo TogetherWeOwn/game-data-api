@@ -8,6 +8,7 @@ import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
 import worker from "../src/index";
 import { migrate } from "./helpers";
+import { checkedAtRule, FRESHNESS_ANCHOR, freshnessFacts, freshnessLine, freshnessSection } from "../src/site/freshness";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { decoratePage, escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
 import { landingPage, pricingPage, PRIVACY_EFFECTIVE, publicPlans, TERMS_EFFECTIVE } from "../src/site/pages";
@@ -497,6 +498,42 @@ describe("public site pages", () => {
     expect(privacy).toContain("the developer listing channel you signed up from (only when you came through a tagged link)");
     expect(privacy).toContain("anonymous daily counts of signup attempts, in total and for each listing channel");
     expect(privacy).toContain("the link record also holds that channel and is deleted with it at the same cleanup");
+  });
+});
+
+describe("price freshness contract", () => {
+  it("pins the public numbers: changing a scheduler constant needs a reviewed wording change", () => {
+    // A public target. If one of these changes, re-sign the wording on /docs and /steam-winter-sale.
+    expect({ ...freshnessFacts }).toEqual({
+      hotHours: 4, hotProducts: 500, warmHours: 12, warmProducts: 5_000, dailyHours: 24, staleHours: 72,
+      saleLookaheadHours: 48, watchedPerHour: 400, trackedProducts: 10_000, openingWarmWithinHours: 6, openingWindowHours: 12,
+    });
+  });
+
+  it("serves the freshness section, the checkedAt rule and the sale guide line with fixed wording", async () => {
+    const docs = await (await get("/docs")).text();
+    const status = "/v1/status" in ((await (await get("/v1/openapi.json")).json()) as { paths: object }).paths;
+    const section = freshnessSection(status).toString();
+    expect(docs).toContain(section);
+    expect(docs).toContain(`id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>`);
+    for (const text of [
+      "every 4 hours:</strong> the top 500 tracked Steam apps by popularity, and any tracked app whose latest stored price in any region shows a discount or whose sale ends within 48 hours",
+      "every 12 hours:</strong> the top 5,000 tracked Steam apps by popularity",
+      "All other tracked Steam apps, every 24 hours.</strong> We track up to 10,000 Steam apps",
+      "single-game price-alert rule for Steam or any store, on an active key whose plan has webhook deliveries, is read on the HOT cadence in that rule's region, for up to 400 apps an hour per region",
+      "Stale after 72 hours:</strong> a price not confirmed for 72 hours is returned as <code>stale</code>",
+      "Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top 500 tracked apps are read in the first hourly slot, the next 4,500 within 6 hours, and reads still missing are queued again until 12 hours after the start. The cadence above keeps running throughout; after 12 hours it is the only schedule.",
+      "These are targets, not guarantees.",
+      "Other stores refresh on their own schedules",
+    ]) expect(section).toContain(text);
+    expect(checkedAtRule().toString()).toContain("is the UTC time of our latest successful read of that store for that product and region");
+    expect(section).toContain(checkedAtRule().toString());
+    expect(freshnessSection(false).toString()).not.toContain("/status");
+
+    const guide = await (await get("/steam-winter-sale")).text();
+    expect(guide).toContain(freshnessLine().toString());
+    expect(guide).toContain("the top 500 tracked apps in the first hour, the top 5,000 within 6 hours, then every 4, 12 or 24 hours for the up to 10,000 Steam apps we track");
+    expect(guide).toContain(`href="/docs#${FRESHNESS_ANCHOR}"`);
   });
 });
 

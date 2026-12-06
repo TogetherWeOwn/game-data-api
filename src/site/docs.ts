@@ -5,6 +5,7 @@ import { openApiDocument } from "../openapi";
 import type { OpenApiOperation } from "../openapi-examples";
 import { PLANS } from "../plans";
 import { EXAMPLE_GAME } from "../public-api";
+import { freshnessSection } from "./freshness";
 import { html, igdbGameLink, page, type SafeHtml } from "./html";
 import { POSTMAN_QUICKSTART_PATH } from "./postman";
 import { STEAM_WATCHLIST_PATH } from "./steam-watchlist";
@@ -300,6 +301,7 @@ export function docsPage(
     ${[...groups.entries()].map(
       ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
     )}
+    ${freshnessSection("/v1/status" in document.paths)}
     ${errorsAndData("/v1/status" in document.paths)}`,
   );
 }

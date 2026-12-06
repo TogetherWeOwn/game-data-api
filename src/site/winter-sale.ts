@@ -1,5 +1,6 @@
 import { PLANS } from "../plans";
 import { WINTER_SALE_SIGNUP_SOURCE } from "../signup-source";
+import { freshnessLine } from "./freshness";
 import { html, page } from "./html";
 import { POSTMAN_QUICKSTART_PATH } from "./postman";
 import { STEAM_WATCHLIST_FILENAME, STEAM_WATCHLIST_PATH } from "./steam-watchlist";
@@ -42,6 +43,7 @@ export function winterSalePage(origin: string, { selfServe, checkout, live }: { 
     <pre tabindex="0" role="region" aria-label="Free Steam price curl command"><code>curl -fsS -H "Authorization: Bearer $GDA_KEY" \\
   '${origin}${pricePath}'</code></pre>
     <p><a href="/docs#get-v1-prices-store-productid">Current price endpoint reference</a></p>
+    ${freshnessLine()}
 
     <h2 id="sale-watchlist">Check a Steam watchlist on Free</h2>
     <p><a href="${STEAM_WATCHLIST_PATH}" download>Download the Node.js Steam watchlist</a>. Run it on a server with Node.js 24 and <code>GDA_KEY</code> in its environment. Pass up to 100 distinct Steam app IDs.</p>

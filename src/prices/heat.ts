@@ -6,11 +6,11 @@ import { STEAM_REGIONS } from "./steam";
 import type { PriceRefreshMessage } from "./types";
 
 export const STEAM_DAILY_HOURS = 24;
-const HOT_HOURS = 4;
-const WARM_HOURS = 12;
+export const HOT_HOURS = 4;
+export const WARM_HOURS = 12;
 export const HOT_PRODUCTS = 500;
 export const WARM_PRODUCTS = 5_000;
-const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
+export const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
 /**
  * Apps with a verified price-alert rule are checked on the HOT cadence so a paid webhook fires within
  * hours of the store change. The newest rules win when either cap is reached; the rest keep their
@@ -68,6 +68,8 @@ export function steamCheckKeys(productId: string): string[] {
 // Sale opening reads (src/prices/opening.ts) use their own range after the HOT/WARM extras and the
 // example opening check (STEAM_OPENING_BUCKET). HOT apps go in the first slot after a confirmed
 // store-wide start, WARM apps in one of the next five. A second hash keeps shards even.
+/** Warm opening slots start this many hours after the start (hour 0 is the HOT slot). */
+export const OPENING_WARM_FIRST_SLOT = 1;
 export const OPENING_WARM_SLOTS = 5;
 export const OPENING_HOT_SHARDS = 8;
 export const OPENING_WARM_SHARDS = 12;
