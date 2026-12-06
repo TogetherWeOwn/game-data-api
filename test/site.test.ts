@@ -507,8 +507,8 @@ describe("price freshness contract", () => {
 
   it("renders the docs section, the checkedAt rule and the sale guide line from the same source", async () => {
     const docs = await (await get("/docs")).text();
-    const section = freshnessSection().toString();
-    expect(docs).toContain(section);
+    const section = freshnessSection(true).toString();
+    expect(docs).toContain(freshnessSection("/v1/status" in (await (await get("/v1/openapi.json")).json() as { paths: object }).paths).toString());
     expect(section).toContain(`id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>`);
     expect(section).toContain(`every ${HOT_HOURS} hours:</strong> the top ${HOT_PRODUCTS} Steam apps`);
     expect(section).toContain(`every ${WARM_HOURS} hours:</strong> the top ${WARM_PRODUCTS.toLocaleString("en-US")} Steam apps`);
@@ -519,6 +519,7 @@ describe("price freshness contract", () => {
     expect(section).toContain('<a href="/status">service status</a>');
     expect(section).not.toMatch(/gamesplanet|indiegala|muve/i);
     expect(section).toContain(checkedAtRule().toString());
+    expect(freshnessSection(false).toString()).not.toContain("/status");
 
     const guide = await (await get("/steam-winter-sale")).text();
     expect(guide).toContain(freshnessLine().toString());

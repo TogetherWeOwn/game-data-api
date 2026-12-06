@@ -300,7 +300,7 @@ export function docsPage(
     ${[...groups.entries()].map(
       ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
     )}
-    ${freshnessSection()}
+    ${freshnessSection("/v1/status" in document.paths)}
     ${errorsAndData()}`,
   );
 }

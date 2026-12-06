@@ -40,7 +40,8 @@ export function checkedAtRule(): SafeHtml {
   return html`<code>checkedAt</code> is the UTC time of our latest successful read of that store for that product and region, so it moves only when a read succeeds, even when the price has not changed; compare it with the cadence below and treat a price whose <code>checkedAt</code> is more than ${f.staleHours} hours old as <code>stale</code>.`;
 }
 
-export function freshnessSection(): SafeHtml {
+/** `statusPage` is false while the public status page is dormant, so the section never links a 404. */
+export function freshnessSection(statusPage: boolean): SafeHtml {
   const f = freshnessFacts;
   return html`<h2 id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>
   <p>${checkedAtRule()}</p>
@@ -56,7 +57,7 @@ export function freshnessSection(): SafeHtml {
   <h3 id="steam-sale-opening">When the Steam Winter Sale opens</h3>
   <p>We start these targets from the Steamworks start time once we confirm it. The top ${number(f.hotProducts)} apps are read in the first hourly slot, the next ${number(f.warmProducts - f.hotProducts)} within ${f.openingWarmWithinHours} hours, and any read that failed is retried for up to ${f.openingWindowHours} hours. After that the cadence above applies. Read <code>checkedAt</code> to see whether a given price has been confirmed since the start.</p>
   <h3 id="other-store-refresh">Other stores</h3>
-  <p>Other stores refresh on their own schedules, not on the Steam cadence above. Read <code>checkedAt</code> on each offer and see <a href="/status">service status</a> for the current state.</p>`;
+  <p>Other stores refresh on their own schedules, not on the Steam cadence above. Read <code>checkedAt</code> on each offer${statusPage && html` and see <a href="/status">service status</a> for the current state`}.</p>`;
 }
 
 /** One line for the Winter Sale guide. */
