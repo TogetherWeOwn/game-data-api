@@ -435,6 +435,7 @@ it("keeps /docs/coverage at 200 with a pointer to /status when the health read f
     const broken = { KEY_ENV: "test", DB: env.UNMIGRATED_DB };
     const page = await siteFetch("/docs/coverage", broken);
     expect(page.status).toBe(200);
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
     const body = await page.text();
     expect(body).toContain("The list of live stores is unavailable right now.");
     expect(body).toContain('Check <a href="/status">service status</a> for the current list.');
