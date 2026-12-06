@@ -1,4 +1,5 @@
 import { scheduleMapDecisions } from "./catalog/mapdecide";
+import { cronErrorClass, type CronErrorClass } from "./cron-error";
 import { schedulePriceAlerts } from "./alerts/outbox";
 import { routes } from "./api";
 import { scheduleIgdbDump } from "./catalog/dump";
@@ -67,16 +68,18 @@ export async function runScheduled(env: WorkerEnv, scheduledTime: number): Promi
     const jobStarted = performance.now();
     let usage: Awaited<ReturnType<typeof snapshotMappingStatus | typeof snapshotPriceFreshness | typeof observeSaleWindows>> | undefined;
     let outcome: "fulfilled" | "rejected" = "fulfilled";
+    let errorClass: CronErrorClass | undefined;
     try {
       if (name === "mapping_status") usage = await run();
       else if (name === "price_freshness") usage = await run();
       else if (name === "sale_windows") usage = await run();
       else await run();
-    } catch {
-      // Exception text can carry fragments of stored or upstream data.
+    } catch (error) {
+      // Exception text can carry fragments of stored or upstream data: only its class is kept.
       outcome = "rejected";
+      errorClass = cronErrorClass(error);
     }
-    return { name, outcome, wall_ms: performance.now() - jobStarted, ...usage };
+    return { name, outcome, ...(errorClass && { error_class: errorClass }), wall_ms: performance.now() - jobStarted, ...usage };
   }));
   console.log({
     event: "cron_summary",

@@ -17,7 +17,9 @@ separate 24-hour price freshness alert.
 | Price-drop webhook stall | Mean read lag of at least 10 minutes, or no recorded reads with at least one queued message on average in each of three consecutive five-minute samples. | 15 minutes |
 | Price-drop webhook queue retries exhausted | Any message written to the dedicated dead-letter queue. One alert per burst, with three quiet five-minute buckets between alerts. | 3-hour search to catch late analytics |
 | Failed cron | Any failed scheduled invocation, grouped by the invocation minute. | 3-hour search to catch late analytics |
-| Monitor failure | Three consecutive failed reads of Cloudflare analytics. | Three polls |
+| Production D1 rows written | Rows written reach 12× the 7-day median daily total scaled to the window, or 3× that median for the UTC day so far, and never less than 500,000 (15 minutes), 1,000,000 (60 minutes) or 5,000,000 (day). | 15 and 60 minutes, and the UTC day |
+| Production D1 rows read | The same rule for rows read, with floors of 15,000,000 (15 minutes), 30,000,000 (60 minutes) and 300,000,000 (day). | 15 and 60 minutes, and the UTC day |
+| Monitor failure | Three consecutive failed reads of Cloudflare analytics, including the sale queue and production D1 datasets. | Three polls |
 
 The windows end five minutes behind the poll boundary to allow for Cloudflare ingestion. The trigger
 uses Cloudflare’s adaptive estimates. Latency uses request duration, which excludes background
@@ -63,6 +65,39 @@ only the `route` and `ip_bucket` of the denial that triggered it, while its coun
 the isolate saw in that window. Per-bucket and per-route sums are therefore approximate, and a flood
 spread across many addresses is credited to few buckets. Count distinct `ip_bucket` values for spread.
 
+## Production D1 rows
+
+The production poll adds two aliases to the same GraphQL request: `d1AnalyticsAdaptiveGroups` by
+five minutes for the last hour and by UTC date for the last seven days plus today. Staging is not
+monitored because shared staging pauses bulk collection. The 7-day baseline is the median daily
+total of the complete prior UTC days returned, and needs at least three of them. With fewer, only
+the fixed floors apply, so a new database or a gap in analytics does not invent a baseline. An
+empty or malformed D1 result counts as a failed poll and leaves D1 alert state untouched, since the
+production database writes every hour.
+
+Each metric tracks its 15-minute, 60-minute and day checks separately. A check opens when it reaches
+its limit and closes once it falls under a quarter of it. A newly opened check pages unless that metric
+paged within the last hour, so one burst that grows from the 15-minute window into the 60-minute total
+pages once, and so does a burst that crosses midnight UTC. Inside that hour a check that opens at four
+times its limit still pages, so a runaway after a small alert is not hidden. The day total crossing its
+limit does not page a metric that already paged that UTC day. A later burst, or a reopened window after
+the hour, pages again. Rows written and rows read page separately, so a backfill that raises both sends
+two messages in the same poll. The alert lists every window over its limit with its rows, the busiest
+five minutes of the last hour, the median it was compared with, and a link to the database metrics. A
+poll runs 5 to 10 minutes after the end of the window it reads, so a burst is paged 10 to 15 minutes
+after its five-minute bucket starts, plus any Cloudflare ingestion delay.
+
+The floors come from production D1 analytics for December 3 at 18:15 UTC through December 5 at
+23:55 UTC, kept as `test/fixtures/d1-production-5min.json`. Cloudflare retains these five-minute
+buckets from December 3 at 18:15 UTC only. Since the December 5 release the busiest 15 minutes wrote
+131,438 rows and the busiest hour 685,379, and the day wrote 1,786,224. Rows read were at most
+4.8 million in 15 minutes, 10.0 million in an hour and 96.3 million in a day. On December 4 the 21:25
+bucket alone wrote 2,239,540 rows and the day wrote 12,487,285. The floors sit above the first
+group and below the second. The replay tests run the monitor over both days: December 5 stays
+quiet, and December 4, which ran at the 60-minute floor all day, pages at 03:55, 11:40, 15:00 and 21:30 (the burst). Raise a floor
+only after the baseline shows normal load above it. Lowering the multiples makes the alert noisier
+during planned backfills.
+
 ## Rollout and response
 
 Run the monitor from the ops host using the released Git revision. The staging rehearsal uses the
@@ -76,7 +111,8 @@ with absolute paths to Node 24.2 or newer, the released checkout, and the OpenMa
 
 Append `--dry-run` to the script arguments to read metrics and preview alerts without sending or
 writing state. Verify both webhook queue IDs in its output before installing the updated script.
-Keep the existing state and cron entry during updates. The first successful scheduled poll logs
+Keep the existing state and cron entry during updates. The update adds `d1Alerts` to the state. To roll
+back to a script that predates it, restore the script; the older script ignores the field. The first successful scheduled poll logs
 `worker_alert_poll` with both queue IDs and the UTC window end. An empty state will alert on any
 failed cron events or dead-letter writes already present in the three-hour lookback. Use `staging`,
 a staging-specific state path, and the staging analytics credential file for a rehearsal. Keep
@@ -85,6 +121,11 @@ at the cron path under `production.lock`. Save the current state before revertin
 that predates `saleDeadLetterAt`. When reinstalling the update, copy that field from the saved
 state into the current state under the same lock so recent dead-letter alerts stay deduplicated.
 To disable the monitor, remove its cron entry and keep the saved state.
+
+For a D1 rows alert, open the database metrics from the alert link and filter to its UTC window. Compare
+the busiest five minutes with the hourly cron minute (07), queue consumers and Global sampling, and
+check `GET /v1/prices/status` and `GET /v1/ranks/status` for their reported rows written per day.
+A planned migration, backfill or restore pages once per metric. Acknowledge it in the release thread.
 
 For error and latency alerts, open the affected Worker’s Metrics and Observability views and
 filter to the UTC window in the alert. For backlog and lag, check the refresh queue’s consumer

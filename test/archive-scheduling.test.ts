@@ -119,13 +119,17 @@ it("bounds promotion of legacy-only archives and visits every store before copyi
   expect(first.every(({ archiveQueued }) => archiveQueued === 0)).toBe(true);
   expect(head.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(stores.length * days.length);
   expect(get.mock.calls.filter(([key]) => key.startsWith("history/"))).toHaveLength(8);
-  expect(put).toHaveBeenCalledTimes(8);
-  expect(head.mock.invocationCallOrder.at(-1)).toBeLessThan(put.mock.invocationCallOrder[0]);
+  // Slot markers (prices/slot/...) are separate puts; this test counts the archive marker copies.
+  const archivePuts = () => put.mock.calls.filter(([key]) => key.startsWith("history/"));
+  expect(archivePuts()).toHaveLength(8);
+  expect(head.mock.invocationCallOrder.at(-1)).toBeLessThan(
+    put.mock.invocationCallOrder[put.mock.calls.findIndex(([key]) => key.startsWith("history/"))],
+  );
 
   const second = await runScheduler(scheduledEnv, now + HOUR_MS);
   expect(second.every(({ archiveQueued }) => archiveQueued === 0)).toBe(true);
-  expect(put).toHaveBeenCalledTimes(16);
-  expect(new Set(put.mock.calls.map(([key]) => key)).size).toBe(16);
+  expect(archivePuts()).toHaveLength(16);
+  expect(new Set(archivePuts().map(([key]) => key)).size).toBe(16);
 });
 
 it("queues a later store and rejects with a sanitized diagnostic after a store fails", async () => {
