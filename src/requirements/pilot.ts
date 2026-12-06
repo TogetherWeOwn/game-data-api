@@ -1,3 +1,4 @@
+import { cyberpunkMacProfiles, cyberpunkMacSource } from "./cyberpunk-macos";
 import type { PublisherProfile, PublisherSource } from "./model";
 
 // Each document can be withdrawn independently by setting enabled to false.
@@ -20,6 +21,7 @@ export const publisherSources = {
     checked_at: "2026-12-05T01:08:18Z",
     enabled: true,
   },
+  cyberpunkMac: cyberpunkMacSource,
   civilizationLinux: {
     publisher: "Aspyr",
     url: "https://support.aspyr.com/hc/en-us/articles/360020549611-Civilization-V-Linux-FAQ",
@@ -458,7 +460,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
   ],
-  "1091500": [ // Cyberpunk 2077, Update 2.0 Windows profiles
+  "1091500": [ // Cyberpunk 2077, Update 2.0 Windows profiles and Ultimate Edition macOS profiles
     {
       source: "cyberpunk", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -517,6 +519,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 70, unit: "GB", medium: "NVMe" },
       target: { preset: "Ultra", resolution: "2160p", fps: 60, fps_kind: "expected" },
     },
+    ...cyberpunkMacProfiles,
   ],
   "1145360": [ // Hades, PC/Mac release
     {

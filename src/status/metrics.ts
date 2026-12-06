@@ -1,4 +1,5 @@
 import { newsPaidReadEnabled, newsWebhooksEnabled, statusEnabled, type WorkerEnv } from "../env";
+import { routeLatencyQuery } from "../metering";
 import { openApiDocument } from "../openapi";
 import type { Route } from "../routes";
 import { customerOperations } from "../site/docs";
@@ -76,6 +77,57 @@ interface Calculation {
   aggregates: Aggregate[];
 }
 
+/** Retries a throttled request twice within the deadline, honouring a short Retry-After. */
+async function withRetry(request: () => Promise<Response>, deadline: number) {
+  let response = await request();
+  for (let retry = 0; response.status === 429 && retry < 2; retry += 1) {
+    const seconds = Number(response.headers.get("Retry-After"));
+    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60 || Date.now() + seconds * 1000 >= deadline) break;
+    await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    response = await request();
+  }
+  return response;
+}
+
+const routeKey = (method: string, path: string) => `${method} ${path}`;
+const braces = (pattern: string) => pattern.replace(/:(\w+)/g, "{$1}");
+
+/**
+ * Response-time p95 per keyed route from the metering dataset. Workers wall time includes work
+ * deferred with waitUntil, and every keyed request defers the 10 s lease return, so it cannot
+ * report response time for those routes. Keys are `METHOD /path/{param}`.
+ */
+async function readRouteLatencies(config: { account: string; token: string; dataset: string }, timeframe: { from: number; to: number },
+  deadline: number, fetcher: typeof fetch) {
+  const sql = (time: number) => new Date(time).toISOString().slice(0, 19).replace("T", " ");
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.account)}/analytics_engine/sql`;
+  const response = await withRetry(() => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("Status refresh exceeded its time budget");
+    return fetcher(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${config.token}` },
+      body: routeLatencyQuery(config.dataset, sql(timeframe.from), sql(timeframe.to)),
+      signal: AbortSignal.timeout(Math.min(10_000, remaining)),
+    });
+  }, deadline);
+  if (!response.ok) throw new Error(`Status latency query returned HTTP ${response.status}`);
+  const body = await response.json<{ data?: { method?: unknown; route?: unknown; requests?: unknown; durationP95Ms?: unknown }[] }>();
+  if (!Array.isArray(body.data)) throw new Error("Status latency query failed");
+  const latencies = new Map<string, number>();
+  for (const row of body.data) {
+    const requests = Number(row.requests);
+    const p95 = Number(row.durationP95Ms);
+    const key = typeof row.method === "string" && typeof row.route === "string" ? routeKey(row.method, braces(row.route)) : "";
+    if (!key || !Number.isFinite(requests) || requests <= 0 || !Number.isFinite(p95) || p95 < 0 || latencies.has(key)) {
+      throw new Error("Invalid status latency aggregate");
+    }
+    latencies.set(key, p95);
+  }
+  return latencies;
+}
+
 async function query(config: { account: string; token: string }, timeframe: { from: number; to: number },
   filters: object[], latency: boolean, deadline: number, fetcher: typeof fetch, groupLimit?: number) {
   const calculations = [
@@ -95,14 +147,7 @@ async function query(config: { account: string; token: string }, timeframe: { fr
       signal: AbortSignal.timeout(Math.min(10_000, remaining)),
     });
   };
-  let response = await request();
-  for (let retry = 0; response.status === 429 && retry < 2; retry += 1) {
-    const seconds = Number(response.headers.get("Retry-After"));
-    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60 || Date.now() + seconds * 1000 >= deadline) break;
-    await response.body?.cancel();
-    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-    response = await request();
-  }
+  const response = await withRetry(request, deadline);
   if (!response.ok) throw new Error(`Status log query returned HTTP ${response.status}`);
   const body = await response.json<{ success: boolean; result?: { calculations?: Calculation[] } }>();
   const rows = body.result?.calculations;
@@ -122,7 +167,11 @@ async function query(config: { account: string; token: string }, timeframe: { fr
 export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: number, routes: Route[], fetcher = fetch) {
   const match = /^game_data_api_(staging|production)_metering$/.exec(env.METERING_DATASET);
   if (!match || !statusEnabled(env) || !env.CF_ACCOUNT_ID || !env.CF_STATUS_LOGS_TOKEN) return;
-  const config = { account: env.CF_ACCOUNT_ID, token: env.CF_STATUS_LOGS_TOKEN };
+  // Without the analytics token, keyed routes report no latency rather than the wall time of their deferred work.
+  const config = {
+    account: env.CF_ACCOUNT_ID, token: env.CF_STATUS_LOGS_TOKEN,
+    analytics: env.CF_ANALYTICS_TOKEN ? { account: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET } : undefined,
+  };
   const end = scheduledTime - 5 * 60_000; // Let the most recent logs arrive.
   const previous = await env.DATA.head(KEY);
   if (Number(previous?.customMetadata?.end ?? 0) >= end) return;
@@ -141,7 +190,11 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     filter(OUTCOME, "neq", "responseStreamDisconnected"),
   ];
   const operations = statusOperations(env);
-  const successes: { count: number; latency: Aggregate }[] = [];
+  const successes: { count: number; latency?: Aggregate }[] = [];
+  // Keyed routes defer the lease return, so their latency comes from the metering dataset.
+  const keyedRoutes = new Set(routes.flatMap((route) => route.auth === "key" ? [routeKey(route.method, braces(route.pattern))] : []));
+  const metered = (operation: { method: string; path: string }) => keyedRoutes.has(routeKey(operation.method, operation.path));
+  let routeLatencies = new Map<string, number>();
   const failures: number[] = [];
   const queries: (() => Promise<void>)[] = [];
   const fixedRoutes = new Map<string, { path: string; index: number }[]>();
@@ -149,9 +202,10 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     query(config, timeframe, [...base, ...filters], latency, deadline, fetcher, groupLimit);
   for (const [index, operation] of operations.entries()) {
     const filters = routeFilters(operation, routes);
+    const latencyFromLogs = !metered(operation);
     queries.push(async () => {
-      const [[ok], [latency]] = await read([...filters, ...successful], true);
-      successes[index] = { count: ok.value, latency };
+      const [[ok], latency] = await read([...filters, ...successful], latencyFromLogs);
+      successes[index] = { count: ok.value, latency: latency?.[0] };
     });
     // Keep variable paths, exclusions and paths with set delimiters on individual queries.
     if (operation.path.includes("{") || operation.path.includes(",") || filters.length > 2) {
@@ -182,6 +236,11 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
       for (const { index } of group) failures[index] ??= 0;
     });
   }
+  if (config.analytics && operations.some(metered)) {
+    queries.push(async () => {
+      routeLatencies = await readRouteLatencies(config.analytics!, timeframe, deadline, fetcher);
+    });
+  }
   let next = 0;
   let failed = false;
   // Refill each slot independently. A query keeps its slot through Retry-After.
@@ -201,7 +260,8 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     return {
       ...operation,
       uptime_pct: requests > 0 ? 100 * count / requests : null,
-      p95_latency_ms: latency.count > 0 ? latency.value : null,
+      p95_latency_ms: metered(operation) ? routeLatencies.get(routeKey(operation.method, operation.path)) ?? null
+        : latency && latency.count > 0 ? latency.value : null,
     };
   });
   const payload = JSON.stringify({ start, end, endpoints } satisfies Snapshot);

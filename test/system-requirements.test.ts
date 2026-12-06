@@ -52,7 +52,7 @@ it("returns only attributed facts for the exact bounded research cohort", async 
     expect(data.profiles).toHaveLength(pilot[app].filter(({ source }) => publisherSources[source].enabled).length);
     for (const profile of data.profiles) {
       expect(Object.keys(profile).every((key) =>
-        /^(tier|os|cpu|gpu|gpu_vram|ram|storage|game_version|also_applies_to|target)$/.test(key))).toBe(true);
+        /^(tier|edition|product|os|cpu|gpu|gpu_vram|ram|storage|game_version|also_applies_to|target)$/.test(key))).toBe(true);
       for (const entry of Object.values(profile).flat()) {
         expect(Object.keys(entry).sort()).toEqual(["source", "value"]);
         expect(Object.keys(entry.source).sort()).toEqual(["checked_at", "publisher", "url"]);
@@ -79,7 +79,8 @@ it.each(["553850", "1091500"])("appends exactly the reviewed Windows tiers for %
   const response = await call(pathFor(app), { key: starter });
   expect(response.status).toBe(200);
   const { data } = await response.json<{ data: { profiles: ReturnType<typeof publishProfiles> } }>();
-  const [minimum, recommended, ...advanced] = data.profiles;
+  const [minimum, recommended, ...rest] = data.profiles;
+  const advanced = rest.filter((profile) => profile.os?.[0].value.family !== "macOS");
   expect([minimum.tier.value, recommended.tier.value]).toEqual(["minimum", "recommended"]);
 
   const expected = windowsTiers.filter(({ steam_app_id }) => steam_app_id === app).map(({ source, scope, facts }) => {
@@ -99,6 +100,8 @@ it.each([
   ["helldivers", "553850", "1091500"],
   ["cyberpunk", "1091500", "553850"],
 ] as const)("withdraws baseline and advanced tiers together for %s", async (document, app, otherApp) => {
+  const macProfiles = (await (await call(pathFor(app), { key: starter })).json<{ data: { profiles: { os?: { value: { family: string } }[] }[] } }>())
+    .data.profiles.filter(({ os }) => os?.[0].value.family === "macOS");
   const otherPath = pathFor(otherApp);
   const before = await (await call(otherPath, { key: starter })).json();
   const source: PublisherSource = publisherSources[document];
@@ -106,7 +109,7 @@ it.each([
   try {
     const withdrawn = await call(pathFor(app), { key: starter });
     expect(withdrawn.status).toBe(200);
-    expect(await withdrawn.json()).toEqual({ data: { steam_app_id: app, profiles: [] } });
+    expect(await withdrawn.json()).toEqual({ data: { steam_app_id: app, profiles: macProfiles } });
     expect(await (await call(otherPath, { key: starter })).json()).toEqual(before);
   } finally {
     source.enabled = true;

@@ -487,6 +487,9 @@ describe("public site pages", () => {
     expect(privacy).toContain("Kept up to 3 months.");
     expect(privacy).toContain("we send Stripe your email address and account ID");
     expect(privacy).toContain("Usage counters");
+    expect(privacy).toContain("the developer listing channel you signed up from (only when you came through a tagged link)");
+    expect(privacy).toContain("anonymous daily counts of signup attempts, in total and for each listing channel");
+    expect(privacy).toContain("the link record also holds that channel and is deleted with it at the same cleanup");
   });
 });
 

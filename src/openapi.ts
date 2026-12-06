@@ -22,6 +22,7 @@ import { POSTMAN_QUICKSTART_PATH } from "./site/postman";
 import { STEAM_WATCHLIST_PATH } from "./site/steam-watchlist";
 import { PRICE_ALERT_RECEIVER_PATH } from "./site/price-alert-example";
 import { PRICE_EXPORT_SAMPLE_PATH } from "./site/price-export-sample";
+import { COMPANY, CONTACT_EMAIL } from "./site/html";
 import { SDK_REVISION, SDK_TARBALL } from "./site/sdk";
 
 /** OpenAPI 3.1 description of the routes the Worker serves. */
@@ -341,6 +342,8 @@ export function openApiDocument(publicStatus = true, newsPaidRead = false, newsW
     info: {
       title: "Game Data API",
       version,
+      termsOfService: "/terms",
+      contact: { name: COMPANY, email: CONTACT_EMAIL, url: "/contact" },
       description:
         "Official-store prices, price history, game catalog mappings and rankings from TWO Gaming LLC. " +
         "Authenticate with `Authorization: Bearer gda_<env>_...`. Authenticated requests normally count against the key's per-minute rate limit and the account's monthly quota. " +
