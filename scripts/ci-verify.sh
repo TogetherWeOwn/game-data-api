@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # CI only: check that a deployed Worker serves this commit, then smoke-test its gateway.
 #
-# Usage: scripts/ci-verify.sh <base URL without trailing slash>
+# Usage: scripts/ci-verify.sh [health] <base URL without trailing slash>
+# `health` stops after the /v1/health check (commit, version, D1) for a rollback, which serves an
+# older commit: GITHUB_SHA is the commit that must be live and EXPECTED_VERSION its package version.
 set -euo pipefail
 
-base_url="${1:?Usage: scripts/ci-verify.sh <base URL>}"
+mode=full
+if [[ "${1:-}" == health ]]; then mode=health; shift; fi
+base_url="${1:?Usage: scripts/ci-verify.sh [health] <base URL>}"
 base_url="${base_url%/}"
 : "${GITHUB_SHA:?GITHUB_SHA is not set}"
-version="$(node -p "require('./package.json').version")"
+if [[ "$mode" == health ]]; then
+  version="${EXPECTED_VERSION:?EXPECTED_VERSION is required with health}"
+else
+  version="$(node -p "require('./package.json').version")"
+fi
 body="$(mktemp "${RUNNER_TEMP:-/tmp}/game-data-api-verify.XXXXXX.json")"
 headers="$body.headers"
 trap 'rm -f -- "$body" "$headers"' EXIT
@@ -58,6 +66,10 @@ if [[ "$healthy" != true ]]; then
   exit 1
 fi
 require_request_id /v1/health
+if [[ "$mode" == health ]]; then
+  echo "Health check passed: $base_url serves $GITHUB_SHA"
+  exit 0
+fi
 
 status="$(get /v1/openapi.json)"
 if [[ "$status" != 200 ]] || ! jq -e '.openapi == "3.1.0" and (.paths | has("/v1/usage"))' "$body" > /dev/null; then

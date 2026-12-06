@@ -192,3 +192,6 @@ require_current_main
 npx --no-install wrangler d1 migrations apply DB --env "$env_name" --remote
 require_current_main
 npx --no-install wrangler deploy --env "$env_name" --var "BUILD_COMMIT:$GITHUB_SHA" --secrets-file "$secrets_file" --var "DEPLOY_ID:$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --var "BILLING:$billing" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" --var "PUBLIC_STATUS:$public_status" --var "SDK_RELEASE:$sdk_revision" --var "STRIPE_PORTAL_CONFIGURATION:${STRIPE_PORTAL_CONFIGURATION:-}" --var "STRIPE_UPGRADE_CONFIGURATION:${STRIPE_UPGRADE_CONFIGURATION:-}" --var "BATTLENET_INGEST:$battlenet_ingest" --var "INGEST_STORES:$ingest_stores" --var "ESHOP_PRICE_INGEST:$eshop_price_ingest" --var "SALE_CALENDAR:${SALE_CALENDAR:-on}" --var "STEAM_NEWS:${STEAM_NEWS:-off}" --var "GOG_US_HOT_PILOT_DAY:${GOG_US_HOT_PILOT_DAY:-off}" --var "EA_SUBSCRIPTION_WRITE_PILOT:${EA_SUBSCRIPTION_WRITE_PILOT:-off}" --var "NEWS_PAID_READ:${NEWS_PAID_READ:-off}" --var "NEWS_WEBHOOKS:${NEWS_WEBHOOKS:-off}" --var "PUBLISHER_NEWS:${PUBLISHER_NEWS:-off}"
+
+# Job summary: the live and previous Worker versions with their BUILD_COMMITs, for .github/workflows/rollback.yml. Never fails the deploy.
+node scripts/ci-rollback.mjs record "$env_name" || echo "::warning::Could not record the rollback target in the job summary"

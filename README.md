@@ -102,6 +102,8 @@ CI checks types, lint, Worker tests and a clean D1 migration on pull requests an
 
 The same run's `production` job then waits for approval in the GitHub `production` environment (required reviewer, `main` only). It runs only when that run deployed the same commit to staging, and it refuses to deploy if `main` has moved since. Approve it only after the release gate in AGENTS.md is recorded for that commit; reject superseded pending runs. It applies production D1 migrations, deploys, and runs the same health and smoke checks against production.
 
+To put an environment back on its previous Worker version without a forward revert, run the manual **Rollback** workflow on `main` ([docs/fast-rollback.md](docs/fast-rollback.md)).
+
 CI packs and checks the TypeScript SDK on Node.js 24. Staging and production use the same verified CI artifact. Each deploy uploads the tarball, its customer OpenAPI snapshot and `SHA256SUMS` to that environment's R2 bucket before linking them from `/docs#typescript-client`. The URLs include the SHA-256 of `SHA256SUMS`, so later deploys preserve older install URLs. Give each deploy token R2 object write access scoped to that environment's bucket. Keep the `sdk/` prefix outside any R2 expiry policy. The post-deploy check downloads the linked files, verifies their checksums, and installs the tarball in a fresh project.
 
 **Winter Sale release proof.** Run the [bounded smoke with existing Free and Starter keys](docs/winter-sale-smoke.md) before the December 17 opening and again once the sale starts.
