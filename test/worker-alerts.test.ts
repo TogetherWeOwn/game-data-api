@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error plain ESM ops monitor
-import { evaluate, evaluationEnd, readMetrics, runCheck } from "../scripts/check-worker-alerts.mjs";
+import { evaluate, evaluationEnd, readGateDenials, readMetrics, runCheck } from "../scripts/check-worker-alerts.mjs";
 
 const end = Date.parse("2026-12-04T15:15:00Z");
 const poll = 5 * 60_000;
@@ -82,6 +82,51 @@ describe("Worker alerts", () => {
     expect(alertDetails[0]).toContain("2026-12-04T15:00:00.000Z to 2026-12-04T15:15:00.000Z");
     expect(alertDetails[2]).toContain("2026-12-04T15:00:00.000Z to 2026-12-04T15:15:00.000Z");
     expect(alertDetails[4]).toContain("UTC event time 2026-12-04T15:07:00.000Z");
+  });
+
+  it("alerts on key-lookup gate denials only at 20 or more and at least 1% of HTTP invocations", () => {
+    const withDenials = (gateDenials: number, requests = 250) => ({ ...healthy, requests, errors: 0, gateDenials });
+    const titles = (state: { pending: { title: string }[] }) => state.pending.map(({ title }) => title);
+    expect(titles(evaluate(empty, "production", end, withDenials(19)))).toEqual([]);
+    expect(titles(evaluate(empty, "production", end, withDenials(20, 2001)))).toEqual([]);
+    const opened = evaluate(empty, "production", end, withDenials(20, 2000));
+    expect(titles(opened)).toEqual(["Game Data API production — key-lookup gate denials"]);
+    expect(opened.pending[0].detail).toContain("Threshold 20 denials and 1% of HTTP invocations.");
+    expect(opened.pending[0].detail).toContain("20 requests with unrecognised API keys");
+    expect(opened.pending[0].detail).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+    // One alert per incident: a still-breached poll is quiet, a quiet poll rearms.
+    const sent = { ...opened, pending: [] };
+    expect(evaluate(sent, "production", end + poll, withDenials(50, 2000)).pending).toEqual([]);
+    const rearmed = evaluate(sent, "production", end + poll, withDenials(0, 2000));
+    expect(titles(evaluate(rearmed, "production", end + 2 * poll, withDenials(30, 2000)))).toHaveLength(1);
+    // No reading (no token, failed read) neither alerts nor rearms.
+    expect(evaluate(sent, "production", end + poll, healthy).active["auth-gate"]).toBe(true);
+    expect(titles(evaluate(empty, "production", end, healthy))).toEqual([]);
+  });
+
+  it("sums logged denials for the window in one Workers Logs request", async () => {
+    const calc = (value: number) => ({ success: true, errors: [], result: { calculations: [{ calculation: "sum", aggregates: [{ value }] }] } });
+    const request = vi.fn()
+      .mockResolvedValueOnce(Response.json(calc(37)))
+      .mockResolvedValueOnce(new Response("{}", { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ success: true, errors: [], result: { calculations: [] } }));
+    await expect(readGateDenials("production", end, "token", request)).resolves.toBe(37);
+    const [url, init] = request.mock.calls[0];
+    expect(url).toContain("/workers/observability/telemetry/query");
+    expect(init.headers.authorization).toBe("Bearer token");
+    expect(JSON.parse(init.body)).toMatchObject({
+      view: "calculations", timeframe: { from: end - 15 * 60_000, to: end },
+      parameters: {
+        filters: [
+          { key: "$metadata.service", value: "game-data-api-production" },
+          { key: "event", value: "auth_gate_denied" },
+        ],
+        calculations: [{ operator: "sum", key: "denials" }],
+      },
+    });
+    await expect(readGateDenials("production", end, "token", request)).rejects.toThrow("HTTP 403");
+    await expect(readGateDenials("production", end, "token", request)).rejects.toThrow("Invalid Workers Logs result");
+    await expect(readGateDenials("production", end, undefined, request)).rejects.toThrow("configuration");
   });
 
   it("alerts once after three failed reads and rearms when metrics return", () => {
