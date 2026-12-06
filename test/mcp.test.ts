@@ -85,7 +85,7 @@ it("lists and calls every tool through a Streamable HTTP client, sharing REST qu
     expect(quota.remaining).toBe(0);
     expect(metered.slice(0, -1)).toHaveLength(9);
     expect(metered.slice(0, -1).every(({ blobs, doubles }) => blobs?.[2] === "/mcp" && doubles?.[3] === 1)).toBe(true);
-    expect(metered.at(-1)).toMatchObject({ blobs: expect.arrayContaining(["/mcp", "quota_exceeded"]), doubles: [1, 429, expect.any(Number), 0] });
+    expect(metered.at(-1)).toMatchObject({ blobs: expect.arrayContaining(["/mcp", "quota_exceeded"]), doubles: [1, 429, expect.any(Number), 0, expect.any(Number)] });
   } finally {
     await client.close();
   }
@@ -171,7 +171,7 @@ it.each([
   if (typeof error === "string") expect(result.errors.at(-1)).toContain(error);
   else {
     expect(result.errors.at(-1)).toMatch(error);
-    expect(result.metered.at(-1)?.doubles).toEqual([1, 429, expect.any(Number), 0]);
+    expect(result.metered.at(-1)?.doubles).toEqual([1, 429, expect.any(Number), 0, expect.any(Number)]);
   }
 });
 

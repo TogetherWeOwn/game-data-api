@@ -58,7 +58,9 @@ def main(key, url):
         return api("/v1/admin/accounts", admin, status=201, body={"name": f"Requirements proof {plan}", "plan": plan})["key"]["secret"]
 
     def used(token):
-        return api("/v1/usage", token)["quota"]["used"]
+        # A lease stays in `reserved` until it is returned, so only the sum is exact right after a request.
+        quota = api("/v1/usage", token)["quota"]
+        return quota["used"] + quota["reserved"]
 
     require(api(PATH, status=401)["error"]["code"] == "missing_api_key", "Expected an API key challenge")
     free = issue("free")

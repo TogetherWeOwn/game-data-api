@@ -3,6 +3,9 @@ const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 const EVENT_LIMIT = 100;
 const CRON_MINUTE_MS = 7 * 60_000;
+// Fixed vocabulary of src/cron-error.ts. A row from a build before it has no class.
+const ERROR_CLASSES = ["d1_busy", "d1_error", "r2", "subrequests", "timeout", "other"];
+const UNCLASSIFIED = "unclassified";
 
 class CronTimingError extends Error {}
 
@@ -98,15 +101,20 @@ async function main() {
       throw new CronTimingError("Invalid cron summary");
     }
     const seen = new Set();
-    for (const { name, outcome, wall_ms, d1_rows_read, r2_heads, r2_puts } of source.jobs) {
+    for (const { name, outcome, error_class, wall_ms, d1_rows_read, r2_heads, r2_puts } of source.jobs) {
       if (typeof name !== "string" || seen.has(name) || !["fulfilled", "rejected"].includes(outcome) ||
-          !duration(wall_ms) || wall_ms > source.wall_ms) {
+          !duration(wall_ms) || wall_ms > source.wall_ms ||
+          (error_class !== undefined && (outcome !== "rejected" || !ERROR_CLASSES.includes(error_class)))) {
         throw new CronTimingError("Invalid cron job timing");
       }
       seen.add(name);
-      const job = jobs.get(name) ?? { walls: [], rejected: 0 };
+      const job = jobs.get(name) ?? { walls: [], rejected: 0, rejected_by_class: {} };
       job.walls.push(wall_ms);
-      if (outcome === "rejected") job.rejected++;
+      if (outcome === "rejected") {
+        job.rejected++;
+        const errorClass = error_class ?? UNCLASSIFIED;
+        job.rejected_by_class[errorClass] = (job.rejected_by_class[errorClass] ?? 0) + 1;
+      }
       jobs.set(name, job);
       if (name === "mapping_status" && d1_rows_read !== undefined) {
         if (outcome !== "fulfilled" || ![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
@@ -127,6 +135,7 @@ async function main() {
     name,
     wall_ms: stats(job.walls),
     rejected: job.rejected,
+    rejected_by_class: Object.fromEntries(Object.entries(job.rejected_by_class).sort(([a], [b]) => a.localeCompare(b))),
   })).sort((a, b) => b.wall_ms.p95 - a.wall_ms.p95 || a.name.localeCompare(b.name));
   const [invocation] = invocations;
   const requests = invocation?.sum?.requests ?? 0;

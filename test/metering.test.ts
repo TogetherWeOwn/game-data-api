@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyticsConfigured, readUsage, usageQuery } from "../src/metering";
+import { analyticsConfigured, readUsage, routeLatencyQuery, usageQuery } from "../src/metering";
 
 const accountId = "acct_aaaaaaaaaaaaaaaa";
 
@@ -12,6 +12,17 @@ describe("Analytics Engine readback", () => {
     expect(() => usageQuery("bad; DROP", accountId, "2026-12-01 00:00:00")).toThrow();
     expect(() => usageQuery("ds", "acct_' OR 1=1 --", "2026-12-01 00:00:00")).toThrow();
     expect(() => usageQuery("ds", accountId, "2026-12-01'")).toThrow();
+  });
+
+  it("builds a validated route latency query over successful, measured requests", () => {
+    const sql = routeLatencyQuery("game_data_api_production_metering", "2026-12-04 20:02:00", "2026-12-05 20:02:00");
+    expect(sql).toContain("FROM game_data_api_production_metering");
+    expect(sql).toContain("quantileExactWeighted(0.95)(double5, _sample_interval)");
+    expect(sql).toContain("blob4 = 'ok' AND double5 > 0");
+    expect(sql).toContain("timestamp >= toDateTime('2026-12-04 20:02:00') AND timestamp < toDateTime('2026-12-05 20:02:00')");
+    expect(() => routeLatencyQuery("bad; DROP", "2026-12-04 20:02:00", "2026-12-05 20:02:00")).toThrow();
+    expect(() => routeLatencyQuery("ds", "2026-12-04'", "2026-12-05 20:02:00")).toThrow();
+    expect(() => routeLatencyQuery("ds", "2026-12-04 20:02:00", "x")).toThrow();
   });
 
   it("posts the query with the token and parses rows", async () => {
