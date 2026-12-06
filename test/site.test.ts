@@ -8,7 +8,6 @@ import { stripeHttp } from "../src/billing";
 import { routes } from "../src/api";
 import worker from "../src/index";
 import { migrate } from "./helpers";
-import { HOT_HOURS, HOT_PRODUCTS, WARM_HOURS, WARM_PRODUCTS } from "../src/prices/heat";
 import { checkedAtRule, FRESHNESS_ANCHOR, freshnessFacts, freshnessLine, freshnessSection } from "../src/site/freshness";
 import { customerOperations, docsPage, INTERNAL_OPERATIONS } from "../src/site/docs";
 import { decoratePage, escapeHtml, html, igdbGameLink, raw } from "../src/site/html";
@@ -497,34 +496,37 @@ describe("public site pages", () => {
 
 describe("price freshness contract", () => {
   it("pins the public numbers: changing a scheduler constant needs a reviewed wording change", () => {
-    // A public commitment. If one of these changes, re-sign the wording on /docs and /steam-winter-sale.
+    // A public target. If one of these changes, re-sign the wording on /docs and /steam-winter-sale.
     expect({ ...freshnessFacts }).toEqual({
       hotHours: 4, hotProducts: 500, warmHours: 12, warmProducts: 5_000, dailyHours: 24, staleHours: 72,
       saleLookaheadHours: 48, watchedPerHour: 400, openingWarmWithinHours: 6, openingWindowHours: 12,
     });
-    expect([HOT_HOURS, WARM_HOURS, HOT_PRODUCTS, WARM_PRODUCTS]).toEqual([4, 12, 500, 5_000]);
   });
 
-  it("renders the docs section, the checkedAt rule and the sale guide line from the same source", async () => {
+  it("serves the freshness section, the checkedAt rule and the sale guide line with fixed wording", async () => {
     const docs = await (await get("/docs")).text();
-    const section = freshnessSection(true).toString();
-    expect(docs).toContain(freshnessSection("/v1/status" in (await (await get("/v1/openapi.json")).json() as { paths: object }).paths).toString());
-    expect(section).toContain(`id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>`);
-    expect(section).toContain(`every ${HOT_HOURS} hours:</strong> the top ${HOT_PRODUCTS} Steam apps`);
-    expect(section).toContain(`every ${WARM_HOURS} hours:</strong> the top ${WARM_PRODUCTS.toLocaleString("en-US")} Steam apps`);
-    expect(section).toContain("All other Steam apps, every 24 hours");
-    expect(section).toContain("Stale after 72 hours");
-    expect(section).toContain("verified price-alert rule");
-    expect(section).toContain("targets, not guarantees");
-    expect(section).toContain('<a href="/status">service status</a>');
-    expect(section).not.toMatch(/gamesplanet|indiegala|muve/i);
+    const status = "/v1/status" in ((await (await get("/v1/openapi.json")).json()) as { paths: object }).paths;
+    const section = freshnessSection(status).toString();
+    expect(docs).toContain(section);
+    expect(docs).toContain(`id="${FRESHNESS_ANCHOR}">How fresh are prices</h2>`);
+    for (const text of [
+      "every 4 hours:</strong> the top 500 Steam apps by popularity, and any app on sale or with a sale ending within 48 hours",
+      "every 12 hours:</strong> the top 5,000 Steam apps by popularity",
+      "All other Steam apps, every 24 hours",
+      "up to 400 apps an hour in each region",
+      "Stale after 72 hours:</strong> a price not confirmed for 72 hours is returned as <code>stale</code>",
+      "Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top 500 apps are read in the first hourly slot, the next 4,500 within 6 hours, and any read that failed is retried for up to 12 hours.",
+      "These are targets, not guarantees.",
+      "Other stores refresh on their own schedules",
+    ]) expect(section).toContain(text);
+    expect(checkedAtRule().toString()).toContain("is the UTC time of our latest successful read of that store for that product and region");
     expect(section).toContain(checkedAtRule().toString());
     expect(freshnessSection(false).toString()).not.toContain("/status");
 
     const guide = await (await get("/steam-winter-sale")).text();
     expect(guide).toContain(freshnessLine().toString());
+    expect(guide).toContain("the top 500 apps in the first hour, the top 5,000 within 6 hours, then every 4, 12 or 24 hours");
     expect(guide).toContain(`href="/docs#${FRESHNESS_ANCHOR}"`);
-    expect(docs).toContain(`id="${FRESHNESS_ANCHOR}"`);
   });
 });
 

@@ -2,6 +2,7 @@ import { HOUR_MS, STALE_AFTER_MS } from "../prices/engine";
 import {
   HOT_HOURS,
   HOT_PRODUCTS,
+  OPENING_WARM_FIRST_SLOT,
   OPENING_WARM_SLOTS,
   SALE_LOOKAHEAD_MS,
   STEAM_DAILY_HOURS,
@@ -29,8 +30,8 @@ export const freshnessFacts = {
   staleHours: STALE_AFTER_MS / HOUR_MS,
   saleLookaheadHours: SALE_LOOKAHEAD_MS / HOUR_MS,
   watchedPerHour: WATCHED_PER_HOUR,
-  // Warm opening slots run in the hours after the first, so the last one ends this many hours after the start.
-  openingWarmWithinHours: OPENING_WARM_SLOTS + 1,
+  // The last warm opening slot starts at hour FIRST + SLOTS - 1 and ends one hour later.
+  openingWarmWithinHours: OPENING_WARM_FIRST_SLOT + OPENING_WARM_SLOTS,
   openingWindowHours: OPENING_WINDOW_MS / HOUR_MS,
 } as const;
 
@@ -54,8 +55,8 @@ export function freshnessSection(statusPage: boolean): SafeHtml {
     <li><strong>Price-alert rules, every ${f.hotHours} hours:</strong> an app with a verified price-alert rule is read on the HOT cadence, for up to ${number(f.watchedPerHour)} apps an hour in each region, newest rules first. The rest keep their normal cadence.</li>
     <li><strong>Stale after ${f.staleHours} hours:</strong> a price not confirmed for ${f.staleHours} hours is returned as <code>stale</code> with <code>price: null</code>.</li>
   </ul>
-  <h3 id="steam-sale-opening">When the Steam Winter Sale opens</h3>
-  <p>We start these targets from the Steamworks start time once we confirm it. The top ${number(f.hotProducts)} apps are read in the first hourly slot, the next ${number(f.warmProducts - f.hotProducts)} within ${f.openingWarmWithinHours} hours, and any read that failed is retried for up to ${f.openingWindowHours} hours. After that the cadence above applies. Read <code>checkedAt</code> to see whether a given price has been confirmed since the start.</p>
+  <h3 id="steam-sale-opening">When a store-wide Steam sale opens</h3>
+  <p>Targets, not guarantees: we start from the Steamworks start time once we confirm it. The top ${number(f.hotProducts)} apps are read in the first hourly slot, the next ${number(f.warmProducts - f.hotProducts)} within ${f.openingWarmWithinHours} hours, and any read that failed is retried for up to ${f.openingWindowHours} hours. After that the cadence above applies. Read <code>checkedAt</code> to see whether a given price has been confirmed since the start.</p>
   <h3 id="other-store-refresh">Other stores</h3>
   <p>Other stores refresh on their own schedules, not on the Steam cadence above. Read <code>checkedAt</code> on each offer${statusPage && html` and see <a href="/status">service status</a> for the current state`}.</p>`;
 }

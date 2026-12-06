@@ -68,6 +68,8 @@ export function steamCheckKeys(productId: string): string[] {
 // Sale opening reads (src/prices/opening.ts) use their own range after the HOT/WARM extras and the
 // example opening check (STEAM_OPENING_BUCKET). HOT apps go in the first slot after a confirmed
 // store-wide start, WARM apps in one of the next five. A second hash keeps shards even.
+/** Warm opening slots start this many hours after the start (hour 0 is the HOT slot). */
+export const OPENING_WARM_FIRST_SLOT = 1;
 export const OPENING_WARM_SLOTS = 5;
 export const OPENING_HOT_SHARDS = 8;
 export const OPENING_WARM_SHARDS = 12;

@@ -2,6 +2,7 @@ import { RANK_FRESH_MS } from "../global/sampler";
 import { bucketCheckKey, HOUR_MS } from "./engine";
 import {
   HOT_PRODUCTS,
+  OPENING_WARM_FIRST_SLOT,
   OPENING_BUCKETS,
   OPENING_FIRST_BUCKET,
   OPENING_HOT_SHARDS,
@@ -77,7 +78,7 @@ export async function dueSteamOpeningMessages(
   for (const id of productIds) {
     const rank = popularity.get(id) ?? Infinity;
     const bucket = rank <= HOT_PRODUCTS ? openingHotBucket(id)
-      : rank <= WARM_PRODUCTS && slot >= 1 + openingWarmSlot(id) ? openingWarmBucket(id)
+      : rank <= WARM_PRODUCTS && slot >= OPENING_WARM_FIRST_SLOT + openingWarmSlot(id) ? openingWarmBucket(id)
       : null;
     if (bucket === null) continue;
     const group = buckets.get(bucket) ?? [];
