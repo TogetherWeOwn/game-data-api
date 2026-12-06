@@ -94,7 +94,9 @@ function spyLogs() {
     vi.spyOn(console, level).mockImplementation((entry: unknown) => { calls.push(entry); });
   }
   return { events: (event: string) => calls.filter((entry) => (entry as { event?: string })?.event === event) as Record<string, unknown>[],
-    all: () => JSON.stringify(calls) };
+    // An Error stringifies to {}, so its message and cause are spelled out to make a leak visible.
+    all: () => JSON.stringify(calls, (_key, value: unknown) =>
+      value instanceof Error ? { name: value.name, message: value.message, cause: value.cause } : value) };
 }
 
 async function expectedSlot(store: "steam" | "xbox", at: number): Promise<PriceRefreshMessage[]> {
@@ -153,7 +155,7 @@ it("queues nothing extra while every hour left its marker", async () => {
   expect(logs.events("price_slot_catchup").filter((entry) => entry.result !== "no_markers")).toEqual([]);
 });
 
-it("does not replay while the store backs off, and makes up the hour once it recovers", async () => {
+it("does not replay an hour skipped on purpose while the store backed off", async () => {
   const logs = spyLogs();
   const run = harness({ failStoreHealth: (now) => now === H });
   await run.tick(-1);
@@ -165,11 +167,14 @@ it("does not replay while the store backs off, and makes up the hour once it rec
   expect(run.refreshes("steam", H + HOUR_MS)).toEqual([]);
   expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result === "queued")).toEqual([]);
 
+  // The back-off tick still left its marker: the recovery tick adds no second hour on top of its own.
+  expect(await env.DATA.head(slotMarkerKey("steam", hourOf(H) + 1))).not.toBeNull();
   await env.DB.prepare("DELETE FROM store_health").run();
   await run.tick(2);
-  // One missed hour per tick: the hour before this one, not the older one.
-  expect(run.refreshes("steam", H + HOUR_MS)).toHaveLength((await expectedSlot("steam", H + HOUR_MS)).length);
+  expect(run.refreshes("steam", H + 2 * HOUR_MS)).toHaveLength((await expectedSlot("steam", H + 2 * HOUR_MS)).length);
+  expect(run.refreshes("steam", H + HOUR_MS)).toEqual([]);
   expect(run.refreshes("steam", H)).toEqual([]);
+  expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result === "queued")).toEqual([]);
 });
 
 it("does not replay while the canary gate is closed", async () => {

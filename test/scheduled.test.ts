@@ -224,6 +224,9 @@ it("classifies every rejected hourly job, including a failed store schedule, and
   // The prices job aggregates the store failures; its class is that of the first one (the busy D1).
   expect(rejected).toEqual([["prices", "d1_busy"], ["signup_prune", "r2"]]);
   expect(calls.some((entry) => (entry as { event?: string })?.event === "price_schedule_failed")).toBe(true);
-  expect(JSON.stringify(calls)).not.toContain("ZZ-CANARY");
-  expect(JSON.stringify(calls)).not.toContain("secret");
+  // An Error stringifies to {}: spell out its message and cause so a logged one cannot hide.
+  const logged = JSON.stringify(calls, (_key, value: unknown) =>
+    value instanceof Error ? { name: value.name, message: value.message, cause: value.cause } : value);
+  expect(logged).not.toContain("ZZ-CANARY");
+  expect(logged).not.toContain("secret");
 });

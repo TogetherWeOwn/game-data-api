@@ -225,8 +225,10 @@ export function slotMarkerKey(store: string, hour: number): string {
 }
 
 /**
- * Records that the refresh messages of the hour containing `now` were sent. The R2 PUT is the only
- * cost, once per batch store per hour; a failed write only means the next tick replays this hour.
+ * Records that the tick of the hour containing `now` finished its send: either it queued the refresh
+ * messages, or it skipped them on purpose (backing off, canary gate closed), which must not be made up
+ * once the store recovers. The R2 PUT is the only cost, once per batch store per hour; a failed write
+ * only means the next tick replays this hour.
  * Markers older than the one the next tick reads are deleted (free), so they never pile up.
  */
 async function markSlot(env: WorkerEnv, store: string, now: number, queued: number, prune: boolean): Promise<void> {
@@ -273,14 +275,25 @@ async function catchUpPreviousSlot(
     }
     const regions = adapter.regions.map((region) => region.code);
     const due = dueBucketMessages(manifest, regions, at);
-    if (store === "steam") due.push(...(await dueSteamHeatMessages(env.DB, manifest.productIds, regions, at)).messages);
+    if (store === "steam") {
+      // Like the live path, a heat-read failure still leaves the daily buckets to be made up.
+      try {
+        due.push(...(await dueSteamHeatMessages(env.DB, manifest.productIds, regions, at)).messages);
+      } catch (error) {
+        console.error({ ...log, result: "heat_failed", error: scheduleError(error) });
+      }
+    }
     const { sends, dropped } = planSlotCatchUp(due, alreadyQueued);
     for (const batch of queueBatches(sends)) {
       await env.REFRESH_QUEUE.sendBatch(batch.map(({ body, delaySeconds }) => ({ body, contentType: "json", delaySeconds })));
     }
-    // Written once everything was sent, so the next tick never replays this hour a second time.
+    // Written once everything was sent. The next tick reads the marker of the current hour, so this one
+    // only stops a repeated invocation of the same tick from queueing the hour again.
     await markSlot(env, store, at, sends.length, false);
-    console.log({ ...log, result: "queued", queued: sends.length, dropped, spreadSeconds: CATCHUP_SPREAD_SECONDS });
+    console.log({
+      ...log, result: sends.length === 0 && dropped > 0 ? "dropped" : "queued",
+      queued: sends.length, dropped, spreadSeconds: CATCHUP_SPREAD_SECONDS,
+    });
   } catch (error) {
     console.error({ ...log, result: "failed", error: scheduleError(error) });
   }
@@ -328,11 +341,14 @@ async function scheduleStore(
   // Listing stores have no top list: their sweeps cover the whole catalog.
   const manifest = adapter.mode === "batch" ? await readManifest(env, adapter.store) : null;
   summary.backingOff = isBackingOff(await getStoreHealth(env.DB, adapter.store), now);
+  // The opening dispatch is sent apart from `outgoing` but counts toward a catch-up's message cap.
+  let openingQueued = 0;
   let openingDispatchFailed = false;
   let openingDispatchError: unknown;
   if (adapter.store === "steam" && now === STEAM_OPENING_SLOT) {
     try {
-      summary.refreshQueued += await scheduleSteamOpening(env, adapter, manifest, summary.backingOff);
+      openingQueued = await scheduleSteamOpening(env, adapter, manifest, summary.backingOff);
+      summary.refreshQueued += openingQueued;
     } catch (error) {
       openingDispatchFailed = true;
       openingDispatchError = error;
@@ -418,9 +434,11 @@ async function scheduleStore(
     await releaseLeases(env.DB, listingLeases);
     throw error;
   }
-  if (slotPlanned && manifest !== null) {
-    // First, so a store that has no marker yet (the first tick of this build) is told apart from a lost hour.
-    await catchUpPreviousSlot(env, adapter, manifest, now, outgoing.length);
+  if (adapter.mode === "batch") {
+    // Only an open, planned slot makes up the hour before. A tick that skipped on purpose (backing off,
+    // canary gate closed) still gets its marker, so the recovery tick does not replay it on top of its own.
+    // The catch-up goes first, so a store with no marker yet (the first tick of this build) is told apart from a lost hour.
+    if (slotPlanned && manifest !== null) await catchUpPreviousSlot(env, adapter, manifest, now, outgoing.length + openingQueued);
     await markSlot(env, adapter.store, now, outgoing.length, true);
   }
 
