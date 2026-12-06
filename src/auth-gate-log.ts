@@ -1,4 +1,4 @@
-/** Longest an isolate waits between two `auth_gate_denied` lines. A flood cannot raise log volume above this. */
+/** Longest an isolate waits between two `auth_gate_denied` lines. A flood cannot raise the volume of this line above it. */
 export const AUTH_GATE_LOG_INTERVAL_MS = 10_000;
 
 export interface AuthGateDenial {

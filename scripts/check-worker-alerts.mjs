@@ -205,6 +205,8 @@ export function evaluate(state, environment, end, metrics) {
     cron: state.cron.filter((time) => time >= end - incidentLookback),
     saleDeadLetterAt: (state.saleDeadLetterAt ?? []).filter((time) => time >= end - incidentLookback),
     failures: metrics?.sale ? 0 : Math.min(state.failures + 1, failuresBeforeAlert),
+    gateFailures: !metrics ? (state.gateFailures ?? 0)
+      : metrics.gateError ? Math.min((state.gateFailures ?? 0) + 1, failuresBeforeAlert) : 0,
   };
 
   function enqueue(signal, time, title, detail, threshold, link, window = 0) {
@@ -244,6 +246,10 @@ export function evaluate(state, environment, end, metrics) {
   incident("lag", metrics.lagMs === null ? null : metrics.lagMs >= lagMs,
     "refresh queue lag", `Delivered messages waited an average of ${(metrics.lagMs / minute).toFixed(1)} minutes.`,
     `${lagMs / minute} minutes on average`, queueMetrics(refresh), metricsWindow);
+
+  incident("gate-monitor", next.gateFailures >= failuresBeforeAlert, "gate denial monitor failing",
+    "Workers Logs reads for auth_gate_denied failed. Check the Observability Read token and the ops monitor log.",
+    `${failuresBeforeAlert} consecutive failed reads with CF_OBSERVABILITY_TOKEN set`, workerMetrics);
 
   // Logged denials are a floor: an isolate's last denials inside its 10 s interval go unlogged.
   // Total HTTP invocations stand in for keyed requests, so the share is an underestimate.
@@ -292,7 +298,7 @@ export async function sendAlert({ id, title, detail }) {
   await deliver(process.env.OMB_CLI_BIN ?? "openmausbot", [
     "send", "--port", "8799", "Head of Engineering", "--task", "new", "--send-id", id,
     "--title", title, "--text", detail,
-  ], { timeout: 30_000 });
+  ], { timeout: 30_000, env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^CF_.*TOKEN$/.test(name))) });
 }
 
 export async function runCheck(environment, statePath, end, getMetrics, notify, dryRun = false) {
@@ -353,11 +359,17 @@ if (import.meta.main) {
     const end = evaluationEnd(Date.now());
     await runCheck(environment, statePath, end, async () => {
       const metrics = await readMetrics(environment, end, process.env.CF_ANALYTICS_TOKEN);
-      try {
-        metrics.gateDenials = await readGateDenials(environment, end, process.env.CF_OBSERVABILITY_TOKEN);
-      } catch {
-        // The gate alert is optional until the monitor has an Observability Read token; the rest keep working.
-        console.error("Could not read Workers Logs for key-lookup gate denials");
+      if (process.env.CF_OBSERVABILITY_TOKEN) {
+        try {
+          metrics.gateDenials = await readGateDenials(environment, end, process.env.CF_OBSERVABILITY_TOKEN);
+        } catch (error) {
+          if (mode === "--dry-run") throw error;
+          // Only the gate alert depends on this read; the others keep working.
+          metrics.gateError = true;
+          console.error(`Could not read Workers Logs for key-lookup gate denials: ${error.message}`);
+        }
+      } else {
+        console.error("Key-lookup gate alert is off: CF_OBSERVABILITY_TOKEN is not set");
       }
       return metrics;
     }, sendAlert, mode === "--dry-run")

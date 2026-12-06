@@ -99,6 +99,13 @@ describe("Worker alerts", () => {
     expect(evaluate(sent, "production", end + poll, withDenials(50, 2000)).pending).toEqual([]);
     const rearmed = evaluate(sent, "production", end + poll, withDenials(0, 2000));
     expect(titles(evaluate(rearmed, "production", end + 2 * poll, withDenials(30, 2000)))).toHaveLength(1);
+    // Three failed reads with the token set raise one monitor alert; a good read clears it.
+    let failing = evaluate(empty, "production", end, { ...healthy, gateError: true });
+    failing = evaluate(failing, "production", end, { ...healthy, gateError: true });
+    expect(failing.pending).toEqual([]);
+    failing = evaluate(failing, "production", end, { ...healthy, gateError: true });
+    expect(titles(failing)).toEqual(["Game Data API production — gate denial monitor failing"]);
+    expect(evaluate({ ...failing, pending: [] }, "production", end, healthy).gateFailures).toBe(0);
     // No reading (no token, failed read) neither alerts nor rearms.
     expect(evaluate(sent, "production", end + poll, healthy).active["auth-gate"]).toBe(true);
     expect(titles(evaluate(empty, "production", end, healthy))).toEqual([]);

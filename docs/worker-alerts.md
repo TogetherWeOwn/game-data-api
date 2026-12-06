@@ -47,7 +47,7 @@ initial thresholds while the production baseline is quiet.
 
 The per-IP gate on lookups of unrecognised key ids (`AUTH_LIMITER`, 50 per 10 s) answers 429
 `too_many_auth_attempts`. Each isolate writes at most one `auth_gate_denied` line per 10 seconds, so a
-flood cannot raise log volume. The first denial logs at once and the line's `denials` field carries the
+flood cannot raise the volume of this line (each denied request still gets its normal invocation log). The first denial logs at once and the line's `denials` field carries the
 count since the isolate's previous line. Its other fields are `route` (pattern, never the path or
 query), `colo`, `ip_bucket` (IPv4 /24 or IPv6 /48), `build` and `interval_ms`. It holds no key, key id,
 account id or full address. Denials after an isolate's last line go uncounted, so the total is a floor.
@@ -56,9 +56,12 @@ This alert reads Workers Logs, which the Analytics Read token cannot, so the mon
 Workers Observability Read token as `CF_OBSERVABILITY_TOKEN`. The existing credential
 at `/home/ubuntu/secure-drop/t3-trace-workers-observability-read.env` names it `CLOUDFLARE_API_TOKEN`,
 so add a monitor-only env file that sets `CF_OBSERVABILITY_TOKEN` to its value and pass it as a second
-`--env-file`. Without it the monitor logs
-`Could not read Workers Logs for key-lookup gate denials` each poll, skips this signal and keeps the
-others. To size the gate, sum `denials` by `ip_bucket` and `route` over a sale window in Workers Logs.
+`--env-file`. With the token set, three consecutive failed Workers Logs reads raise a "gate denial monitor failing" alert. Without it the monitor logs
+`Key-lookup gate alert is off` each poll, skips this signal and keeps the
+others. To size the gate, sum `denials` over a sale window in Workers Logs for the total. A line names
+only the `route` and `ip_bucket` of the denial that triggered it, while its count covers every denial
+the isolate saw in that window. Per-bucket and per-route sums are therefore approximate, and a flood
+spread across many addresses is credited to few buckets. Count distinct `ip_bucket` values for spread.
 
 ## Rollout and response
 

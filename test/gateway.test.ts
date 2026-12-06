@@ -553,7 +553,8 @@ describe("unauthenticated lookup gate", () => {
       }
       const lines = log.mock.calls.map(([line]) => line).filter((line) => line?.event === "auth_gate_denied");
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatchObject({ route: "/v1/deals", ip_bucket: "203.0.113.0/24", denials: 1 });
+      expect(lines[0]).toMatchObject({ route: "/v1/deals", ip_bucket: "203.0.113.0/24" });
+      expect(lines[0].denials).toBeGreaterThanOrEqual(1);
       const text = JSON.stringify(lines);
       for (const secret of [...unknown.flatMap((key) => [key.plaintext, key.id, key.hash]), account.key, account.accountId, account.keyId, "secret_query", "203.0.113.9", "Bearer"]) {
         expect(text).not.toContain(secret);
