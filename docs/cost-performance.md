@@ -144,11 +144,17 @@ opening-day shape: one hourly Steam count falls from about 722,000 rows read to 
 | `UPDATE` of `changed_at` only | 2 | 2 |
 
 The price refresh upsert lists `discount_percent` in its `SET`, so any offer that changes writes
-one more row (the index entry); an offer that changes nothing still writes none. That is at most
-one extra row per changed `price_current` row, +20% of that row's current five. If every one of the
-380,000–544,000 rows written on a sale day were `price_current` writes, the bound is about 76,000–109,000
-extra rows a day (2.3–3.3 M a month, inside the 50 M monthly allowance); the real share is lower
-because snapshots, confirmations and queue bookkeeping make up most of the writes.
+one more row (the index entry); an offer that changes nothing still writes none. Only `status = 'priced'`
+rows enter the index. That is at most one extra row per changed priced `price_current` row: +20% of the
+five rows a discounted offer writes, and +100% (1 row to 2) for a priced offer at 0%. If every one of the
+380,000–544,000 rows written on a sale day were a changed priced `price_current` write, the ceiling is
+380,000–544,000 extra rows a day. The real share is far lower, because snapshots, confirmations and
+queue bookkeeping make up most of the writes and most offers do not change in a given hour. Check the
+real figure after release in `GET /v1/prices/status` (D1 rows written per day).
+
+The `RECONFIRMED_DISCOUNTED` count (`src/prices/observed-sale.ts`) has the same store, region and
+priced predicate, so its plan can also use this index. It still reads the table for `changed_at`, so it
+is not covered; the saving there was not measured and is not claimed above.
 
 ### One-off `CREATE INDEX` on the 850,000-row table
 
@@ -157,7 +163,7 @@ The migration is `-- d1: planned index build`, so the protected deploy needs the
 
 | Local run, 850,000 `price_current` rows (765,004 priced) | Wall time | `rows_written` |
 |---|---:|---:|
-| `CREATE INDEX`, three builds on the same rows | 0.45–0.90 s (mean 0.5–0.7 s across two runs) | 765,005 (765,004 entries + the ledger row) |
+| `CREATE INDEX`, three builds on the same rows | 0.45–0.90 s (mean 0.5–0.7 s across two runs) | 765,005 (765,004 entries + SQLite's schema row) |
 | The same migration on the 80,000-row fixture | 0.22 s | 72,001 + 1 |
 
 Local wall time is not D1's. The nearest production measurement is the Dec 4 build of
@@ -169,6 +175,13 @@ overload window. A single statement at this size **can** reach D1's 10 s window;
 expected to, with about a 2x margin. While it runs it holds D1's single writer, so concurrent
 writes and reads queue behind it, and the build can also fail as overloaded when the hourly cron
 (minute 7) or the five-minute cron (minute 35 half-hour sample) lands inside it.
+
+Release notes: the gate also applies to staging, so the first staging deploy after merge fails until
+the staging environment's `D1_PLANNED_MIGRATION_ATTEMPT` is set to that run's `<run-id>.<run-attempt>`
+and the run is retried. After the staging migration, record a read-only `EXPLAIN QUERY PLAN` of the
+count on staging so the D1 plan is checked, not inferred. To undo a build that succeeded, release a new
+migration with `DROP INDEX price_current_region_discount`, away from the cron minutes like the build;
+nothing in `src/` names the index, and without it the count returns to the primary-key scan.
 
 Fallbacks, in order:
 

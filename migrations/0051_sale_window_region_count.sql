@@ -5,7 +5,7 @@
 -- rows for each one counted. This covering index holds only priced rows, ordered by store and
 -- region, so the count reads just that region's entries and never opens the table. The count
 -- repeats `status = 'priced'` literally so SQLite can use this partial index.
--- Costs one D1 row written on each price_current insert and on each upsert that rewrites a row
+-- Costs one D1 row written on each priced price_current insert and on each upsert that rewrites one
 -- (measured in docs/cost-performance.md); nothing on an unchanged offer.
 CREATE INDEX price_current_region_discount ON price_current(store, region, discount_percent)
   WHERE status = 'priced';
