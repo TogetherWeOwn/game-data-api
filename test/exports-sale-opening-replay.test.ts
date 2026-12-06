@@ -5,7 +5,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
 import { priceRows } from "../src/exports/data";
-import { SALE_OPENING_REFRESH_AGE, SALE_RAMP_END_MS, SALE_RAMP_REFRESH_AGE } from "../src/exports/storage";
+import {
+  SALE_OPENING_REFRESH_AGE, SALE_RAMP_END_MS, SALE_RAMP_REFRESH_AGE, SALE_START_REFRESH_AGE, SALE_START_WINDOW_MS,
+} from "../src/exports/storage";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { OPENING_WINDOW_MS } from "../src/prices/opening";
 import { migrate } from "./helpers";
@@ -58,11 +60,15 @@ it.runIf(env.EXPORT_OPENING_REPLAY === "on")("prices export build cost at sale-o
     await fixture(apps);
     report[`${apps} apps x 6 regions`] = await build(OPENING + 2 * HOUR_MS);
   }
-  // At most one build per floor within the opening window and the ramp. Outside a sale the export built about once a day.
-  const opening = Math.ceil(OPENING_WINDOW_MS / SALE_OPENING_REFRESH_AGE);
+  // At most one build per floor in each window. Outside a sale the export built about once a day.
+  const start = Math.ceil(SALE_START_WINDOW_MS / SALE_START_REFRESH_AGE);
+  const opening = Math.ceil((OPENING_WINDOW_MS - SALE_START_WINDOW_MS) / SALE_OPENING_REFRESH_AGE);
   const ramp = Math.ceil((SALE_RAMP_END_MS - OPENING_WINDOW_MS) / SALE_RAMP_REFRESH_AGE);
-  report.builds = { opening, ramp, total: opening + ramp };
+  report.builds = { start, opening, ramp, total: start + opening + ramp };
   report.buildLeaseMs = BUILD_LEASE_MS;
   console.log(`EXPORT_OPENING_REPLAY ${JSON.stringify(report, null, 1)}`);
-  expect(opening + ramp).toBeGreaterThan(0);
+  const largest = report["10000 apps x 6 regions"] as { rows: number; d1_rows_read: number; ms: number };
+  expect(largest.rows).toBe(42_000);
+  expect(largest.d1_rows_read).toBeLessThan(400_000);
+  expect(largest.ms).toBeLessThan(BUILD_LEASE_MS / 4);
 });

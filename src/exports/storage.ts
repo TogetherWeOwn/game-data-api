@@ -25,12 +25,16 @@ const latestKey = (kind: ExportKind) => `${EXPORTS}/latest/${kind}`;
 /** Price and mapping exports are refreshed on demand once they are this old. */
 const REFRESH_AGE = 20 * HOUR_MS;
 /**
- * While a confirmed Steam sale opens, prices change with every hourly opening read. A snapshot
- * older than this is rebuilt on demand but still served until the replacement is ready. One hour
- * is the cadence of the reads, so a shorter floor would rebuild without new data. A build reads
- * about 250,000 D1 rows at 10,000 tracked apps in six regions and finishes in seconds, far inside
- * the build lease (test/exports-sale-opening-replay.test.ts).
+ * While a confirmed Steam sale opens, prices change with the hourly opening reads, the first of which
+ * land minutes after the start. A snapshot older than the floor is rebuilt on demand but still served
+ * until the replacement is ready. The first half hour has a short floor so a build that ran before
+ * any opening drop landed is replaced within minutes. One hour is the cadence of the reads, so a
+ * shorter floor after that would rebuild without new data. A build reads about 250,000 D1 rows at
+ * 10,000 tracked apps in six regions and takes about a second on local D1, far inside the build lease
+ * (test/exports-sale-opening-replay.test.ts).
  */
+export const SALE_START_WINDOW_MS = 30 * 60_000;
+export const SALE_START_REFRESH_AGE = 10 * 60_000;
 export const SALE_OPENING_REFRESH_AGE = HOUR_MS;
 /** After the opening window and until this long after the start, the floor is SALE_RAMP_REFRESH_AGE. */
 export const SALE_RAMP_END_MS = 48 * HOUR_MS;
@@ -65,7 +69,8 @@ export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: numb
       // caller prepares a new one instead of handing the old file out.
       if (asOf < opened) return null;
       const since = now - opened;
-      refreshAge = since < OPENING_WINDOW_MS ? SALE_OPENING_REFRESH_AGE
+      refreshAge = since < SALE_START_WINDOW_MS ? SALE_START_REFRESH_AGE
+        : since < OPENING_WINDOW_MS ? SALE_OPENING_REFRESH_AGE
         : since < SALE_RAMP_END_MS ? SALE_RAMP_REFRESH_AGE : REFRESH_AGE;
     }
   }

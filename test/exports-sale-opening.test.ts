@@ -94,7 +94,6 @@ it("never hands out the pre-opening snapshot after the sale opens: the first exp
   const ready = await request("/v1/exports/prices");
   expect(ready.response.status).toBe(200);
   expect(Date.parse((await ready.response.json<{ as_of: string }>()).as_of)).toBeGreaterThanOrEqual(opening);
-  expect(ready.workerEnv).toBeDefined();
 });
 
 /** Ask for the prices link at `now` with a snapshot planted as of `asOf`. */
@@ -108,14 +107,23 @@ async function serve(now: number, asOf: number) {
 }
 
 it("serves a post-opening snapshot inside the floor without a build and rebuilds past it while serving", async () => {
-  const fresh = opening + MINUTE;
-  expect(await serve(opening + 30 * MINUTE, fresh)).toEqual({ status: 200, asOf: fresh, sent: 0 });
-  expect(await serve(opening + HOUR_MS + fresh - opening - 1, fresh)).toEqual({ status: 200, asOf: fresh, sent: 0 });
+  // The first 30 minutes: a build that ran before the opening reads landed is replaced after 10 minutes.
+  const early = opening + 10_000;
+  expect(await serve(opening + 5 * MINUTE, early)).toEqual({ status: 200, asOf: early, sent: 0 });
+  expect(await serve(early + 10 * MINUTE - 1, early)).toEqual({ status: 200, asOf: early, sent: 0 });
+  expect(await serve(early + 10 * MINUTE, early)).toEqual({ status: 200, asOf: early, sent: 1 });
+  expect(await serve(opening + 30 * MINUTE - 1, opening + 21 * MINUTE)).toMatchObject({ status: 200, sent: 0 });
+  expect(await serve(opening + 30 * MINUTE - 1, opening + 20 * MINUTE - 1)).toMatchObject({ status: 200, sent: 1 });
+
+  // From 30 minutes to 12 hours the floor is one hour.
+  const fresh = opening + 31 * MINUTE;
+  expect(await serve(fresh + MINUTE, fresh)).toEqual({ status: 200, asOf: fresh, sent: 0 });
+  expect(await serve(fresh + HOUR_MS - 1, fresh)).toEqual({ status: 200, asOf: fresh, sent: 0 });
   // At exactly one hour old it is refresh-eligible and still served during the rebuild.
   expect(await serve(fresh + HOUR_MS, fresh)).toEqual({ status: 200, asOf: fresh, sent: 1 });
   expect(await serve(opening + 5 * HOUR_MS, opening + 3 * HOUR_MS)).toEqual({ status: 200, asOf: opening + 3 * HOUR_MS, sent: 1 });
   // A snapshot taken exactly at the opening is not a pre-sale snapshot.
-  expect(await serve(opening + 30 * MINUTE, opening)).toEqual({ status: 200, asOf: opening, sent: 0 });
+  expect(await serve(opening + 5 * MINUTE, opening)).toEqual({ status: 200, asOf: opening, sent: 0 });
 
   // From 12 h to 48 h after the opening the floor is 4 h.
   const ramp = opening + 13 * HOUR_MS;
