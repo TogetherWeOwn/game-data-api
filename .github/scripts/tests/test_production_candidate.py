@@ -32,6 +32,7 @@ class Fixture:
         self.attempt_jobs = []
         self.on_read = {}
         self.on_jobs = {}
+        self.compare = {}
 
     def add_run(self, run_id, sha, status, *jobs):
         self.runs[run_id] = {"id": run_id, "head_sha": sha, "status": status, "run_attempt": 1}
@@ -45,7 +46,9 @@ class Fixture:
             status = endpoint.split("status=")[1].split("&")[0]
             return json.dumps([{"workflow_runs": [run for run in self.runs.values() if run["status"] == status]}])
         if endpoint.startswith(f"{REPO}/compare/"):
-            old_sha, _ = endpoint.rsplit("/", 1)[-1].split("...")
+            old_sha, new_sha = endpoint.rsplit("/", 1)[-1].split("...")
+            if (old_sha, new_sha) in self.compare:
+                return json.dumps({"status": self.compare[(old_sha, new_sha)]})
             return json.dumps({"status": "ahead" if old_sha == OLD else "behind"})
         if endpoint == f"{RUNS}/20/jobs?filter=all&per_page=100":
             return json.dumps([{"jobs": self.attempt_jobs}])
@@ -152,6 +155,59 @@ class ProductionCandidateTests(unittest.TestCase):
         self.candidate.api = unavailable
         with self.assertRaises(subprocess.CalledProcessError):
             self.candidate.plan(retire=True)
+
+class PinnedReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.api = Fixture()
+        self.api.main = NEWER
+        self.api.compare[(CURRENT, "main")] = "ahead"
+        self.api.compare[(OLD, CURRENT)] = "ahead"
+        self.api.compare[("d" * 40, CURRENT)] = "ahead"
+
+    def candidate(self, pinned=CURRENT, live="d" * 40):
+        return ProductionCandidate(REPO.removeprefix("repos/"), CURRENT, 20, 1, self.api,
+                                   pinned=pinned, production_url="https://prod.example", live=lambda url: live)
+
+    def test_pinned_release_ships_while_main_moves_on(self):
+        self.assertEqual(self.candidate().plan(), {"deploy": "true"})
+
+    def test_unpinned_older_release_is_still_refused(self):
+        with self.assertRaisesRegex(SystemExit, "superseded"):
+            self.candidate(pinned="").plan()
+        with self.assertRaisesRegex(SystemExit, "superseded"):
+            self.candidate(pinned=OLD).plan()
+
+    def test_pin_is_refused_when_main_does_not_contain_it(self):
+        self.api.compare[(CURRENT, "main")] = "diverged"
+        with self.assertRaisesRegex(SystemExit, "superseded"):
+            self.candidate().plan()
+
+    def test_pin_is_refused_when_production_is_already_ahead(self):
+        self.api.compare[("d" * 40, CURRENT)] = "behind"
+        with self.assertRaisesRegex(SystemExit, "superseded"):
+            self.candidate().plan()
+
+    def test_pin_is_refused_when_the_live_commit_is_unreadable(self):
+        def broken(url):
+            raise OSError("down")
+        with self.assertRaisesRegex(SystemExit, "superseded"):
+            ProductionCandidate(REPO.removeprefix("repos/"), CURRENT, 20, 1, self.api, pinned=CURRENT, live=broken).plan()
+
+    def test_candidate_job_admits_the_pin_without_reading_production(self):
+        def broken(url):
+            raise AssertionError("candidate job must not read production")
+        candidate = ProductionCandidate(REPO.removeprefix("repos/"), CURRENT, 20, 1, self.api, pinned=CURRENT, live=broken)
+        self.assertEqual(candidate.plan(retire=True), {"deploy": "true"})
+
+    def test_a_newer_candidate_does_not_cancel_the_pinned_waiting_run(self):
+        self.api.add_run(10, OLD, "waiting", job("production", "waiting"))
+        self.api.add_run(11, CURRENT, "waiting", job("production", "waiting"))
+        self.api.main = NEWER
+        newer = ProductionCandidate(REPO.removeprefix("repos/"), NEWER, 21, 1, self.api, pinned=CURRENT)
+        self.api.compare[(CURRENT, NEWER)] = "ahead"
+        self.api.compare[(OLD, NEWER)] = "ahead"
+        newer.plan(retire=True)
+        self.assertEqual(self.api.cancelled, [10])
 
 
 if __name__ == "__main__":

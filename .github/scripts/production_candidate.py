@@ -2,8 +2,10 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
+import urllib.request
 
 
 UNSTARTED = {"requested", "queued", "pending", "waiting"}
@@ -14,8 +16,13 @@ def github(*args):
     return subprocess.check_output(["gh", "api", *args], text=True)
 
 
+def live_commit(production_url):
+    with urllib.request.urlopen(f"{production_url.rstrip('/')}/v1/health", timeout=20) as response:
+        return json.load(response)["commit"]
+
+
 class ProductionCandidate:
-    def __init__(self, repository, sha, run_id, attempt, api=github):
+    def __init__(self, repository, sha, run_id, attempt, api=github, pinned="", production_url="", live=live_commit):
         self.repo = f"repos/{repository}"
         self.runs = f"{self.repo}/actions/runs"
         self.ci_runs = f"{self.repo}/actions/workflows/ci.yml/runs"
@@ -23,6 +30,11 @@ class ProductionCandidate:
         self.run_id = run_id
         self.attempt = attempt
         self.api = api
+        # The release owner pins one reviewed SHA (repository variable
+        # PRODUCTION_RELEASE_SHA). A pinned run may ship while main moves on.
+        self.pinned = pinned
+        self.production_url = production_url
+        self.live = live
 
     def get(self, endpoint):
         return json.loads(self.api(endpoint))
@@ -33,6 +45,27 @@ class ProductionCandidate:
 
     def on_main(self):
         return self.get(f"{self.repo}/git/ref/heads/main")["object"]["sha"] == self.sha
+
+    def contained_in_main(self):
+        return self.get(f"{self.repo}/compare/{self.sha}...main")["status"] in {"ahead", "identical"}
+
+    def admitted(self, check_live=True):
+        """True for main's head, or for the pinned release SHA while main contains it
+        and production is not already ahead of it. The candidate job has no production
+        environment, so only the approved production job reads the live commit."""
+        if self.on_main():
+            return True
+        if not self.pinned or self.pinned != self.sha or not self.contained_in_main():
+            return False
+        if not check_live:
+            return True
+        try:
+            live = self.live(self.production_url)
+            if not re.fullmatch(r"[0-9a-f]{40}", live or ""):
+                return False
+            return self.get(f"{self.repo}/compare/{live}...{self.sha}")["status"] in {"ahead", "identical"}
+        except Exception:  # noqa: BLE001 - an unreadable live commit must not admit an older release
+            return False
 
     def awaiting_production(self, run_id, attempt):
         jobs = {
@@ -57,7 +90,7 @@ class ProductionCandidate:
                                   "workflow_runs"):
                 run_id, old_sha, attempt = run["id"], run["head_sha"], run["run_attempt"]
                 key = (run_id, attempt)
-                if key in seen or old_sha == self.sha:
+                if key in seen or old_sha == self.sha or (self.pinned and old_sha == self.pinned):
                     continue
                 if not self.awaiting_production(run_id, attempt):
                     continue
@@ -96,7 +129,7 @@ class ProductionCandidate:
         return False, max(published_attempts, default=None)
 
     def plan(self, retire=False):
-        if not self.on_main():
+        if not self.admitted(check_live=not retire):
             if not retire:
                 # This job already has an environment deployment record.
                 # A successful skip would report the old SHA as live.
@@ -109,7 +142,7 @@ class ProductionCandidate:
                      "Merge a new main commit to apply changed production settings.")
         if retire:
             self.retire_superseded()
-            if not self.on_main():
+            if not self.admitted(check_live=False):
                 return {}
         if published_attempt:
             deploy_id = f"{self.run_id}.{published_attempt}"
@@ -123,7 +156,9 @@ if __name__ == "__main__":
     if mode not in {"check", "retire"}:
         sys.exit("Usage: production_candidate.py {check|retire}")
     candidate = ProductionCandidate(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"],
-                                    int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]))
+                                    int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                                    pinned=os.environ.get("PRODUCTION_RELEASE_SHA", ""),
+                                    production_url=os.environ.get("PRODUCTION_URL", ""))
     outputs = candidate.plan(retire=mode == "retire")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for key, value in outputs.items():
