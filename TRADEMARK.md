@@ -1,6 +1,6 @@
 # Trademark and Branding Policy
 
-The [TODO(owner) License](./LICENSE) in this repository applies **only to the source code**. It does not grant any rights to TWO Gaming LLC's trademarks, service marks, trade names, trade dress, or branding.
+The source code in this repository is proprietary and all rights are reserved; see [LICENSE](./LICENSE). This policy covers TWO Gaming LLC's trademarks, service marks, trade names, trade dress, and branding.
 
 ## Protected marks and brand assets
 
@@ -10,7 +10,7 @@ TWO Gaming LLC owns the following marks and brand assets, whether registered or 
 
 ## Forks and derivative projects
 
-You are welcome to fork, modify, self-host, and redistribute the TODO(owner)-licensed source code under the terms of the [TODO(owner) License](./LICENSE). However, if you publish or distribute a fork, custom build, website, package, app store listing, or derivative project:
+No licence is granted to fork, modify, self-host, or redistribute the source code. If you publish an unofficial project that refers to Game Data API, or TWO Gaming LLC gives you written permission to publish a fork, custom build, website, package, app store listing, or derivative project:
 
 - **Use your own branding.** Remove and replace the Game Data API name, wordmark, logos, application icons, and other Game Data API branding with your own.
 - **Make it unmistakably clear that your project is unofficial.** You may not use the Game Data API name, wordmark, logo, or other branding in your own projects without being explicitly and prominently clear that your project is unofficial and is not affiliated with, endorsed by, or maintained by TWO Gaming LLC
@@ -30,4 +30,4 @@ The only official Game Data API websites and distributions are:
 
 ## Contact
 
-For trademark permission requests or to report unauthorized use or impersonation, contact [api@togetherweown.com](mailto:api@togetherweown.com).
+For trademark permission requests or to report unauthorized use or impersonation, contact [legal@two.gg](mailto:legal@two.gg).
