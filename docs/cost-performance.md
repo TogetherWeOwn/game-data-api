@@ -101,6 +101,86 @@ Analytics for the boundary lookup, coverage range query and review count over co
 slots. A successful legacy publication
 without a race used one HEAD and one PUT. Record legacy R2 counts as derived from that path.
 
+## Sale-window region count index (PERF-SALE-WINDOWS-REGION-COUNT-INDEX, 2026-12-05)
+
+The hourly `observeSaleWindows` count (`src/prices/observed-sale.ts`) counts one store's priced and
+discounted products in its default region. `price_current` is keyed `(store, product_id, region)`,
+so the count scanned every region of the store: `SEARCH price_current USING PRIMARY KEY (store=?)`.
+Steam has six regions, so it read six rows for each one counted. The hourly crons at 20:07 and
+21:07 UTC on Dec 5 failed on D1 overload under this scan's load. Migration 0051 adds the partial
+covering index `price_current_region_discount ON price_current(store, region, discount_percent)
+WHERE status = 'priced'`. The count already repeats `status = 'priced'`, so `observed-sale.ts` is
+unchanged. The plan becomes `SEARCH price_current USING COVERING INDEX price_current_region_discount
+(store=? AND region=?)`.
+
+Replay: `node scripts/benchmark-sale-window-count.mjs [--build 850000]` on local Miniflare D1 with
+all migrations. It applies everything except 0051, runs the real `observeSaleWindows` and records
+the count statement per store, then applies 0051 to the same rows and repeats. The fixture has six
+Steam regions plus GOG and Epic in `us`, 10,000 products each (80,000 rows). In every region 1 row
+in 20 is `unavailable` and 1 in 20 `no_price` (NULL discount), a third of the priced rows are at
+0 percent and the rest discounted 1–89 percent, with a different phase per region so a miscounted
+region shows. Every count equals the closed-form expectation, and is identical before and after.
+
+| Count statement (`meta.rows_read`) | Before | After | Counts (priced / discounted) |
+|---|---:|---:|---|
+| Steam `us`, six regions of 10,000 | 60,000 | 9,000 | 9,000 / 6,000 |
+| GOG `us` | 10,001 | 9,001 | 9,000 / 6,000 |
+| Epic `us` | 10,001 | 9,001 | 9,000 / 5,999 |
+| Steam `us` on the 850,000-row fixture | 722,496 | 108,375 | 108,375 / 72,250 |
+
+Steam reads 15% of its former rows (target: at most a third). Stores with one region read what
+they did, minus their non-priced rows. The 850,000-row fixture is 85% Steam in six regions, the
+opening-day shape: one hourly Steam count falls from about 722,000 rows read to about 108,000.
+
+`rows_written` of a `price_current` write, same fixture, before → after:
+
+| Write | Before | After |
+|---|---:|---:|
+| Insert of a new discounted offer | 5 | 6 |
+| Upsert (`CURRENT_SQL` conflict clause) changing `discount_percent` | 5 | 6 |
+| Upsert changing the final price, same discount | 5 | 6 |
+| Upsert whose `state_key` is unchanged (writes no row) | 0 | 0 |
+| `UPDATE` writing the same `discount_percent` back | 5 | 6 |
+| `UPDATE` of `changed_at` only | 2 | 2 |
+
+The price refresh upsert lists `discount_percent` in its `SET`, so any offer that changes writes
+one more row (the index entry); an offer that changes nothing still writes none. That is at most
+one extra row per changed `price_current` row, +20% of that row's current five. If every one of the
+380,000–544,000 rows written on a sale day were `price_current` writes, the bound is about 76,000–109,000
+extra rows a day (2.3–3.3 M a month, inside the 50 M monthly allowance); the real share is lower
+because snapshots, confirmations and queue bookkeeping make up most of the writes.
+
+### One-off `CREATE INDEX` on the 850,000-row table
+
+The migration is `-- d1: planned index build`, so the protected deploy needs the environment's
+`D1_PLANNED_MIGRATION_ATTEMPT` set to the approved `<run-id>.<run-attempt>`.
+
+| Local run, 850,000 `price_current` rows (765,004 priced) | Wall time | `rows_written` |
+|---|---:|---:|
+| `CREATE INDEX`, three builds on the same rows | 0.45–0.90 s (mean 0.5–0.7 s across two runs) | 765,005 (765,004 entries + the ledger row) |
+| The same migration on the 80,000-row fixture | 0.22 s | 72,001 + 1 |
+
+Local wall time is not D1's. The nearest production measurement is the Dec 4 build of
+`game_price_snapshot_public_history` (`d1QueriesAdaptiveGroups`, production database, 21:00 UTC hour):
+3 executions, 13.9 s of query time and 2,390,193 rows written in total, so about 797,000 rows and
+about 4.6 s each if the three were equal. Migration 0051 writes about 765,000 rows, so expect about
+4–5 s on production D1, and the worst case if one execution took the whole 13.9 s is over the 10 s
+overload window. A single statement at this size **can** reach D1's 10 s window; it is not
+expected to, with about a 2x margin. While it runs it holds D1's single writer, so concurrent
+writes and reads queue behind it, and the build can also fail as overloaded when the hourly cron
+(minute 7) or the five-minute cron (minute 35 half-hour sample) lands inside it.
+
+Fallbacks, in order:
+
+1. Release away from minutes :05–:12 and :33–:40, in a quiet hour. A rejected build rolls back
+   with the ledger unchanged (the migration is one transaction), so nothing is left half built;
+   authorize a new planned attempt and rerun.
+2. If the build still overloads, shrink what it indexes: change the count to a
+   `store = 'steam'`-literal statement per store and build a narrower partial index per store in
+   separate migrations, each a fraction of the rows. That edits `observed-sale.ts`, which this row
+   leaves alone, so it needs its own row. Until then the existing pacing and retry in
+   `observeSaleWindows` keep the cron working on the old plan.
+
 ## Pass 1 (GDA-PERF-1, 2026-12-04)
 
 ### Measurements (before)

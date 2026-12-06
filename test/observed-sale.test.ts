@@ -382,3 +382,68 @@ describe("observed sale baseline", () => {
     expect(isHalfHourSample(Date.UTC(2026, 11, 17, 18, 5))).toBe(false);
   });
 });
+
+describe("observed sale region count index", () => {
+  /** Priced, discounted rows; `status` other than 'priced' leaves every amount NULL as the table requires. */
+  const rows = (store: string, region: string, specs: { status: string; discount?: number; count: number }[]) => {
+    const statements: D1PreparedStatement[] = [];
+    let id = 0;
+    for (const { status, discount = 0, count } of specs) {
+      for (let i = 0; i < count; i += 1, id += 1) {
+        const priced = status === "priced";
+        statements.push(env.DB.prepare(`INSERT INTO price_current
+          (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent, state_key, changed_at,
+           source_route, fetch_step, api_sellable, source_ref, first_seen_at)
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'k', ?9, 'store_api', 'direct', 1, 'fixture', ?9)`)
+          .bind(store, `${status}-${discount}-${id}`, region, status, priced ? "USD" : null, priced ? 1000 : null,
+            priced ? 1000 - discount * 10 : null, priced ? discount : null, T0));
+      }
+    }
+    return statements;
+  };
+
+  /** Runs the hourly scan and keeps the count statement's SQL, binds and rows read. */
+  async function scan(at: number) {
+    const counts: { sql: string; values: unknown[]; rowsRead: number | undefined }[] = [];
+    const db = {
+      batch: (statements: D1PreparedStatement[]) => env.DB.batch(statements),
+      prepare: (sql: string) => {
+        const statement = env.DB.prepare(sql);
+        if (!sql.includes("COUNT(*) AS priced")) return statement;
+        return { bind: (...values: unknown[]) => ({ all: async () => {
+          const result = await statement.bind(...values).all();
+          counts.push({ sql, values, rowsRead: result.meta.rows_read });
+          return result;
+        } }) };
+      },
+    } as unknown as Parameters<typeof observeSaleWindows>[0];
+    await observeSaleWindows(db, at, { pauseMs: 0, retryWaitMs: 0 });
+    return counts.filter(({ values }) => values[0] === "steam");
+  }
+
+  it("counts only the default region's priced rows, and reads only those entries", async () => {
+    await env.DB.batch([
+      // steam/us: 28 priced (20 discounted, 8 at 0 percent), 3 without a price, 2 unavailable.
+      ...rows("steam", "us", [{ status: "priced", discount: 25, count: 20 }, { status: "priced", discount: 0, count: 8 },
+        { status: "no_price", count: 3 }, { status: "unavailable", count: 2 }]),
+      // Another region of the same store, and another store, must not change that count.
+      ...rows("steam", "gb", [{ status: "priced", discount: 70, count: 50 }, { status: "no_price", count: 4 }]),
+      ...rows("gog", "us", [{ status: "priced", discount: 70, count: 40 }]),
+    ]);
+    const [count] = await scan(T0);
+    expect(count.values).toEqual(["steam", "us"]);
+    expect(await env.DB.prepare("SELECT priced, discounted FROM store_discount_sample WHERE store = 'steam'").first())
+      .toEqual({ priced: 28, discounted: 20 });
+    // Reads the 28 priced entries of steam/us (plus the boundary), not the 5 other rows there or any other region's.
+    expect(count.rowsRead).toBeLessThanOrEqual(29);
+  });
+
+  it("plans the count as a covering index search, not a primary key scan of the store", async () => {
+    await env.DB.batch(rows("steam", "us", [{ status: "priced", discount: 25, count: 20 }]));
+    const [count] = await scan(T0);
+    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${count.sql}`).bind(...count.values).all<{ detail: string }>();
+    const detail = plan.results.map((row) => row.detail).join(" | ");
+    expect(detail).toContain("COVERING INDEX price_current_region_discount (store=? AND region=?)");
+    expect(detail).not.toContain("USING PRIMARY KEY");
+  });
+});
