@@ -2,7 +2,7 @@
 
 Standing cost, performance and customer-experience loop for the Game Data API. Each pass records
 what was measured, what changed (with before and after numbers) and the next candidates. Read
-`AGENTS.md` → Production facts first.
+[`docs/internals/01_architecture.md`](internals/01_architecture.md) and [`docs/operations/10_deployments.md`](operations/10_deployments.md) first.
 
 ## How to measure
 
@@ -29,10 +29,10 @@ single-ID requests with one keyed batch for the same 100 store IDs. The local Wo
 fixture covers 30 canonical games with three store IDs each, including merged aliases, and
 10 misses. Authentication is warm and the single-ID catalog responses are uncached.
 
-| Local run | HTTP requests and metered units | Catalog D1 statements | D1 rows read | Elapsed |
-|---|---:|---:|---:|---:|
-| Single-ID lookups | 100 | 100 | 1,434 | 367 ms |
-| Batch | 1 | 1 | 788 | 5 ms |
+| Local run         | HTTP requests and metered units | Catalog D1 statements | D1 rows read | Elapsed |
+| ----------------- | ------------------------------: | --------------------: | -----------: | ------: |
+| Single-ID lookups |                             100 |                   100 |        1,434 |  367 ms |
+| Batch             |                               1 |                     1 |          788 |    5 ms |
 
 Elapsed time covers routing and response parsing in the local Worker harness, using the same D1
 read session setup on both paths. The batch binds
@@ -122,12 +122,12 @@ in 20 is `unavailable` and 1 in 20 `no_price` (NULL discount), a third of the pr
 0 percent and the rest discounted 1–89 percent, with a different phase per region so a miscounted
 region shows. Every count equals the closed-form expectation, and is identical before and after.
 
-| Count statement (`meta.rows_read`) | Before | After | Counts (priced / discounted) |
-|---|---:|---:|---|
-| Steam `us`, six regions of 10,000 | 60,000 | 9,000 | 9,000 / 6,000 |
-| GOG `us` | 10,001 | 9,001 | 9,000 / 6,000 |
-| Epic `us` | 10,001 | 9,001 | 9,000 / 5,999 |
-| Steam `us` on the 850,000-row fixture | 722,496 | 108,375 | 108,375 / 72,250 |
+| Count statement (`meta.rows_read`)    |  Before |   After | Counts (priced / discounted) |
+| ------------------------------------- | ------: | ------: | ---------------------------- |
+| Steam `us`, six regions of 10,000     |  60,000 |   9,000 | 9,000 / 6,000                |
+| GOG `us`                              |  10,001 |   9,001 | 9,000 / 6,000                |
+| Epic `us`                             |  10,001 |   9,001 | 9,000 / 5,999                |
+| Steam `us` on the 850,000-row fixture | 722,496 | 108,375 | 108,375 / 72,250             |
 
 Steam reads 15% of its former rows (target: at most a third). Stores with one region read what
 they did, minus their non-priced rows. The 850,000-row fixture is 85% Steam in six regions, the
@@ -135,14 +135,14 @@ opening-day shape: one hourly Steam count falls from about 722,000 rows read to 
 
 `rows_written` of a `price_current` write, same fixture, before → after:
 
-| Write | Before | After |
-|---|---:|---:|
-| Insert of a new discounted offer | 5 | 6 |
-| Upsert (`CURRENT_SQL` conflict clause) changing `discount_percent` | 5 | 6 |
-| Upsert changing the final price, same discount | 5 | 6 |
-| Upsert whose `state_key` is unchanged (writes no row) | 0 | 0 |
-| `UPDATE` writing the same `discount_percent` back | 5 | 6 |
-| `UPDATE` of `changed_at` only | 2 | 2 |
+| Write                                                              | Before | After |
+| ------------------------------------------------------------------ | -----: | ----: |
+| Insert of a new discounted offer                                   |      5 |     6 |
+| Upsert (`CURRENT_SQL` conflict clause) changing `discount_percent` |      5 |     6 |
+| Upsert changing the final price, same discount                     |      5 |     6 |
+| Upsert whose `state_key` is unchanged (writes no row)              |      0 |     0 |
+| `UPDATE` writing the same `discount_percent` back                  |      5 |     6 |
+| `UPDATE` of `changed_at` only                                      |      2 |     2 |
 
 The price refresh upsert lists `discount_percent` in its `SET`, so any offer that changes writes
 one more row (the index entry); an offer that changes nothing still writes none. Only `status = 'priced'`
@@ -162,10 +162,10 @@ is not covered; the saving there was not measured and is not claimed above.
 The migration is `-- d1: planned index build`, so the protected deploy needs the environment's
 `D1_PLANNED_MIGRATION_ATTEMPT` set to the approved `<run-id>.<run-attempt>`.
 
-| Local run, 850,000 `price_current` rows (765,004 priced) | Wall time | `rows_written` |
-|---|---:|---:|
-| `CREATE INDEX`, three builds on the same rows | 0.45–0.90 s (mean 0.5–0.7 s across two runs) | 765,005 (765,004 entries + SQLite's schema row) |
-| The same migration on the 80,000-row fixture | 0.22 s | 72,001 + 1 |
+| Local run, 850,000 `price_current` rows (765,004 priced) |                                    Wall time |                                  `rows_written` |
+| -------------------------------------------------------- | -------------------------------------------: | ----------------------------------------------: |
+| `CREATE INDEX`, three builds on the same rows            | 0.45–0.90 s (mean 0.5–0.7 s across two runs) | 765,005 (765,004 entries + SQLite's schema row) |
+| The same migration on the 80,000-row fixture             |                                       0.22 s |                                      72,001 + 1 |
 
 Local wall time is not D1's. The nearest production measurement is the Dec 4 build of
 `game_price_snapshot_public_history` (`d1QueriesAdaptiveGroups`, production database, 21:00 UTC hour):
@@ -204,39 +204,39 @@ it); production 2026-12-03 20:00Z → 2026-12-04 01:00Z (6 h, since the first re
 
 **Latency, p50 / p95 time to first byte (n = 15 each):**
 
-| Route | Staging | Production |
-|---|---|---|
-| `GET /v1/plans` (no D1) | 53 / 66 ms | 59 / 90 ms |
-| `GET /v1/openapi.json` (82–92 KB, sent brotli ~10 KB) | 45 / 67 ms | 58 / 88 ms |
-| `GET /v1/health` (D1) | 86 / 107 ms | 100 / 155 ms |
-| `GET /v1/usage` (key: auth + limiter only) | 105 / 144 ms | — |
-| `GET /v1/ranks?limit=100` | 116 / 158 ms | — |
-| `GET /v1/charts/global-top?limit=100` | 123 / 158 ms | — |
-| `GET /v1/games/{id}/prices` | 114 / 162 ms | — |
-| `GET /v1/prices/steam?region=us&limit=100` | 160 / 252 ms | — |
-| `GET /v1/games/{id}/rank` | 218 / 267 ms | — |
-| **`GET /v1/deals?limit=50`** | **294 / 370 ms** | — |
+| Route                                                 | Staging          | Production   |
+| ----------------------------------------------------- | ---------------- | ------------ |
+| `GET /v1/plans` (no D1)                               | 53 / 66 ms       | 59 / 90 ms   |
+| `GET /v1/openapi.json` (82–92 KB, sent brotli ~10 KB) | 45 / 67 ms       | 58 / 88 ms   |
+| `GET /v1/health` (D1)                                 | 86 / 107 ms      | 100 / 155 ms |
+| `GET /v1/usage` (key: auth + limiter only)            | 105 / 144 ms     | —            |
+| `GET /v1/ranks?limit=100`                             | 116 / 158 ms     | —            |
+| `GET /v1/charts/global-top?limit=100`                 | 123 / 158 ms     | —            |
+| `GET /v1/games/{id}/prices`                           | 114 / 162 ms     | —            |
+| `GET /v1/prices/steam?region=us&limit=100`            | 160 / 252 ms     | —            |
+| `GET /v1/games/{id}/rank`                             | 218 / 267 ms     | —            |
+| **`GET /v1/deals?limit=50`**                          | **294 / 370 ms** | —            |
 
 `/v1/deals?limit=50` by store fan-out (n = 8): one store (steam) 135 ms, one store (gamersgate)
 172 ms, all stores (7 on the page) 301 ms. The page's store count, not its size, drives latency.
 
 **Worker invocations (30 h staging / 6 h production):**
 
-| | Staging | Production |
-|---|---|---|
-| fetch | 2,696 · CPU p50 7 ms, p99 151 ms | 84 · CPU p50 2 ms, p99 9 ms |
-| queue | 4,047 · CPU p50 15 ms, p99 439 ms · wall p50 3.3 s | 1,181 · CPU p50 11 ms, p99 360 ms · wall p50 4.4 s |
-| cron | 26 · CPU avg 110 ms | 5 · CPU avg 169 ms |
-| errors | 0 | 0 |
+|        | Staging                                            | Production                                         |
+| ------ | -------------------------------------------------- | -------------------------------------------------- |
+| fetch  | 2,696 · CPU p50 7 ms, p99 151 ms                   | 84 · CPU p50 2 ms, p99 9 ms                        |
+| queue  | 4,047 · CPU p50 15 ms, p99 439 ms · wall p50 3.3 s | 1,181 · CPU p50 11 ms, p99 360 ms · wall p50 4.4 s |
+| cron   | 26 · CPU avg 110 ms                                | 5 · CPU avg 169 ms                                 |
+| errors | 0                                                  | 0                                                  |
 
 **D1:**
 
-| | Staging (30 h) | Production (6 h) |
-|---|---|---|
-| Rows read | 2,958 M | 4.1 M |
-| Rows written | 11.6 M (IGDB dump import and table rebuilds) | 2.0 M (first catalog import) |
-| Rows read per hour, p50 | 67 k | 567 k (import) |
-| Queries per hour, p50 | 816 | 6,297 (import) |
+|                         | Staging (30 h)                               | Production (6 h)             |
+| ----------------------- | -------------------------------------------- | ---------------------------- |
+| Rows read               | 2,958 M                                      | 4.1 M                        |
+| Rows written            | 11.6 M (IGDB dump import and table rebuilds) | 2.0 M (first catalog import) |
+| Rows read per hour, p50 | 67 k                                         | 567 k (import)               |
+| Queries per hour, p50   | 816                                          | 6,297 (import)               |
 
 One query family was **93% of all staging rows read and the largest share of D1 time**: the
 reseller-to-catalog id lookup in `src/stores/catalog-map.ts` (GMG and 2Game linking, run from the
@@ -267,14 +267,14 @@ included.
 Per environment, from the staging window (it runs every job), with API traffic x10 and
 background jobs as they are (they scale with catalog and store count, not traffic):
 
-| Item | Now / month | 10x traffic / month | Cost |
-|---|---|---|---|
-| Worker requests | ~165 k | ~0.8 M | included |
-| Worker CPU | ~5 M ms | ~14 M ms | included |
-| D1 rows read, steady | ~50 M | ~60 M | included |
-| D1 rows written, steady | ~3.4 M | ~3.5 M | included |
-| D1 rows read, reseller linking (before fix) | 2.9 B per run | same | **~$151/month for both environments if it runs daily** (2 × 88 B rows against the account's one 25 B allowance; ~$63 for one environment alone) |
-| Queue operations, R2, Durable Objects | < 0.2 M each | < 0.5 M each | included |
+| Item                                        | Now / month   | 10x traffic / month | Cost                                                                                                                                            |
+| ------------------------------------------- | ------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker requests                             | ~165 k        | ~0.8 M              | included                                                                                                                                        |
+| Worker CPU                                  | ~5 M ms       | ~14 M ms            | included                                                                                                                                        |
+| D1 rows read, steady                        | ~50 M         | ~60 M               | included                                                                                                                                        |
+| D1 rows written, steady                     | ~3.4 M        | ~3.5 M              | included                                                                                                                                        |
+| D1 rows read, reseller linking (before fix) | 2.9 B per run | same                | **~$151/month for both environments if it runs daily** (2 × 88 B rows against the account's one 25 B allowance; ~$63 for one environment alone) |
+| Queue operations, R2, Durable Objects       | < 0.2 M each  | < 0.5 M each        | included                                                                                                                                        |
 
 Before this pass the only line that leaves the included amounts is the reseller linking scan, and
 it grows with the catalog (rows read ≈ keys × rows of the provider), so it also heads for D1's
@@ -316,15 +316,15 @@ traffic stay inside the $5 base plan.
 Staging on b02e618 (includes #99 as adbb894), 2026-12-04, same method as the before numbers
 (p50 / p95, time to first byte):
 
-| Route | Before | After |
-|---|---|---|
-| `GET /v1/deals?limit=50`, all stores (7 on the page), n = 15 twice | 294 / 370 ms | 262–272 / 487–496 ms |
-| same, cache misses forced (distinct `min_discount`), n = 15 | ~290 ms (n = 6) | 282 / 319 ms |
-| `GET /v1/deals?limit=50&store=steam`, n = 8 | 135 ms | 129 / 169 ms |
-| `GET /v1/deals?limit=50&store=gamersgate`, n = 8 | 172 ms | 152 / 184 ms |
-| `GET /v1/deals?limit=10`, n = 10 | 154 ms (n = 8) | 149 / 189 ms |
-| `GET /v1/games/{id}/prices`, n = 15 | 114 / 162 ms | 121 / 139 ms |
-| `GET /v1/usage` (baseline), n = 10 | 105 / 144 ms | 103 / 137 ms |
+| Route                                                              | Before          | After                |
+| ------------------------------------------------------------------ | --------------- | -------------------- |
+| `GET /v1/deals?limit=50`, all stores (7 on the page), n = 15 twice | 294 / 370 ms    | 262–272 / 487–496 ms |
+| same, cache misses forced (distinct `min_discount`), n = 15        | ~290 ms (n = 6) | 282 / 319 ms         |
+| `GET /v1/deals?limit=50&store=steam`, n = 8                        | 135 ms          | 129 / 169 ms         |
+| `GET /v1/deals?limit=50&store=gamersgate`, n = 8                   | 172 ms          | 152 / 184 ms         |
+| `GET /v1/deals?limit=10`, n = 10                                   | 154 ms (n = 8)  | 149 / 189 ms         |
+| `GET /v1/games/{id}/prices`, n = 15                                | 114 / 162 ms    | 121 / 139 ms         |
+| `GET /v1/usage` (baseline), n = 10                                 | 105 / 144 ms    | 103 / 137 ms         |
 
 Fixes 2 and 3 cut D1 requests per deals page from 10 to 3, but the p50 gain is ~25 ms (≈ 10%),
 not the ~130 ms the store fan-out suggested. Queuing of parallel per-store requests was only a
@@ -358,16 +358,16 @@ the code audit and staging baseline used `85ef0ff` from `origin/main`. CPU perce
 are for successful invocations. Analytics Engine route percentiles cover gateway overhead
 (authentication and admission). The dataset did not measure handler latency at this baseline. It now also records the request duration in `double5`, which the public status page reads.
 
-| Production signal | Observed |
-|---|---:|
-| Fetch | 243, CPU p50 / p95 3.7 / 15.0 ms |
-| Queue | 6,190 successful, CPU p50 / p95 13.3 / 314.8 ms, wall 2.8 / 34.0 s, 6 disconnected |
-| Cron | 12, CPU p50 / p95 194 / 313 ms, wall 48 / 95 s |
-| D1 | 26.9 M rows read, 5.77 M rows written |
-| R2 | 17,624 HEAD, 41 GET, 10 LIST, 11,245 PUT |
-| Production refresh queue | 42,606 writes, 49,798 reads, 41,876 deletes, 134,280 billable operations |
-| Metered deals | 9 requests, gateway p50 / p95 47 / 197 ms |
-| Metered game catalog search | 3 requests, gateway p50 / p95 28 / 53 ms |
+| Production signal           |                                                                           Observed |
+| --------------------------- | ---------------------------------------------------------------------------------: |
+| Fetch                       |                                                   243, CPU p50 / p95 3.7 / 15.0 ms |
+| Queue                       | 6,190 successful, CPU p50 / p95 13.3 / 314.8 ms, wall 2.8 / 34.0 s, 6 disconnected |
+| Cron                        |                                     12, CPU p50 / p95 194 / 313 ms, wall 48 / 95 s |
+| D1                          |                                              26.9 M rows read, 5.77 M rows written |
+| R2                          |                                           17,624 HEAD, 41 GET, 10 LIST, 11,245 PUT |
+| Production refresh queue    |           42,606 writes, 49,798 reads, 41,876 deletes, 134,280 billable operations |
+| Metered deals               |                                          9 requests, gateway p50 / p95 47 / 197 ms |
+| Metered game catalog search |                                           3 requests, gateway p50 / p95 28 / 53 ms |
 
 Over 60% of sampled D1 rows read and the largest share of summed query time came from the
 two price-refresh statements beginning `WITH resolved` (16.6 M rows, roughly 20 min of summed
@@ -393,25 +393,25 @@ limit headers and request IDs are generated on every call. Client responses use
 `private, no-store`. Price entries expire at the earliest applicable staleness deadline or
 deal end. The longest cache lifetime is well inside the lifetime of a newly signed image URL.
 
-| SQLite plan in local D1 | Before | After |
-|---|---:|---:|
-| Catalog prefix, 20 results near the end of 10,000 names | Index scan, 9,970 rows | Index range, 20 rows |
-| Steam confirmation, one bucket out of 64 | Store and region seek, 65 rows | Store, region and bucket seek, 3 rows |
+| SQLite plan in local D1                                 |                         Before |                                 After |
+| ------------------------------------------------------- | -----------------------------: | ------------------------------------: |
+| Catalog prefix, 20 results near the end of 10,000 names |         Index scan, 9,970 rows |                  Index range, 20 rows |
+| Steam confirmation, one bucket out of 64                | Store and region seek, 65 rows | Store, region and bucket seek, 3 rows |
 
 The catalog prefix uses explicit bounds on the existing NOCASE `games_name_search` index.
 The confirmation query includes the third primary-key column when the store has no HOT
 listing pages. Deal candidates still seek their partial indexes, and bounded price-history
 reads use the snapshot primary key. Both fixes use existing indexes.
 
-| GET route | Staging before, p50 / p95 | Local warm before → after, p50 / p95 |
-|---|---:|---:|
-| `/v1/games?q=…` | Internal key required | 2 / 10 → <1 / 1 ms |
-| `/v1/games/external/steam/730` | 149 / 365 ms | 1 / 4 → <1 / 1 ms |
-| `/v1/deals?limit=50` | 717 / 1,218 ms | 1 / 2 → <1 / 1 ms |
-| `/v1/prices/steam?region=us&limit=100` | 192 / 372 ms | 4 / 9 → <1 / 1 ms |
-| `/v1/prices/steam/730?region=us` | 169 / 286 ms | 2 / 10 → <1 / 1 ms |
-| `/v1/games/{id}/prices?region=us` | 190 / 247 ms | 1 / 4 → <1 / 1 ms |
-| `/v1/prices/steam/730/history?region=us` | 140 / 182 ms | 1 / 3 → <1 / 1 ms |
+| GET route                                | Staging before, p50 / p95 | Local warm before → after, p50 / p95 |
+| ---------------------------------------- | ------------------------: | -----------------------------------: |
+| `/v1/games?q=…`                          |     Internal key required |                   2 / 10 → <1 / 1 ms |
+| `/v1/games/external/steam/730`           |              149 / 365 ms |                    1 / 4 → <1 / 1 ms |
+| `/v1/deals?limit=50`                     |            717 / 1,218 ms |                    1 / 2 → <1 / 1 ms |
+| `/v1/prices/steam?region=us&limit=100`   |              192 / 372 ms |                    4 / 9 → <1 / 1 ms |
+| `/v1/prices/steam/730?region=us`         |              169 / 286 ms |                   2 / 10 → <1 / 1 ms |
+| `/v1/games/{id}/prices?region=us`        |              190 / 247 ms |                    1 / 4 → <1 / 1 ms |
+| `/v1/prices/steam/730/history?region=us` |              140 / 182 ms |                    1 / 3 → <1 / 1 ms |
 
 Staging had 15 sequential TTFB samples per route in multiple European Cloudflare locations.
 Local Workers had 40 warm response samples per route, after five warm-ups, on the same
@@ -471,14 +471,14 @@ failure, inherited sale and member prices, listing order, and a group boundary.
 The comparison produced Cloudflare rays `a64cf8f9cca8fffb-AMS` and
 `a64cfd33ada54f72-AMS` with the before/after bindings swapped.
 
-| Refresh run | Snapshot reads, before → after | Current reads, before → after | Confirmation reads, before → after |
-|---|---:|---:|---:|
-| Insert 250 offers | 1,250 → 1,250 | 1,000 → 1,000 | 250 → 250 |
-| Confirm 250 unchanged offers | 503 → 503 | 250 → 250 | 500 → 250 |
-| Replay 250 offers | 253 → 3 | 250 → 250 | 250 → 250 |
-| Resolve 250 offers across six older check rows | 3,601 → 613 | 375 → 375 | 500 → 250 |
-| Merge a partial confirmation | 383 → 383 | 190 → 190 | 442 → 411 |
-| **All 14 runs** | **9,058 → 5,822** | **4,168 → 4,168** | **3,069 → 1,995** |
+| Refresh run                                    | Snapshot reads, before → after | Current reads, before → after | Confirmation reads, before → after |
+| ---------------------------------------------- | -----------------------------: | ----------------------------: | ---------------------------------: |
+| Insert 250 offers                              |                  1,250 → 1,250 |                 1,000 → 1,000 |                          250 → 250 |
+| Confirm 250 unchanged offers                   |                      503 → 503 |                     250 → 250 |                          500 → 250 |
+| Replay 250 offers                              |                        253 → 3 |                     250 → 250 |                          250 → 250 |
+| Resolve 250 offers across six older check rows |                    3,601 → 613 |                     375 → 375 |                          500 → 250 |
+| Merge a partial confirmation                   |                      383 → 383 |                     190 → 190 |                          442 → 411 |
+| **All 14 runs**                                |              **9,058 → 5,822** |             **4,168 → 4,168** |                  **3,069 → 1,995** |
 
 The 36% reduction in snapshot reads added about 2 ms of total snapshot SQL time across
 each database's 14-run pass (41.0 → 42.9 ms and 82.0 → 83.7 ms). Confirmation SQL time
@@ -512,13 +512,13 @@ legacy flow, and the consumer checks for a legacy marker with GET. Each legacy p
 one GET and one PUT, with at most eight promotions per tick. Unindexed stores continue to
 check their legacy markers until copied.
 
-| Per replayed day | Before | After |
-|---|---:|---:|
-| R2 completion probes | 5,712 HEAD | 24 LIST |
-| Other cron R2 operations | 48 GET, 48 LIST, 24 PUT | 48 GET, 48 LIST, 24 PUT |
-| D1 statements / batches | 3,432 / 24 | 3,432 / 24 |
-| Refresh Queue messages / producer sends | 528 / 456 | 528 / 456 |
-| Cron wall p95 | 89 ms | 46 ms |
+| Per replayed day                        |                  Before |                   After |
+| --------------------------------------- | ----------------------: | ----------------------: |
+| R2 completion probes                    |              5,712 HEAD |                 24 LIST |
+| Other cron R2 operations                | 48 GET, 48 LIST, 24 PUT | 48 GET, 48 LIST, 24 PUT |
+| D1 statements / batches                 |              3,432 / 24 |              3,432 / 24 |
+| Refresh Queue messages / producer sends |               528 / 456 |               528 / 456 |
+| Cron wall p95                           |                   89 ms |                   46 ms |
 
 Production baseline, Cloudflare Analytics, Dec 3 19:00 UTC to Dec 4 19:00 UTC. The 22
 successful cron invocations had 94.86 s wall p95 and 422 ms CPU p95. The production bucket
@@ -537,15 +537,15 @@ fetched each of the six renditions once, then made five more passes through the 
 requests reached Cloudflare locations AMS, CDG and LHR. [Mirror PR](https://github.com/TogetherWeOwn/game-data-api/pull/22) ·
 [Signed URL PR](https://github.com/TogetherWeOwn/game-data-api/pull/35)
 
-| Staging requests | Before warming (6) | After warming (30) |
-| --- | ---: | ---: |
-| Cloudflare edge hits (`HIT`) | 0 (0%) | 21 (70%) |
-| R2 mirror hits (`R2`) | 0 (0%) | 9 (30%) |
-| IGDB fetch and R2 fill (`MISS`) | 6 (100%) | 0 (0%) |
-| Median time to first byte | 695 ms | 98.5 ms |
-| R2 Class A writes inferred from response paths | 6 | 0 |
-| R2 Class B reads inferred from response paths | 12 | 9 |
-| R2 operation cost at Standard list rates | $0.00003132 | $0.00000324 |
+| Staging requests                               | Before warming (6) | After warming (30) |
+| ---------------------------------------------- | -----------------: | -----------------: |
+| Cloudflare edge hits (`HIT`)                   |             0 (0%) |           21 (70%) |
+| R2 mirror hits (`R2`)                          |             0 (0%) |            9 (30%) |
+| IGDB fetch and R2 fill (`MISS`)                |           6 (100%) |             0 (0%) |
+| Median time to first byte                      |             695 ms |            98.5 ms |
+| R2 Class A writes inferred from response paths |                  6 |                  0 |
+| R2 Class B reads inferred from response paths  |                 12 |                  9 |
+| R2 operation cost at Standard list rates       |        $0.00003132 |        $0.00000324 |
 
 Each `MISS` on this sequential path does two R2 reads and one write. Each `R2` does one read,
 and `HIT` does zero R2 operations. Serving the 30 repeat requests from R2 alone would take 30
@@ -567,14 +567,14 @@ replication disabled. On staging build `f6109bb`, a free-plan key from the Paris
 location (CDG) gave these p50 times to first byte over a reused HTTPS connection. Each route
 had 15 HTTP 200 samples. Catalog, deal, and offer samples were all application-cache misses.
 
-| GET route | Staging Paris p50 |
-|---|---:|
-| `/v1/plans` (no D1) | 24 ms |
-| `/v1/deals?limit=36…50` | 447 ms |
-| `/v1/games/{id}/prices?region=us` (offers) | 92 ms |
-| `/v1/games/{id}` | 57 ms |
-| `/v1/games/external/steam/{id}` (ID lookup) | 54 ms |
-| `/v1/games/{id}/rank` | 173 ms |
+| GET route                                   | Staging Paris p50 |
+| ------------------------------------------- | ----------------: |
+| `/v1/plans` (no D1)                         |             24 ms |
+| `/v1/deals?limit=36…50`                     |            447 ms |
+| `/v1/games/{id}/prices?region=us` (offers)  |             92 ms |
+| `/v1/games/{id}`                            |             57 ms |
+| `/v1/games/external/steam/{id}` (ID lookup) |             54 ms |
+| `/v1/games/{id}/rank`                       |            173 ms |
 
 The regional comparison used isolated Workers placed in Paris (CDG), Ashburn (IAD) and Tokyo
 (NRT), verified through Cloudflare's placement header. All three used the same isolated
@@ -591,14 +591,14 @@ Worker alternated the original primary binding with one unconstrained D1 session
 request. Each timing below is the median of 25 successful requests per mode. The same-window
 primary samples control for changes in network and gateway timing between runs.
 
-| GET route | Paris primary → session | Ashburn primary → session | Tokyo primary → session |
-|---|---:|---:|---:|
-| Plans (no D1) | 0 → 0 ms | 0 → 0 ms | 0 → 0 ms |
-| Deals (`limit=50`) | 21 → 21 ms | 286 → 136 ms | 772 → 271 ms |
-| Offers (`region=us`) | 18 → 19 ms | 277 → 121 ms | 752 → 267 ms |
-| Game lookup | 8 → 8 ms | 183 → 107 ms | 501 → 252 ms |
-| Steam ID lookup | 8 → 8 ms | 182 → 113 ms | 486 → 257 ms |
-| Game rank | 56 → 58 ms | 724 → 205 ms | 1,941 → 302 ms |
+| GET route            | Paris primary → session | Ashburn primary → session | Tokyo primary → session |
+| -------------------- | ----------------------: | ------------------------: | ----------------------: |
+| Plans (no D1)        |                0 → 0 ms |                  0 → 0 ms |                0 → 0 ms |
+| Deals (`limit=50`)   |              21 → 21 ms |              286 → 136 ms |            772 → 271 ms |
+| Offers (`region=us`) |              18 → 19 ms |              277 → 121 ms |            752 → 267 ms |
+| Game lookup          |                8 → 8 ms |              183 → 107 ms |            501 → 252 ms |
+| Steam ID lookup      |                8 → 8 ms |              182 → 113 ms |            486 → 257 ms |
+| Game rank            |              56 → 58 ms |              724 → 205 ms |          1,941 → 302 ms |
 
 D1 diagnostics reported the `WEUR` primary for plain reads in all three locations. Unconstrained
 sessions served from `ENAM` in Ashburn and `APAC` in Tokyo after propagation. Paris initially
@@ -672,20 +672,20 @@ with `Retry-After: 1`. Latency percentiles use validated responses.
 Both runs had zero HTTP 429 responses, client timeouts or MCP tool errors.
 [Candidate deploy](https://github.com/TogetherWeOwn/game-data-api/actions/runs/47401232053)
 
-| Read | Requests per run | Before p50 / p95 | After p50 / p95 |
-|---|---:|---:|---:|
-| `GET /v1/deals` | 495 | 82 / 601 ms | 42 / 471 ms |
-| `GET /v1/games/{id}/prices` | 495 | 60 / 623 ms | 38 / 426 ms |
-| `GET /v1/prices/steam/{id}/history` | 495 | 64 / 270 ms | 33 / 226 ms |
-| `POST /v1/games/prices` | 495 | 368 / 810 ms | 44 / 726 ms |
-| `GET /v1/prices/steam?ids=…` | 330 | 64 / 431 ms | 44 / 315 ms |
-| `current_prices` (MCP) | 165 | 56 / 471 ms | 45 / 397 ms |
-| `price_history` (MCP) | 165 | 168 / 318 ms | 142 / 263 ms |
-| `search_deals` (MCP) | 165 | 56 / 515 ms | 53 / 432 ms |
-| `game_mappings` (MCP) | 165 | 160 / 313 ms | 131 / 262 ms |
-| `global_ranks` (MCP) | 165 | 377 / 542 ms | 348 / 461 ms |
-| `global_trends` (MCP) | 165 | 379 / 517 ms | 357 / 486 ms |
-| All reads | 3,300 | 172 / 581 ms | 123 / 455 ms |
+| Read                                | Requests per run | Before p50 / p95 | After p50 / p95 |
+| ----------------------------------- | ---------------: | ---------------: | --------------: |
+| `GET /v1/deals`                     |              495 |      82 / 601 ms |     42 / 471 ms |
+| `GET /v1/games/{id}/prices`         |              495 |      60 / 623 ms |     38 / 426 ms |
+| `GET /v1/prices/steam/{id}/history` |              495 |      64 / 270 ms |     33 / 226 ms |
+| `POST /v1/games/prices`             |              495 |     368 / 810 ms |     44 / 726 ms |
+| `GET /v1/prices/steam?ids=…`        |              330 |      64 / 431 ms |     44 / 315 ms |
+| `current_prices` (MCP)              |              165 |      56 / 471 ms |     45 / 397 ms |
+| `price_history` (MCP)               |              165 |     168 / 318 ms |    142 / 263 ms |
+| `search_deals` (MCP)                |              165 |      56 / 515 ms |     53 / 432 ms |
+| `game_mappings` (MCP)               |              165 |     160 / 313 ms |    131 / 262 ms |
+| `global_ranks` (MCP)                |              165 |     377 / 542 ms |    348 / 461 ms |
+| `global_trends` (MCP)               |              165 |     379 / 517 ms |    357 / 486 ms |
+| All reads                           |            3,300 |     172 / 581 ms |    123 / 455 ms |
 
 Cloudflare's adaptive D1 analytics estimated **4.59 million → 2.45 million rows read**
 (46% fewer) and **17,489 → 10,936 statements** (37% fewer). Worker CPU p95 went from
@@ -702,14 +702,14 @@ Five sequential calls per shape, using different Pro keys with identical inputs,
 following cache hits. The five-call probe was repeated after an HTTP 503 interrupted the first
 candidate probe. All 30 calls in the repeat returned valid data.
 
-| Shape | Approximate response | Before hits | After hits |
-|---|---:|---:|---:|
-| 50 deals | 50 kB | 4/5 | 4/5 |
-| 100 deals | 100 kB | 0/5 | 4/5 |
-| 25-game batch | 132 kB | 0/5 | 4/5 |
-| 100-game batch | 527 kB | 0/5 | 0/5 |
-| 25-ID Steam batch | 22 kB | 4/5 | 4/5 |
-| 100-ID Steam batch | 86 kB | 0/5 | 4/5 |
+| Shape              | Approximate response | Before hits | After hits |
+| ------------------ | -------------------: | ----------: | ---------: |
+| 50 deals           |                50 kB |         4/5 |        4/5 |
+| 100 deals          |               100 kB |         0/5 |        4/5 |
+| 25-game batch      |               132 kB |         0/5 |        4/5 |
+| 100-game batch     |               527 kB |         0/5 |        0/5 |
+| 25-ID Steam batch  |                22 kB |         4/5 |        4/5 |
+| 100-ID Steam batch |                86 kB |         0/5 |        4/5 |
 
 A 90-second headroom run at **2,200 requests/minute (36.7 requests/s)** returned all 3,300
 expected results on each build with zero 5xx, throttles, tool errors or client drops. Overall
@@ -758,17 +758,16 @@ These are full-body timings from Miniflare with local D1. The fixture held 100,0
 15,000 US offers across six stores and 675,000 price changes. The six routes had equal traffic.
 Three out of four requests per route reused a small pool of inputs. The rest rotated inputs,
 including 100-deal pages and 100-ID price batches. Five routes used synthetic Pro accounts. Catalog
-name search used a synthetic internal display account, and a separate Pro probe got the expected
-403. Paid users can filter `/v1/deals` without the internal display entitlement.
+name search used a synthetic internal display account, and a separate Pro probe got the expected 403. Paid users can filter `/v1/deals` without the internal display entitlement.
 
-| Route | Valid / sent | Errors | p95, all inputs | p95, rotating inputs |
-|---|---:|---:|---:|---:|
-| `GET /v1/deals` | 275 / 275 | 0% | 20.1 ms | 29.2 ms |
-| `GET /v1/games/{id}/prices` | 275 / 275 | 0% | 11.1 ms | 17.5 ms |
-| `GET /v1/prices/steam/{id}/history` | 275 / 275 | 0% | 9.3 ms | 14.0 ms |
-| `POST /v1/games/prices` | 275 / 275 | 0% | 23.6 ms | 32.2 ms |
-| `GET /v1/prices/steam?ids=…` | 275 / 275 | 0% | 16.7 ms | 21.7 ms |
-| `GET /v1/games?q=…` (internal) | 275 / 275 | 0% | 9.2 ms | 22.8 ms |
+| Route                               | Valid / sent | Errors | p95, all inputs | p95, rotating inputs |
+| ----------------------------------- | -----------: | -----: | --------------: | -------------------: |
+| `GET /v1/deals`                     |    275 / 275 |     0% |         20.1 ms |              29.2 ms |
+| `GET /v1/games/{id}/prices`         |    275 / 275 |     0% |         11.1 ms |              17.5 ms |
+| `GET /v1/prices/steam/{id}/history` |    275 / 275 |     0% |          9.3 ms |              14.0 ms |
+| `POST /v1/games/prices`             |    275 / 275 |     0% |         23.6 ms |              32.2 ms |
+| `GET /v1/prices/steam?ids=…`        |    275 / 275 |     0% |         16.7 ms |              21.7 ms |
+| `GET /v1/games?q=…` (internal)      |    275 / 275 |     0% |          9.2 ms |              22.8 ms |
 
 The isolated workers.dev deployment of the same commit passed eight content checks per route
 and the Pro search denial. Its fixture added 40 games, 40 US prices and 120 changes. D1 reported
@@ -864,15 +863,15 @@ reported from it. Days before the deploy have no counter and stay unknown.
 
 ### Dec 5 readout (production, first-read sample, 100 records per store)
 
-| Store | Confirmed units | Validators in R2 | What the store sends | 304 possible |
-| --- | ---: | --- | --- | --- |
-| ea | 2,300 | none | strong `ETag` (unquoted), `max-age=600`; ignores `If-None-Match` in every form | no, 200 every time |
-| xbox | 1,361 | none | `Cache-Control: no-store, no-cache`, no `ETag` or `Last-Modified` | no |
-| gog | 796 | none | `Cache-Control: no-cache, private`, no validators | no |
-| steam | 831 | 1,814 (`Last-Modified`), median 16 KB | `Last-Modified` on the hour | yes; sample 0 of 100 is the bias above |
-| psn | 434 | none | `ETag` but `no-store` and `Set-Cookie`; bodies 0.4-1 KB | blocked by a rule we keep, nothing to save |
-| 2game | 384 | none | `307`, `private, no-store` | no |
-| planetplay | 167 | 173 (`ETag`), median 590 KB | weak `ETag` that changes between identical-size reads (array order varies) | works on back-to-back reads; validators are rewritten at every 3 h sweep |
+| Store      | Confirmed units | Validators in R2                      | What the store sends                                                           | 304 possible                                                             |
+| ---------- | --------------: | ------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| ea         |           2,300 | none                                  | strong `ETag` (unquoted), `max-age=600`; ignores `If-None-Match` in every form | no, 200 every time                                                       |
+| xbox       |           1,361 | none                                  | `Cache-Control: no-store, no-cache`, no `ETag` or `Last-Modified`              | no                                                                       |
+| gog        |             796 | none                                  | `Cache-Control: no-cache, private`, no validators                              | no                                                                       |
+| steam      |             831 | 1,814 (`Last-Modified`), median 16 KB | `Last-Modified` on the hour                                                    | yes; sample 0 of 100 is the bias above                                   |
+| psn        |             434 | none                                  | `ETag` but `no-store` and `Set-Cookie`; bodies 0.4-1 KB                        | blocked by a rule we keep, nothing to save                               |
+| 2game      |             384 | none                                  | `307`, `private, no-store`                                                     | no                                                                       |
+| planetplay |             167 | 173 (`ETag`), median 590 KB           | weak `ETag` that changes between identical-size reads (array order varies)     | works on back-to-back reads; validators are rewritten at every 3 h sweep |
 
 The three stores with the most full-body reads and zero 304s are **ea, xbox and gog**. None is
 blocked by a `Vary` or `Cache-Control` rule we can honour. Xbox and GOG send no validators, and EA

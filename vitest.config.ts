@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [
@@ -35,6 +35,8 @@ export default defineConfig({
     }),
   ],
   test: {
+    // The repo blueprint's .github/scripts tests run under node --test in CI, not in the Workers pool.
+    exclude: [...configDefaults.exclude, ".github/**"],
     // D1 migration and Worker RPCs can exceed Vitest's defaults on shared runners.
     hookTimeout: 30_000,
     testTimeout: 20_000,
@@ -44,9 +46,17 @@ export default defineConfig({
       reporter: ["text-summary", "text"],
       thresholds: {
         // Auth, rate limit, quota and metering paths: every branch is tested.
-        "src/{admission,auth,keys,limiter,plans,routes}.ts": { statements: 100, branches: 100, functions: 100, lines: 100 },
+        "src/{admission,auth,keys,limiter,plans,routes}.ts": {
+          statements: 100,
+          branches: 100,
+          functions: 100,
+          lines: 100,
+        },
         // The accounts gateway's original 95/90 promise, scoped to its own files.
-        "src/{accounts,api,billing,env,http,index,metering,openapi}.ts": { statements: 95, branches: 90 },
+        "src/{accounts,api,billing,env,http,index,metering,openapi}.ts": {
+          statements: 95,
+          branches: 90,
+        },
         // Self-serve signup and its pages (GDA-PORTAL): auth and billing paths.
         "src/{signup,portal}.ts": { statements: 95, branches: 90 },
         // Price engine floor, set just under what its tests measure (92 / 84 at introduction).

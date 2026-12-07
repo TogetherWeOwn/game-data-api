@@ -2,7 +2,7 @@
 
 Every official store that CheapShark, IsThereAnyDeal or gg.deals supports, and whether this API has a price adapter for it. **Store id** is the adapter key in `src/prices/engine.ts` `ADAPTERS` and the `provider` value in `game_external_ids`; ids of stores not built yet are reserved here, so every batch uses the same one. **Status** is `have` (the adapter is registered) or the dispatch queue row that owns building it (`STORES-A` … `STORES-E` in `t3-handoff/progress/game-data-api.queue.md`). The batch that ships or drops a store updates its row here in the same PR.
 
-Sources were read on 2026-12-03 for this list only. None of them is a price source: CheapShark, IsThereAnyDeal and gg.deals are banned as data sources (AGENTS.md, Data sources).
+Sources were read on 2026-12-03 for this list only. None of them is a price source: CheapShark, IsThereAnyDeal and gg.deals are banned as data sources ([architecture, data sources](internals/01_architecture.md#data-sources-owner-rules-2026-12-02)).
 
 - CheapShark `GET /api/1.0/stores`: 35 stores; `inactive` = `isActive: 0`.
 - IsThereAnyDeal `GET /service/shops/v1`: 35 shops.
@@ -54,7 +54,7 @@ On the ops host, run `scripts/run-battlenet-production.sh pin <approved-sha>` (a
 
 ## Other home-line stores in production
 
-Battle.net and eShop keep their own switches. For the other home-line stores, production accepts signed ingest only from stores listed in the production GitHub environment variable `INGEST_STORES` (comma-separated home-line store ids, for example `gmg,humble`; unset means none). Each listed store needs its collector key `INGEST_KEY_<STORE>` and a dedicated Worker-only ticket secret `INGEST_TICKET_SECRET_<STORE>`. The deploy fails when either is missing, and the Worker never signs production tickets with the shared `INGEST_TICKET_SECRET`. Ticket keys are bound to the deployment's key environment, so a staging ticket never verifies on production. Every new ticket secret must also be passed through the deploy environment in `.github/workflows/ci.yml` and the secrets file in `scripts/ci-deploy.sh`. Staging keeps its shared ticket secret and needs no allowlist. `/v1/health` lists the open stores in `ingestStores`.
+Battle.net and eShop keep their own switches. For the other home-line stores, production accepts signed ingest only from stores listed in the production GitHub environment variable `INGEST_STORES` (comma-separated home-line store ids, for example `gmg,humble`; unset means none). Each listed store needs its collector key `INGEST_KEY_<STORE>` and a dedicated Worker-only ticket secret `INGEST_TICKET_SECRET_<STORE>`. The deploy fails when either is missing, and the Worker never signs production tickets with the shared `INGEST_TICKET_SECRET`. Ticket keys are bound to the deployment's key environment, so a staging ticket never verifies on production. Every new ticket secret must also be passed through the deploy environment in `.github/workflows/release.yml` and the secrets file in `scripts/ci-deploy.sh`. Staging keeps its shared ticket secret and needs no allowlist. `/v1/health` lists the open stores in `ingestStores`.
 
 On the ops host, run `scripts/run-home-line-production.sh <store> pin <approved-sha>` from the reviewed build, then schedule `scripts/run-home-line-production.sh <store> run` hourly from that pinned checkout (`$HOME/gda-collector/<store>`). It reads `GDA_INGEST_KEY_<STORE>` from the production ingest env file. Like the Battle.net runner, it exits quietly while the store is closed and refuses to post unless the checkout matches the healthy production commit. Advance each pin after every production deploy. To deactivate a store, remove its cron entry and redeploy without it in `INGEST_STORES`.
 
@@ -82,14 +82,14 @@ When a confirmed store-wide Steamworks sale starts (a `price_sale_event` row wit
 
 The opening-day replay (`STEAM_OPENING_REPLAY=on npx vitest run test/steam-opening-replay.test.ts`) runs the deployed planners and `refreshBucket` on local D1 with 10,000 tracked apps in six regions. It starts six hours before an 18:00 UTC opening, and 70% of apps go on sale at the start. Queue time assumes 2 s per storefront read, 0.5 s per message and two sequential consumers. The budget is the deployed schedule's own ceiling with every app HOT, measured in the same run.
 
-| Opening day, 24 hourly ticks | Without the opening | With the opening | All-HOT ceiling |
-|---|---:|---:|---:|
-| Top 500 checked in every region after the start | 3.1 h | 0.15 h | — |
-| Top 5,000 checked in every region after the start | 11.2 h | 5.2 h | — |
-| Steam storefront reads | 2,010 | 2,502 | 3,900 |
-| Peak reads in one tick | 132 | 168 | 168 |
-| Queue messages (peak per tick) | 1,056 (48) | 1,464 (114) | — |
-| D1 rows written (prices, sale minimums and checks) | 380,856 | 346,128 | — |
+| Opening day, 24 hourly ticks                       | Without the opening | With the opening | All-HOT ceiling |
+| -------------------------------------------------- | ------------------: | ---------------: | --------------: |
+| Top 500 checked in every region after the start    |               3.1 h |           0.15 h |               — |
+| Top 5,000 checked in every region after the start  |              11.2 h |            5.2 h |               — |
+| Steam storefront reads                             |               2,010 |            2,502 |           3,900 |
+| Peak reads in one tick                             |                 132 |              168 |             168 |
+| Queue messages (peak per tick)                     |          1,056 (48) |      1,464 (114) |               — |
+| D1 rows written (prices, sale minimums and checks) |             380,856 |          346,128 |               — |
 
 Both runs keep the confirmed event and its sale minimums; the first skips only the opening planner. The opening adds 408 queue messages and 408 check rows. Price and minimum rows follow price changes, so finding them sooner adds none, and the run with the opening wrote fewer rows in total. The busiest tick drains in 3.3 modelled minutes.
 
@@ -104,10 +104,10 @@ Each region and hour reads at most `WATCHED_PER_HOUR` (400) watched apps that ar
 The replay (`STEAM_WATCHED_REPLAY=on npx vitest run test/steam-watched-replay.test.ts`) uses the opening-day replay's 10,000 apps, six regions and queue model, with 0, 200 and 2,000 watched apps outside the top 500 (every app has a US rule and every fourth also a GB rule). Per day:
 
 | Watched apps | Storefront calls | Messages | Peak messages in an hour | Planner D1 rows read per hour | Longest gap between checks |
-|---:|---:|---:|---:|---:|---:|
-| 0 (today) | 1,344 | 1,056 | 48 | 21,667 | 12 h |
-| 200 | 1,346 | 1,056 | 48 | 25,722 | 4 h |
-| 2,000 | 1,441 | 1,056 | 48 | 62,172 | 4 h |
+| -----------: | ---------------: | -------: | -----------------------: | ----------------------------: | -------------------------: |
+|    0 (today) |            1,344 |    1,056 |                       48 |                        21,667 |                       12 h |
+|          200 |            1,346 |    1,056 |                       48 |                        25,722 |                        4 h |
+|        2,000 |            1,441 |    1,056 |                       48 |                        62,172 |                        4 h |
 
 The all-HOT ceiling in the same run is 3,900 calls a day with a peak of 168 in an hour. The 2 × 40 consumers drain every hour in under two minutes. D1 rows written do not change, because unchanged reads write only their usual bookkeeping and a drop writes one `price_alert_drops` row.
 
@@ -115,59 +115,59 @@ The all-HOT ceiling in the same run is 3,900 calls a day with a peak of 168 in a
 
 The December 4 production snapshot at `5eff688` contained 10,000 tracked apps. The new schedule classifies 3,634 as HOT, 2,777 as WARM and 3,589 as COLD using that snapshot. The baseline uses the deployed six-hour bucket cycle. The replay uses the same IDs, six regions and 100-app request limit. Both figures cover scheduled Steam price batches. The daily manifest seed and store canary are counted separately.
 
-| Per day | Deployed baseline | Replay on production snapshot |
-|---|---:|---:|
-| Steam batch reads | 3,072 | 2,136 |
-| Queue messages for those reads | 3,072 | 1,056 |
-| D1 check and counter writes | 6,144 | 2,112 |
+| Per day                        | Deployed baseline | Replay on production snapshot |
+| ------------------------------ | ----------------: | ----------------------------: |
+| Steam batch reads              |             3,072 |                         2,136 |
+| Queue messages for those reads |             3,072 |                         1,056 |
+| D1 check and counter writes    |             6,144 |                         2,112 |
 
 At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtotal is up to about **$0.74 before and $0.26 after**. That prices three queue operations, two D1 rows written, one R2 read and up to one R2 write per successful message. It excludes usage allowances, Worker CPU, D1 reads and price-change writes, storage, and other stores. Official Steam storefront reads have no per-call fee. If all 10,000 apps were HOT, the same catalog would use 3,900 batch reads per day across 1,056 queue messages. [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) · [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
 
-| Store | CheapShark | ITAD | gg.deals | Store id | Status |
-|---|---|---|---|---|---|
-| AllYouPlay | yes | yes | yes | `allyouplay` | have |
-| Amazon (PC digital) | inactive |  | yes | `amazon` | not built: see "No adapter yet" |
-| Battle.net (Blizzard Shop) | inactive | yes | yes | `battlenet` | have |
-| Discover Games Store |  |  | yes | `discover` | have |
-| DLGamer | inactive | yes |  | `dlgamer` | no route³ |
-| DreamGame | yes | yes | yes | `dreamgame` | have (USD only²) |
-| EA app / EA Store (was Origin) | inactive | yes | yes | `ea` | have |
-| Epic Games Store | yes | yes | yes | `epic` | have |
-| Fanatical | yes | yes | yes | `fanatical` | have |
-| FireFlower Games |  | yes |  | `fireflower` | have |
-| Fortuna Digital |  | yes | yes | `fortuna` | have |
-| 2Game | inactive |  |  | `2game` | have |
-| GameBillet | yes | yes | yes | `gamebillet` | have (USD only; timed sales and full prices¹³) |
-| GamersGate | yes | yes | yes | `gamersgate` | have (USD only¹²) |
-| Gamesload | inactive | yes | yes | `gamesload` | no route⁴ |
-| Gamesplanet DE |  | yes | yes | `gamesplanet` | have |
-| Gamesplanet FR |  | yes | yes | `gamesplanet` | have |
-| Gamesplanet UK |  | yes | yes | `gamesplanet` | have |
-| Gamesplanet US | yes¹ | yes | yes | `gamesplanet` | have |
-| Gamesporium |  | yes | yes | `gamesporium` | have |
-| GameStop (PC digital) | inactive |  | yes | `gamestop` | **unassigned** |
-| GOG | yes | yes | yes | `gog` | have |
-| Green Man Gaming | yes | yes | yes | `gmg` | have |
-| Humble Store | inactive | yes | yes | `humble` | have |
-| IndieGala Store | yes | yes |  | `indiegala` | have |
-| JoyBuggy |  | yes | yes | `joybuggy` | have (US, worldwide and North American keys⁵) |
-| MacGameStore |  | yes |  | `macgamestore` | have (home line, USD, genre listings⁹) |
-| Microsoft Store / Xbox |  | yes | yes | `xbox` | have |
-| Muve |  | yes |  | `muve` | have |
-| Newegg |  | yes | yes | `newegg` | have (home line, sold by Newegg¹⁰) |
-| Nintendo eShop |  |  | yes | `eshop` | have |
-| Nuuvem |  | yes | yes | `nuuvem` | featured prices (BR, US⁸) |
-| PlanetPlay |  | yes | yes | `planetplay` | have |
-| PlayerLand |  | yes | yes | `playerland` | no route⁶ |
-| PlayStation Store |  |  | yes | `psn` | have |
-| Playsum |  | yes | yes | `playsum` | have |
-| Rockstar Store |  |  | yes | `rockstar` | have |
-| Startselect |  |  | yes | `startselect` | **unassigned** |
-| Steam | yes | yes | yes | `steam` | have |
-| Ubisoft Store (was Uplay) | yes | yes | yes | `ubisoft` | have |
-| WinGameStore | yes | yes | yes | `wingamestore` | have (USD only¹¹) |
-| Zapagames |  | yes | yes | `zapagames` | have (four landing pages) |
-| ZOOM Platform |  | yes |  | `zoom` | have |
+| Store                          | CheapShark | ITAD | gg.deals | Store id       | Status                                         |
+| ------------------------------ | ---------- | ---- | -------- | -------------- | ---------------------------------------------- |
+| AllYouPlay                     | yes        | yes  | yes      | `allyouplay`   | have                                           |
+| Amazon (PC digital)            | inactive   |      | yes      | `amazon`       | not built: see "No adapter yet"                |
+| Battle.net (Blizzard Shop)     | inactive   | yes  | yes      | `battlenet`    | have                                           |
+| Discover Games Store           |            |      | yes      | `discover`     | have                                           |
+| DLGamer                        | inactive   | yes  |          | `dlgamer`      | no route³                                      |
+| DreamGame                      | yes        | yes  | yes      | `dreamgame`    | have (USD only²)                               |
+| EA app / EA Store (was Origin) | inactive   | yes  | yes      | `ea`           | have                                           |
+| Epic Games Store               | yes        | yes  | yes      | `epic`         | have                                           |
+| Fanatical                      | yes        | yes  | yes      | `fanatical`    | have                                           |
+| FireFlower Games               |            | yes  |          | `fireflower`   | have                                           |
+| Fortuna Digital                |            | yes  | yes      | `fortuna`      | have                                           |
+| 2Game                          | inactive   |      |          | `2game`        | have                                           |
+| GameBillet                     | yes        | yes  | yes      | `gamebillet`   | have (USD only; timed sales and full prices¹³) |
+| GamersGate                     | yes        | yes  | yes      | `gamersgate`   | have (USD only¹²)                              |
+| Gamesload                      | inactive   | yes  | yes      | `gamesload`    | no route⁴                                      |
+| Gamesplanet DE                 |            | yes  | yes      | `gamesplanet`  | have                                           |
+| Gamesplanet FR                 |            | yes  | yes      | `gamesplanet`  | have                                           |
+| Gamesplanet UK                 |            | yes  | yes      | `gamesplanet`  | have                                           |
+| Gamesplanet US                 | yes¹       | yes  | yes      | `gamesplanet`  | have                                           |
+| Gamesporium                    |            | yes  | yes      | `gamesporium`  | have                                           |
+| GameStop (PC digital)          | inactive   |      | yes      | `gamestop`     | **unassigned**                                 |
+| GOG                            | yes        | yes  | yes      | `gog`          | have                                           |
+| Green Man Gaming               | yes        | yes  | yes      | `gmg`          | have                                           |
+| Humble Store                   | inactive   | yes  | yes      | `humble`       | have                                           |
+| IndieGala Store                | yes        | yes  |          | `indiegala`    | have                                           |
+| JoyBuggy                       |            | yes  | yes      | `joybuggy`     | have (US, worldwide and North American keys⁵)  |
+| MacGameStore                   |            | yes  |          | `macgamestore` | have (home line, USD, genre listings⁹)         |
+| Microsoft Store / Xbox         |            | yes  | yes      | `xbox`         | have                                           |
+| Muve                           |            | yes  |          | `muve`         | have                                           |
+| Newegg                         |            | yes  | yes      | `newegg`       | have (home line, sold by Newegg¹⁰)             |
+| Nintendo eShop                 |            |      | yes      | `eshop`        | have                                           |
+| Nuuvem                         |            | yes  | yes      | `nuuvem`       | featured prices (BR, US⁸)                      |
+| PlanetPlay                     |            | yes  | yes      | `planetplay`   | have                                           |
+| PlayerLand                     |            | yes  | yes      | `playerland`   | no route⁶                                      |
+| PlayStation Store              |            |      | yes      | `psn`          | have                                           |
+| Playsum                        |            | yes  | yes      | `playsum`      | have                                           |
+| Rockstar Store                 |            |      | yes      | `rockstar`     | have                                           |
+| Startselect                    |            |      | yes      | `startselect`  | **unassigned**                                 |
+| Steam                          | yes        | yes  | yes      | `steam`        | have                                           |
+| Ubisoft Store (was Uplay)      | yes        | yes  | yes      | `ubisoft`      | have                                           |
+| WinGameStore                   | yes        | yes  | yes      | `wingamestore` | have (USD only¹¹)                              |
+| Zapagames                      |            | yes  | yes      | `zapagames`    | have (four landing pages)                      |
+| ZOOM Platform                  |            | yes  |          | `zoom`         | have                                           |
 
 ¹ CheapShark lists Gamesplanet as a single store; the four regional Gamesplanet storefronts are separate rows here, as ITAD and gg.deals list them. They are one store id, `gamesplanet`, with regions `us`, `gb`, `de` and `fr`.
 
@@ -180,7 +180,6 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 ⁵ JoyBuggy (JoyBuggy ApS, Denmark) charges one USD price everywhere and labels each key's activation territory (`GLBL`, `EU`, `ROW (...)`, `EFIGS`, ...). Only worldwide and North American keys count as US offers; `ROW`, `EU` and similar territories may exclude the US and are recorded as unavailable (2,895 of 4,408 products were US-eligible and in stock on 2026-12-03).
 
 ⁶ PlayerLand (rechecked 2026-12-04): playerland.com is a parked domain (a script redirect to a `/lander` domain-parking page). There is no store.
-
 
 ⁸ The Worker reads Nuuvem's anonymous best-seller and campaign widgets over HTTP every three hours for BRL and USD featured prices, including timed sales. The payloads are HTML fragments, so price provenance is `scrape` with fetch step `direct`. Catalog, product and search routes returned empty 403s on direct checks. Availability follows the products shown in the widgets.
 
@@ -208,6 +207,7 @@ At Cloudflare list rates, the 30-day queue, D1 bookkeeping and R2 request subtot
 - **Zapagames** checks listings on the Steam, On Sale, New Releases and Bestsellers landing pages. Their page-two links redirect back to page one. Each product page must verify US activation, stock and the visible USD price before the adapter publishes it.
 
 Partial coverage in built adapters:
+
 - **Discover Games** reads EUR only, from the German SKU of each product read: its listing prices by the reader's IP country (whatever region is asked) and converts by exchange rate, so listing cards are change signals only (discount and its end). Other currencies would need their country's SKU.
 - **ZOOM Platform** reads its public front-page and sale-event lists: 432 of ~950 products. Its full search needs a session (Laravel CSRF).
 - **Gamesporium** reads Germany's EUR variant: other countries' variants are EUR amounts converted at checkout.

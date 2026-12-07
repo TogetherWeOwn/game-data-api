@@ -1,0 +1,718 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "!v*-nightly.*"
+      - "!v*-preview.*"
+  schedule:
+    # Avoid minute zero, when GitHub scheduled jobs are busiest.
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel"
+        required: false
+        default: preview
+        type: choice
+        options:
+          - preview
+          - stable
+          - nightly
+      version:
+        description: "Stable version override, written like the existing tags (1.2.3 or 2026.1204.0). Defaults to the version the latest nightly previewed."
+        required: false
+        type: string
+
+# Serialize nightlies (scheduled and manual) so overlapping runs cannot build
+# the same commit twice or publish out of order. Stable tag releases get their
+# own group so a nightly never blocks them. Running publishers are never
+# canceled, and queue: max keeps every pending run instead of the default
+# newest-wins single slot, so a queued stable tag can never be silently
+# dropped. Automatic nightlies recheck the release gap after leaving the queue.
+# The tag prefix keeps products of one repository from queueing behind each other.
+concurrency:
+  group: release-${{ (github.event_name == 'schedule' || inputs.channel == 'nightly' || inputs.channel == 'preview') && 'nightly' || 'stable' }}
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+  id-token: none
+
+jobs:
+  # Picks the commit every later job builds. Nightlies and tag pushes build the
+  # triggering commit. Manual stable releases build the commit of the latest
+  # published nightly, so stable only ever ships a build that nightly users
+  # have already run. Scheduled runs also decide here whether a nightly is due.
+  # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
+  # job needs this one, so a skip here skips the whole run.
+  resolve_commit:
+    name: Resolve release commit
+    if: github.repository == 'TogetherWeOwn/game-data-api' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      nightly_version: ${{ steps.resolve.outputs.nightly_version }}
+      has_changes: ${{ steps.resolve.outputs.has_changes }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: .github/scripts
+
+      - id: resolve
+        name: Resolve release commit
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+        with:
+          # Every call here is a read; retry GitHub's transient 5xx and dropped connections.
+          retries: 3
+          script: |
+            const {
+              assertCommitOnDefaultBranch,
+              assertReleaseSource,
+              shouldReleaseNightly,
+              resolveLatestNightlyCommit,
+            } = require('./.github/scripts/check-nightly-release.cjs');
+
+            const dispatchChannel = process.env.DISPATCH_CHANNEL || 'preview';
+            const releaseChannel = context.eventName === 'schedule'
+              ? 'nightly'
+              : context.eventName === 'workflow_dispatch'
+                ? dispatchChannel
+                : 'stable';
+
+            await assertReleaseSource({ github, context, releaseChannel });
+
+            if (context.eventName === 'schedule') {
+              core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
+              core.setOutput('ref', context.sha);
+            } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
+              const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
+              await assertCommitOnDefaultBranch({ github, context, sha });
+              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
+              core.setOutput('ref', sha);
+              core.setOutput('nightly_version', version);
+            } else {
+              core.setOutput('ref', context.sha);
+            }
+
+  preflight:
+    name: Preflight
+    needs: [resolve_commit]
+    if: |
+      needs.resolve_commit.result == 'success' &&
+      (github.event_name != 'schedule' || needs.resolve_commit.outputs.has_changes == 'true')
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      release_channel: ${{ steps.release_meta.outputs.release_channel }}
+      version: ${{ steps.release_meta.outputs.version }}
+      package_version: ${{ steps.release_meta.outputs.package_version }}
+      tag: ${{ steps.release_meta.outputs.tag }}
+      release_name: ${{ steps.release_meta.outputs.name }}
+      short_sha: ${{ steps.release_meta.outputs.short_sha }}
+      previous_tag: ${{ steps.previous_tag.outputs.previous_tag }}
+      dist_tag: ${{ steps.release_meta.outputs.dist_tag }}
+      is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
+      make_latest: ${{ steps.release_meta.outputs.make_latest }}
+      ref: ${{ needs.resolve_commit.outputs.ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve_commit.outputs.ref }}
+          fetch-depth: 0
+
+      - id: release_meta
+        name: Resolve release version
+        shell: bash
+        env:
+          DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
+          DISPATCH_VERSION: ${{ github.event.inputs.version }}
+          NIGHTLY_VERSION: ${{ needs.resolve_commit.outputs.nightly_version }}
+          NIGHTLY_DATE: ${{ github.run_started_at }}
+          NIGHTLY_SHA: ${{ needs.resolve_commit.outputs.ref }}
+          NIGHTLY_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          # shellcheck disable=SC2129
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" || ( "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "nightly" ) ]]; then
+            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
+
+            node .github/scripts/resolve-release.cjs version \
+              --channel nightly \
+              --date "$nightly_date" \
+              --run-number "$NIGHTLY_RUN_NUMBER" \
+              --sha "$NIGHTLY_SHA" \
+              --github-output
+
+            echo "release_channel=nightly" >> "$GITHUB_OUTPUT"
+            echo "dist_tag=nightly" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "preview" ]]; then
+            # Manual-only test train: exercises the release flow up to a draft
+            # release for a commit end users must never receive. Never scheduled.
+            # Same versioning as nightly under its own prerelease identifier.
+            # A preview release stays a draft (see "Publish prerelease") and
+            # nothing is published or deployed for it, so no install can be offered one.
+            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
+
+            node .github/scripts/resolve-release.cjs version \
+              --channel preview \
+              --date "$nightly_date" \
+              --run-number "$NIGHTLY_RUN_NUMBER" \
+              --sha "$NIGHTLY_SHA" \
+              --github-output
+
+            echo "release_channel=preview" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              raw="${DISPATCH_VERSION:-$NIGHTLY_VERSION}"
+              if [[ -z "$raw" ]]; then
+                echo "workflow_dispatch stable releases need a version input or a published nightly." >&2
+                exit 1
+              fi
+              # semver ships the version as given. calver keeps its day and takes that day's
+              # next free counter, so a second stable release on one day bumps N.
+              node .github/scripts/resolve-release.cjs stable --version "$raw" --github-output
+            else
+              # A pushed tag (a hotfix or a manual release) is the version, exactly as tagged.
+              node .github/scripts/resolve-release.cjs stable \
+                --version "${GITHUB_REF_NAME#""}" --from-tag --github-output
+            fi
+
+            echo "release_channel=stable" >> "$GITHUB_OUTPUT"
+            echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: previous_tag
+        name: Resolve previous release tag
+        run: |
+          node .github/scripts/resolve-release.cjs previous \
+            --channel "${{ steps.release_meta.outputs.release_channel }}" \
+            --current-tag "${{ steps.release_meta.outputs.tag }}" \
+            --github-output
+
+  quality:
+    name: Release quality checks
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
+
+      - name: Check
+        run: |
+          make fmt-check
+          make lint
+          make typecheck
+          make build
+
+  # Keep tests on their own runner, running the same commands as CI (test in
+  # ci.yml). Keep the two in sync.
+  test:
+    name: Release tests
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
+
+      - name: Test
+        run: |
+          make test
+
+  # A nightly is the staging deploy of the triggering commit. The tag and the GitHub
+  # prerelease below exist only after this job succeeds, so a failed deploy leaves
+  # no orphaned tag. $RELEASE_SHA is the commit to deploy. Worker secrets come only
+  # from the GitHub environment (scripts/ci-deploy.sh); never `wrangler secret put`.
+  deploy_staging:
+    name: Deploy to staging
+    needs: [preflight, quality, test]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'nightly' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_URL }}/v1/health
+    # One deploy or rollback at a time per environment; never cancel a running deploy.
+    concurrency:
+      group: game-data-api-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
+      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
+
+      # The deploy uploads this SDK to the environment's R2 bucket and links it from /docs.
+      - name: Build, pack and verify the SDK
+        run: |
+          npm run build:client
+          bash scripts/package-sdk.sh "$RUNNER_TEMP/sdk"
+          node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk"
+
+      # The version is not stamped here: health reports the committed package.json version,
+      # and the Rollback workflow checks a target against `git show <commit>:package.json`.
+      # scripts/ci-deploy.sh reads the commit from GITHUB_SHA, so it gets the release commit.
+      - name: Apply staging migrations and deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_PLANNED_MIGRATION_ATTEMPT: ${{ vars.D1_PLANNED_MIGRATION_ATTEMPT }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
+          STEAM_NEWS: ${{ vars.STEAM_NEWS }}
+          PUBLISHER_NEWS: ${{ vars.PUBLISHER_NEWS }}
+          NEWS_PAID_READ: ${{ vars.NEWS_PAID_READ }}
+          NEWS_WEBHOOKS: ${{ vars.NEWS_WEBHOOKS }}
+          ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
+          IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}
+          IGDB_IMAGE_SIGNING_KEY: ${{ secrets.IGDB_IMAGE_SIGNING_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_PORTAL_CONFIGURATION: ${{ vars.STRIPE_PORTAL_CONFIGURATION }}
+          STRIPE_UPGRADE_CONFIGURATION: ${{ vars.STRIPE_UPGRADE_CONFIGURATION }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+          STRIPE_PRICE_PRO: ${{ secrets.STRIPE_PRICE_PRO }}
+          STRIPE_PRICE_BUSINESS: ${{ secrets.STRIPE_PRICE_BUSINESS }}
+          INGEST_TICKET_SECRET: ${{ secrets.INGEST_TICKET_SECRET }}
+          INGEST_TICKET_SECRET_BATTLENET: ${{ secrets.INGEST_TICKET_SECRET_BATTLENET }}
+          INGEST_TICKET_SECRET_GMG: ${{ secrets.INGEST_TICKET_SECRET_GMG }}
+          INGEST_TICKET_SECRET_HUMBLE: ${{ secrets.INGEST_TICKET_SECRET_HUMBLE }}
+          INGEST_TICKET_SECRET_ESHOP: ${{ secrets.INGEST_TICKET_SECRET_ESHOP }}
+          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
+          INGEST_KEY_ESHOP: ${{ secrets.INGEST_KEY_ESHOP }}
+          ESHOP_PRICE_INGEST: ${{ vars.ESHOP_PRICE_INGEST }}
+          INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
+          INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
+          BATTLENET_INGEST: ${{ vars.BATTLENET_INGEST }}
+          INGEST_STORES: ${{ vars.INGEST_STORES }}
+          GOG_US_HOT_PILOT_DAY: ${{ vars.GOG_US_HOT_PILOT_DAY }}
+          EA_SUBSCRIPTION_WRITE_PILOT: ${{ vars.EA_SUBSCRIPTION_WRITE_PILOT }}
+          INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
+          INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
+          INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}
+          INGEST_KEY_NUUVEM: ${{ secrets.INGEST_KEY_NUUVEM }}
+          INGEST_KEY_NEWEGG: ${{ secrets.INGEST_KEY_NEWEGG }}
+          INGEST_KEY_MACGAMESTORE: ${{ secrets.INGEST_KEY_MACGAMESTORE }}
+          INGEST_KEY_WINGAMESTORE: ${{ secrets.INGEST_KEY_WINGAMESTORE }}
+          INGEST_KEY_GAMERSGATE: ${{ secrets.INGEST_KEY_GAMERSGATE }}
+          INGEST_KEY_GAMEBILLET: ${{ secrets.INGEST_KEY_GAMEBILLET }}
+          INGEST_KEY_FIREFLOWER: ${{ secrets.INGEST_KEY_FIREFLOWER }}
+          INGEST_KEY_PLAYSUM: ${{ secrets.INGEST_KEY_PLAYSUM }}
+          INGEST_KEY_ROCKSTAR: ${{ secrets.INGEST_KEY_ROCKSTAR }}
+          INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
+          INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
+          INGEST_KEY_AGE_RATINGS: ${{ secrets.INGEST_KEY_AGE_RATINGS }}
+          INGEST_KEY_STEAM_SALE_CALENDAR: ${{ secrets.INGEST_KEY_STEAM_SALE_CALENDAR }}
+          SALE_CALENDAR: ${{ vars.SALE_CALENDAR }}
+          # Production checks main still contains the release commit before each change.
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: GITHUB_SHA="$RELEASE_SHA" PRODUCTION_RELEASE_SHA="$RELEASE_SHA" scripts/ci-deploy.sh staging
+
+      - name: Verify live staging health and smoke-test the gateway
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+        run: GITHUB_SHA="$RELEASE_SHA" scripts/ci-verify.sh "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
+
+      - name: Prove the Stripe webhook secret (opens Checkout)
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+        run: scripts/ci-stripe-proof.sh "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
+
+      - name: Set staging D1 read-replica mode
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_READ_REPLICATION: ${{ vars.D1_READ_REPLICATION }}
+          D1_ENV: staging
+        run: |
+          database_id="$(jq -er --arg env "$D1_ENV" '.env[$env].d1_databases[] | select(.binding == "DB") | .database_id' wrangler.jsonc)"
+          node scripts/ci-d1-read-replication.mjs "$database_id" "${D1_READ_REPLICATION:-auto}"
+
+      - name: Verify the SDK published to staging
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+        run: node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "${STAGING_URL:?Configure STAGING_URL in the staging environment}"
+
+  # A stable release deploys the exact commit of the latest published nightly (see
+  # resolve_commit), so production never runs a commit that did not run on staging.
+  # The `production` environment admits only main and v* tags and waits for its
+  # required reviewer. Production migrations apply here, before the Worker upload.
+  deploy_production:
+    name: Deploy to production
+    needs: [preflight, quality, test]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}/v1/health
+    # One deploy or rollback at a time per environment; never cancel a running deploy.
+    concurrency:
+      group: game-data-api-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
+      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      # No dependency cache here: release jobs run with deploy credentials, and a cache
+      # written by any branch must never feed them (cache poisoning).
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: make deps
+
+      # The deploy uploads this SDK to the environment's R2 bucket and links it from /docs.
+      - name: Build, pack and verify the SDK
+        run: |
+          npm run build:client
+          bash scripts/package-sdk.sh "$RUNNER_TEMP/sdk"
+          node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk"
+
+      # The version is not stamped here: health reports the committed package.json version,
+      # and the Rollback workflow checks a target against `git show <commit>:package.json`.
+      # scripts/ci-deploy.sh reads the commit from GITHUB_SHA, so it gets the release commit.
+      - name: Apply production migrations and deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_PLANNED_MIGRATION_ATTEMPT: ${{ vars.D1_PLANNED_MIGRATION_ATTEMPT }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
+          STEAM_NEWS: ${{ vars.STEAM_NEWS }}
+          PUBLISHER_NEWS: ${{ vars.PUBLISHER_NEWS }}
+          NEWS_PAID_READ: ${{ vars.NEWS_PAID_READ }}
+          NEWS_WEBHOOKS: ${{ vars.NEWS_WEBHOOKS }}
+          ADMIN_TOKEN_SHA256: ${{ secrets.ADMIN_TOKEN_SHA256 }}
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          # Production only: the account-wide status logs credential (scripts/ci-deploy.sh refuses it elsewhere).
+          CF_STATUS_LOGS_TOKEN: ${{ secrets.CF_STATUS_LOGS_TOKEN }}
+          IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
+          IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}
+          IGDB_IMAGE_SIGNING_KEY: ${{ secrets.IGDB_IMAGE_SIGNING_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_PORTAL_CONFIGURATION: ${{ vars.STRIPE_PORTAL_CONFIGURATION }}
+          STRIPE_UPGRADE_CONFIGURATION: ${{ vars.STRIPE_UPGRADE_CONFIGURATION }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+          STRIPE_PRICE_PRO: ${{ secrets.STRIPE_PRICE_PRO }}
+          STRIPE_PRICE_BUSINESS: ${{ secrets.STRIPE_PRICE_BUSINESS }}
+          INGEST_TICKET_SECRET: ${{ secrets.INGEST_TICKET_SECRET }}
+          INGEST_TICKET_SECRET_BATTLENET: ${{ secrets.INGEST_TICKET_SECRET_BATTLENET }}
+          INGEST_TICKET_SECRET_GMG: ${{ secrets.INGEST_TICKET_SECRET_GMG }}
+          INGEST_TICKET_SECRET_HUMBLE: ${{ secrets.INGEST_TICKET_SECRET_HUMBLE }}
+          INGEST_TICKET_SECRET_ESHOP: ${{ secrets.INGEST_TICKET_SECRET_ESHOP }}
+          INGEST_KEY_EPIC: ${{ secrets.INGEST_KEY_EPIC }}
+          INGEST_KEY_ESHOP: ${{ secrets.INGEST_KEY_ESHOP }}
+          ESHOP_PRICE_INGEST: ${{ vars.ESHOP_PRICE_INGEST }}
+          INGEST_KEY_GMG: ${{ secrets.INGEST_KEY_GMG }}
+          INGEST_KEY_BATTLENET: ${{ secrets.INGEST_KEY_BATTLENET }}
+          BATTLENET_INGEST: ${{ vars.BATTLENET_INGEST }}
+          INGEST_STORES: ${{ vars.INGEST_STORES }}
+          GOG_US_HOT_PILOT_DAY: ${{ vars.GOG_US_HOT_PILOT_DAY }}
+          EA_SUBSCRIPTION_WRITE_PILOT: ${{ vars.EA_SUBSCRIPTION_WRITE_PILOT }}
+          INGEST_KEY_HUMBLE: ${{ secrets.INGEST_KEY_HUMBLE }}
+          INGEST_KEY_ALLYOUPLAY: ${{ secrets.INGEST_KEY_ALLYOUPLAY }}
+          INGEST_KEY_DREAMGAME: ${{ secrets.INGEST_KEY_DREAMGAME }}
+          INGEST_KEY_NUUVEM: ${{ secrets.INGEST_KEY_NUUVEM }}
+          INGEST_KEY_NEWEGG: ${{ secrets.INGEST_KEY_NEWEGG }}
+          INGEST_KEY_MACGAMESTORE: ${{ secrets.INGEST_KEY_MACGAMESTORE }}
+          INGEST_KEY_WINGAMESTORE: ${{ secrets.INGEST_KEY_WINGAMESTORE }}
+          INGEST_KEY_GAMERSGATE: ${{ secrets.INGEST_KEY_GAMERSGATE }}
+          INGEST_KEY_GAMEBILLET: ${{ secrets.INGEST_KEY_GAMEBILLET }}
+          INGEST_KEY_FIREFLOWER: ${{ secrets.INGEST_KEY_FIREFLOWER }}
+          INGEST_KEY_PLAYSUM: ${{ secrets.INGEST_KEY_PLAYSUM }}
+          INGEST_KEY_ROCKSTAR: ${{ secrets.INGEST_KEY_ROCKSTAR }}
+          INGEST_KEY_ZAPAGAMES: ${{ secrets.INGEST_KEY_ZAPAGAMES }}
+          INGEST_KEY_GAMESPORIUM: ${{ secrets.INGEST_KEY_GAMESPORIUM }}
+          INGEST_KEY_AGE_RATINGS: ${{ secrets.INGEST_KEY_AGE_RATINGS }}
+          INGEST_KEY_STEAM_SALE_CALENDAR: ${{ secrets.INGEST_KEY_STEAM_SALE_CALENDAR }}
+          SALE_CALENDAR: ${{ vars.SALE_CALENDAR }}
+          # Production checks main still contains the release commit before each change.
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: GITHUB_SHA="$RELEASE_SHA" PRODUCTION_RELEASE_SHA="$RELEASE_SHA" scripts/ci-deploy.sh production
+
+      - name: Verify live production health and smoke-test the gateway
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          EXPECT_PUBLIC_STATUS: ${{ secrets.CF_STATUS_LOGS_TOKEN != '' }}
+        run: GITHUB_SHA="$RELEASE_SHA" scripts/ci-verify.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+
+      - name: Prove the Stripe webhook secret (opens Checkout)
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_PRICE_STARTER: ${{ secrets.STRIPE_PRICE_STARTER }}
+        run: scripts/ci-stripe-proof.sh "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+
+      - name: Set production D1 read-replica mode
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_READ_REPLICATION: ${{ vars.D1_READ_REPLICATION }}
+          D1_ENV: production
+        run: |
+          database_id="$(jq -er --arg env "$D1_ENV" '.env[$env].d1_databases[] | select(.binding == "DB") | .database_id' wrangler.jsonc)"
+          node scripts/ci-d1-read-replication.mjs "$database_id" "${D1_READ_REPLICATION:-auto}"
+
+      - name: Verify the SDK published to production
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: node scripts/verify-sdk.mjs "$RUNNER_TEMP/sdk" "${PRODUCTION_URL:?Configure PRODUCTION_URL in the production environment}"
+
+      - name: Report deploy-token rights for a custom API hostname
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/ci-edge-rights.mjs
+
+  # Tags and publishes the release record last, after the deploy it describes.
+  # A service has no assets; the release is the tag and its notes.
+  release:
+    name: Publish GitHub Release
+    needs: [preflight, quality, test, deploy_staging, deploy_production]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && (needs.deploy_staging.result == 'success' || needs.deploy_staging.result == 'skipped') && (needs.deploy_production.result == 'success' || needs.deploy_production.result == 'skipped') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          # Release notes need history back to the previous tag, not file contents.
+          fetch-depth: 0
+          filter: blob:none
+
+      # A preview release gets a warning instead of generated notes. Generated
+      # notes would list every commit since the previous preview, which is
+      # unmerged branch history no one should read as a changelog, and would
+      # make the release look like any other build to someone browsing the
+      # releases page.
+      - name: Write preview release notes
+        if: needs.preflight.outputs.release_channel == 'preview'
+        shell: bash
+        run: |
+          cat > release-notes.md <<'EOF'
+          > [!WARNING]
+          > **This is a preview build. Do not install it unless you know exactly why you are here.**
+          >
+          > Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are not supported. If you want Game Data API, use the [latest release](https://github.com/TogetherWeOwn/game-data-api/releases/latest) or a nightly instead.
+
+          Built from `${{ needs.preflight.outputs.ref }}`.
+          EOF
+
+      - name: Publish release
+        if: needs.preflight.outputs.previous_tag != ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.ref }}
+          name: ${{ needs.preflight.outputs.release_name }}
+          generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
+          body_path: ${{ needs.preflight.outputs.release_channel == 'preview' && 'release-notes.md' || '' }}
+          previous_tag: ${{ needs.preflight.outputs.previous_tag }}
+          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
+          draft: ${{ needs.preflight.outputs.is_prerelease }}
+          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          token: ${{ github.token }}
+
+      - name: Publish first release
+        if: needs.preflight.outputs.previous_tag == ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.ref }}
+          name: ${{ needs.preflight.outputs.release_name }}
+          generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
+          body_path: ${{ needs.preflight.outputs.release_channel == 'preview' && 'release-notes.md' || '' }}
+          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
+          draft: ${{ needs.preflight.outputs.is_prerelease }}
+          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          token: ${{ github.token }}
+
+      # The action keeps a stable release a draft until its assets finish uploading, but publishes a
+      # prerelease first. Consumers react as soon as they see a release, so a prerelease also goes
+      # public only once every asset is attached. Previews stay drafts, because a draft has no git tag.
+      - name: Publish prerelease
+        if: needs.preflight.outputs.is_prerelease == 'true' && needs.preflight.outputs.release_channel != 'preview'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: gh release edit "$RELEASE_TAG" --draft=false
+
+  # Commits the version bump as the Release App. It installs nothing and runs no
+  # dependency code, so that token never shares a runner with any.
+  finalize:
+    name: Finalize release
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
+    needs: [preflight, release]
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      # No owner input: the token covers this repository only, with contents write.
+      - id: app_token
+        name: Mint release app token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app_token.outputs.token }}
+          persist-credentials: true
+
+      - id: app_bot
+        name: Resolve GitHub App bot identity
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          APP_SLUG: ${{ steps.app_token.outputs.app-slug }}
+        run: |
+          user_id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+          echo "name=${APP_SLUG}[bot]" >> "$GITHUB_OUTPUT"
+          echo "email=${user_id}+${APP_SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+
+      # Rewrites the version string in place: the manifests stay formatted, and
+      # nothing else in the tree changes.
+      - name: Update version strings
+        env:
+          RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
+        run: node .github/scripts/set-release-version.cjs "$RELEASE_VERSION"
+
+      - name: Commit and push version bump
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          if git diff --quiet; then
+            echo "No version changes to commit."
+            exit 0
+          fi
+
+          git config user.name "${{ steps.app_bot.outputs.name }}"
+          git config user.email "${{ steps.app_bot.outputs.email }}"
+
+          git add --update
+          git commit --no-verify -m "chore(release): prepare $RELEASE_TAG"
+
+          # main moves while this job runs, so a rejected push rebases and retries.
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt). Rebasing onto latest main."
+            git pull --rebase origin main
+          done
+
+          echo "Could not push the version bump after 5 attempts." >&2
+          exit 1
+
+  announce_discord:
+    name: Announce release on Discord
+    if: |
+      always() && !cancelled() &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.release_channel != 'preview' &&
+      needs.release.result == 'success' &&
+      (needs.finalize.result == 'success' || needs.finalize.result == 'skipped')
+    needs: [preflight, release, finalize]
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      # A no-op until the DISCORD_RELEASE_WEBHOOK_URL secret exists. Announcing
+      # never fails a release that is already public.
+      - name: Announce release on Discord
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          RELEASE_NAME: ${{ needs.preflight.outputs.release_name }}
+          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/${{ needs.preflight.outputs.tag }}
+        run: |
+          if [[ -z "${DISCORD_WEBHOOK_URL:-}" ]]; then
+            echo "No Discord webhook configured; skipping."
+            exit 0
+          fi
+          payload="$(jq -n --arg content "$RELEASE_NAME is out: $RELEASE_URL" '{content: $content}')"
+          curl --fail --silent --show-error --header 'Content-Type: application/json' --data "$payload" "$DISCORD_WEBHOOK_URL"

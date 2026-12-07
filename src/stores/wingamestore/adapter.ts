@@ -1,6 +1,17 @@
-import { FetchFailure, type CanaryResult, type ListingAdapter, type PlanEntry, type PricedOffer, type ResponseClass } from "../../prices/types";
+import {
+  FetchFailure,
+  type CanaryResult,
+  type ListingAdapter,
+  type PlanEntry,
+  type PricedOffer,
+  type ResponseClass,
+} from "../../prices/types";
 import { HOUR_MS } from "../shared";
-import { parseWingamestoreListing, parseWingamestoreProduct, wingamestoreProductData } from "./parse";
+import {
+  parseWingamestoreListing,
+  parseWingamestoreProduct,
+  wingamestoreProductData,
+} from "./parse";
 import {
   WINGAMESTORE_PRODUCT_ID,
   WINGAMESTORE_REGIONS,
@@ -33,7 +44,10 @@ export const WINGAMESTORE_DETAILS_PER_PAGE = 3;
  * product page must agree with the Specials page on the price now and show a higher regular price:
  * that proves the route the written prices come from.
  */
-export async function wingamestoreCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
+export async function wingamestoreCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+  now: number,
+): Promise<CanaryResult> {
   const us = WINGAMESTORE_REGIONS[0];
   const failures: string[] = [];
   // The sweep's own page parser, so the canary fails on whatever would fail a sweep's first page
@@ -43,10 +57,14 @@ export async function wingamestoreCanary(read: (entry: PlanEntry) => Promise<str
   const specials = parseWingamestoreListing(await read(hotEntry), us, hotEntry);
   const all = parseWingamestoreListing(await read(fullEntry), us, fullEntry);
   let storeCalls = 2;
-  if ((specials.total ?? 0) < CANARY_MIN_SPECIALS) failures.push(`only ${specials.total ?? 0} products on sale`);
+  if ((specials.total ?? 0) < CANARY_MIN_SPECIALS)
+    failures.push(`only ${specials.total ?? 0} products on sale`);
   if ((all.total ?? 0) < CANARY_MIN_PRODUCTS) failures.push(`only ${all.total ?? 0} products`);
-  const discounted = specials.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.discountPercent > 0);
-  if (discounted.length < CANARY_MIN_PRICED) failures.push(`only ${discounted.length} discounted prices on Specials page 1`);
+  const discounted = specials.offers.filter(
+    (offer): offer is PricedOffer => offer.status === "priced" && offer.discountPercent > 0,
+  );
+  if (discounted.length < CANARY_MIN_PRICED)
+    failures.push(`only ${discounted.length} discounted prices on Specials page 1`);
   const priced = all.offers.filter((offer) => offer.status === "priced").length;
   if (priced < CANARY_MIN_PRICED) failures.push(`only ${priced} priced products on page 1`);
   const rejected = [...specials.rejected, ...all.rejected];
@@ -54,7 +72,10 @@ export async function wingamestoreCanary(read: (entry: PlanEntry) => Promise<str
 
   // A different sample each 6 h slot (the same for every request of one run).
   const start = discounted.length === 0 ? 0 : Math.floor(now / CANARY_SLOT_MS) % discounted.length;
-  const sample = [...discounted.slice(start), ...discounted.slice(0, start)].slice(0, CANARY_PAGE_TRIES);
+  const sample = [...discounted.slice(start), ...discounted.slice(0, start)].slice(
+    0,
+    CANARY_PAGE_TRIES,
+  );
   const pageFailures: string[] = [];
   let validated = false;
   for (const listed of sample) {
@@ -74,16 +95,27 @@ export async function wingamestoreCanary(read: (entry: PlanEntry) => Promise<str
     const page = parseWingamestoreProduct(body, us, entry);
     const [offer] = page.offers;
     if (offer?.status !== "priced") {
-      pageFailures.push(`${listed.productId}: ${page.rejected[0]?.reason ?? `page says ${offer?.status ?? "nothing"}`}`);
+      pageFailures.push(
+        `${listed.productId}: ${page.rejected[0]?.reason ?? `page says ${offer?.status ?? "nothing"}`}`,
+      );
     } else if (offer.finalMinor !== listed.finalMinor || offer.initialMinor <= offer.finalMinor) {
-      pageFailures.push(`${listed.productId}: page ${offer.initialMinor}->${offer.finalMinor}, Specials ${listed.finalMinor}`);
+      pageFailures.push(
+        `${listed.productId}: page ${offer.initialMinor}->${offer.finalMinor}, Specials ${listed.finalMinor}`,
+      );
     } else {
       validated = true;
       break;
     }
   }
-  if (!validated) failures.push(`no product page validated (${pageFailures.join("; ") || "no discounted product to read"})`);
-  return { failures, storeCalls, productsChecked: specials.offers.length + all.offers.length + rejected.length + storeCalls - 2 };
+  if (!validated)
+    failures.push(
+      `no product page validated (${pageFailures.join("; ") || "no discounted product to read"})`,
+    );
+  return {
+    failures,
+    storeCalls,
+    productsChecked: specials.offers.length + all.offers.length + rejected.length + storeCalls - 2,
+  };
 }
 
 /**
@@ -94,12 +126,21 @@ export async function wingamestoreCanary(read: (entry: PlanEntry) => Promise<str
  * listing page. A missing page (404/410) is empty. A rate limit, a server error, a redirect that
  * was not followed or any other page (a challenge) is a block.
  */
-export function classifyWingamestore(response: { status: number; location: string | null; body: string }): ResponseClass {
+export function classifyWingamestore(response: {
+  status: number;
+  location: string | null;
+  body: string;
+}): ResponseClass {
   const { status, body } = response;
-  if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400)) return "blocked";
+  if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400))
+    return "blocked";
   if (status === 404 || status === 410) return "empty";
   if (status !== 200) return "broken";
-  return body.includes('<span id="list-results-total">') || wingamestoreProductData(body) !== null || HOME_PAGE.test(body) ? "ok" : "blocked";
+  return body.includes('<span id="list-results-total">') ||
+    wingamestoreProductData(body) !== null ||
+    HOME_PAGE.test(body)
+    ? "ok"
+    : "blocked";
 }
 
 /** The store's home page, where an unknown product id lands. */
@@ -108,7 +149,7 @@ const HOME_PAGE = /<body id="home-page"/;
 /**
  * WinGameStore: the store's public listing and product pages. It has no feed or JSON API, so the
  * pages are scraped, and scraping goes only through Camoufox on the owner's home line (page-read,
- * caller `game-data-api:PRICE-WINGAMESTORE`; AGENTS.md, Data sources). USD only. The listing shows
+ * caller `game-data-api:PRICE-WINGAMESTORE`; docs/internals/01_architecture.md, Data sources). USD only. The listing shows
  * only the price now and the discount percent, so its entries are change signals
  * (`listingIsSignalOnly`): every new or changed product is read from its own page, which has the
  * regular price and a timed sale's end, and only that page's price is written. Full sweep (87 pages of 100, chained) every 12 h and the Specials (34 pages) every
@@ -137,7 +178,8 @@ export const wingamestoreAdapter: ListingAdapter = {
   // Titles are the only evidence: games link by exact title; add-ons and bundles never link.
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game" && meta.kind !== "edition" || meta.title === undefined) return { productId };
+    if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined)
+      return { productId };
     return { productId, title: meta.title, exactTitle: true, edition: meta.edition };
   },
 };

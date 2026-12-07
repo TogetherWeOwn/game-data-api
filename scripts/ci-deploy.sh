@@ -71,15 +71,16 @@ if [[ "$env_name" == production ]]; then
   : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 fi
 
-# Production deploys only the current main commit, or the one SHA the release owner pinned in
-# PRODUCTION_RELEASE_SHA while main still contains it; checked before each production change.
+# Production deploys only the current main commit, or the pinned PRODUCTION_RELEASE_SHA while main
+# still contains it. release.yml pins the stable release's commit (the promoted nightly) this way.
+# Checked before each production change.
 require_current_main() {
   [[ "$env_name" == production ]] || return 0
   local main_sha status
   main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
   [[ "$main_sha" == "$GITHUB_SHA" ]] && return 0
   [[ "${PRODUCTION_RELEASE_SHA:-}" == "$GITHUB_SHA" ]] && status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)" && [[ "$status" == ahead ]] && return 0
-  echo "::error::main moved to $main_sha; release that commit's run, or pin this SHA in PRODUCTION_RELEASE_SHA"; exit 1
+  echo "::error::main moved to $main_sha; ship a stable release of a commit main still contains"; exit 1
 }
 
 billing=off
