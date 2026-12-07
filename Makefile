@@ -15,10 +15,10 @@ setup:
 	git config core.hooksPath .githooks
 
 fmt:
-	echo 'TODO(owner): no formatter is configured yet'
+	bash scripts/fmt-changed.sh
 
 fmt-check:
-	echo 'TODO(owner): no formatter is configured yet'
+	bash scripts/fmt-changed.sh --check
 
 lint:
 	npm run lint
