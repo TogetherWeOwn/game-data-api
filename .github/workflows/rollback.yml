@@ -47,16 +47,6 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - id: npm-cache-details
-        run: |
-          {
-            echo "path=$(npm config get cache)"
-            echo "arch=$(node -p process.arch)"
-          } >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ steps.npm-cache-details.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ steps.npm-cache-details.outputs.arch }}-npm-${{ hashFiles('package-lock.json') }}
       - run: npm ci
       - name: Plan the rollback and check it is safe
         id: plan

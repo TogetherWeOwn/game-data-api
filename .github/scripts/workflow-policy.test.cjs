@@ -68,6 +68,19 @@ for (const { file, text } of workflows) {
     }
   });
 
+  // A cache written by any branch, or by pull_request_target build code, must never feed a job that
+  // holds an environment's credentials (cache poisoning).
+  test(`${file}: no job with an environment restores a dependency cache`, () => {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      if (!/^ {4}environment:/m.test(block)) continue;
+      assert.doesNotMatch(
+        block,
+        /actions\/cache|setup-ci-deps|(?<![-\w])cache:[ \t]*(?!false)\S/,
+        `${name} restores a cache`,
+      );
+    }
+  });
+
   if (/^\s*pull_request_target:/m.test(text)) {
     // pull_request_target runs with secrets, so a job that checks out the pull request's code must be
     // a build job with no secret, no environment and no token beyond a read-only one.
