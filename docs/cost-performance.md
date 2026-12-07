@@ -186,7 +186,7 @@ Fallbacks, in order:
 
 1. The merge deploys at once, so merge away from minutes :05–:12 and :33–:40. A rejected build rolls back
    with the ledger unchanged (the migration is one transaction), so nothing is left half built;
-   re-run the production deploy.
+   start **Deploy production** on `main` again (not a re-run of the old run).
 2. If the build still overloads, shrink what it indexes: change the count to a
    `store = 'steam'`-literal statement per store and build a narrower partial index per store in
    separate migrations, each a fraction of the rows. That edits `observed-sale.ts`, which this row
@@ -417,7 +417,7 @@ synthetic catalog with 150 current Steam prices. The clock resolves to whole mil
 Local cache misses also paid Cache API overhead, for example 11 / 20 ms for catalog search and
 6 / 11 ms for the Steam listing. A local test served a Cache API hit after resetting isolate
 state and exercised unauthorized, wrong-plan and exhausted-quota requests against that entry.
-Use the staging deployment of this PR to measure actual `X-Read-Cache` hit rates and latency
+Use the preview site of this PR to measure actual `X-Read-Cache` hit rates and latency
 on `workers.dev`. Cloudflare documents full Cache API support on custom domains.
 [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
 

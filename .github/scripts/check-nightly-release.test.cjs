@@ -192,45 +192,33 @@ test("a calver nightly previews its own day and counter", async () => {
   });
 });
 
-function liveFixture(deployments) {
-  const calls = [];
-  return {
-    calls,
-    options: {
-      context: { repo: { owner: "example", repo: "app" } },
-      core: { info() {} },
-      github: {
-        rest: {
-          repos: {
-            async listDeployments(params) {
-              calls.push(params);
-              return { data: deployments.map(({ id, sha }) => ({ id, sha })) };
-            },
-            async listDeploymentStatuses({ deployment_id }) {
-              const found = deployments.find((deployment) => deployment.id === deployment_id);
-              return { data: found.state ? [{ state: found.state }] : [] };
-            },
-          },
-        },
-      },
-    },
-  };
-}
-
-test("the live commit is the newest production deployment that succeeded", async () => {
-  const { options, calls } = liveFixture([
-    { id: 3, sha: "failed-deploy", state: "failure" },
-    { id: 2, sha: "running-deploy", state: undefined },
-    { id: 1, sha: "live-deploy", state: "success" },
-    { id: 0, sha: "older-deploy", state: "success" },
-  ]);
-  assert.equal(await resolveLiveCommit(options), "live-deploy");
-  assert.equal(calls[0].environment, "production");
+const live =
+  (body, status = 200) =>
+  async () => ({
+    ok: status === 200,
+    status,
+    json: async () => body,
+  });
+const liveOptions = (fetchHealth) => ({
+  core: { info() {} },
+  url: "https://api.example/",
+  fetchHealth,
 });
 
-test("no successful production deployment leaves nothing to tag", async () => {
-  const { options } = liveFixture([{ id: 1, sha: "failed-deploy", state: "failure" }]);
-  await assert.rejects(resolveLiveCommit(options), /No successful production deployment/);
+test("the live commit is the one production health reports", async () => {
+  const requested = [];
+  const fetchHealth = async (url) => {
+    requested.push(url);
+    return live({ commit: "a".repeat(40) })();
+  };
+  assert.equal(await resolveLiveCommit(liveOptions(fetchHealth)), "a".repeat(40));
+  assert.deepEqual(requested, ["https://api.example/v1/health"]);
+});
+
+test("a health route that fails or names no commit leaves nothing to tag", async () => {
+  await assert.rejects(resolveLiveCommit(liveOptions(live({}, 503))), /answered 503/);
+  await assert.rejects(resolveLiveCommit(liveOptions(live({ commit: "dev" }))), /no commit/);
+  await assert.rejects(resolveLiveCommit({ core: { info() {} }, url: "" }), /PRODUCTION_URL/);
 });
 
 test("a nightly compares the commit it is given, not the triggering one", async () => {

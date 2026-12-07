@@ -137,26 +137,22 @@ async function resolveLatestNightlyCommit({ github, context, core }) {
   return { tag, sha: commit.sha, version };
 }
 
-// The commit production serves: the newest production deployment that finished successfully.
-// A failed or still running deploy never replaces it, so a nightly never tags code that is not live.
-async function resolveLiveCommit({ github, context, core }) {
-  const { data: deployments } = await github.rest.repos.listDeployments({
-    ...context.repo,
-    environment: "production",
-    per_page: 20,
+// The commit production serves, read from its health route. A deploy record would name a rolled-back
+// commit; the route names the code that is answering.
+async function resolveLiveCommit({ core, url = process.env.PRODUCTION_URL, fetchHealth = fetch }) {
+  if (!url)
+    throw new Error(
+      "Set the PRODUCTION_URL repository variable so a nightly can find the live commit.",
+    );
+  const response = await fetchHealth(`${url.replace(/\/$/, "")}/v1/health`, {
+    signal: AbortSignal.timeout(15000),
   });
-  for (const deployment of deployments) {
-    const { data: statuses } = await github.rest.repos.listDeploymentStatuses({
-      ...context.repo,
-      deployment_id: deployment.id,
-      per_page: 1,
-    });
-    if (statuses[0]?.state === "success") {
-      core.info(`Production serves ${deployment.sha}.`);
-      return deployment.sha;
-    }
-  }
-  throw new Error("No successful production deployment found, so there is no live commit to tag.");
+  if (!response.ok) throw new Error(`Production health answered ${response.status}.`);
+  const { commit } = await response.json();
+  if (!/^[0-9a-f]{40}$/.test(commit ?? ""))
+    throw new Error("Production health reports no commit to tag.");
+  core.info(`Production serves ${commit}.`);
+  return commit;
 }
 
 module.exports = {

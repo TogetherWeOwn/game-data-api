@@ -4,11 +4,11 @@ How Game Data API ships. Production deploys on its own: every merge to `main` ru
 
 ## Channels
 
-| Channel | Trigger                                      | What it produces                                                                                                                                        |
-| ------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| nightly | Scheduled (`17 9 * * *`) or manual `nightly` | A prerelease tagged `vX.Y.Z-nightly.YYYYMMDD.N` on the commit production serves, only when it is at least 20 hours and one commit past the last nightly |
-| stable  | Push a `vX.Y.Z` tag, or manual `stable`      | A release of the latest nightly's commit, or of the tagged commit. It deploys nothing                                                                   |
-| preview | Manual only                                  | An untagged draft release for any branch, never published                                                                                               |
+| Channel | Trigger                                      | What it produces                                                                                                                                                        |
+| ------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| nightly | Scheduled (`17 9 * * *`) or manual `nightly` | A prerelease tagged `vX.Y.Z-nightly.YYYYMMDD.N` on the commit production's `/v1/health` reports, only when it is at least 20 hours and one commit past the last nightly |
+| stable  | Push a `vX.Y.Z` tag, or manual `stable`      | A release of the latest nightly's commit, or of the tagged commit. It deploys nothing                                                                                   |
+| preview | Manual only                                  | An untagged draft release for any branch, never published                                                                                                               |
 
 Set the repository variable `PAUSE_NIGHTLY=true` to stop scheduled nightlies. Manual runs still work.
 
@@ -20,7 +20,8 @@ The version comes from the tag. Nothing is committed before the release. The Wor
 
 1. Create a GitHub App with contents write on this repository. Store `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as secrets.
 2. Keep the `production` environment with its variables and secrets ([10_deployments.md](./10_deployments.md#environments-and-secrets)). Its only protection is a deployment branch policy that admits `main`; it has no required reviewer and no wait timer.
-3. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
+3. Set the repository variable `PRODUCTION_URL` to the production Worker URL. A nightly reads the live commit from its `/v1/health`.
+4. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
 
 ## Cutting a stable release
 
@@ -29,7 +30,7 @@ The version comes from the tag. Nothing is committed before the release. The Wor
 
 ## Recovering
 
-- A failed production deploy never blocks the next merge. Fix forward, or re-run **Deploy production** (`workflow_dispatch` on `main`) once the cause is gone.
+- A failed production deploy never blocks the next merge. Fix forward, or start **Deploy production** on `main` (`workflow_dispatch`) once the cause is gone. Never re-run an old run: it redeploys that run's older commit.
 - To put an earlier commit back quickly, use the Rollback workflow ([fast-rollback.md](../fast-rollback.md)), then merge the fix or a revert.
 - A failed publisher is never cancelled by a newer run. Fix the cause and re-run the failed jobs.
 - A release stuck as a draft holds no tag. Delete it and start again.

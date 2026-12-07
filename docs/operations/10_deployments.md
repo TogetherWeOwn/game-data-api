@@ -1,6 +1,6 @@
 # Deployments
 
-Every merge to `main` deploys production through `.github/workflows/deploy-production.yml`, with no approval step. The merge already passed the `Check` job, so the deploy runs no second round of tests. **Deploy production** can also be run by hand on `main` to redeploy it. A labeled pull request gets its own preview site ([below](#pull-request-previews)); there is no shared staging deploy. `release.yml` only tags the commit production serves ([03_release.md](./03_release.md)).
+Every merge to `main` deploys production through `.github/workflows/deploy-production.yml`, with no approval step. The merge already passed the `Check` job, so the deploy runs no second round of tests. **Deploy production** can also be run by hand on `main` to redeploy its head; re-running an old run would redeploy that run's older commit, so start a new one. A labeled pull request gets its own preview site ([below](#pull-request-previews)); there is no shared staging deploy. `release.yml` only tags the commit production serves ([03_release.md](./03_release.md)).
 
 ## What a deploy does
 
@@ -39,8 +39,8 @@ A rollback never undoes applied D1 migrations, and Cloudflare refuses rollbacks 
 
 ## Pull request previews
 
-Add the `test-site` label to a same-repository PR. **Deploy preview** builds the isolated bundle without credentials on the label and on every later push, then deploys it as `ts-game-data-api-pr<N>`. It deploys only the validated bundle, with scripts from `main`, and checks the SHA, D1 health, OpenAPI and authentication on the `*.workers.dev` URL it reports in the run summary. It provisions a separate Worker, D1, R2, queues, KV and Durable Objects, and allows up to 4,000 seed writes inside the site's 5,000-write lifetime budget. Scheduled collection, Workers AI, Analytics Engine and Checkout are off. Get a test key through the site's signup flow with a fixture address such as `tester@example.invalid`.
+Add the `test-site` label to a same-repository PR. **Deploy preview** builds the isolated bundle without credentials on the label and on every later push, then deploys it as `ts-game-data-api-pr<N>`. It runs from `main`'s copy of the workflow (`pull_request_target`), so a PR cannot change the deploy steps, and deploys only the validated bundle with scripts from `main`. and checks the SHA, D1 health, OpenAPI and authentication on the `*.workers.dev` URL it reports in the run summary. It provisions a separate Worker, D1, R2, queues, KV and Durable Objects, and allows up to 4,000 seed writes inside the site's 5,000-write lifetime budget. Scheduled collection, Workers AI, Analytics Engine and Checkout are off. Get a test key through the site's signup flow with a fixture address such as `tester@example.invalid`.
 
 Removing the label or closing the PR runs **Clean up preview**, which deletes the site. The hourly **test-site-sweep** workflow retries a failed delete and also deletes sites idle over 24 hours and sites older than 72 hours. After changing the sweep, dispatch it with `selftest=true`.
 
-For the feature proofs below, run **Test site** from `main` with `operation=deploy`, `key=pr<N>`, the full PR head SHA and the proof input, with `cleanup_after_smoke` selected. It reuses the bundle **Deploy preview** built.
+For the feature proofs below, run **Test site** from `main` with `operation=deploy`, `key=pr<N>`, the full PR head SHA and the proof input, with `cleanup_after_smoke` selected. It reuses the bundle **Deploy preview** built for that head.

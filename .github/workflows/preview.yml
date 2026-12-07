@@ -2,10 +2,12 @@ name: Deploy preview
 
 # Labeling a same-repository PR `test-site` builds the PR and deploys it as the isolated test site
 # `ts-game-data-api-pr<N>` on workers.dev, on the label and on every later push. The build job holds no
-# credentials. The deploy job takes its scripts from main and deploys only the validated bundle, never
-# PR code. Teardown is in preview-cleanup.yml, with test-site-sweep.yml as the retry and the age limit.
+# credentials and a read-only token. The deploy job takes its scripts from main and deploys only the
+# validated bundle, never PR code. This runs under pull_request_target so the workflow itself comes from
+# main: a PR cannot edit the deploy steps to reach the staging environment's secrets, which only main may
+# use. Teardown is in preview-cleanup.yml, with test-site-sweep.yml as the retry and the age limit.
 on:
-  pull_request:
+  pull_request_target:
     types: [labeled, synchronize, reopened]
 
 permissions:
@@ -22,8 +24,10 @@ jobs:
     concurrency:
       group: build-ts-pr${{ github.event.pull_request.number }}
       cancel-in-progress: true
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -51,7 +55,7 @@ jobs:
           retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: test-site-pr${{ github.event.pull_request.number }}
+          name: test-site-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/test-site-bundle
           if-no-files-found: error
           retention-days: 7
@@ -98,7 +102,7 @@ jobs:
       - name: Fetch and validate the bundle this run built
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_NAME: test-site-pr${{ github.event.pull_request.number }}
+          ARTIFACT_NAME: test-site-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
         run: |
           artifact="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
             jq -r --arg name "$ARTIFACT_NAME" '[.artifacts[] | select(.name == $name and (.expired | not) and .size_in_bytes <= 67108864)] | first | .id // empty')"

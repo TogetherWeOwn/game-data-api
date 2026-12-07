@@ -10,7 +10,7 @@ A deploy broke something users see (errors, wrong prices, closed Checkout) and t
 
 1. Actions, **Rollback**, _Run workflow_ on `main`, choose `staging` or `production`. The `production` job runs from `main` only and starts without an approval.
 2. The job plans first and stops, with the reasons in its summary, if the rollback is not safe. It then re-reads the live version and the applied migrations, so a deploy that ran in between stops it, and runs `wrangler rollback <version id>`. It reports any secrets Wrangler restored, checks `/v1/health`, proves the Stripe webhook, sets the configured D1 replica mode and writes its timings to the summary.
-3. A rollback does not stop the next deploy: the next merge to `main`, or a re-run of **Deploy production**, puts `main` back. Merge the fix or a revert promptly, and cancel a queued **Deploy production** run of the bad commit (`gh run cancel`) so it does not redeploy it ([10_deployments.md](operations/10_deployments.md)).
+3. A rollback does not stop the next deploy: the next merge to `main`, or a manual run of **Deploy production**, puts `main` back. Merge the fix or a revert promptly, and cancel a queued **Deploy production** run of the bad commit (`gh run cancel`) so it does not redeploy it ([10_deployments.md](operations/10_deployments.md)).
 
 Every deploy's job summary names its own Worker version and `BUILD_COMMIT` and the previous ones, so the target is known before it is needed. The previous version is the newest earlier 100% deployment of a different version, the one `wrangler rollback` itself would pick. Running Rollback again returns to the version you left, which is a roll forward.
 
