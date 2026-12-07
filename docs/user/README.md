@@ -36,19 +36,19 @@ The price engine keeps official-store prices per region as integers in ISO 4217 
 
 Price routes are API-key routes (`Authorization: Bearer gda_...`): metered and rate limited like every `/v1` key route. `/v1/prices/status` needs the operator token.
 
-| Route | Returns |
-|---|---|
-| `GET /v1/prices/steam/{appid}[?region=us]` | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount. |
-| `GET /v1/prices/steam/{appid}/history?region=us` | Recorded public price changes, newest first, up to the plan's history depth. Pass `next` as `before` until `next` is null. |
-| `GET /v1/prices/sale-calendar?region=us&store=steam` | Starter+. Official Steamworks seasonal sales with UTC windows, event IDs, states and source links. |
-| `GET /v1/prices/{store}/{productId}/lows?region=us` | Paid. All-time, rolling 90-day and store sale-event lows per currency. |
-| `GET /v1/games/{id}/prices/lows?region=us` | Paid. The same lows for all mapped store products and the best across stores in each currency. |
-| `GET /v1/prices/steam?region=us&after=&limit=` | Current prices in appid order, keyset paged. |
-| `GET /v1/prices/steam?ids=620,730,…[&region=us]` | Batch lookup: up to 100 distinct appids per call (duplicates dropped), each item the `/v1/prices/steam/{appid}` body, in request order. Untracked or malformed ids are items with `prices: null` and `error: "not_tracked"` / `"invalid_product_id"`, not a failed call. One D1 round trip, and one metered unit per call (not weighted by id count). |
-| `GET /v1/prices/status[?days=7]` | Store calls, products checked, changes and D1 rows written per day; route health; freshness per region; each store's canary (runs, streak, gate, last failure text). |
-| `GET /v1/prices/status?view=stores` | One operator health record per store with the current price route, last canary pass, last successful refresh, home-line read attempts and refresh success rate for the UTC day, and the 24-hour price freshness state. |
-| `GET /v1/catalog/mappings/status` | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token. |
-| `GET /v1/catalog/mappings/review/:store[?after=]` | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token. |
+| Route                                                | Returns                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/prices/steam/{appid}[?region=us]`           | Current price per region, `checkedAt`, `changedAt`, all-time / 12-month / 3-month lows, provenance. A price not confirmed for 72 h is `stale` and has no amount.                                                                                                                                                                                      |
+| `GET /v1/prices/steam/{appid}/history?region=us`     | Recorded public price changes, newest first, up to the plan's history depth. Pass `next` as `before` until `next` is null.                                                                                                                                                                                                                            |
+| `GET /v1/prices/sale-calendar?region=us&store=steam` | Starter+. Official Steamworks seasonal sales with UTC windows, event IDs, states and source links.                                                                                                                                                                                                                                                    |
+| `GET /v1/prices/{store}/{productId}/lows?region=us`  | Paid. All-time, rolling 90-day and store sale-event lows per currency.                                                                                                                                                                                                                                                                                |
+| `GET /v1/games/{id}/prices/lows?region=us`           | Paid. The same lows for all mapped store products and the best across stores in each currency.                                                                                                                                                                                                                                                        |
+| `GET /v1/prices/steam?region=us&after=&limit=`       | Current prices in appid order, keyset paged.                                                                                                                                                                                                                                                                                                          |
+| `GET /v1/prices/steam?ids=620,730,…[&region=us]`     | Batch lookup: up to 100 distinct appids per call (duplicates dropped), each item the `/v1/prices/steam/{appid}` body, in request order. Untracked or malformed ids are items with `prices: null` and `error: "not_tracked"` / `"invalid_product_id"`, not a failed call. One D1 round trip, and one metered unit per call (not weighted by id count). |
+| `GET /v1/prices/status[?days=7]`                     | Store calls, products checked, changes and D1 rows written per day; route health; freshness per region; each store's canary (runs, streak, gate, last failure text).                                                                                                                                                                                  |
+| `GET /v1/prices/status?view=stores`                  | One operator health record per store with the current price route, last canary pass, last successful refresh, home-line read attempts and refresh success rate for the UTC day, and the 24-hour price freshness state.                                                                                                                                |
+| `GET /v1/catalog/mappings/status`                    | Per store: products priced in any region, how many map to a catalog game, and how many wait on the review list. Operator token.                                                                                                                                                                                                                       |
+| `GET /v1/catalog/mappings/review/:store[?after=]`    | Products a title left between several catalog games, with the candidates. Never applied automatically. Operator token.                                                                                                                                                                                                                                |
 
 Price history has 7 days on Free, 90 on Starter, 365 on Pro, and all recorded public changes on Business. History excludes affiliate feeds and returns an empty page when a tracked product has no public changes in the plan window. The same depth applies in MCP.
 
@@ -58,10 +58,10 @@ The sale calendar requires a region and accepts optional `store`, `state`, `from
 
 For cross-store prices, resolve a catalog ID with one of the catalog routes below.
 
-| Route | Returns |
-|---|---|
-| `GET /v1/games/{id}/prices?region=us` | Current offers, historical lows, and the cheapest offer per region and currency. Omit `region` for all regions. |
-| `POST /v1/games/prices` | Batch offers for up to 100 catalog IDs. Send `ids` and one lowercase `region` such as `us` in the JSON body. |
+| Route                                  | Returns                                                                                                                       |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/games/{id}/prices?region=us`  | Current offers, historical lows, and the cheapest offer per region and currency. Omit `region` for all regions.               |
+| `POST /v1/games/prices`                | Batch offers for up to 100 catalog IDs. Send `ids` and one lowercase `region` such as `us` in the JSON body.                  |
 | `GET /v1/deals?region=us&currency=USD` | Current discounts. Pass `next` as `cursor` to continue. An offer can have `gameId: null` while its store product is unmapped. |
 
 `GDA_API_KEY=<key> node scripts/verify-steam-sample.mjs --api <base URL>` compares a random sample of served prices against Steam's live single-app store JSON and exits non-zero on any mismatch.
@@ -70,11 +70,11 @@ For cross-store prices, resolve a catalog ID with one of the catalog routes belo
 
 Starter, Pro and Business customers can register rules with `POST /v1/price-alerts`. See [the webhook guide](https://game-data-api-production.5150.workers.dev/docs#price-alerts), [the runnable receiver quickstart](https://game-data-api-production.5150.workers.dev/docs#price-alert-receiver), and `/v1/openapi.json` for the request, event and delivery-log schemas.
 
-| Plan | Rules per API key | New events per API key per UTC day |
-|---|---:|---:|
-| Starter | 5 | 100 |
-| Pro | 25 | 500 |
-| Business | 100 | 2,000 |
+| Plan     | Rules per API key | New events per API key per UTC day |
+| -------- | ----------------: | ---------------------------------: |
+| Starter  |                 5 |                                100 |
+| Pro      |                25 |                                500 |
+| Business |               100 |                              2,000 |
 
 Supply the public HTTPS callback, a lowercase region such as `us`, uppercase currency such as `USD`, and a catalog `gameId`, store, or both. `dropPercent` compares the new final price to the previous observed final price. `targetMinor` fires on a move from above to at or below the target, in currency minor units. First observations, repricing to the same amount, and prices in another currency do not qualify.
 
@@ -88,17 +88,17 @@ The callback receives a `price.drop` event backed by two sellable price observat
 
 Use an API key in the `Authorization: Bearer` header for catalog requests.
 
-| Request | Result |
-| --- | --- |
-| `GET /v1/games/{id}` | Game ID, slug and external IDs |
-| `GET /v1/games/{id}/relationships` | Starter+. Official product IDs and attributed DLC, edition and bundle relationships for the base game. |
-| `GET /v1/games/slug/{slug}` | Same lookup by slug. Historical slugs redirect with HTTP 307. |
-| `GET /v1/games/external/{provider}/{externalId}` | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
-| `POST /v1/games/mappings` | Resolve 1–100 store product IDs across providers in one metered request on any plan. |
-| `GET /v1/games/{id}/platforms` | Store-observed platforms on all keyed plans. |
-| `GET /v1/games/{id}/availability` | Starter+ release states and dates by storefront, market and platform. [Availability guide](../availability.md) |
-| `GET /v1/games/external/steam/{appId}/system-requirements` | Publisher system requirements for one pilot game. Requires Starter, Pro or Business. |
-| `GET /v1/games?q=witcher&limit=20` | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement. |
+| Request                                                    | Result                                                                                                                                               |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/games/{id}`                                       | Game ID, slug and external IDs                                                                                                                       |
+| `GET /v1/games/{id}/relationships`                         | Starter+. Official product IDs and attributed DLC, edition and bundle relationships for the base game.                                               |
+| `GET /v1/games/slug/{slug}`                                | Same lookup by slug. Historical slugs redirect with HTTP 307.                                                                                        |
+| `GET /v1/games/external/{provider}/{externalId}`           | Lookup by a store product ID. The `provider` enum in OpenAPI lists all supported providers. Direct `igdb` lookup requires the `display` entitlement. |
+| `POST /v1/games/mappings`                                  | Resolve 1–100 store product IDs across providers in one metered request on any plan.                                                                 |
+| `GET /v1/games/{id}/platforms`                             | Store-observed platforms on all keyed plans.                                                                                                         |
+| `GET /v1/games/{id}/availability`                          | Starter+ release states and dates by storefront, market and platform. [Availability guide](../availability.md)                                       |
+| `GET /v1/games/external/steam/{appId}/system-requirements` | Publisher system requirements for one pilot game. Requires Starter, Pro or Business.                                                                 |
+| `GET /v1/games?q=witcher&limit=20`                         | Case-insensitive name-prefix search with game metadata. Requires the `display` entitlement.                                                          |
 
 Send `{"ids":[{"provider":"steam","external_id":"620"},{"provider":"gog","external_id":"1207658691"}]}`. The response has an `items` array in submission order, including duplicates. Each item echoes the submitted `provider` and `external_id` and supplies the same canonical `mapping` as single-ID lookup. An unmapped product has `mapping: null` and `error: "game_not_found"`. Invalid input, including a submitted `igdb` provider, returns HTTP 400.
 
@@ -132,10 +132,10 @@ For a staging smoke check, use a display-enabled key to request a game with both
 
 Sample GETs from IGDB averaged 23.4 kB for six `t_cover_big` covers and 38.7 kB for three `t_screenshot_med` screenshots. The estimates assume one cover and, where included, three screenshots per game, with one stored rendition per image. A first fill takes one Class A write and two Class B reads, including the mirror's check for a concurrent fill. Each additional rendition has the same operation counts and its own storage footprint. Each later edge miss takes one Class B read. Every edge hit takes zero R2 operations.
 
-| Images requested and retained | Class A for first fills | Class B for first fills | Standard storage per month |
-| --- | ---: | ---: | ---: |
-| 10,000 covers | 10,000 ($0.045) | 20,000 ($0.0072) | 0.234 GB ($0.0035) |
-| 10,000 covers and 30,000 screenshots | 40,000 ($0.18) | 80,000 ($0.0288) | 1.39 GB ($0.021) |
+| Images requested and retained        | Class A for first fills | Class B for first fills | Standard storage per month |
+| ------------------------------------ | ----------------------: | ----------------------: | -------------------------: |
+| 10,000 covers                        |         10,000 ($0.045) |        20,000 ($0.0072) |         0.234 GB ($0.0035) |
+| 10,000 covers and 30,000 screenshots |          40,000 ($0.18) |        80,000 ($0.0288) |           1.39 GB ($0.021) |
 
 Dollar figures show proportional Standard rates before billing units and account-wide allowances. Another 40,000 edge misses add $0.0144 at that rate. Both scenarios fit within the Standard monthly free tier if the account has capacity left. R2 egress is free. The first request warms each rendition on demand. [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/)
 
@@ -143,13 +143,13 @@ Dollar figures show proportional Standard rates before billing units and account
 
 Global ranks come from our own samples of Steam current players (`ISteamUserStats/GetNumberOfCurrentPlayers`). Each hourly cron queues two half-hour sampling slots. The 1,000 apps with the highest 24 h peak are sampled every 30 minutes, the next 1,000 hourly, and every other tracked app daily. Spare budget sweeps the catalog's Steam mappings to find apps that have players. Every slot gets an even share, at most twice the average, of what remains of a hard cap of 90,000 Steam calls a day (Valve allows 100,000 a key). Each sample chunk claims itself and reserves its calls in one D1 transaction before calling Steam, on the UTC day the calls happen, and stops at that day's end. Queue redelivery never calls again, and chunks more than 2 hours past their slot are dropped. A sample older than the stored one never overwrites it. Chart reads come out of the same daily count (at most 95,000 with charts). An app is ranked only while its latest sample is under 26 hours old. The Steam charts (Most Played, US Weekly Top Sellers) and IGDB's own popularity types (visits, want to play, playing, played; top 500 each, only with IGDB credentials) are read at most once a day. A failed chart read retries after 6 hours, with at most 2 attempts a chart a day. IGDB popularity takes the catalog refresh's IGDB lock, so the two jobs together keep to one IGDB request a second.
 
-| Request | Result |
-| --- | --- |
-| `GET /v1/ranks?limit=50&offset=0` | Our rank by 24 h peak, rank change against the daily snapshots of 1 and 7 days ago (top 2,000), and the trend score |
-| `GET /v1/games/{id}/rank` | A game's blended Global score and rank (`global`), its Steam player rank and trend (`ranking`), and its dated, credited official Steam chart positions (`charts`) |
-| `GET /v1/charts/global-top?limit=50&offset=0` | Our Global top 1,000 by blended score, with 24 h and 7 d rank and score changes |
-| `GET /v1/charts/global-trending?window=24h\|7d&limit=50` | Rising games: the largest blended score gains over the window |
-| `GET /v1/ranks/status` | Operator token. Steam calls, samples and D1 rows written per day; apps per tier; catalog sweep cursor. |
+| Request                                                  | Result                                                                                                                                                            |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/ranks?limit=50&offset=0`                        | Our rank by 24 h peak, rank change against the daily snapshots of 1 and 7 days ago (top 2,000), and the trend score                                               |
+| `GET /v1/games/{id}/rank`                                | A game's blended Global score and rank (`global`), its Steam player rank and trend (`ranking`), and its dated, credited official Steam chart positions (`charts`) |
+| `GET /v1/charts/global-top?limit=50&offset=0`            | Our Global top 1,000 by blended score, with 24 h and 7 d rank and score changes                                                                                   |
+| `GET /v1/charts/global-trending?window=24h\|7d&limit=50` | Rising games: the largest blended score gains over the window                                                                                                     |
+| `GET /v1/ranks/status`                                   | Operator token. Steam calls, samples and D1 rows written per day; apps per tier; catalog sweep cursor.                                                            |
 
 The official Steam chart list URLs now return HTTP 410. Use the per-game rank request to read chart positions. See the [API changelog](../../CHANGELOG.md).
 
@@ -157,13 +157,13 @@ The official Steam chart list URLs now return HTTP 410. Use the per-game rank re
 
 Every hour we write a snapshot of our Global top 1,000. Each source ranks games on its own, and a rank r in a pool of n becomes the source score 100 × (1 − ln r / ln(n + 1)): #1 scores 100, and halving a rank always adds the same amount. The Global score (0 to 100) is the weighted sum, with a missing source counted as 0:
 
-| Source | Pool | Weight |
-| --- | --- | --- |
-| Steam: our rank by sampled 24 h peak players (fresh samples only) | top 2,000 | 0.55 |
-| IGDB "playing" rank | top 500 | 0.15 |
-| IGDB "want to play" rank | top 500 | 0.15 |
-| IGDB "visits" rank | top 500 | 0.10 |
-| IGDB "played" rank | top 500 | 0.05 |
+| Source                                                            | Pool      | Weight |
+| ----------------------------------------------------------------- | --------- | ------ |
+| Steam: our rank by sampled 24 h peak players (fresh samples only) | top 2,000 | 0.55   |
+| IGDB "playing" rank                                               | top 500   | 0.15   |
+| IGDB "want to play" rank                                          | top 500   | 0.15   |
+| IGDB "visits" rank                                                | top 500   | 0.10   |
+| IGDB "played" rank                                                | top 500   | 0.05   |
 
 Steam apps mapped to a catalog game merge with the game's IGDB ranks; a game with several Steam apps counts its best one. A Steam app with no catalog game is listed with `game_id: null`. IGDB entries count only while mapped to a catalog game and read in the last 3 days. Changes compare with the snapshots nearest before 24 h and 7 days earlier (up to 3 hours early); they are worked out when the hour is written, and `compared_to` is the snapshot actually used. A snapshot written before that was stored (the first hour after migration 0021) reports `compared_to: null`. A game outside that earlier top 1,000 has a null rank change, and its score change is measured from that list's lowest score, so it is a lower bound. A Steam app linked to a catalog game since the earlier snapshot keeps its earlier Steam-ID entry as its history. Snapshots are kept 8 days, and each hour is written once, together with its completion marker. The cron's hourly message carries its hour, and only a delivery for the exact current hour runs: anything else is dropped before any D1 work. Each upkeep step records its completion for the hour, so a retry or replay runs only unfinished steps; re-tiering records its hour in the same transaction and never runs for an hour older than the latest one done, a step that starts after its hour has ended is left to the next hour's message, the daily rank snapshot and pruning commit their claim with their writes, and a Twitch read never replaces one that started later, even an empty one, and a read whose hour ends before its first Helix call is skipped. A game's earlier rank is its best one across its own ID, its Steam apps' bare IDs and any store game merged into it. Each row's 24 h and 7 d comparison is worked out once, when its hour is written (about 6,000 D1 rows read an hour with 1,000 mapped games and both comparison snapshots; it grows with each game's Steam mappings), so chart reads never join history: a top-list page reads its own rows, and a rising page reads one row per entry from its window's partial index. Both Global charts answer 404 `chart_not_found` until the first snapshot; trending answers 200 with `compared_to: null` and no entries until a snapshot 24 h (or 7 days) old exists. Only our score, rank and changes are served; no IGDB value is ever output.
 
@@ -195,10 +195,10 @@ curl --fail-with-body --output prices.ndjson \
   -H "Authorization: Bearer $GDA_KEY" "$GDA_EXPORT_URL"
 ```
 
-| Dataset | Rows in the NDJSON file |
-| --- | --- |
-| `prices` | Observed Steam storefront price drops from the last seven days. The two latest observations for a mapped product and region must be sellable direct-store prices in the same currency, with a lower amount at the latest observation. Fields are `game_id`, `store`, `store_name`, `store_product_id`, `store_url`, `region`, `currency`, `exponent`, `previous_minor`, `final_minor`, `drop_minor` and `observed_at`. For current offers, use the per-game prices endpoint. |
-| `ranks` | One row per entry in the Global top 1,000, using the rank, score and 24-hour and 7-day change fields from `/v1/charts/global-top`. `as_of` is the underlying ranks snapshot's time. |
-| `mappings` | One row per mapped store product with `game_id`, `store` and `store_product_id`. Join datasets by our `game_id`. |
+| Dataset    | Rows in the NDJSON file                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prices`   | Observed Steam storefront price drops from the last seven days. The two latest observations for a mapped product and region must be sellable direct-store prices in the same currency, with a lower amount at the latest observation. Fields are `game_id`, `store`, `store_name`, `store_product_id`, `store_url`, `region`, `currency`, `exponent`, `previous_minor`, `final_minor`, `drop_minor` and `observed_at`. For current offers, use the per-game prices endpoint. |
+| `ranks`    | One row per entry in the Global top 1,000, using the rank, score and 24-hour and 7-day change fields from `/v1/charts/global-top`. `as_of` is the underlying ranks snapshot's time.                                                                                                                                                                                                                                                                                          |
+| `mappings` | One row per mapped store product with `game_id`, `store` and `store_product_id`. Join datasets by our `game_id`.                                                                                                                                                                                                                                                                                                                                                             |
 
 Price and mapping files refresh on demand after 20 hours and can be served for up to 24 hours. While a confirmed store-wide Steam sale is open, the price export is never a file taken before the sale started (`202` until a new one is ready), refreshes on demand after 10 minutes in the first 30 minutes of the sale, after 1 hour until 12 hours in, then after 4 hours until 48 hours in, and keeps serving the older file while the new one builds. Rank exports check hourly for a new snapshot and serve data under three hours old. Credit Game Data API and preserve the store name and unmodified link wherever you display a price. The files contain no raw IGDB fields, Steam player counts, Twitch data or affiliate-feed prices. Use is governed by the [API terms](https://game-data-api-production.5150.workers.dev/terms).

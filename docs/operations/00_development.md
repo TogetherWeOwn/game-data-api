@@ -16,12 +16,12 @@ Tests authenticate as admin with the literal token `test-admin-token` (see `vite
 
 ## The commands CI runs
 
-| Command | What it runs |
-| --- | --- |
-| `make lint` | `npm run lint` (ESLint) |
-| `make typecheck` | `npm run typecheck` (`tsc --noEmit`) |
-| `make test` | test-site unit tests, a clean local D1 migration with the 100,000-row budget check, then `npm test` (SDK, ops scripts and Vitest with coverage) |
-| `make build` | builds, packs and verifies the TypeScript SDK, then checks the Worker bundle stays under 10 MiB gzip for staging and production |
+| Command          | What it runs                                                                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `make lint`      | `npm run lint` (ESLint)                                                                                                                         |
+| `make typecheck` | `npm run typecheck` (`tsc --noEmit`)                                                                                                            |
+| `make test`      | test-site unit tests, a clean local D1 migration with the 100,000-row budget check, then `npm test` (SDK, ops scripts and Vitest with coverage) |
+| `make build`     | builds, packs and verifies the TypeScript SDK, then checks the Worker bundle stays under 10 MiB gzip for staging and production                 |
 
 Run one Vitest file with `npx --no-install vitest run <path>`.
 

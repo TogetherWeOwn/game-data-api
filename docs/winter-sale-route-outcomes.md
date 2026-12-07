@@ -1,9 +1,9 @@
 # Winter Sale keyed route outcomes
 
-| Report | Start UTC, inclusive | End UTC, exclusive |
-| --- | --- | --- |
-| `baseline` | Thursday, December 3, 2026 at 18:00 | Thursday, December 3 at 20:00 |
-| `opening` | Thursday, December 17, 2026 at 18:00 | Thursday, December 17 at 20:00 |
+| Report     | Start UTC, inclusive                 | End UTC, exclusive             |
+| ---------- | ------------------------------------ | ------------------------------ |
+| `baseline` | Thursday, December 3, 2026 at 18:00  | Thursday, December 3 at 20:00  |
+| `opening`  | Thursday, December 17, 2026 at 18:00 | Thursday, December 17 at 20:00 |
 
 The baseline matches the first two sale hours by weekday, UTC time and duration. Run
 `opening` from 20:02 UTC on December 17 to allow time for metering ingestion. An earlier
@@ -29,12 +29,12 @@ including entitlement and admission denials, across all accounts, stores, region
 variants. An initial authentication failure produces no metering point, including a 429 `too_many_auth_attempts` from the per-IP key-lookup gate. Those denials appear in Workers Logs as `auth_gate_denied` (see [Worker and queue alerts](worker-alerts.md)). Route patterns are
 the literal values stored by the gateway.
 
-| Route pattern | Traffic included |
-| --- | --- |
-| `/v1/prices/:store/:productId` | Single-product current prices |
+| Route pattern                       | Traffic included                                                                             |
+| ----------------------------------- | -------------------------------------------------------------------------------------------- |
+| `/v1/prices/:store/:productId`      | Single-product current prices                                                                |
 | `/v1/prices/:store/:productId/lows` | Store product historical lows, including Starter entitlement denials and all event selectors |
-| `/v1/deals` | Deals |
-| `/v1/prices/:store` | Store `ids` batches and paginated listings, which share one pattern in metering |
+| `/v1/deals`                         | Deals                                                                                        |
+| `/v1/prices/:store`                 | Store `ids` batches and paginated listings, which share one pattern in metering              |
 
 Compare request counts, admitted billable units, outcome counts and `gatewayOverheadP95Ms`
 for the same route. Analytics Engine weights counts and the route p95 by `_sample_interval`.

@@ -4,11 +4,11 @@ How Game Data API ships. The whole flow lives in `.github/workflows/release.yml`
 
 ## Channels
 
-| Channel | Trigger | What it produces |
-| --- | --- | --- |
+| Channel | Trigger                                      | What it produces                                                                                                            |
+| ------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | nightly | Scheduled (`17 9 * * *`) or manual `nightly` | A prerelease tagged `vX.Y.Z-nightly.YYYYMMDD.N`, only when `main` is at least 20 hours and one commit past the last nightly |
-| stable | Push a `vX.Y.Z` tag, or manual `stable` | The latest nightly's exact commit, promoted. Stable never ships a commit nightly has not run |
-| preview | Manual only | An untagged draft release for any branch, never published |
+| stable  | Push a `vX.Y.Z` tag, or manual `stable`      | The latest nightly's exact commit, promoted. Stable never ships a commit nightly has not run                                |
+| preview | Manual only                                  | An untagged draft release for any branch, never published                                                                   |
 
 Set the repository variable `PAUSE_NIGHTLY=true` to stop scheduled nightlies. Manual runs still work.
 
@@ -17,7 +17,6 @@ Agents may start a release themselves (a manual `nightly`, `stable` or `preview`
 ## How a version is decided
 
 The version comes from the tag. Nothing is committed before the release. The Worker reports the version committed in `package.json` (`/v1/health` `.version`), which `scripts/ci-verify.sh` and the Rollback workflow compare against `git show <commit>:package.json`, so the deploy does not stamp the tag into the build: a deployed Worker reports the last finalized stable version until `finalize` commits the next one. After a stable release, the `finalize` job commits `chore(release): prepare vX.Y.Z` to `main` as the Release App, retrying a rebase up to five times, because `main` moves while the job runs.
-
 
 ## One-time setup
 

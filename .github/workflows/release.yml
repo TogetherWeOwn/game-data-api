@@ -259,7 +259,6 @@ jobs:
         run: |
           make test
 
-
   # A nightly is the staging deploy of the triggering commit. The tag and the GitHub
   # prerelease below exist only after this job succeeds, so a failed deploy leaves
   # no orphaned tag. $RELEASE_SHA is the commit to deploy. Worker secrets come only
@@ -618,7 +617,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: gh release edit "$RELEASE_TAG" --draft=false
-
 
   # Commits the version bump as the Release App. It installs nothing and runs no
   # dependency code, so that token never shares a runner with any.

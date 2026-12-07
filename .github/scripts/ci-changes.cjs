@@ -2,12 +2,7 @@
 // A single-package project has no package graph to walk, so this maps paths to gates directly.
 const fs = require("node:fs");
 
-const INERT = [
-  /^docs\//,
-  /^\.(agents|cursor|vscode|devcontainer)\//,
-  /^[^/]+\.md$/,
-  /^LICENSE$/,
-];
+const INERT = [/^docs\//, /^\.(agents|cursor|vscode|devcontainer)\//, /^[^/]+\.md$/, /^LICENSE$/];
 
 // Manifests, lockfiles, and toolchain pins change what every job builds, at any depth.
 const RUNS_EVERYTHING = new Set(["Makefile", "justfile", ".tool-versions"]);

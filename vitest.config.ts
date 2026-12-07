@@ -46,9 +46,17 @@ export default defineConfig({
       reporter: ["text-summary", "text"],
       thresholds: {
         // Auth, rate limit, quota and metering paths: every branch is tested.
-        "src/{admission,auth,keys,limiter,plans,routes}.ts": { statements: 100, branches: 100, functions: 100, lines: 100 },
+        "src/{admission,auth,keys,limiter,plans,routes}.ts": {
+          statements: 100,
+          branches: 100,
+          functions: 100,
+          lines: 100,
+        },
         // The accounts gateway's original 95/90 promise, scoped to its own files.
-        "src/{accounts,api,billing,env,http,index,metering,openapi}.ts": { statements: 95, branches: 90 },
+        "src/{accounts,api,billing,env,http,index,metering,openapi}.ts": {
+          statements: 95,
+          branches: 90,
+        },
         // Self-serve signup and its pages (GDA-PORTAL): auth and billing paths.
         "src/{signup,portal}.ts": { statements: 95, branches: 90 },
         // Price engine floor, set just under what its tests measure (92 / 84 at introduction).

@@ -21,6 +21,7 @@ Run typecheck, lint and focused tests locally before pushing. Prove cloud behavi
 ## Terminology
 
 Say **customers** for people and companies who hold API keys, **operators** for whoever runs deploys and collectors, and **maintainers** for contributors to this repo.
+
 - Domain terms (keys, plans, home line, collectors, canaries, Global, test sites): [00_glossary.md](docs/internals/00_glossary.md).
 
 ## The ways to hurt yourself
@@ -32,7 +33,6 @@ Say **customers** for people and companies who hold API keys, **operators** for 
 1. **Rolling back across a migration.** A Worker rollback never undoes D1 migrations, and Cloudflare refuses rollbacks across a Durable Object class change. Use the Rollback workflow ([fast-rollback.md](docs/fast-rollback.md)), which refuses unsafe targets, or fix forward.
 1. **Breaking a data-source rule.** Banned sources (CheapShark, IsThereAnyDeal, keyshops, gg.deals scraping), archives, paid proxies and store sign-ins are never allowed. See [01_architecture.md](docs/internals/01_architecture.md#data-sources-owner-rules-2026-12-02).
 1. **Crossing the standalone line.** No shared databases, backdoor endpoints, or imports and bindings from other TWO projects.
-
 
 ## Hit every surface
 
@@ -95,18 +95,17 @@ Most code changes do not need an internal documentation change. Agents can read 
 - `.github/scripts/`: test-site build, deploy and sweep helpers, with Python unit tests in `.github/scripts/tests/`.
 - `docs/`: product and operator docs; start with [docs/README.md](docs/README.md).
 
-
 ### Internal docs by area
 
 Read the matching doc before changing code in that area; code review enforces them.
 
-| Area | Read first |
-| ---- | ---------- |
-| Architecture | [00_glossary.md](docs/internals/00_glossary.md), [01_architecture.md](docs/internals/01_architecture.md) |
-| Stores and prices | [stores.md](docs/stores.md), [availability.md](docs/availability.md) |
-| Costs | [cost-performance.md](docs/cost-performance.md) |
-| Deploys and rollback | [10_deployments.md](docs/operations/10_deployments.md), [fast-rollback.md](docs/fast-rollback.md) |
-| Testing | [15_testing.md](docs/internals/15_testing.md) |
+| Area                 | Read first                                                                                               |
+| -------------------- | -------------------------------------------------------------------------------------------------------- |
+| Architecture         | [00_glossary.md](docs/internals/00_glossary.md), [01_architecture.md](docs/internals/01_architecture.md) |
+| Stores and prices    | [stores.md](docs/stores.md), [availability.md](docs/availability.md)                                     |
+| Costs                | [cost-performance.md](docs/cost-performance.md)                                                          |
+| Deploys and rollback | [10_deployments.md](docs/operations/10_deployments.md), [fast-rollback.md](docs/fast-rollback.md)        |
+| Testing              | [15_testing.md](docs/internals/15_testing.md)                                                            |
 
 ## Taste
 

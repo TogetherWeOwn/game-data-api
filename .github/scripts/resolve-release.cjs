@@ -25,7 +25,10 @@ const VERSION_STYLE = "semver";
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const PREFIX = escapeRegExp(TAG_PREFIX);
-const CORE = VERSION_SCHEME === "calver-yyyy.mmdd.n" ? "(\\d{4})\\.(\\d{4})\\.(\\d+)" : "(\\d+)\\.(\\d+)\\.(\\d+)";
+const CORE =
+  VERSION_SCHEME === "calver-yyyy.mmdd.n"
+    ? "(\\d{4})\\.(\\d{4})\\.(\\d+)"
+    : "(\\d+)\\.(\\d+)\\.(\\d+)";
 const STABLE_TAG = new RegExp(`^${PREFIX}v${CORE}$`);
 // The numbers after the version core that order builds of one channel.
 const PRERELEASE_TAG = (channel) =>
@@ -58,7 +61,9 @@ function resolveBaseVersion(tags, date) {
   if (VERSION_SCHEME === "calver-yyyy.mmdd.n") {
     if (!/^\d{8}$/.test(date ?? "")) throw new Error("calver needs the build date as YYYYMMDD.");
     const [year, monthDay] = [date.slice(0, 4), date.slice(4)];
-    const taken = stableVersions(tags).filter(([y, md]) => y === Number(year) && md === Number(monthDay));
+    const taken = stableVersions(tags).filter(
+      ([y, md]) => y === Number(year) && md === Number(monthDay),
+    );
     const next = taken.length ? taken.at(-1)[2] + 1 : 0;
     return `${year}.${monthDay}.${next}`;
   }
@@ -176,7 +181,8 @@ function main(argv) {
     const channel = flags.channel ?? "nightly";
     if (!(channel in LABELS)) throw new Error(`Unsupported prerelease channel: ${channel}`);
     if (!/^\d{8}$/.test(flags.date ?? "")) throw new Error("--date must be YYYYMMDD.");
-    if (!/^[1-9]\d*$/.test(flags["run-number"] ?? "")) throw new Error("--run-number must be >= 1.");
+    if (!/^[1-9]\d*$/.test(flags["run-number"] ?? ""))
+      throw new Error("--run-number must be >= 1.");
     if (!/^[0-9a-f]{7,40}$/i.test(flags.sha ?? "")) throw new Error("--sha must be a commit sha.");
     emit(
       resolveReleaseMetadata({
@@ -190,7 +196,10 @@ function main(argv) {
     );
   } else if (command === "stable") {
     emit(
-      resolveStableMetadata(listTags(), { version: flags.version ?? "", fromTag: Boolean(flags["from-tag"]) }),
+      resolveStableMetadata(listTags(), {
+        version: flags.version ?? "",
+        fromTag: Boolean(flags["from-tag"]),
+      }),
       githubOutput,
     );
   } else if (command === "previous") {

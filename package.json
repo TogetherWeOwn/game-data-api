@@ -3,9 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": {
-    "node": "^24.0.0"
-  },
   "scripts": {
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
@@ -17,6 +14,13 @@
     "test:client": "npm run build:client && node --test packages/client/client.node.mjs",
     "test:ops": "node --test scripts/optloop-scorecard.node.mjs scripts/read-change-detect.node.mjs scripts/read-billing-reconciliation.node.mjs scripts/read-cron-timings.node.mjs scripts/read-d1-serve.node.mjs scripts/reconcile-production-cost.node.mjs scripts/read-winter-sale-route-outcomes.node.mjs scripts/read-winter-sale-visits.node.mjs scripts/check-sale-opening.node.mjs scripts/check-keyed-synthetic.node.mjs scripts/ci-d1-row-budget.node.mjs scripts/winter-sale-opening-runbook.node.mjs scripts/read-workers-ai-cost.node.mjs scripts/readback-eshop-exact.node.mjs scripts/ci-rollback.node.mjs",
     "test:mapping-import": "node --test scripts/mapping-import.node.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "csv-parse": "7.0.3",
+    "entities": "7.0.1",
+    "saxes": "6.0.0",
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.3",
@@ -44,11 +48,7 @@
       "cross-spawn": "7.1.2"
     }
   },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "csv-parse": "7.0.3",
-    "entities": "7.0.1",
-    "saxes": "6.0.0",
-    "zod": "4.6.6"
+  "engines": {
+    "node": "^24.0.0"
   }
 }
