@@ -1,6 +1,6 @@
 # Game Data API
 
-Game Data API is a standalone Cloudflare Worker sold as a keyed API by TWO Gaming LLC: official-store prices and history, an IGDB-backed catalog with cross-store mappings, and Global ranks and trends. The Worker is `src/`, its D1 schema is `migrations/`, and the TypeScript SDK in `packages/client/` is generated from the OpenAPI contract. A nightly deploys staging and a stable release promotes that commit to production.
+Game Data API is a standalone Cloudflare Worker sold as a keyed API by TWO Gaming LLC: official-store prices and history, an IGDB-backed catalog with cross-store mappings, and Global ranks and trends. The Worker is `src/`, its D1 schema is `migrations/`, and the TypeScript SDK in `packages/client/` is generated from the OpenAPI contract. Every merge to `main` deploys production automatically ([10_deployments.md](docs/operations/10_deployments.md)); a labeled PR gets its own preview site, and nightly and stable releases only tag what is live.
 
 ## What makes Game Data API special?
 
@@ -30,7 +30,7 @@ Say **customers** for people and companies who hold API keys, **operators** for 
 1. **Using cloud D1 as a test bench.** Each disposable cloud database has a 5,000-row write budget over its lifetime, counting migrations, fixture writes, index writes, triggers and smoke requests. Use tiny synthetic fixtures and bounded jobs for cloud proofs, and keep scheduled collection and bulk queue replays off test sites. Run scale, timing, restore, migration, index-build and 10x rehearsals on local D1 (`wrangler --local`, Miniflare or the Vitest Workers pool); `scripts/benchmark-deals-history.mjs` is the model.
 1. **Setting Worker secrets by hand.** Worker secrets come only from the GitHub environment through `scripts/ci-deploy.sh`. Never `wrangler secret put`: the next deploy would not carry the value.
 1. **`wrangler delete` on production.** It deletes the Durable Object namespaces and resets every account's monthly usage. Use the reversible workers.dev switch-off in [10_deployments.md](docs/operations/10_deployments.md) instead.
-1. **Rolling back across a migration.** A Worker rollback never undoes D1 migrations, and Cloudflare refuses rollbacks across a Durable Object class change. Use the Rollback workflow ([fast-rollback.md](docs/fast-rollback.md)), which refuses unsafe targets, or fix forward.
+1. **Rolling back across a migration.** A Worker rollback never undoes D1 migrations, and Cloudflare refuses rollbacks across a Durable Object class change. Use the Rollback workflow ([fast-rollback.md](docs/fast-rollback.md)), which refuses unsafe targets, or fix forward. Every merge deploys production, so a schema change ships as expand, then contract in a later release; the `Migration safety` job in `Check` fails a new migration that drops or renames a table or column or adds a NOT NULL column without a default.
 1. **Breaking a data-source rule.** Banned sources (CheapShark, IsThereAnyDeal, keyshops, gg.deals scraping), archives, paid proxies and store sign-ins are never allowed. See [01_architecture.md](docs/internals/01_architecture.md#data-sources-owner-rules-2026-12-02).
 1. **Crossing the standalone line.** No shared databases, backdoor endpoints, or imports and bindings from other TWO projects.
 

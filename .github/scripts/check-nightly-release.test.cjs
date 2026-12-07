@@ -7,6 +7,7 @@ const {
   assertReleaseSource,
   isNightlyTag,
   resolveLatestNightlyCommit,
+  resolveLiveCommit,
   shouldReleaseNightly,
 } = require("./check-nightly-release.cjs");
 
@@ -189,4 +190,56 @@ test("a calver nightly previews its own day and counter", async () => {
     sha: "deadbeef",
     version: "2026.1205.0",
   });
+});
+
+function liveFixture(deployments) {
+  const calls = [];
+  return {
+    calls,
+    options: {
+      context: { repo: { owner: "example", repo: "app" } },
+      core: { info() {} },
+      github: {
+        rest: {
+          repos: {
+            async listDeployments(params) {
+              calls.push(params);
+              return { data: deployments.map(({ id, sha }) => ({ id, sha })) };
+            },
+            async listDeploymentStatuses({ deployment_id }) {
+              const found = deployments.find((deployment) => deployment.id === deployment_id);
+              return { data: found.state ? [{ state: found.state }] : [] };
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+test("the live commit is the newest production deployment that succeeded", async () => {
+  const { options, calls } = liveFixture([
+    { id: 3, sha: "failed-deploy", state: "failure" },
+    { id: 2, sha: "running-deploy", state: undefined },
+    { id: 1, sha: "live-deploy", state: "success" },
+    { id: 0, sha: "older-deploy", state: "success" },
+  ]);
+  assert.equal(await resolveLiveCommit(options), "live-deploy");
+  assert.equal(calls[0].environment, "production");
+});
+
+test("no successful production deployment leaves nothing to tag", async () => {
+  const { options } = liveFixture([{ id: 1, sha: "failed-deploy", state: "failure" }]);
+  await assert.rejects(resolveLiveCommit(options), /No successful production deployment/);
+});
+
+test("a nightly compares the commit it is given, not the triggering one", async () => {
+  const { options } = fixture({ releases: [nightly(MINIMUM_RELEASE_GAP_HOURS + 1)] });
+  const compared = [];
+  options.github.rest.repos.compareCommitsWithBasehead = async ({ basehead }) => {
+    compared.push(basehead);
+    return { data: { status: "ahead" } };
+  };
+  assert.equal(await shouldReleaseNightly({ ...options, sha: "live-sha", now }), true);
+  assert.equal(compared[0], `${nightlyTag(123)}...live-sha`);
 });

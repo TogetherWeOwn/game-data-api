@@ -159,8 +159,8 @@ is not covered; the saving there was not measured and is not claimed above.
 
 ### One-off `CREATE INDEX` on the 850,000-row table
 
-The migration is `-- d1: planned index build`, so the protected deploy needs the environment's
-`D1_PLANNED_MIGRATION_ATTEMPT` set to the approved `<run-id>.<run-attempt>`.
+The migration is `-- d1: planned index build`. It applies in the production deploy of the merge that
+ships it; no approval step holds it.
 
 | Local run, 850,000 `price_current` rows (765,004 priced) |                                    Wall time |                                  `rows_written` |
 | -------------------------------------------------------- | -------------------------------------------: | ----------------------------------------------: |
@@ -177,18 +177,16 @@ expected to, with about a 2x margin. While it runs it holds D1's single writer, 
 writes and reads queue behind it, and the build can also fail as overloaded when the hourly cron
 (minute 7) or the five-minute cron (minute 35 half-hour sample) lands inside it.
 
-Release notes: the gate also applies to staging, so the first staging deploy after merge fails until
-the staging environment's `D1_PLANNED_MIGRATION_ATTEMPT` is set to that run's `<run-id>.<run-attempt>`
-and the run is retried. After the staging migration, record a read-only `EXPLAIN QUERY PLAN` of the
-count on staging so the D1 plan is checked, not inferred. To undo a build that succeeded, release a new
+Release notes: after the migration applies, record a read-only `EXPLAIN QUERY PLAN` of the
+count on production so the D1 plan is checked, not inferred. To undo a build that succeeded, release a new
 migration with `DROP INDEX price_current_region_discount`, away from the cron minutes like the build;
 nothing in `src/` names the index, and without it the count returns to the primary-key scan.
 
 Fallbacks, in order:
 
-1. Release away from minutes :05–:12 and :33–:40, in a quiet hour. A rejected build rolls back
+1. The merge deploys at once, so merge away from minutes :05–:12 and :33–:40. A rejected build rolls back
    with the ledger unchanged (the migration is one transaction), so nothing is left half built;
-   authorize a new planned attempt and rerun.
+   re-run the production deploy.
 2. If the build still overloads, shrink what it indexes: change the count to a
    `store = 'steam'`-literal statement per store and build a narrower partial index per store in
    separate migrations, each a fraction of the rows. That edits `observed-sale.ts`, which this row

@@ -82,7 +82,13 @@ async function findLatestNightly({ github, context, isSettled = () => false }) {
   return latest;
 }
 
-async function shouldReleaseNightly({ github, context, core, now = Date.now() }) {
+async function shouldReleaseNightly({
+  github,
+  context,
+  core,
+  sha = context.sha,
+  now = Date.now(),
+}) {
   const isInGap = (release) => now - Date.parse(release.publishedAt) < MINIMUM_RELEASE_GAP_MS;
   // Any nightly inside the gap means the newest one is too, so stop reading.
   const lastNightly = await findLatestNightly({ github, context, isSettled: isInGap });
@@ -102,7 +108,7 @@ async function shouldReleaseNightly({ github, context, core, now = Date.now() })
 
   const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
     ...context.repo,
-    basehead: `${tag}...${context.sha}`,
+    basehead: `${tag}...${sha}`,
     per_page: 1,
   });
   if (comparison.status !== "ahead") {
@@ -131,6 +137,28 @@ async function resolveLatestNightlyCommit({ github, context, core }) {
   return { tag, sha: commit.sha, version };
 }
 
+// The commit production serves: the newest production deployment that finished successfully.
+// A failed or still running deploy never replaces it, so a nightly never tags code that is not live.
+async function resolveLiveCommit({ github, context, core }) {
+  const { data: deployments } = await github.rest.repos.listDeployments({
+    ...context.repo,
+    environment: "production",
+    per_page: 20,
+  });
+  for (const deployment of deployments) {
+    const { data: statuses } = await github.rest.repos.listDeploymentStatuses({
+      ...context.repo,
+      deployment_id: deployment.id,
+      per_page: 1,
+    });
+    if (statuses[0]?.state === "success") {
+      core.info(`Production serves ${deployment.sha}.`);
+      return deployment.sha;
+    }
+  }
+  throw new Error("No successful production deployment found, so there is no live commit to tag.");
+}
+
 module.exports = {
   MINIMUM_RELEASE_GAP_HOURS,
   TAG_PREFIX,
@@ -139,4 +167,5 @@ module.exports = {
   isNightlyTag,
   shouldReleaseNightly,
   resolveLatestNightlyCommit,
+  resolveLiveCommit,
 };

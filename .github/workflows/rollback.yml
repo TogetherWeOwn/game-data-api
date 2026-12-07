@@ -2,8 +2,7 @@
 # minutes, without a forward revert through staging (docs/fast-rollback.md). Needs no current-main
 # check, because the target is an older commit by design. It refuses a target the database has
 # moved past (a destructive or unknown newer migration, a Durable Object migration difference).
-# The environment's protection rules apply: the production job waits for the required reviewer
-# and runs from main only. It deploys no code, applies no migration and never uses
+# The production job runs from main only and needs no approval. It deploys no code, applies no migration and never uses
 # `wrangler secret put`: the earlier version carries the vars and secrets it was deployed with.
 name: Rollback
 
@@ -20,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Not the deploy group: a production deploy waiting for approval would hold this run back.
+  # Not the deploy group: a queued production deploy would hold this run back.
   group: game-data-api-rollback-${{ inputs.environment }}
   cancel-in-progress: false
 

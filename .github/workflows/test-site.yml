@@ -125,8 +125,8 @@ jobs:
                   exit 1
                 }
             artifact=''
-            # Test site build publishes the bundle for each labeled PR head.
-            for workflow in test-site-build.yml; do
+            # Deploy preview publishes the bundle for each labeled PR head.
+            for workflow in preview.yml; do
               runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
                 -f event=pull_request -f head_sha="$REQUESTED_SHA" \
                 -f exclude_pull_requests=true -F per_page=20)"
@@ -141,7 +141,7 @@ jobs:
                 and .head_sha == $sha and .conclusion == "success") | .id' <<< "$runs")
             done
             [[ "$artifact" =~ ^[0-9]+$ ]] || {
-              echo "::error::No test-site bundle for PR #$PR at $REQUESTED_SHA. Check the test-site label and the artifact upload in Test site build."
+              echo "::error::No test-site bundle for PR #$PR at $REQUESTED_SHA. Check the test-site label and the artifact upload in Deploy preview."
               exit 1
             }
             echo "artifact=$artifact" >> "$GITHUB_OUTPUT"

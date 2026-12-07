@@ -24,7 +24,7 @@ Sources were read on 2026-12-03 for this list only. None of them is a price sour
 
 ### D1 index builds
 
-Put each index build on a populated table in its own numbered migration with the line `-- d1: planned index build`. Size and rehearse it on local D1. For a planned staging or production build, set that GitHub environment's `D1_PLANNED_MIGRATION_ATTEMPT` to the approved `<run-id>.<run-attempt>`. The protected deploy checks pending migrations before uploading artifacts or applying SQL. Applied migrations are skipped by the D1 ledger, including on retries. After a failed build, check the ledger and schema before authorizing a new attempt. Clear the variable after the planned run.
+Put each index build on a populated table in its own numbered migration with the line `-- d1: planned index build`. Size and rehearse it on local D1: the deploy applies it on the merge to `main` with no approval step. Applied migrations are skipped by the D1 ledger, including on retries. A build D1 rejects as overloaded rolls back with the ledger unchanged, so re-run **Deploy production** and check the ledger and schema first.
 
 Staging and production already applied the two price history index migrations. The public history paging index remains in place. The history candidate trigger uses its primary key to maintain each product, market and currency.
 
