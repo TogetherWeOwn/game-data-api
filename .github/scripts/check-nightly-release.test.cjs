@@ -7,6 +7,7 @@ const {
   assertReleaseSource,
   isNightlyTag,
   resolveLatestNightlyCommit,
+  resolveLiveCommit,
   shouldReleaseNightly,
 } = require("./check-nightly-release.cjs");
 
@@ -189,4 +190,44 @@ test("a calver nightly previews its own day and counter", async () => {
     sha: "deadbeef",
     version: "2026.1205.0",
   });
+});
+
+const live =
+  (body, status = 200) =>
+  async () => ({
+    ok: status === 200,
+    status,
+    json: async () => body,
+  });
+const liveOptions = (fetchHealth) => ({
+  core: { info() {} },
+  url: "https://api.example/",
+  fetchHealth,
+});
+
+test("the live commit is the one production health reports", async () => {
+  const requested = [];
+  const fetchHealth = async (url) => {
+    requested.push(url);
+    return live({ commit: "a".repeat(40) })();
+  };
+  assert.equal(await resolveLiveCommit(liveOptions(fetchHealth)), "a".repeat(40));
+  assert.deepEqual(requested, ["https://api.example/v1/health"]);
+});
+
+test("a health route that fails or names no commit leaves nothing to tag", async () => {
+  await assert.rejects(resolveLiveCommit(liveOptions(live({}, 503))), /answered 503/);
+  await assert.rejects(resolveLiveCommit(liveOptions(live({ commit: "dev" }))), /no commit/);
+  await assert.rejects(resolveLiveCommit({ core: { info() {} }, url: "" }), /PRODUCTION_URL/);
+});
+
+test("a nightly compares the commit it is given, not the triggering one", async () => {
+  const { options } = fixture({ releases: [nightly(MINIMUM_RELEASE_GAP_HOURS + 1)] });
+  const compared = [];
+  options.github.rest.repos.compareCommitsWithBasehead = async ({ basehead }) => {
+    compared.push(basehead);
+    return { data: { status: "ahead" } };
+  };
+  assert.equal(await shouldReleaseNightly({ ...options, sha: "live-sha", now }), true);
+  assert.equal(compared[0], `${nightlyTag(123)}...live-sha`);
 });

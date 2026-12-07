@@ -82,7 +82,13 @@ async function findLatestNightly({ github, context, isSettled = () => false }) {
   return latest;
 }
 
-async function shouldReleaseNightly({ github, context, core, now = Date.now() }) {
+async function shouldReleaseNightly({
+  github,
+  context,
+  core,
+  sha = context.sha,
+  now = Date.now(),
+}) {
   const isInGap = (release) => now - Date.parse(release.publishedAt) < MINIMUM_RELEASE_GAP_MS;
   // Any nightly inside the gap means the newest one is too, so stop reading.
   const lastNightly = await findLatestNightly({ github, context, isSettled: isInGap });
@@ -102,7 +108,7 @@ async function shouldReleaseNightly({ github, context, core, now = Date.now() })
 
   const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
     ...context.repo,
-    basehead: `${tag}...${context.sha}`,
+    basehead: `${tag}...${sha}`,
     per_page: 1,
   });
   if (comparison.status !== "ahead") {
@@ -131,6 +137,24 @@ async function resolveLatestNightlyCommit({ github, context, core }) {
   return { tag, sha: commit.sha, version };
 }
 
+// The commit production serves, read from its health route. A deploy record would name a rolled-back
+// commit; the route names the code that is answering.
+async function resolveLiveCommit({ core, url = process.env.PRODUCTION_URL, fetchHealth = fetch }) {
+  if (!url)
+    throw new Error(
+      "Set the PRODUCTION_URL repository variable so a nightly can find the live commit.",
+    );
+  const response = await fetchHealth(`${url.replace(/\/$/, "")}/v1/health`, {
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`Production health answered ${response.status}.`);
+  const { commit } = await response.json();
+  if (!/^[0-9a-f]{40}$/.test(commit ?? ""))
+    throw new Error("Production health reports no commit to tag.");
+  core.info(`Production serves ${commit}.`);
+  return commit;
+}
+
 module.exports = {
   MINIMUM_RELEASE_GAP_HOURS,
   TAG_PREFIX,
@@ -139,4 +163,5 @@ module.exports = {
   isNightlyTag,
   shouldReleaseNightly,
   resolveLatestNightlyCommit,
+  resolveLiveCommit,
 };

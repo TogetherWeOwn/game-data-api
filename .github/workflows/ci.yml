@@ -78,6 +78,27 @@ jobs:
       - name: Check lints
         run: make lint
 
+  # Production deploys on every merge and a rollback never undoes a migration, so a new migration must
+  # be expand-only (scripts/check-migration-safety.mjs). Cheap: it reads only the diff.
+  migration-safety:
+    name: Migration safety
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Depth 2 brings the base commit (the first parent of the PR merge commit) the diff is taken against.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /migrations/
+            /scripts/check-migration-safety.mjs
+            /scripts/rollback-safety.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check new migrations are rollback-safe
+        run: node scripts/check-migration-safety.mjs
+
   build:
     name: Build and Typecheck
     needs: changes
@@ -127,7 +148,7 @@ jobs:
   check:
     name: Check
     if: ${{ always() }}
-    needs: [changes, lint, build, test]
+    needs: [changes, lint, migration-safety, build, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

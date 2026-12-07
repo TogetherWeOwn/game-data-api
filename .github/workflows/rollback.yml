@@ -2,8 +2,7 @@
 # minutes, without a forward revert through staging (docs/fast-rollback.md). Needs no current-main
 # check, because the target is an older commit by design. It refuses a target the database has
 # moved past (a destructive or unknown newer migration, a Durable Object migration difference).
-# The environment's protection rules apply: the production job waits for the required reviewer
-# and runs from main only. It deploys no code, applies no migration and never uses
+# The production job runs from main only and needs no approval. It deploys no code, applies no migration and never uses
 # `wrangler secret put`: the earlier version carries the vars and secrets it was deployed with.
 name: Rollback
 
@@ -20,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  # Not the deploy group: a production deploy waiting for approval would hold this run back.
+  # Not the deploy group: a queued production deploy would hold this run back.
   group: game-data-api-rollback-${{ inputs.environment }}
   cancel-in-progress: false
 
@@ -48,16 +47,6 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - id: npm-cache-details
-        run: |
-          {
-            echo "path=$(npm config get cache)"
-            echo "arch=$(node -p process.arch)"
-          } >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ steps.npm-cache-details.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ steps.npm-cache-details.outputs.arch }}-npm-${{ hashFiles('package-lock.json') }}
       - run: npm ci
       - name: Plan the rollback and check it is safe
         id: plan
