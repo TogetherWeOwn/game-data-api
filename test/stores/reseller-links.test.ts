@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { titleSlug } from "../../src/catalog/model";
 import { importStoreGames, resolveExternalGameId } from "../../src/catalog/repository";
+import { publishCatalogLinks } from "../../src/catalog/listing-links";
 import { linkResellerProducts } from "../../src/catalog/resellerlinks";
 import { refreshListingEntry, type EntryFetcher } from "../../src/prices/listing";
 import { slugUpsert } from "../../src/prices/slugstore";
@@ -98,6 +99,74 @@ describe("reseller catalog links", () => {
     const olderLink = await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Absolum" }], t0 + 15);
     expect(olderLink.written).toBe(0);
     expect(await links("gmg")).toEqual({});
+  });
+
+  describe("watermark writes", () => {
+    const watermarkWrites = async () => (await env.DB.prepare("SELECT count(*) AS n FROM judged_writes").first<number>("n"))!;
+
+    beforeEach(async () => {
+      await env.DB.batch([
+        env.DB.prepare("CREATE TABLE IF NOT EXISTS judged_writes (external_id TEXT NOT NULL, judged_at INTEGER NOT NULL)"),
+        env.DB.prepare("DELETE FROM judged_writes"),
+        env.DB.prepare("DELETE FROM catalog_map_review WHERE provider = 'gmg'"),
+        env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS judged_insert AFTER INSERT ON reseller_link_judged
+          BEGIN INSERT INTO judged_writes VALUES (new.external_id, new.judged_at); END`),
+        env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS judged_update AFTER UPDATE ON reseller_link_judged
+          BEGIN INSERT INTO judged_writes VALUES (new.external_id, new.judged_at); END`),
+      ]);
+    });
+
+    it("writes no watermark row when a later observation changes nothing", async () => {
+      const products = [{ productId: "absolum-pc", title: "Absolum" }, { productId: "nothing-pc", title: "Nothing Matches" }];
+      await linkResellerProducts(env.DB, "gmg", products, t0);
+      expect(await watermarkWrites()).toBe(2);
+      const again = await linkResellerProducts(env.DB, "gmg", products, t0 + 3_600_000);
+      expect(again).toEqual({ linked: 1, written: 0, unmatched: 1, unlinked: 0 });
+      await linkResellerProducts(env.DB, "gmg", products, t0 + 7_200_000);
+      expect(await watermarkWrites()).toBe(2);
+      expect(await env.DB.prepare("SELECT judged_at FROM reseller_link_judged WHERE external_id = 'absolum-pc'").first<number>("judged_at")).toBe(t0);
+    });
+
+    it("advances the watermark when the link changes, and a delayed older read cannot undo it even after unchanged sweeps", async () => {
+      await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Absolum" }], t0);
+      await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Absolum" }], t0 + 10);
+      await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Something Else" }], t0 + 20);
+      expect(await links("gmg")).toEqual({});
+      expect(await watermarkWrites()).toBe(2);
+      // A later unchanged sweep and then a delayed read from before the unlink.
+      await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Something Else" }], t0 + 30);
+      const older = await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Absolum" }], t0 + 15);
+      expect(older.written).toBe(0);
+      expect(await links("gmg")).toEqual({});
+      expect(await watermarkWrites()).toBe(2);
+      // A newer read still links it again.
+      await linkResellerProducts(env.DB, "gmg", [{ productId: "absolum-pc", title: "Absolum" }], t0 + 40);
+      expect(await links("gmg")).toEqual({ "absolum-pc": await gog("1207666") });
+      expect(await watermarkWrites()).toBe(3);
+    });
+
+    it("leaves an ambiguous review and its applied decision alone on an unchanged observation, and rewrites it when the candidates change", async () => {
+      const ambiguous = { productId: "amb-pc", title: "Ambiguous" };
+      const resolution = (candidates: string[]) => ({
+        mapped: new Map(), ambiguous: new Map([["amb-pc", { title: "Ambiguous", candidates }]]),
+      });
+      const candidates = [await steam("4231820"), await steam("3751260")].sort();
+      await publishCatalogLinks(env.DB, "gmg", [ambiguous.productId], resolution(candidates) as never, () => t0);
+      expect(await watermarkWrites()).toBe(1);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE catalog_map_review SET decision = 'applied', game_id = ?1, decided_at = ?2, decided_by = 'test' WHERE provider = 'gmg' AND external_id = 'amb-pc'").bind(candidates[0], t0 + 5),
+        env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id, store_game_id) VALUES ('gmg', 'amb-pc', ?1, NULL)").bind(candidates[0]),
+      ]);
+      const same = await publishCatalogLinks(env.DB, "gmg", [ambiguous.productId], resolution(candidates) as never, () => t0 + 60_000);
+      expect(same).toMatchObject({ linked: 1, written: 0, unlinked: 0 });
+      expect(await watermarkWrites()).toBe(1);
+      expect(await links("gmg")).toEqual({ "amb-pc": candidates[0] });
+      // New candidates reset the decision, drop the link and move the watermark.
+      const changed = await publishCatalogLinks(env.DB, "gmg", [ambiguous.productId], resolution([candidates[1]]) as never, () => t0 + 120_000);
+      expect(changed.unlinked).toBe(1);
+      expect(await watermarkWrites()).toBe(2);
+      expect(await links("gmg")).toEqual({});
+    });
   });
 
   it("never matches a title by a cut slug, which also names the game's longer-titled add-ons", async () => {

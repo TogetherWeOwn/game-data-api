@@ -192,19 +192,34 @@ describe("the decision job", () => {
     expect(await link("macgamestore", "orchard")).toBeNull();
   });
 
-  it("fences stale observations and model answers after a newer sweep sees unchanged evidence", async () => {
+  it("keeps a model answer when a newer sweep only sees the same evidence", async () => {
     const ambiguous = { productId: "twin", title: "Twin" };
     await linkResellerProducts(env.DB, "fortuna", [ambiguous], t0);
     const ai = {
       run: async () => {
         await linkResellerProducts(env.DB, "fortuna", [ambiguous], t0 + 3);
-        await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin" }], t0 + 2);
+        return { answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } };
+      },
+    } as unknown as Ai;
+
+    expect(await runMapDecisions(withAi(ai), t0 + 1)).toMatchObject({ decided: 1, applied: 1 });
+    expect(await review("fortuna", "twin")).toMatchObject({ decision: "applied" });
+    expect(await link("fortuna", "twin")).not.toBeNull();
+  });
+
+  it("fences stale observations and model answers after a newer sweep changes the evidence", async () => {
+    await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
+    const ai = {
+      run: async () => {
+        await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Kao" }], t0 + 3);
+        await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0 + 2);
         return { answers: { game: { choice: "g1", probabilities: { g1: 0.99 } } } };
       },
     } as unknown as Ai;
 
     expect(await runMapDecisions(withAi(ai), t0 + 1)).toMatchObject({ decided: 0, applied: 0 });
     expect(await review("fortuna", "twin")).toMatchObject({ decision: null });
+    expect(await env.DB.prepare("SELECT title FROM catalog_map_review WHERE provider = 'fortuna'").first<string>("title")).toBe("Kao");
     expect(await link("fortuna", "twin")).toBeNull();
   });
 
