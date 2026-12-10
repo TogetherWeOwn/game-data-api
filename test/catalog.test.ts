@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { IgdbClient } from "../src/catalog/igdb";
 import type { IgdbGame } from "../src/catalog/model";
@@ -43,6 +43,8 @@ const gameFixture: IgdbGame = {
 };
 
 describe("IGDB client", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("uses client credentials, caches its bearer token and paces bulk game and external ID reads", async () => {
     const calls: number[] = [];
     let tokenRequests = 0;
@@ -171,6 +173,9 @@ describe("IGDB client", () => {
     ]);
 
     const now = Date.parse("2026-12-05T00:00:00Z");
+    // The fixture prices are read back through the API, which marks old prices stale by the real clock.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now + 3_600_000);
     const usBody = JSON.stringify({ results: [usIndex] });
     const gbBody = JSON.stringify(gbPrices);
     const gbOffer = parsePriceApi(gbBody, gb, now, [gbTitle]).offers.find(({ productId }) => productId === gbTitle);
@@ -241,6 +246,8 @@ describe("IGDB client", () => {
     await importIgdbGames(env.DB, games);
     const [us] = ESHOP_REGIONS;
     const now = Date.parse("2026-12-05T06:26:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now + 3_600_000);
     const body = JSON.stringify({ results: [usSlugIndex] });
     const { offers } = parseAlgoliaResults(body, us, now);
     expect(offers).toHaveLength(4);
