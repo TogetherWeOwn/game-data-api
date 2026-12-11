@@ -3,7 +3,6 @@ import type { KnownProduct, ListingParse, Offer, OfferMeta, PlanEntry, PricedOff
 import { isRecord, parseJson, pricedOffer } from "../shared";
 import { MUVE_PRODUCT_ID, muveListingEntry, muvePriceEntry } from "./plan";
 
-/** The store's decimal text ("27.99") in major units, exactly or not at all. */
 function major(text: unknown, currency: string): number | null {
   const minor = typeof text === "string" ? decimalTextToMinor(text, currency) : null;
   const exponent = currencyExponent(currency);
@@ -19,12 +18,6 @@ function regionalMatches(json: Record<string, unknown>, region: Region): boolean
   return regional.currency === region.currency && regional.country === region.code.toUpperCase();
 }
 
-/**
- * One listing page (PC games in stock). A product it shows without a final price ("None") is not
- * sold in this country; the rest are priced by a follow-up read of their prices. Page 1 also plans
- * the remaining pages from the page count it reports. `listed` is the store's count for the canary:
- * not a `total`, because this page may hold no offer of its own.
- */
 export function parseMuveListing(body: string, region: Region, entry: PlanEntry, page: number): ListingParse & { listed?: number } {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.data)) {
@@ -42,8 +35,6 @@ export function parseMuveListing(body: string, region: Region, entry: PlanEntry,
   for (const item of json.data) {
     if (!isRecord(item) || item.on_stock !== true) continue;
     const sku = typeof item.sku === "string" ? item.sku : "";
-    // No sku: nothing to price it by. Not a rejection: the runner would count it against a page
-    // that prices nothing itself and back the store off. A missing name only costs the title.
     if (!MUVE_PRODUCT_ID.test(sku)) continue;
     const title = typeof item.name === "string" && item.name.trim() !== "" ? item.name.trim() : undefined;
     const slug = typeof item.url_key === "string" && /^[a-z0-9-]+$/.test(item.url_key) ? item.url_key : undefined;
@@ -61,7 +52,6 @@ export function parseMuveListing(body: string, region: Region, entry: PlanEntry,
   return { offers, rejected, next, listed: typeof pagination.count === "number" ? pagination.count : undefined };
 }
 
-/** One sku's price record as an offer, or why not. */
 export function muveOffer(record: Record<string, unknown>, product: KnownProduct, region: Region): PricedOffer | string {
   if (record.is_range === true) return "price range";
   const regular = major(record.price, region.currency);
@@ -73,10 +63,6 @@ export function muveOffer(record: Record<string, unknown>, product: KnownProduct
   return pricedOffer(product.id, region.currency, regular, { major: special, endsAt: Number.isNaN(ends) ? null : ends }, meta(product));
 }
 
-/**
- * A price read for one listing page's priced skus. The listing showed each with a price, so one
- * the read leaves out is a cut answer, not a product gone: it is rejected, not marked unavailable.
- */
 export function parseMuvePrices(body: string, region: Region, entry: PlanEntry): ListingParse {
   const json = parseJson(body);
   const known = entry.known ?? {};

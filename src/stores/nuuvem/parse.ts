@@ -3,9 +3,7 @@ import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type Parse
 import { isRecord, parseJson } from "../shared";
 import { NUUVEM_PRODUCT_ID, campaignEntries, homeEntry, isSlug, sellersEntry } from "./plan";
 
-/** The best-seller widget normally holds 12 cards and campaigns hold four. */
 const MAX_CARDS = 60;
-/** Product types that are not games: store credit and gift cards. */
 const NOT_GAMES = /\b(?:gift ?card|coins?|subscription)\b/i;
 /**
  * The listing does not say whether an `/item/` is a game, DLC or a bundle (only a filter would,
@@ -52,8 +50,6 @@ function parseCard(classes: string, productId: string, segment: string, region: 
   const final = amount(attribute(segment, "data-price"), region.currency);
   if (final === null) return { productId, reason: "unreadable_price" };
   if (final.minor === 0) return { productId, status: "no_price", meta };
-  // No base price is a full price, unless the price says it is a sale (it ends): then the card is
-  // broken, as is a base price that does not read.
   const hasBase = segment.includes("data-base-price=");
   if (!hasBase && final.endsAt !== null) return { productId, reason: "sale_without_base_price" };
   const base = hasBase ? amount(attribute(segment, "data-base-price"), region.currency) : final;
@@ -66,14 +62,12 @@ function parseCard(classes: string, productId: string, segment: string, region: 
     currency: region.currency,
     initialMinor: base.minor,
     finalMinor: final.minor,
-    // Rounded down, so a paid price never reads as 100% off.
     discountPercent: discounted ? Math.max(1, Math.floor((100 * (base.minor - final.minor)) / base.minor)) : 0,
     saleEndsAt: discounted ? final.endsAt : null,
     meta,
   };
 }
 
-/** Every product card on a page, keeping the first of a product the page repeats. */
 export function parseCards(html: string, region: Region): ParseResult & { cards: number } {
   const cards = [...html.matchAll(/<article class="([^"]{0,300})" data-product-id="([^"]{0,64})"/g)];
   if (cards.length > MAX_CARDS) throw new FetchFailure(`nuuvem page with ${cards.length} cards`, true);
@@ -82,7 +76,6 @@ export function parseCards(html: string, region: Region): ParseResult & { cards:
   cards.forEach((card) => {
     const productId = card[2];
     if (!NUUVEM_PRODUCT_ID.test(productId)) {
-      // A fixed placeholder: the store's text never reaches the logs.
       rejected.push({ productId: "?", reason: "bad_id" });
       return;
     }

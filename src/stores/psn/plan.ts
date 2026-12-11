@@ -1,7 +1,3 @@
-// PlayStation Store fetch plan. Pure: builds FetchRequests, never fetches.
-// Route: the store's own public GraphQL (web.np.playstation.com), read as
-// persisted-query GETs. See test/fixtures/psn/README.md for the discovery log.
-
 import type { FetchRequest } from "../types";
 
 export const PSN_GRAPHQL = "https://web.np.playstation.com/api/graphql/v1/op";
@@ -24,24 +20,21 @@ export const PSN_HASHES = {
 
 export type PsnOp = keyof typeof PSN_HASHES;
 
-/** Content id: `UP0002-CUSA08829_00-CODMWTHEGAME0001` (publisher, title id, 16-char label). */
 export const PSN_PRODUCT_ID = /^[A-Z]{2}\d{4}-[A-Z]{4}\d{5}_\d{2}-[A-Z0-9]{16}$/;
 
 /** Grid pages are capped by the store at offset+size <= 10,000. */
 export const PSN_GRID_MAX_PAGE = 1000;
 export const PSN_GRID_MAX_OFFSET = 10_000;
 
-/** Category ids discovered live (2026-12-02, en-us). Product grids only:
- * concept grids (e.g. d0446d4b… "x_All_PS5_games" concept view) carry no
- * prices and are not used. */
+/**
+ * Product grids only: concept grids (e.g. d0446d4b… "x_All_PS5_games" concept view) carry no prices
+ * and are not used.
+ */
 export const PSN_CATEGORIES = {
-  /** All deals: the HOT sweep. 5,254 items en-us. */
   allDeals: "3f772501-f6f8-49b7-abac-874a88ca4897",
-  /** All PS5 games, product grid. 9,883 items en-us. */
   allPs5Games: "4cbf39e2-5749-4970-ba81-93a489e4570c",
   /** All PS4 games. Store reports 10,000 (capped): sweep both sort orders. */
   allPs4Games: "30e3fe35-8f2d-4496-95bc-844f56952e3c",
-  /** Add-ons by game. 9,941 items en-us. */
   addOns: "51c9aa7a-c0c7-4b68-90b4-328ad11bf42e",
   freeToPlay: "4dfd67ab-4ed7-40b0-a937-a549aece13d0",
 } as const;
@@ -53,7 +46,6 @@ export interface PsnRegion {
   currency: string;
 }
 
-/** Supported regions. Locale picks the storefront and currency. */
 export const PSN_REGIONS: Record<string, PsnRegion> = {
   US: { locale: "en-US", region: "US", currency: "USD" },
   GB: { locale: "en-GB", region: "GB", currency: "GBP" },
@@ -98,7 +90,6 @@ export function gridKey(region: string, categoryId: string, offset: number, sort
   return `psn:grid:${region}:${categoryId}:${offset}${s}`;
 }
 
-/** One grid page request. */
 export function gridRequest(
   region: string,
   categoryId: string,
@@ -122,8 +113,6 @@ export function gridRequest(
   };
 }
 
-/** All pages of a category when the total is known (e.g. from the last run);
- * otherwise plan page 1 only and let parseGrid emit the rest via `next`. */
 export function gridPlan(region: string, categoryId: string, totalCount?: number, sort?: GridSort): FetchRequest[] {
   if (totalCount === undefined) return [gridRequest(region, categoryId, 0, { sort })];
   const end = Math.min(totalCount, PSN_GRID_MAX_OFFSET);
@@ -138,8 +127,6 @@ export function productKey(region: string, productId: string): string {
   return `psn:product:${region}:${productId}`;
 }
 
-/** Product price reads, only for new products or ones whose grid entry
- * changed (pipeline §2.1). One request per product id. */
 export function productRequests(region: string, productIds: string[]): FetchRequest[] {
   const r = psnRegion(region);
   return productIds.map((productId) => ({
@@ -150,7 +137,6 @@ export function productRequests(region: string, productIds: string[]): FetchRequ
   }));
 }
 
-/** Parse a request key back into its parts. */
 export function parseKey(key: string):
   | { type: "grid"; region: string; categoryId: string; offset: number; sort?: GridSort }
   | { type: "product"; region: string; productId: string } {

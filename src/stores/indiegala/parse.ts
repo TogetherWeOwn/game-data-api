@@ -3,14 +3,12 @@ import type { ListingParse, Offer, OfferMeta, PlanEntry, ResponseClass } from ".
 import { discountPercent, editionFromTitle, xmlChild, xmlElements } from "../shared";
 import { INDIEGALA_PRODUCT_ID, indieGalaFeedEntry, type IndieGalaRegion } from "./plan";
 
-/** Most feed pages one sweep follows; the store had 19 on 2026-12-03. */
 export const INDIEGALA_MAX_PAGES = 60;
 /** Items on every page but the last (pages 1 and 2 held exactly this on 2026-12-03). */
 export const INDIEGALA_PAGE_SIZE = 500;
 /** The feed's way of saying a discount has no end (seen on 7 of 1,000 items on 2026-12-03). */
 const NO_END = "2050-02-12T00:59:00Z";
 
-/** A feed page is XML; anything else on a 200 (a challenge page) is a block, and a 404 a moved feed. */
 export function classifyIndieGala(response: { status: number; body: string }): ResponseClass {
   if (response.status === 404) return "broken";
   if (response.status !== 200) return "blocked";
@@ -50,11 +48,6 @@ function headerNumber(body: string, tag: string): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-/**
- * The channel header, read only before the first item (never from item text): this page's number,
- * the page count and the store's game count. Null when any is missing or the count of pages does
- * not fit the game count at INDIEGALA_PAGE_SIZE a page.
- */
 export function indieGalaHeader(body: string): { page: number; pages: number; games: number } | null {
   const firstItem = body.indexOf("<item>");
   const channel = firstItem === -1 ? body : body.slice(0, firstItem);
@@ -65,12 +58,10 @@ export function indieGalaHeader(body: string): { page: number; pages: number; ga
   return { page, pages, games };
 }
 
-/** Items the feed's own counts say this page holds. */
 export function indieGalaPageItems(header: { page: number; pages: number; games: number }): number {
   return header.page < header.pages ? INDIEGALA_PAGE_SIZE : header.games - (header.pages - 1) * INDIEGALA_PAGE_SIZE;
 }
 
-/** The feed's timestamp form (`2026-12-17T23:59:00Z`) as epoch ms, or null unless it is a real UTC time. */
 export function indieGalaTime(text: string | undefined): number | null {
   if (text === undefined || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(text)) return null;
   const value = Date.parse(text);
@@ -84,14 +75,12 @@ function pageOf(entry: PlanEntry): number {
 
 type Priced = { initialMinor: number; finalMinor: number; saleEndsAt: number | null } | string;
 
-/** The price this region pays at `fetchedAt`, or the reason the item cannot be priced. */
 function price(item: string, currency: string, fetchedAt: number): Priced {
   const initialMinor = decimalTextToMinor(xmlChild(item, `price${currency}`) ?? "", currency);
   const saleMinor = decimalTextToMinor(xmlChild(item, `discountPrice${currency}`) ?? "", currency);
   if (initialMinor === null || saleMinor === null) return "bad_price";
   if (saleMinor > initialMinor) return "inconsistent_discount";
   if (saleMinor === initialMinor) return { initialMinor, finalMinor: initialMinor, saleEndsAt: null };
-  // A discount is applied only inside a readable window: a malformed date never opens or extends one.
   const startText = xmlChild(item, "discountStart");
   const endText = xmlChild(item, "discountEnd");
   const start = indieGalaTime(startText);
@@ -102,14 +91,6 @@ function price(item: string, currency: string, fetchedAt: number): Priced {
   return { initialMinor, finalMinor: saleMinor, saleEndsAt: endText === NO_END ? null : end };
 }
 
-/**
- * One page of the games feed. Each item carries its regular price, discounted price and discount
- * window per currency; the discount counts only while `fetchedAt` is inside its window. A product
- * that is not `available`, that the region lists exclude, or that has no stock for this country
- * is `unavailable`. A page whose header is missing, names another page, is cut, or holds other than
- * the item count the header implies is rejected whole, so it never confirms products. Page 1 plans
- * the rest of the sweep.
- */
 export function parseIndieGalaPage(body: string, region: IndieGalaRegion, entry: PlanEntry, fetchedAt: number): ListingParse {
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];

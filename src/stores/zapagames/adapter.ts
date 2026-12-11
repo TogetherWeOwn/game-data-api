@@ -95,7 +95,7 @@ export function parseZapagamesProduct(html: string, region: Region, entry: PlanE
     return { offers: [{ productId: id, status: "unavailable", meta }], rejected: [] };
   }
   if (stock !== "In Stock" && stock !== "Pre-Order") return fail("unknown availability");
-  // The storefront's JSON-LD price can include a different amount. Use the actual price bar.
+  // The storefront's JSON-LD price can include a different amount.
   const bar = /<div class="product-price">([\s\S]*?)<\/div>/i.exec(html)?.[1] ?? "";
   const final = dollars(/<span class="price-new">([^<]+)<\/span>/i.exec(bar)?.[1] ?? bar);
   const before = /<span class="price-old">([^<]+)<\/span>/i.exec(bar)?.[1];
@@ -105,7 +105,7 @@ export function parseZapagamesProduct(html: string, region: Region, entry: PlanE
   return typeof offer === "string" ? fail(offer) : { offers: [offer], rejected: [] };
 }
 
-/** The site redirects its page=2 links to page 1. Sweep the four distinct first pages. */
+/** The site redirects its page=2 links to page 1. */
 export const zapagamesAdapter: ListingAdapter = {
   store: "zapagames",
   mode: "listing",

@@ -5,17 +5,10 @@ import {
   NEWEGG_PARTITIONS, NEWEGG_PRODUCT_ID, NEWEGG_REGIONS, neweggDepartmentEntry, neweggListingPlan, neweggPageEntry, neweggProductUrl,
 } from "./plan";
 
-/** Game page 1 held 96 products, all priced, of 3,298 on 2026-12-03. */
 const CANARY_MIN_PRICED = 80;
 const CANARY_MIN_TOTAL = 1000;
-/** Products the Game page and the department page (both featured order) must share and agree on. */
 const CANARY_MIN_SHARED = 10;
 
-/**
- * Two home-line reads: Game page 1 and the whole department's page 1, both in featured order.
- * Passes when the Game page parses cleanly with enough priced products, and every product on both
- * pages (at least ten) shows the same regular price and price now on each.
- */
 export async function neweggCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const [us] = NEWEGG_REGIONS;
   const failures: string[] = [];
@@ -45,9 +38,7 @@ export async function neweggCanary(read: (entry: PlanEntry) => Promise<string>):
 /**
  * Newegg: the store's own search pages for "Downloadable Games" sold by Newegg, read through the
  * owner's home line (www.newegg.com answers our server with a challenge) by the collector
- * (scripts/collect-home-line.mjs newegg) and relayed to the signed ingest. Each page embeds its
- * results with the regular price and the price now. A sweep is the Game, DLC, mDLC and Bundle
- * partitions, ~52 pages of 96 (~1.6 MB each), every 12 h: ~105 home-line reads a day.
+ * (scripts/collect-home-line.mjs newegg) and relayed to the signed ingest.
  */
 export const neweggAdapter: ListingAdapter = {
   store: "newegg",

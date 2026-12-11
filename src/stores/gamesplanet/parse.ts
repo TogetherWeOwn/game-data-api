@@ -3,14 +3,12 @@ import type { ListingParse, Offer, OfferMeta, ResponseClass } from "../../prices
 import { discountPercent, editionFromTitle, xmlChild, xmlElements } from "../shared";
 import { GAMESPLANET_PRODUCT_ID, gamesplanetShardOf, type GamesplanetRegion } from "./plan";
 
-/** A feed is XML; anything else on a 200 (a challenge page) is a block, and a 404 a moved feed. */
 export function classifyGamesplanet(response: { status: number; body: string }): ResponseClass {
   if (response.status === 404) return "broken";
   if (response.status !== 200) return "blocked";
   return /^\s*<(\?xml|products[\s>])/.test(response.body) ? "ok" : "blocked";
 }
 
-/** `/game/<slug>--<uid>` → slug. */
 export function gamesplanetSlug(link: string | undefined, productId: string): string | undefined {
   const match = /\/game\/([a-z0-9_-]+)--([0-9-]+)$/.exec(link ?? "");
   return match !== null && match[2] === productId ? match[1] : undefined;
@@ -23,7 +21,6 @@ function countries(list: string): string[] {
 function meta(product: string, productId: string): OfferMeta {
   const title = xmlChild(product, "name");
   const steam = /^app\/([1-9][0-9]{0,9})$/.exec(xmlChild(product, "steam_id") ?? "");
-  // Steam subs and bundles are several products; only an app id names one game.
   const isBundle = /^(sub|bundle)\//.test(xmlChild(product, "steam_id") ?? "");
   const result: OfferMeta = { kind: isBundle ? "bundle" : "game" };
   if (title !== undefined && title !== "") {
@@ -38,11 +35,9 @@ function meta(product: string, productId: string): OfferMeta {
 }
 
 /**
- * One storefront feed. `price_base` is the price the store strikes through and `price` what it
- * charges; most products carry a standing 10 % below `price_base`, which the store itself shows as a
- * discount. The feed names no sale end, so `saleEndsAt` is left out (the engine keeps any end it has).
- * A product the storefront's country may not buy (whitelist or blacklist) is `unavailable`.
- * With `shard`, only that shard's products are returned; a broken feed is rejected whole either way.
+ * `price_base` is the price the store strikes through and `price` what it charges; most products
+ * carry a standing 10 % below `price_base`, which the store itself shows as a discount. The feed
+ * names no sale end, so `saleEndsAt` is left out (the engine keeps any end it has).
  */
 export function parseGamesplanetFeed(body: string, region: GamesplanetRegion, shard: number | null = null): ListingParse {
   const offers: Offer[] = [];

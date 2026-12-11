@@ -21,14 +21,13 @@ export const FORTUNA_REGIONS: readonly Region[] = [
   { code: "ca", currency: "CAD" },
 ];
 
-/** Product ids are the store's own URL slugs (`buy-pc-for-the-king`). */
 export const FORTUNA_PRODUCT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export function fortunaProductUrl(productId: string): string {
   return `${FORTUNA_ORIGIN}/games/${productId}`;
 }
 
-/** One page of the whole catalog: titles, slugs, kinds and stock. Prices here are EUR-only. */
+/** Prices here are EUR-only. */
 export function fortunaIndexEntry(region: Region, page = 0): PlanEntry {
   const params = new URLSearchParams({
     query: "",
@@ -48,10 +47,6 @@ export function fortunaIndexEntry(region: Region, page = 0): PlanEntry {
   };
 }
 
-/**
- * The storefront's own price batch for its cards: by title, in one country and its currency.
- * `known` maps each title to its product.
- */
 export function fortunaPriceEntry(region: Region, page: number, chunk: number, known: Record<string, KnownProduct>): PlanEntry {
   return {
     key: `fortuna:${region.code}:prices:${page}:${chunk}`,
@@ -65,7 +60,6 @@ export function fortunaPriceEntry(region: Region, page: number, chunk: number, k
   };
 }
 
-/** One product's price, the way its own page asks for it: the canary's second rendering. */
 export function fortunaProductPriceEntry(region: Region, productId: string): PlanEntry {
   const params = new URLSearchParams({ slug: productId, country: region.code.toUpperCase(), currency: region.currency });
   return { key: `fortuna:${region.code}:product:${productId}`, url: `${FORTUNA_ORIGIN}/api/pricing/product-price?${params.toString()}` };

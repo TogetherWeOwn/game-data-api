@@ -33,23 +33,16 @@ const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
 
 function eaCatalogHint(productId: string, meta: OfferMeta | undefined): CatalogHint | null {
-  // EA's /game/alchemy identifies PopCap as the developer. The catalog also has unrelated games
-  // named Alchemy. Use the PopCap record for EA's game and editions, including the Standard SKU.
   if ((meta?.kind === "game" || meta?.kind === "edition") && eaGameId(productId) === "alchemy/alchemy") {
     return { productId, igdbId: "3754" };
   }
   return titleHint(productId, meta);
 }
 
-/** Any EA page: a game detail entry (from a recheck `next`) or a listing page. */
 export function parseEaPage(body: string, region: Region, entry: PlanEntry): ListingParse {
   return isEaDetailEntry(entry) ? parseEaGameDetail(body, region, entry) : parseEaListing(body, region, entry);
 }
 
-/**
- * A recheck page: the listing page as usual, plus every listed game's detail as `next`, so
- * editions and add-ons are confirmed daily even when the game's own price never moves.
- */
 export function parseEaRecheck(body: string, region: Region, entry: PlanEntry): ListingParse {
   const parsed = parseEaPage(body, region, entry);
   if (isEaDetailEntry(entry)) return parsed;
@@ -57,17 +50,9 @@ export function parseEaRecheck(body: string, region: Region, entry: PlanEntry): 
   return { ...parsed, next: [...(parsed.next ?? []), ...details] };
 }
 
-/** The store lists ~200 games; far fewer means the listing is broken, not that EA shrank. */
 const CANARY_MIN_TOTAL = 150;
-/** Listing pages the canary reads, at most, to find a priced game to cross-check. */
 const CANARY_MAX_PAGES = 3;
 
-/**
- * The live canary (pipeline §3a): reads US listing pages until one has a priced game, then that
- * game's product detail, a second drop-api endpoint. Fails on an empty in-range page, a collapsed
- * total, rejections, or a listing price that is not the cheapest EA app edition's price.
- * 2–4 store calls.
- */
 export async function eaCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const failures: string[] = [];
   let storeCalls = 0;
@@ -104,12 +89,6 @@ export async function eaCanary(read: (entry: PlanEntry) => Promise<string>): Pro
   return { failures, storeCalls, productsChecked: 1 + editions.length };
 }
 
-/**
- * PRICE-EA: EA app prices from drop-api.ea.com, the JSON API behind EA's own store pages
- * (store_api, read by the Worker itself). Every 6 h a sweep reads 13 regions' game lists (~11
- * pages each, each game at its lowest-priced edition), and the runner reads `/game/{slug}` for
- * games whose entry changed. Daily, the recheck (HOT sweep) re-reads every listed game's detail.
- */
 export function createEaAdapter(options: { regions?: readonly Region[] } = {}): ListingAdapter {
   return {
     store: "ea",

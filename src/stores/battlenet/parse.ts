@@ -1,6 +1,3 @@
-// Parse Battle.net shop flight payloads (RSC or HTML) into normalised offers.
-// Pure: no I/O.
-
 import { currencyScale, displayPriceToMinor, isValidMinor } from "../money";
 import type { FetchRequest, NormalizedOffer, OfferKind, ParseResult } from "../types";
 import { bnetRegion, decodeKey, familyRequest, productRequest } from "./plan";
@@ -20,13 +17,11 @@ interface BnetPrice {
 
 interface BnetItem {
   price: BnetPrice;
-  // Listing cards
   slug?: string;
   productIds?: unknown[];
   title?: string;
   destination?: string;
   expiresAtMs?: number | null;
-  // Product page purchase options
   productId?: unknown;
   name?: string;
   /** Purchase action, e.g. "browsing.product-page.button.buy". */
@@ -36,8 +31,6 @@ interface BnetItem {
 /** Blizzard's code for New Taiwan dollars. */
 const CURRENCY_ALIASES: Record<string, string> = { TPT: "TWD" };
 
-/** Turn a body (RSC flight text, or HTML with inlined `self.__next_f`
- * chunks) into flight text. */
 export function flightText(body: string): string {
   if (!body.includes("self.__next_f.push")) return body;
   let out = "";
@@ -46,13 +39,11 @@ export function flightText(body: string): string {
     try {
       out += JSON.parse(m[1]) as string;
     } catch {
-      // malformed chunk: skip, the success-rate signal catches real breakage
     }
   }
   return out;
 }
 
-/** JSON rows of a flight payload (`<hex id>:<json>` lines). */
 export function* flightRows(text: string): Generator<unknown> {
   for (const line of text.split("\n")) {
     const m = /^[0-9a-f]+:([[{].*)$/.exec(line);
@@ -67,8 +58,6 @@ export function* flightRows(text: string): Generator<unknown> {
 
 function isItem(o: Record<string, unknown>): o is Record<string, unknown> & BnetItem {
   const p = o.price as Record<string, unknown> | undefined;
-  // Any price object with a currency key: a malformed or missing amount must
-  // surface as a reject, not vanish.
   return !!p && typeof p === "object" && "currency" in p;
 }
 
@@ -78,8 +67,6 @@ function isTerm(o: Record<string, unknown>): o is Record<string, unknown> & { id
   return typeof o.id === "number" && !!p && typeof p === "object" && "currency" in p && (o.name === undefined || typeof o.name === "string");
 }
 
-/** Bounds on one page's flight data: real pages nest ~20 deep and hold a few
- * hundred price objects. */
 const MAX_DEPTH = 64;
 const MAX_ITEMS = 5000;
 const MAX_DESTINATIONS = 5000;
@@ -102,7 +89,6 @@ function collect(o: unknown, out: BnetItem[], dest: Set<string>, depth = 0): voi
   }
 }
 
-/** Blizzard product ids, card slugs and titles as the shop uses them. */
 export const BNET_PRODUCT_ID = /^\d{1,12}$/;
 export const BNET_SLUG = /^[A-Za-z0-9][A-Za-z0-9-]{0,119}$/;
 const SLUG = BNET_SLUG;
@@ -140,11 +126,6 @@ interface PriceFields {
   isFree: boolean;
 }
 
-/**
- * `skip`: not a real-money price (no currency: external link or free-to-play
- * launch card; or an in-game-currency price). `invalid`: a real-money price
- * whose fields are malformed or contradict each other, reported as a reject.
- */
 export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   if (p.currency === null || p.currency === undefined || p.virtualCurrency === true) return "skip";
   if (typeof p.currency !== "string") return "invalid";
@@ -154,8 +135,6 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   if (priceMinor === null) return "invalid";
   const pct = p.discountPercentage ?? 0;
   if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0 || pct > 100) return "invalid";
-  // Display amounts: undefined when none is shown ("Free", absent), null when
-  // one is shown but is not a valid price in this currency.
   const shown = (s: unknown): number | null | undefined => {
     if (s === null || s === undefined) return undefined;
     if (typeof s !== "string") return null;
@@ -165,15 +144,12 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   const full = shown(p.fullAmount);
   const sale = shown(p.discountAmount);
   if (full === null || sale === null) return "invalid";
-  // A supplied discount amount must be a valid amount (0 when nothing is off).
   const off = p.rawDiscountAmount === null || p.rawDiscountAmount === undefined ? undefined : exactMinor(p.rawDiscountAmount, currency);
   if (off === null) return "invalid";
   // The sale display, when shown, always shows `raw`.
   if (sale !== undefined && sale !== priceMinor) return "invalid";
   let basePriceMinor = priceMinor;
   let statedOnly = false;
-  // Only a stated percentage puts an offer on sale; an empty or zero discount
-  // field beside a full price is no evidence of one.
   if (pct > 0) {
     if (full !== undefined) {
       if (full < priceMinor) return "invalid";
@@ -185,12 +161,9 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
       basePriceMinor = Math.round(priceMinor / (1 - pct / 100));
       statedOnly = true;
     } else {
-      // 100% off with no base shown: nothing says what it cost.
       return "invalid";
     }
   } else if ((full !== undefined && full !== priceMinor) || (off !== undefined && off !== 0)) {
-    // Not on sale: the shown price is the price. `raw: 0` beside "$89.99" is
-    // a contradiction, not a free game.
     return "invalid";
   }
   if (!isValidMinor(basePriceMinor)) return "invalid";
@@ -202,25 +175,22 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
     priceMinor,
     basePriceMinor,
     discountPercent: implied,
-    // A 100% promotion keeps its base price and stays a priced offer.
     isFree: priceMinor === 0 && basePriceMinor === 0,
   };
 }
 
-/** An epoch-ms time between 2000 and 2100. */
 function plausibleMs(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 946_684_800_000 && v < 4_102_444_800_000;
 }
 
-/** A decimal major amount as minor units, or null when it is negative, out of
- * bounds or has more decimals than the currency allows. Only binary
- * floating-point noise is tolerated (19.99 * 100 = 1998.9999999999998), never
- * a real extra decimal (KRW 99900.05). */
+/**
+ * Only binary floating-point noise is tolerated (19.99 * 100 = 1998.9999999999998), never a real
+ * extra decimal (KRW 99900.05).
+ */
 export function exactMinor(amount: unknown, currency: string): number | null {
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return null;
   const scaled = amount * 10 ** currencyScale(currency);
   const minor = Math.round(scaled);
-  // Only floating-point error is forgiven (89.99 * 100 = 8999.000000000002), never a fraction of a minor unit.
   return Math.abs(scaled - minor) <= 8 * Number.EPSILON * Math.max(1, Math.abs(scaled)) && isValidMinor(minor) ? minor : null;
 }
 
@@ -243,13 +213,11 @@ interface Candidate {
   gift?: boolean;
 }
 
-/** A product id as a decimal string, from a safe integer or a digit string only. */
 function productIdOf(v: unknown): string | null {
   const id = typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" ? v : null;
   return id !== null && BNET_PRODUCT_ID.test(id) ? id : null;
 }
 
-/** Parse one response produced by a request from plan.ts. */
 export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body: string): ParseResult {
   const key = decodeKey(request.key);
   const region = bnetRegion(key.region);
@@ -272,8 +240,6 @@ export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body:
   const family = key.family;
   const rejected: { productId: string; reason: string }[] = [];
 
-  // Every purchase option is validated first, then one is chosen per id by a
-  // fixed order, so neither flight order nor a malformed duplicate decides a price.
   const candidates = new Map<string, Candidate[]>();
   const add = (id: string, fields: PriceFields | "invalid", c: Omit<Candidate, "fields">) => {
     const list = candidates.get(id) ?? [];
@@ -363,13 +329,6 @@ export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body:
     };
   }
 
-  /**
-   * The action decides first, before any amount is looked at: Buy Now options
-   * when the id has any, else options with no action, Gift only when nothing
-   * else lists the id. Within that group a malformed option loses to a valid
-   * one; with none valid the id is rejected, never priced from another action.
-   * Valid options that disagree (in the region's currency) reject the id.
-   */
   function choose(list: Candidate[]): (Candidate & { fields: PriceFields }) | "invalid_amount" | "conflicting_prices" {
     const buys = list.filter((c) => c.buy);
     const others = list.filter((c) => !c.buy && !c.gift);

@@ -1,16 +1,13 @@
 import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type Region } from "../../prices/types";
 
-/** ISO 4217 exponents for every currency a GOG region can return. */
 const EXPONENT: Readonly<Record<string, number>> = {
   USD: 2, GBP: 2, EUR: 2, BRL: 2, CAD: 2, AUD: 2, PLN: 2, RUB: 2, CNY: 2, JPY: 0,
 };
 
-/** GOG product slugs: lower-case words joined by underscores (no dots, slashes or encoding). */
 export const GOG_SLUG = /^[a-z0-9][a-z0-9_-]{0,119}$/;
 
 /** GOG accepts `limit` up to ~140; anything longer is not a catalog page. */
 const GOG_MAX_PAGE_PRODUCTS = 150;
-/** No game costs a million major units; a larger amount is a parse error, not a price. */
 const MAX_MINOR = 100_000_000;
 
 interface GogMoney {
@@ -40,20 +37,15 @@ interface GogCatalogPage {
 }
 
 export interface GogListingResult extends ParseResult {
-  /** `productCount` for the query: drives follow-up paging and the completeness check. */
   total: number;
   pages: number;
 }
 
 /**
- * Converts a GOG decimal amount ("2.49", "1300", "0.00") into ISO minor units.
  * GOG prints whole-unit currencies (RUB, CNY) without decimals, so the string's own scale is used.
- * Returns null if the value has more decimals than the currency allows, so a malformed price
- * is rejected instead of rounded.
  */
 export function decimalToMinor(amount: string, currency: string): number | null {
   const exponent = Object.hasOwn(EXPONENT, currency) ? EXPONENT[currency] : null;
-  // Bounded first: no price needs more than 20 characters, and the regexes stay linear.
   if (typeof amount !== "string" || amount.length > 20) return null;
   const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
   if (exponent === null || !match) return null;
@@ -63,10 +55,6 @@ export function decimalToMinor(amount: string, currency: string): number | null 
   return Number.isSafeInteger(minor) ? minor : null;
 }
 
-/**
- * A GOG display price ("$2.49", "2,25 €", "84 ₽", "1 300 ₽") in ISO minor units: a final `.` or
- * `,` followed by one or two digits is the decimal mark, anything else groups thousands.
- */
 export function displayToMinor(text: string, currency: string): number | null {
   if (typeof text !== "string" || text.length > 32) return null;
   const number = text.replace(/[^\d.,]/g, "");
@@ -107,8 +95,6 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
     return { reject: "bad_amount" };
   }
   if (finalMinor > initialMinor) return { reject: "final_above_base" };
-  // Both display strings must say the same amount as the numeric fields, in minor units: this
-  // catches a numeric field off by a factor (2.49 vs 249) that a digits-only check would pass.
   if (
     (p.price.final !== undefined && displayToMinor(p.price.final, final.currency) !== finalMinor) ||
     (p.price.base !== undefined && displayToMinor(p.price.base, base.currency) !== initialMinor)
@@ -129,7 +115,6 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
   };
 }
 
-/** Parses one page of catalog.gog.com/v1/catalog for one region. */
 export function parseGogCatalogPage(body: string, region: Region): GogListingResult {
   let page: GogCatalogPage;
   try {
@@ -155,7 +140,6 @@ export function parseGogCatalogPage(body: string, region: Region): GogListingRes
   const seen = new Set<string>();
   for (const product of page.products) {
     if (typeof product?.id !== "string" || !/^\d{1,15}$/.test(product.id)) {
-      // Counted, so a page of malformed entries fails the parse-rate check instead of passing empty.
       result.rejected.push({ productId: "?", reason: "malformed_id" });
       continue;
     }
@@ -200,7 +184,6 @@ interface GogPricesResponse {
   };
 }
 
-/** api.gog.com/products/prices: `{productId: {initialMinor, finalMinor}}` in the region's currency (canary cross-check). */
 export function parseGogPrices(
   body: string, region: Region, { requireExactQuotes = false } = {},
 ): Map<string, { initialMinor: number; finalMinor: number }> {

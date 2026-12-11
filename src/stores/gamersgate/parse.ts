@@ -16,7 +16,6 @@ const SLUG = /^\/product\/([a-z0-9][a-z0-9-]{0,199})\/$/;
 const DECIMAL = /^[0-9]{1,6}(?:\.[0-9]{1,2})?$/;
 const BUNDLE = /\b(?:Bundle|Collection|Pack)\b/i;
 
-/** `"$ 9.99"`, `"&#36; 1,299.00"` → 9.99 / 1299, or null. */
 export function displayAmount(text: string, symbol: string): number | null {
   const decoded = decodeXmlText(text).replace(/\s+/g, " ").trim();
   if (!decoded.startsWith(symbol)) return null;
@@ -43,13 +42,11 @@ function parseProduct(item: Record<string, unknown>, region: Region): Offer | { 
   const regular = typeof item.baseprice === "string" ? displayAmount(item.baseprice, symbol) : null;
   if (now === null) return { productId, reason: `bad_price_${JSON.stringify(item.raw_price)}` };
   if (regular === null) return { productId, reason: `bad_baseprice_${JSON.stringify(item.baseprice)}` };
-  // The display price must say what raw_price says: a mismatch means a field changed meaning.
   if (typeof item.price !== "string" || displayAmount(item.price, symbol) !== now) return { productId, reason: "price_mismatch" };
   const offer = pricedOffer(productId, region.currency, regular, now === regular ? null : { major: now }, meta);
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }
 
-/** One catalog page. Throws when the body is not one (an error or challenge page, a changed API). */
 export function parseGamersgatePage(body: string, region: Region): ListingParse & { page: number; pages: number } {
   const page = parseJson(body);
   if (page === undefined) throw new FetchFailure("gamersgate: invalid JSON", false);
@@ -78,25 +75,16 @@ export function parseGamersgatePage(body: string, region: Region): ListingParse 
   return { offers, rejected, page: served, pages };
 }
 
-/**
- * A catalog page and, while the reported page count says there are more, the next one. Pages are
- * chained rather than all planned from page 1, so the collector never holds a sweep's worth of
- * 30-minute tickets at once; an empty later page (the catalog shrank mid-sweep) ends the chain.
- */
 export function parseGamersgateListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const { region: code, sweep, page } = gamersgatePageOf(entry.key);
   if (code !== region.code) throw new Error(`gamersgate entry ${entry.key} read for region ${region.code}`);
   const { page: served, pages, ...parsed } = parseGamersgatePage(body, region);
   const entries = parsed.offers.length + parsed.rejected.length;
-  // An API that ignored the page number would serve page 1 under every later page's key.
-  // Past the last page (the listing shrank mid-sweep) a store may serve its last page: the chain ends.
   if (page > pages && page > 1 && (served === pages || entries === 0)) {
     return { offers: [], rejected: [], next: [], confirmedEmpty: true };
   }
   if (served !== page) throw new FetchFailure("broken_gamersgate:wrong_page", false);
   if (page > pages && entries > 0) throw new FetchFailure("broken_gamersgate:page_count", false);
   const next = page < pages && entries > 0 ? [gamersgatePageEntry(region, sweep, page + 1)] : [];
-  // Page 1 reports a total, so an empty first page of a non-empty catalog is a block signal. A later
-  // page reports none: the catalog can shrink by a page while a sweep reads it.
   return { ...parsed, ...(page === 1 && { total: pages * GAMERSGATE_PAGE_SIZE }), next };
 }

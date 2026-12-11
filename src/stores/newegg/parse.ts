@@ -17,7 +17,6 @@ import {
  * end is published.
  */
 
-/** The page's embedded search state, or null when the page has none (a block or error page). */
 export function neweggState(html: string): Record<string, unknown> | null {
   // The page also reads the state elsewhere (`var state=window.__initialState__;`): find the assignment.
   const assignment = /window\.__initialState__\s*=\s*\{/.exec(html);
@@ -29,7 +28,6 @@ export function neweggState(html: string): Record<string, unknown> | null {
   return isRecord(state) ? state : null;
 }
 
-/** "Hogwarts Legacy - PC [Steam Game Code]" → "Hogwarts Legacy". */
 export function neweggTitle(title: string): string {
   return title
     .replace(/\s*\[[^\]]*\]\s*$/, "")
@@ -38,7 +36,6 @@ export function neweggTitle(title: string): string {
 }
 
 function parseItem(cell: Record<string, unknown>, region: Region, kind: OfferMeta["kind"]): Offer | { productId: string; reason: string } | null {
-  // Sold by Newegg only: a marketplace seller's listing is not the store's own offer.
   if (isRecord(cell.Seller) && [cell.Seller.SellerId, cell.Seller.SellerName].some((value) => typeof value === "string" && value !== "")) return null;
   const productId = typeof cell.Item === "string" ? cell.Item : "";
   if (!NEWEGG_PRODUCT_ID.test(productId)) return { productId: productId || "(missing id)", reason: "bad_id" };
@@ -54,7 +51,6 @@ function parseItem(cell: Record<string, unknown>, region: Region, kind: OfferMet
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }
 
-/** What a search page must show: the selected facets besides the department, and the page. */
 export interface NeweggExpectation {
   facets: readonly number[];
   page: number;
@@ -64,7 +60,6 @@ function nValues(list: unknown): number[] {
   return Array.isArray(list) ? list.flatMap((entry) => (isRecord(entry) && typeof entry.NValue === "number" ? [entry.NValue] : [])) : [];
 }
 
-/** The page the canonical link names (page 1 has no `page` parameter), or null without one. */
 function canonicalPage(html: string): number | null {
   const link = /<link rel="canonical" href="([^"]*)"/.exec(html);
   if (link === null) return null;
@@ -72,11 +67,6 @@ function canonicalPage(html: string): number | null {
   return page === null ? 1 : Number(page[1]);
 }
 
-/**
- * One search page; `kind` is the partition's product kind. Throws unless the page is the requested
- * one: the "Downloadable Games" department, "Sold by Newegg" plus exactly the expected facets, and
- * the expected page number. `total` is for planning only and stays out of the runner's parse.
- */
 export function parseNeweggPage(html: string, region: Region, kind: OfferMeta["kind"], expected: NeweggExpectation): ListingParse & { total: number } {
   const state = neweggState(html);
   if (state === null || !Array.isArray(state.Products) || typeof state.TotalItemCount !== "number") {
@@ -90,11 +80,9 @@ export function parseNeweggPage(html: string, region: Region, kind: OfferMeta["k
   const pastEnd = total <= (expected.page - 1) * NEWEGG_PAGE_SIZE;
   const page = canonicalPage(html);
   if (page !== expected.page) {
-    // The partition shrank after page 1 planned this page: Newegg serves its last page instead.
     if (page !== null && page < expected.page && pastEnd) return { offers: [], rejected: [], total };
     throw new FetchFailure(`broken_newegg_page_${page ?? "unknown"}_expected_${expected.page}`, false);
   }
-  // An empty result list where the total says products remain is a broken page, not the end.
   if (state.Products.length === 0 && !pastEnd) throw new FetchFailure(`broken_newegg_empty_page_of_${total}`, false);
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
@@ -112,10 +100,6 @@ export function parseNeweggPage(html: string, region: Region, kind: OfferMeta["k
   return { offers, rejected, total };
 }
 
-/**
- * A partition page; page 1 plans the partition's other pages from its total. The total is not
- * returned: a page whose rows were all skipped (combos, marketplace) is not an empty page.
- */
 export function parseNeweggListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const at = neweggPageOf(entry.key);
   if (at === null) throw new Error(`not a newegg listing key: ${entry.key}`);
@@ -129,7 +113,6 @@ export function parseNeweggListing(html: string, region: Region, entry: PlanEntr
   return { ...parsed, ...(next.length > 0 && { next }) };
 }
 
-/** A challenge is a block; any other answer without search state (404s included) is broken. */
 export function classifyNewegg(response: { status: number; location: string | null; body: string }): ResponseClass {
   if ([403, 429, 503].includes(response.status) || (response.status >= 300 && response.status < 400)) return "blocked";
   if (/<title>\s*(?:Are you a human|Just a moment|Access Denied)/i.test(response.body) || /\bcf-chl-|captcha/i.test(response.body.slice(0, 20_000))) return "blocked";

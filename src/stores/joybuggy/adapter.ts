@@ -4,7 +4,6 @@ import { HOUR_MS, isRecord } from "../shared";
 import { classifyJoyBuggy, parseJoyBuggyDetail, parseJoyBuggyListing, parseJoyBuggyPage } from "./parse";
 import { JOYBUGGY_PRODUCT_ID, JOYBUGGY_REGIONS, joyBuggyDetailEntry, joyBuggyPageEntry, joyBuggyProductUrl } from "./plan";
 
-/** A live page 1 held 200 products on 2026-12-03, 131 of them in stock with a worldwide or North American key. */
 const CANARY_MIN_PRICED = 100;
 
 function unflaggedSales(body: string): number {
@@ -15,13 +14,6 @@ function unflaggedSales(body: string): number {
   ).length;
 }
 
-/**
- * Two store calls: catalog page 1, then the product endpoint for one priced product on it, the
- * first discounted one when page 1 has a sale. Passes when the page parses cleanly with enough
- * priced products and the product endpoint shows the same regular and sale price (or no sale): a
- * second view of the same price. Page 1 is title-sorted, so between sales it can hold no
- * discounted US product (2026-12-04, when its last sales ended); that is not a failure.
- */
 export async function joyBuggyCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const [us] = JOYBUGGY_REGIONS;
   const failures: string[] = [];
@@ -52,11 +44,6 @@ export async function joyBuggyCanary(read: (entry: PlanEntry) => Promise<string>
   return { failures, storeCalls: 2, productsChecked: page.offers.length };
 }
 
-/**
- * JoyBuggy: the storefront's own product API, read by the Worker itself (the API answered plain
- * reads from our server 2026-12-03; the HTML pages sit behind a Cloudflare challenge). One USD
- * price per product, ~23 pages of 200, every 6 h (WARM).
- */
 export const joyBuggyAdapter: ListingAdapter = {
   store: "joybuggy",
   mode: "listing",

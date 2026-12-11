@@ -23,10 +23,6 @@ function epoch(value: unknown): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-/**
- * A `pricing` object (`price`, `finalPrice`, `promotionEndDate`) as an offer, or why not, read at
- * `readAt`. A discount without an end date is open-ended; one whose end has passed is over.
- */
 export function discoverOffer(productId: string, pricing: unknown, region: Region, meta: OfferMeta, readAt: number): PricedOffer | string {
   if (!isRecord(pricing)) return "no pricing";
   if (pricing.currency !== region.currency) return `currency ${String(pricing.currency)} for ${region.currency}`;
@@ -55,7 +51,6 @@ export function discoverSignal(productId: string, pricing: unknown, region: Regi
   const discount = pricing.discount ?? 0;
   if (typeof discount !== "number" || !Number.isFinite(discount) || discount < 0 || discount > 100) return "unreadable discount";
   const endsAt = epoch(pricing.promotionEndDate);
-  // An ended promotion the listing still shows is no sale (see discoverOffer).
   const onSale = discount > 0 && (endsAt === null || endsAt > readAt);
   return {
     productId,
@@ -69,10 +64,6 @@ export function discoverSignal(productId: string, pricing: unknown, region: Regi
   };
 }
 
-/**
- * Pages in the listing: as reported, else from the product count at the page size the server
- * actually used (`size`, else this page's item count); never fewer than the count needs.
- */
 export function discoverPageCount(json: Record<string, unknown>): number {
   const served = typeof json.size === "number" && json.size > 0 ? json.size : Array.isArray(json.content) && json.content.length > 0 ? json.content.length : DISCOVER_PAGE_SIZE;
   const byCount = typeof json.totalElements === "number" ? Math.ceil(json.totalElements / served) : 0;
@@ -84,11 +75,8 @@ export function isNotFound(json: unknown): boolean {
   return isRecord(json) && json.status === 404 && json.message === "No value present" && Object.keys(json).length === 2;
 }
 
-/** One listing page of change signals. Page 0 plans the rest of the sweep from the page count. */
 export function parseDiscoverListing(body: string, region: Region, entry: PlanEntry, readAt: number): ListingParse {
   const json = parseJson(body);
-  // The not-found answer classifyDiscover lets through for product reads: on a listing page it is a
-  // broken route (alert, no back-off), as any other 404 is, not a page that failed to parse.
   if (isNotFound(json)) throw new FetchFailure("broken_404", false);
   if (!isRecord(json) || !Array.isArray(json.content)) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable listing page" }] };
@@ -127,7 +115,6 @@ export function parseDiscoverListing(body: string, region: Region, entry: PlanEn
   return { offers, rejected, next, total: typeof json.totalElements === "number" ? json.totalElements : undefined };
 }
 
-/** Recover old queue entries by looking up their exact alias in the official listing. */
 export async function resolveDiscoverDetail(
   entry: PlanEntry, region: Region, read: (entry: PlanEntry) => Promise<string | null>,
 ): Promise<PlanEntry> {
@@ -149,7 +136,6 @@ export async function resolveDiscoverDetail(
   throw new FetchFailure("broken_discover_detail_identity_unresolved", false);
 }
 
-/** The product read's price for the region's country, from the SKU sold there. */
 function discoverSkuOffer(detail: Record<string, unknown>, productId: string, region: Region, readAt: number): PricedOffer | string {
   if (!Array.isArray(detail.skus)) return "unreadable product";
   const country = region.code.toUpperCase();
@@ -158,14 +144,12 @@ function discoverSkuOffer(detail: Record<string, unknown>, productId: string, re
   return discoverOffer(productId, sku.pricing, region, { slug: productId }, readAt);
 }
 
-/** A product read as the written price (`parseDetail`): the region's SKU, or unavailable when out of stock. */
 export function parseDiscoverDetail(body: string, region: Region, entry: PlanEntry, readAt: number): ListingParse {
   const productId = discoverProductOf(entry, region);
   const json = parseJson(body);
   if (isNotFound(json)) return { offers: [], rejected: [{ productId, reason: "unreadable product" }] };
   const detail = isRecord(json) && isRecord(json.sellableProductDetail) ? json.sellableProductDetail : null;
   const uuid = productUuid(detail?.productId);
-  // An identity failure must skip all writes, including the withdrawal of a prior confirmation.
   if (detail === null || uuid === undefined) throw new FetchFailure("broken_discover_detail_identity_missing", false);
   if (!DISCOVER_PRODUCT_ID.test(productId) || entry.productUuid !== uuid) {
     throw new FetchFailure("broken_discover_detail_identity_mismatch", false);

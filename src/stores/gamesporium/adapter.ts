@@ -3,14 +3,9 @@ import { HOUR_MS } from "../shared";
 import { parseGamesporiumPage, parseGamesporiumProduct } from "./parse";
 import { GAMESPORIUM_PRODUCT_ID, GAMESPORIUM_REGIONS, gamesporiumPageEntry, gamesporiumProductEntry, gamesporiumProductUrl } from "./plan";
 
-/** Page 1 held 250 products, ~240 sold in Germany, on 2026-12-03. */
 const CANARY_MIN_PRICED = 100;
 const CANARY_PRODUCTS = 2;
 
-/**
- * Cloudflare guards the shop: a challenge page or a 403/429/503 is a block. Anything else that is
- * not JSON is a broken read; a 404 is an empty one.
- */
 export function classifyGamesporium(response: { status: number; location: string | null; body: string }): ResponseClass {
   if (/<title>\s*(?:Just a moment|Attention Required)|\bcf-chl-/i.test(response.body) || [403, 429, 503].includes(response.status)) return "blocked";
   if (response.status >= 300 && response.status < 400) return "blocked";
@@ -20,11 +15,6 @@ export function classifyGamesporium(response: { status: number; location: string
   return /^\s*[[{]/.test(response.body) ? "ok" : "broken";
 }
 
-/**
- * Live canary (pipeline §3a): products page 1, then the `.js` read of its first discounted
- * products (or first products), whose German variant must price the same (two official
- * renderings of one price). Fails on a thin page, any rejected entry, or a disagreement.
- */
 export async function gamesporiumCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const de = GAMESPORIUM_REGIONS[0];
   const failures: string[] = [];
@@ -55,11 +45,8 @@ export async function gamesporiumCanary(read: (entry: PlanEntry) => Promise<stri
 }
 
 /**
- * Gamesporium (IDLGAMES OÜ, Estonia; publisher-direct keys, authorised by r/GameDeals): Shopify's
- * public storefront JSON, `/products.json`, which carries every country's variant price. Cloudflare
- * challenges our server, so it is read on the home line through page-read (caller
- * game-data-api:PRICE-GAMESPORIUM). A sweep is ~15 pages of 250 products; every 12 h ≈ 30 home-line
- * reads a day, plus the canary's 3 every 6 h.
+ * Cloudflare challenges our server, so it is read on the home line through page-read (caller
+ * game-data-api:PRICE-GAMESPORIUM).
  */
 export const gamesporiumAdapter: ListingAdapter = {
   store: "gamesporium",

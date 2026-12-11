@@ -24,7 +24,6 @@ const DOLLARS = /<em><i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/em>/;
 const PERCENT_OFF = /<span class="percentoff">-([0-9]{1,3})<i>%<\/i><\/span>/;
 const TOTAL = /<div class="new_ResultsTotalString">([0-9,]+) MATCHING/;
 
-/** The rejection a product page behind the store's age gate gets. */
 export const AGE_GATE = "age gate";
 
 const OUT_OF_STOCK = new Set(["OutOfStock", "SoldOut", "Discontinued"].map((state) => `https://schema.org/${state}`));
@@ -45,10 +44,6 @@ function metaFor(title: string): OfferMeta {
   return { title, kind: edition === undefined ? "game" : "edition", ...(edition && { edition }) };
 }
 
-/**
- * One category page. Signal offers carry the price now and the shown discount; their regular
- * price is not known here, so it is set to the price now (the runner never writes signal rows).
- */
 export function parseMacGameStoreListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const at = macGameStorePageOf(entry.key);
   if (at === null) throw new Error(`not a macgamestore listing key: ${entry.key}`);
@@ -76,8 +71,6 @@ export function parseMacGameStoreListing(body: string, region: Region, entry: Pl
       discountPercent: percent, meta: metaFor(decode(link[2])),
     });
   }
-  // Every category page, the last included, states the category's total; a page without it is not
-  // a category page (a past-the-end page has neither the total nor products, and is never planned).
   const totalMatch = TOTAL.exec(body);
   if (totalMatch === null) throw new FetchFailure("broken_macgamestore_no_total", false);
   const total = Number(totalMatch[1].replace(/,/g, ""));
@@ -87,7 +80,6 @@ export function parseMacGameStoreListing(body: string, region: Region, entry: Pl
   return { offers, rejected, total, next };
 }
 
-/** A JSON-LD block of the requested type, or null. */
 function structuredData(html: string, type: "Product" | "OnlineStore"): Record<string, unknown> | null {
   for (const [, json] of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
     const data = parseJson(json);
@@ -96,7 +88,6 @@ function structuredData(html: string, type: "Product" | "OnlineStore"): Record<s
   return null;
 }
 
-/** The store's own product page: the price now, the regular price, and the sale end. */
 export function parseMacGameStoreProduct(html: string, region: Region, entry: PlanEntry): ParseResult {
   const productId = /:product:(\d+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });
@@ -115,14 +106,12 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
   const offer = isRecord(data.offers) ? data.offers : null;
   if (offer === null || typeof data.name !== "string") return fail("incomplete product data");
   const meta = metaFor(decode(data.name));
-  // Only a stated out-of-stock is a delisting; a missing or unknown availability is unreadable.
   if (OUT_OF_STOCK.has(String(offer.availability))) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (offer.availability !== "https://schema.org/InStock" && offer.availability !== "https://schema.org/PreOrder") {
     return fail(`availability ${JSON.stringify(offer.availability)}`);
   }
   if (offer.priceCurrency !== region.currency) return fail(`page priced in ${JSON.stringify(offer.priceCurrency)}`);
   const bar = /<div id="price-bar" class="([^"]*)">([\s\S]*?)<\/div>/.exec(html);
-  // An in-stock product with no price bar is a page we do not understand, not a delisting.
   if (bar === null || !hasClass(bar[1], "wabit")) return fail("no price bar");
   const shown = DOLLARS.exec(bar[2]);
   const finalMinor = shown === null ? null : decimalTextToMinor(shown[1], region.currency);
@@ -132,7 +121,6 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
   const wasSpan = spans.find((span) => hasClass(span[1], "was"));
   if (wasSpan !== undefined && wasSpan[2] === undefined) return fail("unreadable was-price");
   const wasMajor = wasSpan?.[2];
-  // A bar marked as a sale, or showing a saving, must show the regular price it is measured from.
   const ets = /<div id="time-bar"[^>]*>[\s\S]*?data-ets="([0-9]{9,11})"/.exec(html);
   const saleShown = hasClass(bar[1], "onsale") || ets !== null
     || spans.some((span) => ["save", "percentoff"].some((name) => hasClass(span[1], name)));
@@ -144,7 +132,6 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
     offers: [{
       productId, status: "priced", currency: region.currency, initialMinor, finalMinor,
       discountPercent: discountPercent(initialMinor, finalMinor),
-      // A sale without a countdown keeps any end another read recorded.
       ...(onSale ? (ets === null ? {} : { saleEndsAt: Number(ets[1]) * 1000 }) : { saleEndsAt: null }),
       meta,
     }],
@@ -154,13 +141,11 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
 
 /**
  * The store answers a removed product with a 302 to its home page (`empty`: the product is gone).
- * Any other redirect, a 403/429/5xx, or a 200 that is not one of its pages is a block.
  */
 export function classifyMacGameStore(response: { status: number; location: string | null; body: string }): ResponseClass {
   const { status, location, body } = response;
   if (status === 302 && (location === "/" || location === `${MACGAMESTORE_ORIGIN}/`)) return "empty";
   if (status === 200 && body.includes("</html>")) {
-    // The collector checks the destination. This identifies the storefront template in its reply.
     const url = structuredData(body, "OnlineStore")?.url;
     if (url === MACGAMESTORE_ORIGIN || url === `${MACGAMESTORE_ORIGIN}/`) return "ok";
   }

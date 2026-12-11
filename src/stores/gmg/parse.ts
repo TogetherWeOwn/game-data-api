@@ -25,7 +25,6 @@ function parseJson(body: string): unknown {
   }
 }
 
-/** `/games/<slug>/` → `<slug>`. */
 export function gmgSlugOfPath(path: unknown): string | null {
   const match = typeof path === "string" ? /^\/games\/([^/]+)\/$/.exec(path) : null;
   return match !== null && GMG_PRODUCT_ID.test(match[1]) ? match[1] : null;
@@ -82,7 +81,6 @@ function offerOfHit(hit: Json, region: Region, index: string): Offer | { product
   };
 }
 
-/** Splits an over-cap slice in two; a one-id slice cannot split. */
 function halves(region: Region, from: number, until: number): PlanEntry[] | null {
   if (until - from < 2) {
     return null;
@@ -91,10 +89,6 @@ function halves(region: Region, from: number, until: number): PlanEntry[] | null
   return [gmgSliceEntry(region, from, middle), gmgSliceEntry(region, middle, until)];
 }
 
-/**
- * One GameVariantId slice of a region's index. A slice over Algolia's 1,000-hit cap returns no
- * offers (the page is incomplete) and hands its two halves to the same sweep as `next`.
- */
 export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): ParseResult & { total?: number; next?: PlanEntry[] } {
   const { index } = gmgRegion(region);
   const slice = gmgSliceOfKey(entry.key);
@@ -142,10 +136,6 @@ export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): P
   return result;
 }
 
-/**
- * Script text with comments and the contents of strings and template literals blanked to spaces,
- * so only code remains and every offset still matches the original.
- */
 function codeMask(code: string): string {
   const out = code.split("");
   let index = 0;
@@ -177,16 +167,10 @@ function codeMask(code: string): string {
   return out.join("");
 }
 
-/**
- * The product data a GMG page assigns in executable script (`var games = {…};`): the first
- * assignment in a JavaScript <script>, as code (not in a comment, string or template literal), whose object parses and has the
- * expected shape.
- */
 export function gmgProductPageData(html: string): Json | null {
   for (const script of html.matchAll(/<script(?=[\t\n\f\r />])([^>]*)>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi)) {
     const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(script[1])?.[1].toLowerCase();
     if (type !== undefined && type !== "text/javascript" && type !== "application/javascript" && type !== "module") continue;
-    // The declaration must be code; its object is then read from the original text.
     for (const marker of codeMask(script[2]).matchAll(/\bvar\s+games\s*=\s*(?=\{)/g)) {
       const text = balancedObject(script[2], marker.index + marker[0].length);
       const data = text === null ? null : object(parseJson(text));
@@ -221,8 +205,8 @@ function campaignEnd(edition: Json): number | undefined {
 }
 
 /**
- * A product page read over the owner home line. GMG prices a page in the visitor's country, so
- * only a page whose currency is the region's counts; the home line is in the US.
+ * GMG prices a page in the visitor's country, so only a page whose currency is the region's counts;
+ * the home line is in the US.
  */
 export function parseGmgProductPage(html: string, region: Region, entry: PlanEntry): ParseResult {
   const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? entry.key;
@@ -280,7 +264,6 @@ export interface GmgSearchConfig {
   searchKey: string;
 }
 
-/** The Algolia app id and search-only key any GMG page ships in `window.GMGSettings`. */
 export function parseGmgSearchConfig(html: string): GmgSearchConfig | null {
   const appId = /algoliaAppId:\s*'([A-Z0-9]{6,20})'/.exec(html)?.[1];
   const searchKey = /algoliaApiKey:\s*'([a-f0-9]{32})'/.exec(html)?.[1];

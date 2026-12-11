@@ -3,7 +3,6 @@ import type { PlanEntry, Region } from "../../prices/types";
 export const INDIEGALA_ORIGIN = "https://www.indiegala.com";
 
 export interface IndieGalaRegion extends Region {
-  /** The country the feed's region lists name for this region. */
   country: string;
 }
 
@@ -14,7 +13,6 @@ export const INDIEGALA_REGIONS: readonly IndieGalaRegion[] = [
   { code: "de", currency: "EUR", country: "DE" },
 ];
 
-/** The last path segment of a store link, seen live: `00001_ig`, `1085070`, `1222680_deluxe`, `1018010_US`. */
 export const INDIEGALA_PRODUCT_ID = /^[0-9A-Za-z_]{1,48}$/;
 
 export function indieGalaRegion(region: Region): IndieGalaRegion {
@@ -23,7 +21,6 @@ export function indieGalaRegion(region: Region): IndieGalaRegion {
   return found;
 }
 
-/** One page (500 products) of the store's public games feed. */
 export function indieGalaFeedEntry(region: Region, page: number): PlanEntry {
   return { key: `indiegala:${region.code}:page:${page}`, url: `${INDIEGALA_ORIGIN}/store_games_rss?page=${page}` };
 }

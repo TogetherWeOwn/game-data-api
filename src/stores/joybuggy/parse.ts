@@ -40,7 +40,6 @@ function parseRow(row: Record<string, unknown>, region: Region): Offer | Rejecti
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }
 
-/** One catalog page. Throws when the body is not a product list (a changed API, an error page). */
 export function parseJoyBuggyPage(body: string, region: Region): ListingParse & { count: number } {
   const rows = parseJson(body);
   if (!Array.isArray(rows)) throw new FetchFailure("joybuggy: not a product list", false);
@@ -57,7 +56,6 @@ export function parseJoyBuggyPage(body: string, region: Region): ListingParse & 
   return { offers, rejected, count: rows.length };
 }
 
-/** A page and, until a page comes back empty, the next one (an empty page ends the sweep). */
 export function parseJoyBuggyListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const page = joyBuggyPageOf(entry.key);
   if (page === null) throw new Error(`not a joybuggy listing key: ${entry.key}`);
@@ -68,7 +66,6 @@ export function parseJoyBuggyListing(body: string, region: Region, entry: PlanEn
   return { ...parsed, next: [joyBuggyPageEntry(region, page + 1)] };
 }
 
-/** The product endpoint's regular and sale price on each platform, in major units. */
 export function parseJoyBuggyDetail(body: string): { price: number; salePrice: number | null }[] {
   const detail = parseJson(body);
   if (!isRecord(detail) || !Array.isArray(detail.platforms)) return [];
@@ -79,7 +76,6 @@ export function parseJoyBuggyDetail(body: string): { price: number; salePrice: n
   );
 }
 
-/** The API answers JSON (a list page or a product object); anything else is a block page. */
 export function classifyJoyBuggy(response: { status: number; location: string | null; body: string }): ResponseClass {
   const start = response.body.trimStart()[0];
   if (response.status === 200) return start === "[" || start === "{" ? "ok" : "blocked";

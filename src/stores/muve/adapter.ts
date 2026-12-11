@@ -4,12 +4,9 @@ import { classifyJson, HOUR_MS, isRecord, parseJson } from "../shared";
 import { parseMuve, parseMuveListing } from "./parse";
 import { MUVE_PRODUCT_ID, MUVE_REGIONS, muveEntryKind, muveListingEntry, muveProductUrl } from "./plan";
 
-/** 2,309 PC games were in stock in Germany on 2026-12-03. */
 const CANARY_MIN_LISTED = 500;
-/** The first German page priced 76 of 100 on 2026-12-03. */
 const CANARY_MIN_PRICED = 40;
 
-/** The final price each listing item shows, by sku: the store's other rendering of a price. */
 function listedFinal(body: string, currency: string): Map<string, number> {
   const json = parseJson(body);
   const shown = new Map<string, number>();
@@ -24,12 +21,6 @@ function listedFinal(body: string, currency: string): Map<string, number> {
   return shown;
 }
 
-/**
- * Live canary (pipeline §3a), two store calls: the German listing page 1 and the price read of
- * its products. Every priced product's price must equal the final price its listing item shows
- * (two official renderings of one price); fails on a thin page, any rejected entry, a sale
- * already over, or any disagreement.
- */
 export async function muveCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const de = MUVE_REGIONS[0];
   const failures: string[] = [];
@@ -45,7 +36,6 @@ export async function muveCanary(read: (entry: PlanEntry) => Promise<string>, no
   if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced products on page 1`);
   if (prices.rejected.length > 0) failures.push(`prices: ${prices.rejected.length} rejected: ${prices.rejected[0].reason}`);
   const shown = listedFinal(body, de.currency);
-  // A product whose listing shows no readable price has nothing to compare; enough must.
   const compared = priced.filter((offer) => shown.has(offer.productId));
   if (compared.length < CANARY_MIN_PRICED) failures.push(`only ${compared.length} products comparable with their listing price`);
   const disagree = compared.filter((offer) => shown.get(offer.productId) !== offer.finalMinor);
@@ -64,13 +54,6 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
   return parseMuve(body, region, entry, kind.kind, kind.page);
 }
 
-/**
- * Muve (muve.games / muve.pl, Muve S.A., Warsaw; publisher-authorised retailer): the storefront's
- * own catalog API, read by the Worker itself (plain reads from our server worked 2026-12-03). A
- * sweep of one region is ~24 listing pages of 100 in-stock PC games plus one price read per page
- * (~48 requests); 2 regions every 12 h ≈ 190 requests a day. The listing alone shows only the
- * final price, so the price read supplies the regular price and the sale's end.
- */
 export const muveAdapter: ListingAdapter = {
   store: "muve",
   mode: "listing",

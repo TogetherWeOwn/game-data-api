@@ -11,21 +11,12 @@ import {
   queryEntries,
 } from "./plan";
 
-/** Full sweep: ~8k products, 1 key read + ~40 Algolia requests per region. */
 export const ALLYOUPLAY_SWEEP_EVERY_MS = 6 * HOUR_MS;
-/** Discounted products only (~1.4k in USD on 2026-12-03). */
 export const ALLYOUPLAY_HOT_SWEEP_EVERY_MS = 3 * HOUR_MS;
 
-/** 6,388 games, DLC and bundles were sellable in the US on 2026-12-03. */
 const CANARY_MIN_US_PRODUCTS = 4000;
-/** The canary's floor for priced discounted products on one US page (50 hits). */
 const CANARY_MIN_PRICED = 30;
 
-/**
- * Live canary (pipeline §3a): a fresh key from the home line, then one US multi-query: page 0 of
- * the discounted products and page 0 of every product, across all ids. Fails on a result that is
- * not the page asked for, a thin page or listing, or any rejected entry.
- */
 export async function allyouplayCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const us = ALLYOUPLAY_REGIONS[0];
   const { key } = parseKeyResponse(await read(keyEntry(us, "hot")));
@@ -68,9 +59,8 @@ export async function allyouplayCanary(read: (entry: PlanEntry) => Promise<strin
 }
 
 /**
- * The key read comes back through the collector (page-read): Cloudflare's block or challenge page
- * is a block. Algolia answers an expired or wrong key, or a missing Referer, with a JSON 4xx: the
- * read is lost (`broken`), the store is not blocked.
+ * Algolia answers an expired or wrong key, or a missing Referer, with a JSON 4xx: the read is lost
+ * (`broken`), the store is not blocked.
  */
 export function classifyAllyouplay(response: { status: number; location: string | null; body: string }): ResponseClass {
   const json = response.body.trimStart().startsWith("{");
@@ -85,19 +75,6 @@ function parseListing(body: string, region: Region, entry: PlanEntry): ListingPa
   return kind.isKey ? parseKeyEntry(body, region, kind.sweep) : parseQueries(body, region, entry, kind.sweep);
 }
 
-/**
- * AllYouPlay (Ananda Digital Technologies B.V., an authorised publisher-key retailer): the
- * storefront's own Algolia index (`store_api`). Only the one-hour search key needs the home line;
- * the collector relays it and the Worker reads every Algolia request itself (`readsDirectly`).
- * Measured 2026-12-03: 8,287 records, prices in up to 20 currencies each, exact to the cent.
- * Per region a full sweep is 1 home-line read + ~40 Algolia requests (5 page-0 requests, then one
- * per slice with further pages), a HOT sweep 1 + ~14: at 4 full and 8 HOT sweeps a day over 5
- * regions, ~60 home-line reads and ~1,400 Algolia requests a day.
- *
- * The key is bound to the store's server country (NL) and every query filters on the region's
- * country: a product sold in the region but not in NL is missed rather than mispriced. Sale ends
- * are not published.
- */
 export const allyouplayAdapter: ListingAdapter = {
   store: "allyouplay",
   mode: "listing",

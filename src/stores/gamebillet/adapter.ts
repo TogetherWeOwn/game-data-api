@@ -3,9 +3,7 @@ import { HOUR_MS } from "../shared";
 import { parseGamebilletListing, parseGamebilletProduct } from "./parse";
 import { GAMEBILLET_PAGE_SIZE, GAMEBILLET_PRODUCT_ID, GAMEBILLET_REGIONS, gamebilletDetailEntry, gamebilletPageEntry, gamebilletProductUrl } from "./plan";
 
-/** Live 2026-12-03: 361 pages of 20 products. */
 const CANARY_MIN_PAGES = 150;
-/** Priced cards page 1 of each listing must hold (20 a page). */
 const CANARY_MIN_PRICED = 15;
 const CANARY_PAGE_TRIES = 5;
 /**
@@ -15,21 +13,8 @@ const CANARY_PAGE_TRIES = 5;
 const CANARY_TIMED_CUT = 20;
 const CANARY_SLOT_MS = 6 * HOUR_MS;
 
-/**
- * Product page reads one listing page may ask for per sweep. Listing pages are chained (parse.ts),
- * so with 4 collector workers 2 product reads per listing page keep the queue from growing at any
- * read latency. A full sweep is 361 chained listing reads (~45 min at ~7 s). Only discounted
- * products need their page (cards off sale are exact offers); after the first sweeps only sales
- * that start or change and the 28-day revalidation are read.
- */
 export const GAMEBILLET_DETAILS_PER_PAGE = 2;
 
-/**
- * Store calls: page 1 of the hot deals and of every product, then a discounted product's own page.
- * Both listings must parse cleanly with enough priced cards (a page in another currency rejects
- * every card), the full listing must report its usual size, and the product page must agree with
- * the deals card on the price now and show a higher regular price, in the US.
- */
 export async function gamebilletCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const us = GAMEBILLET_REGIONS[0];
   const failures: string[] = [];
@@ -60,7 +45,6 @@ export async function gamebilletCanary(read: (entry: PlanEntry) => Promise<strin
     try {
       body = await read(entry);
     } catch (error) {
-      // A product that left the store since the listing was built: try the next one. Blocks propagate.
       if (error instanceof FetchFailure && error.signal.startsWith("canary_empty")) {
         pageFailures.push(`${listed.productId}: page gone`);
         continue;
@@ -82,11 +66,6 @@ export async function gamebilletCanary(read: (entry: PlanEntry) => Promise<strin
   return { failures, storeCalls, productsChecked: deals.offers.length + all.offers.length + rejected.length + storeCalls - 2 };
 }
 
-/**
- * The collector relays page-read's answer (the browser has followed redirects). A listing or
- * product page is ok; a missing product (404/410) is empty, so it is not validated and goes stale;
- * Cloudflare's challenge, a rate limit, a server error or any other page is a block.
- */
 export function classifyGamebillet(response: { status: number; location: string | null; body: string }): ResponseClass {
   const { status, body } = response;
   if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400)) return "blocked";
@@ -96,15 +75,6 @@ export function classifyGamebillet(response: { status: number; location: string 
   return /<div class="total-pages">|class="catalog-page|<div class="buy-block/.test(body) ? "ok" : "blocked";
 }
 
-/**
- * GameBillet (official key store, US): every path answers our server a Cloudflare challenge and
- * there is no feed or search JSON, so its public pages are scraped through Camoufox on the owner's
- * home line (`page-read`, caller `game-data-api:PRICE-GAMEBILLET`). USD only. Listing cards show only
- * the price now and the discount percent, never where the key activates, so every card is a change
- * signal (`listingIsSignalOnly`) whose own page gives the written price: US activation, the regular
- * price and a timed sale's end. Full listing (361 chained pages) every 12 h,
- * hot deals (146 pages) every 6 h: ~1,300 listing reads a day.
- */
 export const gamebilletAdapter: ListingAdapter = {
   store: "gamebillet",
   mode: "listing",
@@ -125,8 +95,6 @@ export const gamebilletAdapter: ListingAdapter = {
   parseDetail: parseGamebilletProduct,
   listingIsSignalOnly: true,
   detailsPerPage: GAMEBILLET_DETAILS_PER_PAGE,
-  // Titles are the only evidence: games and editions link by exact title (an edition, failing that,
-  // to its base game); add-ons and bundles never link.
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
     if (meta.kind !== "game" && meta.kind !== "edition" || meta.title === undefined) return { productId };

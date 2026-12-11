@@ -13,38 +13,28 @@ import { FetchFailure } from "../../prices/types";
  * one locale's list serves every market; displaycatalog reports the ones a market does not sell.
  */
 export const XBOX_SITEMAP_INDEX = "https://www.xbox.com/sitemap.xml";
-/** Every shard the seed reads starts with this; the manifest names each one as a source. */
 const SITEMAP_SHARD_PREFIX = "https://www.xbox.com/sitemap/pdp-en-US-sitemap-";
 const MAX_INDEX_BYTES = 2 * 1024 * 1024;
-/** Each en-US file is ~1.5 MB gzipped and ~34 MB of XML (hreflang alternates for every locale). */
 const MAX_SITEMAP_GZ_BYTES = 16 * 1024 * 1024;
 const MAX_SITEMAP_XML_BYTES = 256 * 1024 * 1024;
-/** Below this the sitemaps are treated as broken and the previous list is kept. */
 export const MIN_XBOX_PRODUCTS = 10_000;
-/**
- * A new list smaller than this share of the previous one is held back: a shard the index stopped
- * listing, or one that came back as a valid but empty file, would otherwise drop its products.
- */
 export const MIN_SHARE_OF_PREVIOUS = 0.9;
 
 const SITEMAP_FILE = /<loc>(https:\/\/www\.xbox\.com\/sitemap\/pdp-en-US-sitemap-\d{1,3}\.xml\.gz)<\/loc>/g;
 const PRODUCT_LOC = /<loc>https:\/\/www\.xbox\.com\/en-US\/games\/store\/[^<\/]{0,300}\/([0-9a-zA-Z]{12})<\/loc>/g;
-/** Longest tail a <loc> can leave across a chunk boundary. */
 const CARRY = 512;
 
-/** The en-US product sitemaps the index lists. */
 export function parseSitemapIndex(xml: string): string[] {
   return [...new Set([...xml.matchAll(SITEMAP_FILE)].map((match) => match[1]))];
 }
 
 /**
- * Collects product ids from a sitemap read in chunks. Only the primary <loc> of each entry counts;
- * the hreflang alternates repeat the same id for other locales.
+ * Only the primary <loc> of each entry counts; the hreflang alternates repeat the same id for other
+ * locales.
  */
 export class SitemapIdScanner {
   private tail = "";
   readonly ids = new Set<string>();
-  /** Product entries read so far, repeats included; lets a caller see an empty shard. */
   matches = 0;
 
   push(text: string): void {
@@ -55,7 +45,6 @@ export class SitemapIdScanner {
       this.ids.add(match[1].toUpperCase());
       consumed = (match.index ?? 0) + match[0].length;
     }
-    // Keep only what could still be the start of a <loc> split across chunks.
     this.tail = buffer.slice(Math.max(consumed, buffer.length - CARRY));
   }
 }
@@ -69,7 +58,6 @@ async function fetchOk(fetcher: Fetcher, url: string): Promise<Response> {
   }
   if (response.status !== 200) {
     await response.body?.cancel();
-    // As the engine reads stores: a redirect (a challenge or login page) is a block too.
     const blocked =
       response.status === 403 || response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400);
     throw new FetchFailure(`http_${response.status}`, blocked);
@@ -77,7 +65,6 @@ async function fetchOk(fetcher: Fetcher, url: string): Promise<Response> {
   return response;
 }
 
-/** Passes bytes through, failing as soon as more than `limit` have gone by. */
 function byteCap(limit: number): TransformStream<Uint8Array, Uint8Array> {
   let total = 0;
   return new TransformStream<Uint8Array, Uint8Array>({
@@ -115,14 +102,8 @@ async function readIndex(fetcher: Fetcher): Promise<string[]> {
   }
 }
 
-/**
- * Streams one gzipped sitemap into the scanner without holding the XML in memory. A connection
- * that drops mid-body is a blocked `body_read_error` (as the engine reads stores); a body that
- * arrives whole but is not gzip or XML is `sitemap_unreadable`, which is not a block.
- */
 export async function scanSitemap(body: ReadableStream<Uint8Array>, scanner: SitemapIdScanner): Promise<void> {
   let transportFailed = false;
-  // Set when a downstream failure (bad gzip, size cap) cancels the read; not a transport fault.
   let cancelled = false;
   const source = body.getReader();
   const watched = new ReadableStream<Uint8Array>({
@@ -173,16 +154,6 @@ export type XboxSeedOutcome =
   | { result: "skipped"; reason: string }
   | { result: "failed"; signal: string; products: number };
 
-/**
- * Builds the Xbox product list from the sitemaps and publishes it as the store's manifest, in
- * the same shape and places as the Steam seed, with one source row per sitemap shard.
- *
- * The previous list is kept on a failed read, a shard with no products, a shard the previous
- * list came from that the index no longer names, a list under MIN_XBOX_PRODUCTS, or one under
- * MIN_SHARE_OF_PREVIOUS of the previous list. Like the Steam seed, it waits out the store's
- * back-off and records a blocked read as a store block before giving up the run (the scheduler
- * queues the next one).
- */
 export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now: () => number): Promise<XboxSeedOutcome> {
   if (isBackingOff(await getStoreHealth(env.DB, "xbox"), now())) {
     return { result: "skipped", reason: "store_backing_off" };
@@ -207,7 +178,6 @@ export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now
       if (scanner.matches === matchesBefore) {
         return fail("empty_shard");
       }
-      // New products this shard added; an id another shard already listed is not counted twice.
       shards.push({ listing: url, pages: 1, added: scanner.ids.size - idsBefore });
     }
   } catch (error) {

@@ -6,18 +6,10 @@ import {
   macGameStoreDetailEntry, macGameStoreListingPlan, macGameStorePageEntry, macGameStoreProductUrl,
 } from "./plan";
 
-/** Action page 1 held 50 products, all priced, of 338 on 2026-12-03. */
 const CANARY_MIN_PRICED = 40;
 const CANARY_MIN_TOTAL = 100;
-/** Discounted products tried in turn while their pages are behind the age gate. */
 const CANARY_MAX_PROBES = 3;
 
-/**
- * Action page 1, then the product page of its first discounted product (the next one, up to three,
- * while a page is behind the age gate). Passes when the page parses cleanly, the product page
- * validates as a USD price, and both show the same price now and discount: the route the prices
- * are written from, checked against the listing.
- */
 export async function macGameStoreCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const [us] = MACGAMESTORE_REGIONS;
   const failures: string[] = [];
@@ -50,15 +42,6 @@ export async function macGameStoreCanary(read: (entry: PlanEntry) => Promise<str
   return { failures, storeCalls, productsChecked: page.offers.length + storeCalls - 1 };
 }
 
-/**
- * MacGameStore: the store's own category pages and product pages. There is no feed or API with
- * prices, so the pages are scraped through the owner's home line by the collector
- * (scripts/collect-home-line.mjs macgamestore) and relayed to the signed ingest. Category pages
- * show the price now and the discount but not the regular price, so they are change signals only;
- * the product page (price, was-price, sale end countdown, JSON-LD) is read for every new or changed
- * product and written. A sweep is ~190 category pages every 12 h, plus
- * product pages on change, 2 per category page (the first fill takes about a week).
- */
 export const macGameStoreAdapter: ListingAdapter = {
   store: "macgamestore",
   mode: "listing",

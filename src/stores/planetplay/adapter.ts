@@ -3,16 +3,9 @@ import { HOUR_MS } from "../shared";
 import { parsePlanetPlayListing, parsePlanetPlayPage } from "./parse";
 import { PLANETPLAY_PRODUCT_ID, PLANETPLAY_REGIONS, planetPlayPageEntry, planetPlayProductUrl } from "./plan";
 
-/** A live US page 1 held 200 products, all priced, on 2026-12-03. */
 const CANARY_MIN_PRICED = 150;
-/** Share of US page-1 products the German page 1 must also list: the same title-sorted catalog. */
 const CANARY_MIN_SHARED = 0.8;
 
-/**
- * Two store calls: page 1 for the US and for Germany. Passes when both parse cleanly with enough
- * priced products, some US products are on sale, and both pages list mostly the same products in
- * their own currency (a page served in the wrong currency is rejected by the parser).
- */
 export async function planetPlayCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const [us, de] = [PLANETPLAY_REGIONS[0], PLANETPLAY_REGIONS[2]];
   const failures: string[] = [];
@@ -30,12 +23,6 @@ export async function planetPlayCanary(read: (entry: PlanEntry) => Promise<strin
   return { failures, storeCalls: 2, productsChecked: pages[0].ids.size + pages[1].ids.size };
 }
 
-/**
- * PlanetPlay: the storefront's own catalog API (prod-ecs-api.planetplay.com), read by the Worker
- * itself (plain reads from our server worked 2026-12-03). Keys come from official distributors
- * (Ztorm, Genba, VaultN). A sweep is ~30 pages of 200 per region, 6 regions, every 3 h (HOT
- * tier): the listing has no sale ends, so the sweep interval bounds how long an ended sale shows.
- */
 export const planetPlayAdapter: ListingAdapter = {
   store: "planetplay",
   mode: "listing",

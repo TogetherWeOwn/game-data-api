@@ -1,11 +1,5 @@
 import type { Region } from "../../prices/types";
 
-/**
- * Ubisoft Store sells through 18 storefront sites; several price in more than one currency
- * from one search index (anz: AUD+NZD, eu: EUR+PLN+SEK+…, br: BRL+MXN+ARS+…, sea: SGD+HKD+…).
- * Each region below names the site whose index carries its currency. Discovered live
- * 2026-12-02 from the store's own Algolia app (listIndexes on its public search key).
- */
 export const UBISOFT_REGION_SITE: Readonly<Record<string, { site: string; currency: string }>> = {
   us: { site: "us", currency: "USD" },
   ca: { site: "ca", currency: "CAD" },
@@ -47,12 +41,10 @@ export const UBISOFT_REGION_SITE: Readonly<Record<string, { site: string; curren
   cr: { site: "br", currency: "CRC" },
 };
 
-/** Every region Ubisoft prices in; the engine may enable a subset. */
 export const UBISOFT_REGIONS: readonly Region[] = Object.entries(UBISOFT_REGION_SITE).map(
   ([code, { currency }]) => ({ code, currency }),
 );
 
-/** Ubisoft Store product ids are 24-hex-digit catalogue ids. */
 export const UBISOFT_PRODUCT_ID = /^[0-9a-f]{24}$/;
 
 /** Ubisoft's Algolia application id (public; ships in every store page). */

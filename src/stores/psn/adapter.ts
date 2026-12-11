@@ -1,6 +1,3 @@
-// PRICE-PSN as a GAME-PRICE-CORE ListingAdapter. Wraps the pure plan/parse
-// modules; the engine owns fetching, change detection, storage and back-off.
-
 import type {
   CanaryResult,
   ListingAdapter,
@@ -18,7 +15,6 @@ import { classifyResponse, parseGrid, parseProduct, productUrl, validPageInfo } 
 import { gridRequest, parseKey, PSN_CATEGORIES, PSN_GRID_MAX_OFFSET, PSN_GRID_MAX_PAGE, PSN_PRODUCT_ID, productRequests, psnRegion } from "./plan";
 import { isValidMinor } from "../money";
 
-/** Regions verified live (2026-12-02). */
 export const PSN_ADAPTER_REGIONS: readonly Region[] = [
   { code: "us", currency: "USD" },
   { code: "gb", currency: "GBP" },
@@ -43,11 +39,6 @@ function meta(n: NormalizedOffer): OfferMeta {
 
 const toMs = (iso: string | undefined): number | null => (iso ? Date.parse(iso) : null);
 
-/**
- * Grid reads carry no sale end and no member price, so both stay `undefined`
- * (the engine keeps the stored values). Product reads are authoritative: an
- * absent sale end or member price there is an explicit `null`.
- */
 export function toCoreOffer(n: NormalizedOffer, fromProduct: boolean): Offer {
   if (n.isFree || n.unpriced) return { productId: n.storeProductId, status: "no_price", meta: meta(n) };
   return {
@@ -61,11 +52,11 @@ export function toCoreOffer(n: NormalizedOffer, fromProduct: boolean): Offer {
     member: fromProduct
       ? n.subscriptionPriceMinor !== undefined
         ? { program: n.subscriptionProgram ?? "PS_PLUS", priceMinor: n.subscriptionPriceMinor, endsAt: toMs(n.subscriptionPriceEndsAt) }
-        : // A member offer whose amount could not be read: unknown, so the stored one stays.
+        :
           n.memberUpsell === "discount"
           ? undefined
           : null
-      : // The grid can say "no member price" outright; a member discount's amount needs a product read.
+      :
         n.memberUpsell === "none"
         ? null
         : undefined,
@@ -73,8 +64,6 @@ export function toCoreOffer(n: NormalizedOffer, fromProduct: boolean): Offer {
   };
 }
 
-/** Last check before the engine: every amount a bounded non-negative integer
- * and the discount consistent with them. */
 export function validOffer(o: Offer): boolean {
   if (!PSN_PRODUCT_ID.test(o.productId)) return false;
   if (o.status !== "priced") return true;
@@ -114,9 +103,6 @@ function toCore(
       continue;
     }
     offers.push(offer);
-    // Every priced grid product the grid does not plainly show without a member
-    // upsell: a member discount, or an upsell (catalog tier, another service)
-    // that could hide one or replace an earlier one.
     if (!fromProduct && offer.status === "priced" && n.memberUpsell !== "none") memberCheckIds.add(n.storeProductId);
   }
   return { offers, rejected, next: result.next.map(toEntry), memberCheckIds: [...memberCheckIds] };
@@ -129,36 +115,25 @@ function isDealsPage(entry: PlanEntry): boolean {
 
 function listingParse(body: string, region: Region, entry: PlanEntry, withMemberChecks: boolean): ListingParse {
   const json = parseJson(body);
-  // A partial answer (GraphQL errors beside data) is not a page we can trust.
   const errors = (json as { errors?: unknown } | null)?.errors;
   if (Array.isArray(errors) && errors.length > 0) throw new FetchFailure("broken_psn_graphql_errors", false);
   const grid = (json as { data?: { categoryGridRetrieve?: { products?: unknown; pageInfo?: unknown } | null } } | null)?.data?.categoryGridRetrieve;
-  // The page must be the one asked for, with paging we can trust: otherwise a
-  // wrong offset or size would end the sweep early or skip products.
   const info = validPageInfo(grid?.pageInfo);
   const key = parseKey(entry.key);
   if (info === null || key.type !== "grid" || info.offset !== key.offset) {
     throw new FetchFailure("broken_psn_page_info", false);
   }
   const count = Array.isArray(grid?.products) ? Math.min(grid.products.length, PSN_GRID_MAX_PAGE) : 0;
-  // "Last page" must be where the total says the listing ends (within the offset cap).
   if (info.isLast && info.offset + count < Math.min(info.totalCount, PSN_GRID_MAX_OFFSET)) {
     throw new FetchFailure("broken_psn_page_info", false);
   }
   if (count === 0 && info.offset > 0 && info.offset >= info.totalCount) {
-    // The returned total places this page past the end of a listing that shrank since page 1.
     return { offers: [], rejected: [], confirmedEmpty: true };
   }
   const { memberCheckIds, ...result } = toCore(parseGrid(entry.key, json), region, false);
   return {
     ...result,
     total: info.totalCount,
-    // Member amounts only show on product pages: the daily full sweep re-reads
-    // every product its deals grid shows with any upsell other than plain
-    // "NONE" (a member discount is about 15–20% of deals, measured
-    // 2026-12-03), so an undated member price on a deal is never more than a
-    // day stale. A grid showing "NONE" clears it outright. Other grids repeat
-    // those products, and the 3 h deals sweep does not ask.
     ...(withMemberChecks && memberCheckIds.length > 0 && isDealsPage(entry) ? { detailIds: memberCheckIds } : {}),
   };
 }
@@ -171,23 +146,15 @@ function parseJson(body: string): unknown {
   }
 }
 
-/** HOT sweep: the store's all-deals grid, 6 requests per region at 1000/page. */
 export function psnHotPlan(region: Region): PlanEntry[] {
   return [toEntry(gridRequest(region.code, PSN_CATEGORIES.allDeals))];
 }
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
-/** The canary reads one 100-product deals page, not a full 1000-product one. */
 export const PSN_CANARY_GRID: PlanEntry = toEntry(gridRequest("us", PSN_CATEGORIES.allDeals, 0, { size: 100 }));
 const CANARY_MIN_PRICED = 50;
 
-/**
- * Pipeline §3a canary: one listing page (US deals, 100 products) and one HOT
- * product read for the first discounted game on it. Fails when the page has
- * too few priced offers or any rejects, or when the product read disagrees
- * with the grid on the price. Two store calls.
- */
 export async function psnCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const failures: string[] = [];
   const listing = psnAdapter.parseListing(await read(PSN_CANARY_GRID), US, PSN_CANARY_GRID);
@@ -204,10 +171,6 @@ export async function psnCanary(read: (entry: PlanEntry) => Promise<string>): Pr
   if (detail?.status !== "priced") {
     failures.push(`${hot.productId}: product read has no price`);
   } else {
-    // Every public price field must agree: a systematic grid/product
-    // disagreement would make listing and product reads alternate the stored
-    // state, so it fails the canary (store degraded + alert) rather than
-    // passing on the final price alone. Live 2026-12-03: 30/30 agreed.
     const g = `${hot.productId} ${hot.currency} ${hot.initialMinor}/${hot.finalMinor} -${hot.discountPercent}%`;
     const d = `${detail.productId} ${detail.currency} ${detail.initialMinor}/${detail.finalMinor} -${detail.discountPercent}%`;
     if (g !== d) failures.push(`grid ${g} != product ${d}`);
@@ -227,16 +190,15 @@ export const psnAdapter: ListingAdapter & {
   regions: PSN_ADAPTER_REGIONS,
   productIdPattern: PSN_PRODUCT_ID,
   productUrl: (productId, region) => productUrl(psnRegion(region), productId),
-  /** Full sweep daily (46 requests per region); deals every 3 h (6 per region). */
   sweepEveryMs: 24 * HOUR_MS,
   hotListingPlan: psnHotPlan,
   hotSweepEveryMs: 3 * HOUR_MS,
   canary: psnCanary,
 
-  /** Full sweep, page 1 of each grid; later pages come back as `next`. PS4
-   * all-games is over the store's 10k offset cap, so it is read in both sort
-   * orders; a product seen on two pages has the same change key, so the
-   * second read writes nothing. */
+  /**
+   * PS4 all-games is over the store's 10k offset cap, so it is read in both sort orders; a product
+   * seen on two pages has the same change key, so the second read writes nothing.
+   */
   listingPlan(region) {
     const c = region.code;
     return [
@@ -251,7 +213,6 @@ export const psnAdapter: ListingAdapter & {
   parseListing: (body, region, entry) => listingParse(body, region, entry, true),
   parseHotListing: (body, region, entry) => listingParse(body, region, entry, false),
 
-  /** One product read per new or changed product (sale end, member price, PS Plus catalog). */
   detailRequest(productId, region) {
     return toEntry(productRequests(region.code, [productId])[0]);
   },

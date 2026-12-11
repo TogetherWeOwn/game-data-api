@@ -20,7 +20,6 @@ function storefront(region: string): string {
   return `${ORIGIN}/${locale}`;
 }
 
-/** Bundles keep their own path (`bundle/<slug>` as the stored slug). */
 export function nuuvemProductUrl(region: string, slug?: string | null): string {
   const base = storefront(region);
   if (!slug) return `${base}/catalog`;
@@ -39,7 +38,6 @@ export const sellersEntry = (region: Region): PlanEntry => ({
   init: HTTP,
 });
 
-/** Use only the product campaigns exposed by the current regional homepage. Keep the storefront's query. */
 export function campaignEntries(body: string, region: Region): PlanEntry[] {
   const prefix = `${storefront(region.code)}/home/highlights/`;
   const entries = new Map<string, PlanEntry>();

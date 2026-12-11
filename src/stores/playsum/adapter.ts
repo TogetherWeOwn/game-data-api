@@ -71,7 +71,6 @@ function parseOffer(
   const start = typeof rawStart === "string" ? Date.parse(rawStart) : NaN;
   if (!Number.isFinite(end) || !Number.isFinite(start) || end <= start) return "invalid sale dates";
   if (fetchedAt !== undefined && (start > fetchedAt || end <= fetchedAt)) {
-    // The structured public offer distinguishes a queued or ended discount from a stale sale price.
     return publicPrice === regular ? pricedOffer(id, region.currency, regular, null, meta) : "sale outside its published window";
   }
   return pricedOffer(id, region.currency, regular, { major: sale, endsAt: end }, meta);
@@ -106,7 +105,6 @@ export function parsePlaysumPage(html: string, region: Region, entry: PlanEntry,
     else offers.push(offer);
   }
 
-  // Follow only the storefront's next offset. A redirect to page one cannot confirm a later page.
   const nextLinks = [...html.matchAll(/<a\b[^>]*\bhref="\/search\?offset=(\d+)"[^>]*>/gi)];
   const nextOffset = nextLinks.length === 0 ? null : Number(nextLinks[0][1]);
   if (nextOffset !== null && (nextLinks.length !== 1 || nextOffset !== offset + PAGE_SIZE || nextOffset > MAX_OFFSET)) {

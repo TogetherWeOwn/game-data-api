@@ -29,11 +29,9 @@ function shownMajor(amount: number, currency: string): number | null {
 }
 
 /**
- * One Algolia page of the catalog. Products out of stock are unavailable everywhere; the rest go to
- * price batches, keyed by their exact title (the batch matches it byte for byte: "Biped 2 " with its
- * space). Two products sharing a title cannot be told apart there, so neither is priced (none did
- * on 2026-12-03). `listed` is the catalog size for the canary: not a `total`, because this page
- * prices nothing itself and may hold no offer at all.
+ * Products out of stock are unavailable everywhere; the rest go to price batches, keyed by their
+ * exact title (the batch matches it byte for byte: "Biped 2 " with its space). Two products sharing
+ * a title cannot be told apart there, so neither is priced (none did on 2026-12-03).
  */
 export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry): ListingParse & { listed?: number } {
   const json = parseJson(body);
@@ -53,8 +51,6 @@ export function parseFortunaIndex(body: string, region: Region, entry: PlanEntry
     if (!isRecord(hit) || hit.is_active === false) continue;
     const slug = typeof hit.slug === "string" ? hit.slug : "";
     const title = typeof hit.title === "string" ? hit.title : "";
-    // Nothing to key a price by. Not a rejection: the runner would count it against a page that
-    // prices nothing itself and back the store off.
     if (!FORTUNA_PRODUCT_ID.test(slug) || title.trim() === "") continue;
     const product: KnownProduct = { id: slug, title: title.trim(), slug, kind: KINDS[String(hit.product_category)] };
     if (hit.in_stock !== true) {
@@ -77,7 +73,6 @@ function meta(product: KnownProduct): OfferMeta {
   return { title: product.title, slug: product.slug, ...(product.kind ? { kind: product.kind } : {}) };
 }
 
-/** One store price record (`/api/pricing/batch`, `/api/pricing/product-price`) as an offer. */
 export function fortunaOffer(record: Record<string, unknown>, product: KnownProduct, region: Region): PricedOffer | string {
   if (record.currency_code !== region.currency) return `currency ${String(record.currency_code)} for ${region.currency}`;
   const base = typeof record.base_srp === "number" ? shownMajor(record.base_srp, region.currency) : null;
@@ -91,8 +86,8 @@ export function fortunaOffer(record: Record<string, unknown>, product: KnownProd
 }
 
 /**
- * A price batch. Titles asked for but not answered are not sold in this country. The store
- * answers each title with its own spelling, so an answer for a title not asked is ignored.
+ * Titles asked for but not answered are not sold in this country. The store answers each title with
+ * its own spelling, so an answer for a title not asked is ignored.
  */
 export function parseFortunaPrices(body: string, region: Region, entry: PlanEntry): ListingParse {
   const json = parseJson(body);
@@ -110,8 +105,6 @@ export function parseFortunaPrices(body: string, region: Region, entry: PlanEntr
     if (typeof offer === "string") rejected.push({ productId: product.id, reason: offer });
     else offers.push(offer);
   }
-  // A title left out is not sold in this country (Canada answered under half of some batches on
-  // 2026-12-03). An empty answer to a non-empty batch says nothing, so its titles are rejected.
   const empty = answered.size === 0 && Object.keys(known).length > 0;
   for (const [title, product] of Object.entries(known)) {
     if (answered.has(title)) continue;

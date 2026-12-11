@@ -60,8 +60,6 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   const finalMinor = majorToMinor(Number(price[4]), region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
-  // A change signal, never written (listingIsSignalOnly): the listing has no regular price, so the
-  // signal is the price now and the discount percent, and the product page supplies the rest.
   return {
     productId,
     status: "priced",
@@ -73,7 +71,6 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   };
 }
 
-/** One listing page. Throws when the body is not a listing page (a changed layout, an error page). */
 export function parseWingamestorePage(html: string, region: Region): ListingParse & { total: number; pageShown: number | null } {
   const totalMatch = TOTAL.exec(html);
   if (totalMatch === null) throw new FetchFailure("broken_wingamestore:not_listing", false);
@@ -105,24 +102,14 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
   return { offers, rejected, total, pageShown };
 }
 
-/**
- * A listing page and, while the listing's total says there are more, the next one. Pages are read
- * one after another, never all planned at once: every planned page and product read gets a
- * 30-minute ticket when its page is relayed, so a chain keeps the collector's queue at one listing
- * page plus that page's product reads, however slow the home line is.
- *
- * Only page 1 reports the total to the engine (an empty page 1 of a non-empty listing is a block);
- * a later page may come back empty when the listing shrinks during a sweep, which ends the chain.
- */
 export function parseWingamestoreListing(html: string, region: Region, entry: PlanEntry): ListingParse {
   const { region: code, sweep, page } = wingamestorePageOf(entry.key);
   if (code !== region.code) throw new Error(`wingamestore entry ${entry.key} read for region ${region.code}`);
   const { total, pageShown, ...parsed } = parseWingamestorePage(html, region);
   const entries = parsed.offers.length + parsed.rejected.length;
   const pages = Math.ceil(total / WINGAMESTORE_PAGE_SIZE);
-  // Card ids carry the page served (`searchpageN-prod-M`): a store that ignored the page number
-  // would serve page 1 under every later page's key. Past the last page (the listing shrank
-  // mid-sweep) a store may serve its last page: the chain ends.
+  // Past the last page (the listing shrank mid-sweep) a store may serve its last page: the chain
+  // ends.
   if (page > pages && page > 1 && (pageShown === pages || entries === 0)) {
     return { offers: [], rejected: [], next: [], confirmedEmpty: true };
   }
@@ -136,7 +123,6 @@ export function parseWingamestoreListing(html: string, region: Region, entry: Pl
 
 const LD_JSON = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;
 
-/** The page's schema.org Product, or null when it has none (a challenge or error page). */
 export function wingamestoreProductData(html: string): Record<string, unknown> | null {
   for (const match of html.matchAll(LD_JSON)) {
     let data: unknown;
@@ -151,9 +137,9 @@ export function wingamestoreProductData(html: string): Record<string, unknown> |
 }
 
 /**
- * The countdown inside the page's own time bar (epoch ms), or null. Only the time bar's own markup
- * is read, so a related product's countdown elsewhere on the page is never taken for this one. The
- * page script adds classes to the timer (`countdown-timer hasCountdown`) and fills in its text.
+ * Only the time bar's own markup is read, so a related product's countdown elsewhere on the page is
+ * never taken for this one. The page script adds classes to the timer
+ * (`countdown-timer hasCountdown`) and fills in its text.
  */
 function saleEnd(html: string): number | null {
   const start = html.indexOf('<div id="time-bar"');
@@ -166,10 +152,6 @@ function saleEnd(html: string): number | null {
 const BUYABLE = new Set(["InStock", "PreOrder", "PreSale", "OnlineOnly", "LimitedAvailability"]);
 const NOT_SOLD = new Set(["OutOfStock", "SoldOut", "Discontinued"]);
 
-/**
- * A product page: the written price. The JSON-LD offer and the page's price bar must agree on the
- * price now; the price bar's `was` is the regular price; a countdown is the sale's end.
- */
 export function parseWingamestoreProduct(html: string, region: Region, entry: PlanEntry): ParseResult {
   const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });

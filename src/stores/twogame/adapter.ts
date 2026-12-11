@@ -15,14 +15,8 @@ import {
 
 const HOUR_MS = 3_600_000;
 const US: Region = TWOGAME_REGIONS[0];
-/** Fewest priced products a live US shard held on 2026-12-03 was ~59 of ~110; below this is wrong. */
 const MIN_PRICED_PER_SHARD = 20;
 
-/**
- * Three store calls: the manifest, the US running-sale list, and the shard holding the first sale
- * product. Passes when the shard parses cleanly with enough priced products and the store's own
- * sale list agrees that product is discounted now: a second view of the same book.
- */
 export async function twoGameCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const failures: string[] = [];
   const manifest = parseTwoGameManifest(await read(twoGameManifestEntry(US)));
@@ -43,17 +37,6 @@ export async function twoGameCanary(read: (entry: PlanEntry) => Promise<string>,
 }
 
 
-/**
- * 2Game: the storefront's own price-book JSON, read by the Worker itself (plain reads from our
- * server worked 2026-12-03; robots.txt lists /api/ as disallowed, which the owner rule of
- * 2026-12-02 treats as information). A sweep per region is 1 manifest read + 64 shard reads
- * (~30 KB each, ~1.9 MB for en-us's 7,147 products). The book carries every price window up to
- * its horizon, so no product page is needed for prices; product pages are read only to learn a
- * new product's slug for catalog matching (../catalog-map.ts).
- *
- * Sweeps every 3 h (the HOT tier's 2–4 h covers the whole store at ~390 requests a sweep);
- * gated by `twoGameCanary` (6 passing runs in a row) before its first sweep.
- */
 export const twoGameAdapter: ListingAdapter = {
   store: "2game",
   mode: "listing",
@@ -69,7 +52,6 @@ export const twoGameAdapter: ListingAdapter = {
   replaceConflictedListing: replaceTwoGameShard,
   // The price book has no titles: a product's slug (from its id URL's redirect) is the title hint.
   slugRedirect: { url: (productId) => twoGameProductUrl(productId, "us"), slugOf: twoGameSlugFromLocation },
-  // A slug without the `-steam-key` title form (a gift card, a key) is judged with no evidence.
   catalogHint(productId, _meta, slug) {
     if (slug === null) return null;
     const title = twoGameTitleSlug(slug);

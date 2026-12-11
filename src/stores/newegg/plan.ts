@@ -10,13 +10,8 @@ export const NEWEGG_PRODUCT_ID = /^\d{2}-\d{3}-\d{3}$/;
 
 export const NEWEGG_DEPARTMENT_NVALUE = 100161678;
 export const NEWEGG_SOLD_BY_NEWEGG_NVALUE = 8000;
-/** "Downloadable Games" department, "Sold by Newegg" (no marketplace sellers). */
 const DEPARTMENT = `${NEWEGG_DEPARTMENT_NVALUE} ${NEWEGG_SOLD_BY_NEWEGG_NVALUE}`;
 
-/**
- * The department's Type facet. Points/credits and subscriptions are left out; ~1,800 listings
- * with no Type (of 6,837 on 2026-12-03) are not reachable by type and are skipped.
- */
 export const NEWEGG_PARTITIONS = {
   game: { facet: "600555229", kind: "game" },
   dlc: { facet: "600555228", kind: "dlc" },
@@ -37,12 +32,10 @@ export function neweggPageEntry(region: Region, partition: NeweggPartition, page
   return { key: `newegg:${region.code}:${partition}:${page}`, url: searchUrl(`${DEPARTMENT} ${NEWEGG_PARTITIONS[partition].facet}`, page) };
 }
 
-/** The whole department, featured order: the canary's second view of the same prices. */
 export function neweggDepartmentEntry(): PlanEntry {
   return { key: "newegg:canary:department", url: searchUrl(DEPARTMENT, 1) };
 }
 
-/** `newegg:<region>:<partition>:<page>` → partition and page, or null. */
 export function neweggPageOf(key: string): { partition: NeweggPartition; page: number } | null {
   const match = /^newegg:[a-z]{2}:([a-z]+):([1-9][0-9]{0,2})$/.exec(key);
   if (match === null || !Object.hasOwn(NEWEGG_PARTITIONS, match[1])) return null;

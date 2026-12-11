@@ -16,14 +16,10 @@ import {
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
-/** Listing offers the canary reads a second time, one by one. */
 const CANARY_CROSS_CHECKS = 5;
 const CANARY_MIN_PRICED = 20;
-/** The feed normally holds about ten paid offers; fewer than three is not a usable cross-check. */
 const CANARY_MIN_FEED_CHECKS = 3;
 
-/** The US on-sale base games and editions: the HOT listing page the canary reads. */
-/** The free-games feed entry: read by the Worker itself, never relayed. */
 export const EPIC_FREE_GAMES: PlanEntry = { key: "epic:canary:free_games", url: epicFreeGamesUrl(US) };
 
 export const EPIC_CANARY_LISTING: PlanEntry = { key: "epic:canary:on_sale", url: epicSearchUrl(US, "editions", 0, "on_sale") };
@@ -41,13 +37,6 @@ function parseKey(key: string): { partition: EpicPartition; sweep: EpicSweep; st
   return { partition: partition as EpicPartition, sweep, start: Number(start) };
 }
 
-/**
- * The canary's independent cross-check: the free-games feed answers Cloudflare, so the Worker reads
- * it itself (`readsDirectly`), picks up to five priced offers from it, and asks the home line for
- * each one through `catalogOffer`. The collector cannot choose those offers or their expected
- * prices, so a passing canary means the home-line route returns Epic's real prices. It also reads
- * the HOT on-sale listing page, which must parse cleanly with at least 20 priced offers.
- */
 export async function epicCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
   const failures: string[] = [];
   const feedBody = await read(EPIC_FREE_GAMES);
@@ -87,12 +76,6 @@ export async function epicCanary(read: (entry: PlanEntry) => Promise<string>, no
   return { failures, storeCalls, productsChecked: Math.min(feedPriced.length, CANARY_CROSS_CHECKS) + priced.length };
 }
 
-/**
- * Epic Games Store: the store GraphQL answers only the owner home line, so the ops-server
- * collector reads every page through `page-read --tier home` and posts it to /v1/ingest/epic.
- * A full sweep (6 regions × ~383 pages ≈ 2.3k reads) runs daily; the on-sale sweep (~7 pages a
- * region) every 3 h keeps HOT prices fresh.
- */
 export const epicAdapter: ListingAdapter = {
   store: "epic",
   mode: "listing",
@@ -101,7 +84,6 @@ export const epicAdapter: ListingAdapter = {
   apiSellable: true,
   regions: EPIC_REGIONS,
   productIdPattern: EPIC_ID,
-  // Epic product pages are addressed by slug; before a slug is known, the store's browse page.
   productUrl: (_productId, _region, slug) =>
     slug && EPIC_SLUG.test(slug) ? `https://store.epicgames.com/en-US/p/${slug}` : "https://store.epicgames.com/en-US/browse",
   readsDirectly: (entry) => !epicNeedsHomeLine(entry.url),
@@ -112,14 +94,9 @@ export const epicAdapter: ListingAdapter = {
   parseListing: (body, region, entry) => {
     const parsed = parseEpicSearchPage(body, region, Date.now());
     const { partition, sweep, start } = parseKey(entry.key);
-    // Every page but the last holds 40 offers: a truncated answer fails instead of ending the sweep.
     const expected = Math.max(0, Math.min(EPIC_PAGE_SIZE, parsed.total - start));
     if (parsed.elements !== expected) throw new FetchFailure("epic search: short_page", false);
-    // The partition shrank below this page while the sweep ran: the end of the partition, not a
-    // store that answers with nothing.
     if (start > 0 && start >= parsed.total) return { ...parsed, total: 0, next: [] };
-    // Chained: each page plans only the next one, from its own total, so a total that grows
-    // mid-sweep extends the sweep instead of silently truncating it.
     const next = start + EPIC_PAGE_SIZE < parsed.total ? epicPageAt(region, partition, start + EPIC_PAGE_SIZE, sweep, parsed.total) : [];
     return { ...parsed, next };
   },

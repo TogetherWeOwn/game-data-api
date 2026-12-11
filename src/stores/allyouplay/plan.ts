@@ -1,19 +1,16 @@
 import type { PlanEntry, Region } from "../../prices/types";
 
 /**
- * AllYouPlay's storefront search is an Algolia index whose records carry every currency's price.
  * The site reads a one-hour secured search key from /api/backend/algolia/config (Cloudflare blocks
  * datacenter readers there, so the key is read on the home line); Algolia itself answers the
- * Worker, given the site's Referer. A sweep of one region: the key, then page 0 of every id slice
- * (multi-query, 20 queries per request), then the further pages those slices report.
- * Ids are unique integers, so a slice 1,000 ids wide never passes Algolia's 1,000-hit reach.
+ * Worker, given the site's Referer. Ids are unique integers, so a slice 1,000 ids wide never passes
+ * Algolia's 1,000-hit reach.
  */
 export const ALLYOUPLAY_KEY_URL = "https://allyouplay.com/api/backend/algolia/config";
 export const ALLYOUPLAY_APP_ID = "R0FZ0A6N9C";
 export const ALLYOUPLAY_QUERIES_URL = `https://${ALLYOUPLAY_APP_ID.toLowerCase()}-dsn.algolia.net/1/indexes/*/queries`;
 export const ALLYOUPLAY_INDEX = "prod_ayp_products";
 
-/** Each region's own currency; a product is read only where it is sellable in that country. */
 export const ALLYOUPLAY_REGIONS: readonly Region[] = [
   { code: "us", currency: "USD" },
   { code: "gb", currency: "GBP" },
@@ -22,7 +19,6 @@ export const ALLYOUPLAY_REGIONS: readonly Region[] = [
   { code: "au", currency: "AUD" },
 ];
 
-/** Games, DLC and bundles; gift cards, wallet top-ups, software and subscriptions are not games. */
 export const ALLYOUPLAY_CATEGORIES = ["PC", "XBOX", "Bundle"] as const;
 
 /** Algolia's hard cap per page for this index (larger asks return 50). */
@@ -30,7 +26,6 @@ export const HITS_PER_PAGE = 50;
 export const PAGINATION_LIMIT = 1000;
 export const QUERIES_PER_REQUEST = 20;
 export const SLICE_WIDTH = 1000;
-/** Ids reached 56k on 2026-12-03; the last slice is open-ended and reports an anomaly past the cap. */
 export const SLICE_TOP = 80_000;
 const OPEN_END = 2_147_483_647;
 
@@ -49,10 +44,8 @@ export function sweepSlices(): SliceQuery[] {
   return slices;
 }
 
-/** `<id>`: the store's numeric product id (its Algolia objectID). */
 export const ALLYOUPLAY_PRODUCT_ID = /^[1-9][0-9]{0,9}$/;
 
-/** The store resolves a product's slug at the site root; the listing always carries it. */
 export function allyouplayProductUrl(slug?: string | null): string {
   return slug ? `https://allyouplay.com/${encodeURIComponent(slug)}` : "https://allyouplay.com/";
 }
@@ -84,7 +77,6 @@ export function queryParams(region: Region, sweep: SweepKind, slice: SliceQuery)
     attributesToRetrieve: JSON.stringify(ATTRIBUTES(region.currency)),
     attributesToHighlight: "[]",
     attributesToSnippet: "[]",
-    // Only what the parser reads, so an unchanged page hashes the same between sweeps.
     responseFields: JSON.stringify(["hits", "nbHits", "nbPages", "page", "hitsPerPage"]),
     analytics: "false",
     clickAnalytics: "false",
@@ -107,7 +99,6 @@ export function keyEntry(region: Region, sweep: SweepKind): PlanEntry {
   return { key: `allyouplay:${region.code}:${sweep}:key`, url: ALLYOUPLAY_KEY_URL };
 }
 
-/** Parses `allyouplay:<region>:<sweep>:<rest>`. */
 export function entryKind(key: string): { region: string; sweep: SweepKind; isKey: boolean } {
   const [store, region, sweep, rest] = key.split(":");
   if (store !== "allyouplay" || !region || (sweep !== "full" && sweep !== "hot") || !rest) {
@@ -116,10 +107,6 @@ export function entryKind(key: string): { region: string; sweep: SweepKind; isKe
   return { region, sweep, isKey: rest === "key" };
 }
 
-/**
- * Multi-query requests of QUERIES_PER_REQUEST each. `name` keys them: `q<n>` for the page-0 pass,
- * `s<lo>` for one slice's further pages; both stable from sweep to sweep.
- */
 export function queryEntries(region: Region, sweep: SweepKind, apiKey: string, slices: readonly SliceQuery[], name: (index: number) => string): PlanEntry[] {
   const entries: PlanEntry[] = [];
   for (let start = 0; start < slices.length; start += QUERIES_PER_REQUEST) {

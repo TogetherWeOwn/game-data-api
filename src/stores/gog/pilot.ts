@@ -20,9 +20,6 @@ const HOT_KEY = `${GOG_HOT_CHECK_PREFIX}hot`;
 const REPLACEMENT_KEY = `${GOG_HOT_CHECK_PREFIX}replacement`;
 type ListingMessage = PriceCanaryMessage | PriceListingMessage;
 
-// The same predicate gates queue dispatch, a queued read, and the confirmation transaction.
-// Every warm-up hour needs a completed receipt from this build; a later canary cannot fill a gap.
-// The first failed HOT check prevents subsequent HOT reads from clearing that failure on the same day.
 const READY_SQL = `EXISTS (
   SELECT 1 FROM store_canary WHERE store = 'gog' AND enabled_at IS NOT NULL
     AND (failed_slot IS NULL OR failed_slot < ?1 / ${HOUR} - ${GOG_PILOT_CANARY_HOURS})
@@ -47,7 +44,6 @@ async function pilotReady(env: WorkerEnv, day: number): Promise<boolean> {
   return (await env.DB.prepare(`SELECT 1 WHERE ${READY_SQL}`).bind(day, receipts(env.BUILD_COMMIT, day)).first()) !== null;
 }
 
-/** Preserve the normal lease and every other page due in its slot, including US DLC and packs. */
 export async function planGogPilot(
   env: WorkerEnv, now: number, normal: ListingMessage[], leases: string[],
 ): Promise<(ListingMessage | PriceGogHotMessage)[]> {
@@ -87,7 +83,6 @@ export async function planGogPilot(
   const fullGame = normal.find((message): message is PriceListingMessage =>
     message.kind === "price.listing" && message.sweep === "full" && message.entry.key === GAME_PAGE,
   );
-  // Leave one hour of queue and fetch headroom between morning and evening full confirmations.
   if (hour === GOG_MORNING_FULL_HOUR) {
     return normal.map((message) => message === fullGame ? {
       ...fullGame, sweepAt: now + (GOG_PILOT_MORNING_FULL_HOUR - GOG_MORNING_FULL_HOUR) * HOUR,
@@ -95,7 +90,6 @@ export async function planGogPilot(
   }
   if (hour === GOG_REPLACEMENT_HOUR) {
     if (fullGame === undefined) return normal;
-    // Keep the original noon sweep unless the 08:07 read already verified complete morning coverage.
     const coverage = await env.DB.prepare(
       "SELECT 1 FROM price_check WHERE store = 'gog' AND region = 'us' AND check_key = ?1 AND last_success_at >= ?2 AND last_success_at < ?3",
     ).bind(HOT_KEY, coverageAt, coverageAt + HOUR).first();
@@ -113,7 +107,6 @@ export async function planGogPilot(
   return replacesSweep ? normal.map((message) => message === fullGame ? hot : message) : [...normal, hot];
 }
 
-/** Require complete, distinct US game coverage from the pilot's shifted morning sweep. */
 async function completePreviousSweep(db: D1Database, day: number, total: number): Promise<boolean> {
   if (total <= 0 || total > GOG_QUERY_RESULT_CAP) return false;
   const pages = Array.from({ length: Math.ceil(total / GOG_PAGE_SIZE) }, (_, index) => gogListingKey(US, "game", index + 1));
@@ -181,8 +174,6 @@ export async function refreshGogHot(
     })) throw new FetchFailure("gog pilot: price or sale evidence mismatch", false);
     if (Math.floor(fetchedAt / HOUR) !== slot) throw new FetchFailure("gog pilot: expired slot", false);
 
-    // Both official sources confirmed an existing price. Atomically recheck it and the gate so an
-    // overlapping full sweep cannot cause this read to confirm the wrong state or extend an end date.
     const guard = env.DB.prepare(`SELECT json('gog_pilot_changed') WHERE NOT (${READY_SQL}) OR EXISTS (
       SELECT 1 FROM store_health WHERE store = 'gog' AND state = 'blocked' AND blocked_until > ?4
     ) OR EXISTS (

@@ -62,7 +62,6 @@ function parseHit(hit: Hit, region: Region): Offer | { productId: string; reason
   meta.slug = hit.slug as string;
   if (typeof hit.parent_slug === "string" && hit.parent_slug && hit.parent_slug !== hit.slug) meta.parentSlug = hit.parent_slug;
 
-  // Free and pay-what-you-want products, and ones the store hides the price of, are listed unpriced.
   if (hit.free_to_play === true || hit.pay_what_you_want === true || hit.hide_price === true) {
     return { productId, status: "no_price", meta };
   }
@@ -101,7 +100,6 @@ function parseHit(hit: Hit, region: Region): Offer | { productId: string; reason
   };
 }
 
-/** Reads one page of hits into offers, keeping the first record of a product a page repeats. */
 export function parseHits(hits: unknown, region: Region): ParseResult {
   if (!Array.isArray(hits)) throw new Error("fanatical result without hits");
   const offers = new Map<string, Offer>();
@@ -121,11 +119,6 @@ interface QueryResult {
   page?: unknown;
 }
 
-/**
- * Reads one multi-query response. Each slice's page 0 reports the slice's size: a slice over
- * Algolia's 1,000-hit limit is an anomaly (its tail is unreachable; SLICE_EDGES needs a finer
- * cut), never a silent miss.
- */
 export function parseQueries(body: string, region: Region, entry: PlanEntry): ParseResult & { total: number } {
   const sent = JSON.parse(entry.init?.body ?? "{}") as { requests?: { params?: string }[] };
   const { results } = JSON.parse(body) as { results?: QueryResult[] };
@@ -154,7 +147,6 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry): Pa
   return { offers: [...offers.values()], rejected, total };
 }
 
-/** A key entry queued before the switch to static sweeps still dispatches its pages. */
 export function parseKeyEntry(body: string, region: Region, sweep: SweepKind): ParseResult & { next: PlanEntry[] } {
   parseKeyResponse(body);
   return { offers: [], rejected: [], next: queryEntries(region, sweep) };

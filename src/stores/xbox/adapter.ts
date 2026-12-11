@@ -15,12 +15,6 @@ import {
 
 const US = XBOX_MARKETS[0];
 
-/**
- * Microsoft Store / Xbox. Prices: displaycatalog, 100 products per request, for every product in
- * xbox.com's sitemaps (seed.ts), refreshed in the engine's 6-hour buckets in every market. HOT:
- * the emerald sale and Game Pass listings add sale end dates and Game Pass tiers. The canary
- * cross-checks a discounted game between the two sources.
- */
 export const xboxAdapter = {
   store: "xbox",
   mode: "batch" as const,
@@ -37,7 +31,6 @@ export const xboxAdapter = {
   batchUrl: (productIds, region) => displayCatalogUrl(productIds, xboxMarket(region)),
   parseBatch: (body, productIds, region) => parseDisplayCatalog(body, productIds, xboxMarket(region)),
 
-  // Pipeline §2: HOT (running sales, Game Pass) every 3 h.
   hotSweepEveryMs: 3 * HOUR_MS,
 
   hotListingPlan(region: Region): PlanEntry[] {
@@ -53,15 +46,12 @@ export const xboxAdapter = {
     const market = xboxMarket(region);
     const page = parseEmeraldBrowse(body, market);
     const position = emeraldEntryPage(entry);
-    // Each page queues the next from the continuation it returned (see plan.ts).
     const sentSkip = entrySkip(entry);
     const continuation =
       position === null || sentSkip === null
         ? null
         : nextContinuation(page.continuation, position.page, sentSkip, { returned: page.productIds.length, total: page.total });
     if (continuation === "page_cap" || continuation === "invalid") {
-      // The sweep cannot finish: fail this page so the runner records it and alerts (a `broken_`
-      // signal is not retried), instead of reporting a truncated sweep as a good one.
       throw new FetchFailure(`broken_continuation_${continuation}`, false);
     }
     const next =
@@ -79,7 +69,6 @@ export const xboxAdapter = {
       failures.push(`sale listing parse rate ${listing.offers.length}/${parsed}`);
     }
 
-    // The HOT product: the first discounted game, priced again through displaycatalog.
     const hot = listing.offers.find(
       (offer): offer is PricedOffer => offer.status === "priced" && offer.finalMinor < offer.initialMinor,
     );

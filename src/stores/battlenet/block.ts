@@ -1,5 +1,3 @@
-// Classify a Battle.net shop response for block detection (pipeline §4).
-
 import { flightText } from "./parse";
 
 export type ResponseClass = "ok" | "blocked" | "empty";
@@ -7,7 +5,6 @@ export type ResponseClass = "ok" | "blocked" | "empty";
 export interface RawResponse {
   status: number;
   body: string;
-  /** Location header for 3xx responses (the runner must not follow redirects). */
   location?: string | null;
 }
 
@@ -22,15 +19,6 @@ const CHALLENGE_MARKERS = [
   "datadome",
 ];
 
-/**
- * - `blocked`: 403/429/503, a challenge or captcha page, or a redirect to a
- *   login that is not the anonymous SSO probe.
- * - `empty`: a page with no price data, a 404/410 for a delisted product, or
- *   the legacy-storefront redirect to
- *   the anonymous SSO probe (`optLogin=true`; e.g. /family/starcraft-ii, seen
- *   2026-12-02). Neither is a block; the parse-rate signal still applies.
- * - `ok`: a 200 carrying flight data with at least one price object.
- */
 /**
  * The shop's silent anonymous SSO check: a redirect to Battle.net's own OAuth
  * authorize endpoint with exactly `optLogin=true`. Anything else that leaves
@@ -65,15 +53,11 @@ export function classifyBattlenet(res: RawResponse): ResponseClass {
   // 2026-12-03: 7 of 107 US product links). Not a block.
   if (res.status === 404 || res.status === 410) return "empty";
   if (res.status !== 200) return "blocked";
-  // Evidence comes from the decoded flight data, the same text the parser reads,
-  // whether the page is raw RSC or HTML with inlined (escaped) chunks.
   const flight = flightText(res.body);
   const hasPrices = /"price":\{/.test(flight);
   const hasFamilies = /\/family\/[A-Za-z0-9]/.test(flight);
   const head = res.body.slice(0, 20000);
   if (CHALLENGE_MARKERS.some((m) => head.includes(m)) && !hasPrices && !hasFamilies) return "blocked";
-  // A page carries prices, or (the shop home) the game-family navigation the
-  // sweep expands from.
   if (!hasPrices && !hasFamilies) return "empty";
   return "ok";
 }

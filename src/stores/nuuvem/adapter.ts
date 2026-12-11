@@ -28,16 +28,12 @@ export async function nuuvemCanary(read: (entry: PlanEntry) => Promise<string>, 
   return { failures, storeCalls, productsChecked };
 }
 
-/** A 200 with no fragment can be a retired highlight. The page parser requires the two fixed endpoints to have bodies. */
+/** A 200 with no fragment can be a retired highlight. */
 export function classifyNuuvem({ status }: { status: number }): ResponseClass {
   if ([403, 429, 503].includes(status) || (status >= 300 && status < 400)) return "blocked";
   return status === 200 ? "ok" : "broken";
 }
 
-/**
- * The storefront's public HTTP widgets publish exact BRL/USD prices in HTML fragments.
- * One three-hour pass refreshes the featured selection, including sale highlights.
- */
 export const nuuvemAdapter: ListingAdapter = {
   store: "nuuvem",
   mode: "listing",

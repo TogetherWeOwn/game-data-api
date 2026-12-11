@@ -24,24 +24,13 @@ function isoTime(value: unknown): number | null {
 }
 
 export interface AlgoliaPage extends ParseResult {
-  /** Slices that hit the 1,000-hit cap, split for the same sweep. Their capped hits are kept. */
   next: Slice[];
 }
 
-/**
- * A multi-query response from Nintendo's Algolia store index. Each result's slice is recovered
- * from the `filters` Algolia echoes back, so an overflowing slice can be split without the
- * request in hand. A discount counts only between its start and end (`now`).
- *
- * Coverage is checked per result: a result with fewer hits than it reports (up to the cap) throws
- * a retryable failure, and an overflow no facet can split throws a `broken_` failure, so an
- * incomplete slice is never recorded as a successful read.
- */
 export function parseAlgoliaResults(
   body: string,
   region: EshopRegion,
   now: number,
-  /** The `filters` of each query the request sent, in order; every one must come back. */
   requested?: readonly string[],
 ): AlgoliaPage {
   const page: AlgoliaPage = { offers: [], rejected: [], next: [] };
@@ -56,7 +45,6 @@ export function parseAlgoliaResults(
       isRecord(result) && typeof result.params === "string" ? new URLSearchParams(result.params).get("filters") : null,
     );
     if (echoed.length !== requested.length || echoed.some((filters, i) => filters !== requested[i])) {
-      // A missing or reordered subquery would leave slices unread while the request succeeds.
       throw new FetchFailure("short_result", false);
     }
   }
@@ -131,7 +119,6 @@ function parseAlgoliaHit(productId: string, hit: Record<string, unknown>, region
   }
   const start = isoTime(details.discountPriceStart);
   const end = isoTime(details.discountPriceEnd);
-  // A date that is present but unreadable could hide an expired sale: reject rather than guess.
   if ((details.discountPriceStart != null && start === null) || (details.discountPriceEnd != null && end === null)) {
     return "bad_sale_date";
   }
@@ -140,27 +127,19 @@ function parseAlgoliaHit(productId: string, hit: Record<string, unknown>, region
 }
 
 export interface SolrPage extends ParseResult {
-  /** `numFound` for the query, used to plan the remaining pages. */
   total?: number;
-  /** Docs on this page before filtering (physical-only and deferred docs included). */
   rawDocs: number;
-  /** nsuids from docs whose price cannot be trusted; price them through priceApiPlan. */
   deferred: string[];
 }
 
 /**
- * One page of Nintendo Europe's Solr index. Docs without an nsuid are physical-only listings with
- * nothing to buy on the eShop; they are skipped, not counted as anomalies. The index has no sale
- * end date (see priceApiPlan).
+ * Docs without an nsuid are physical-only listings with nothing to buy on the eShop; they are
+ * skipped, not counted as anomalies.
  *
  * A doc with several nsuids (a game plus its upgrade pack or bundle, ~1.3% of docs on 2026-12-02)
  * carries one price for the group, not for any one nsuid: Mario Kart 8 Deluxe reads £72.48, and
  * some read a regular price of 0 next to a discounted one. Those nsuids are deferred to the price
  * API instead of being priced from the doc.
- *
- * With `expected` (the start and page size the request asked for), the page is checked before
- * filtering: a wrong start or fewer docs than `numFound` leaves for this page throws a retryable
- * failure, so a short page can never shift the following pages or drop docs.
  */
 export function parseSolrPage(body: string, region: EshopRegion, expected?: { start: number; rows: number }): SolrPage {
   const page: SolrPage = { offers: [], rejected: [], deferred: [], rawDocs: 0 };
@@ -186,7 +165,6 @@ export function parseSolrPage(body: string, region: EshopRegion, expected?: { st
     }
     const ids = Array.isArray(doc.nsuid_txt) ? doc.nsuid_txt : [];
     const nsuids = ids.filter((id): id is string => typeof id === "string" && NSUID.test(id));
-    // Counted before validation: a group doc with one malformed id is still a group price.
     if (ids.length > 1) {
       page.deferred.push(...nsuids);
       continue;
@@ -227,8 +205,8 @@ function parseSolrDoc(productId: string, doc: Record<string, unknown>, region: E
 }
 
 /**
- * Nintendo's price API (`api.ec.nintendo.com/v1/price`), read through the home line. page-read's
- * browser tier can hand back the JSON inside the viewer's `<pre>`, so the body is unwrapped first.
+ * page-read's browser tier can hand back the JSON inside the viewer's `<pre>`, so the body is
+ * unwrapped first.
  */
 export function parsePriceApi(body: string, region: EshopRegion, now: number, requested: readonly string[]): ParseResult {
   const result: ParseResult = { offers: [], rejected: [] };
@@ -291,7 +269,6 @@ export function parsePriceApi(body: string, region: EshopRegion, now: number, re
     const discountMajor = discount === undefined ? 0 : rawPrice(discount.raw_value);
     const start = discount ? isoTime(discount.start_datetime) : null;
     const end = discount ? isoTime(discount.end_datetime) : null;
-    // A date that is present but unreadable could hide an expired sale: reject rather than guess.
     if (discount !== undefined && ((discount.start_datetime != null && start === null) || (discount.end_datetime != null && end === null))) {
       result.rejected.push({ productId, reason: "bad_sale_date" });
       continue;

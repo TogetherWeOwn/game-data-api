@@ -16,7 +16,6 @@ export interface AllyouplayKey {
   validUntil: number;
 }
 
-/** The site's Algolia config: `SecuredApiKey` and its expiry (unix seconds). */
 export function parseKeyResponse(body: string): AllyouplayKey {
   const value = parseJson(body);
   if (!isRecord(value)) throw new FetchFailure("allyouplay key response is not JSON", true);
@@ -54,7 +53,6 @@ function parseHit(hit: Record<string, unknown>, region: Region): Offer | { produ
   return typeof offer === "string" ? { productId, reason: offer } : offer;
 }
 
-/** Reads one page of hits, keeping the first record of a product a page repeats. */
 export function parseHits(hits: unknown, region: Region): ParseResult {
   if (!Array.isArray(hits)) throw new FetchFailure("allyouplay result without hits", true);
   const offers = new Map<string, Offer>();
@@ -67,29 +65,17 @@ export function parseHits(hits: unknown, region: Region): ParseResult {
   return { offers: [...offers.values()], rejected };
 }
 
-/**
- * A result must be the page asked for, at the page size the sweep's offsets assume, holding every
- * hit its count says it holds: a short or empty page (a store-side change) would skip products.
- * Fails the read as a block signal, so the runner records it and backs off.
- */
 export function checkPage(result: Record<string, unknown>, page: number, name: string): void {
   const nbHits = result.nbHits;
   if (typeof nbHits !== "number" || !Number.isSafeInteger(nbHits) || result.page !== page) {
     throw new FetchFailure(`allyouplay ${name}: not page ${page}`, true);
   }
-  // Fixed text and numbers this code computed or validated only: no upstream field reaches the signal.
   if (result.hitsPerPage !== HITS_PER_PAGE) throw new FetchFailure(`allyouplay ${name}: wrong page size`, true);
   const expected = Math.max(0, Math.min(HITS_PER_PAGE, Math.min(nbHits, PAGINATION_LIMIT) - page * HITS_PER_PAGE));
   const hits = Array.isArray(result.hits) ? result.hits.length : -1;
   if (hits !== expected) throw new FetchFailure(`allyouplay ${name} page ${page}: ${hits} hits, expected ${expected}`, true);
 }
 
-/**
- * Reads one multi-query response. On the page-0 pass each slice reports its size: its further
- * pages become one `next` request per slice, keyed by the slice (`s<lo>`, at most 19 pages), so a
- * key means the same products from sweep to sweep. A slice over Algolia's 1,000-hit reach is an
- * anomaly. A page that does not hold the hits its slice's count says it holds fails the read.
- */
 export function parseQueries(body: string, region: Region, entry: PlanEntry, sweep: SweepKind): ParseResult & { total?: number; next: PlanEntry[] } {
   const sent = JSON.parse(entry.init?.body ?? "{}") as { requests?: { params?: string }[] };
   const apiKey = entry.init?.headers?.["x-algolia-api-key"] ?? "";
@@ -125,7 +111,6 @@ export function parseQueries(body: string, region: Region, entry: PlanEntry, swe
   return { offers: [...offers.values()], rejected, next, ...(firstPass ? { total } : {}) };
 }
 
-/** The key entry starts a sweep: page 0 of every slice, with the fresh key. */
 export function parseKeyEntry(body: string, region: Region, sweep: SweepKind): ParseResult & { next: PlanEntry[] } {
   const { key } = parseKeyResponse(body);
   return { offers: [], rejected: [], next: queryEntries(region, sweep, key, sweepSlices(), (index) => `q${index}`) };

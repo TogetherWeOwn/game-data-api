@@ -10,7 +10,6 @@ import {
 } from "../../prices/types";
 import { UBISOFT_PRODUCT_ID } from "./sites";
 
-/** One Algolia hit, as far as the parser trusts it. Every field is checked before use. */
 interface UbisoftHit {
   id?: unknown;
   name?: unknown;
@@ -26,16 +25,10 @@ interface UbisoftHit {
 }
 
 export interface UbisoftListingResult extends ParseResult {
-  /**
-   * Products the index (or slice) says it holds. Left out when the page hands off to `next`
-   * slices, so the runner's empty-page-with-total block check does not fire on the hand-off.
-   */
   total?: number;
-  /** Per-product-type slices when the index holds more than one page returns. */
   next?: PlanEntry[];
 }
 
-/** Ubisoft+ plan names as the index spells them, mapped to stored subscription ids. */
 const SUBSCRIPTION_ID: Readonly<Record<string, string>> = {
   "Ubisoft+ Premium": "UBISOFT_PLUS_PREMIUM",
   "Ubisoft+ Classics": "UBISOFT_PLUS_CLASSICS",
@@ -43,12 +36,7 @@ const SUBSCRIPTION_ID: Readonly<Record<string, string>> = {
 
 const INVALID_KEY = "Invalid Application-ID or API key";
 
-/**
- * Store-specific response classes. Throttling, 401/403 and server errors are blocks. A rejected
- * search key, a redirect (the config page moved) and a 200 page that is neither Algolia JSON nor
- * a store page with the search config (the store changed) are `broken`: alert, no back-off.
- * Challenge and captcha pages come with 403/429/503 on both Ubisoft hosts.
- */
+/** Challenge and captcha pages come with 403/429/503 on both Ubisoft hosts. */
 export function classifyUbisoftResponse(response: { status: number; body: string }): ResponseClass {
   if (response.body.includes(INVALID_KEY)) {
     return "broken";
@@ -63,27 +51,12 @@ export function classifyUbisoftResponse(response: { status: number; body: string
   return body.startsWith("{") || body.includes('"ALGOLIA_API_KEY"') ? "ok" : "broken";
 }
 
-/** A stated percent may differ from the recomputed one by rounding, never by more. */
 const DISCOUNT_TOLERANCE = 1;
 
 /**
- * Turns one Ubisoft search-index response into offers for `region`.
- *
- * - `price` is the current price and `default_price` the base, both keyed by currency.
- * - Every product on a site carries every one of the site's currencies (100% of both slices on
- *   all five multi-currency sites, 2026-12-02), so a product without a valid current price in
- *   the region's currency is rejected, never inferred unavailable. Only the store's explicit
- *   `availability: 0` marks a product unavailable.
  * - Price 0 is free to play or not yet priced (`no_price`).
  * - Products with no `product_type` are Ubisoft+ subscription SKUs, not games, and are skipped.
- * - Ubisoft+ membership goes to `meta.subscriptions`.
  * - Ubisoft publishes no sale end date, so `saleEndsAt` is null.
- * - A slice over Algolia's page cap, a body that is not index JSON, or a slice in which no
- *   product has a valid price in the region's currency fails as `broken` before anything
- *   commits (a wrong region/site map, or a dropped currency): no
- *   product loses its last confirmation to a partial or misread page, and the store is not
- *   backed off (blocks come with 403/429/5xx and are caught by `classify`).
- * - A hit whose price map is missing, empty or malformed is rejected the same way.
  */
 export function parseUbisoftListing(body: string, region: Region): UbisoftListingResult {
   let data: { hits?: unknown; nbHits?: unknown; message?: unknown };
@@ -140,7 +113,6 @@ function toOffer(
     return { productId, reason: "empty_price_map" };
   }
   if (hit.availability === 0) {
-    // The store's explicit "not available"; the only signal that writes unavailable.
     return { productId, status: "unavailable", meta };
   }
   const finalRaw = hit.price[currency];
@@ -207,13 +179,11 @@ function metaOf(hit: UbisoftHit, kind: OfferMeta["kind"]): OfferMeta {
     meta.subscriptions = plans.map((plan) => SUBSCRIPTION_ID[plan] ?? plan.toUpperCase().replace(/\W+/g, "_"));
   }
   if (typeof hit.link === "string") {
-    // https://store.ubisoft.com/us/<slug>/<id>.html?lang=en_US
     const slug = /store\.ubisoft\.com\/[a-z]+\/([^/]+)\/[0-9a-f]+\.html/.exec(hit.link)?.[1];
     if (slug !== undefined) {
       try {
         meta.slug = decodeURIComponent(slug);
       } catch {
-        // A malformed escape: the slug is only a link hint, so leave it out.
       }
     }
   }

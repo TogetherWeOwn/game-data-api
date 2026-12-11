@@ -11,13 +11,10 @@ export const GAMEBILLET_REGIONS: readonly Region[] = [{ code: "us", currency: "U
 
 /** Products per listing page (fixed by the store; `pagesize` is ignored). */
 export const GAMEBILLET_PAGE_SIZE = 20;
-/** The full listing held 361 pages on 2026-12-03; past this the page count is broken. */
 export const GAMEBILLET_MAX_PAGES = 1000;
 
 export const GAMEBILLET_LISTINGS = {
-  /** Every product. */
   full: `${GAMEBILLET_ORIGIN}/allproducts`,
-  /** The store's discounted products. */
   hot: `${GAMEBILLET_ORIGIN}/hotdeals`,
 } as const;
 
@@ -34,7 +31,6 @@ export function gamebilletPageEntry(region: Region, sweep: GamebilletSweep, page
   return { key: `gamebillet:${region.code}:${sweep}:p${page}`, url: `${GAMEBILLET_LISTINGS[sweep]}?orderby=5&pagenumber=${page}` };
 }
 
-/** Parses `gamebillet:<region>:<sweep>:p<page>`. */
 export function gamebilletPageOf(key: string): { region: string; sweep: GamebilletSweep; page: number } {
   const match = /^gamebillet:([a-z]{2}):(full|hot):p([1-9][0-9]{0,3})$/.exec(key);
   if (match === null) throw new Error(`not a gamebillet listing key: ${key}`);
