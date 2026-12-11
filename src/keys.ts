@@ -1,16 +1,3 @@
-/**
- * API key format: `gda_<env>_<id>_<secret><checksum>`
- *
- * - `env` is `test` (local and staging) or `live` (production), like Stripe, so a key
- *   can never be used against the wrong environment by accident.
- * - `id` is 16 base32 characters (80 bits). It is public: it identifies the key in
- *   logs, dashboards and the database, and is the lookup index.
- * - `secret` is 32 base62 characters (~190 bits). Only SHA-256 of the whole key is stored.
- * - `checksum` is 6 base62 characters of CRC32 over everything before it. Typos and random
- *   strings are rejected without touching the database, which also keeps credential
- *   stuffing off D1.
- */
-
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const ID_LENGTH = 16;
@@ -32,7 +19,6 @@ export function isAccountId(value: string): boolean {
 }
 
 function randomString(alphabet: string, length: number): string {
-  // Rejection sampling keeps every character uniformly distributed.
   const limit = 256 - (256 % alphabet.length);
   let out = "";
   while (out.length < length) {
@@ -83,15 +69,12 @@ function checksum(body: string): string {
 
 export interface IssuedKey {
   id: string;
-  /** Shown once to the caller and never stored. */
   plaintext: string;
   hash: string;
-  /** Public identifier, safe to display: `gda_test_<id>`. */
   prefix: string;
   last4: string;
 }
 
-/** Assembles a key with its checksum. Exported for tests that need valid-looking forgeries. */
 export function formatKey(env: KeyEnv, id: string, secret: string): string {
   const body = `gda_${env}_${id}_${secret}`;
   return body + checksum(body);
@@ -100,14 +83,17 @@ export function formatKey(env: KeyEnv, id: string, secret: string): string {
 export async function issueKey(env: KeyEnv): Promise<IssuedKey> {
   const id = newKeyId();
   const plaintext = formatKey(env, id, randomString(BASE62, SECRET_LENGTH));
-  return { id, plaintext, hash: await sha256Hex(plaintext), prefix: `gda_${env}_${id}`, last4: plaintext.slice(-4) };
+  return {
+    id,
+    plaintext,
+    hash: await sha256Hex(plaintext),
+    prefix: `gda_${env}_${id}`,
+    last4: plaintext.slice(-4),
+  };
 }
 
-export type ParsedKey =
-  | { ok: true; env: KeyEnv; id: string; plaintext: string }
-  | { ok: false };
+export type ParsedKey = { ok: true; env: KeyEnv; id: string; plaintext: string } | { ok: false };
 
-/** Offline validation: shape and checksum. No I/O. */
 export function parseKey(candidate: string): ParsedKey {
   const match = KEY_PATTERN.exec(candidate);
   if (!match) return { ok: false };
@@ -126,13 +112,11 @@ const workersSubtle = crypto.subtle as unknown as {
   timingSafeEqual(a: ArrayBufferView, b: ArrayBufferView): boolean;
 };
 
-/** Constant-time comparison of two equal-length strings (hex digests). */
 export function timingSafeEqualText(a: string, b: string): boolean {
   const encoder = new TextEncoder();
   const left = encoder.encode(a);
   const right = encoder.encode(b);
   if (left.byteLength !== right.byteLength) {
-    // Compare against itself so the work done does not depend on where they differ.
     workersSubtle.timingSafeEqual(left, left);
     return false;
   }

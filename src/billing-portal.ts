@@ -1,14 +1,30 @@
-import { billingConfig, billingPortalEnabled, billingUpgradeEnabled, createBillingPortalSession, createBillingUpgradeSession } from "./billing";
+import {
+  billingConfig,
+  billingPortalEnabled,
+  billingUpgradeEnabled,
+  createBillingPortalSession,
+  createBillingUpgradeSession,
+} from "./billing";
 import type { WorkerEnv } from "./env";
 import { HttpError } from "./http";
 import { isAccountId, sha256Hex } from "./keys";
 import { quotaCheckout } from "./quota-upgrade";
-import { isSignupToken, LINKS_PER_EMAIL_PER_HOUR, randomToken, sendVerificationEmail, TOKEN_TTL_MS } from "./signup";
+import {
+  isSignupToken,
+  LINKS_PER_EMAIL_PER_HOUR,
+  randomToken,
+  sendVerificationEmail,
+  TOKEN_TTL_MS,
+} from "./signup";
 
-type Subscriber = { plan: string; id: string; email: string; stripe_customer_id: string; stripe_subscription_id: string };
+type Subscriber = {
+  plan: string;
+  id: string;
+  email: string;
+  stripe_customer_id: string;
+  stripe_subscription_id: string;
+};
 
-// Require an unambiguous exact email address, including when another account has a
-// case variant. A trial signup link, an API key, or a suspended account cannot open billing.
 const SUBSCRIBER = `status = 'active' AND plan != 'internal'
   AND stripe_customer_id IS NOT NULL AND stripe_subscription_id IS NOT NULL
   AND (SELECT count(*) FROM accounts AS same WHERE lower(same.email) = lower(a.email)) = 1`;
@@ -21,19 +37,33 @@ export function billingUpgradeAvailable(env: WorkerEnv): boolean {
   return Boolean(env.SIGNUP_EMAIL && env.EMAIL_FROM && billingUpgradeEnabled(billingConfig(env)));
 }
 
-// Domain separation lets billing links share the sign-in link store, expiry and send cap
-// without making either link usable for the other's purpose. The account ID in the fragment
-// only locates the row. Authority comes from the random secret scoped to the current binding.
 function billingTokenHash(account: Subscriber, token: string, upgrade: boolean): Promise<string> {
-  return sha256Hex(JSON.stringify([upgrade ? "billing-upgrade-pro" : "billing-portal",
-    account.id, account.email, account.stripe_customer_id, account.stripe_subscription_id, token]));
+  return sha256Hex(
+    JSON.stringify([
+      upgrade ? "billing-upgrade-pro" : "billing-portal",
+      account.id,
+      account.email,
+      account.stripe_customer_id,
+      account.stripe_subscription_id,
+      token,
+    ]),
+  );
 }
 
-/** Sent after the generic response, so neither the reply nor its timing reveals eligibility. */
-export async function issueBillingLink(env: WorkerEnv, email: string, browser: string, origin: string, now: number, upgrade = false): Promise<void> {
+export async function issueBillingLink(
+  env: WorkerEnv,
+  email: string,
+  browser: string,
+  origin: string,
+  now: number,
+  upgrade = false,
+): Promise<void> {
   try {
-    const account = await env.DB.prepare(`SELECT id, email, plan, stripe_customer_id, stripe_subscription_id FROM accounts AS a
-      WHERE email = ? AND ${SUBSCRIBER}`).bind(email).first<Subscriber>();
+    const account =
+      await env.DB.prepare(`SELECT id, email, plan, stripe_customer_id, stripe_subscription_id FROM accounts AS a
+      WHERE email = ? AND ${SUBSCRIBER}`)
+        .bind(email)
+        .first<Subscriber>();
     if (!account || (upgrade && account.plan !== "starter")) return;
     const token = randomToken();
     const tokenHash = await billingTokenHash(account, token, upgrade);
@@ -43,8 +73,22 @@ export async function issueBillingLink(env: WorkerEnv, email: string, browser: s
        WHERE EXISTS (SELECT 1 FROM accounts AS a WHERE id = ? AND email = ?
          AND stripe_customer_id = ? AND stripe_subscription_id = ? AND ${SUBSCRIBER})
          AND (SELECT count(*) FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?) < ?`,
-    ).bind(tokenHash, email, now, now + TOKEN_TTL_MS, await sha256Hex(browser), account.id, email,
-      account.stripe_customer_id, account.stripe_subscription_id, email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR).run();
+    )
+      .bind(
+        tokenHash,
+        email,
+        now,
+        now + TOKEN_TTL_MS,
+        await sha256Hex(browser),
+        account.id,
+        email,
+        account.stripe_customer_id,
+        account.stripe_subscription_id,
+        email,
+        now - 3_600_000,
+        LINKS_PER_EMAIL_PER_HOUR,
+      )
+      .run();
     if (created.meta.changes !== 1) return;
     const credential = `${account.id}.${token}${upgrade ? ".pro" : ""}`;
     await sendVerificationEmail(env, {
@@ -60,18 +104,37 @@ export async function issueBillingLink(env: WorkerEnv, email: string, browser: s
   }
 }
 
-const invalidLink = () => new HttpError(400, "billing_link_invalid", "This billing link is invalid, expired or already used. Request a new link in this browser.");
+const invalidLink = () =>
+  new HttpError(
+    400,
+    "billing_link_invalid",
+    "This billing link is invalid, expired or already used. Request a new link in this browser.",
+  );
 
 export async function redeemBillingLink(
-  env: WorkerEnv, credential: string, browser: string | null, origin: string, now: number,
+  env: WorkerEnv,
+  credential: string,
+  browser: string | null,
+  origin: string,
+  now: number,
 ): Promise<{ url: string; upgrade: boolean }> {
   const [accountId, token, purpose, extra] = credential.split(".");
-  if (!isAccountId(accountId) || !isSignupToken(token) || (purpose !== undefined && purpose !== "pro") ||
-      extra !== undefined || !browser) throw invalidLink();
+  if (
+    !isAccountId(accountId) ||
+    !isSignupToken(token) ||
+    (purpose !== undefined && purpose !== "pro") ||
+    extra !== undefined ||
+    !browser
+  )
+    throw invalidLink();
   const upgrade = purpose === "pro";
-  if (upgrade ? !billingUpgradeAvailable(env) : !billingManagementAvailable(env)) throw invalidLink();
-  const lookup = () => env.DB.prepare(`SELECT id, email, plan, stripe_customer_id, stripe_subscription_id FROM accounts AS a
-    WHERE id = ? AND ${SUBSCRIBER}`).bind(accountId).first<Subscriber>();
+  if (upgrade ? !billingUpgradeAvailable(env) : !billingManagementAvailable(env))
+    throw invalidLink();
+  const lookup = () =>
+    env.DB.prepare(`SELECT id, email, plan, stripe_customer_id, stripe_subscription_id FROM accounts AS a
+    WHERE id = ? AND ${SUBSCRIBER}`)
+      .bind(accountId)
+      .first<Subscriber>();
   const account = await lookup();
   if (!account || (upgrade && account.plan !== "starter")) throw invalidLink();
   const tokenHash = await billingTokenHash(account, token, upgrade);
@@ -80,19 +143,40 @@ export async function redeemBillingLink(
      WHERE token_hash = ? AND browser_hash = ? AND used_at IS NULL AND expires_at > ?
        AND EXISTS (SELECT 1 FROM accounts AS a WHERE id = ? AND email = ?
          AND stripe_customer_id = ? AND stripe_subscription_id = ? AND ${SUBSCRIBER})`,
-  ).bind(now, tokenHash, await sha256Hex(browser), now, accountId, account.email,
-    account.stripe_customer_id, account.stripe_subscription_id).run();
+  )
+    .bind(
+      now,
+      tokenHash,
+      await sha256Hex(browser),
+      now,
+      accountId,
+      account.email,
+      account.stripe_customer_id,
+      account.stripe_subscription_id,
+    )
+    .run();
   if (spent.meta.changes !== 1) throw invalidLink();
 
   const open = upgrade ? createBillingUpgradeSession : createBillingPortalSession;
-  const url = await open(billingConfig(env), account.stripe_customer_id, account.stripe_subscription_id, new URL("/dashboard", origin).href);
+  const url = await open(
+    billingConfig(env),
+    account.stripe_customer_id,
+    account.stripe_subscription_id,
+    new URL("/dashboard", origin).href,
+  );
   const current = await lookup();
-  if (!current || (upgrade && current.plan !== "starter") ||
-      await billingTokenHash(current, token, upgrade) !== tokenHash) throw invalidLink();
+  if (
+    !current ||
+    (upgrade && current.plan !== "starter") ||
+    (await billingTokenHash(current, token, upgrade)) !== tokenHash
+  )
+    throw invalidLink();
   if (upgrade) {
-    await quotaCheckout(env.DB, account.id, "starter", "pro", account.stripe_subscription_id, now).run().catch(() => {
-      console.error({ code: "quota_checkout_count_failed" });
-    });
+    await quotaCheckout(env.DB, account.id, "starter", "pro", account.stripe_subscription_id, now)
+      .run()
+      .catch(() => {
+        console.error({ code: "quota_checkout_count_failed" });
+      });
   }
   return { url, upgrade };
 }

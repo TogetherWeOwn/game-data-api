@@ -66,9 +66,11 @@ export const winterSaleCohort6Sources = {
 type Cohort6Profile = PublisherProfile<keyof typeof winterSaleCohort6Sources>;
 
 export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6Profile[]>> = {
-  "2272360": [ // Warhammer 40,000: Dawn of War IV
+  "2272360": [
     {
-      source: "dawnOfWar4", tier: "minimum", edition: "Base game",
+      source: "dawnOfWar4",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "11", bits: 64 }],
       cpu: [{ model: "Intel Core i5-10600K" }, { model: "AMD Ryzen 5 2600X" }],
       gpu: [{ model: "NVIDIA GeForce GTX 1660" }, { model: "AMD Radeon RX 5700" }],
@@ -76,7 +78,9 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 125, unit: "GB", medium: "SSD" },
     },
     {
-      source: "dawnOfWar4", tier: "recommended", edition: "Base game",
+      source: "dawnOfWar4",
+      tier: "recommended",
+      edition: "Base game",
       os: [{ family: "Windows", version: "11", bits: 64 }],
       cpu: [{ model: "Intel Core i7-12700" }, { model: "AMD Ryzen 5 7600X" }],
       gpu: [{ model: "NVIDIA GeForce RTX 3060 Ti" }, { model: "AMD Radeon RX 9060" }],
@@ -84,9 +88,11 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 125, unit: "GB", medium: "NVMe" },
     },
   ],
-  "1867240": [ // WARDOGS
+  "1867240": [
     {
-      source: "wardogs", tier: "minimum", edition: "Base game",
+      source: "wardogs",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "Intel Core i5 8600" }, { model: "AMD Ryzen 5 3500" }],
       gpu: [{ model: "Nvidia GTX 1660" }, { model: "Radeon RX 590" }],
@@ -94,7 +100,9 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 50, unit: "GB" },
     },
     {
-      source: "wardogs", tier: "recommended", edition: "Base game",
+      source: "wardogs",
+      tier: "recommended",
+      edition: "Base game",
       os: [{ family: "Windows", version: "11", bits: 64 }],
       cpu: [{ model: "Intel Core i7 12700k" }, { model: "AMD Ryzen 7 5700x" }],
       gpu: [{ model: "Nvidia RTX 3070" }, { model: "AMD Radeon RX 6700 XT" }],
@@ -102,10 +110,15 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "2300320": [ // Farming Simulator 25
+  "2300320": [
     {
-      source: "farmingSimulator25", tier: "minimum", edition: "Base game",
-      os: [{ family: "Windows", version: "10", bits: 64 }, { family: "Windows", version: "11", bits: 64 }],
+      source: "farmingSimulator25",
+      tier: "minimum",
+      edition: "Base game",
+      os: [
+        { family: "Windows", version: "10", bits: 64 },
+        { family: "Windows", version: "11", bits: 64 },
+      ],
       cpu: [{ model: "Intel Core i5-6400" }, { model: "AMD Ryzen 5 1400" }],
       gpu: [{ model: "NVIDIA GeForce GTX 1050 Ti" }, { model: "AMD Radeon RX 470" }],
       gpu_vram: { amount: 3, unit: "GB" },
@@ -113,9 +126,11 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 45, unit: "GB" },
     },
   ],
-  "1577120": [ // The Quarry
+  "1577120": [
     {
-      source: "theQuarry", tier: "minimum", edition: "Base game",
+      source: "theQuarry",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "Intel Core i5-3570" }, { model: "AMD FX-8350" }],
       gpu: [{ model: "NVIDIA GeForce GTX 780" }, { model: "AMD Radeon RX 470" }],
@@ -124,7 +139,9 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 50, unit: "GB" },
     },
     {
-      source: "theQuarry", tier: "recommended", edition: "Base game",
+      source: "theQuarry",
+      tier: "recommended",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "Intel Core i9-10900K" }, { model: "AMD Ryzen 7 3800XT" }],
       gpu: [{ model: "NVIDIA GeForce RTX 2060" }, { model: "AMD Radeon RX 5700" }],
@@ -133,9 +150,11 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "2385530": [ // PGA TOUR 2K25
+  "2385530": [
     {
-      source: "pgaTour2k25", tier: "minimum", edition: "Base game",
+      source: "pgaTour2k25",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10" }],
       cpu: [{ model: "AMD Ryzen 5 1600" }, { model: "Intel Core i5-6600K" }],
       gpu: [{ model: "NVIDIA GeForce GTX 1050 Ti" }, { model: "AMD Radeon RX 570" }],
@@ -143,7 +162,9 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 30, unit: "GB" },
     },
     {
-      source: "pgaTour2k25", tier: "recommended", edition: "Base game",
+      source: "pgaTour2k25",
+      tier: "recommended",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10" }],
       cpu: [{ model: "AMD Ryzen 7 2700X" }, { model: "Intel Core i7-6700" }],
       gpu: [{ model: "NVIDIA GeForce RTX 2060 Super" }, { model: "AMD Radeon RX 5700 XT" }],
@@ -151,73 +172,114 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 30, unit: "GB" },
     },
   ],
-  "882100": [ // XCOM: Chimera Squad
+  "882100": [
     {
-      source: "xcomChimeraSquad", tier: "minimum", edition: "Base game",
+      source: "xcomChimeraSquad",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "7", bits: 64 }],
       cpu: [{ clock_ghz: 2.4, cores: 4 }],
-      gpu: [{ model: "ATI Radeon HD 7770", vram: { amount: 1, unit: "GB" } }, { model: "NVIDIA GeForce 650" }],
+      gpu: [
+        { model: "ATI Radeon HD 7770", vram: { amount: 1, unit: "GB" } },
+        { model: "NVIDIA GeForce 650" },
+      ],
       ram: { amount: 4, unit: "GB" },
       storage: { amount: 18, unit: "GB" },
     },
     {
-      source: "xcomChimeraSquad", tier: "recommended", edition: "Base game",
-      os: [{ family: "Windows", version: "7", bits: 64 }, { family: "Windows", version: "8.1", bits: 64 }, { family: "Windows", version: "10", bits: 64 }],
+      source: "xcomChimeraSquad",
+      tier: "recommended",
+      edition: "Base game",
+      os: [
+        { family: "Windows", version: "7", bits: 64 },
+        { family: "Windows", version: "8.1", bits: 64 },
+        { family: "Windows", version: "10", bits: 64 },
+      ],
       cpu: [{ clock_ghz: 3, cores: 4 }],
-      gpu: [{ model: "ATI Radeon R9 290", vram: { amount: 2, unit: "GB" } }, { model: "NVIDIA GeForce GTX 980" }],
+      gpu: [
+        { model: "ATI Radeon R9 290", vram: { amount: 2, unit: "GB" } },
+        { model: "NVIDIA GeForce GTX 980" },
+      ],
       ram: { amount: 8, unit: "GB" },
       storage: { amount: 18, unit: "GB" },
     },
   ],
-  "718850": [ // Age of Wonders: Planetfall
+  "718850": [
     {
-      source: "ageOfWondersPlanetfall", tier: "minimum", edition: "Base game",
+      source: "ageOfWondersPlanetfall",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10 Home", bits: 64 }],
       cpu: [{ model: "Intel Core i5 (3rd Generation)" }, { model: "AMD FX Series" }],
-      gpu: [{ model: "Nvidia GTX 650 Ti", vram: { amount: 1, unit: "GB" } }, { model: "AMD Radeon HD 7770" }],
+      gpu: [
+        { model: "Nvidia GTX 650 Ti", vram: { amount: 1, unit: "GB" } },
+        { model: "AMD Radeon HD 7770" },
+      ],
       ram: { amount: 6, unit: "GB" },
       storage: { amount: 20, unit: "GB" },
     },
     {
-      source: "ageOfWondersPlanetfall", tier: "recommended", edition: "Base game",
+      source: "ageOfWondersPlanetfall",
+      tier: "recommended",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10 Home", bits: 64 }],
       cpu: [{ model: "Intel Core i5 (7th or 8th Generation)" }, { model: "AMD Ryzen 5" }],
-      gpu: [{ model: "Nvidia GTX 1060", vram: { amount: 3, unit: "GB" } }, { model: "AMD Radeon RX 570", vram: { amount: 4, unit: "GB" } }],
+      gpu: [
+        { model: "Nvidia GTX 1060", vram: { amount: 3, unit: "GB" } },
+        { model: "AMD Radeon RX 570", vram: { amount: 4, unit: "GB" } },
+      ],
       ram: { amount: 8, unit: "GB" },
       storage: { amount: 20, unit: "GB" },
     },
   ],
-  "1286680": [ // Tiny Tina's Wonderlands
+  "1286680": [
     {
-      source: "tinyTinasWonderlands", tier: "minimum", edition: "Base game",
+      source: "tinyTinasWonderlands",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10" }],
       cpu: [{ model: "AMD FX-8350" }, { model: "Intel Core i5-3570" }],
-      gpu: [{ model: "AMD Radeon RX 470" }, { model: "NVIDIA GeForce GTX 960", vram: { amount: 4, unit: "GB" } }],
+      gpu: [
+        { model: "AMD Radeon RX 470" },
+        { model: "NVIDIA GeForce GTX 960", vram: { amount: 4, unit: "GB" } },
+      ],
       ram: { amount: 6, unit: "GB" },
       storage: { amount: 75, unit: "GB", medium: "HDD" },
     },
     {
-      source: "tinyTinasWonderlands", tier: "recommended", edition: "Base game",
+      source: "tinyTinasWonderlands",
+      tier: "recommended",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10" }],
       cpu: [{ model: "AMD Ryzen 5 2600" }, { model: "Intel Core i7-4770" }],
-      gpu: [{ model: "AMD Radeon RX 590", vram: { amount: 8, unit: "GB" } }, { model: "NVIDIA GeForce GTX 1060", vram: { amount: 6, unit: "GB" } }],
+      gpu: [
+        { model: "AMD Radeon RX 590", vram: { amount: 8, unit: "GB" } },
+        { model: "NVIDIA GeForce GTX 1060", vram: { amount: 6, unit: "GB" } },
+      ],
       ram: { amount: 16, unit: "GB" },
       storage: { amount: 75, unit: "GB", medium: "HDD" },
     },
   ],
-  "729040": [ // Borderlands Game of the Year Enhanced
+  "729040": [
     {
-      source: "borderlandsGotyEnhanced", tier: "minimum", edition: "Enhanced",
+      source: "borderlandsGotyEnhanced",
+      tier: "minimum",
+      edition: "Enhanced",
       os: [{ family: "Windows", version: "7", bits: 64, or_later: true }],
-      cpu: [{ model: "Intel Core i3-530", clock_ghz: 2.93 }, { model: "AMD Phenom 9950", clock_ghz: 2.6 }],
+      cpu: [
+        { model: "Intel Core i3-530", clock_ghz: 2.93 },
+        { model: "AMD Phenom 9950", clock_ghz: 2.6 },
+      ],
       gpu: [{ model: "NVIDIA GeForce GTX 660" }, { model: "AMD Radeon HD 6970" }],
       ram: { amount: 4, unit: "GB" },
       storage: { amount: 25, unit: "GB" },
     },
   ],
-  "637090": [ // BATTLETECH
+  "637090": [
     {
-      source: "battletech", tier: "minimum", edition: "Base game",
+      source: "battletech",
+      tier: "minimum",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10 Home", bits: 64 }],
       cpu: [{ model: "Intel Core i3-2105" }, { model: "AMD Phenom II X3 720" }],
       gpu: [{ model: "GeForce GTX 560 Ti" }, { model: "Radeon HD 5870" }],
@@ -225,7 +287,9 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 30, unit: "GB", medium: "HDD" },
     },
     {
-      source: "battletech", tier: "recommended", edition: "Base game",
+      source: "battletech",
+      tier: "recommended",
+      edition: "Base game",
       os: [{ family: "Windows", version: "10 Home", bits: 64 }],
       cpu: [{ model: "Intel Core i5-4460" }, { model: "AMD FX 4300" }],
       gpu: [{ model: "GeForce GTX 670" }, { model: "Radeon R9 285" }],

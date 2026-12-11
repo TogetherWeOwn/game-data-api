@@ -43,7 +43,6 @@ def main(key, url):
     alerts = named(cf, "queues", "queue_name", f"{site}-alerts", "queue_id")
     dlq = named(cf, "queues", "queue_name", f"{site}-altdlq", "queue_id")
     seed = os.environ.pop("TEST_SITE_SIGNING_SEED")
-    # Match the isolated credential derivation in test_site_deploy.
     admin = hmac.new(seed.encode(), f"game-data-api/test-site/v1/{key}/admin-token".encode(), hashlib.sha256).hexdigest()
 
     def query(sql, *args):
@@ -180,7 +179,6 @@ def main(key, url):
     check(not query("SELECT id FROM news_webhook_deliveries WHERE event_id IN ('7102','7103')"),
           "A backfill or removed item remained in delivery work")
 
-    # Restore a paid test key to verify recovery from a lost queue handoff and a real DLQ message.
     api("PATCH", f'/v1/admin/accounts/{pro["account"]["id"]}', admin, {"plan": "pro"})
     status(pro_id, 204)
     publish("7105")

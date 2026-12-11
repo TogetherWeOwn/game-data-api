@@ -3,14 +3,12 @@ description: Set up Node, restore the dependency cache and run the project's `ma
 runs:
   using: composite
   steps:
-    # The Worker, its tests and Wrangler run on Node 24 (package.json engines).
     - name: Setup Node
       uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: 24
         package-manager-cache: false
 
-    # Keyed by the files that pin dependencies, so any bump starts a fresh cache.
     - name: Restore dependency cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -18,7 +16,6 @@ runs:
           ~/.npm
         key: deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
-    # The one place a project says how its dependencies are installed.
     - name: Install dependencies
       shell: bash
       run: make deps

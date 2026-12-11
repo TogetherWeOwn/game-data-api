@@ -1,7 +1,6 @@
 import { IGDB_URL, igdbGameUrl } from "../catalog/attribution";
 import { FAVICON_ICO_PATH, FAVICON_SVG_PATH } from "./assets";
 
-/** Markup that is already escaped. Only `html` and `raw` make one. */
 export class SafeHtml {
   constructor(readonly value: string) {}
   toString(): string {
@@ -9,7 +8,13 @@ export class SafeHtml {
   }
 }
 
-const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
 
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ESCAPES[char]);
@@ -24,14 +29,12 @@ function render(part: Part): string {
   return escapeHtml(String(part));
 }
 
-/** Template tag: every interpolated value is escaped unless it is already SafeHtml. */
 export function html(strings: TemplateStringsArray, ...values: Part[]): SafeHtml {
   let out = strings[0];
   values.forEach((value, i) => (out += render(value) + strings[i + 1]));
   return new SafeHtml(out);
 }
 
-/** Trusted constant markup only (never request or database values). */
 export function raw(value: string): SafeHtml {
   return new SafeHtml(value);
 }
@@ -40,10 +43,6 @@ export const COMPANY = "TWO Gaming LLC";
 
 export const CONTACT_EMAIL = "api@togetherweown.com";
 
-/**
- * One policy for every page: no inline script or style, no framing.
- * Forms post only to this origin (Checkout is a redirect from our own POST).
- */
 const SITE_HEADERS: Record<string, string> = {
   "Content-Type": "text/html; charset=utf-8",
   "Content-Security-Policy":
@@ -57,20 +56,23 @@ const SITE_HEADERS: Record<string, string> = {
 const BEACON_SCRIPT = "https://static.cloudflareinsights.com/beacon.min.js";
 const BEACON_ORIGIN = "https://cloudflareinsights.com";
 
-/** The link preview of a page: its own URL, and the share image on the same origin. */
 export interface ShareCard {
   url: string;
   image: string;
 }
 
 export const SHARE_SITE_NAME = "Game Data API";
-export const SHARE_DESCRIPTION = "Official-store game prices and price history, Global popularity ranks and trend scores, and cross-store game ID mappings.";
+export const SHARE_DESCRIPTION =
+  "Official-store game prices and price history, Global popularity ranks and trend scores, and cross-store game ID mappings.";
 export const SHARE_IMAGE_ALT = "Game Data API: game prices, history, ranks and cross-store IDs";
 export const SHARE_IMAGE_SIZE = { width: 1200, height: 630 };
 
 /** Inverse of escapeHtml, for the title text and attribute values HTMLRewriter hands over exactly as the page wrote them. */
 function unescapeHtml(value: string): string {
-  return value.replace(/&(lt|gt|quot|#39|amp);/g, (_, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name] as string);
+  return value.replace(
+    /&(lt|gt|quot|#39|amp);/g,
+    (_, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name] as string,
+  );
 }
 
 function shareTags(card: ShareCard, title: string, description: string): SafeHtml {
@@ -92,28 +94,41 @@ function shareTags(card: ShareCard, title: string, description: string): SafeHtm
 `;
 }
 
-/** Adds response-specific metadata to site documents, including portal results and errors. */
-export function decoratePage(response: Response, requestId: string, token: string | undefined, publicStatus: boolean, canonical?: string, card?: ShareCard): Response {
-  if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) return response;
+export function decoratePage(
+  response: Response,
+  requestId: string,
+  token: string | undefined,
+  publicStatus: boolean,
+  canonical?: string,
+  card?: ShareCard,
+): Response {
+  if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html"))
+    return response;
   const beacon = token && /^[0-9a-f]{32}$/i.test(token);
   const error = response.status >= 400;
   if (!beacon && !error && !canonical && !card && !publicStatus) return response;
 
   const rewriter = new HTMLRewriter();
-  // The footer is the one place every page shares, so evaluators can reach /status from any of them
-  // while it answers. When it is closed the link is never added.
   if (publicStatus) {
     rewriter.on('footer.site-footer nav[aria-label="Company"]', {
-      element(nav) { nav.append('\n      <a href="/status">Status</a>', { html: true }); },
+      element(nav) {
+        nav.append('\n      <a href="/status">Status</a>', { html: true });
+      },
     });
   }
   if (canonical || card) {
-    // The card repeats the page's own title and description, so read them as they stream past
-    // and add everything at the end of the head, after the title and description meta.
     let title = "";
     let description = "";
-    rewriter.on("title", { text(chunk) { title += chunk.text; } });
-    rewriter.on('meta[name="description"]', { element(meta) { description = unescapeHtml(meta.getAttribute("content") ?? ""); } });
+    rewriter.on("title", {
+      text(chunk) {
+        title += chunk.text;
+      },
+    });
+    rewriter.on('meta[name="description"]', {
+      element(meta) {
+        description = unescapeHtml(meta.getAttribute("content") ?? "");
+      },
+    });
     rewriter.on("head", {
       element(head) {
         head.onEndTag((end) => {
@@ -133,14 +148,18 @@ export function decoratePage(response: Response, requestId: string, token: strin
     response.headers.set("Content-Security-Policy", policy);
     const snippet = html`<script type="module" fetchpriority="low" src="${BEACON_SCRIPT}" data-cf-beacon="${JSON.stringify({ token })}"></script>`;
     rewriter.on("body", {
-      element(body) { body.append(snippet.value, { html: true }); },
+      element(body) {
+        body.append(snippet.value, { html: true });
+      },
     });
   }
   if (error) {
     response.headers.set("Cache-Control", "no-store");
     const reference = html`<p>Request ID <code>${requestId}</code></p>${publicStatus && html`<p><a href="/status">Service status</a></p>`}`;
     rewriter.on("main", {
-      element(main) { main.append(reference.value, { html: true }); },
+      element(main) {
+        main.append(reference.value, { html: true });
+      },
     });
   }
   return rewriter.transform(response);
@@ -149,12 +168,9 @@ export function decoratePage(response: Response, requestId: string, token: strin
 export interface PageOptions {
   title: string;
   description?: string;
-  /** Path of the current page, for the nav. */
   path: string;
-  /** Extra script under /assets (same origin only). */
   script?: string;
   status?: number;
-  /** Pages with secrets or per-user state are never cached. */
   cache?: "public" | "no-store";
 }
 
@@ -165,8 +181,9 @@ const NAV: readonly [string, string][] = [
 ];
 
 export function page(options: PageOptions, body: SafeHtml): Response {
-  const nav = NAV.map(([href, label]) =>
-    html`<a href="${href}"${options.path === href ? raw(' aria-current="page"') : ""}>${label}</a>`,
+  const nav = NAV.map(
+    ([href, label]) =>
+      html`<a href="${href}"${options.path === href ? raw(' aria-current="page"') : ""}>${label}</a>`,
   );
   const document = html`<!doctype html>
 <html lang="en">
@@ -211,7 +228,6 @@ ${body}
   });
 }
 
-/** "View on IGDB.com" for a game, wherever a game is shown. Only well-formed IGDB game URLs. */
 export function igdbGameLink(gameUrl: unknown): SafeHtml {
   const url = igdbGameUrl(gameUrl);
   return url ? html`<a class="igdb-link" href="${url}">View on IGDB.com</a>` : raw("");

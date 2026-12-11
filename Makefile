@@ -1,10 +1,7 @@
-# Task names match every repo built from this blueprint (fmt, lint, typecheck, test, check,
-# check-changed, staged), so CI and AGENTS.md commands do not depend on the language.
 SHELL := bash
 .DEFAULT_GOAL := check
 TEST_ARGS ?=
 
-# deps is what CI's setup-ci-deps action runs; setup also wires the git hooks.
 .PHONY: deps setup fmt fmt-check lint typecheck test build check check-changed staged
 
 deps:
@@ -37,5 +34,4 @@ check: fmt-check lint typecheck test
 check-changed:
 	bash scripts/check-changed.sh
 
-# What the pre-commit hook runs: fast checks only.
 staged: fmt-check lint

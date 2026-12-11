@@ -10,12 +10,22 @@ beforeAll(migrate);
 afterEach(() => vi.restoreAllMocks());
 
 const meta = (primary: boolean | undefined, region = "ENAM") => ({
-  duration: 0, size_after: 0, rows_read: 0, rows_written: 0, last_row_id: 0, changed_db: false, changes: 0,
-  served_by_primary: primary, served_by_region: region, served_by_colo: "IAD",
+  duration: 0,
+  size_after: 0,
+  rows_read: 0,
+  rows_written: 0,
+  last_row_id: 0,
+  changed_db: false,
+  changes: 0,
+  served_by_primary: primary,
+  served_by_region: region,
+  served_by_colo: "IAD",
 });
 
-/** A reader whose statements return the given rows and serving metadata. */
-function fakeReader(servedBy: (boolean | undefined)[], rows: Record<string, unknown>[] = [{ id: "a", n: 1 }]) {
+function fakeReader(
+  servedBy: (boolean | undefined)[],
+  rows: Record<string, unknown>[] = [{ id: "a", n: 1 }],
+) {
   const batches: unknown[][] = [];
   let calls = 0;
   const statement = (): D1PreparedStatement => {
@@ -23,7 +33,9 @@ function fakeReader(servedBy: (boolean | undefined)[], rows: Record<string, unkn
       bind: () => self,
       all: async () => ({ success: true, results: rows, meta: meta(servedBy[calls++]) }),
       run: async () => ({ success: true, results: [], meta: meta(servedBy[calls++]) }),
-      first: async () => { throw new Error("first() must run as all() to carry meta"); },
+      first: async () => {
+        throw new Error("first() must run as all() to carry meta");
+      },
       raw: async () => rows.map((row) => Object.values(row)),
     };
     return self as unknown as D1PreparedStatement;
@@ -32,7 +44,11 @@ function fakeReader(servedBy: (boolean | undefined)[], rows: Record<string, unkn
     prepare: () => statement(),
     batch: async (statements) => {
       batches.push(statements);
-      return statements.map(() => ({ success: true, results: rows, meta: meta(servedBy[calls++]) })) as never;
+      return statements.map(() => ({
+        success: true,
+        results: rows,
+        meta: meta(servedBy[calls++]),
+      })) as never;
     },
   };
   return { reader, batches };
@@ -63,26 +79,50 @@ describe("D1 serve observer", () => {
     const statements = [db.prepare("SELECT 1").bind(1), db.prepare("SELECT 2")];
     const results = await db.batch(statements);
     expect(results).toHaveLength(2);
-    expect(summary()).toEqual({ reads: 4, replicaReads: 3, primary: false, region: "ENAM", colo: "IAD" });
-    // The underlying batch receives the real statements, not the observing wrappers.
+    expect(summary()).toEqual({
+      reads: 4,
+      replicaReads: 3,
+      primary: false,
+      region: "ENAM",
+      colo: "IAD",
+    });
     expect(batches).toHaveLength(1);
-    for (const statement of batches[0] as { target?: unknown }[]) expect(statement.target).toBeUndefined();
+    for (const statement of batches[0] as { target?: unknown }[])
+      expect(statement.target).toBeUndefined();
   });
 
   it("answers first() as D1 does: a row, a column, null, or an error for a missing column", async () => {
     const row = observeD1Serves(fakeReader([true]).reader);
     expect(await row.db.prepare("SELECT 1").first()).toEqual({ id: "a", n: 1 });
-    expect(await observeD1Serves(fakeReader([true]).reader).db.prepare("SELECT 1").first("n")).toBe(1);
-    expect(await observeD1Serves(fakeReader([true], []).reader).db.prepare("SELECT 1").first("n")).toBeNull();
-    await expect(observeD1Serves(fakeReader([true]).reader).db.prepare("SELECT 1").first("missing")).rejects.toThrow("No such column");
+    expect(
+      await observeD1Serves(fakeReader([true]).reader)
+        .db.prepare("SELECT 1")
+        .first("n"),
+    ).toBe(1);
+    expect(
+      await observeD1Serves(fakeReader([true], []).reader)
+        .db.prepare("SELECT 1")
+        .first("n"),
+    ).toBeNull();
+    await expect(
+      observeD1Serves(fakeReader([true]).reader)
+        .db.prepare("SELECT 1")
+        .first("missing"),
+    ).rejects.toThrow("No such column");
   });
 });
 
 describe("keyed read logging", () => {
   const request = async (path: string, key: string) =>
-    worker.fetch(new Request(`${BASE}${path}`, { headers: { Authorization: `Bearer ${key}` } }), env, createExecutionContext());
+    worker.fetch(
+      new Request(`${BASE}${path}`, { headers: { Authorization: `Bearer ${key}` } }),
+      env,
+      createExecutionContext(),
+    );
   const serveLogs = (log: { mock: { calls: unknown[][] } }): Record<string, unknown>[] =>
-    log.mock.calls.map(([line]) => line as Record<string, unknown>).filter((line) => line?.event === "d1_serve");
+    log.mock.calls
+      .map(([line]) => line as Record<string, unknown>)
+      .filter((line) => line?.event === "d1_serve");
 
   it("logs where D1 served a sampled replica read, without request identifiers", async () => {
     const { key } = await createAccount();
@@ -92,14 +132,27 @@ describe("keyed read logging", () => {
     const [line, ...rest] = serveLogs(log);
     expect(rest).toEqual([]);
     expect(line).toMatchObject({
-      event: "d1_serve", route: "/v1/prices/:store", status: 200, served_by_primary: true, replica_reads: 0,
+      event: "d1_serve",
+      route: "/v1/prices/:store",
+      status: 200,
+      served_by_primary: true,
+      replica_reads: 0,
     });
     expect(line.reads as number).toBeGreaterThan(0);
     expect(Number.isFinite(line.handler_ms)).toBe(true);
     expect(JSON.stringify(line)).not.toContain(key);
     expect(Object.keys(line).sort()).toEqual([
-      "build", "colo", "event", "handler_ms", "reads", "replica_reads", "route", "served_by_colo",
-      "served_by_primary", "served_by_region", "status",
+      "build",
+      "colo",
+      "event",
+      "handler_ms",
+      "reads",
+      "replica_reads",
+      "route",
+      "served_by_colo",
+      "served_by_primary",
+      "served_by_region",
+      "status",
     ]);
   });
 
@@ -119,17 +172,23 @@ describe("keyed read logging", () => {
     const count = async (sample: number) => {
       vi.spyOn(Math, "random").mockReturnValue(sample);
       const sqls: string[] = [];
-      const wrap = (db: D1Database | D1DatabaseSession): D1Database => new Proxy(db, {
-        get(target, prop, receiver) {
-          if (prop === "prepare") return (sql: string) => (sqls.push(sql), (target as D1Database).prepare(sql));
-          if (prop === "withSession") return (c: string) => wrap((target as D1Database).withSession(c as never));
-          if (prop === "batch") return (target as D1Database).batch.bind(target);
-          return Reflect.get(target, prop, receiver);
-        },
-      }) as D1Database;
+      const wrap = (db: D1Database | D1DatabaseSession): D1Database =>
+        new Proxy(db, {
+          get(target, prop, receiver) {
+            if (prop === "prepare")
+              return (sql: string) => (sqls.push(sql), (target as D1Database).prepare(sql));
+            if (prop === "withSession")
+              return (c: string) => wrap((target as D1Database).withSession(c));
+            if (prop === "batch") return (target as D1Database).batch.bind(target);
+            return Reflect.get(target, prop, receiver);
+          },
+        }) as D1Database;
       await worker.fetch(
-        new Request(`${BASE}/v1/prices/steam?region=us`, { headers: { Authorization: `Bearer ${key}` } }),
-        { ...env, DB: wrap(env.DB) }, createExecutionContext(),
+        new Request(`${BASE}/v1/prices/steam?region=us`, {
+          headers: { Authorization: `Bearer ${key}` },
+        }),
+        { ...env, DB: wrap(env.DB) },
+        createExecutionContext(),
       );
       return sqls;
     };

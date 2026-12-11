@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { contractChanges, hasContractNote, problems } from "./check-migration-safety.mjs";
+import {
+  contractChanges,
+  hasContractNote,
+  insertsSchemaVersion,
+  problems,
+  versionRows,
+} from "./check-migration-safety.mjs";
 
 test("expand-only migrations pass", () => {
   for (const sql of [
@@ -63,4 +69,28 @@ test("problems names each unsafe migration unless it carries a contract note", (
     problems(Object.keys(files), (file) => files[file]),
     ["migrations/2.sql: drops a column of t"],
   );
+});
+
+test("a new migration may not insert a schema_version row", () => {
+  for (const sql of [
+    "INSERT INTO schema_version (version) VALUES (52);",
+    'CREATE TABLE t (a TEXT);\ninsert or ignore into "schema_version" (version) VALUES (52);',
+  ]) {
+    assert.equal(insertsSchemaVersion(sql), true, sql);
+  }
+  for (const sql of [
+    "CREATE TABLE t (a TEXT);",
+    "-- INSERT INTO schema_version (version) VALUES (52);\nCREATE TABLE t (a TEXT);",
+    "INSERT INTO schema_versions (version) VALUES (52);",
+  ]) {
+    assert.equal(insertsSchemaVersion(sql), false, sql);
+  }
+  const files = {
+    "migrations/1.sql": "CREATE TABLE t (a TEXT);",
+    "migrations/2.sql":
+      "-- contract: no code reads t.c since release 5\nALTER TABLE t DROP COLUMN c;\nINSERT INTO schema_version (version) VALUES (2);",
+  };
+  const [only, ...rest] = versionRows(Object.keys(files), (file) => files[file]);
+  assert.match(only ?? "", /^migrations\/2\.sql: drop "INSERT INTO schema_version"/);
+  assert.deepEqual(rest, []);
 });

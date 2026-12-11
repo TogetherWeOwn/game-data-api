@@ -1,6 +1,3 @@
-// Writes src/site/share-assets.generated.ts: the link-preview image and favicon.ico bytes.
-// Run `npm run build:share-assets` after editing scripts/share-art.ts, then commit the result.
-// test/share-assets.test.ts renders the art again and fails if the committed pixels differ.
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
@@ -8,9 +5,14 @@ import { build } from "esbuild";
 
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL("./share-art.ts", import.meta.url))],
-  bundle: true, platform: "node", format: "esm", write: false,
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  write: false,
 });
-const art = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
+const art = await import(
+  `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
+);
 
 function chunk(type, data) {
   const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
@@ -21,11 +23,13 @@ function chunk(type, data) {
   return Buffer.concat([head, body, tail]);
 }
 
-/** 8-bit RGBA, filter type 0 on every row, so a decoder needs no unfiltering. */
 function encodePng({ width, height, rgba }) {
   const rows = Buffer.alloc((width * 4 + 1) * height);
   for (let y = 0; y < height; y++) {
-    Buffer.from(rgba.buffer, rgba.byteOffset + y * width * 4, width * 4).copy(rows, y * (width * 4 + 1) + 1);
+    Buffer.from(rgba.buffer, rgba.byteOffset + y * width * 4, width * 4).copy(
+      rows,
+      y * (width * 4 + 1) + 1,
+    );
   }
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
@@ -39,7 +43,6 @@ function encodePng({ width, height, rgba }) {
   ]);
 }
 
-/** An ICO file whose entries are PNG images. */
 function encodeIco(sizes) {
   const images = sizes.map((size) => encodePng(art.renderFavicon(size)));
   const header = Buffer.alloc(6);

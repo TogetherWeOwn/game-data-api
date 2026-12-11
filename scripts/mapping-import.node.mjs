@@ -15,13 +15,17 @@ const token = "local-mapping-test-only";
 const gameId = (id) => `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`;
 
 test("the published mapping importer matches Starter batches and retains its previous snapshot on failure", async (t) => {
-  const server = createTestHarness({ workers: [{
-    configPath: "wrangler.jsonc",
-    secrets: {
-      ADMIN_TOKEN_SHA256: createHash("sha256").update(token).digest("hex"),
-      IGDB_IMAGE_SIGNING_KEY: "ab".repeat(32),
-    },
-  }] });
+  const server = createTestHarness({
+    workers: [
+      {
+        configPath: "wrangler.jsonc",
+        secrets: {
+          ADMIN_TOKEN_SHA256: createHash("sha256").update(token).digest("hex"),
+          IGDB_IMAGE_SIGNING_KEY: "ab".repeat(32),
+        },
+      },
+    ],
+  });
   t.after(() => server.close());
   await server.listen();
   const worker = server.getWorker();
@@ -36,15 +40,23 @@ test("the published mapping importer matches Starter batches and retains its pre
     DB.prepare(`INSERT INTO game_external_ids (provider, external_id, game_id)
       VALUES ('gog', '8000', ?), ('gamesporium', 'game®', ?)`).bind(gameId(8001), gameId(8000)),
     DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source, merged_into)
-      VALUES (?, 'merged-game', 'Merged game', 'merged game', 'steam', ?)`).bind(gameId(9999), gameId(8000)),
-    DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', '9999', ?)").bind(gameId(9999)),
+      VALUES (?, 'merged-game', 'Merged game', 'merged game', 'steam', ?)`).bind(
+      gameId(9999),
+      gameId(8000),
+    ),
+    DB.prepare(
+      "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', '9999', ?)",
+    ).bind(gameId(9999)),
   ]);
 
   const counts = new Map();
   const count = (key) => counts.get(key) ?? 0;
   const request = (path, key, init) => {
     counts.set(key, count(key) + 1);
-    return server.fetch(path, { ...init, headers: { Authorization: `Bearer ${key}`, ...init?.headers } });
+    return server.fetch(path, {
+      ...init,
+      headers: { Authorization: `Bearer ${key}`, ...init?.headers },
+    });
   };
   async function createKey(plan) {
     const response = await request("/v1/admin/accounts", token, {
@@ -64,7 +76,6 @@ test("the published mapping importer matches Starter batches and retains its pre
   const preparing = await request(exportPath, pro);
   assert.equal(preparing.status, 202);
   await preparing.json();
-  // Wait for the real local queue consumer without spending requests on readiness probes.
   for (let attempt = 0; attempt < 100; attempt++) {
     if (await DATA.head("exports/v1/latest/mappings")) break;
     await setTimeout(100);
@@ -85,7 +96,9 @@ test("the published mapping importer matches Starter batches and retains its pre
   const response = await server.fetch("/docs/coverage");
   assert.equal(response.status, 200);
   const page = await response.text();
-  const encoded = page.match(/aria-labelledby="mapping-import-script" tabindex="0"><code>([\s\S]+?)<\/code>/)?.[1];
+  const encoded = page.match(
+    /aria-labelledby="mapping-import-script" tabindex="0"><code>([\s\S]+?)<\/code>/,
+  )?.[1];
   assert.ok(encoded, "The coverage page must contain the runnable importer");
   const entities = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
   const source = encoded.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => entities[entity]);
@@ -99,10 +112,13 @@ test("the published mapping importer matches Starter batches and retains its pre
   const metadata = join(dir, "mappings-link.json");
   const data = join(dir, "mappings.ndjson");
   const index = join(dir, "mappings.sqlite");
-  await Promise.all([writeFile(script, source), writeFile(metadata, JSON.stringify(manifest)), writeFile(data, file)]);
+  await Promise.all([
+    writeFile(script, source),
+    writeFile(metadata, JSON.stringify(manifest)),
+    writeFile(data, file),
+  ]);
   const runImport = () => exec(process.execPath, [script, metadata, data, index]);
 
-  // A full refresh drops rows that existed only in the previous snapshot.
   const old = new DatabaseSync(index);
   old.exec(`CREATE TABLE mappings (store TEXT NOT NULL, store_product_id TEXT NOT NULL, game_id TEXT NOT NULL,
     PRIMARY KEY (store, store_product_id)) STRICT, WITHOUT ROWID;
@@ -117,14 +133,21 @@ test("the published mapping importer matches Starter batches and retains its pre
   assert.ok(report.age_hours >= 0 && report.age_hours < 1);
 
   db = new DatabaseSync(index, { readOnly: true });
-  const lookup = db.prepare("SELECT game_id FROM mappings WHERE store = ? AND store_product_id = ?");
+  const lookup = db.prepare(
+    "SELECT game_id FROM mappings WHERE store = ? AND store_product_id = ?",
+  );
   const ids = [
-    ...Array.from({ length: 247 }, (_, i) => ({ provider: "steam", external_id: String(8000 + i) })),
+    ...Array.from({ length: 247 }, (_, i) => ({
+      provider: "steam",
+      external_id: String(8000 + i),
+    })),
     { provider: "gog", external_id: "8000" },
     { provider: "gamesporium", external_id: "game®" },
     { provider: "steam", external_id: "9000" },
   ];
-  const local = ids.map(({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null);
+  const local = ids.map(
+    ({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null,
+  );
   assert.equal(local[0], gameId(8000));
   assert.deepEqual(local.slice(-3), [gameId(8001), gameId(8000), null]);
 
@@ -139,10 +162,12 @@ test("the published mapping importer matches Starter batches and retains its pre
       });
       assert.equal(response.status, 200);
       const { items } = await response.json();
-      result.push(...items.map(({ mapping, error }) => {
-        if (!mapping) assert.equal(error, "game_not_found");
-        return mapping?.id ?? null;
-      }));
+      result.push(
+        ...items.map(({ mapping, error }) => {
+          if (!mapping) assert.equal(error, "game_not_found");
+          return mapping?.id ?? null;
+        }),
+      );
     }
     assert.deepEqual(result, expected);
     return count(starter) - before;
@@ -150,28 +175,54 @@ test("the published mapping importer matches Starter batches and retains its pre
   const small = await compare(ids.slice(0, 20), local.slice(0, 20));
   const full = await compare(ids, local);
   assert.deepEqual([small, full], [1, 3]);
-  assert.ok(page.includes(`<tr><th scope="row">20</th><td>${small}</td><td>${proRequests} for a fresh import</td></tr>`));
-  assert.ok(page.includes(`<tr><th scope="row">250</th><td>${full}</td><td>${proRequests} for a fresh import</td></tr>`));
+  assert.ok(
+    page.includes(
+      `<tr><th scope="row">20</th><td>${small}</td><td>${proRequests} for a fresh import</td></tr>`,
+    ),
+  );
+  assert.ok(
+    page.includes(
+      `<tr><th scope="row">250</th><td>${full}</td><td>${proRequests} for a fresh import</td></tr>`,
+    ),
+  );
   assert.equal(local.filter(Boolean).length, 249);
   assert.ok(page.includes(`${manifest.rows} mapped products`));
-  assert.ok(page.includes(`one request (${Math.round(100 * (full - proRequests) / full)}%)`));
+  assert.ok(page.includes(`one request (${Math.round((100 * (full - proRequests)) / full)}%)`));
 
-  // Batch resolves this merged identity. It is outside the matched 250-ID comparison.
   await compare([{ provider: "steam", external_id: "9999" }], [gameId(8000)]);
   assert.equal(lookup.get("steam", "9999"), undefined);
 
   async function checkRejectedImport(content, overrides, error) {
-    await Promise.all([writeFile(data, content), writeFile(metadata, JSON.stringify({ ...manifest, ...overrides }))]);
+    await Promise.all([
+      writeFile(data, content),
+      writeFile(metadata, JSON.stringify({ ...manifest, ...overrides })),
+    ]);
     await assert.rejects(runImport(), error);
-    assert.deepEqual(ids.map(({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null), local);
+    assert.deepEqual(
+      ids.map(({ provider, external_id }) => lookup.get(provider, external_id)?.game_id ?? null),
+      local,
+    );
   }
-  // Drop the final complete row so parsing alone cannot detect truncation.
   const truncated = file.subarray(0, file.lastIndexOf(10, file.length - 2) + 1);
   await checkRejectedImport(truncated, {}, /Mapping export is incomplete/);
   const duplicate = Buffer.concat([file, file.subarray(0, file.indexOf(10) + 1)]);
-  await checkRejectedImport(duplicate, { rows: 250, bytes: duplicate.length }, /UNIQUE constraint failed/);
-  const invalid = Buffer.concat([file, Buffer.from('{}\n')]);
-  await checkRejectedImport(invalid, { rows: 250, bytes: invalid.length }, /Invalid mapping row 250/);
-  await checkRejectedImport(file, { status: "preparing" }, /Expected the ready version 1 mapping export metadata/);
-  console.info(`Mapping proof: Starter ${small} request for 20 IDs and ${full} for 250. Pro ${proRequests} requests for 249 snapshot rows. Local lookups 0 requests.`);
+  await checkRejectedImport(
+    duplicate,
+    { rows: 250, bytes: duplicate.length },
+    /UNIQUE constraint failed/,
+  );
+  const invalid = Buffer.concat([file, Buffer.from("{}\n")]);
+  await checkRejectedImport(
+    invalid,
+    { rows: 250, bytes: invalid.length },
+    /Invalid mapping row 250/,
+  );
+  await checkRejectedImport(
+    file,
+    { status: "preparing" },
+    /Expected the ready version 1 mapping export metadata/,
+  );
+  console.info(
+    `Mapping proof: Starter ${small} request for 20 IDs and ${full} for 250. Pro ${proRequests} requests for 249 snapshot rows. Local lookups 0 requests.`,
+  );
 });

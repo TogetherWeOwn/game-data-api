@@ -39,20 +39,22 @@ function eshopRegion(region: Pick<Region, "code">): EshopRegion {
 
 function sweepPlan(region: Region, scope: SliceScope): PlanEntry[] {
   const eshop = eshopRegion(region);
-  return eshop.source === "algolia" ? algoliaRequests(eshop, seedSlices(eshop, scope)) : [solrRequest(eshop, scope, 0)];
+  return eshop.source === "algolia"
+    ? algoliaRequests(eshop, seedSlices(eshop, scope))
+    : [solrRequest(eshop, scope, 0)];
 }
 
-/** Which Solr scope and page an entry this module built asks for, or null for anything else. */
 function solrEntryPage(entry: PlanEntry): { scope: SliceScope; page: number } | null {
   const match = /^eshop:(all|deals):[a-z]{2}:p(\d+)$/.exec(entry.key);
   return match === null ? null : { scope: match[1] as SliceScope, page: Number(match[2]) };
 }
 
-/** The `filters` of each query an Algolia plan entry sends, in order. */
 function requestedFilters(entry: PlanEntry): string[] | undefined {
   try {
     const body = JSON.parse(entry.init?.body ?? "") as { requests?: { params?: string }[] };
-    return body.requests?.map((request) => new URLSearchParams(request.params ?? "").get("filters") ?? "");
+    return body.requests?.map(
+      (request) => new URLSearchParams(request.params ?? "").get("filters") ?? "",
+    );
   } catch {
     return undefined;
   }
@@ -62,10 +64,6 @@ function priced(offers: readonly { status: string }[]): number {
   return offers.filter((offer) => offer.status === "priced").length;
 }
 
-/**
- * Nintendo eShop: nintendo.com's Algolia store index for the Americas, Nintendo Europe's Solr
- * index for GB and DE. Both carry prices for the whole catalog, so the listing is the price source.
- */
 export const eshopAdapter = {
   store: "eshop",
   mode: "listing" as const,
@@ -84,9 +82,6 @@ export const eshopAdapter = {
     return `https://ec.nintendo.com/${eshop.country}/${eshop.lang}/titles/${productId}`;
   },
 
-  // Pipeline §2 asks for a daily listing sweep. The full catalog is cheap here (about 54 US
-  // requests), so it runs every 6 h: a title whose sale ended leaves the deals index, and only
-  // the full sweep reads its price again.
   sweepEveryMs: 6 * HOUR_MS,
   detailKeyPrefix: ESHOP_EXACT_CHECK_PREFIX,
   hotSweepEveryMs: 3 * HOUR_MS,
@@ -100,38 +95,47 @@ export const eshopAdapter = {
       const page = parseAlgoliaResults(body, eshop, Date.now(), requestedFilters(entry));
       const next = page.next.length > 0 ? algoliaRequests(eshop, page.next) : undefined;
       return {
-        offers: page.offers, rejected: page.rejected, next,
+        offers: page.offers,
+        rejected: page.rejected,
+        next,
         ...(page.offers.length === 0 && page.rejected.length === 0 && { confirmedEmpty: true }),
       };
     }
     const position = solrEntryPage(entry);
     const start = Number(new URL(entry.url).searchParams.get("start") ?? "0");
-    const page = parseSolrPage(body, eshop, position === null ? undefined : { start, rows: SOLR_PAGE_SIZE });
+    const page = parseSolrPage(
+      body,
+      eshop,
+      position === null ? undefined : { start, rows: SOLR_PAGE_SIZE },
+    );
     const next =
       position !== null && position.page === 0 && page.total !== undefined
         ? solrFollowPages(eshop, position.scope, page.total)
         : undefined;
     const deferred = position?.scope === "all" ? [...new Set(page.deferred)] : [];
     const [exact] = priceApiPlan(eshop, deferred.sort().slice(0, PRICE_API_MAX_BATCH));
-    const homeFollowup = exact === undefined ? undefined : {
-      entry: { ...exact, key: exactPriceKey(region.code) }, candidates: deferred.length,
-    };
-    // The runner reads a total with no entries as an empty page (a block signal). Only page 0 can
-    // owe docs it did not send, and a page 0 whose docs were all physical-only or deferred is a
-    // valid read with nothing to price; follow-up pages (which may legitimately run past a
-    // shrinking total) never report one.
+    const homeFollowup =
+      exact === undefined
+        ? undefined
+        : {
+            entry: { ...exact, key: exactPriceKey(region.code) },
+            candidates: deferred.length,
+          };
     const entries = page.offers.length + page.rejected.length;
-    const total = position?.page === 0 && (entries > 0 || page.rawDocs === 0) ? page.total : undefined;
-    const confirmedEmpty = entries === 0 && page.total !== undefined && (page.rawDocs > 0 || start >= page.total);
-    return { offers: page.offers, rejected: page.rejected, total, next, homeFollowup, ...(confirmedEmpty && { confirmedEmpty: true }) };
+    const total =
+      position?.page === 0 && (entries > 0 || page.rawDocs === 0) ? page.total : undefined;
+    const confirmedEmpty =
+      entries === 0 && page.total !== undefined && (page.rawDocs > 0 || start >= page.total);
+    return {
+      offers: page.offers,
+      rejected: page.rejected,
+      total,
+      next,
+      homeFollowup,
+      ...(confirmedEmpty && { confirmedEmpty: true }),
+    };
   },
 
-  /**
-   * Both routes, each on its sale listing: US deals (Algolia) and GB deals (Solr). Every page read
-   * must parse at 80% or better, and each region must show a discounted game. The US deals are
-   * spread over several requests by price, so they are read in turn until one holds a discounted
-   * game, instead of judging the store by its cheapest slices.
-   */
   async canary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
     const failures: string[] = [];
     let productsChecked = 0;
@@ -154,7 +158,6 @@ export const eshopAdapter = {
               ? parseAlgoliaResults(body, region, now, requestedFilters(entry))
               : parseSolrPage(body, region, { start: 0, rows: SOLR_PAGE_SIZE });
         } catch (error) {
-          // A short or broken probe is a failed canary, not a crashed one.
           if (!(error instanceof FetchFailure)) throw error;
           failures.push(`${code} deals ${error.signal}`);
           failed = true;
@@ -169,7 +172,9 @@ export const eshopAdapter = {
         }
         found = page.offers.some(
           (offer): offer is PricedOffer =>
-            offer.status === "priced" && offer.finalMinor < offer.initialMinor && offer.meta?.kind === "game",
+            offer.status === "priced" &&
+            offer.finalMinor < offer.initialMinor &&
+            offer.meta?.kind === "game",
         );
         if (found) {
           break;
@@ -185,14 +190,14 @@ export const eshopAdapter = {
 
 export function eshopPriceRelayKeys(region: string): string[] {
   return (["all", "deals"] as const).flatMap((scope) =>
-    Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`));
+    Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`),
+  );
 }
 
 export function isEshopPriceRelay(entry: PlanEntry, region: string): boolean {
   return (region === "gb" || region === "de") && entry.key === exactPriceKey(region);
 }
 
-/** Only signed exact-price tickets use this adapter view. The catalog listings stay direct. */
 export const eshopPriceRelayAdapter = {
   ...eshopAdapter,
   fetchStep: "home_proxy",
@@ -207,7 +212,9 @@ export const eshopPriceRelayAdapter = {
     const result = parsePriceApi(body, eshopRegion(region), fetchedAt, requested);
     const invalid = result.rejected.find(({ productId }) => productId === "*");
     if (invalid !== undefined) throw new FetchFailure(`broken_eshop_${invalid.reason}`, false);
-    const returned = new Set([...result.offers, ...result.rejected].map(({ productId }) => productId));
+    const returned = new Set(
+      [...result.offers, ...result.rejected].map(({ productId }) => productId),
+    );
     const omittedIds = requested.filter((id) => !returned.has(id));
     if (returned.size === 0) throw new FetchFailure("broken_eshop_no_requested_prices", false);
     console.log({

@@ -24,7 +24,6 @@ const candidates = [
   { id: "b", name: "Chaser", source: "igdb", released: null, platforms: [] },
 ];
 
-/** A Workers AI stand-in answering each call from `answer` and recording the inputs. */
 function fakeAi(
   answer: (input: {
     state: string;
@@ -142,7 +141,6 @@ describe("decision model answers", () => {
     });
     expect(readDecision(answer("g3", 0.99), candidates, "m")).toBeNull();
     expect(readDecision(answer("g01", 0.99), candidates, "m")).toBeNull();
-    // An answer of another shape is no decision: the row is asked again.
     expect(readDecision(answer("g1", 1.5), candidates, "m")).toBeNull();
     expect(readDecision({ answers: {} }, candidates, "m")).toBeNull();
   });
@@ -205,7 +203,6 @@ describe("the decision job", () => {
     );
     const { ai, calls } = fakeAi((input) => {
       const criteria = input.questions.game.criteria;
-      // Confident about Twin's 2015 record; unsure about Kao.
       const year = Object.entries(criteria).find(([, text]) => text.includes("2015"))?.[0];
       return year
         ? { answers: { game: { choice: year, probabilities: { [year]: 0.97 } } } }
@@ -229,13 +226,11 @@ describe("the decision job", () => {
     expect(await link("fortuna", "twin")).toBe(await game("2001"));
     expect(await link("fortuna", "kao")).toBeNull();
 
-    // A redelivered run finds nothing to decide.
     expect(await runMapDecisions(withAi(ai), t0 + 2)).toEqual({
       result: "nothing_due",
       decided: 0,
       applied: 0,
     });
-    // The next sweep keeps the applied link (still ambiguous by title) and the decision.
     await linkResellerProducts(
       env.DB,
       "fortuna",
@@ -270,7 +265,6 @@ describe("the decision job", () => {
 
   it("never writes a decision for a row that changed while the model was asked", async () => {
     await linkResellerProducts(env.DB, "fortuna", [{ productId: "twin", title: "Twin" }], t0);
-    // A newer sweep rewrites the row while the model is being asked about the old one.
     const run = runMapDecisions(
       withAi({
         run: async () => {
@@ -414,7 +408,6 @@ describe("the decision job", () => {
     const { ai, calls } = fakeAi(() => ({
       answers: { game: { choice: "g1", probabilities: { g1: 0.95 } } },
     }));
-    // A link another path made meanwhile stays: the decision only adds a missing one.
     await env.DB.prepare(
       "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('macgamestore', 'orchard', ?)",
     )
@@ -428,7 +421,6 @@ describe("the decision job", () => {
       game_id: orchards[0],
     });
     expect(await link("macgamestore", "orchard")).toBe(await game("2006"));
-    // The next sweep applies the decision.
     await linkStoreProducts(env.DB, "macgamestore", [offer], t0 + 2);
     expect(await link("macgamestore", "orchard")).toBe(orchards[0]);
   });
@@ -443,7 +435,6 @@ describe("the decision job", () => {
     const { results } = await env.DB.prepare("SELECT candidates FROM catalog_map_review").all<{
       candidates: string;
     }>();
-    // Same title, a third same-name game now in the catalog.
     const third = [...(JSON.parse(results[0].candidates) as string[]), await game("2003")].sort();
     await publishCatalogLinks(
       env.DB,

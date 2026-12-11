@@ -8,9 +8,10 @@ export const PRICE_ALERT_LIMITS = {
   internal: { subscriptions: 0, deliveriesPerDay: 0 },
 } satisfies Record<PlanId, { subscriptions: number; deliveriesPerDay: number }>;
 
-/** `accounts.plan` is constrained by D1. Read it in write statements rather than trusting cached auth. */
 export function alertLimitSql(field: "subscriptions" | "deliveriesPerDay"): string {
-  const clauses = Object.entries(PRICE_ALERT_LIMITS).map(([plan, limits]) => `WHEN '${plan}' THEN ${limits[field]}`);
+  const clauses = Object.entries(PRICE_ALERT_LIMITS).map(
+    ([plan, limits]) => `WHEN '${plan}' THEN ${limits[field]}`,
+  );
   return `CASE a.plan ${clauses.join(" ")} ELSE 0 END`;
 }
 

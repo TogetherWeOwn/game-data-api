@@ -1,5 +1,11 @@
 import { dumpGame, readDimension, readGameWindow } from "./dump-csv";
-import { dumpKey, listDumpFiles, pruneDumpFiles, stageDumpFile, type DumpFile } from "./dump-source";
+import {
+  dumpKey,
+  listDumpFiles,
+  pruneDumpFiles,
+  stageDumpFile,
+  type DumpFile,
+} from "./dump-source";
 import { hasIgdbCredentials, IgdbClient, type IgdbCredentials } from "./igdb";
 import { acquireCatalogLease, guardCatalogLease, releaseCatalogLease } from "./lease";
 import { importIgdbGames } from "./repository";
@@ -8,8 +14,12 @@ import { CatalogSourceError } from "./stores";
 export const IGDB_DUMP = "catalog.igdb-dump";
 const BATCH_SIZE = 200;
 const FILE_ERRORS = new Set([
-  "invalid_igdb_dump_manifest", "invalid_igdb_dump_download", "igdb_dump_version_changed",
-  "igdb_dump_file_missing", "invalid_igdb_dump_csv", "invalid_igdb_game",
+  "invalid_igdb_dump_manifest",
+  "invalid_igdb_dump_download",
+  "igdb_dump_version_changed",
+  "igdb_dump_file_missing",
+  "invalid_igdb_dump_csv",
+  "invalid_igdb_game",
 ]);
 
 interface DumpEnv extends IgdbCredentials {
@@ -48,21 +58,29 @@ function utcDay(now: number): string {
 }
 
 async function readState(db: D1Database): Promise<State> {
-  const json = await db.prepare("SELECT state FROM igdb_dump_refresh WHERE id = 1").first<string>("state");
+  const json = await db
+    .prepare("SELECT state FROM igdb_dump_refresh WHERE id = 1")
+    .first<string>("state");
   if (json === null) throw new CatalogSourceError("igdb_dump_state_missing");
   return JSON.parse(json) as State;
 }
 
 function writeState(db: D1Database, state: State): D1PreparedStatement {
-  return db.prepare("UPDATE igdb_dump_refresh SET state = ? WHERE id = 1").bind(JSON.stringify(state));
+  return db
+    .prepare("UPDATE igdb_dump_refresh SET state = ? WHERE id = 1")
+    .bind(JSON.stringify(state));
 }
 
-async function save(db: D1Database, owner: string, state: State, extra: D1PreparedStatement[] = []): Promise<void> {
+async function save(
+  db: D1Database,
+  owner: string,
+  state: State,
+  extra: D1PreparedStatement[] = [],
+): Promise<void> {
   await db.batch([guardCatalogLease(db, owner), writeState(db, state), ...extra]);
 }
 
 function invalidateApiHashes(db: D1Database, changed: number): D1PreparedStatement[] {
-  // Re-check API pages after the snapshot changed any metadata, even on partial imports.
   return changed ? [db.prepare("DELETE FROM catalog_page_hashes WHERE source = 'igdb'")] : [];
 }
 
@@ -76,7 +94,12 @@ export async function scheduleIgdbDump(env: DumpEnv, scheduledAt: number): Promi
   }
 }
 
-async function importWindow(env: DumpEnv, owner: string, state: State, progress: Progress): Promise<void> {
+async function importWindow(
+  env: DumpEnv,
+  owner: string,
+  state: State,
+  progress: Progress,
+): Promise<void> {
   const [genreFile, platformFile, gameFile] = progress.files;
   const [genres, platforms, window] = await Promise.all([
     readDimension(env.DATA, dumpKey(genreFile)),
@@ -96,16 +119,21 @@ async function importWindow(env: DumpEnv, owner: string, state: State, progress:
       throw new CatalogSourceError("invalid_igdb_dump_csv");
     }
     const last = index + batch.length === window.rows.length;
-    await importIgdbGames(env.DB, games, {
-      guard: guardCatalogLease(env.DB, owner),
-      recordChanges: (changed) => {
-        progress.offset = last ? window.next : startOffset + batch.at(-1)!.info.bytes;
-        progress.done = last && window.done;
-        progress.games += games.length;
-        progress.changed += changed;
-        return writeState(env.DB, state);
+    await importIgdbGames(
+      env.DB,
+      games,
+      {
+        guard: guardCatalogLease(env.DB, owner),
+        recordChanges: (changed) => {
+          progress.offset = last ? window.next : startOffset + batch.at(-1)!.info.bytes;
+          progress.done = last && window.done;
+          progress.games += games.length;
+          progress.changed += changed;
+          return writeState(env.DB, state);
+        },
       },
-    }, { observedAt, metadataOnly: true });
+      { observedAt, metadataOnly: true },
+    );
   }
   if (window.rows.length === 0) {
     progress.offset = window.next;
@@ -115,7 +143,12 @@ async function importWindow(env: DumpEnv, owner: string, state: State, progress:
 }
 
 async function advance(
-  env: DumpEnv, client: IgdbClient, owner: string, state: State, day: string, fetcher: typeof fetch,
+  env: DumpEnv,
+  client: IgdbClient,
+  owner: string,
+  state: State,
+  day: string,
+  fetcher: typeof fetch,
 ): Promise<boolean> {
   if (!state.active) {
     const files = await listDumpFiles(client);
@@ -129,7 +162,10 @@ async function advance(
       return false;
     }
     await save(env.DB, owner, {
-      ...state, day, status: "importing", active: { files, staged: 0, offset: 0, games: 0, changed: 0 },
+      ...state,
+      day,
+      status: "importing",
+      active: { files, staged: 0, offset: 0, games: 0, changed: 0 },
     });
     return true;
   }
@@ -150,7 +186,12 @@ async function advance(
   await pruneDumpFiles(env.DATA, progress.files);
   const { games, changed } = progress;
   const completed = { keys, games, changed, at: Date.now() };
-  await save(env.DB, owner, { day: state.day, status: "ready", completed }, invalidateApiHashes(env.DB, changed));
+  await save(
+    env.DB,
+    owner,
+    { day: state.day, status: "ready", completed },
+    invalidateApiHashes(env.DB, changed),
+  );
   console.log({ event: "igdb_dump_imported", games, changed });
   return false;
 }
@@ -174,8 +215,12 @@ export async function runIgdbDump(env: DumpEnv, fetcher: typeof fetch = fetch): 
         await save(env.DB, owner, { day, status: "no access yet", completed: state.completed });
         console.log({ event: "igdb_dump_probe", status: "no access yet", day, code: error.code });
       } else if (FILE_ERRORS.has(error.code)) {
-        await save(env.DB, owner, { day, status: "failed", error: error.code, completed: state.completed },
-          invalidateApiHashes(env.DB, state.active?.changed ?? 0));
+        await save(
+          env.DB,
+          owner,
+          { day, status: "failed", error: error.code, completed: state.completed },
+          invalidateApiHashes(env.DB, state.active?.changed ?? 0),
+        );
         console.warn({ event: "igdb_dump_failed", day, code: error.code });
       } else {
         throw error;
@@ -194,9 +239,13 @@ export async function igdbDumpHealth(env: DumpEnv) {
   return {
     status,
     last_probe_day: day ?? null,
-    ...(completed ? {
-      last_completed_at: new Date(completed.at).toISOString(), games: completed.games, changed: completed.changed,
-    } : {}),
+    ...(completed
+      ? {
+          last_completed_at: new Date(completed.at).toISOString(),
+          games: completed.games,
+          changed: completed.changed,
+        }
+      : {}),
     ...(error ? { error } : {}),
   };
 }

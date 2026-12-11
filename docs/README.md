@@ -2,20 +2,20 @@
 
 ## Using the API
 
-- [User guide: keys, prices, webhooks, catalog, images, ranks and exports](./README.md)
-- [TypeScript client](../../packages/client/README.md)
+- [User guide: keys, prices, webhooks, catalog, images, ranks and exports](./user/README.md)
+- [TypeScript client](../packages/client/README.md)
 
 ## Data references
 
-- [Official-store registry](../stores.md)
-- [Store availability and release dates](../availability.md)
-- [Official product relationships](../product-relationships.md)
-- [System requirements](../system-requirements.md)
-- [US subscription memberships](../subscriptions.md)
-- [Board age ratings](../board-ratings.md)
-- [Paid official update history](../news-paid-read.md)
-- [Official news webhooks](../news-webhooks.md)
-- [Official publisher news coverage](../publisher-news-coverage.md)
+- [Official-store registry](./stores.md)
+- [Store availability and release dates](./availability.md)
+- [Official product relationships](./product-relationships.md)
+- [System requirements](./system-requirements.md)
+- [US subscription memberships](./subscriptions.md)
+- [Board age ratings](./board-ratings.md)
+- [Paid official update history](./news-paid-read.md)
+- [Official news webhooks](./news-webhooks.md)
+- [Official publisher news coverage](./publisher-news-coverage.md)
 
 ---
 

@@ -5,8 +5,6 @@ const CACHE_NAME = "game-data-api-reads-v1";
 const TTL_MS = 60_000;
 const MAX_ENTRIES = 128;
 const MAX_BODY_LENGTH = 256 * 1024;
-// Cap the combined string lengths as well as entry count. Larger pages share the old
-// total budget of 128 × 64 Ki characters with smaller reads.
 const MAX_CACHE_LENGTH = 8 * 1024 * 1024;
 const MAX_KEY_LENGTH = 8 * 1024;
 const EXPIRY_HEADER = "X-GDA-Cache-Expires";
@@ -54,24 +52,23 @@ function remember(cache: IsolateCache, key: string, entry: Entry): void {
   }
 }
 
-/** First values only, matching searchParams.get. Pass a fixed order of names used by the route. */
 export function readParams(url: URL, names: readonly string[]): (string | null)[] {
   return names.map((name) => url.searchParams.get(name));
 }
 
-/** Called after gateway admission and any handler-level entitlement checks. Entries contain only
- * route JSON. The router adds request IDs, timing and quota headers afresh on every response.
- */
 export async function cachedRead(
   c: BaseContext & { principal?: Principal },
   parts: readonly unknown[],
   now: number,
   produce: () => Promise<CacheableRead | Response>,
 ): Promise<Response> {
-  const key = c.principal && JSON.stringify([c.url.origin, c.env.BUILD_COMMIT, c.principal.plan, ...parts]);
+  const key =
+    c.principal && JSON.stringify([c.url.origin, c.env.BUILD_COMMIT, c.principal.plan, ...parts]);
   if (!key || key.length > MAX_KEY_LENGTH) {
     const result = await produce();
-    return result instanceof Response ? result : clientResponse(JSON.stringify(result.body), "miss");
+    return result instanceof Response
+      ? result
+      : clientResponse(JSON.stringify(result.body), "miss");
   }
   let localCache = byDatabase.get(c.env.DB);
   if (!localCache) {
@@ -94,9 +91,7 @@ export async function cachedRead(
     }
     if (hit?.body) await hit.body.cancel();
     edge = { cache, request };
-  } catch {
-    // Serve from D1 when the Cache API is unavailable.
-  }
+  } catch {}
 
   const result = await produce();
   if (result instanceof Response) return result;
@@ -106,13 +101,20 @@ export async function cachedRead(
   if (seconds > 0 && body.length <= MAX_BODY_LENGTH) {
     remember(localCache, key, { body, until });
     if (edge) {
-      c.ctx.waitUntil(edge.cache.put(edge.request, new Response(body, {
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": `public, max-age=${seconds}`,
-          [EXPIRY_HEADER]: String(until),
-        },
-      })).catch(() => undefined));
+      c.ctx.waitUntil(
+        edge.cache
+          .put(
+            edge.request,
+            new Response(body, {
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": `public, max-age=${seconds}`,
+                [EXPIRY_HEADER]: String(until),
+              },
+            }),
+          )
+          .catch(() => undefined),
+      );
     }
   }
   return clientResponse(body, "miss");

@@ -6,17 +6,37 @@ import { CATALOG_REFRESH, runCatalogRefresh } from "./catalog/refresh";
 import { stagingPriceSample, type WorkerEnv } from "./env";
 import { buildExport, EXPORT_JOB } from "./exports/storage";
 import { GLOBAL_HOURLY, runHourly, type HourlyMessage } from "./global/hourly";
-import { GLOBAL_SAMPLE, GLOBAL_SLOT, planSlot, sampleChunk, type SampleMessage, type SlotMessage } from "./global/sampler";
+import {
+  GLOBAL_SAMPLE,
+  GLOBAL_SLOT,
+  planSlot,
+  sampleChunk,
+  type SampleMessage,
+  type SlotMessage,
+} from "./global/sampler";
 import { steamFetch, type Fetch } from "./global/steam";
 import { archiveDay } from "./prices/archive";
 import { adapterFor } from "./prices/engine";
 import { getStoreHealth, storeHealthQuery, type StoreHealth } from "./prices/health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamOpeningRetryDelay } from "./prices/heat";
 import {
-  canaryGateOpen, canaryStateQuery, defaultEntryFetcher, refreshListingEntry, runCanary,
-  type CanaryState, type EntryAuthorizer, type EntryFetcher, type ListingOutcome,
+  canaryGateOpen,
+  canaryStateQuery,
+  defaultEntryFetcher,
+  refreshListingEntry,
+  runCanary,
+  type CanaryState,
+  type EntryAuthorizer,
+  type EntryFetcher,
+  type ListingOutcome,
 } from "./prices/listing";
-import { collectRefreshDays, defaultFetcher, refreshBucket, type Fetcher, type RecordRefreshDay } from "./prices/refresh";
+import {
+  collectRefreshDays,
+  defaultFetcher,
+  refreshBucket,
+  type Fetcher,
+  type RecordRefreshDay,
+} from "./prices/refresh";
 import { dispatchListings, LISTING_DISPATCH } from "./prices/listing-dispatch";
 import { seedSteamTopList } from "./prices/seed";
 import { allowsStagingJob } from "./prices/staging";
@@ -40,13 +60,10 @@ import { refreshSubscriptions, SUBSCRIPTION_REFRESH } from "./subscriptions/refr
 export interface QueueDeps {
   fetcher: Fetcher;
   now: () => number;
-  /** Steam Web API reads for Global popularity. */
   steamFetch?: Fetch;
   igdbFetch?: typeof fetch;
   subscriptionFetch?: typeof fetch;
-  /** Listing, HOT and canary reads send plan entries (method, headers, body); defaults to a real fetch. */
   fetchEntry?: EntryFetcher;
-  /** Slug redirect reads (src/prices/slugs.ts); defaults to a real fetch. */
   fetchSlug?: SlugFetcher;
   psnDetailRead?: PsnDetailRead;
   recordDay?: RecordRefreshDay;
@@ -54,12 +71,15 @@ export interface QueueDeps {
 
 type QueueBatchDeps = QueueDeps & { authorizeFanaticalEntry: EntryAuthorizer };
 
-/** Logged outcome of a listing read: counters only, never plan entries (headers, bodies). */
 function counts({ next, details, ...rest }: ListingOutcome) {
   return { ...rest, next: next.length, details: details.length };
 }
 
-function countGogUsCalls(fetchEntry: EntryFetcher, purpose: "game" | "canary" | "hot", scheduledAt: number): EntryFetcher {
+function countGogUsCalls(
+  fetchEntry: EntryFetcher,
+  purpose: "game" | "canary" | "hot",
+  scheduledAt: number,
+): EntryFetcher {
   return (entry) => {
     console.log({ event: "gog_us_price_fetch", purpose, scheduledAt, key: entry.key });
     return fetchEntry(entry);
@@ -73,18 +93,21 @@ interface PsnDetailRead {
 }
 
 async function readPsnGuard(db: D1Database) {
-  const [canary, store] = await db.batch<CanaryState | StoreHealth>([canaryStateQuery(db, "psn"), storeHealthQuery(db, "psn")]);
+  const [canary, store] = await db.batch<CanaryState | StoreHealth>([
+    canaryStateQuery(db, "psn"),
+    storeHealthQuery(db, "psn"),
+  ]);
   return {
     gateOpen: (canary.results[0] as CanaryState | undefined)?.enabled_at != null,
     health: (store.results[0] as StoreHealth | undefined) ?? null,
   };
 }
 
-/**
- * One sweep page or detail read. A page queued while the gate was open (or redelivered) is
- * dropped if the gate has closed since: a late canary failure must stop the sweep it started.
- */
-async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: WorkerEnv, deps: QueueBatchDeps) {
+async function sweepEntry(
+  body: PriceListingMessage | PriceDetailMessage,
+  env: WorkerEnv,
+  deps: QueueBatchDeps,
+) {
   const adapter = directAdapter(body.store);
   const psn = deps.psnDetailRead;
   const fetchEntry = deps.fetchEntry ?? defaultEntryFetcher;
@@ -95,24 +118,46 @@ async function sweepEntry(body: PriceListingMessage | PriceDetailMessage, env: W
       recordDay: deps.recordDay,
       ...(body.store === "fanatical" && { authorizeEntry: deps.authorizeFanaticalEntry }),
     };
-    if (body.kind === "price.listing" && body.store === "gog" && body.region === "us" && body.entry.key.startsWith("gog:us:game:")) {
-      return counts(await refreshListingEntry(env, adapter, body,
-        countGogUsCalls(fetchEntry, "game", body.sweepAt), deps.now, options));
+    if (
+      body.kind === "price.listing" &&
+      body.store === "gog" &&
+      body.region === "us" &&
+      body.entry.key.startsWith("gog:us:game:")
+    ) {
+      return counts(
+        await refreshListingEntry(
+          env,
+          adapter,
+          body,
+          countGogUsCalls(fetchEntry, "game", body.sweepAt),
+          deps.now,
+          options,
+        ),
+      );
     }
     return counts(await refreshListingEntry(env, adapter, body, fetchEntry, deps.now, options));
   }
-  // Prepare one guard while the previous read is in flight. A failed
-  // predecessor may have just set back-off, so reload the guard in that case.
-  const [previousPassed, prepared] = await Promise.all([psn.previous ?? true, readPsnGuard(env.DB)]);
+  const [previousPassed, prepared] = await Promise.all([
+    psn.previous ?? true,
+    readPsnGuard(env.DB),
+  ]);
   const { gateOpen, health } = previousPassed ? prepared : await readPsnGuard(env.DB);
   if (!gateOpen) return { result: "skipped_canary_gate" };
-  return counts(await refreshListingEntry(env, adapter, body, (entry) => {
-    psn.started();
-    return fetchEntry(entry);
-  }, deps.now, { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay }));
+  return counts(
+    await refreshListingEntry(
+      env,
+      adapter,
+      body,
+      (entry) => {
+        psn.started();
+        return fetchEntry(entry);
+      },
+      deps.now,
+      { requireOpenGate: true, onReadComplete: psn.passed, health, recordDay: deps.recordDay },
+    ),
+  );
 }
 
-/** Queue work for stores the Worker reads itself; home-line stores go through their collector. */
 function directAdapter(store: string): StoreAdapter {
   const adapter = adapterFor(store);
   if (adapter === null || adapter.fetchStep !== "direct") {
@@ -130,45 +175,56 @@ const globalDeps = (deps: QueueDeps) => ({
 
 type Handler = (body: never, env: WorkerEnv, deps: QueueBatchDeps) => Promise<unknown>;
 
-/** A handler failure that should be retried after a specific delay instead of the default backoff. */
 class RetryAfter extends Error {
-  constructor(message: string, readonly delaySeconds: number) {
+  constructor(
+    message: string,
+    readonly delaySeconds: number,
+  ) {
     super(message);
   }
 }
 
-/**
- * Every REFRESH_QUEUE message is `{ kind, ... }`. Add a feature's jobs as one entry here.
- * Handlers must be idempotent: Queues delivers at least once.
- */
+/** Handlers must be idempotent: Queues delivers at least once. */
 const HANDLERS: Record<string, Handler> = {
   [CATALOG_REFRESH]: (_body, env) => runCatalogRefresh(env),
   [SUBSCRIPTION_REFRESH]: (body: Parameters<typeof refreshSubscriptions>[1], env, deps) =>
     refreshSubscriptions(env, body, deps.subscriptionFetch, deps.now),
   [IGDB_DUMP]: (_body, env) => runIgdbDump(env),
   [MAP_DECIDE]: (_body, env, deps) => runMapDecisions(env, deps.now()),
-  [EXPORT_JOB]: (body: { dataset?: unknown }, env, deps) => buildExport(env, body.dataset, deps.now()),
+  [EXPORT_JOB]: (body: { dataset?: unknown }, env, deps) =>
+    buildExport(env, body.dataset, deps.now()),
   "price.refresh": async (body: PriceRefreshMessage, env, deps) => {
     const adapter = adapterFor(body.store);
     if (adapter?.mode !== "batch") {
       throw new Error(`No batch adapter for store ${body.store}`);
     }
-    // A refresh queued before the store had a canary (or redelivered since) waits for the gate too.
     if (!(await canaryGateOpen(env.DB, adapter))) {
       return { result: "skipped_canary_gate" };
     }
-    if (body.store === "steam" && body.bucket === STEAM_OPENING_BUCKET && !isSteamOpeningRefresh(body)) {
-      // Can never succeed, so acknowledge it instead of retrying.
+    if (
+      body.store === "steam" &&
+      body.bucket === STEAM_OPENING_BUCKET &&
+      !isSteamOpeningRefresh(body)
+    ) {
       console.error({ event: "steam_sale_opening_invalid" });
       return { result: "invalid_opening" };
     }
-    const outcome = await refreshBucket(env, adapter, body, deps.fetcher, deps.now, { requireOpenGate: true, recordDay: deps.recordDay });
-    if (isSteamOpeningRefresh(body) && (outcome.result === "blocked" || outcome.result === "skipped_backoff")) {
-      // The block is already recorded. Try once more after the back-off if that can still confirm the
-      // opening price by the deadline; otherwise the recorded block is the opening's source failure.
+    const outcome = await refreshBucket(env, adapter, body, deps.fetcher, deps.now, {
+      requireOpenGate: true,
+      recordDay: deps.recordDay,
+    });
+    if (
+      isSteamOpeningRefresh(body) &&
+      (outcome.result === "blocked" || outcome.result === "skipped_backoff")
+    ) {
       const health = await getStoreHealth(env.DB, adapter.store);
-      const delaySeconds = steamOpeningRetryDelay(health?.blocked_until ?? null, deps.now(), Math.floor(Math.random() * 30_000));
-      if (delaySeconds !== null) throw new RetryAfter(`steam sale opening ${outcome.result}`, delaySeconds);
+      const delaySeconds = steamOpeningRetryDelay(
+        health?.blocked_until ?? null,
+        deps.now(),
+        Math.floor(Math.random() * 30_000),
+      );
+      if (delaySeconds !== null)
+        throw new RetryAfter(`steam sale opening ${outcome.result}`, delaySeconds);
     }
     return outcome;
   },
@@ -183,8 +239,14 @@ const HANDLERS: Record<string, Handler> = {
   },
   "price.listing": async (body: PriceListingMessage, env, deps) => sweepEntry(body, env, deps),
   "price.gog-hot": async (body: PriceGogHotMessage, env, deps) => ({
-    scheduledAt: body.scheduledAt, replacesSweep: body.replacesSweep,
-    ...await refreshGogHot(env, body, countGogUsCalls(deps.fetchEntry ?? defaultEntryFetcher, "hot", body.scheduledAt), deps.now),
+    scheduledAt: body.scheduledAt,
+    replacesSweep: body.replacesSweep,
+    ...(await refreshGogHot(
+      env,
+      body,
+      countGogUsCalls(deps.fetchEntry ?? defaultEntryFetcher, "hot", body.scheduledAt),
+      deps.now,
+    )),
   }),
   "price.detail": async (body: PriceDetailMessage, env, deps) => sweepEntry(body, env, deps),
   [LISTING_DISPATCH]: (_body, env, deps) => dispatchListings(env, deps.now()),
@@ -193,16 +255,30 @@ const HANDLERS: Record<string, Handler> = {
     const adapter = directAdapter(body.store);
     if (adapter.store !== "gog") return runCanary(env, adapter, body, fetchEntry, deps.now);
     return {
-      store: body.store, scheduledAt: body.scheduledAt,
-      ...await runCanary(env, adapter, body, countGogUsCalls(fetchEntry, "canary", body.scheduledAt), deps.now),
+      store: body.store,
+      scheduledAt: body.scheduledAt,
+      ...(await runCanary(
+        env,
+        adapter,
+        body,
+        countGogUsCalls(fetchEntry, "canary", body.scheduledAt),
+        deps.now,
+      )),
     };
   },
   "price.archive": async (body: PriceArchiveMessage, env) => archiveDay(env, body.store, body.day),
   "price.slugs": async (body: PriceSlugsMessage, env, deps) =>
-    readSlugRedirects(env, directAdapter(body.store), body, deps.fetchSlug ?? defaultSlugFetcher, deps.now),
+    readSlugRedirects(
+      env,
+      directAdapter(body.store),
+      body,
+      deps.fetchSlug ?? defaultSlugFetcher,
+      deps.now,
+    ),
   [GLOBAL_SLOT]: (body: SlotMessage, env, deps) => planSlot(env, body, deps.now()),
   [GLOBAL_SAMPLE]: (body: SampleMessage, env, deps) => sampleChunk(env, body, globalDeps(deps)),
-  [GLOBAL_HOURLY]: (body: Partial<HourlyMessage>, env, deps) => runHourly(env, globalDeps(deps), body),
+  [GLOBAL_HOURLY]: (body: Partial<HourlyMessage>, env, deps) =>
+    runHourly(env, globalDeps(deps), body),
 };
 
 const RETRY_DELAY_SECONDS = 120;
@@ -210,17 +286,22 @@ const MAX_PENDING_PSN_DETAILS = 6;
 const UNCHANGED_PRICE_LOG_RATE = 0.1;
 
 function isRoutineCompletion(kind: unknown, attempts: number, outcome: unknown): boolean {
-  // Keep retries, changed prices, rejections, and every blocked or broken read.
-  return attempts === 1
-    && (kind === "price.refresh" || kind === "price.listing" || kind === "price.detail")
-    && outcome !== null && typeof outcome === "object"
-    && "result" in outcome && outcome.result === "unchanged"
-    && "rejected" in outcome && outcome.rejected === 0;
+  return (
+    attempts === 1 &&
+    (kind === "price.refresh" || kind === "price.listing" || kind === "price.detail") &&
+    outcome !== null &&
+    typeof outcome === "object" &&
+    "result" in outcome &&
+    outcome.result === "unchanged" &&
+    "rejected" in outcome &&
+    outcome.rejected === 0
+  );
 }
 
 async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: QueueBatchDeps) {
   const kind = (message.body as { kind?: unknown } | null)?.kind;
-  const handler = typeof kind === "string" && Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
+  const handler =
+    typeof kind === "string" && Object.hasOwn(HANDLERS, kind) ? HANDLERS[kind] : undefined;
   if (handler === undefined) {
     console.error({ event: "queue_unknown_kind", kind: String(kind), id: message.id });
     message.ack();
@@ -233,12 +314,23 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
     return;
   }
   const body = message.body as PriceRefreshMessage;
-  const opening = kind === "price.refresh" && isSteamOpeningRefresh(body)
-    ? { steamSaleOpening: { scheduledAt: body.scheduledAt, region: body.region, productIds: body.productIds } }
-    : undefined;
+  const opening =
+    kind === "price.refresh" && isSteamOpeningRefresh(body)
+      ? {
+          steamSaleOpening: {
+            scheduledAt: body.scheduledAt,
+            region: body.region,
+            productIds: body.productIds,
+          },
+        }
+      : undefined;
   try {
     const outcome = await handler(message.body as never, env, deps);
-    if (opening || !isRoutineCompletion(kind, message.attempts, outcome) || Math.random() < UNCHANGED_PRICE_LOG_RATE) {
+    if (
+      opening ||
+      !isRoutineCompletion(kind, message.attempts, outcome) ||
+      Math.random() < UNCHANGED_PRICE_LOG_RATE
+    ) {
       console.log({ event: "queue_done", kind, attempts: message.attempts, outcome, ...opening });
     }
     message.ack();
@@ -250,11 +342,12 @@ async function handleMessage(message: Message<unknown>, env: WorkerEnv, deps: Qu
       error: error instanceof Error ? error.message : String(error),
       ...opening,
     });
-    // Jittered so an hourly burst that failed together does not retry together.
     message.retry({
-      delaySeconds: error instanceof RetryAfter
-        ? error.delaySeconds
-        : RETRY_DELAY_SECONDS * message.attempts + Math.floor(Math.random() * RETRY_DELAY_SECONDS),
+      delaySeconds:
+        error instanceof RetryAfter
+          ? error.delaySeconds
+          : RETRY_DELAY_SECONDS * message.attempts +
+            Math.floor(Math.random() * RETRY_DELAY_SECONDS),
     });
   }
 }
@@ -270,8 +363,6 @@ export async function handleQueue(
     recordDay: refreshDays.record,
     authorizeFanaticalEntry: fanaticalEntryAuthorizer(deps.now),
   };
-  // Keep the upstream reads sequential. For PSN detail runs, let the next read overlap the
-  // current read's R2 and D1 writes. Other jobs wait for those writes before they start.
   const pending = new Set<Promise<void>>();
   let previous: Promise<boolean> | undefined;
   for (const message of batch.messages) {
@@ -279,8 +370,10 @@ export async function handleQueue(
     if (body?.kind !== "price.detail" || body.store !== "psn") {
       await Promise.all(pending);
       previous = undefined;
-      if (!await handleAlertMessage(env, batch.queue, message, deps.now()) &&
-          !await handleNewsWebhookMessage(env, batch.queue, message, deps.now)) {
+      if (
+        !(await handleAlertMessage(env, batch.queue, message, deps.now())) &&
+        !(await handleNewsWebhookMessage(env, batch.queue, message, deps.now))
+      ) {
         await handleMessage(message, env, batchDeps);
       }
       continue;
@@ -296,7 +389,6 @@ export async function handleQueue(
       pending.delete(finished);
     });
     pending.add(finished);
-    // Keep an earlier read in the chain if this message fails before starting its read.
     previous = previous === undefined ? read.promise : previous.then(() => read.promise);
     await Promise.race([started.promise, finished]);
   }
@@ -304,7 +396,9 @@ export async function handleQueue(
   try {
     await refreshDays.flush();
   } catch (error) {
-    // Prices and checks have committed. Retrying them would replay the upstream calls for telemetry.
-    console.error({ event: "price_refresh_day_flush_failed", error: error instanceof Error ? error.message : String(error) });
+    console.error({
+      event: "price_refresh_day_flush_failed",
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }

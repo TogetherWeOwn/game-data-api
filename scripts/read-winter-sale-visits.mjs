@@ -19,8 +19,11 @@ const pageLoadsQuery = `query WinterSalePageLoads($account: String!, $host: Stri
 }`;
 
 const iso = (ms) => new Date(ms).toISOString();
-const validDay = (day) => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
-  Number.isFinite(Date.parse(day)) && iso(Date.parse(day)).slice(0, 10) === day;
+const validDay = (day) =>
+  typeof day === "string" &&
+  /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+  Number.isFinite(Date.parse(day)) &&
+  iso(Date.parse(day)).slice(0, 10) === day;
 const validCount = (count) => Number.isSafeInteger(count) && count >= 0;
 
 class ReadError extends Error {}
@@ -30,7 +33,10 @@ async function readJson(request, url, token, body) {
   try {
     response = await request(url, {
       method: body ? "POST" : "GET",
-      headers: { Authorization: `Bearer ${token}`, ...(body && { "Content-Type": "application/json" }) },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body && { "Content-Type": "application/json" }),
+      },
       body: body && JSON.stringify(body),
       redirect: "error",
       signal: AbortSignal.timeout(20_000),
@@ -51,17 +57,28 @@ const unavailable = (error) => ({ status: "unavailable", count: null, reason: er
 async function pageLoads(request, account, token, from, to) {
   try {
     const data = await readJson(request, ANALYTICS_URL, token, {
-      query: pageLoadsQuery, variables: { account, host: HOST, path: PATH, from, to },
+      query: pageLoadsQuery,
+      variables: { account, host: HOST, path: PATH, from, to },
     });
-    if (data?.errors?.length || data?.success === false) throw new ReadError("GraphQL query failed");
+    if (data?.errors?.length || data?.success === false)
+      throw new ReadError("GraphQL query failed");
     const accounts = data?.data?.viewer?.accounts;
     const rows = accounts?.[0]?.rumPageloadEventsAdaptiveGroups;
-    if (!Array.isArray(accounts) || accounts.length !== 1 || !Array.isArray(rows) || rows.length > 1) {
+    if (
+      !Array.isArray(accounts) ||
+      accounts.length !== 1 ||
+      !Array.isArray(rows) ||
+      rows.length > 1
+    ) {
       throw new ReadError("unexpected Web Analytics result");
     }
     if (rows.length === 0) return { status: "no_observations", count: null };
     const row = rows[0];
-    if (row?.dimensions?.requestHost !== HOST || row.dimensions.requestPath !== PATH || !validCount(row.count)) {
+    if (
+      row?.dimensions?.requestHost !== HOST ||
+      row.dimensions.requestPath !== PATH ||
+      !validCount(row.count)
+    ) {
       throw new ReadError("unexpected Web Analytics row");
     }
     return { status: "reported", count: row.count };
@@ -75,8 +92,14 @@ async function signupAttempts(request, token) {
   try {
     const funnel = await readJson(request, FUNNEL_URL, token);
     const cohort = funnel?.saleSignupCohort;
-    if (funnel?.cohort !== "signup link creation day (UTC)" || !validCount(funnel.windowDays) || funnel.windowDays < 1 ||
-        cohort?.source !== SOURCE || !Array.isArray(cohort.data)) throw new ReadError("unexpected signup cohort");
+    if (
+      funnel?.cohort !== "signup link creation day (UTC)" ||
+      !validCount(funnel.windowDays) ||
+      funnel.windowDays < 1 ||
+      cohort?.source !== SOURCE ||
+      !Array.isArray(cohort.data)
+    )
+      throw new ReadError("unexpected signup cohort");
     const byDay = new Map();
     for (const row of cohort.data) {
       if (!validDay(row?.day) || !validCount(row.signupAttempts) || byDay.has(row.day)) {
@@ -94,9 +117,9 @@ async function signupAttempts(request, token) {
 function attemptsForDay(day, today, cohort) {
   if (day < TAGGING_ROLLOUT_DAY) return { status: "before_tracking", count: null };
   if (cohort.error) return cohort.error;
-  if ((today - Date.parse(day)) / DAY_MS >= cohort.windowDays) return { status: "outside_retention", count: null };
+  if ((today - Date.parse(day)) / DAY_MS >= cohort.windowDays)
+    return { status: "outside_retention", count: null };
   const status = day === TAGGING_ROLLOUT_DAY ? "partial_tracking" : "reported";
-  // The funnel omits days without accepted tagged attempts.
   return { status, count: cohort.byDay.get(day) ?? 0 };
 }
 
@@ -107,25 +130,39 @@ function attemptsForOpening(from, to, cohort) {
     if (opening.status === "reported" && validCount(opening.signupAttempts)) {
       return { status: "reported", count: opening.signupAttempts };
     }
-    if (opening.status === "pending" && opening.signupAttempts === null) return { status: "pending", count: null };
+    if (opening.status === "pending" && opening.signupAttempts === null)
+      return { status: "pending", count: null };
   }
   return unavailable(new ReadError("opening-hour signup coverage unavailable"));
 }
 
 function conversion(pageLoads, acceptedSignups) {
   return {
-    pageLoads, acceptedSignups,
-    attemptsPer100PageLoads: pageLoads.count > 0 && acceptedSignups.status === "reported"
-      ? 100 * acceptedSignups.count / pageLoads.count : null,
+    pageLoads,
+    acceptedSignups,
+    attemptsPer100PageLoads:
+      pageLoads.count > 0 && acceptedSignups.status === "reported"
+        ? (100 * acceptedSignups.count) / pageLoads.count
+        : null,
   };
 }
 
 export async function readWinterSaleVisits(days, env, { now = Date.now(), request = fetch } = {}) {
   const today = Math.floor(now / DAY_MS) * DAY_MS;
-  if (!days.length || new Set(days).size !== days.length || days.some((day) => !validDay(day) || Date.parse(day) >= today)) {
-    throw new ReadError("Usage: node scripts/read-winter-sale-visits.mjs YYYY-MM-DD [YYYY-MM-DD ...] (distinct completed UTC days)");
+  if (
+    !days.length ||
+    new Set(days).size !== days.length ||
+    days.some((day) => !validDay(day) || Date.parse(day) >= today)
+  ) {
+    throw new ReadError(
+      "Usage: node scripts/read-winter-sale-visits.mjs YYYY-MM-DD [YYYY-MM-DD ...] (distinct completed UTC days)",
+    );
   }
-  const { CF_ACCOUNT_ID: account, CF_ANALYTICS_TOKEN: analyticsToken, GDA_ADMIN_TOKEN: adminToken } = env;
+  const {
+    CF_ACCOUNT_ID: account,
+    CF_ANALYTICS_TOKEN: analyticsToken,
+    GDA_ADMIN_TOKEN: adminToken,
+  } = env;
   if (!/^[a-f0-9]{32}$/.test(account ?? "") || !analyticsToken || !adminToken) {
     throw new ReadError("Set CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN and GDA_ADMIN_TOKEN");
   }
@@ -141,12 +178,21 @@ export async function readWinterSaleVisits(days, env, { now = Date.now(), reques
     results.push({ day, ...conversion(measured, acceptedSignups) });
     if (day === SALE_OPEN.slice(0, 10)) {
       const openingLoads = await pageLoads(request, account, analyticsToken, SALE_OPEN, to);
-      openingHours = { from: SALE_OPEN, to, ...conversion(openingLoads, attemptsForOpening(SALE_OPEN, to, cohort)) };
+      openingHours = {
+        from: SALE_OPEN,
+        to,
+        ...conversion(openingLoads, attemptsForOpening(SALE_OPEN, to, cohort)),
+      };
     }
   }
   return {
-    capturedAt: iso(now), host: HOST, path: PATH, signupSource: SOURCE,
-    signupSourceStatus: cohort.error ?? { status: "available" }, days: results, openingHours,
+    capturedAt: iso(now),
+    host: HOST,
+    path: PATH,
+    signupSource: SOURCE,
+    signupSourceStatus: cohort.error ?? { status: "available" },
+    days: results,
+    openingHours,
   };
 }
 
@@ -154,11 +200,17 @@ if (import.meta.main) {
   try {
     const report = await readWinterSaleVisits(process.argv.slice(2), process.env);
     console.log(JSON.stringify(report, null, 2));
-    if (report.signupSourceStatus.status === "unavailable" || report.openingHours?.pageLoads.status === "unavailable" ||
-        report.openingHours?.acceptedSignups.status === "unavailable" ||
-        report.days.some((row) => row.pageLoads.status === "unavailable")) process.exitCode = 1;
+    if (
+      report.signupSourceStatus.status === "unavailable" ||
+      report.openingHours?.pageLoads.status === "unavailable" ||
+      report.openingHours?.acceptedSignups.status === "unavailable" ||
+      report.days.some((row) => row.pageLoads.status === "unavailable")
+    )
+      process.exitCode = 1;
   } catch (error) {
-    console.error(error instanceof ReadError ? error.message : "Unable to read Winter Sale measurements");
+    console.error(
+      error instanceof ReadError ? error.message : "Unable to read Winter Sale measurements",
+    );
     process.exitCode = 1;
   }
 }

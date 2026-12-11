@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# CI only: check that a deployed Worker serves this commit, then smoke-test its gateway.
-#
-# Usage: scripts/ci-verify.sh [health] <base URL without trailing slash>
-# `health` stops after the /v1/health check (commit, version, D1) for a rollback, which serves an
-# older commit: GITHUB_SHA is the commit that must be live and EXPECTED_VERSION its package version.
 set -euo pipefail
 
 mode=full
@@ -96,7 +91,6 @@ for agent in "my-game-app/1.0" "python-requests/2.32.3" "node" "curl/8.5.0"; do
     echo "::error::User-Agent $agent got HTTP $status from $base_url/v1/health"; exit 1
   fi
 done
-# Informational only: workers.dev refuses the default urllib User-Agent, which the docs explain.
 status="$(curl --silent --max-time 10 --user-agent "Python-urllib/3.12" --output /dev/null --write-out '%{http_code}' -- "$base_url/v1/health")" || status=000
 echo "User-Agent Python-urllib/3.12 (default urllib, informational): HTTP $status"
 status="$(get /v1/account)"

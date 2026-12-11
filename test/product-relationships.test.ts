@@ -1,6 +1,10 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, it } from "vitest";
-import { importIgdbGames, importStoreGames, resolveExternalGameId } from "../src/catalog/repository";
+import {
+  importIgdbGames,
+  importStoreGames,
+  resolveExternalGameId,
+} from "../src/catalog/repository";
 import { call, createAccount, migrate } from "./helpers";
 
 const steamBase = "1091500";
@@ -9,8 +13,12 @@ const igdbGame = {
   external_id: "44333",
   name: "Fixture catalog name",
   metadata: {
-    first_release_date: 1577836800, genres: ["Fixture genre"], platforms: ["Fixture platform"],
-    cover_image_id: "co1wyy", screenshot_image_ids: ["sc2a"], igdb_game_url: "https://www.igdb.com/games/fixture",
+    first_release_date: 1577836800,
+    genres: ["Fixture genre"],
+    platforms: ["Fixture platform"],
+    cover_image_id: "co1wyy",
+    screenshot_image_ids: ["sc2a"],
+    igdb_game_url: "https://www.igdb.com/games/fixture",
   },
   external_ids: [
     { provider: "steam" as const, external_id: steamBase },
@@ -27,11 +35,19 @@ const xboxAddon = xbox("9NMJD11KCRL0", "dlc");
 const xboxEdition = xbox("9P9G5WX8C0VH", "edition");
 const xboxBundle = xbox("9PPKBQ18XR47", "bundle");
 const steamEdge = (relation: string, subject: typeof steamAddon, object: typeof steamAddon) => ({
-  ...checked, store: "steam", relation, subject, object,
+  ...checked,
+  store: "steam",
+  relation,
+  subject,
+  object,
   source_url: `https://store.steampowered.com/${subject.namespace}/${subject.id}/`,
 });
 const xboxEdge = (relation: string, subject: typeof xboxAddon, object: typeof xboxAddon) => ({
-  ...checked, store: "xbox", relation, subject, object,
+  ...checked,
+  store: "xbox",
+  relation,
+  subject,
+  object,
   source_url: `https://www.xbox.com/en-US/games/store/_/${subject.id}`,
 });
 const expectedSteam = [
@@ -71,8 +87,12 @@ it("returns the attributed Steam and Xbox edges via current and old catalog IDs"
   await env.DB.prepare(`
     INSERT INTO games (id, slug, display_name, search_name, display_source, merged_into)
     VALUES (?1, ?1, 'Earlier fixture', 'earlier fixture', 'steam', ?2)
-  `).bind(earlier, old).run();
-  const merged = { data: { game_id: canonical, relationships: [...expectedSteam, ...expectedXbox] } };
+  `)
+    .bind(earlier, old)
+    .run();
+  const merged = {
+    data: { game_id: canonical, relationships: [...expectedSteam, ...expectedXbox] },
+  };
   for (const id of [canonical, old.toUpperCase(), earlier]) {
     const response = await call(`${path(id)}?view=display`, { key: starter });
     expect(response.status).toBe(200);
@@ -83,7 +103,6 @@ it("returns the attributed Steam and Xbox edges via current and old catalog IDs"
     expect(await (await call(path(old), { key })).json()).toEqual(merged);
   }
 
-  // A mapping correction restores the old Steam identity and leaves both sets of facts attached to their store IDs.
   await importIgdbGames(env.DB, [{ ...igdbGame, external_ids: igdbGame.external_ids.slice(1) }]);
   expect(await (await call(path(old), { key: starter })).json()).toEqual({
     data: { game_id: old, relationships: expectedSteam },
@@ -96,10 +115,13 @@ it("returns the attributed Steam and Xbox edges via current and old catalog IDs"
 it("withholds competing parents while retaining independently attested bundle membership", async () => {
   const base = "900000001";
   const other = "900000002";
-  await importIgdbGames(env.DB, [{
-    ...igdbGame, external_id: "44334",
-    external_ids: [base, other].map((external_id) => ({ provider: "steam", external_id })),
-  }]);
+  await importIgdbGames(env.DB, [
+    {
+      ...igdbGame,
+      external_id: "44334",
+      external_ids: [base, other].map((external_id) => ({ provider: "steam", external_id })),
+    },
+  ]);
   const id = (await resolveExternalGameId(env.DB, "steam", base))!;
   await env.DB.prepare(`
     INSERT INTO product_relationships VALUES
@@ -109,18 +131,28 @@ it("withholds competing parents while retaining independently attested bundle me
       ('steam', 'bundle', '900001', 'edition', 'edition_of', ?2, 'base_game', '2026-12-04'),
       ('steam', 'bundle', '900001', 'edition', 'contains', ?1, 'base_game', '2026-12-04'),
       ('steam', 'bundle', '900001', 'edition', 'contains', ?2, 'base_game', '2026-12-04')
-  `).bind(base, other).run();
+  `)
+    .bind(base, other)
+    .run();
   const subject = steam("bundle", "900001", "edition");
   expect(await (await call(path(id), { key: starter })).json()).toEqual({
-    data: { game_id: id, relationships: [base, other].map((product) =>
-      steamEdge("contains", subject, steam("app", product, "base_game"))) },
+    data: {
+      game_id: id,
+      relationships: [base, other].map((product) =>
+        steamEdge("contains", subject, steam("app", product, "base_game")),
+      ),
+    },
   });
 });
 
 it("requires a paid entitlement and treats a mapped edition as distinct from the base product", async () => {
-  await importIgdbGames(env.DB, [{ ...igdbGame, external_id: "44335",
-    external_ids: [{ provider: "xbox", external_id: "9P9G5WX8C0VH" }],
-  }]);
+  await importIgdbGames(env.DB, [
+    {
+      ...igdbGame,
+      external_id: "44335",
+      external_ids: [{ provider: "xbox", external_id: "9P9G5WX8C0VH" }],
+    },
+  ]);
   const id = (await resolveExternalGameId(env.DB, "xbox", "9P9G5WX8C0VH"))!;
   const { key } = await createAccount({ plan: "free" });
   expect((await call(path(id))).status).toBe(401);
@@ -139,5 +171,7 @@ it("preserves Free plan lookup for a game with the slug relationships", async ()
   const { key } = await createAccount({ plan: "free" });
   const response = await call("/v1/games/slug/relationships", { key });
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ data: { id, slug: "relationships", external_ids: { steam: [external_id] } } });
+  expect(await response.json()).toEqual({
+    data: { id, slug: "relationships", external_ids: { steam: [external_id] } },
+  });
 });

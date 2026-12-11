@@ -1,7 +1,6 @@
 import { cyberpunkMacProfiles, cyberpunkMacSource } from "./cyberpunk-macos";
 import type { PublisherProfile, PublisherSource } from "./model";
 
-// Each document can be withdrawn independently by setting enabled to false.
 export const publisherSources = {
   apexLegends: {
     publisher: "Electronic Arts",
@@ -98,7 +97,6 @@ export const publisherSources = {
 
 type PilotProfile = PublisherProfile<keyof typeof publisherSources>;
 
-// Advanced tier facts were checked together for each title in the Windows evidence pack.
 const cyberpunkWindowsTierScope = {
   source: "cyberpunk",
   checked_at: "2026-12-05T04:13:16Z",
@@ -107,25 +105,32 @@ const cyberpunkWindowsTierScope = {
   os: [{ family: "Windows", version: "10", bits: 64 }],
 } as const;
 
-// Steam app IDs select the tracked base games. The values come from the publishers above.
 export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
-  "400": [], // Portal
-  "440": [], // Team Fortress 2
-  "570": [], // Dota 2
-  "620": [], // Portal 2
-  "730": [], // Counter-Strike 2
-  "8930": [ // Sid Meier's Civilization V
+  "400": [],
+  "440": [],
+  "570": [],
+  "620": [],
+  "730": [],
+  "8930": [
     {
-      source: "civilizationLinux", tier: "minimum",
-      os: [{ family: "Linux", distribution: "SteamOS" }, { family: "Linux", distribution: "Ubuntu", version: "18.04", or_later: true }],
-      cpu: [{ model: "AMD A10", clock_ghz: 2.4 }, { model: "Intel Core i3", clock_ghz: 2.4 }],
+      source: "civilizationLinux",
+      tier: "minimum",
+      os: [
+        { family: "Linux", distribution: "SteamOS" },
+        { family: "Linux", distribution: "Ubuntu", version: "18.04", or_later: true },
+      ],
+      cpu: [
+        { model: "AMD A10", clock_ghz: 2.4 },
+        { model: "Intel Core i3", clock_ghz: 2.4 },
+      ],
       gpu: [{ model: "NVIDIA GeForce 640M" }],
       gpu_vram: { amount: 1, unit: "GB" },
       ram: { amount: 4, unit: "GB" },
       storage: { amount: 10, unit: "GB" },
     },
     {
-      source: "civilizationMac", tier: "minimum",
+      source: "civilizationMac",
+      tier: "minimum",
       os: [{ family: "macOS", version: "10.11", or_later: true }],
       cpu: [{ model: "Intel Core 2 Duo", cores: 2, clock_ghz: 2.2 }],
       gpu: [{ model: "NVIDIA GeForce 8800" }],
@@ -134,9 +139,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 10, unit: "GB" },
     },
   ],
-  "105600": [ // Terraria, GOG base game
+  "105600": [
     {
-      source: "terraria", tier: "minimum",
+      source: "terraria",
+      tier: "minimum",
       os: [
         { family: "Windows", version: "7" },
         { family: "Windows", version: "8" },
@@ -148,7 +154,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 1, unit: "GB" },
     },
     {
-      source: "terraria", tier: "recommended",
+      source: "terraria",
+      tier: "recommended",
       os: [
         { family: "Windows", version: "7" },
         { family: "Windows", version: "8" },
@@ -160,7 +167,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 1, unit: "GB" },
     },
     {
-      source: "terraria", tier: "minimum",
+      source: "terraria",
+      tier: "minimum",
       os: [
         { family: "Linux", version: "16.04", distribution: "Ubuntu" },
         { family: "Linux", version: "18.04", distribution: "Ubuntu", or_later: true },
@@ -171,7 +179,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 200, unit: "MB" },
     },
     {
-      source: "terraria", tier: "recommended",
+      source: "terraria",
+      tier: "recommended",
       os: [
         { family: "Linux", version: "16.04", distribution: "Ubuntu" },
         { family: "Linux", version: "18.04", distribution: "Ubuntu", or_later: true },
@@ -182,7 +191,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 200, unit: "MB" },
     },
     {
-      source: "terraria", tier: "minimum",
+      source: "terraria",
+      tier: "minimum",
       os: [{ family: "macOS", version: "10.11", or_later: true }],
       cpu: [{ clock_ghz: 2 }],
       gpu_vram: { amount: 128, unit: "MB" },
@@ -190,7 +200,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 200, unit: "MB" },
     },
     {
-      source: "terraria", tier: "recommended",
+      source: "terraria",
+      tier: "recommended",
       os: [{ family: "macOS", version: "10.11", or_later: true }],
       cpu: [{ clock_ghz: 3, cores: 2 }],
       gpu_vram: { amount: 256, unit: "MB" },
@@ -198,10 +209,11 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 200, unit: "MB" },
     },
   ],
-  "252490": [], // Rust
-  "367520": [ // Hollow Knight, GOG base game
+  "252490": [],
+  "367520": [
     {
-      source: "hollowKnight", tier: "minimum",
+      source: "hollowKnight",
+      tier: "minimum",
       os: [
         { family: "Windows", version: "7" },
         { family: "Windows", version: "8" },
@@ -213,7 +225,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 9, unit: "GB" },
     },
     {
-      source: "hollowKnight", tier: "recommended",
+      source: "hollowKnight",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10" }],
       cpu: [{ model: "Intel Core i5" }],
       gpu: [{ model: "NVIDIA GeForce GTX 560" }],
@@ -221,7 +234,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 9, unit: "GB" },
     },
     {
-      source: "hollowKnight", tier: "minimum",
+      source: "hollowKnight",
+      tier: "minimum",
       os: [
         { family: "Linux", version: "14.04", distribution: "Ubuntu" },
         { family: "Linux", version: "16.04", distribution: "Ubuntu", or_later: true },
@@ -232,7 +246,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 9, unit: "GB" },
     },
     {
-      source: "hollowKnight", tier: "recommended",
+      source: "hollowKnight",
+      tier: "recommended",
       os: [
         { family: "Linux", version: "14.04", distribution: "Ubuntu" },
         { family: "Linux", version: "16.04", distribution: "Ubuntu", or_later: true },
@@ -243,7 +258,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 9, unit: "GB" },
     },
     {
-      source: "hollowKnight", tier: "minimum",
+      source: "hollowKnight",
+      tier: "minimum",
       os: [{ family: "macOS", version: "10.13", or_later: true }],
       cpu: [{ model: "Intel Core i3" }],
       gpu: [{ model: "NVIDIA GeForce GTX 470" }],
@@ -251,7 +267,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 9, unit: "GB" },
     },
     {
-      source: "hollowKnight", tier: "recommended",
+      source: "hollowKnight",
+      tier: "recommended",
       os: [{ family: "macOS", version: "10.13", or_later: true }],
       cpu: [{ model: "Intel Core i5" }],
       gpu: [{ model: "NVIDIA GeForce GTX 570" }],
@@ -259,9 +276,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 9, unit: "GB" },
     },
   ],
-  "413150": [ // Stardew Valley, GOG base game
+  "413150": [
     {
-      source: "stardewValley", tier: "minimum",
+      source: "stardewValley",
+      tier: "minimum",
       os: [
         { family: "Windows", version: "7" },
         { family: "Windows", version: "8" },
@@ -273,7 +291,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
     {
-      source: "stardewValley", tier: "minimum",
+      source: "stardewValley",
+      tier: "minimum",
       os: [
         { family: "Linux", version: "14.04", distribution: "Ubuntu" },
         { family: "Linux", version: "16.04", distribution: "Ubuntu", or_later: true },
@@ -284,7 +303,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
     {
-      source: "stardewValley", tier: "minimum",
+      source: "stardewValley",
+      tier: "minimum",
       os: [{ family: "macOS", version: "10.10", or_later: true }],
       cpu: [{ clock_ghz: 2 }],
       gpu_vram: { amount: 256, unit: "MB" },
@@ -292,9 +312,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
   ],
-  "553850": [ // Helldivers 2, Windows profiles
+  "553850": [
     {
-      source: "helldivers", tier: "minimum",
+      source: "helldivers",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 5 1500X" }, { model: "Intel Core i7-4790K" }],
       gpu: [{ model: "AMD Radeon RX 470" }, { model: "NVIDIA GeForce GTX 1050 Ti" }],
@@ -302,7 +323,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 100, unit: "GB", medium: "HDD" },
     },
     {
-      source: "helldivers", tier: "recommended",
+      source: "helldivers",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 7 3700X" }, { model: "Intel Core i7-9700K" }],
       gpu: [{ model: "AMD Radeon RX 6600 XT" }],
@@ -310,7 +332,9 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 100, unit: "GB", medium: "SSD" },
     },
     {
-      source: "helldivers", tier: "PERFORMANCE", checked_at: "2026-12-05T04:13:00Z",
+      source: "helldivers",
+      tier: "PERFORMANCE",
+      checked_at: "2026-12-05T04:13:00Z",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 7 5800X3D" }, { model: "Intel Core i5-12600K" }],
       gpu: [{ model: "AMD Radeon RX 6800" }, { model: "NVIDIA GeForce RTX 3070" }],
@@ -319,7 +343,9 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       target: { preset: "High", resolution: "1440p", fps: 60, fps_kind: "average" },
     },
     {
-      source: "helldivers", tier: "ULTRA", checked_at: "2026-12-05T04:13:00Z",
+      source: "helldivers",
+      tier: "ULTRA",
+      checked_at: "2026-12-05T04:13:00Z",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 7 5800X3D" }, { model: "Intel Core i5-12600K" }],
       gpu: [{ model: "AMD Radeon RX 7900 XTX" }, { model: "NVIDIA GeForce RTX 4070 Ti" }],
@@ -328,9 +354,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       target: { preset: "Very High", resolution: "4K", fps: 60, fps_kind: "average" },
     },
   ],
-  "578080": [ // PUBG: Battlegrounds
+  "578080": [
     {
-      source: "pubg", tier: "minimum",
+      source: "pubg",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10" }],
       cpu: [{ model: "AMD FX-6300" }, { model: "Intel Core i5-4430" }],
       gpu: [
@@ -341,7 +368,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 40, unit: "GB" },
     },
     {
-      source: "pubg", tier: "recommended",
+      source: "pubg",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10" }],
       cpu: [{ model: "AMD Ryzen 5 1600" }, { model: "Intel Core i5-6600K" }],
       gpu: [
@@ -352,9 +380,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "588650": [ // Dead Cells, GOG base game
+  "588650": [
     {
-      source: "deadCells", tier: "minimum",
+      source: "deadCells",
+      tier: "minimum",
       os: [
         { family: "Windows", version: "7" },
         { family: "Windows", version: "8" },
@@ -366,7 +395,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
     {
-      source: "deadCells", tier: "recommended",
+      source: "deadCells",
+      tier: "recommended",
       os: [
         { family: "Windows", version: "7" },
         { family: "Windows", version: "8" },
@@ -378,7 +408,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
     {
-      source: "deadCells", tier: "minimum",
+      source: "deadCells",
+      tier: "minimum",
       os: [
         { family: "Linux", version: "16.04", distribution: "Ubuntu" },
         { family: "Linux", version: "18.04", distribution: "Ubuntu", or_later: true },
@@ -388,7 +419,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
     {
-      source: "deadCells", tier: "recommended",
+      source: "deadCells",
+      tier: "recommended",
       os: [
         { family: "Linux", version: "16.04", distribution: "Ubuntu" },
         { family: "Linux", version: "18.04", distribution: "Ubuntu", or_later: true },
@@ -398,53 +430,69 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
     {
-      source: "deadCells", tier: "minimum",
+      source: "deadCells",
+      tier: "minimum",
       os: [{ family: "macOS", version: "10.9", or_later: true }],
       ram: { amount: 2, unit: "GB" },
       storage: { amount: 500, unit: "MB" },
     },
     {
-      source: "deadCells", tier: "recommended",
+      source: "deadCells",
+      tier: "recommended",
       os: [{ family: "macOS", version: "10.9", or_later: true }],
       ram: { amount: 4, unit: "GB" },
       storage: { amount: 500, unit: "MB" },
     },
   ],
-  "892970": [ // Valheim, Microsoft Store Windows base game
+  "892970": [
     {
-      source: "valheim", tier: "minimum",
+      source: "valheim",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10 (build 18362.0)", bits: 64, or_later: true }],
       cpu: [{ clock_ghz: 2.6, cores: 4 }],
       gpu: [{ model: "AMD Radeon HD 7970" }, { model: "NVIDIA GeForce GTX 950" }],
       ram: { amount: 4, unit: "GB" },
     },
     {
-      source: "valheim", tier: "recommended",
+      source: "valheim",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10 (build 18362.0)", bits: 64, or_later: true }],
-      cpu: [{ model: "AMD Ryzen 5", clock_ghz: 3 }, { model: "Intel Core i5", clock_ghz: 3 }],
+      cpu: [
+        { model: "AMD Ryzen 5", clock_ghz: 3 },
+        { model: "Intel Core i5", clock_ghz: 3 },
+      ],
       gpu: [{ model: "AMD Radeon RX 580" }, { model: "NVIDIA GeForce GTX 1060" }],
       ram: { amount: 8, unit: "GB" },
     },
   ],
-  "1086940": [ // Baldur's Gate 3
+  "1086940": [
     {
-      source: "baldursGate", tier: "minimum",
+      source: "baldursGate",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD FX-8350" }, { model: "Intel Core i5-4690" }],
-      gpu: [{ model: "AMD Radeon RX 480", vram: { amount: 4, unit: "GB" } }, { model: "NVIDIA GeForce GTX 970" }],
+      gpu: [
+        { model: "AMD Radeon RX 480", vram: { amount: 4, unit: "GB" } },
+        { model: "NVIDIA GeForce GTX 970" },
+      ],
       ram: { amount: 8, unit: "GB" },
       storage: { amount: 150, unit: "GB" },
     },
     {
-      source: "baldursGate", tier: "recommended",
+      source: "baldursGate",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 5 3600" }, { model: "Intel Core i7-8700K" }],
-      gpu: [{ model: "AMD Radeon RX 5700 XT", vram: { amount: 8, unit: "GB" } }, { model: "NVIDIA GeForce RTX 2060 Super" }],
+      gpu: [
+        { model: "AMD Radeon RX 5700 XT", vram: { amount: 8, unit: "GB" } },
+        { model: "NVIDIA GeForce RTX 2060 Super" },
+      ],
       ram: { amount: 16, unit: "GB" },
       storage: { amount: 150, unit: "GB" },
     },
     {
-      source: "baldursGate", tier: "minimum",
+      source: "baldursGate",
+      tier: "minimum",
       os: [{ family: "macOS", version: "12", or_later: true }],
       cpu: [{ model: "Apple M1" }],
       gpu: [{ model: "Apple M1" }],
@@ -452,7 +500,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
     {
-      source: "baldursGate", tier: "recommended",
+      source: "baldursGate",
+      tier: "recommended",
       os: [{ family: "macOS" }],
       cpu: [{ model: "Apple M1 Pro" }],
       gpu: [{ model: "Apple M1 Pro" }],
@@ -460,9 +509,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
   ],
-  "1091500": [ // Cyberpunk 2077, Update 2.0 Windows profiles and Ultimate Edition macOS profiles
+  "1091500": [
     {
-      source: "cyberpunk", tier: "minimum",
+      source: "cyberpunk",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 5 1600" }, { model: "Intel Core i7-6700" }],
       gpu: [
@@ -475,34 +525,52 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 70, unit: "GB", medium: "SSD" },
     },
     {
-      source: "cyberpunk", tier: "recommended",
+      source: "cyberpunk",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 7 7800X3D" }, { model: "Intel Core i7-12700" }],
-      gpu: [{ model: "AMD Radeon RX 5700 XT" }, { model: "Intel Arc A770" }, { model: "NVIDIA GeForce RTX 2060 Super" }],
+      gpu: [
+        { model: "AMD Radeon RX 5700 XT" },
+        { model: "Intel Arc A770" },
+        { model: "NVIDIA GeForce RTX 2060 Super" },
+      ],
       gpu_vram: { amount: 8, unit: "GB" },
       ram: { amount: 16, unit: "GB" },
       storage: { amount: 70, unit: "GB", medium: "SSD" },
     },
     {
-      ...cyberpunkWindowsTierScope, tier: "Ray tracing minimum",
+      ...cyberpunkWindowsTierScope,
+      tier: "Ray tracing minimum",
       cpu: [{ model: "AMD Ryzen 5 5600" }, { model: "Intel Core i7-9700" }],
-      gpu: [{ model: "AMD Radeon RX 6800 XT" }, { model: "Intel Arc A750" }, { model: "NVIDIA GeForce RTX 2060" }],
+      gpu: [
+        { model: "AMD Radeon RX 6800 XT" },
+        { model: "Intel Arc A750" },
+        { model: "NVIDIA GeForce RTX 2060" },
+      ],
       gpu_vram: { amount: 8, unit: "GB" },
       ram: { amount: 16, unit: "GB" },
       storage: { amount: 70, unit: "GB", medium: "SSD" },
       target: { preset: "Ray Tracing Low", resolution: "1080p", fps: 30, fps_kind: "expected" },
     },
     {
-      ...cyberpunkWindowsTierScope, tier: "Ray tracing Overdrive",
+      ...cyberpunkWindowsTierScope,
+      tier: "Ray tracing Overdrive",
       cpu: [{ model: "AMD Ryzen 9 7900X" }, { model: "Intel Core i9-12900" }],
       gpu: [{ model: "NVIDIA GeForce RTX 4080" }],
       gpu_vram: { amount: 16, unit: "GB" },
       ram: { amount: 24, unit: "GB" },
       storage: { amount: 70, unit: "GB", medium: "NVMe" },
-      target: { preset: "Ray Tracing Overdrive", resolution: "2160p", fps: 60, fps_kind: "expected", frame_generation: "DLSS" },
+      target: {
+        preset: "Ray Tracing Overdrive",
+        resolution: "2160p",
+        fps: 60,
+        fps_kind: "expected",
+        frame_generation: "DLSS",
+      },
     },
     {
-      ...cyberpunkWindowsTierScope, tier: "Ray tracing recommended",
+      ...cyberpunkWindowsTierScope,
+      tier: "Ray tracing recommended",
       cpu: [{ model: "AMD Ryzen 9 7900X" }, { model: "Intel Core i9-12900" }],
       gpu: [{ model: "AMD Radeon RX 7900 XTX" }, { model: "NVIDIA GeForce RTX 3080 Ti" }],
       gpu_vram: { amount: 12, unit: "GB" },
@@ -511,7 +579,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       target: { preset: "Ray Tracing Ultra", resolution: "1080p", fps: 60, fps_kind: "expected" },
     },
     {
-      ...cyberpunkWindowsTierScope, tier: "Ultra",
+      ...cyberpunkWindowsTierScope,
+      tier: "Ultra",
       cpu: [{ model: "AMD Ryzen 9 7900X" }, { model: "Intel Core i9-12900" }],
       gpu: [{ model: "AMD Radeon RX 7900 XTX" }, { model: "NVIDIA GeForce RTX 3080" }],
       gpu_vram: { amount: 12, unit: "GB" },
@@ -521,9 +590,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
     },
     ...cyberpunkMacProfiles,
   ],
-  "1145360": [ // Hades, PC/Mac release
+  "1145360": [
     {
-      source: "hades", tier: "minimum",
+      source: "hades",
+      tier: "minimum",
       os: [{ family: "Windows", version: "7 SP1" }],
       cpu: [{ clock_ghz: 2.4, cores: 2 }],
       gpu_vram: { amount: 1, unit: "GB" },
@@ -531,7 +601,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 15, unit: "GB" },
     },
     {
-      source: "hades", tier: "minimum",
+      source: "hades",
+      tier: "minimum",
       os: [{ family: "macOS", version: "10.13.6", or_later: true }],
       cpu: [{ clock_ghz: 2.4, cores: 2 }],
       gpu: [{ model: "Intel HD Graphics 5000" }],
@@ -539,9 +610,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 15, unit: "GB" },
     },
   ],
-  "1172470": [ // Apex Legends
+  "1172470": [
     {
-      source: "apexLegends", tier: "minimum",
+      source: "apexLegends",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [
         { model: "AMD FX-4350", clock_ghz: 4.2, cores: 4 },
@@ -553,7 +625,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 75, unit: "GB" },
     },
     {
-      source: "apexLegends", tier: "recommended",
+      source: "apexLegends",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "Intel Core i5-3570K" }],
       gpu: [{ model: "AMD Radeon R9 290" }, { model: "NVIDIA GeForce GTX 970" }],
@@ -562,9 +635,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 75, unit: "GB" },
     },
   ],
-  "1174180": [ // Red Dead Redemption 2
+  "1174180": [
     {
-      source: "redDead", tier: "minimum",
+      source: "redDead",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD FX-6300" }, { model: "Intel Core i5-2500K" }],
       gpu: [
@@ -575,7 +649,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
     {
-      source: "redDead", tier: "recommended",
+      source: "redDead",
+      tier: "recommended",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 5 1500X" }, { model: "Intel Core i7-4770K" }],
       gpu: [
@@ -586,9 +661,10 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
   ],
-  "1245620": [ // Elden Ring, Windows Standard Edition
+  "1245620": [
     {
-      source: "eldenRing", tier: "minimum",
+      source: "eldenRing",
+      tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
       cpu: [{ model: "AMD Ryzen 3 3300X" }, { model: "Intel Core i5-8400" }],
       gpu: [
@@ -599,8 +675,12 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 60, unit: "GB" },
     },
     {
-      source: "eldenRing", tier: "recommended",
-      os: [{ family: "Windows", version: "10", bits: 64 }, { family: "Windows", version: "11", bits: 64 }],
+      source: "eldenRing",
+      tier: "recommended",
+      os: [
+        { family: "Windows", version: "10", bits: 64 },
+        { family: "Windows", version: "11", bits: 64 },
+      ],
       cpu: [{ model: "AMD Ryzen 5 3600X" }, { model: "Intel Core i7-8700K" }],
       gpu: [
         { model: "AMD Radeon RX Vega 56", vram: { amount: 8, unit: "GB" } },

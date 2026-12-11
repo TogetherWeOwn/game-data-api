@@ -1,7 +1,3 @@
-// Nightly tags look like `<TAG_PREFIX>vX.Y.Z-nightly.YYYYMMDD.RUN` (semver) or
-// `<TAG_PREFIX>vYYYY.MMDD.N-nightly.RUN` (calver); either way the part before `-nightly.` is the
-// version the nightly previews. The prefix is empty for a single-product repository and names the
-// package in a monorepo (for example `core-api-`).
 const TAG_PREFIX = "";
 const MINIMUM_RELEASE_GAP_HOURS = 20;
 const MINIMUM_RELEASE_GAP_MS = MINIMUM_RELEASE_GAP_HOURS * 60 * 60 * 1000;
@@ -90,7 +86,6 @@ async function shouldReleaseNightly({
   now = Date.now(),
 }) {
   const isInGap = (release) => now - Date.parse(release.publishedAt) < MINIMUM_RELEASE_GAP_MS;
-  // Any nightly inside the gap means the newest one is too, so stop reading.
   const lastNightly = await findLatestNightly({ github, context, isSettled: isInGap });
 
   if (!lastNightly) {
@@ -137,8 +132,6 @@ async function resolveLatestNightlyCommit({ github, context, core }) {
   return { tag, sha: commit.sha, version };
 }
 
-// The commit production serves, read from its health route. A deploy record would name a rolled-back
-// commit; the route names the code that is answering.
 async function resolveLiveCommit({ core, url = process.env.PRODUCTION_URL, fetchHealth = fetch }) {
   if (!url)
     throw new Error(

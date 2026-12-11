@@ -49,21 +49,29 @@ describe("PS Plus member price in the change key", () => {
 
   it("stores a member price, keeps it on grid reads, and records its removal", async () => {
     const member = { program: "PS_PLUS", priceMinor: 5599, endsAt: t0 + 72 * HOUR_MS };
-    // Product read: member price is new.
     expect((await apply({ ...base, saleEndsAt: null, member }, t0)).changes).toBe(1);
-    expect(await stored()).toEqual({ member_program: "PS_PLUS", member_price_minor: 5599, member_price_ends_at: member.endsAt });
+    expect(await stored()).toEqual({
+      member_program: "PS_PLUS",
+      member_price_minor: 5599,
+      member_price_ends_at: member.endsAt,
+    });
 
-    // Grid read: no member price reported, nothing changes.
     expect((await apply(base, t0 + HOUR_MS)).changes).toBe(0);
     expect((await stored())?.member_price_minor).toBe(5599);
 
-    // Member price changes: a real change.
-    expect((await apply({ ...base, member: { ...member, priceMinor: 4899 } }, t0 + 2 * HOUR_MS)).changes).toBe(1);
+    expect(
+      (await apply({ ...base, member: { ...member, priceMinor: 4899 } }, t0 + 2 * HOUR_MS)).changes,
+    ).toBe(1);
 
-    // Product read without a member price: removed.
     expect((await apply({ ...base, member: null }, t0 + 3 * HOUR_MS)).changes).toBe(1);
-    expect(await stored()).toEqual({ member_program: null, member_price_minor: null, member_price_ends_at: null });
-    const history = await env.DB.prepare("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE product_id = ?")
+    expect(await stored()).toEqual({
+      member_program: null,
+      member_price_minor: null,
+      member_price_ends_at: null,
+    });
+    const history = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM game_price_snapshot WHERE product_id = ?",
+    )
       .bind(base.productId)
       .first("n");
     expect(history).toBe(3);
@@ -83,13 +91,23 @@ describe("member price inheritance guards", () => {
   });
   const at = (h: number) => t0 + 100 * HOUR_MS + h * HOUR_MS;
   const write = (o: PricedOffer, fetchedAt: number) =>
-    applyOffers(env, psnAdapter, { region: "us", checkKey: "psn:test2", offers: [o], unconfirmedIds: [], rawResponses: [], bodyHash: String(fetchedAt), fetchedAt });
-  const member = () => env.DB.prepare("SELECT member_price_minor AS m FROM price_current WHERE product_id = ?").bind(id).first("m");
+    applyOffers(env, psnAdapter, {
+      region: "us",
+      checkKey: "psn:test2",
+      offers: [o],
+      unconfirmedIds: [],
+      rawResponses: [],
+      bodyHash: String(fetchedAt),
+      fetchedAt,
+    });
+  const member = () =>
+    env.DB.prepare("SELECT member_price_minor AS m FROM price_current WHERE product_id = ?")
+      .bind(id)
+      .first("m");
 
   it("does not carry a member price over a public sale that undercuts it", async () => {
     await write(offer(6999, { program: "PS_PLUS", priceMinor: 5999, endsAt: null }), at(0));
     expect(await member()).toBe(5999);
-    // Public sale to $39.99 with the member amount unknown: $59.99 "member" would be above it.
     await write(offer(3999), at(1));
     expect(await member()).toBeNull();
   });

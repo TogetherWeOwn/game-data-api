@@ -1,8 +1,5 @@
 name: PQC release check
 
-# PQC-VERIFY: run before a release (manual). Uses the staging Cloudflare credentials
-# to open a throwaway `wrangler dev --remote` probe (scripts/pqc-probe, never deployed)
-# and checks that a Worker fetch() and the workers.dev edge negotiate X25519MLKEM768.
 on:
   workflow_dispatch:
 

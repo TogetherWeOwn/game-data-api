@@ -215,7 +215,6 @@ describe("IGDB client", () => {
     ]);
 
     const now = Date.parse("2026-12-05T00:00:00Z");
-    // The fixture prices are read back through the API, which marks old prices stale by the real clock.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now + 3_600_000);
     const usBody = JSON.stringify({ results: [usIndex] });
@@ -747,7 +746,6 @@ it("enqueues and dispatches a catalog refresh through the shared Worker handlers
   await worker.scheduled(controller, bindings);
   expect(send).toHaveBeenCalledWith({ kind: "catalog.refresh" });
 
-  // Exercise dispatch without a live source request or a fresh refresh lease.
   await env.DB.batch([
     env.DB.prepare("UPDATE catalog_refresh SET next_at = 9999999999999"),
     env.DB.prepare("UPDATE catalog_refresh_lock SET owner = 'expired-lease', expires_at = 1"),

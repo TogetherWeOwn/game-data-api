@@ -33,7 +33,6 @@ import fullShard from "../fixtures/twogame/en-us-shard34-full.json";
 
 const t0 = Date.parse("2026-12-03T12:00:00Z");
 const longTitle = "The Chronicles of an Uncommonly Long Adventure Across the Seven Frozen Kingdoms";
-// A title whose slug is exactly 72 characters: its soundtrack's cut slug is the same.
 const edgeTitle = `Seventy Two ${"x".repeat(60)}`;
 const steam = async (id: string) => (await resolveExternalGameId(env.DB, "steam", id))!;
 const gog = async (id: string) => (await resolveExternalGameId(env.DB, "gog", id))!;
@@ -54,7 +53,6 @@ beforeAll(async () => {
     { external_id: "3751260", name: "The Blood of Dawnwalker" },
     { external_id: "9000001", name: longTitle },
     { external_id: "9000002", name: `${longTitle} Original Soundtrack` },
-    // Only the soundtrack: the catalog has no record of the game itself.
     { external_id: "9000003", name: `${edgeTitle} Original Soundtrack` },
   ]);
   await importStoreGames(env.DB, "gog", [{ external_id: "1207666", name: "Absolum" }]);
@@ -110,7 +108,6 @@ describe("reseller catalog links", () => {
   });
 
   it("matches an exact-title hint only by the catalog name, never by a slug the title shares", async () => {
-    // "Absolum+" slugs to "absolum", the catalog game's slug; only a plain hint may use that.
     const exact = await linkResellerProducts(
       env.DB,
       "gmg",
@@ -223,7 +220,6 @@ describe("reseller catalog links", () => {
       );
       expect(await links("gmg")).toEqual({});
       expect(await watermarkWrites()).toBe(2);
-      // A later unchanged sweep and then a delayed read from before the unlink.
       await linkResellerProducts(
         env.DB,
         "gmg",
@@ -239,7 +235,6 @@ describe("reseller catalog links", () => {
       expect(older.written).toBe(0);
       expect(await links("gmg")).toEqual({});
       expect(await watermarkWrites()).toBe(2);
-      // A newer read still links it again.
       await linkResellerProducts(
         env.DB,
         "gmg",
@@ -261,7 +256,7 @@ describe("reseller catalog links", () => {
         env.DB,
         "gmg",
         [ambiguous.productId],
-        resolution(candidates) as never,
+        resolution(candidates),
         () => t0,
       );
       expect(await watermarkWrites()).toBe(1);
@@ -277,18 +272,17 @@ describe("reseller catalog links", () => {
         env.DB,
         "gmg",
         [ambiguous.productId],
-        resolution(candidates) as never,
+        resolution(candidates),
         () => t0 + 60_000,
       );
       expect(same).toMatchObject({ linked: 1, written: 0, unlinked: 0 });
       expect(await watermarkWrites()).toBe(1);
       expect(await links("gmg")).toEqual({ "amb-pc": candidates[0] });
-      // New candidates reset the decision, drop the link and move the watermark.
       const changed = await publishCatalogLinks(
         env.DB,
         "gmg",
         [ambiguous.productId],
-        resolution([candidates[1]]) as never,
+        resolution([candidates[1]]),
         () => t0 + 120_000,
       );
       expect(changed.unlinked).toBe(1);
@@ -387,7 +381,6 @@ describe("reseller catalog links", () => {
 
 describe("2Game slugs", () => {
   const region = twoGameAdapter.regions.find((candidate) => candidate.code === "us")!;
-  // Inside the fixture's first price window.
   const at = 1_796_256_000_000;
 
   function capturingEnv() {
@@ -406,7 +399,6 @@ describe("2Game slugs", () => {
     const offers = parseTwoGameShard(shard, region, entry, at).offers;
     const ids = offers.map((offer) => offer.productId);
     expect(ids.length).toBeGreaterThan(2 * SLUG_READS_PER_PAGE);
-    // One product already has a slug (due for revalidation, so asked after those without), one was read this week.
     await env.DB.prepare(
       "INSERT INTO store_product_slug (store, product_id, slug, observed_at) VALUES ('2game', ?1, 'absolum-steam-key', ?2)",
     )
@@ -433,10 +425,8 @@ describe("2Game slugs", () => {
     expect(asks()).toEqual([
       { kind: "price.slugs", store: "2game", productIds: ids.slice(2, 2 + SLUG_READS_PER_PAGE) },
     ]);
-    // The slugged product is linked by its slug.
     expect(await links("2game")).toEqual({ [ids[0]]: await gog("1207666") });
 
-    // Another region's page with the same products asks only for those not asked yet.
     await linkResellerPage(queued, twoGameAdapter, offers, at + 500);
     expect(asks()[1].productIds).toEqual(
       ids.slice(2 + SLUG_READS_PER_PAGE, 2 + 2 * SLUG_READS_PER_PAGE),
@@ -495,7 +485,6 @@ describe("2Game slugs", () => {
     ]);
     expect(await links("2game")).toEqual({ "ztorm-87225": await gog("1207666") });
 
-    // Within the cooldown nothing is read; after it, only what was not read yet.
     asked.length = 0;
     expect(
       (await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0 + 60_000)).stopped,
@@ -533,7 +522,6 @@ describe("2Game slugs", () => {
     expect(asked).toEqual(["ztorm-87225", "ztorm-87225"]);
     expect(await links("2game")).toEqual({ "ztorm-87225": await gog("1207666") });
 
-    // A redelivery after the link was lost links it again from the stored slug, without a read.
     await env.DB.prepare("DELETE FROM game_external_ids WHERE provider = '2game'").run();
     await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0 + 2000);
     expect(asked).toHaveLength(2);
@@ -569,7 +557,6 @@ describe("2Game slugs", () => {
     await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0);
     answers["ztorm-87225"] = () => new Response(null, { status: 404 });
     const goneAt = t0 + 31 * 86_400_000;
-    // Only the unlink fails.
     const prepare = (db: D1Database) => (sql: string) => {
       if (sql.includes("DELETE FROM game_external_ids")) throw new Error("D1 down");
       return db.prepare(sql);
@@ -589,14 +576,12 @@ describe("2Game slugs", () => {
     expect(asked).toHaveLength(3);
     expect(await links("2game")).toEqual({});
 
-    // A delayed delivery whose 308 was read before the 404 writes nothing back.
     await slugUpsert(env.DB, "2game", "ztorm-87225", "absolum-steam-key", goneAt - 1000).run();
     expect(
       await env.DB.prepare(
         "SELECT COUNT(*) AS n FROM store_product_slug WHERE store = '2game'",
       ).first<number>("n"),
     ).toBe(0);
-    // A later redirect does.
     await slugUpsert(env.DB, "2game", "ztorm-87225", "absolum-steam-key", goneAt + 2000).run();
     expect(
       await env.DB.prepare(
@@ -613,7 +598,6 @@ describe("2Game slugs", () => {
       productIds: ["ztorm-87225"],
     };
     await readSlugRedirects(env, twoGameAdapter, message, fetchSlug, () => t0);
-    // Another consumer stores the renamed slug; this product's next delivery links by it, later.
     const renamedAt = t0 + 1000;
     await env.DB.prepare(
       "UPDATE store_product_slug SET slug = 'the-blood-of-dawnwalker-steam-key', observed_at = ?1 WHERE product_id = 'ztorm-87225'",
@@ -626,7 +610,6 @@ describe("2Game slugs", () => {
       "SELECT judged_at FROM reseller_link_judged WHERE provider = '2game' AND external_id = 'ztorm-87225'",
     ).first<number>("judged_at");
     expect(judged).toBe(renamedAt);
-    // A delivery that read the old slug before the rename links it as of the old slug's time.
     const stale = await linkResellerProducts(
       env.DB,
       "2game",
@@ -695,7 +678,6 @@ describe("feed store catalog links (Gamesplanet, IndieGala)", () => {
       t0,
     );
     await linkResellerPage(env, indieGalaAdapter, ig.offers, t0);
-    // The add-on shares the title but is judged with no evidence, so only the game links.
     expect(await links("indiegala")).toEqual({ "1207666": await gog("1207666") });
   });
 });

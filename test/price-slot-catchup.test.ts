@@ -3,7 +3,11 @@ import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { ADAPTERS, HOUR_MS, manifestKey } from "../src/prices/engine";
 import { dueSteamHeatMessages } from "../src/prices/heat";
 import {
-  CATCHUP_MAX_MESSAGES, dueBucketMessages, planSlotCatchUp, runScheduler, slotMarkerKey,
+  CATCHUP_MAX_MESSAGES,
+  dueBucketMessages,
+  planSlotCatchUp,
+  runScheduler,
+  slotMarkerKey,
 } from "../src/prices/scheduler";
 import type { PriceRefreshMessage } from "../src/prices/types";
 import type { WorkerEnv } from "../src/index";
@@ -14,32 +18,55 @@ beforeAll(migrate);
 const H = Date.parse("2026-12-05T10:07:00Z");
 const hourOf = (at: number) => Math.floor(at / HOUR_MS);
 const STEAM_IDS = Array.from({ length: 3_000 }, (_, index) => String(100_000 + index * 10));
-const XBOX_IDS = Array.from({ length: 1_200 }, (_, index) => `9N${String(index).padStart(10, "0")}`);
+const XBOX_IDS = Array.from(
+  { length: 1_200 },
+  (_, index) => `9N${String(index).padStart(10, "0")}`,
+);
 const CANARY = "ZZ-CANARY-d9c1f0";
 
-interface Sent { body: { kind: string } & Partial<PriceRefreshMessage>; delaySeconds?: number }
+interface Sent {
+  body: { kind: string } & Partial<PriceRefreshMessage>;
+  delaySeconds?: number;
+}
 
 async function manifestFor(store: string, productIds: string[]) {
-  await env.DATA.put(manifestKey(store), JSON.stringify({
-    store, generatedAt: H, firstGeneratedAt: H - 2 * 24 * HOUR_MS, productIds, sources: [],
-  }));
+  await env.DATA.put(
+    manifestKey(store),
+    JSON.stringify({
+      store,
+      generatedAt: H,
+      firstGeneratedAt: H - 2 * 24 * HOUR_MS,
+      productIds,
+      sources: [],
+    }),
+  );
 }
 
 beforeEach(async () => {
   await manifestFor("steam", STEAM_IDS);
   await manifestFor("xbox", XBOX_IDS);
-  await env.DB.batch(["steam", "xbox"].map((store) => env.DB.prepare(`INSERT INTO store_canary
+  await env.DB.batch(
+    ["steam", "xbox"].map((store) =>
+      env.DB.prepare(`INSERT INTO store_canary
     (store, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES (?1, ?2, ?2, 6, 6, ?2)
-    ON CONFLICT (store) DO UPDATE SET enabled_at = excluded.enabled_at`).bind(store, H - 6 * HOUR_MS)));
+    ON CONFLICT (store) DO UPDATE SET enabled_at = excluded.enabled_at`).bind(
+        store,
+        H - 6 * HOUR_MS,
+      ),
+    ),
+  );
   await env.DB.prepare("DELETE FROM store_health").run();
   const stale = await env.DATA.list({ prefix: "prices/slot/" });
   if (stale.objects.length > 0) await env.DATA.delete(stale.objects.map(({ key }) => key));
 });
 
-/** A scheduler environment whose queue records every message, with hooks to break D1, R2 or the queue. */
-function harness(options: {
-  failStoreHealth?: (now: number) => boolean; failDelayedSend?: boolean; failMarkerPut?: boolean;
-} = {}) {
+function harness(
+  options: {
+    failStoreHealth?: (now: number) => boolean;
+    failDelayedSend?: boolean;
+    failMarkerPut?: boolean;
+  } = {},
+) {
   const sent: Sent[] = [];
   let current = H;
   const db = new Proxy(env.DB, {
@@ -48,28 +75,32 @@ function harness(options: {
         return (sql: string) => {
           const statement = target.prepare(sql);
           if (!sql.startsWith("SELECT * FROM store_health")) return statement;
-          return { bind: (...args: unknown[]) => {
-            if (args[0] === "steam" && options.failStoreHealth?.(current)) {
-              throw new Error(`D1_ERROR: D1 DB is overloaded. ${CANARY}`);
-            }
-            return statement.bind(...args);
-          } };
+          return {
+            bind: (...args: unknown[]) => {
+              if (args[0] === "steam" && options.failStoreHealth?.(current)) {
+                throw new Error(`D1_ERROR: D1 DB is overloaded. ${CANARY}`);
+              }
+              return statement.bind(...args);
+            },
+          };
         };
       }
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as D1Database;
+  });
   const data = new Proxy(env.DATA, {
     get(target, key) {
       if (key === "put" && options.failMarkerPut) {
-        return (name: string, ...rest: [never]) => name.startsWith("prices/slot/")
-          ? Promise.reject(new Error(`R2 put failed ${CANARY}`)) : target.put(name, ...rest);
+        return (name: string, ...rest: [never]) =>
+          name.startsWith("prices/slot/")
+            ? Promise.reject(new Error(`R2 put failed ${CANARY}`))
+            : target.put(name, ...rest);
       }
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as R2Bucket;
+  });
   const queue = {
     send: async () => undefined,
     sendBatch: async (batch: { body: Sent["body"]; delaySeconds?: number }[]) => {
@@ -82,29 +113,54 @@ function harness(options: {
   const scheduledEnv = { ...env, DB: db, DATA: data, REFRESH_QUEUE: queue } as WorkerEnv;
   return {
     sent,
-    tick: (offsetHours: number) => { current = H + offsetHours * HOUR_MS; return runScheduler(scheduledEnv, current); },
-    refreshes: (store: string, scheduledAt: number) => sent.filter(({ body }) =>
-      body.kind === "price.refresh" && body.store === store && body.scheduledAt === scheduledAt),
+    tick: (offsetHours: number) => {
+      current = H + offsetHours * HOUR_MS;
+      return runScheduler(scheduledEnv, current);
+    },
+    refreshes: (store: string, scheduledAt: number) =>
+      sent.filter(
+        ({ body }) =>
+          body.kind === "price.refresh" && body.store === store && body.scheduledAt === scheduledAt,
+      ),
   };
 }
 
 function spyLogs() {
   const calls: unknown[] = [];
   for (const level of ["log", "warn", "error"] as const) {
-    vi.spyOn(console, level).mockImplementation((entry: unknown) => { calls.push(entry); });
+    vi.spyOn(console, level).mockImplementation((entry: unknown) => {
+      calls.push(entry);
+    });
   }
-  return { events: (event: string) => calls.filter((entry) => (entry as { event?: string })?.event === event) as Record<string, unknown>[],
+  return {
+    events: (event: string) =>
+      calls.filter((entry) => (entry as { event?: string })?.event === event) as Record<
+        string,
+        unknown
+      >[],
     // An Error stringifies to {}, so its message and cause are spelled out to make a leak visible.
-    all: () => JSON.stringify(calls, (_key, value: unknown) =>
-      value instanceof Error ? { name: value.name, message: value.message, cause: value.cause } : value) };
+    all: () =>
+      JSON.stringify(calls, (_key, value: unknown) =>
+        value instanceof Error
+          ? { name: value.name, message: value.message, cause: value.cause }
+          : value,
+      ),
+  };
 }
 
 async function expectedSlot(store: "steam" | "xbox", at: number): Promise<PriceRefreshMessage[]> {
   const adapter = ADAPTERS[store];
   const regions = adapter.regions.map(({ code }) => code);
-  const manifest = { store, generatedAt: H, firstGeneratedAt: H, productIds: store === "steam" ? STEAM_IDS : XBOX_IDS, sources: [] };
+  const manifest = {
+    store,
+    generatedAt: H,
+    firstGeneratedAt: H,
+    productIds: store === "steam" ? STEAM_IDS : XBOX_IDS,
+    sources: [],
+  };
   const due = dueBucketMessages(manifest, regions, at);
-  if (store === "steam") due.push(...(await dueSteamHeatMessages(env.DB, manifest.productIds, regions, at)).messages);
+  if (store === "steam")
+    due.push(...(await dueSteamHeatMessages(env.DB, manifest.productIds, regions, at)).messages);
   return due;
 }
 
@@ -126,23 +182,46 @@ it("makes up an hour lost to a busy D1 once, and queues no duplicate the hour af
   expect(lost.length).toBeGreaterThan(0);
   const replayed = run.refreshes("steam", H);
   expect(replayed.map(({ body }) => body)).toEqual(lost);
-  expect(replayed.every(({ delaySeconds }) => delaySeconds !== undefined && delaySeconds >= 0 && delaySeconds < 600)).toBe(true);
-  expect(Math.max(...replayed.map(({ delaySeconds }) => delaySeconds!))).toBeGreaterThanOrEqual(300);
-  // The current hour is queued as usual, with no delay, and Xbox lost nothing.
+  expect(
+    replayed.every(
+      ({ delaySeconds }) => delaySeconds !== undefined && delaySeconds >= 0 && delaySeconds < 600,
+    ),
+  ).toBe(true);
+  expect(Math.max(...replayed.map(({ delaySeconds }) => delaySeconds!))).toBeGreaterThanOrEqual(
+    300,
+  );
   expect(run.refreshes("steam", H + HOUR_MS).length).toBeGreaterThan(0);
-  expect(run.refreshes("steam", H + HOUR_MS).every(({ delaySeconds }) => delaySeconds === undefined)).toBe(true);
+  expect(
+    run.refreshes("steam", H + HOUR_MS).every(({ delaySeconds }) => delaySeconds === undefined),
+  ).toBe(true);
   expect(run.refreshes("xbox", H)).toHaveLength((await expectedSlot("xbox", H)).length);
-  expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result === "queued")).toEqual([
-    expect.objectContaining({ hour: hourOf(H), scheduledAt: H, queued: lost.length, dropped: 0, spreadSeconds: 600 }),
+  expect(
+    logs
+      .events("price_slot_catchup")
+      .filter((entry) => entry.store === "steam" && entry.result === "queued"),
+  ).toEqual([
+    expect.objectContaining({
+      hour: hourOf(H),
+      scheduledAt: H,
+      queued: lost.length,
+      dropped: 0,
+      spreadSeconds: 600,
+    }),
   ]);
   expect(await env.DATA.head(slotMarkerKey("steam", hourOf(H)))).not.toBeNull();
 
   const before = run.sent.length;
   await run.tick(2);
   expect(run.refreshes("steam", H)).toHaveLength(lost.length);
-  expect(run.refreshes("steam", H + HOUR_MS)).toHaveLength((await expectedSlot("steam", H + HOUR_MS)).length);
-  expect(run.sent.slice(before).filter(({ delaySeconds }) => delaySeconds !== undefined)).toEqual([]);
-  expect(logs.events("price_slot_catchup").filter((entry) => entry.result === "queued")).toHaveLength(1);
+  expect(run.refreshes("steam", H + HOUR_MS)).toHaveLength(
+    (await expectedSlot("steam", H + HOUR_MS)).length,
+  );
+  expect(run.sent.slice(before).filter(({ delaySeconds }) => delaySeconds !== undefined)).toEqual(
+    [],
+  );
+  expect(
+    logs.events("price_slot_catchup").filter((entry) => entry.result === "queued"),
+  ).toHaveLength(1);
   expect(logs.all()).not.toContain(CANARY);
 });
 
@@ -152,7 +231,9 @@ it("queues nothing extra while every hour left its marker", async () => {
   for (const offset of [-1, 0, 1, 2]) await run.tick(offset);
   const delayed = run.sent.filter(({ delaySeconds }) => delaySeconds !== undefined);
   expect(delayed).toEqual([]);
-  expect(logs.events("price_slot_catchup").filter((entry) => entry.result !== "no_markers")).toEqual([]);
+  expect(
+    logs.events("price_slot_catchup").filter((entry) => entry.result !== "no_markers"),
+  ).toEqual([]);
 });
 
 it("does not replay an hour skipped on purpose while the store backed off", async () => {
@@ -161,20 +242,31 @@ it("does not replay an hour skipped on purpose while the store backed off", asyn
   await run.tick(-1);
   await expect(run.tick(0)).rejects.toThrow();
   await env.DB.prepare(`INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, last_signal, updated_at)
-    VALUES ('steam', 'blocked', 1, ?1, 'test', ?2)`).bind(H + 2 * HOUR_MS, H).run();
+    VALUES ('steam', 'blocked', 1, ?1, 'test', ?2)`)
+    .bind(H + 2 * HOUR_MS, H)
+    .run();
   await run.tick(1);
   expect(run.refreshes("steam", H)).toEqual([]);
   expect(run.refreshes("steam", H + HOUR_MS)).toEqual([]);
-  expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result === "queued")).toEqual([]);
+  expect(
+    logs
+      .events("price_slot_catchup")
+      .filter((entry) => entry.store === "steam" && entry.result === "queued"),
+  ).toEqual([]);
 
-  // The back-off tick still left its marker: the recovery tick adds no second hour on top of its own.
   expect(await env.DATA.head(slotMarkerKey("steam", hourOf(H) + 1))).not.toBeNull();
   await env.DB.prepare("DELETE FROM store_health").run();
   await run.tick(2);
-  expect(run.refreshes("steam", H + 2 * HOUR_MS)).toHaveLength((await expectedSlot("steam", H + 2 * HOUR_MS)).length);
+  expect(run.refreshes("steam", H + 2 * HOUR_MS)).toHaveLength(
+    (await expectedSlot("steam", H + 2 * HOUR_MS)).length,
+  );
   expect(run.refreshes("steam", H + HOUR_MS)).toEqual([]);
   expect(run.refreshes("steam", H)).toEqual([]);
-  expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result === "queued")).toEqual([]);
+  expect(
+    logs
+      .events("price_slot_catchup")
+      .filter((entry) => entry.store === "steam" && entry.result === "queued"),
+  ).toEqual([]);
 });
 
 it("does not replay while the canary gate is closed", async () => {
@@ -205,10 +297,11 @@ it("never fails the prices job when the catch-up or a marker write fails, and lo
   await expect(run.tick(0)).rejects.toThrow("price scheduling failed for: steam");
   await expect(run.tick(1)).resolves.toBeDefined();
   expect(run.refreshes("steam", H)).toEqual([]);
-  expect(logs.events("price_slot_catchup").filter((entry) => entry.store === "steam" && entry.result !== "no_markers")).toEqual([
-    expect.objectContaining({ result: "failed", error: expect.any(String) }),
-  ]);
-  // The slot was not marked, but H + 1 was: the failed catch-up is not retried at H + 2.
+  expect(
+    logs
+      .events("price_slot_catchup")
+      .filter((entry) => entry.store === "steam" && entry.result !== "no_markers"),
+  ).toEqual([expect.objectContaining({ result: "failed", error: expect.any(String) })]);
   expect(await env.DATA.head(slotMarkerKey("steam", hourOf(H)))).toBeNull();
 
   const broken = harness({ failMarkerPut: true });
@@ -220,15 +313,25 @@ it("never fails the prices job when the catch-up or a marker write fails, and lo
 it("keeps only a few markers per store", async () => {
   const run = harness();
   for (let offset = -1; offset <= 10; offset += 1) await run.tick(offset);
-  const keys = (await env.DATA.list({ prefix: "prices/slot/steam/" })).objects.map(({ key }) => key).sort();
-  expect(keys).toEqual([slotMarkerKey("steam", hourOf(H) + 9), slotMarkerKey("steam", hourOf(H) + 10)]);
+  const keys = (await env.DATA.list({ prefix: "prices/slot/steam/" })).objects
+    .map(({ key }) => key)
+    .sort();
+  expect(keys).toEqual([
+    slotMarkerKey("steam", hourOf(H) + 9),
+    slotMarkerKey("steam", hourOf(H) + 10),
+  ]);
 });
 
 it("spreads a catch-up over ten minutes and caps a tick's burst at the six-hourly sweep burst", () => {
   const three = planSlotCatchUp(["a", "b", "c"], 0);
-  expect(three).toEqual({ sends: [
-    { body: "a", delaySeconds: 0 }, { body: "b", delaySeconds: 200 }, { body: "c", delaySeconds: 400 },
-  ], dropped: 0 });
+  expect(three).toEqual({
+    sends: [
+      { body: "a", delaySeconds: 0 },
+      { body: "b", delaySeconds: 200 },
+      { body: "c", delaySeconds: 400 },
+    ],
+    dropped: 0,
+  });
 
   const many = Array.from({ length: 5_000 }, (_, index) => index);
   const capped = planSlotCatchUp(many, 120);

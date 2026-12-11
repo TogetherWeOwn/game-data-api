@@ -7,38 +7,46 @@ import { EXAMPLE_GAME } from "../public-api";
 import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
 import { WINTER_SALE_PATH } from "./winter-sale";
 
-/** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
   return Object.values(PLANS).filter((plan) => plan.id !== "internal");
 }
 
 const number = new Intl.NumberFormat("en-US");
 
-/** A display price per plan, e.g. "$49 / month". Stripe may omit unavailable prices. */
 export type PlanAmounts = Partial<Record<PlanId, string>>;
 
 export interface PricingOptions {
   amounts: PlanAmounts;
-  /** Self-serve signup is open on this deployment. */
   selfServe: boolean;
-  /** Stripe Checkout is configured, so paid plans can be bought here. */
   checkout: boolean;
 }
 
-function planCta(plan: Plan, options: PricingOptions, upgrade?: string | null, listing: ListingSource | null = null): SafeHtml {
+function planCta(
+  plan: Plan,
+  options: PricingOptions,
+  upgrade?: string | null,
+  listing: ListingSource | null = null,
+): SafeHtml {
   if (plan.id === upgrade && (upgrade === "starter" || upgrade === "pro")) {
     return options.checkout
       ? html`<a id="plan-${plan.id}" class="button" href="/dashboard?plan=${plan.id}#upgrade">Upgrade to ${plan.name}</a>`
       : html`<a id="plan-${plan.id}" class="button" href="/contact">Ask about upgrading to ${plan.name}</a>`;
   }
-  if (plan.id === "free" && options.selfServe) return html`<a class="button" href="/signup${listing ? `?source=${listing}` : ""}">Get a free key</a>`;
-  if (!options.selfServe || !options.checkout) return html`<a class="button secondary" href="/contact">Contact us</a>`;
+  if (plan.id === "free" && options.selfServe)
+    return html`<a class="button" href="/signup${listing ? `?source=${listing}` : ""}">Get a free key</a>`;
+  if (!options.selfServe || !options.checkout)
+    return html`<a class="button secondary" href="/contact">Contact us</a>`;
   return html`<a class="button" href="/signup?${listing ? `source=${listing}&` : ""}plan=${plan.id}">Choose ${plan.name}</a>`;
 }
 
 function monthlyPrice(plan: Plan, options: PricingOptions): string {
   if (plan.id === "free") return "$0 / month";
-  return options.amounts[plan.id] ?? (options.selfServe && options.checkout ? "Monthly price shown at checkout" : "Contact us for pricing");
+  return (
+    options.amounts[plan.id] ??
+    (options.selfServe && options.checkout
+      ? "Monthly price shown at checkout"
+      : "Contact us for pricing")
+  );
 }
 
 function priceAlertAllowance(plan: Plan): string {
@@ -68,7 +76,11 @@ function planCards(options: PricingOptions, listing: ListingSource | null = null
   )}</div>`;
 }
 
-function planComparison(options: PricingOptions, plans: readonly Plan[], upgrade?: string | null): SafeHtml {
+function planComparison(
+  options: PricingOptions,
+  plans: readonly Plan[],
+  upgrade?: string | null,
+): SafeHtml {
   return html`<div class="plan-comparison" tabindex="0" role="region" aria-labelledby="plan-comparison">
     <table>
       <caption id="plan-comparison">Compare plans</caption>
@@ -87,20 +99,39 @@ function planComparison(options: PricingOptions, plans: readonly Plan[], upgrade
 }
 
 const pollingExamples = [
-  { title: "Hourly price watchlist", products: 120, regions: "US and UK", regionCount: 2, intervalHours: 1, historyDays: 7 },
-  { title: "Two-hour storefront sync", products: 8_000, regions: "US, UK, Germany and Japan", regionCount: 4, intervalHours: 2, historyDays: 30 },
+  {
+    title: "Hourly price watchlist",
+    products: 120,
+    regions: "US and UK",
+    regionCount: 2,
+    intervalHours: 1,
+    historyDays: 7,
+  },
+  {
+    title: "Two-hour storefront sync",
+    products: 8_000,
+    regions: "US, UK, Germany and Japan",
+    regionCount: 4,
+    intervalHours: 2,
+    historyDays: 30,
+  },
 ];
 
 function planExamples(plans: readonly Plan[]): SafeHtml {
   const daysPerMonth = 31;
-  const examples = pollingExamples.map(({ title, products, regions, regionCount, intervalHours, historyDays }) => {
-    const batches = Math.ceil(products / BATCH_IDS_MAX);
-    const peak = batches * regionCount;
-    const pollsPerDay = 24 / intervalHours;
-    const monthly = peak * pollsPerDay * daysPerMonth;
-    const plan = plans.find((tier) => tier.monthlyQuota >= monthly && tier.requestsPerMinute >= peak
-      && (tier.priceHistoryDays === null || tier.priceHistoryDays >= historyDays));
-    return html`<section class="card">
+  const examples = pollingExamples.map(
+    ({ title, products, regions, regionCount, intervalHours, historyDays }) => {
+      const batches = Math.ceil(products / BATCH_IDS_MAX);
+      const peak = batches * regionCount;
+      const pollsPerDay = 24 / intervalHours;
+      const monthly = peak * pollsPerDay * daysPerMonth;
+      const plan = plans.find(
+        (tier) =>
+          tier.monthlyQuota >= monthly &&
+          tier.requestsPerMinute >= peak &&
+          (tier.priceHistoryDays === null || tier.priceHistoryDays >= historyDays),
+      );
+      return html`<section class="card">
       <h3>${title}</h3>
       <p>${number.format(products)} Steam products in ${regions}, with access to ${historyDays} days of recorded price history.</p>
       <ul>
@@ -110,7 +141,8 @@ function planExamples(plans: readonly Plan[]): SafeHtml {
       </ul>
       <p>Lowest eligible plan: <strong>${plan?.name ?? "Contact us for custom limits"}</strong></p>
     </section>`;
-  });
+    },
+  );
   return html`<h2>Which plan fits your polling schedule?</h2>
     <p>These estimates use one API key and a ${daysPerMonth}-day UTC month. Each poll of <code>GET /v1/prices/steam?ids=…&amp;region=…</code> uses one request per batch of up to ${BATCH_IDS_MAX} products per region. Peak minute assumes all batches for a poll run in the same minute.</p>
     <div class="grid">${examples}</div>
@@ -135,12 +167,17 @@ function sampleMapping(origin: string): SafeHtml {
   </section>`;
 }
 
-export function landingPage(origin: string, options: PricingOptions, listing: ListingSource | null = null): Response {
+export function landingPage(
+  origin: string,
+  options: PricingOptions,
+  listing: ListingSource | null = null,
+): Response {
   const tag = listing ? `?source=${listing}` : "";
   return page(
     {
       title: "Game Data API: official-store prices, ranks and cross-store IDs",
-      description: "Official-store game prices and price history, Global popularity ranks and trend scores, and cross-store game ID mappings.",
+      description:
+        "Official-store game prices and price history, Global popularity ranks and trend scores, and cross-store game ID mappings.",
       path: "/",
     },
     html`<h1>Game prices, ranks and store IDs in one API</h1>
@@ -168,10 +205,18 @@ export function landingPage(origin: string, options: PricingOptions, listing: Li
   );
 }
 
-export function pricingPage(options: PricingOptions, billingAvailable = false, upgrade?: string | null): Response {
+export function pricingPage(
+  options: PricingOptions,
+  billingAvailable = false,
+  upgrade?: string | null,
+): Response {
   const plans = publicPlans();
   return page(
-    { title: "Pricing · Game Data API", description: "Game Data API plans and limits.", path: "/pricing" },
+    {
+      title: "Pricing · Game Data API",
+      description: "Game Data API plans and limits.",
+      path: "/pricing",
+    },
     html`<h1>Pricing</h1>
     <p class="lead">Start free with an email address. Paid plans include price-drop webhooks and raise your monthly quota and per-key rate limit. Pro and Business include bulk exports. Paid plans renew monthly and can be cancelled at any time.</p>
     ${planComparison(options, plans, upgrade)}
@@ -185,9 +230,11 @@ export function pricingPage(options: PricingOptions, billingAvailable = false, u
     <p><strong>What counts as a request?</strong> Data calls count toward the monthly quota and per-key rate limit. Account, usage, key management and checkout calls are free and share a separate limit of 120 requests per minute per account.</p>
     <p><strong>What happens at the limit?</strong> The API answers <code>429</code> with <code>Retry-After</code>. Over the per-minute limit the code is <code>rate_limited</code>, and over the monthly quota it is <code>quota_exceeded</code>. Starting at 80% of monthly quota, Free and Starter data responses include <code>X-Quota-Upgrade</code>. For those plans, the <code>quota_exceeded</code> error links to pricing for the next plan. Requests over a limit are refused and incur no charge.</p>
     <p id="upgrade-from-free"><strong>How do I upgrade from Free?</strong> ${options.selfServe && options.checkout ? html`In the <a href="/dashboard">dashboard</a>, pick a plan and pay with Stripe Checkout.` : html`<a href="/contact">Contact us</a>; self-serve checkout is not open yet.`} Your keys stay the same and the new limits apply within seconds.</p>
-    <p><strong>How do I manage my subscription?</strong> ${billingAvailable
-      ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. If a Starter-to-Pro upgrade is available for your account, the dashboard offers it when you reach 80% of your monthly quota. <a href="/contact">Contact us</a> for other plan changes or help with billing.`
-      : html`<a href="/contact">Contact us</a> to update your payment method, change plans, or cancel your renewal.`}
+    <p><strong>How do I manage my subscription?</strong> ${
+      billingAvailable
+        ? html`In the <a href="/dashboard">dashboard</a>, choose Manage billing and verify your account email. In Stripe you can update your payment method or cancel your renewal. If a Starter-to-Pro upgrade is available for your account, the dashboard offers it when you reach 80% of your monthly quota. <a href="/contact">Contact us</a> for other plan changes or help with billing.`
+        : html`<a href="/contact">Contact us</a> to update your payment method, change plans, or cancel your renewal.`
+    }
     Your paid access continues through the end of the current billing period, then your account moves to Free.</p>
     <p><strong>What data is included?</strong> Store prices and price history, our Global ranks and trend scores, and cross-store game ID mappings. IGDB's own data (names, descriptions, images, ratings) is not part of any plan; see <a href="/about">About</a>.</p>
     <p><strong>Need more?</strong> <a href="/contact">Contact us</a> for a custom contract.</p>`,
@@ -196,7 +243,12 @@ export function pricingPage(options: PricingOptions, billingAvailable = false, u
 
 export function aboutPage(): Response {
   return page(
-    { title: "About · Game Data API", description: "Where Game Data API prices, ranks and game ID mappings come from, and how we credit IGDB.", path: "/about" },
+    {
+      title: "About · Game Data API",
+      description:
+        "Where Game Data API prices, ranks and game ID mappings come from, and how we credit IGDB.",
+      path: "/about",
+    },
     html`<h1>About</h1>
     <p>The Game Data API is run by ${COMPANY}, a Texas company. It sells data we build ourselves: store prices read from each store's own public pages, our price history and lows, our popularity ranks and trend scores, and our cross-store game ID mappings.</p>
     <h2>Sources and attribution</h2>
@@ -217,14 +269,17 @@ export function contactPage(): Response {
   );
 }
 
-/** Update each effective date when its document changes. */
 export const TERMS_EFFECTIVE = "2026-12-06";
 export const PRIVACY_EFFECTIVE = "2026-12-05";
 const contactLink = html`<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>`;
 
 export function termsPage(): Response {
   return page(
-    { title: "API Terms · Game Data API", description: "The terms for Game Data API accounts, API keys, plans and use of the data.", path: "/terms" },
+    {
+      title: "API Terms · Game Data API",
+      description: "The terms for Game Data API accounts, API keys, plans and use of the data.",
+      path: "/terms",
+    },
     html`<h1>Game Data API Terms</h1>
     <p class="muted">Effective ${TERMS_EFFECTIVE}.</p>
     <p>These terms are between you and ${COMPANY}, a Texas limited liability company (“we”). By creating an account, using an API key or paying for a plan, you accept them on your own behalf or for the organisation you represent, and you confirm you are at least 18 and may bind it. The service is for businesses and developers, not for personal, family or household use. Our <a href="/privacy">Privacy Notice</a> explains how we handle account data.</p>

@@ -8,5 +8,5 @@
 - **Canary / ship gate:** a per-store route check. A store's price sweep ships only after 6 consecutive passing canary runs.
 - **Global:** popularity, rank and trend scores sampled from Steam; capped at 90,000 Steam Web API calls a day.
 - **HOT shard:** the frequently refreshed set of watched apps whose prices are re-read first.
-- **Test site:** an isolated per-PR Worker with its own D1, R2, queues, KV and Durable Objects, built by the `test-site` label and deployed by the Test site workflow.
+- **Test site:** an isolated per-PR Worker with its own D1, R2, queues, KV and Durable Objects, built and deployed by the Deploy preview workflow when a PR has the `test-site` label.
 - **Row budget:** the lifetime D1 write allowance of a disposable cloud database (5,000 rows).

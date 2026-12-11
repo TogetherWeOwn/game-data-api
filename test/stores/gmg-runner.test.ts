@@ -4,10 +4,19 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { handleIngest, signIngest } from "../../src/ingest";
 import { DAY_MS, HOUR_MS } from "../../src/prices/engine";
 import { getStoreHealth, isBackingOff } from "../../src/prices/health";
-import { dueListingMessages, refreshListingEntry, type EntryFetcher } from "../../src/prices/listing";
+import {
+  dueListingMessages,
+  refreshListingEntry,
+  type EntryFetcher,
+} from "../../src/prices/listing";
 import { priceHandlers } from "../../src/prices/read";
 import type { PriceDetailMessage, PriceListingMessage } from "../../src/prices/types";
-import { classifyGmg, GMG_DETAILS_PER_SLICE, gmgAdapter, gmgReadsDirectly } from "../../src/stores/gmg/adapter";
+import {
+  classifyGmg,
+  GMG_DETAILS_PER_SLICE,
+  gmgAdapter,
+  gmgReadsDirectly,
+} from "../../src/stores/gmg/adapter";
 import { parseGmgSlice } from "../../src/stores/gmg/parse";
 import { GMG_REGIONS, gmgDetailEntry, gmgSliceEntry } from "../../src/stores/gmg/plan";
 import us from "../fixtures/gmg/algolia-us-58000-60000.json";
@@ -42,11 +51,25 @@ beforeEach(async () => {
 });
 
 function listing(sweepAt: number): PriceListingMessage {
-  return { kind: "price.listing", store: "gmg", region: "us", entry: sliceEntry, sweep: "full", sweepAt, first: true };
+  return {
+    kind: "price.listing",
+    store: "gmg",
+    region: "us",
+    entry: sliceEntry,
+    sweep: "full",
+    sweepAt,
+    first: true,
+  };
 }
 
 function detail(productId: string, sweepAt: number): PriceDetailMessage {
-  return { kind: "price.detail", store: "gmg", region: "us", entry: gmgDetailEntry(productId, region), sweepAt };
+  return {
+    kind: "price.detail",
+    store: "gmg",
+    region: "us",
+    entry: gmgDetailEntry(productId, region),
+    sweepAt,
+  };
 }
 
 const serve =
@@ -54,7 +77,6 @@ const serve =
   async () =>
     new Response(body, { status });
 
-/** The slice with Castlevania's index price lowered by a dollar. */
 function sliceWithCastlevaniaAt(drp: number): string {
   const changed = structuredClone(us);
   const hit = changed.hits.find((candidate) => candidate.Url === `/games/${CASTLEVANIA}/`)!;
@@ -63,13 +85,22 @@ function sliceWithCastlevaniaAt(drp: number): string {
 }
 
 function signal(productId: string) {
-  return env.DB.prepare("SELECT signal_key, signal_since, read_at, attempts FROM listing_signal WHERE store = 'gmg' AND region = 'us' AND product_id = ?")
+  return env.DB.prepare(
+    "SELECT signal_key, signal_since, read_at, attempts FROM listing_signal WHERE store = 'gmg' AND region = 'us' AND product_id = ?",
+  )
     .bind(productId)
-    .first<{ signal_key: string; signal_since: number; read_at: number | null; attempts: number }>();
+    .first<{
+      signal_key: string;
+      signal_since: number;
+      read_at: number | null;
+      attempts: number;
+    }>();
 }
 
 function confirmedBySlice(productId: string) {
-  return env.DB.prepare("SELECT json_extract(confirmed, '$.\"' || ?1 || '\"') AS at FROM price_check WHERE store = 'gmg' AND check_key = ?2")
+  return env.DB.prepare(
+    "SELECT json_extract(confirmed, '$.\"' || ?1 || '\"') AS at FROM price_check WHERE store = 'gmg' AND check_key = ?2",
+  )
     .bind(productId, sliceEntry.key)
     .first<number | null>("at");
 }
@@ -80,10 +111,14 @@ describe("gmg responses", () => {
     expect(gmgReadsDirectly(gmgDetailEntry(CASTLEVANIA, region))).toBe(false);
     expect(classifyGmg({ status: 200, body: sliceBody })).toBe("ok");
     expect(classifyGmg({ status: 200, body: castlevaniaPage })).toBe("ok");
-    expect(classifyGmg({ status: 200, body: "<html><title>Just a moment...</title></html>" })).toBe("blocked");
+    expect(classifyGmg({ status: 200, body: "<html><title>Just a moment...</title></html>" })).toBe(
+      "blocked",
+    );
     expect(classifyGmg({ status: 429, body: "" })).toBe("blocked");
     expect(classifyGmg({ status: 404, body: "<html>Not found</html>" })).toBe("empty");
-    expect(classifyGmg({ status: 403, body: '{"message":"Invalid Application-ID or API key"}' })).toBe("blocked");
+    expect(
+      classifyGmg({ status: 403, body: '{"message":"Invalid Application-ID or API key"}' }),
+    ).toBe("blocked");
     expect(classifyGmg({ status: 400, body: '{"message":"Invalid API key"}' })).toBe("broken");
     expect(classifyGmg({ status: 404, body: '{"message":"Index does not exist"}' })).toBe("broken");
   });
@@ -91,66 +126,136 @@ describe("gmg responses", () => {
 
 describe("gmg signal-only sweeps", () => {
   it("writes no price from the index and asks for product pages within the budget, Steam-linked first", async () => {
-    const outcome = await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
+    const outcome = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0),
+      serve(sliceBody),
+      () => t0,
+    );
     expect(outcome.result).toBe("unchanged");
     expect(outcome.priceRowsWritten).toBe(0);
-    const prices = await env.DB.prepare("SELECT COUNT(*) AS n FROM price_current WHERE store = 'gmg'").first<number>("n");
+    const prices = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM price_current WHERE store = 'gmg'",
+    ).first<number>("n");
     expect(prices).toBe(0);
 
     const offers = parseGmgSlice(sliceBody, region, sliceEntry).offers;
     const expected = [...offers]
-      .sort((a, b) => Number(!a.meta?.steamAppId) - Number(!b.meta?.steamAppId) || (a.productId < b.productId ? -1 : 1))
+      .sort(
+        (a, b) =>
+          Number(!a.meta?.steamAppId) - Number(!b.meta?.steamAppId) ||
+          (a.productId < b.productId ? -1 : 1),
+      )
       .slice(0, GMG_DETAILS_PER_SLICE)
       .map((offer) => gmgDetailEntry(offer.productId, region).key);
     expect(offers.length).toBeGreaterThan(GMG_DETAILS_PER_SLICE);
     expect(outcome.details.map((entry) => entry.key)).toEqual(expected);
-    expect(outcome.details.map((entry) => entry.key)).toContain(gmgDetailEntry(CASTLEVANIA, region).key);
-    const signals = await env.DB.prepare("SELECT COUNT(*) AS n FROM listing_signal WHERE store = 'gmg' AND read_at IS NULL").first<number>("n");
+    expect(outcome.details.map((entry) => entry.key)).toContain(
+      gmgDetailEntry(CASTLEVANIA, region).key,
+    );
+    const signals = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM listing_signal WHERE store = 'gmg' AND read_at IS NULL",
+    ).first<number>("n");
     expect(signals).toBe(offers.length);
   });
 
   it("writes the page's price, confirms it from an unchanged index, and reads the page again only on change", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
-    const page = await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);
+    const page = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, t0),
+      serve(castlevaniaPage),
+      () => t0 + 60_000,
+    );
     expect(page).toMatchObject({ result: "written", changes: 1 });
-    const row = await env.DB.prepare("SELECT status, final_minor, initial_minor, source_route FROM price_current WHERE store = 'gmg' AND product_id = ?")
+    const row = await env.DB.prepare(
+      "SELECT status, final_minor, initial_minor, source_route FROM price_current WHERE store = 'gmg' AND product_id = ?",
+    )
       .bind(CASTLEVANIA)
       .first();
-    expect(row).toMatchObject({ status: "priced", final_minor: 2249, initial_minor: 2999, source_route: "scrape" });
+    expect(row).toMatchObject({
+      status: "priced",
+      final_minor: 2249,
+      initial_minor: 2999,
+      source_route: "scrape",
+    });
     expect((await signal(CASTLEVANIA))?.read_at).toBe(t0 + 60_000);
-    // A product page writes no check row: the store keeps one row per index slice.
-    const pageRows = await env.DB.prepare("SELECT check_key FROM price_check WHERE store = 'gmg' ORDER BY check_key").all<{ check_key: string }>();
+    const pageRows = await env.DB.prepare(
+      "SELECT check_key FROM price_check WHERE store = 'gmg' ORDER BY check_key",
+    ).all<{ check_key: string }>();
     expect(pageRows.results.map((r) => r.check_key)).toEqual(["gmg:us:ids:58000-60000"]);
 
-    const unchanged = await refreshListingEntry(env, gmgAdapter, listing(t0 + 6 * HOUR_MS), serve(sliceBody), () => t0 + 6 * HOUR_MS);
-    expect(unchanged.details.map((entry) => entry.key)).not.toContain(gmgDetailEntry(CASTLEVANIA, region).key);
+    const unchanged = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0 + 6 * HOUR_MS),
+      serve(sliceBody),
+      () => t0 + 6 * HOUR_MS,
+    );
+    expect(unchanged.details.map((entry) => entry.key)).not.toContain(
+      gmgDetailEntry(CASTLEVANIA, region).key,
+    );
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(t0 + 6 * HOUR_MS);
 
     const changedAt = t0 + 12 * HOUR_MS;
-    const changed = await refreshListingEntry(env, gmgAdapter, listing(changedAt), serve(sliceWithCastlevaniaAt(19.99)), () => changedAt);
-    // A changed product goes before every never-read one, and is no longer confirmed by the index.
+    const changed = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(changedAt),
+      serve(sliceWithCastlevaniaAt(19.99)),
+      () => changedAt,
+    );
     expect(changed.details[0].key).toBe(gmgDetailEntry(CASTLEVANIA, region).key);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
-    const stillListed = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'gmg' AND product_id = ?").bind(CASTLEVANIA).first<number>("final_minor");
+    const stillListed = await env.DB.prepare(
+      "SELECT final_minor FROM price_current WHERE store = 'gmg' AND product_id = ?",
+    )
+      .bind(CASTLEVANIA)
+      .first<number>("final_minor");
     expect(stillListed).toBe(2249);
-    // A page read from before the index changed does not validate the new entry.
     expect((await signal(CASTLEVANIA))?.signal_since).toBe(changedAt);
   });
 
   it("keeps a newer index read when an older one of the same slice arrives late", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     const newer = t0 + 12 * HOUR_MS;
-    await refreshListingEntry(env, gmgAdapter, listing(newer), serve(sliceWithCastlevaniaAt(19.99)), () => newer);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(newer),
+      serve(sliceWithCastlevaniaAt(19.99)),
+      () => newer,
+    );
     const before = await signal(CASTLEVANIA);
-    const late = await refreshListingEntry(env, gmgAdapter, listing(t0 + 6 * HOUR_MS), serve(sliceBody), () => newer - 1000);
+    const late = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0 + 6 * HOUR_MS),
+      serve(sliceBody),
+      () => newer - 1000,
+    );
     expect(late.details).toEqual([]);
     expect(await signal(CASTLEVANIA)).toEqual(before);
   });
 
   it("writes each product page whatever order their relays commit in", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
-    await refreshListingEntry(env, gmgAdapter, detail("the-blood-of-dawnwalker-pc", t0), serve(dawnwalkerPage), () => t0 + 3000);
-    const earlier = await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 2000);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail("the-blood-of-dawnwalker-pc", t0),
+      serve(dawnwalkerPage),
+      () => t0 + 3000,
+    );
+    const earlier = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, t0),
+      serve(castlevaniaPage),
+      () => t0 + 2000,
+    );
     expect(earlier).toMatchObject({ result: "written", changes: 1 });
     expect((await signal(CASTLEVANIA))?.read_at).toBe(t0 + 2000);
   });
@@ -158,36 +263,84 @@ describe("gmg signal-only sweeps", () => {
   it("reads an unchanged product's page again after the adapter's own revalidation interval", async () => {
     const often = { ...gmgAdapter, signalRevalidateAfterMs: 2 * DAY_MS };
     await refreshListingEntry(env, often, listing(t0), serve(sliceBody), () => t0);
-    await refreshListingEntry(env, often, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);
+    await refreshListingEntry(
+      env,
+      often,
+      detail(CASTLEVANIA, t0),
+      serve(castlevaniaPage),
+      () => t0 + 60_000,
+    );
     const key = gmgDetailEntry(CASTLEVANIA, region).key;
     const day = t0 + DAY_MS + HOUR_MS;
-    expect((await refreshListingEntry(env, often, listing(day), serve(sliceBody), () => day)).details.map((entry) => entry.key)).not.toContain(key);
+    expect(
+      (
+        await refreshListingEntry(env, often, listing(day), serve(sliceBody), () => day)
+      ).details.map((entry) => entry.key),
+    ).not.toContain(key);
     const due = t0 + 2 * DAY_MS + HOUR_MS;
-    expect((await refreshListingEntry(env, often, listing(due), serve(sliceBody), () => due)).details[0].key).toBe(key);
+    expect(
+      (await refreshListingEntry(env, often, listing(due), serve(sliceBody), () => due)).details[0]
+        .key,
+    ).toBe(key);
   });
 
   it("spends a saturated page budget on pending price changes before weekly revalidation", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     await env.DB.prepare(
       "UPDATE listing_signal SET read_at = ?1, attempts = 0, attempted_at = NULL WHERE store = 'gmg'",
-    ).bind(t0).run();
-    await env.DB.prepare("UPDATE listing_signal SET signal_since = ?1 WHERE store = 'gmg' AND product_id = ?2")
-      .bind(t0 + HOUR_MS, CASTLEVANIA).run();
+    )
+      .bind(t0)
+      .run();
+    await env.DB.prepare(
+      "UPDATE listing_signal SET signal_since = ?1 WHERE store = 'gmg' AND product_id = ?2",
+    )
+      .bind(t0 + HOUR_MS, CASTLEVANIA)
+      .run();
     const due = t0 + 7 * DAY_MS + HOUR_MS;
-    const result = await refreshListingEntry(env, { ...gmgAdapter, detailsPerPage: 1 }, listing(due), serve(sliceBody), () => due);
-    expect(result.details.map((entry) => entry.key)).toEqual([gmgDetailEntry(CASTLEVANIA, region).key]);
+    const result = await refreshListingEntry(
+      env,
+      { ...gmgAdapter, detailsPerPage: 1 },
+      listing(due),
+      serve(sliceBody),
+      () => due,
+    );
+    expect(result.details.map((entry) => entry.key)).toEqual([
+      gmgDetailEntry(CASTLEVANIA, region).key,
+    ]);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
   });
 
   it("stops confirming a page price once its sale has ended or its read is five weeks old, and reads it again", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
-    await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, t0),
+      serve(castlevaniaPage),
+      () => t0 + 60_000,
+    );
     const key = gmgDetailEntry(CASTLEVANIA, region).key;
 
     const justBefore = t0 + 7 * DAY_MS;
-    expect((await refreshListingEntry(env, gmgAdapter, listing(justBefore), serve(sliceBody), () => justBefore)).details.map((entry) => entry.key)).not.toContain(key);
+    expect(
+      (
+        await refreshListingEntry(
+          env,
+          gmgAdapter,
+          listing(justBefore),
+          serve(sliceBody),
+          () => justBefore,
+        )
+      ).details.map((entry) => entry.key),
+    ).not.toContain(key);
     const aging = t0 + 7 * DAY_MS + HOUR_MS;
-    const revalidate = await refreshListingEntry(env, gmgAdapter, listing(aging), serve(sliceBody), () => aging);
+    const revalidate = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(aging),
+      serve(sliceBody),
+      () => aging,
+    );
     expect(revalidate.details[0].key).toBe(key);
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(aging);
 
@@ -195,32 +348,63 @@ describe("gmg signal-only sweeps", () => {
     await refreshListingEntry(env, gmgAdapter, listing(old), serve(sliceBody), () => old);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
 
-    // A fresh read whose stored sale has since ended: read first, and not confirmed.
-    await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, old), serve(castlevaniaPage), () => old + 1000);
-    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'gmg' AND product_id = ?2").bind(old + HOUR_MS, CASTLEVANIA).run();
-    const ended = await refreshListingEntry(env, gmgAdapter, listing(old + 6 * HOUR_MS), serve(sliceBody), () => old + 6 * HOUR_MS);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, old),
+      serve(castlevaniaPage),
+      () => old + 1000,
+    );
+    await env.DB.prepare(
+      "UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'gmg' AND product_id = ?2",
+    )
+      .bind(old + HOUR_MS, CASTLEVANIA)
+      .run();
+    const ended = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(old + 6 * HOUR_MS),
+      serve(sliceBody),
+      () => old + 6 * HOUR_MS,
+    );
     expect(ended.details[0].key).toBe(key);
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
   });
 
   it("leaves a product pending without backing off the store when its page is gone or does not validate, and asks again later", async () => {
-    // A slice of Castlevania alone, so no never-read product competes for the budget.
-    const alone = JSON.stringify({ ...us, hits: us.hits.filter((hit) => hit.Url === `/games/${CASTLEVANIA}/`), nbHits: 1 });
+    const alone = JSON.stringify({
+      ...us,
+      hits: us.hits.filter((hit) => hit.Url === `/games/${CASTLEVANIA}/`),
+      nbHits: 1,
+    });
     const key = gmgDetailEntry(CASTLEVANIA, region).key;
     const first = await refreshListingEntry(env, gmgAdapter, listing(t0), serve(alone), () => t0);
     expect(first.details.map((entry) => entry.key)).toEqual([key]);
-    const gone = await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve("<html>Not found</html>", 404), () => t0 + 1000);
+    const gone = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, t0),
+      serve("<html>Not found</html>", 404),
+      () => t0 + 1000,
+    );
     expect(gone.result).toBe("unchanged");
-    const elsewhere = await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(dawnwalkerPage), () => t0 + 2000);
+    const elsewhere = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, t0),
+      serve(dawnwalkerPage),
+      () => t0 + 2000,
+    );
     expect(elsewhere).toMatchObject({ result: "unchanged", rejected: 1 });
     expect(isBackingOff(await getStoreHealth(env.DB, "gmg"), t0 + 3000)).toBe(false);
     expect(await signal(CASTLEVANIA)).toMatchObject({ read_at: null, attempts: 1 });
-    // No check row per product, not even for a failure (the stale-region alert reads them all).
-    const rows = await env.DB.prepare("SELECT check_key FROM price_check WHERE store = 'gmg'").all<{ check_key: string }>();
+    const rows = await env.DB.prepare("SELECT check_key FROM price_check WHERE store = 'gmg'").all<{
+      check_key: string;
+    }>();
     expect(rows.results.map((row) => row.check_key)).toEqual([sliceEntry.key]);
 
-    // Asked once: it waits a day, then two after the second ask, whatever became of the reads.
-    const at = (ms: number) => refreshListingEntry(env, gmgAdapter, listing(t0 + ms), serve(alone), () => t0 + ms);
+    const at = (ms: number) =>
+      refreshListingEntry(env, gmgAdapter, listing(t0 + ms), serve(alone), () => t0 + ms);
     expect((await at(6 * HOUR_MS)).details).toEqual([]);
     expect((await at(DAY_MS + HOUR_MS)).details.map((entry) => entry.key)).toEqual([key]);
     expect((await at(2 * DAY_MS + HOUR_MS)).details).toEqual([]);
@@ -230,62 +414,151 @@ describe("gmg signal-only sweeps", () => {
   it("keeps a third of a page's reads for never-read products while products due again fill the rest", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     const offers = parseGmgSlice(sliceBody, region, sliceEntry).offers;
-    // Half the slice was read a long time ago (due again), half never.
     const read = offers.slice(0, Math.ceil(offers.length / 2)).map((offer) => offer.productId);
     await env.DB.prepare(
       "UPDATE listing_signal SET read_at = ?1, attempts = 0, attempted_at = NULL WHERE store = 'gmg' AND product_id IN (SELECT value FROM json_each(?2))",
     )
       .bind(t0, JSON.stringify(read))
       .run();
-    await env.DB.prepare("UPDATE listing_signal SET attempts = 0, attempted_at = NULL WHERE store = 'gmg'").run();
+    await env.DB.prepare(
+      "UPDATE listing_signal SET attempts = 0, attempted_at = NULL WHERE store = 'gmg'",
+    ).run();
     const later = t0 + 29 * DAY_MS;
-    const outcome = await refreshListingEntry(env, gmgAdapter, listing(later), serve(sliceBody), () => later);
+    const outcome = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(later),
+      serve(sliceBody),
+      () => later,
+    );
     const asked = outcome.details.map((entry) => entry.key.replace(/^gmg:us:product:/, ""));
     expect(asked).toHaveLength(GMG_DETAILS_PER_SLICE);
-    expect(asked.filter((id) => !read.includes(id))).toHaveLength(Math.ceil(GMG_DETAILS_PER_SLICE / 3));
+    expect(asked.filter((id) => !read.includes(id))).toHaveLength(
+      Math.ceil(GMG_DETAILS_PER_SLICE / 3),
+    );
   });
 
   it("does not let a page read asked for before the index changed validate the new entry", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
     const changedAt = t0 + 6 * HOUR_MS;
-    await refreshListingEntry(env, gmgAdapter, listing(changedAt), serve(sliceWithCastlevaniaAt(19.99)), () => changedAt);
-    // Asked for at t0 (the previous sweep), relayed after the change.
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(changedAt),
+      serve(sliceWithCastlevaniaAt(19.99)),
+      () => changedAt,
+    );
     const slow = { ...detail(CASTLEVANIA, t0), requestedAt: t0 + 1000 };
-    await refreshListingEntry(env, gmgAdapter, slow, serve(castlevaniaPage), () => changedAt + 1000);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      slow,
+      serve(castlevaniaPage),
+      () => changedAt + 1000,
+    );
     expect((await signal(CASTLEVANIA))?.read_at).toBe(t0 + 1000);
-    const next = await refreshListingEntry(env, gmgAdapter, listing(changedAt + 6 * HOUR_MS), serve(sliceWithCastlevaniaAt(19.99)), () => changedAt + 6 * HOUR_MS);
+    const next = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(changedAt + 6 * HOUR_MS),
+      serve(sliceWithCastlevaniaAt(19.99)),
+      () => changedAt + 6 * HOUR_MS,
+    );
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
     expect(next.details[0].key).toBe(gmgDetailEntry(CASTLEVANIA, region).key);
-    // And an older read relayed after a newer one was accepted writes nothing.
-    await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, t0), requestedAt: changedAt + 2 * HOUR_MS }, serve(castlevaniaPage), () => changedAt + 3 * HOUR_MS);
-    const stale = await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, t0), requestedAt: changedAt + HOUR_MS }, serve(castlevaniaPage.replace(/"Price": 22\.49/g, '"Price": 9.99')), () => changedAt + 4 * HOUR_MS);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      { ...detail(CASTLEVANIA, t0), requestedAt: changedAt + 2 * HOUR_MS },
+      serve(castlevaniaPage),
+      () => changedAt + 3 * HOUR_MS,
+    );
+    const stale = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      { ...detail(CASTLEVANIA, t0), requestedAt: changedAt + HOUR_MS },
+      serve(castlevaniaPage.replace(/"Price": 22\.49/g, '"Price": 9.99')),
+      () => changedAt + 4 * HOUR_MS,
+    );
     expect(stale).toMatchObject({ result: "unchanged", changes: 0 });
     expect((await signal(CASTLEVANIA))?.read_at).toBe(changedAt + 2 * HOUR_MS);
-    const price = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'gmg' AND product_id = ?").bind(CASTLEVANIA).first<number>("final_minor");
+    const price = await env.DB.prepare(
+      "SELECT final_minor FROM price_current WHERE store = 'gmg' AND product_id = ?",
+    )
+      .bind(CASTLEVANIA)
+      .first<number>("final_minor");
     expect(price).toBe(2249);
   });
 
   it("withdraws a validated page price when a newer read of the page finds it gone", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
-    await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve(castlevaniaPage), () => t0 + 60_000);
-    await refreshListingEntry(env, gmgAdapter, listing(t0 + 6 * HOUR_MS), serve(sliceBody), () => t0 + 6 * HOUR_MS);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, t0),
+      serve(castlevaniaPage),
+      () => t0 + 60_000,
+    );
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(t0 + 6 * HOUR_MS),
+      serve(sliceBody),
+      () => t0 + 6 * HOUR_MS,
+    );
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(t0 + 6 * HOUR_MS);
     const goneAt = t0 + DAY_MS + 2 * HOUR_MS;
-    await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, goneAt), requestedAt: goneAt }, serve("<html>Not found</html>", 404), () => goneAt + 1000);
-    // The index still lists it unchanged, but no longer confirms the old page price.
-    const next = await refreshListingEntry(env, gmgAdapter, listing(goneAt + 6 * HOUR_MS), serve(sliceBody), () => goneAt + 6 * HOUR_MS);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      { ...detail(CASTLEVANIA, goneAt), requestedAt: goneAt },
+      serve("<html>Not found</html>", 404),
+      () => goneAt + 1000,
+    );
+    const next = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(goneAt + 6 * HOUR_MS),
+      serve(sliceBody),
+      () => goneAt + 6 * HOUR_MS,
+    );
     expect(await confirmedBySlice(CASTLEVANIA)).toBeNull();
-    expect(next.details.map((entry) => entry.key)).toContain(gmgDetailEntry(CASTLEVANIA, region).key);
-    // A later read that shows the product validates it again.
-    await refreshListingEntry(env, gmgAdapter, { ...detail(CASTLEVANIA, goneAt), requestedAt: goneAt + 7 * HOUR_MS }, serve(castlevaniaPage), () => goneAt + 7 * HOUR_MS);
-    await refreshListingEntry(env, gmgAdapter, listing(goneAt + 12 * HOUR_MS), serve(sliceBody), () => goneAt + 12 * HOUR_MS);
+    expect(next.details.map((entry) => entry.key)).toContain(
+      gmgDetailEntry(CASTLEVANIA, region).key,
+    );
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      { ...detail(CASTLEVANIA, goneAt), requestedAt: goneAt + 7 * HOUR_MS },
+      serve(castlevaniaPage),
+      () => goneAt + 7 * HOUR_MS,
+    );
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(goneAt + 12 * HOUR_MS),
+      serve(sliceBody),
+      () => goneAt + 12 * HOUR_MS,
+    );
     expect(await confirmedBySlice(CASTLEVANIA)).toBe(goneAt + 12 * HOUR_MS);
   });
 
   it("serves a discount past its stored end without an amount, on both price endpoints", async () => {
     const now = Date.now();
-    await refreshListingEntry(env, gmgAdapter, listing(now - HOUR_MS), serve(sliceBody), () => now - HOUR_MS);
-    await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, now - HOUR_MS), serve(castlevaniaPage), () => now - HOUR_MS + 1000);
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      listing(now - HOUR_MS),
+      serve(sliceBody),
+      () => now - HOUR_MS,
+    );
+    await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, now - HOUR_MS),
+      serve(castlevaniaPage),
+      () => now - HOUR_MS + 1000,
+    );
     const call = (handler: "list" | "product", path: string) =>
       priceHandlers[handler]({
         request: new Request(`https://game-data-api.test${path}`),
@@ -295,32 +568,63 @@ describe("gmg signal-only sweeps", () => {
         params: { store: "gmg", productId: CASTLEVANIA },
         requestId: "test",
       });
-    const product = async () => (await (await call("product", `/v1/prices/gmg/${CASTLEVANIA}?region=us`)).json<{ prices: { status: string; price: unknown }[] }>()).prices[0];
-    const listed = async () => (await (await call("list", "/v1/prices/gmg?region=us")).json<{ items: { productId: string; status: string; price: unknown }[] }>()).items[0];
+    const product = async () =>
+      (
+        await (
+          await call("product", `/v1/prices/gmg/${CASTLEVANIA}?region=us`)
+        ).json<{ prices: { status: string; price: unknown }[] }>()
+      ).prices[0];
+    const listed = async () =>
+      (
+        await (
+          await call("list", "/v1/prices/gmg?region=us")
+        ).json<{ items: { productId: string; status: string; price: unknown }[] }>()
+      ).items[0];
     expect(await product()).toMatchObject({ status: "priced", price: { finalMinor: 2249 } });
     expect(await listed()).toMatchObject({ productId: CASTLEVANIA, status: "priced" });
-    await env.DB.prepare("UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'gmg' AND product_id = ?2").bind(now - 1000, CASTLEVANIA).run();
+    await env.DB.prepare(
+      "UPDATE price_current SET sale_ends_at = ?1 WHERE store = 'gmg' AND product_id = ?2",
+    )
+      .bind(now - 1000, CASTLEVANIA)
+      .run();
     expect(await product()).toMatchObject({ status: "stale", price: null });
     expect(await listed()).toMatchObject({ productId: CASTLEVANIA, status: "stale", price: null });
   });
 
   it("backs the store off on a block page", async () => {
     await refreshListingEntry(env, gmgAdapter, listing(t0), serve(sliceBody), () => t0);
-    const challenge = await refreshListingEntry(env, gmgAdapter, detail(CASTLEVANIA, t0), serve("<html><title>Just a moment...</title></html>"), () => t0 + 1000);
+    const challenge = await refreshListingEntry(
+      env,
+      gmgAdapter,
+      detail(CASTLEVANIA, t0),
+      serve("<html><title>Just a moment...</title></html>"),
+      () => t0 + 1000,
+    );
     expect(challenge.result).toBe("blocked");
     expect(isBackingOff(await getStoreHealth(env.DB, "gmg"), t0 + 2000)).toBe(true);
   });
 });
 
 const collectorKey = "test-gmg-collector-key";
-const ingestEnv = { ...env, INGEST_KEY_GMG: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
+const ingestEnv = {
+  ...env,
+  INGEST_KEY_GMG: collectorKey,
+  INGEST_TICKET_SECRET: "test-ticket-secret",
+};
 let clock = 0;
 
 async function ingest(body: unknown, direct: EntryFetcher, at = t0) {
   const text = JSON.stringify(body);
   const signedAt = at + (clock += 1);
-  const headers = { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": await signIngest(collectorKey, signedAt, "gmg", text) };
-  const request = new Request("https://game-data-api.test/v1/ingest/gmg", { method: "POST", headers, body: text });
+  const headers = {
+    "X-GDA-Timestamp": String(signedAt),
+    "X-GDA-Signature": await signIngest(collectorKey, signedAt, "gmg", text),
+  };
+  const request = new Request("https://game-data-api.test/v1/ingest/gmg", {
+    method: "POST",
+    headers,
+    body: text,
+  });
   const response = await handleIngest(request, ingestEnv, "gmg", at, direct);
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
@@ -328,12 +632,14 @@ async function ingest(body: unknown, direct: EntryFetcher, at = t0) {
 type Issued = { ticket: string; entry: { key: string; url: string }; direct?: true };
 
 describe("gmg through the home-line collector", () => {
-  /** The Worker's own index reads: the canary slice answers, any other slice is empty. */
   const indexReads: string[] = [];
   const direct: EntryFetcher = async (entry) => {
     indexReads.push(entry.key);
     if (!gmgReadsDirectly(entry)) throw new Error(`the Worker must not read ${entry.url}`);
-    return new Response(entry.key === sliceEntry.key ? sliceBody : JSON.stringify({ ...us, hits: [], nbHits: 0 }), { status: 200 });
+    return new Response(
+      entry.key === sliceEntry.key ? sliceBody : JSON.stringify({ ...us, hits: [], nbHits: 0 }),
+      { status: 200 },
+    );
   };
 
   it("is not queued by the scheduler: its collector asks for the work", async () => {
@@ -361,17 +667,24 @@ describe("gmg through the home-line collector", () => {
     expect(pages.every((page) => page.direct === true)).toBe(true);
 
     const slicePage = pages.find((page) => page.entry.key === sliceEntry.key)!;
-    // A collector copy of an index page is never used: the Worker reads it.
-    const relayed = await ingest({ type: "page", ticket: slicePage.ticket, status: 200, body: '{"hits":[]}' }, direct);
+    const relayed = await ingest(
+      { type: "page", ticket: slicePage.ticket, status: 200, body: '{"hits":[]}' },
+      direct,
+    );
     expect(relayed.status).toBe(200);
     expect(indexReads).toContain(sliceEntry.key);
     const next = relayed.body.next as Issued[];
     expect(next).toHaveLength(GMG_DETAILS_PER_SLICE);
     expect(next.some((page) => page.direct)).toBe(false);
 
-    const castlevania = next.find((page) => page.entry.key === gmgDetailEntry(CASTLEVANIA, region).key)!;
+    const castlevania = next.find(
+      (page) => page.entry.key === gmgDetailEntry(CASTLEVANIA, region).key,
+    )!;
     expect((await ingest({ type: "page", ticket: castlevania.ticket }, direct)).status).toBe(400);
-    const written = await ingest({ type: "page", ticket: castlevania.ticket, status: 200, body: castlevaniaPage }, direct);
+    const written = await ingest(
+      { type: "page", ticket: castlevania.ticket, status: 200, body: castlevaniaPage },
+      direct,
+    );
     expect(written.body).toMatchObject({ result: "written", changes: 1 });
   });
 });

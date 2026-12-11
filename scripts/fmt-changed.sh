@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Formats the files a change touches with oxfmt (the formatter the Kofra and TWO TypeScript
-# repos use through Vite+). The rest of the repo predates the formatter; formatting all of it
-# would rewrite about 680 files, so each change formats what it touches instead.
-# Usage: scripts/fmt-changed.sh [--check] [base-ref]
-#   default base: in CI the commit before HEAD (a PR's merge commit has the base as its first
-#   parent), locally the merge-base with origin/main.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

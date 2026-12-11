@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run with staging deploy credentials and the trusted main checkout.
 set -euo pipefail
 set +x
 
@@ -10,7 +9,6 @@ bundle="${3:?bundle path required}"
 : "${CLOUDFLARE_API_TOKEN:?Configure it in the staging GitHub environment}"
 : "${TEST_SITE_SIGNING_SEED:?Configure INGEST_TICKET_SECRET in the staging GitHub environment}"
 
-# Reserve the rest of the 5,000-row disposable-database budget for bounded proofs.
 budget_args=(--max 4000)
 if [[ "${AVAILABILITY_PROOF:-}" == true ]]; then budget_args+=(--fixture test/fixtures/catalog/release-availability.sql); fi
 env -u CLOUDFLARE_API_TOKEN -u TEST_SITE_SIGNING_SEED \

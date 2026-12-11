@@ -67,7 +67,6 @@ def main(key, url):
         except HTTPError as exc:
             response = exc
         with response:
-            # Report only fixed paths and statuses. The request may carry a short-lived secret.
             require(response.status == status, f"{method} {path.split('?')[0]}: HTTP {response.status}, expected {status}")
             if news:
                 require(response.headers.get("Cache-Control") == "no-store", "News responses must use no-store")

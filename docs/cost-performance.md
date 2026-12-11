@@ -798,8 +798,7 @@ It added a temporary sort.
    errors, and no increase in D1 rows read. Measure current-offer hydration and catalog
    resolution separately to confirm where the gain comes from.
 3. Ship the qualifying change in one PR. Run the exact head through the bounded workers.dev
-   fixture and remove the site. Then verify the merged build through staging and the protected
-   release gate before December 18. Watch paid-read latency, errors and D1 usage through the
+   fixture and remove the site. Watch paid-read latency, errors and D1 usage through the
    first scheduled cycle.
 
 ## GOG US HOT pricing pilot
@@ -881,10 +880,7 @@ has a full UTC day.
 
 ## Workers Logs and Traces volume (OBS-LOGS-TRACES-LIVE-VOLUME, 2026-12-05)
 
-Status: **WAITING-TIME**. The 24-hour production window on #168's sampling (2026-12-05 09:00 UTC
-to 2026-12-06 09:00 UTC) can be measured after 2026-12-06 09:05 UTC.
-
-The partial window 09:00 to 21:45 UTC on production gives **1.07 GB/day, 32.06 GB and $8.76 per
+The partial window 09:00 to 21:45 UTC on December 5 on production, under #168's sampling, gives **1.07 GB/day, 32.06 GB and $8.76 per
 30 days** at marginal rates, inside the $1.45–$13.00 range. Spans are 96% of the bytes and queue
 consumers drive most of them. One HTTP request retains about 28 KB, or $7.66 per million requests.
 Sustaining the 1,100 requests/minute planning rate for Dec 17–20 projects to about $50 and the

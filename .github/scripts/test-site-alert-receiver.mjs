@@ -1,6 +1,5 @@
 import receiver from "./price-drop-receiver.mjs";
 
-// Only the isolated proof returns a failure after committing the receipt.
 export default {
   async fetch(request, env) {
     const copy = request.method === "POST" ? request.clone() : null;
