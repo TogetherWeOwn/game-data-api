@@ -33,6 +33,22 @@ Say **customers** for people and companies who hold API keys, **operators** for 
 1. **Rolling back across a migration.** A Worker rollback never undoes D1 migrations, and Cloudflare refuses rollbacks across a Durable Object class change. Use the Rollback workflow ([fast-rollback.md](docs/fast-rollback.md)), which refuses unsafe targets, or fix forward.
 1. **Breaking a data-source rule.** Banned sources (CheapShark, IsThereAnyDeal, keyshops, gg.deals scraping), archives, paid proxies and store sign-ins are never allowed. See [01_architecture.md](docs/internals/01_architecture.md#data-sources-owner-rules-2026-12-02).
 
+## Rules a check enforces
+
+Trust these checks. Each error names the fix. When a correction repeats, add a check and a row here, not a sentence.
+
+| Rule                                                                      | Enforced by                                                  |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| A migration is expand-only, or marked `-- contract:`                      | `scripts/check-migration-safety.mjs` (CI `Migration safety`) |
+| A new migration inserts no `schema_version` row                           | `scripts/check-migration-safety.mjs`                         |
+| Migrations apply on local D1 under the 100,000-row budget                 | `make test` (`scripts/ci-d1-row-budget.mjs`)                 |
+| A rollback never crosses a destructive migration or Durable Object change | `scripts/rollback-safety.mjs` (Rollback workflow)            |
+| Documented routes match served routes, and examples match their schemas   | `test/gateway.test.ts`, `scripts/build-client.mjs`           |
+| The MCP registry lists the tools `src/mcp/tools.ts` serves                | `test/mcp-registry.test.ts`                                  |
+| Worker `fetch` never uses `redirect: "error"` or a bare `fetch` reference | `eslint.config.mjs`                                          |
+| An upsert writes only on change, newest wins, or says why it overwrites   | `eslint.config.mjs` (`local/upsert-guard`)                   |
+| PR evidence is never committed                                            | CI `Reject repository-owned PR assets`                       |
+
 ## Hit every surface
 
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling API work done, walk this list and say which entries applied:
