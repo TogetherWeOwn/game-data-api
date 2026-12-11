@@ -176,7 +176,7 @@ describe("gmg product pages", () => {
   });
 
   it("reads the store's search key from a page, for when GMG rotates it", () => {
-    const html = "window.GMGSettings = { algoliaAppId: 'SCZIZSP09Z',\n algoliaApiKey: '5420d3ea58371da39dacf5a666ee94da',\n algoliaIndexName: 'prod_ProductSearch_US' }";
+    const html = `window.GMGSettings = { algoliaAppId: '${GMG_ALGOLIA.appId}',\n algoliaApiKey: '${GMG_ALGOLIA.searchKey}',\n algoliaIndexName: 'prod_ProductSearch_US' }`;
     expect(parseGmgSearchConfig(html)).toEqual({ appId: GMG_ALGOLIA.appId, searchKey: GMG_ALGOLIA.searchKey });
     expect(parseGmgSearchConfig("<html></html>")).toBeNull();
   });

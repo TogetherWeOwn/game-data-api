@@ -1930,7 +1930,7 @@ describe("Stripe live switch and display prices", () => {
     expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "unverified" });
     expect(await (await deliver(probe())).json()).toEqual({ received: true, applied: false, reason: "unknown_session" });
     expect(await health()).toEqual({ mode: "test", deploy: "local", webhook: "verified" });
-    for (const next of [{ ...fresh, BUILD_COMMIT: "next-commit" }, { ...fresh, STRIPE_SECRET_KEY: "sk_test_otheraccount" }]) {
+    for (const next of [{ ...fresh, BUILD_COMMIT: "next-commit" }, { ...fresh, STRIPE_SECRET_KEY: "sk_test_rotated" }]) {
       expect(((await (await call("/v1/health", undefined, next)).json()) as { billing: unknown }).billing).toMatchObject({ mode: "test", webhook: "unverified" });
     }
     expect(((await (await call("/v1/health", undefined, { STRIPE_SECRET_KEY: undefined })).json()) as { billing: unknown }).billing).toEqual({ mode: "off" });
