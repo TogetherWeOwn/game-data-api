@@ -1,5 +1,13 @@
 import { HttpError } from "./http";
-import { MAX_LEASE, type AccountLimiter, type AccountState, type DenyCode, type Grant, type KeyHint, type ReturnedUnits } from "./limiter";
+import {
+  MAX_LEASE,
+  type AccountLimiter,
+  type AccountState,
+  type DenyCode,
+  type Grant,
+  type KeyHint,
+  type ReturnedUnits,
+} from "./limiter";
 
 const MAX_TRACKED_KEYS = 10_000;
 const MAX_ATTEMPTS = 256;
@@ -38,7 +46,9 @@ export interface AdmissionInput {
   key: KeyHint;
 }
 
-export type LimiterLookup = (accountId: string) => Pick<DurableObjectStub<AccountLimiter>, "acquire" | "returnUnits">;
+export type LimiterLookup = (
+  accountId: string,
+) => Pick<DurableObjectStub<AccountLimiter>, "acquire" | "returnUnits">;
 export type Defer = (work: Promise<unknown>) => void;
 
 export interface AdmissionOptions {
@@ -86,7 +96,10 @@ export class Admission {
           return this.result(lease, true, refilled);
         }
         const deny = lease.grant.deny;
-        const holdsUntil = deny && (deny.code === "rate_limited" || deny.code === "quota_exceeded") ? lease.grantedAt + deny.retryAfterMs : lease.grant.expiresAt;
+        const holdsUntil =
+          deny && (deny.code === "rate_limited" || deny.code === "quota_exceeded")
+            ? lease.grantedAt + deny.retryAfterMs
+            : lease.grant.expiresAt;
         if (!expired && deny && now < holdsUntil) {
           return this.result(lease, false, refilled);
         }
@@ -98,7 +111,12 @@ export class Admission {
       refilled = true;
       await this.refill(input, lease, now, defer);
     }
-    throw new HttpError(503, "limiter_contention", "Too many concurrent requests for this key; retry shortly", { "Retry-After": "1" });
+    throw new HttpError(
+      503,
+      "limiter_contention",
+      "Too many concurrent requests for this key; retry shortly",
+      { "Retry-After": "1" },
+    );
   }
 
   forget(keyId: string, defer?: Defer): void {
@@ -112,28 +130,48 @@ export class Admission {
     const units = lease.units;
     lease.units = 0;
     lease.leftover = units;
-    lease.returning = this.returnUnused(this.limiter(lease.accountId), lease.keyId, { leaseId: lease.leaseId, units });
+    lease.returning = this.returnUnused(this.limiter(lease.accountId), lease.keyId, {
+      leaseId: lease.leaseId,
+      units,
+    });
     return lease.returning;
   }
 
-  private returnUnused(stub: ReturnType<LimiterLookup>, keyId: string, returned: ReturnedUnits): Promise<void> {
+  private returnUnused(
+    stub: ReturnType<LimiterLookup>,
+    keyId: string,
+    returned: ReturnedUnits,
+  ): Promise<void> {
     return stub.returnUnits(keyId, returned).catch(() => {
       console.error({ code: "lease_return_failed" });
     });
   }
 
-  private refill(input: AdmissionInput, previous: Lease | undefined, now: number, defer?: Defer): Promise<void> {
-    const ceiling = Math.max(1, Math.min(MAX_LEASE, Math.ceil(input.account.limits.requestsPerMinute / 6)));
+  private refill(
+    input: AdmissionInput,
+    previous: Lease | undefined,
+    now: number,
+    defer?: Defer,
+  ): Promise<void> {
+    const ceiling = Math.max(
+      1,
+      Math.min(MAX_LEASE, Math.ceil(input.account.limits.requestsPerMinute / 6)),
+    );
     let want = 1;
     if (previous) {
       const lifetime = previous.grant.expiresAt - previous.grantedAt;
-      const fastDrain = previous.units === 0 && previous.size > 0 && now - previous.grantedAt < lifetime / 2;
+      const fastDrain =
+        previous.units === 0 && previous.size > 0 && now - previous.grantedAt < lifetime / 2;
       if (fastDrain) want = Math.min(ceiling, previous.want * 2);
-      else if (previous.units > 0 || previous.leftover > 0) want = Math.max(1, Math.ceil(previous.want / 2));
+      else if (previous.units > 0 || previous.leftover > 0)
+        want = Math.max(1, Math.ceil(previous.want / 2));
       else want = Math.min(ceiling, previous.want);
     }
     want = Math.max(want, Math.min(MAX_LEASE, this.demand.get(input.keyId) as number));
-    const returned = previous && previous.units > 0 ? { leaseId: previous.leaseId, units: previous.units } : undefined;
+    const returned =
+      previous && previous.units > 0
+        ? { leaseId: previous.leaseId, units: previous.units }
+        : undefined;
 
     const leaseId = crypto.randomUUID();
     const pendingReturn = previous?.returning;
@@ -153,7 +191,14 @@ export class Admission {
     const inflight = (async () => {
       try {
         await pendingReturn;
-        const grant = await stub.acquire({ leaseId, keyId: input.keyId, want, account: input.account, key: input.key, returned });
+        const grant = await stub.acquire({
+          leaseId,
+          keyId: input.keyId,
+          want,
+          account: input.account,
+          key: input.key,
+          returned,
+        });
         const lease: Lease = {
           leaseId,
           accountId: input.accountId,
@@ -209,7 +254,14 @@ export class Admission {
     return {
       allowed,
       accountRevision: grant.accountRevision,
-      ...(deny ? { deny: { code: deny.code, retryAfterMs: Math.max(0, lease.grantedAt + deny.retryAfterMs - this.clock()) } } : {}),
+      ...(deny
+        ? {
+            deny: {
+              code: deny.code,
+              retryAfterMs: Math.max(0, lease.grantedAt + deny.retryAfterMs - this.clock()),
+            },
+          }
+        : {}),
       requestsPerMinute: grant.requestsPerMinute,
       rateRemaining: grant.rateRemaining + lease.units,
       rateResetsAt: grant.windowStart + 60_000,

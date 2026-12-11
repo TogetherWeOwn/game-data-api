@@ -61,7 +61,11 @@ export const KEY_LOOKUP_SQL = `SELECT k.id, k.account_id, k.key_hash, k.status, 
   (a.funnel_day IS NOT NULL AND a.funnel_activated = 0) AS activation_pending
 FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = ?`;
 
-export function limitsFromRow(row: { plan: string; rpm_override: number | null; quota_override: number | null }): Limits {
+export function limitsFromRow(row: {
+  plan: string;
+  rpm_override: number | null;
+  quota_override: number | null;
+}): Limits {
   const base = limitsFor(isPlanId(row.plan) ? row.plan : "free");
   return {
     requestsPerMinute: row.rpm_override ?? base.requestsPerMinute,
@@ -111,7 +115,8 @@ export class KeyResolver {
     const pending = this.reloading.get(keyId);
     if (pending) return pending;
     const cached = this.cache.get(keyId);
-    if (!cached || this.clock() - cached.fetchedAt < ENTITLEMENT_RELOAD_MIN_AGE_MS) return Promise.resolve(false);
+    if (!cached || this.clock() - cached.fetchedAt < ENTITLEMENT_RELOAD_MIN_AGE_MS)
+      return Promise.resolve(false);
     const reload = (async () => {
       try {
         await beforeLoad?.();
@@ -128,10 +133,19 @@ export class KeyResolver {
     return reload;
   }
 
-  async authenticate(request: Request, keyEnv: KeyEnv, beforeLoad?: () => Promise<void>): Promise<Principal> {
+  async authenticate(
+    request: Request,
+    keyEnv: KeyEnv,
+    beforeLoad?: () => Promise<void>,
+  ): Promise<Principal> {
     const candidate = presentedKey(request);
     if (candidate === null) {
-      throw new HttpError(401, "missing_api_key", "No API key was sent. Send it as 'Authorization: Bearer <key>'; get a free key at /signup", WWW_AUTHENTICATE);
+      throw new HttpError(
+        401,
+        "missing_api_key",
+        "No API key was sent. Send it as 'Authorization: Bearer <key>'; get a free key at /signup",
+        WWW_AUTHENTICATE,
+      );
     }
     const parsed = parseKey(candidate);
     if (!parsed.ok) {
@@ -153,10 +167,20 @@ export class KeyResolver {
       throw new HttpError(401, "invalid_api_key", INVALID_KEY_MESSAGE, WWW_AUTHENTICATE);
     }
     if (record.keyStatus === "revoked") {
-      throw new HttpError(401, "api_key_revoked", "This API key was revoked. Sign in again to get a new key, or create one in the dashboard with another active key.", WWW_AUTHENTICATE);
+      throw new HttpError(
+        401,
+        "api_key_revoked",
+        "This API key was revoked. Sign in again to get a new key, or create one in the dashboard with another active key.",
+        WWW_AUTHENTICATE,
+      );
     }
     if (record.expiresAt !== null && this.clock() >= record.expiresAt) {
-      throw new HttpError(401, "api_key_expired", "This API key was rotated and its grace period has ended. Use the replacement key, or sign in again to get a new one.", WWW_AUTHENTICATE);
+      throw new HttpError(
+        401,
+        "api_key_expired",
+        "This API key was rotated and its grace period has ended. Use the replacement key, or sign in again to get a new one.",
+        WWW_AUTHENTICATE,
+      );
     }
     if (record.accountStatus !== "active") {
       throw new HttpError(403, "account_suspended", "This account is suspended. Contact support.");
@@ -195,7 +219,11 @@ export class KeyResolver {
 
 export function d1KeyLoader(db: D1Database): (keyId: string) => Promise<KeyRecord | null> {
   return async (keyId) => {
-    const row = await db.withSession("first-primary").prepare(KEY_LOOKUP_SQL).bind(keyId).first<KeyRow>();
+    const row = await db
+      .withSession("first-primary")
+      .prepare(KEY_LOOKUP_SQL)
+      .bind(keyId)
+      .first<KeyRow>();
     return row ? keyRecordFromRow(row) : null;
   };
 }

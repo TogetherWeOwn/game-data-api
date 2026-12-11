@@ -47,7 +47,9 @@ describe("GOG fetch plan", () => {
 
   it("prices Japan in USD because GOG has no JPY", () => {
     expect(GOG_REGIONS.find((r) => r.code === "jp")?.currency).toBe("USD");
-    expect(new URL(gogListingUrl(GOG_REGIONS[3], "dlc", 2)).searchParams.get("currencyCode")).toBe("USD");
+    expect(new URL(gogListingUrl(GOG_REGIONS[3], "dlc", 2)).searchParams.get("currencyCode")).toBe(
+      "USD",
+    );
   });
 
   it("derives follow-up pages from the reported total", () => {
@@ -63,9 +65,13 @@ describe("GOG fetch plan", () => {
   });
 
   it("counts requests per full sweep from the measured totals", () => {
-    expect(gogRequestsPerSweep({ game: usGame.productCount, dlc: usDlc.productCount, pack: usPack.productCount })).toBe(
-      134,
-    );
+    expect(
+      gogRequestsPerSweep({
+        game: usGame.productCount,
+        dlc: usDlc.productCount,
+        pack: usPack.productCount,
+      }),
+    ).toBe(134);
   });
 });
 
@@ -102,32 +108,60 @@ describe("parseGogCatalogPage", () => {
         finalMinor: 249,
         discountPercent: 75,
         saleEndsAt: undefined,
-        meta: { title: "Heroes of Might and Magic® 3: Complete", slug: "heroes_of_might_and_magic_3_complete_edition", kind: "game" },
+        meta: {
+          title: "Heroes of Might and Magic® 3: Complete",
+          slug: "heroes_of_might_and_magic_3_complete_edition",
+          kind: "game",
+        },
       },
-      expect.objectContaining({ productId: "1477689565", initialMinor: 2999, finalMinor: 2999, discountPercent: 0, saleEndsAt: null }),
+      expect.objectContaining({
+        productId: "1477689565",
+        initialMinor: 2999,
+        finalMinor: 2999,
+        discountPercent: 0,
+        saleEndsAt: null,
+      }),
     ]);
   });
 
   it("reads EUR display strings with decimal commas", () => {
     const [offer] = parseGogCatalogPage(body(deEurGame), de).offers;
-    expect(offer).toMatchObject({ currency: "EUR", initialMinor: 909, finalMinor: 225, discountPercent: 75 });
+    expect(offer).toMatchObject({
+      currency: "EUR",
+      initialMinor: 909,
+      finalMinor: 225,
+      discountPercent: 75,
+    });
   });
 
   it("scales whole-unit RUB amounts into ISO minor units", () => {
     const result = parseGogCatalogPage(body(ruRubGame), { code: "ru", currency: "RUB" });
-    expect(result.offers.map((o) => o.status === "priced" && [o.initialMinor, o.finalMinor])).toEqual([
+    expect(
+      result.offers.map((o) => o.status === "priced" && [o.initialMinor, o.finalMinor]),
+    ).toEqual([
       [49900, 8400],
       [130000, 130000],
     ]);
   });
 
   it("maps dlc and packs to offer kinds", () => {
-    expect(parseGogCatalogPage(body(usDlc), us).offers[0]).toMatchObject({ finalMinor: 1799, meta: { kind: "dlc" } });
-    expect(parseGogCatalogPage(body(usPack), us).offers[0]).toMatchObject({ finalMinor: 3199, meta: { kind: "bundle" } });
+    expect(parseGogCatalogPage(body(usDlc), us).offers[0]).toMatchObject({
+      finalMinor: 1799,
+      meta: { kind: "dlc" },
+    });
+    expect(parseGogCatalogPage(body(usPack), us).offers[0]).toMatchObject({
+      finalMinor: 3199,
+      meta: { kind: "bundle" },
+    });
   });
 
   it("keeps free games as a zero price and coming-soon games as no_price", () => {
-    expect(parseGogCatalogPage(body(usFree), us).offers[0]).toMatchObject({ status: "priced", finalMinor: 0, initialMinor: 0, discountPercent: 0 });
+    expect(parseGogCatalogPage(body(usFree), us).offers[0]).toMatchObject({
+      status: "priced",
+      finalMinor: 0,
+      initialMinor: 0,
+      discountPercent: 0,
+    });
     const last = parseGogCatalogPage(body(usLastPage), us).offers;
     expect(last.map((o) => o.status)).toEqual(["priced", "priced", "priced", "no_price"]);
   });
@@ -153,7 +187,9 @@ describe("parseGogCatalogPage", () => {
   });
 
   it("treats GOG's error array and non-JSON as a failed fetch, not an empty page", () => {
-    expect(() => parseGogCatalogPage('["Invalid request parameters. Error Id is x"]', us)).toThrow(FetchFailure);
+    expect(() => parseGogCatalogPage('["Invalid request parameters. Error Id is x"]', us)).toThrow(
+      FetchFailure,
+    );
     expect(() => parseGogCatalogPage("<html>", us)).toThrow(FetchFailure);
   });
 });
@@ -171,8 +207,14 @@ describe("parseGogPromoEnd", () => {
 
 describe("parseGogPrices (canary cross-check)", () => {
   it("reads the region currency from the batch price API", () => {
-    expect(parseGogPrices(body(pricesUs), us).get("1207658787")).toEqual({ initialMinor: 999, finalMinor: 249 });
-    expect(parseGogPrices(body(pricesDe), de).get("1207658787")).toEqual({ initialMinor: 909, finalMinor: 225 });
+    expect(parseGogPrices(body(pricesUs), us).get("1207658787")).toEqual({
+      initialMinor: 999,
+      finalMinor: 249,
+    });
+    expect(parseGogPrices(body(pricesDe), de).get("1207658787")).toEqual({
+      initialMinor: 909,
+      finalMinor: 225,
+    });
   });
 
   it("agrees with the catalog listing for every fixture product", () => {
@@ -180,7 +222,10 @@ describe("parseGogPrices (canary cross-check)", () => {
     const api = parseGogPrices(body(pricesUs), us);
     for (const offer of listed) {
       if (offer.status !== "priced") continue;
-      expect(api.get(offer.productId)).toEqual({ initialMinor: offer.initialMinor, finalMinor: offer.finalMinor });
+      expect(api.get(offer.productId)).toEqual({
+        initialMinor: offer.initialMinor,
+        finalMinor: offer.finalMinor,
+      });
     }
   });
 });
@@ -198,20 +243,27 @@ describe("GOG parser bounds", () => {
     const scaled = structuredClone(usGame);
     scaled.products[0].price.finalMoney.amount = "249";
     scaled.products[0].price.baseMoney.amount = "999";
-    expect(parseGogCatalogPage(body(scaled), us).rejected).toEqual([{ productId: "1207658787", reason: "display_mismatch" }]);
+    expect(parseGogCatalogPage(body(scaled), us).rejected).toEqual([
+      { productId: "1207658787", reason: "display_mismatch" },
+    ]);
   });
 
   it("counts malformed ids and missing prices as rejections", () => {
     const odd = structuredClone(usGame);
     (odd.products[0] as { id: string }).id = "../1";
     (odd.products[1] as { price: unknown }).price = null;
-    expect(parseGogCatalogPage(body(odd), us).rejected.map((r) => r.reason)).toEqual(["malformed_id", "price_missing"]);
+    expect(parseGogCatalogPage(body(odd), us).rejected.map((r) => r.reason)).toEqual([
+      "malformed_id",
+      "price_missing",
+    ]);
   });
 
   it("refuses oversized pages and malformed totals", () => {
     const huge = { ...usGame, products: Array.from({ length: 151 }, () => usGame.products[0]) };
     expect(() => parseGogCatalogPage(body(huge), us)).toThrow(FetchFailure);
-    expect(() => parseGogCatalogPage(body({ ...usGame, productCount: -1 }), us)).toThrow(FetchFailure);
+    expect(() => parseGogCatalogPage(body({ ...usGame, productCount: -1 }), us)).toThrow(
+      FetchFailure,
+    );
   });
 
   it("turns a malformed price API answer into a failed read, not a crash", () => {

@@ -28,8 +28,15 @@ function searchUrl(facets: string, page: number): string {
   return `${NEWEGG_ORIGIN}/p/pl?N=${encodeURIComponent(facets)}&PageSize=${NEWEGG_PAGE_SIZE}&page=${page}`;
 }
 
-export function neweggPageEntry(region: Region, partition: NeweggPartition, page: number): PlanEntry {
-  return { key: `newegg:${region.code}:${partition}:${page}`, url: searchUrl(`${DEPARTMENT} ${NEWEGG_PARTITIONS[partition].facet}`, page) };
+export function neweggPageEntry(
+  region: Region,
+  partition: NeweggPartition,
+  page: number,
+): PlanEntry {
+  return {
+    key: `newegg:${region.code}:${partition}:${page}`,
+    url: searchUrl(`${DEPARTMENT} ${NEWEGG_PARTITIONS[partition].facet}`, page),
+  };
 }
 
 export function neweggDepartmentEntry(): PlanEntry {
@@ -43,10 +50,14 @@ export function neweggPageOf(key: string): { partition: NeweggPartition; page: n
 }
 
 export function neweggListingPlan(region: Region): PlanEntry[] {
-  return (Object.keys(NEWEGG_PARTITIONS) as NeweggPartition[]).map((partition) => neweggPageEntry(region, partition, 1));
+  return (Object.keys(NEWEGG_PARTITIONS) as NeweggPartition[]).map((partition) =>
+    neweggPageEntry(region, partition, 1),
+  );
 }
 
 /** Newegg-sold items live at /p/N82E168<item digits>; the store redirects to the slugged page. */
 export function neweggProductUrl(productId: string): string {
-  return NEWEGG_PRODUCT_ID.test(productId) ? `${NEWEGG_ORIGIN}/p/N82E168${productId.replace(/-/g, "")}` : `${NEWEGG_ORIGIN}/`;
+  return NEWEGG_PRODUCT_ID.test(productId)
+    ? `${NEWEGG_ORIGIN}/p/N82E168${productId.replace(/-/g, "")}`
+    : `${NEWEGG_ORIGIN}/`;
 }

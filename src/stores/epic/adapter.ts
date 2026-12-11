@@ -1,5 +1,19 @@
-import { FetchFailure, type CanaryResult, type ListingAdapter, type PlanEntry, type PricedOffer, type Region } from "../../prices/types";
-import { EPIC_ID, EPIC_SLUG, epicNamespaces, parseEpicFreeGames, parseEpicOffer, parseEpicSearchPage } from "./parse";
+import {
+  FetchFailure,
+  type CanaryResult,
+  type ListingAdapter,
+  type PlanEntry,
+  type PricedOffer,
+  type Region,
+} from "../../prices/types";
+import {
+  EPIC_ID,
+  EPIC_SLUG,
+  epicNamespaces,
+  parseEpicFreeGames,
+  parseEpicOffer,
+  parseEpicSearchPage,
+} from "./parse";
 import {
   EPIC_PAGE_SIZE,
   EPIC_PARTITIONS,
@@ -20,9 +34,15 @@ const CANARY_CROSS_CHECKS = 5;
 const CANARY_MIN_PRICED = 20;
 const CANARY_MIN_FEED_CHECKS = 3;
 
-export const EPIC_FREE_GAMES: PlanEntry = { key: "epic:canary:free_games", url: epicFreeGamesUrl(US) };
+export const EPIC_FREE_GAMES: PlanEntry = {
+  key: "epic:canary:free_games",
+  url: epicFreeGamesUrl(US),
+};
 
-export const EPIC_CANARY_LISTING: PlanEntry = { key: "epic:canary:on_sale", url: epicSearchUrl(US, "editions", 0, "on_sale") };
+export const EPIC_CANARY_LISTING: PlanEntry = {
+  key: "epic:canary:on_sale",
+  url: epicSearchUrl(US, "editions", 0, "on_sale"),
+};
 
 function parseKey(key: string): { partition: EpicPartition; sweep: EpicSweep; start: number } {
   const [store, , sweep, partition, start] = key.split(":");
@@ -37,13 +57,20 @@ function parseKey(key: string): { partition: EpicPartition; sweep: EpicSweep; st
   return { partition: partition as EpicPartition, sweep, start: Number(start) };
 }
 
-export async function epicCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
+export async function epicCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+  now: number,
+): Promise<CanaryResult> {
   const failures: string[] = [];
   const feedBody = await read(EPIC_FREE_GAMES);
   const feed = parseEpicFreeGames(feedBody, US, now);
-  if (feed.rejected.length > 0) failures.push(`free-games feed rejected ${feed.rejected.length} (${feed.rejected[0].reason})`);
-  const feedPriced = feed.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.initialMinor > 0);
-  if (feedPriced.length < CANARY_MIN_FEED_CHECKS) failures.push(`only ${feedPriced.length} priced offers in the free-games feed`);
+  if (feed.rejected.length > 0)
+    failures.push(`free-games feed rejected ${feed.rejected.length} (${feed.rejected[0].reason})`);
+  const feedPriced = feed.offers.filter(
+    (offer): offer is PricedOffer => offer.status === "priced" && offer.initialMinor > 0,
+  );
+  if (feedPriced.length < CANARY_MIN_FEED_CHECKS)
+    failures.push(`only ${feedPriced.length} priced offers in the free-games feed`);
   let storeCalls = 1;
 
   const namespaces = epicNamespaces(feedBody, 200);
@@ -54,7 +81,10 @@ export async function epicCanary(read: (entry: PlanEntry) => Promise<string>, no
       continue;
     }
     storeCalls += 1;
-    const entry = { key: `epic:canary:offer:${offer.productId}`, url: epicOfferUrl(US, namespace, offer.productId) };
+    const entry = {
+      key: `epic:canary:offer:${offer.productId}`,
+      url: epicOfferUrl(US, namespace, offer.productId),
+    };
     const [again] = parseEpicOffer(await read(entry), US, now).offers;
     if (
       again?.productId !== offer.productId ||
@@ -63,17 +93,29 @@ export async function epicCanary(read: (entry: PlanEntry) => Promise<string>, no
       again.finalMinor !== offer.finalMinor
     ) {
       const seen =
-        again?.productId !== offer.productId ? "another offer" : again.status === "priced" ? `${again.initialMinor}/${again.finalMinor}` : again.status;
-      failures.push(`${offer.productId}: feed ${offer.initialMinor}/${offer.finalMinor}, home line ${seen}`);
+        again?.productId !== offer.productId
+          ? "another offer"
+          : again.status === "priced"
+            ? `${again.initialMinor}/${again.finalMinor}`
+            : again.status;
+      failures.push(
+        `${offer.productId}: feed ${offer.initialMinor}/${offer.finalMinor}, home line ${seen}`,
+      );
     }
   }
 
   storeCalls += 1;
   const listing = parseEpicSearchPage(await read(EPIC_CANARY_LISTING), US, now);
   const priced = listing.offers.filter((offer) => offer.status === "priced");
-  if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced offers on the on-sale page`);
-  if (listing.rejected.length > 0) failures.push(`${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
-  return { failures, storeCalls, productsChecked: Math.min(feedPriced.length, CANARY_CROSS_CHECKS) + priced.length };
+  if (priced.length < CANARY_MIN_PRICED)
+    failures.push(`only ${priced.length} priced offers on the on-sale page`);
+  if (listing.rejected.length > 0)
+    failures.push(`${listing.rejected.length} rejected (${listing.rejected[0].reason})`);
+  return {
+    failures,
+    storeCalls,
+    productsChecked: Math.min(feedPriced.length, CANARY_CROSS_CHECKS) + priced.length,
+  };
 }
 
 export const epicAdapter: ListingAdapter = {
@@ -85,7 +127,9 @@ export const epicAdapter: ListingAdapter = {
   regions: EPIC_REGIONS,
   productIdPattern: EPIC_ID,
   productUrl: (_productId, _region, slug) =>
-    slug && EPIC_SLUG.test(slug) ? `https://store.epicgames.com/en-US/p/${slug}` : "https://store.epicgames.com/en-US/browse",
+    slug && EPIC_SLUG.test(slug)
+      ? `https://store.epicgames.com/en-US/p/${slug}`
+      : "https://store.epicgames.com/en-US/browse",
   readsDirectly: (entry) => !epicNeedsHomeLine(entry.url),
   sweepEveryMs: 24 * HOUR_MS,
   hotSweepEveryMs: 3 * HOUR_MS,
@@ -97,7 +141,10 @@ export const epicAdapter: ListingAdapter = {
     const expected = Math.max(0, Math.min(EPIC_PAGE_SIZE, parsed.total - start));
     if (parsed.elements !== expected) throw new FetchFailure("epic search: short_page", false);
     if (start > 0 && start >= parsed.total) return { ...parsed, total: 0, next: [] };
-    const next = start + EPIC_PAGE_SIZE < parsed.total ? epicPageAt(region, partition, start + EPIC_PAGE_SIZE, sweep, parsed.total) : [];
+    const next =
+      start + EPIC_PAGE_SIZE < parsed.total
+        ? epicPageAt(region, partition, start + EPIC_PAGE_SIZE, sweep, parsed.total)
+        : [];
     return { ...parsed, next };
   },
   canary: epicCanary,

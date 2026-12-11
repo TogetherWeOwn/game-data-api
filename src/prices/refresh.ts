@@ -6,7 +6,15 @@ import { readConditionalGet, type Validators } from "./conditional";
 import { bucketCheckKey, sha256Hex, stateKey, utcDay } from "./engine";
 import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "./health";
 import { isSteamOpeningRefresh, STEAM_OPENING_BUCKET, steamCheckKeys } from "./heat";
-import { FetchFailure, MissingRelayBody, type BatchAdapter, type FetchStep, type Offer, type PriceRefreshMessage, type StoreAdapter } from "./types";
+import {
+  FetchFailure,
+  MissingRelayBody,
+  type BatchAdapter,
+  type FetchStep,
+  type Offer,
+  type PriceRefreshMessage,
+  type StoreAdapter,
+} from "./types";
 
 export type Fetcher = (url: string, conditional?: Validators) => Promise<Response>;
 
@@ -70,7 +78,9 @@ export async function readBounded(response: Response, limit: number): Promise<st
       throw new FetchFailure("body_too_large", false);
     }
     if (total + value.byteLength > bytes.byteLength) {
-      const grown = new Uint8Array(Math.min(limit, Math.max(bytes.byteLength * 2, total + value.byteLength)));
+      const grown = new Uint8Array(
+        Math.min(limit, Math.max(bytes.byteLength * 2, total + value.byteLength)),
+      );
       grown.set(bytes.subarray(0, total));
       bytes = grown;
     }
@@ -87,20 +97,34 @@ export async function fetchStoreResponse(get: () => Promise<Response>): Promise<
     if (error instanceof MissingRelayBody) {
       throw error;
     }
-    throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);
+    throw new FetchFailure(
+      error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network",
+      true,
+    );
   }
 }
 
-export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: number = MAX_BODY_BYTES): Promise<string> {
+export async function fetchStoreBody(
+  fetcher: Fetcher,
+  url: string,
+  limit: number = MAX_BODY_BYTES,
+): Promise<string> {
   return readStoreJson(await fetchStoreResponse(() => fetcher(url)), limit, url);
 }
 
-export async function readStoreJson(response: Response, limit: number, url: string): Promise<string> {
+export async function readStoreJson(
+  response: Response,
+  limit: number,
+  url: string,
+): Promise<string> {
   if (response.status !== 200) {
     await response.body?.cancel();
     const redirect = response.status >= 300 && response.status < 400;
     const blocked = isBlockStatus(response.status) || response.status >= 500 || redirect;
-    const signal = redirect && isLoginUrl(response.headers.get("Location"), url) ? "login_redirect" : `http_${response.status}`;
+    const signal =
+      redirect && isLoginUrl(response.headers.get("Location"), url)
+        ? "login_redirect"
+        : `http_${response.status}`;
     throw new FetchFailure(signal, blocked);
   }
   let body: string;
@@ -111,7 +135,11 @@ export async function readStoreJson(response: Response, limit: number, url: stri
   }
   const challenge = challengeSignal(response.headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
-  if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body) || nestsDeeperThan(body, MAX_JSON_DEPTH)) {
+  if (
+    !body.trimStart().startsWith("{") ||
+    JSON_FORBIDDEN_CONTROL.test(body) ||
+    nestsDeeperThan(body, MAX_JSON_DEPTH)
+  ) {
     throw new FetchFailure("non_json_body", true);
   }
   return body;
@@ -125,7 +153,6 @@ export interface RefreshOutcome {
   rejected: number;
   priceRowsWritten: number;
 }
-
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -213,7 +240,8 @@ FROM changed
 RETURNING product_id`;
 
 const NEW_PRICED = "excluded.status = 'priced'";
-const LOW_RESET = "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
+const LOW_RESET =
+  "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
   AND price_current.final_minor = excluded.final_minor)`;
 
@@ -257,11 +285,15 @@ const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
 const checkSuccessSql = (hasRejections: boolean, matchSignals: boolean) => `
 WITH fresh(id) AS (
   SELECT value FROM json_each(?6) AS candidate
-  ${matchSignals ? `WHERE EXISTS (
+  ${
+    matchSignals
+      ? `WHERE EXISTS (
     SELECT 1 FROM listing_signal AS signal WHERE signal.store = ?1 AND signal.region = ?2
       AND signal.product_id = candidate.value AND signal.read_at >= signal.signal_since
       AND signal.signal_key = (?8 ->> candidate.value)
-  )` : ""}
+  )`
+      : ""
+  }
 )
 INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, body_hash, confirmed,
   confirmed_count, last_error)
@@ -332,27 +364,46 @@ function refreshDayStatement(
     );
 }
 
-export function addRefreshDay(db: D1Database, day: string, store: string, region: string, counters: DayCounters): Promise<D1Result> {
+export function addRefreshDay(
+  db: D1Database,
+  day: string,
+  store: string,
+  region: string,
+  counters: DayCounters,
+): Promise<D1Result> {
   return refreshDayStatement(db, day, store, region, counters).run();
 }
 
-export type RecordRefreshDay = (day: string, store: string, region: string, counters: DayCounters) => Promise<unknown>;
+export type RecordRefreshDay = (
+  day: string,
+  store: string,
+  region: string,
+  counters: DayCounters,
+) => Promise<unknown>;
 
 export function collectRefreshDays(db: D1Database) {
-  const pending = new Map<string, { day: string; store: string; region: string; counters: DayCounters }>();
+  const pending = new Map<
+    string,
+    { day: string; store: string; region: string; counters: DayCounters }
+  >();
   const record: RecordRefreshDay = (day, store, region, counters) => {
     const key = JSON.stringify([day, store, region]);
     const entry = pending.get(key);
     if (entry === undefined) pending.set(key, { day, store, region, counters: { ...counters } });
-    else for (const field of Object.keys(counters) as (keyof DayCounters)[]) entry.counters[field] = (entry.counters[field] ?? 0) + (counters[field] ?? 0);
+    else
+      for (const field of Object.keys(counters) as (keyof DayCounters)[])
+        entry.counters[field] = (entry.counters[field] ?? 0) + (counters[field] ?? 0);
     return Promise.resolve();
   };
   return {
     record,
     async flush() {
       if (pending.size === 0) return;
-      await db.batch([...pending.values()].map(({ day, store, region, counters }) =>
-        refreshDayStatement(db, day, store, region, counters)));
+      await db.batch(
+        [...pending.values()].map(({ day, store, region, counters }) =>
+          refreshDayStatement(db, day, store, region, counters),
+        ),
+      );
     },
   };
 }
@@ -392,7 +443,8 @@ function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
     finalMinor: priced?.finalMinor,
     discountPercent: priced?.discountPercent,
     saleEndsAt: priced?.saleEndsAt,
-    stateKey: priced === null ? stateKey(offer) : stateKey({ ...priced, saleEndsAt: null, member: null }),
+    stateKey:
+      priced === null ? stateKey(offer) : stateKey({ ...priced, saleEndsAt: null, member: null }),
     keepSaleEnd: priced !== null && priced.saleEndsAt === undefined,
     memberProgram: priced?.member?.program,
     memberMinor: priced?.member?.priceMinor,
@@ -459,14 +511,20 @@ export function parseConfirmed(text: string | null | undefined): ConfirmedMap {
       return {};
     }
     return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, number] => Number.isSafeInteger(entry[1])),
+      Object.entries(value).filter((entry): entry is [string, number] =>
+        Number.isSafeInteger(entry[1]),
+      ),
     );
   } catch {
     return {};
   }
 }
 
-export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: ApplyInput): Promise<ApplyResult> {
+export async function applyOffers(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  input: ApplyInput,
+): Promise<ApplyResult> {
   if (input.rawResponses.some((response) => isKeyedSteamWebApi(response.url))) {
     throw new KeyedSteamWebApiRead(adapter.store);
   }
@@ -482,7 +540,11 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       await env.DATA.put(sourceRef, JSON.stringify(input.rawResponses), {
         onlyIf: input.conditionalArchive ? new Headers({ "If-None-Match": "*" }) : undefined,
         httpMetadata: { contentType: "application/json" },
-        customMetadata: { store: adapter.store, region: input.region, firstFetchedAt: String(input.fetchedAt) },
+        customMetadata: {
+          store: adapter.store,
+          region: input.region,
+          firstFetchedAt: String(input.fetchedAt),
+        },
       });
     }
   };
@@ -493,7 +555,9 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
     // A batch can still echo the HOT discount after its published end without reporting a new end.
     const keepExpiredSaleEnd = adapter.mode === "batch" && adapter.saleEndsAreFirm === true;
     for (const group of groups) {
-      const incoming = group.map((offer) => snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)));
+      const incoming = group.map((offer) =>
+        snapshotOffer(offer, input.crossCheckKeys?.(offer.productId)),
+      );
       const otherCheckKeys = [...new Set(incoming.flatMap((offer) => offer.otherCheckKeys ?? []))];
       statements.push(
         snapshot.bind(
@@ -511,7 +575,13 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
           input.pageProductUuid ?? null,
           keepExpiredSaleEnd ? 1 : 0,
         ),
-        upsert.bind(JSON.stringify(group.map((offer) => offer.productId)), adapter.store, input.region, input.fetchedAt, sourceRef),
+        upsert.bind(
+          JSON.stringify(group.map((offer) => offer.productId)),
+          adapter.store,
+          input.region,
+          input.fetchedAt,
+          sourceRef,
+        ),
       );
     }
   }
@@ -519,33 +589,43 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const recordCheck = input.recordCheck !== false;
   const hasRejections = input.unconfirmedIds.length > 0;
   const matchSignals = input.confirmedSignalKeys !== undefined;
-  const rejectedBindings = hasRejections || matchSignals ? [JSON.stringify(input.unconfirmedIds)] : [];
-  if (recordCheck) statements.push(
-    db
-      .prepare(checkSuccessSql(hasRejections, matchSignals))
-      .bind(
-        adapter.store,
-        input.region,
-        input.checkKey,
-        input.fetchedAt,
-        input.bodyHash,
-        JSON.stringify(confirmedIds),
-        ...rejectedBindings,
-        ...(matchSignals ? [JSON.stringify(input.confirmedSignalKeys)] : []),
-      ),
-  );
+  const rejectedBindings =
+    hasRejections || matchSignals ? [JSON.stringify(input.unconfirmedIds)] : [];
+  if (recordCheck)
+    statements.push(
+      db
+        .prepare(checkSuccessSql(hasRejections, matchSignals))
+        .bind(
+          adapter.store,
+          input.region,
+          input.checkKey,
+          input.fetchedAt,
+          input.bodyHash,
+          JSON.stringify(confirmedIds),
+          ...rejectedBindings,
+          ...(matchSignals ? [JSON.stringify(input.confirmedSignalKeys)] : []),
+        ),
+    );
   const checkIndex = recordCheck ? statements.length - 1 : -1;
   statements.push(...after);
   const alertIndex = groups.length > 0 && adapter.apiSellable ? statements.length : -1;
-  if (alertIndex !== -1) statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
-  if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
+  if (alertIndex !== -1)
+    statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
+  if (statements.length === 0)
+    return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
   let results: D1Result<{ product_id: string; confirmed: string }>[];
   try {
     results = await db.batch(statements);
   } catch (error) {
-    if (gated && !(await db.prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL").bind(adapter.store).first())) {
+    if (
+      gated &&
+      !(await db
+        .prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL")
+        .bind(adapter.store)
+        .first())
+    ) {
       throw new CanaryGateClosed(adapter.store);
     }
     throw error;
@@ -568,25 +648,38 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
       if (changed.has(offer.productId)) result.changedProductIds.push(offer.productId);
     }
   }
-  if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0) await notifyPriceDrop(env);
+  if (alertIndex !== -1 && results[alertIndex + (gated ? 1 : 0)].results.length > 0)
+    await notifyPriceDrop(env);
   const committed = matchSignals ? parseConfirmed(check?.results[0]?.confirmed) : null;
-  const archivedIds = committed === null ? confirmedIds : confirmedIds.filter((id) => committed[id] === input.fetchedAt);
+  const archivedIds =
+    committed === null
+      ? confirmedIds
+      : confirmedIds.filter((id) => committed[id] === input.fetchedAt);
   if (result.checkRowsWritten > 0 && archivedIds.length > 0 && input.rawResponses.length > 0) {
     try {
-      await archiveConfirmation(env.DATA, {
+      await archiveConfirmation(
+        env.DATA,
+        {
+          store: adapter.store,
+          region: input.region,
+          checkKey: input.checkKey,
+          fetchedAt: input.fetchedAt,
+          productIds: archivedIds,
+          sourceRoute: adapter.route,
+          fetchStep: input.observationFetchStep ?? adapter.fetchStep,
+          apiSellable: adapter.apiSellable,
+          sourceRef,
+          notModifiedReads: input.notModifiedReads ?? 0,
+        },
+        groups.length === 0 ? ensureSource : undefined,
+        input.conditionalArchive === true && groups.length > 0,
+      );
+    } catch {
+      console.warn({
+        event: "price_heartbeat_archive_failed",
         store: adapter.store,
         region: input.region,
-        checkKey: input.checkKey,
-        fetchedAt: input.fetchedAt,
-        productIds: archivedIds,
-        sourceRoute: adapter.route,
-        fetchStep: input.observationFetchStep ?? adapter.fetchStep,
-        apiSellable: adapter.apiSellable,
-        sourceRef,
-        notModifiedReads: input.notModifiedReads ?? 0,
-      }, groups.length === 0 ? ensureSource : undefined, input.conditionalArchive === true && groups.length > 0);
-    } catch {
-      console.warn({ event: "price_heartbeat_archive_failed", store: adapter.store, region: input.region });
+      });
     }
   }
   return result;
@@ -602,7 +695,8 @@ export async function refreshBucket(
 ): Promise<RefreshOutcome> {
   const db = env.DB;
   const opening = adapter.store === "steam" && message.bucket === STEAM_OPENING_BUCKET;
-  if (opening && !isSteamOpeningRefresh(message)) throw new Error("Invalid Steam sale opening refresh");
+  if (opening && !isSteamOpeningRefresh(message))
+    throw new Error("Invalid Steam sale opening refresh");
   const region = adapter.regions.find((candidate) => candidate.code === message.region);
   if (region === undefined) {
     throw new Error(`Unknown region ${message.region} for ${adapter.store}`);
@@ -634,7 +728,11 @@ export async function refreshBucket(
       const read = isKeyedSteamWebApi(url)
         ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now(), notModifiedReads: 0 }
         : await readConditionalGet(
-            env.DATA, adapter.store, region.code, url, new Headers(),
+            env.DATA,
+            adapter.store,
+            region.code,
+            url,
+            new Headers(),
             (conditional) => fetchStoreResponse(() => fetcher(url, conditional)),
             (response) => readStoreJson(response, limit, url),
             now,
@@ -650,7 +748,17 @@ export async function refreshBucket(
       throw error;
     }
     const at = now();
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, error.signal, at, error.blocked, options.recordDay);
+    await recordFailure(
+      env,
+      adapter.store,
+      region.code,
+      checkKey,
+      outcome,
+      error.signal,
+      at,
+      error.blocked,
+      options.recordDay,
+    );
     if (error.blocked) {
       await recordBlock(db, adapter.store, error.signal, at);
       return { ...outcome, result: "blocked" };
@@ -682,7 +790,17 @@ export async function refreshBucket(
   const validOpeningPrice = opening && offers.some((offer) => offer.status === "priced");
   if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * message.productIds.length) {
     const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
-    await recordFailure(env, adapter.store, region.code, checkKey, outcome, signal, fetchedAt, true, options.recordDay);
+    await recordFailure(
+      env,
+      adapter.store,
+      region.code,
+      checkKey,
+      outcome,
+      signal,
+      fetchedAt,
+      true,
+      options.recordDay,
+    );
     await recordBlock(db, adapter.store, signal, fetchedAt);
     return { ...outcome, result: "blocked" };
   }
@@ -710,7 +828,9 @@ export async function refreshBucket(
     bodyHash,
     requireOpenGate: options.requireOpenGate,
     fetchedAt,
-    ...(adapter.store === "steam" && { crossCheckKeys: (id: string) => steamCheckKeys(id).filter((key) => key !== checkKey) }),
+    ...(adapter.store === "steam" && {
+      crossCheckKeys: (id: string) => steamCheckKeys(id).filter((key) => key !== checkKey),
+    }),
   });
   outcome.changes = applied.changes;
   outcome.priceRowsWritten = applied.priceRowsWritten;
@@ -744,7 +864,10 @@ export async function recordFailure(
   blocked = false,
   recordDay: RecordRefreshDay = addRefreshDay.bind(null, env.DB),
 ): Promise<void> {
-  const check = checkKey === null ? null : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
+  const check =
+    checkKey === null
+      ? null
+      : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
   await recordDay(utcDay(at), store, region, {
     checkRowsWritten: check?.meta.rows_written ?? 0,
     storeCalls: outcome.storeCalls,

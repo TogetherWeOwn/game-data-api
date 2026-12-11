@@ -8,7 +8,12 @@ export const NUUVEM_REGIONS: readonly Region[] = [
 const ORIGIN = "https://www.nuuvem.com";
 const LOCALES: Readonly<Record<string, string>> = { br: "br-en", us: "us-en" };
 const MAX_CAMPAIGNS = 16;
-const HTTP = { headers: { Accept: "text/html", "User-Agent": "GameDataAPI/0.1 (+https://game-data-api-production.5150.workers.dev/docs)" } };
+const HTTP = {
+  headers: {
+    Accept: "text/html",
+    "User-Agent": "GameDataAPI/0.1 (+https://game-data-api-production.5150.workers.dev/docs)",
+  },
+};
 
 export const NUUVEM_PRODUCT_ID = /^[0-9a-f]{24}$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,198}[a-z0-9])?$/;
@@ -41,12 +46,18 @@ export const sellersEntry = (region: Region): PlanEntry => ({
 export function campaignEntries(body: string, region: Region): PlanEntry[] {
   const prefix = `${storefront(region.code)}/home/highlights/`;
   const entries = new Map<string, PlanEntry>();
-  for (const [, id, url] of body.matchAll(/<div\s+id="campaign-([0-9a-f]{24})"[^>]{0,3000}\bdata-nuuvem-lazy-load-url="([^"]+)"/g)) {
+  for (const [, id, url] of body.matchAll(
+    /<div\s+id="campaign-([0-9a-f]{24})"[^>]{0,3000}\bdata-nuuvem-lazy-load-url="([^"]+)"/g,
+  )) {
     const path = `${prefix}${id}?`;
     if (!url.startsWith(path)) continue;
     const query = url.slice(path.length);
     if (!/^(?:exclude%5B%5D=[0-9a-f]{24}&amp;){0,24}valid_until=[0-9]{10}$/.test(query)) continue;
-    entries.set(id, { key: `nuuvem:${region.code}:campaign:${id}`, url: url.replaceAll("&amp;", "&"), init: HTTP });
+    entries.set(id, {
+      key: `nuuvem:${region.code}:campaign:${id}`,
+      url: url.replaceAll("&amp;", "&"),
+      init: HTTP,
+    });
     if (entries.size === MAX_CAMPAIGNS) break;
   }
   return [...entries.values()];

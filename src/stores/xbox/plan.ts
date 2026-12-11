@@ -17,12 +17,54 @@ export interface XboxMarket extends Region {
 }
 
 export const XBOX_MARKETS: readonly XboxMarket[] = [
-  { code: "us", currency: "USD", market: "US", locale: "en-US", saleFilter: true, siteLocale: "en-US" },
-  { code: "gb", currency: "GBP", market: "GB", locale: "en-GB", saleFilter: true, siteLocale: "en-GB" },
-  { code: "de", currency: "EUR", market: "DE", locale: "de-DE", saleFilter: true, siteLocale: "de-DE" },
-  { code: "jp", currency: "JPY", market: "JP", locale: "en-JP", saleFilter: false, siteLocale: "ja-JP" },
-  { code: "br", currency: "BRL", market: "BR", locale: "en-BR", saleFilter: true, siteLocale: "pt-BR" },
-  { code: "ca", currency: "CAD", market: "CA", locale: "en-CA", saleFilter: true, siteLocale: "en-CA" },
+  {
+    code: "us",
+    currency: "USD",
+    market: "US",
+    locale: "en-US",
+    saleFilter: true,
+    siteLocale: "en-US",
+  },
+  {
+    code: "gb",
+    currency: "GBP",
+    market: "GB",
+    locale: "en-GB",
+    saleFilter: true,
+    siteLocale: "en-GB",
+  },
+  {
+    code: "de",
+    currency: "EUR",
+    market: "DE",
+    locale: "de-DE",
+    saleFilter: true,
+    siteLocale: "de-DE",
+  },
+  {
+    code: "jp",
+    currency: "JPY",
+    market: "JP",
+    locale: "en-JP",
+    saleFilter: false,
+    siteLocale: "ja-JP",
+  },
+  {
+    code: "br",
+    currency: "BRL",
+    market: "BR",
+    locale: "en-BR",
+    saleFilter: true,
+    siteLocale: "pt-BR",
+  },
+  {
+    code: "ca",
+    currency: "CAD",
+    market: "CA",
+    locale: "en-CA",
+    saleFilter: true,
+    siteLocale: "en-CA",
+  },
 ];
 
 export function xboxMarket(region: Pick<Region, "code">): XboxMarket {
@@ -54,7 +96,9 @@ export type XboxListing = "sale" | "gamepass";
 const LISTINGS: readonly XboxListing[] = ["sale", "gamepass"];
 
 function listingFilters(listing: XboxListing): Record<string, unknown> {
-  const filters: Record<string, unknown> = { orderby: { id: "orderby", choices: [{ id: "Title Asc" }] } };
+  const filters: Record<string, unknown> = {
+    orderby: { id: "orderby", choices: [{ id: "Title Asc" }] },
+  };
   if (listing === "sale") {
     filters.Price = { id: "Price", choices: [{ id: "OnSale" }] };
   } else {
@@ -76,7 +120,11 @@ export interface EmeraldContinuation {
   token: string;
 }
 
-export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, continuation?: EmeraldContinuation): PlanEntry {
+export function emeraldBrowseEntry(
+  listing: XboxListing,
+  market: XboxMarket,
+  continuation?: EmeraldContinuation,
+): PlanEntry {
   if (listing === "sale" && !market.saleFilter) {
     throw new RangeError(`emerald ignores the sale filter in ${market.locale}`);
   }
@@ -84,7 +132,11 @@ export function emeraldBrowseEntry(listing: XboxListing, market: XboxMarket, con
 }
 
 export const XBOX_SUBSCRIPTION_SKU = { pc: "CFQ7TTC0KGQ8", ultimate: ULTIMATE } as const;
-export const XBOX_SUBSCRIPTION_ORDERS = ["ReleaseDate desc", "MostPopular desc", "Title Asc"] as const;
+export const XBOX_SUBSCRIPTION_ORDERS = [
+  "ReleaseDate desc",
+  "MostPopular desc",
+  "Title Asc",
+] as const;
 
 export function emeraldSubscriptionProductEntry(productId: string, market: XboxMarket): PlanEntry {
   return {
@@ -95,17 +147,28 @@ export function emeraldSubscriptionProductEntry(productId: string, market: XboxM
 }
 
 export function emeraldSubscriptionEntry(
-  plan: keyof typeof XBOX_SUBSCRIPTION_SKU, platform: string, market: XboxMarket, continuation: EmeraldContinuation | undefined,
+  plan: keyof typeof XBOX_SUBSCRIPTION_SKU,
+  platform: string,
+  market: XboxMarket,
+  continuation: EmeraldContinuation | undefined,
   order: (typeof XBOX_SUBSCRIPTION_ORDERS)[number],
 ): PlanEntry {
   const filters = listingFilters("gamepass");
   filters.orderby = { id: "orderby", choices: [{ id: order }] };
-  filters.IncludedInSubscription = { id: "IncludedInSubscription", choices: [{ id: XBOX_SUBSCRIPTION_SKU[plan] }] };
+  filters.IncludedInSubscription = {
+    id: "IncludedInSubscription",
+    choices: [{ id: XBOX_SUBSCRIPTION_SKU[plan] }],
+  };
   filters.PlayWith = { id: "PlayWith", choices: [{ id: platform }] };
   return browseEntry(filters, `subscription-${plan}-${platform}`, market, continuation);
 }
 
-function browseEntry(filters: Record<string, unknown>, listing: string, market: XboxMarket, continuation?: EmeraldContinuation): PlanEntry {
+function browseEntry(
+  filters: Record<string, unknown>,
+  listing: string,
+  market: XboxMarket,
+  continuation?: EmeraldContinuation,
+): PlanEntry {
   const body: Record<string, unknown> = {
     Filters: base64Json(filters),
     ReturnFilters: false,
@@ -140,7 +203,9 @@ function decodeContinuation(token: unknown): Record<string, unknown> | null {
   }
   try {
     const decoded: unknown = JSON.parse(atob(token));
-    return typeof decoded === "object" && decoded !== null ? (decoded as Record<string, unknown>) : null;
+    return typeof decoded === "object" && decoded !== null
+      ? (decoded as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
@@ -153,7 +218,10 @@ export function entrySkip(entry: PlanEntry): number | null {
   } catch {
     return null;
   }
-  const token = typeof sent === "object" && sent !== null ? (sent as Record<string, unknown>).EncodedCT : undefined;
+  const token =
+    typeof sent === "object" && sent !== null
+      ? (sent as Record<string, unknown>).EncodedCT
+      : undefined;
   if (token === undefined) {
     return 0;
   }
@@ -221,7 +289,10 @@ export function fullRefreshRequestCount(products: number): number {
   return Math.ceil(products / DISPLAYCATALOG_MAX_BATCH);
 }
 
-export function hotSweepRequestCount(market: XboxMarket, totals: { sale: number; gamepass: number }): number {
+export function hotSweepRequestCount(
+  market: XboxMarket,
+  totals: { sale: number; gamepass: number },
+): number {
   const sale = market.saleFilter ? Math.max(1, emeraldPageCount(totals.sale)) : 0;
   return sale + Math.max(1, emeraldPageCount(totals.gamepass));
 }

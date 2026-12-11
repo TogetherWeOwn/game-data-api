@@ -47,20 +47,32 @@ export function gogListingPlan(region: Region): PlanEntry[] {
   }));
 }
 
-export function gogFollowUpPages(region: Region, partition: GogPartition, total: number): PlanEntry[] {
+export function gogFollowUpPages(
+  region: Region,
+  partition: GogPartition,
+  total: number,
+): PlanEntry[] {
   if (total > GOG_QUERY_RESULT_CAP) {
-    throw new Error(`gog ${partition} has ${total} products, over the ${GOG_QUERY_RESULT_CAP} query cap`);
+    throw new Error(
+      `gog ${partition} has ${total} products, over the ${GOG_QUERY_RESULT_CAP} query cap`,
+    );
   }
   const pages = Math.ceil(total / GOG_PAGE_SIZE);
   const entries: PlanEntry[] = [];
   for (let page = 2; page <= pages; page++) {
-    entries.push({ key: gogListingKey(region, partition, page), url: gogListingUrl(region, partition, page) });
+    entries.push({
+      key: gogListingKey(region, partition, page),
+      url: gogListingUrl(region, partition, page),
+    });
   }
   return entries;
 }
 
 export function gogRequestsPerSweep(totals: Readonly<Record<GogPartition, number>>): number {
-  return GOG_PARTITIONS.reduce((sum, p) => sum + Math.max(1, Math.ceil(totals[p] / GOG_PAGE_SIZE)), 0);
+  return GOG_PARTITIONS.reduce(
+    (sum, p) => sum + Math.max(1, Math.ceil(totals[p] / GOG_PAGE_SIZE)),
+    0,
+  );
 }
 
 /**

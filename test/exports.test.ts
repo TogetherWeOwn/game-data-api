@@ -16,11 +16,16 @@ let business: CreatedAccount;
 
 beforeAll(async () => {
   await migrate();
-  [pro, business] = await Promise.all([createAccount({ plan: "pro" }), createAccount({ plan: "business" })]);
+  [pro, business] = await Promise.all([
+    createAccount({ plan: "pro" }),
+    createAccount({ plan: "business" }),
+  ]);
 });
 
 const mapping = (store: string, id: string, game = GAME) =>
-  env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?, ?, ?)").bind(store, id, game);
+  env.DB.prepare(
+    "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES (?, ?, ?)",
+  ).bind(store, id, game);
 
 function price(id: string, sellable = 1, source = "store_api", at = start, store = "steam") {
   return env.DB.prepare(`
@@ -30,7 +35,13 @@ function price(id: string, sellable = 1, source = "store_api", at = start, store
   `).bind(id, at, source, sellable, store);
 }
 
-function previousPrice(id: string, sellable = 1, source = "store_api", amount = 2000, store = "steam") {
+function previousPrice(
+  id: string,
+  sellable = 1,
+  source = "store_api",
+  amount = 2000,
+  store = "steam",
+) {
   return env.DB.prepare(`
     INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
       final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
@@ -43,16 +54,32 @@ async function link(kind: string, key = pro.key) {
   const response = await get(`/v1/exports/${kind}`, key);
   expect(response.status).toBe(200);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
-  return response.json<{ download_url: string; rows: number; bytes: number; as_of: string; expires_at: string }>();
+  return response.json<{
+    download_url: string;
+    rows: number;
+    bytes: number;
+    as_of: string;
+    expires_at: string;
+  }>();
 }
 const urlPath = (url: string) => new URL(url).pathname + new URL(url).search;
-const lines = (text: string) => text.trimEnd().split("\n").map((line) => JSON.parse(line) as object);
-const readFile = async (response: Response) => new TextDecoder().decode(await response.arrayBuffer());
+const lines = (text: string) =>
+  text
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as object);
+const readFile = async (response: Response) =>
+  new TextDecoder().decode(await response.arrayBuffer());
 
 it("uses the paid entitlement, deduplicates preparation and meters every admitted call to the key", async () => {
-  const plans = await (await call("/v1/plans")).json<{ data: { id: string; bulkExports: boolean }[] }>();
+  const plans = await (
+    await call("/v1/plans")
+  ).json<{ data: { id: string; bulkExports: boolean }[] }>();
   expect(plans.data.map(({ id, bulkExports }) => [id, bulkExports])).toEqual([
-    ["free", false], ["starter", false], ["pro", true], ["business", true],
+    ["free", false],
+    ["starter", false],
+    ["pro", true],
+    ["business", true],
   ]);
   expect((await call("/v1/exports/prices")).status).toBe(401);
   for (const plan of ["free", "starter", "internal"]) {
@@ -62,11 +89,23 @@ it("uses the paid entitlement, deduplicates preparation and meters every admitte
 
   const send = vi.fn(async () => {});
   const writeDataPoint = vi.fn();
-  const workerEnv = { ...env, REFRESH_QUEUE: { send }, METERING: { writeDataPoint } } as unknown as WorkerEnv;
-  const request = (path: string) => router.handle(new Request(BASE + path, {
-    headers: { Authorization: `Bearer ${pro.key}` },
-  }), workerEnv, createExecutionContext());
-  const responses = await Promise.all([request("/v1/exports/prices"), request("/v1/exports/prices")]);
+  const workerEnv = {
+    ...env,
+    REFRESH_QUEUE: { send },
+    METERING: { writeDataPoint },
+  } as unknown as WorkerEnv;
+  const request = (path: string) =>
+    router.handle(
+      new Request(BASE + path, {
+        headers: { Authorization: `Bearer ${pro.key}` },
+      }),
+      workerEnv,
+      createExecutionContext(),
+    );
+  const responses = await Promise.all([
+    request("/v1/exports/prices"),
+    request("/v1/exports/prices"),
+  ]);
   for (const response of responses) {
     expect(response.status).toBe(202);
     expect(response.headers.get("Retry-After")).toBe("30");
@@ -81,17 +120,30 @@ it("uses the paid entitlement, deduplicates preparation and meters every admitte
              (?2, 'merged', 'Merged Title', 'merged title', 'igdb', '{}', ?1)
     `).bind(GAME, MERGED),
     ...["100", "200", "300", "400", "600"].map((id) => mapping("steam", id)),
-    mapping("steam", "700", MERGED), mapping("gog", "100"),
-    mapping("igdb", "919191"), mapping("unknownstore", "private-unknown"),
+    mapping("steam", "700", MERGED),
+    mapping("gog", "100"),
+    mapping("igdb", "919191"),
+    mapping("unknownstore", "private-unknown"),
     price("100", 1, "store_api", start - DAY_MS),
-    price("200", 0), price("300", 1, "affiliate_feed"), price("400", 1, "store_api", start - 8 * DAY_MS),
-    price("500"), price("600"), price("700"), price("100", 1, "store_api", start, "gog"),
+    price("200", 0),
+    price("300", 1, "affiliate_feed"),
+    price("400", 1, "store_api", start - 8 * DAY_MS),
+    price("500"),
+    price("600"),
+    price("700"),
+    price("100", 1, "store_api", start, "gog"),
     ...["100", "200", "300", "400", "500", "700"].map((id) => previousPrice(id)),
-    previousPrice("600", 1, "affiliate_feed"), previousPrice("100", 1, "store_api", 2000, "gog"),
+    previousPrice("600", 1, "affiliate_feed"),
+    previousPrice("100", 1, "store_api", 2000, "gog"),
   ]);
   const ack = vi.fn();
   const retry = vi.fn();
-  await handleQueue({ messages: [{ body: { kind: EXPORT_JOB, dataset: "prices" }, ack, retry }] } as unknown as MessageBatch<unknown>, workerEnv);
+  await handleQueue(
+    {
+      messages: [{ body: { kind: EXPORT_JOB, dataset: "prices" }, ack, retry }],
+    } as unknown as MessageBatch<unknown>,
+    workerEnv,
+  );
   expect(ack).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
 
@@ -102,16 +154,31 @@ it("uses the paid entitlement, deduplicates preparation and meters every admitte
   const file = await request(urlPath(ready.download_url));
   expect(file.status).toBe(200);
   expect(file.headers.get("Content-Type")).toBe("application/x-ndjson");
-  expect(file.headers.get("Content-Disposition")).toBe('attachment; filename="game-data-prices.ndjson"');
+  expect(file.headers.get("Content-Disposition")).toBe(
+    'attachment; filename="game-data-prices.ndjson"',
+  );
   expect(file.headers.get("Cache-Control")).toBe("private, no-store");
   const data = await readFile(file);
   expect(data.length).toBe(ready.bytes);
-  expect(lines(data)).toEqual([{
-    game_id: GAME, store: "steam", store_name: "Steam", store_url: "https://store.steampowered.com/app/100/?cc=us",
-    store_product_id: "100", region: "us", currency: "USD", exponent: 2, previous_minor: 2000,
-    final_minor: 1000, drop_minor: 1000, observed_at: new Date(start - DAY_MS).toISOString(),
-  }]);
-  expect(writeDataPoint.mock.calls.map(([event]) => [event.blobs[0], event.blobs[2], event.doubles[3]])).toEqual([
+  expect(lines(data)).toEqual([
+    {
+      game_id: GAME,
+      store: "steam",
+      store_name: "Steam",
+      store_url: "https://store.steampowered.com/app/100/?cc=us",
+      store_product_id: "100",
+      region: "us",
+      currency: "USD",
+      exponent: 2,
+      previous_minor: 2000,
+      final_minor: 1000,
+      drop_minor: 1000,
+      observed_at: new Date(start - DAY_MS).toISOString(),
+    },
+  ]);
+  expect(
+    writeDataPoint.mock.calls.map(([event]) => [event.blobs[0], event.blobs[2], event.doubles[3]]),
+  ).toEqual([
     [pro.keyId, "/v1/exports/:dataset", 1],
     [pro.keyId, "/v1/exports/:dataset", 1],
     [pro.keyId, "/v1/exports/:dataset", 1],
@@ -125,13 +192,19 @@ it("binds links to the paid key, dataset and exact file and rejects invalid sign
   expect(Date.parse(ready.expires_at) - Date.now()).toBeGreaterThan(14 * 60_000);
   expect((await call(path)).status).toBe(401);
   expect((await get(path, business.key)).status).toBe(403);
-  const secondKey = await admin(`/v1/admin/accounts/${pro.accountId}/keys`, "POST", { name: "Other key" });
+  const secondKey = await admin(`/v1/admin/accounts/${pro.accountId}/keys`, "POST", {
+    name: "Other key",
+  });
   const { key } = await secondKey.json<{ key: { id: string; secret: string } }>();
   expect((await get(path, key.secret)).status).toBe(403);
 
-  for (const bad of [path.replace("/prices/", "/mappings/"), path.split("?")[0],
-    path.replace(/expires=\d+/, "expires=1"), path + "&sig=" + "0".repeat(64),
-    path.replace(/sig=[a-f0-9]{64}/, "sig=" + "0".repeat(64))]) {
+  for (const bad of [
+    path.replace("/prices/", "/mappings/"),
+    path.split("?")[0],
+    path.replace(/expires=\d+/, "expires=1"),
+    path + "&sig=" + "0".repeat(64),
+    path.replace(/sig=[a-f0-9]{64}/, "sig=" + "0".repeat(64)),
+  ]) {
     const response = await get(bad);
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: { code: "invalid_export_signature" } });
@@ -146,24 +219,46 @@ it("exports catalog IDs and derived rank fields, with display data excluded", as
   await env.DB.prepare(`
     INSERT INTO global_blend (at, rank, subject, game_id, steam_appid, score, rank_24h, score_24h)
     VALUES (?1, 1, ?2, ?3, 100, 50, 5, 39)
-  `).bind(at, `game:${GAME}`, GAME).run();
+  `)
+    .bind(at, `game:${GAME}`, GAME)
+    .run();
 
-  expect(await buildExport(env, "mappings", Date.now())).toMatchObject({ result: "published", rows: 6 });
+  expect(await buildExport(env, "mappings", Date.now())).toMatchObject({
+    result: "published",
+    rows: 6,
+  });
   const mappingLink = await link("mappings", business.key);
-  const mappings = lines(await readFile(await get(urlPath(mappingLink.download_url), business.key)));
+  const mappings = lines(
+    await readFile(await get(urlPath(mappingLink.download_url), business.key)),
+  );
   expect(mappings).toEqual([
     { game_id: GAME, store: "gog", store_product_id: "100" },
-    ...["100", "200", "300", "400", "600"].map((id) => ({ game_id: GAME, store: "steam", store_product_id: id })),
+    ...["100", "200", "300", "400", "600"].map((id) => ({
+      game_id: GAME,
+      store: "steam",
+      store_product_id: id,
+    })),
   ]);
 
-  expect(await buildExport(env, "ranks", Date.now())).toMatchObject({ result: "published", rows: 1 });
+  expect(await buildExport(env, "ranks", Date.now())).toMatchObject({
+    result: "published",
+    rows: 1,
+  });
   expect(await buildExport(env, "ranks", Date.now())).toEqual({ result: "already_ready" });
   const rankLink = await link("ranks");
   expect(rankLink.as_of).toBe(new Date(at).toISOString());
-  expect(lines(await readFile(await get(urlPath(rankLink.download_url))))).toEqual([{
-    rank: 1, game_id: GAME, steam_appid: 100, score: 50,
-    rank_change_24h: 4, rank_change_7d: null, score_change_24h: 11, score_change_7d: null,
-  }]);
+  expect(lines(await readFile(await get(urlPath(rankLink.download_url))))).toEqual([
+    {
+      rank: 1,
+      game_id: GAME,
+      steam_appid: 100,
+      score: 50,
+      rank_change_24h: 4,
+      rank_change_7d: null,
+      score_change_24h: 11,
+      score_change_7d: null,
+    },
+  ]);
 });
 
 it("serves a usable file while preparing its replacement", async () => {
@@ -174,9 +269,13 @@ it("serves a usable file while preparing its replacement", async () => {
   });
   const send = vi.fn(async () => {});
   const workerEnv = { ...env, REFRESH_QUEUE: { send } } as unknown as WorkerEnv;
-  const response = await router.handle(new Request(BASE + "/v1/exports/mappings", {
-    headers: { Authorization: `Bearer ${pro.key}` },
-  }), workerEnv, createExecutionContext());
+  const response = await router.handle(
+    new Request(BASE + "/v1/exports/mappings", {
+      headers: { Authorization: `Bearer ${pro.key}` },
+    }),
+    workerEnv,
+    createExecutionContext(),
+  );
   expect(response.status).toBe(200);
   expect(send).toHaveBeenCalledExactlyOnceWith({ kind: EXPORT_JOB, dataset: "mappings" });
   const { download_url: downloadUrl } = await response.json<{ download_url: string }>();
@@ -189,7 +288,9 @@ it("keeps an issued download intact when publishing a multipart replacement", as
     WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 28000)
     INSERT INTO game_external_ids (provider, external_id, game_id)
     SELECT 'gamesporium', printf('%0255d', n), ? FROM seq
-  `).bind(GAME).run();
+  `)
+    .bind(GAME)
+    .run();
 
   const result = await buildExport(env, "mappings", Date.now() + DAY_MS);
   expect(result).toMatchObject({ result: "published", rows: 28006 });
@@ -213,7 +314,8 @@ it("keeps regular-price export candidates in sync with current prices and append
       discount_percent, state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
     VALUES ('steam', ?1, 'us', 'priced', 'USD', 1000, 1000, 0, 'state', ?2, 'store_api', 'direct', 1, 'raw', ?2)
   `).bind(product, at);
-  const snapshot = (observedAt: number, sellable: number, amount: number) => env.DB.prepare(`
+  const snapshot = (observedAt: number, sellable: number, amount: number) =>
+    env.DB.prepare(`
     INSERT INTO game_price_snapshot (store, product_id, region, observed_at, status, currency, initial_minor,
       final_minor, discount_percent, state_key, source_route, fetch_step, api_sellable, source_ref)
     VALUES ('steam', ?1, 'us', ?2, 'priced', 'USD', ?4, ?4, 0, 'previous', 'store_api', 'direct', ?3, 'raw')
@@ -224,17 +326,28 @@ it("keeps regular-price export candidates in sync with current prices and append
       if (row.store_product_id === product) return row;
     }
   };
-  await env.DB.batch([mapping("steam", product), current, snapshot(at - 10, 1, 2000), snapshot(at, 1, 500)]);
+  await env.DB.batch([
+    mapping("steam", product),
+    current,
+    snapshot(at - 10, 1, 2000),
+    snapshot(at, 1, 500),
+  ]);
   expect(await exported()).toMatchObject({ previous_minor: 2000, final_minor: 1000 });
 
   await snapshot(at - 5, 0, 2000).run();
   expect(await exported()).toBeUndefined();
   await snapshot(at - 2, 1, 1500).run();
   expect(await exported()).toMatchObject({ previous_minor: 1500, final_minor: 1000 });
-  await env.DB.prepare("UPDATE price_current SET changed_at = ? WHERE store = 'steam' AND product_id = ?")
-    .bind(at + 1, product).run();
+  await env.DB.prepare(
+    "UPDATE price_current SET changed_at = ? WHERE store = 'steam' AND product_id = ?",
+  )
+    .bind(at + 1, product)
+    .run();
   expect(await exported()).toBeUndefined();
-  const { results } = await env.DB.prepare("SELECT changed_at FROM steam_export_regular_price_drops WHERE product_id = ?")
-    .bind(product).all();
+  const { results } = await env.DB.prepare(
+    "SELECT changed_at FROM steam_export_regular_price_drops WHERE product_id = ?",
+  )
+    .bind(product)
+    .all();
   expect(results).toHaveLength(0);
 });

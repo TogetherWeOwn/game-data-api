@@ -1,6 +1,13 @@
 import { isD1BusyError } from "./d1-errors";
 
-export const CRON_ERROR_CLASSES = ["d1_busy", "d1_error", "r2", "subrequests", "timeout", "other"] as const;
+export const CRON_ERROR_CLASSES = [
+  "d1_busy",
+  "d1_error",
+  "r2",
+  "subrequests",
+  "timeout",
+  "other",
+] as const;
 export type CronErrorClass = (typeof CRON_ERROR_CLASSES)[number];
 
 const MAX_CAUSE_DEPTH = 4;
@@ -27,11 +34,16 @@ export function cronErrorClass(error: unknown): CronErrorClass {
 
 export function cronErrorPhrase(errorClass: CronErrorClass): string {
   switch (errorClass) {
-    case "subrequests": return "subrequest limit exceeded";
+    case "subrequests":
+      return "subrequest limit exceeded";
     case "d1_busy":
-    case "d1_error": return "D1 operation failed";
-    case "r2": return "R2 operation failed";
-    case "timeout": return "operation timed out";
-    default: return "scheduler operation failed";
+    case "d1_error":
+      return "D1 operation failed";
+    case "r2":
+      return "R2 operation failed";
+    case "timeout":
+      return "operation timed out";
+    default:
+      return "scheduler operation failed";
   }
 }

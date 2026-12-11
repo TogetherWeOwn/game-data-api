@@ -58,7 +58,9 @@ export function majorToMinor(amount: number, currency: string): number | null {
   const scaled = amount * 10 ** exponent;
   const minor = Math.round(scaled);
   // Binary floats put 19.99 * 100 at 1998.9999999999998; anything further off has extra decimals.
-  return Math.abs(scaled - minor) < 1e-6 * Math.max(1, minor) && Number.isSafeInteger(minor) ? minor : null;
+  return Math.abs(scaled - minor) < 1e-6 * Math.max(1, minor) && Number.isSafeInteger(minor)
+    ? minor
+    : null;
 }
 
 export function displayToMinor(formatted: string, currency: string): number | null {
@@ -69,9 +71,13 @@ export function displayToMinor(formatted: string, currency: string): number | nu
   }
   const number = amounts[0].trim();
   if (exponent === 0) {
-    return /^\d{1,3}([.,\s\u00a0\u202f']\d{3})*$|^\d+$/.test(number) ? Number(number.replace(/\D/g, "")) : null;
+    return /^\d{1,3}([.,\s\u00a0\u202f']\d{3})*$|^\d+$/.test(number)
+      ? Number(number.replace(/\D/g, ""))
+      : null;
   }
-  const decimals = new RegExp(`^(\\d{1,3}(?:[.,\\s\\u00a0\\u202f']\\d{3})*|\\d+)[.,](\\d{${exponent}}|--)$`).exec(number);
+  const decimals = new RegExp(
+    `^(\\d{1,3}(?:[.,\\s\\u00a0\\u202f']\\d{3})*|\\d+)[.,](\\d{${exponent}}|--)$`,
+  ).exec(number);
   if (decimals === null) {
     return null;
   }
@@ -90,6 +96,8 @@ export function decimalTextToMinor(text: string, currency: string): number | nul
   if (/[^0]/.test(fraction.slice(exponent))) {
     return null;
   }
-  const minor = Number(parts[1]) * 10 ** exponent + Number(fraction.slice(0, exponent).padEnd(exponent, "0") || "0");
+  const minor =
+    Number(parts[1]) * 10 ** exponent +
+    Number(fraction.slice(0, exponent).padEnd(exponent, "0") || "0");
   return Number.isSafeInteger(minor) ? minor : null;
 }

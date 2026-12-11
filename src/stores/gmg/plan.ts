@@ -42,7 +42,15 @@ export const GMG_SLICED_UNTIL = 64_000;
 export const GMG_ID_CEILING = 100_000_000;
 
 const RETRIEVED = ["GameVariantId", "Url", "DisplayName", "SteamAppId", "IsDlc", "IsFreeToPlay"];
-const REGION_FIELDS = ["CurrencyCode", "Rrp", "Drp", "IsComingSoon", "ReleaseDateStatus", "IsHideDrp", "IsExcludeFromCurrentCountry"];
+const REGION_FIELDS = [
+  "CurrencyCode",
+  "Rrp",
+  "Drp",
+  "IsComingSoon",
+  "ReleaseDateStatus",
+  "IsHideDrp",
+  "IsExcludeFromCurrentCountry",
+];
 
 export function gmgSearchHeaders(): Record<string, string> {
   return { Referer: `${GMG_ORIGIN}/`, Origin: GMG_ORIGIN };
@@ -50,7 +58,9 @@ export function gmgSearchHeaders(): Record<string, string> {
 
 export function gmgSliceEntry(region: Region, from: number, until: number): PlanEntry {
   const { index } = gmgRegion(region);
-  const url = new URL(`https://${GMG_ALGOLIA.appId.toLowerCase()}-dsn.algolia.net/1/indexes/prod_ProductSearch_${index}`);
+  const url = new URL(
+    `https://${GMG_ALGOLIA.appId.toLowerCase()}-dsn.algolia.net/1/indexes/prod_ProductSearch_${index}`,
+  );
   url.searchParams.set("x-algolia-application-id", GMG_ALGOLIA.appId);
   url.searchParams.set("x-algolia-api-key", GMG_ALGOLIA.searchKey);
   url.searchParams.set("hitsPerPage", String(GMG_MAX_HITS));
@@ -60,10 +70,7 @@ export function gmgSliceEntry(region: Region, from: number, until: number): Plan
     "attributesToRetrieve",
     [...RETRIEVED, ...REGION_FIELDS.map((field) => `Regions.${index}.${field}`)].join(","),
   );
-  url.searchParams.set(
-    "numericFilters",
-    `GameVariantId>=${from},GameVariantId<${until}`,
-  );
+  url.searchParams.set("numericFilters", `GameVariantId>=${from},GameVariantId<${until}`);
   return {
     key: `gmg:${region.code}:ids:${from}-${until}`,
     url: url.toString(),

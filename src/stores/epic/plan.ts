@@ -43,7 +43,12 @@ export const EPIC_SEARCH_QUERY =
 
 export type EpicSweep = "full" | "on_sale";
 
-export function epicSearchUrl(region: Region, partition: EpicPartition, start: number, sweep: EpicSweep): string {
+export function epicSearchUrl(
+  region: Region,
+  partition: EpicPartition,
+  start: number,
+  sweep: EpicSweep,
+): string {
   const variables: Record<string, unknown> = {
     country: region.code.toUpperCase(),
     locale: "en-US",
@@ -54,11 +59,19 @@ export function epicSearchUrl(region: Region, partition: EpicPartition, start: n
     sortDir: "DESC",
   };
   if (sweep === "on_sale") variables.onSale = true;
-  const params = new URLSearchParams({ query: EPIC_SEARCH_QUERY, variables: JSON.stringify(variables) });
+  const params = new URLSearchParams({
+    query: EPIC_SEARCH_QUERY,
+    variables: JSON.stringify(variables),
+  });
   return `${EPIC_GRAPHQL_URL}?${params}`;
 }
 
-export function epicListingKey(region: Region, partition: EpicPartition, start: number, sweep: EpicSweep): string {
+export function epicListingKey(
+  region: Region,
+  partition: EpicPartition,
+  start: number,
+  sweep: EpicSweep,
+): string {
   return `epic:${region.code}:${sweep}:${partition}:${start}`;
 }
 
@@ -71,27 +84,49 @@ export function epicListingPlan(region: Region, sweep: EpicSweep = "full"): Plan
   }));
 }
 
-export function epicFollowUpPages(region: Region, partition: EpicPartition, total: number, sweep: EpicSweep): PlanEntry[] {
+export function epicFollowUpPages(
+  region: Region,
+  partition: EpicPartition,
+  total: number,
+  sweep: EpicSweep,
+): PlanEntry[] {
   if (total > 10_000) {
     // Epic's search index pages to 10k; split the partition rather than lose its tail.
     throw new Error(`epic ${partition} has ${total} offers; split the partition`);
   }
   const entries: PlanEntry[] = [];
   for (let start = EPIC_PAGE_SIZE; start < total; start += EPIC_PAGE_SIZE) {
-    entries.push({ key: epicListingKey(region, partition, start, sweep), url: epicSearchUrl(region, partition, start, sweep) });
+    entries.push({
+      key: epicListingKey(region, partition, start, sweep),
+      url: epicSearchUrl(region, partition, start, sweep),
+    });
   }
   return entries;
 }
 
-export function epicPageAt(region: Region, partition: EpicPartition, start: number, sweep: EpicSweep, total: number): PlanEntry[] {
+export function epicPageAt(
+  region: Region,
+  partition: EpicPartition,
+  start: number,
+  sweep: EpicSweep,
+  total: number,
+): PlanEntry[] {
   if (total > 10_000) {
     throw new Error(`epic ${partition} has ${total} offers; split the partition`);
   }
-  return [{ key: epicListingKey(region, partition, start, sweep), url: epicSearchUrl(region, partition, start, sweep) }];
+  return [
+    {
+      key: epicListingKey(region, partition, start, sweep),
+      url: epicSearchUrl(region, partition, start, sweep),
+    },
+  ];
 }
 
 export function epicRequestsPerSweep(totals: Readonly<Record<EpicPartition, number>>): number {
-  return PARTITION_NAMES.reduce((sum, p) => sum + Math.max(1, Math.ceil(totals[p] / EPIC_PAGE_SIZE)), 0);
+  return PARTITION_NAMES.reduce(
+    (sum, p) => sum + Math.max(1, Math.ceil(totals[p] / EPIC_PAGE_SIZE)),
+    0,
+  );
 }
 
 /**
@@ -110,7 +145,12 @@ export const EPIC_OFFER_QUERY =
   " fmtPrice(locale:$locale){originalPrice discountPrice intermediatePrice}} lineOffers{appliedRules{id endDate}}}}}}";
 
 export function epicOfferUrl(region: Region, namespace: string, offerId: string): string {
-  const variables = { offerId, sandboxId: namespace, country: region.code.toUpperCase(), locale: "en-US" };
+  const variables = {
+    offerId,
+    sandboxId: namespace,
+    country: region.code.toUpperCase(),
+    locale: "en-US",
+  };
   return `${EPIC_GRAPHQL_URL}?${new URLSearchParams({ query: EPIC_OFFER_QUERY, variables: JSON.stringify(variables) })}`;
 }
 

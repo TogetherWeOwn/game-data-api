@@ -17,7 +17,9 @@ export function gogPilotDay(value: string | undefined): number | null {
 
 export function gogPilotWarmupDay(value: string | undefined, at: number): number | null {
   const day = gogPilotDay(value);
-  return day !== null && at >= day - GOG_PILOT_CANARY_HOURS * GOG_PILOT_HOUR_MS && at < day ? day : null;
+  return day !== null && at >= day - GOG_PILOT_CANARY_HOURS * GOG_PILOT_HOUR_MS && at < day
+    ? day
+    : null;
 }
 
 export function gogPilotCanaryReceipt(build: string, slot: number): string {

@@ -5,7 +5,11 @@ import { handleIngest, signIngest } from "../src/ingest";
 import { DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
 import { homeLineReadsToday } from "../src/prices/home-line-usage";
 import { dueListingMessages, type EntryFetcher } from "../src/prices/listing";
-import { followupClaimStatements, PAGE_TICKET_MS, sweepStartStatements } from "../src/prices/followups";
+import {
+  followupClaimStatements,
+  PAGE_TICKET_MS,
+  sweepStartStatements,
+} from "../src/prices/followups";
 import { EPIC_CANARY_LISTING, epicAdapter } from "../src/stores/epic/adapter";
 import challenge from "./fixtures/epic/cloudflare_challenge_403.html?raw";
 import freeGamesUs from "./fixtures/epic/free_games_us.json";
@@ -16,8 +20,13 @@ import wingamestoreListing from "./fixtures/wingamestore/all_p1.html?raw";
 
 const t0 = Date.parse("2026-12-02T12:00:00Z");
 const collectorKey = "test-collector-key";
-const ingestEnv = { ...env, INGEST_KEY_EPIC: collectorKey, INGEST_TICKET_SECRET: "test-ticket-secret" };
-const directFeed: EntryFetcher = async () => new Response(JSON.stringify(freeGamesUs), { status: 200 });
+const ingestEnv = {
+  ...env,
+  INGEST_KEY_EPIC: collectorKey,
+  INGEST_TICKET_SECRET: "test-ticket-secret",
+};
+const directFeed: EntryFetcher = async () =>
+  new Response(JSON.stringify(freeGamesUs), { status: 200 });
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
@@ -26,27 +35,53 @@ beforeAll(async () => {
 beforeEach(async () => {
   await env.DATA.delete(["ingest/outstanding/epic.json", "ingest/outstanding-canary/epic.json"]);
   await env.DB.batch(
-    ["price_current", "game_price_snapshot", "price_check", "store_health", "store_canary", "job_lease", "store_product_slug", "listing_dispatch", "ingest_followup"].map(
-      (table) => env.DB.prepare(`DELETE FROM ${table}`),
-    ),
+    [
+      "price_current",
+      "game_price_snapshot",
+      "price_check",
+      "store_health",
+      "store_canary",
+      "job_lease",
+      "store_product_slug",
+      "listing_dispatch",
+      "ingest_followup",
+    ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
 });
 
 let clock = 0;
 async function ingest(
   body: unknown,
-  options: { store?: string; at?: number; signedAt?: number; key?: string; target?: Record<string, unknown>; raw?: { timestamp: string; signature: string } } = {},
+  options: {
+    store?: string;
+    at?: number;
+    signedAt?: number;
+    key?: string;
+    target?: Record<string, unknown>;
+    raw?: { timestamp: string; signature: string };
+  } = {},
 ) {
   const store = options.store ?? "epic";
   const text = JSON.stringify(body);
   const signedAt = options.signedAt ?? (options.at ?? t0) + (clock += 1);
   const headers = options.raw
     ? { "X-GDA-Timestamp": options.raw.timestamp, "X-GDA-Signature": options.raw.signature }
-    : { "X-GDA-Timestamp": String(signedAt), "X-GDA-Signature": await signIngest(options.key ?? collectorKey, signedAt, store, text) };
-  const request = new Request(`https://game-data-api.test/v1/ingest/${store}`, { method: "POST", headers, body: text });
+    : {
+        "X-GDA-Timestamp": String(signedAt),
+        "X-GDA-Signature": await signIngest(options.key ?? collectorKey, signedAt, store, text),
+      };
+  const request = new Request(`https://game-data-api.test/v1/ingest/${store}`, {
+    method: "POST",
+    headers,
+    body: text,
+  });
   const target = (options.target ?? ingestEnv) as typeof ingestEnv;
   const response = await handleIngest(request, target, store, options.at ?? t0, directFeed);
-  return { status: response.status, body: (await response.json()) as Record<string, unknown>, headers };
+  return {
+    status: response.status,
+    body: (await response.json()) as Record<string, unknown>,
+    headers,
+  };
 }
 
 async function openGate(store = "epic") {
@@ -68,14 +103,20 @@ function onSalePage(n: number, total = 211) {
   return page;
 }
 
-type Work = { canary: { ticket: string } | null; pages: { ticket: string; entry: { key: string; url: string } }[] };
+type Work = {
+  canary: { ticket: string } | null;
+  pages: { ticket: string; entry: { key: string; url: string } }[];
+};
 
 const gamersgatePage = JSON.parse(gamersgateListing) as { catalog: unknown[] };
 const listingFixtures = [
   {
     store: "gamersgate",
     valid: gamersgateListing,
-    oversized: JSON.stringify({ ...gamersgatePage, catalog: Array.from({ length: 91 }, () => gamersgatePage.catalog[0]) }),
+    oversized: JSON.stringify({
+      ...gamersgatePage,
+      catalog: Array.from({ length: 91 }, () => gamersgatePage.catalog[0]),
+    }),
     impossible: JSON.stringify({ ...gamersgatePage, number_of_pages: 5000 }),
     changes: 11,
     details: 0,
@@ -91,109 +132,178 @@ const listingFixtures = [
   {
     store: "wingamestore",
     valid: wingamestoreListing,
-    oversized: wingamestoreListing + '<li id="searchpage1-prod-11" class="prodband"></li>'.repeat(101),
+    oversized:
+      wingamestoreListing + '<li id="searchpage1-prod-11" class="prodband"></li>'.repeat(101),
     impossible: wingamestoreListing.replace("8626 MATCHING", "99999 MATCHING"),
     changes: 0,
     details: 3,
   },
 ];
 
-describe.each(listingFixtures)("$store signed listing relays", ({ store, valid, oversized, impossible, changes, details }) => {
-  const queue = { send: vi.fn(), sendBatch: vi.fn() };
-  const options = { store, at: t0 + HOUR_MS, target: { ...ingestEnv, [`INGEST_KEY_${store.toUpperCase()}`]: collectorKey, REFRESH_QUEUE: queue } };
-  const fullPage = (page: number) => `${store}:us:full:p${page}`;
-  const sendPage = (ticket: string, body: string) => ingest({ type: "page", ticket, status: 200, body }, options);
+describe.each(listingFixtures)(
+  "$store signed listing relays",
+  ({ store, valid, oversized, impossible, changes, details }) => {
+    const queue = { send: vi.fn(), sendBatch: vi.fn() };
+    const options = {
+      store,
+      at: t0 + HOUR_MS,
+      target: {
+        ...ingestEnv,
+        [`INGEST_KEY_${store.toUpperCase()}`]: collectorKey,
+        REFRESH_QUEUE: queue,
+      },
+    };
+    const fullPage = (page: number) => `${store}:us:full:p${page}`;
+    const sendPage = (ticket: string, body: string) =>
+      ingest({ type: "page", ticket, status: 200, body }, options);
 
-  beforeEach(async () => {
-    queue.send.mockClear();
-    queue.sendBatch.mockClear();
-    await env.DATA.delete([`ingest/outstanding/${store}.json`, `ingest/outstanding-canary/${store}.json`]);
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM price_refresh_day WHERE store = ?").bind(store),
-      env.DB.prepare("DELETE FROM listing_signal WHERE store = ?").bind(store),
-    ]);
-    await openGate(store);
-  });
+    beforeEach(async () => {
+      queue.send.mockClear();
+      queue.sendBatch.mockClear();
+      await env.DATA.delete([
+        `ingest/outstanding/${store}.json`,
+        `ingest/outstanding-canary/${store}.json`,
+      ]);
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM price_refresh_day WHERE store = ?").bind(store),
+        env.DB.prepare("DELETE FROM listing_signal WHERE store = ?").bind(store),
+      ]);
+      await openGate(store);
+    });
 
-  it.each([
-    ["wrong_page", valid],
-    ["oversized_page", oversized],
-    ["page_count", impossible],
-  ])("settles %s after one read without persisting offers or issuing follow-ups", async (reason, body) => {
-    const due = (await ingest({ type: "due" }, options)).body as Work;
-    const start = due.pages.find((page) => page.entry.key === fullPage(1))!;
-    const good = await sendPage(start.ticket, valid);
-    expect(good).toMatchObject({ status: 200, body: { changes } });
-    const next = good.body.next as Work["pages"];
-    expect(next).toHaveLength(1 + details);
-    expect(next[0].entry.key).toBe(fullPage(2));
+    it.each([
+      ["wrong_page", valid],
+      ["oversized_page", oversized],
+      ["page_count", impossible],
+    ])(
+      "settles %s after one read without persisting offers or issuing follow-ups",
+      async (reason, body) => {
+        const due = (await ingest({ type: "due" }, options)).body as Work;
+        const start = due.pages.find((page) => page.entry.key === fullPage(1))!;
+        const good = await sendPage(start.ticket, valid);
+        expect(good).toMatchObject({ status: 200, body: { changes } });
+        const next = good.body.next as Work["pages"];
+        expect(next).toHaveLength(1 + details);
+        expect(next[0].entry.key).toBe(fullPage(2));
 
-    const priced = () => env.DB.prepare("SELECT product_id, initial_minor, final_minor FROM price_current WHERE store = ? ORDER BY product_id").bind(store).all();
-    const before = (await priced()).results;
-    expect(before).toHaveLength(changes);
-    const counters = () => env.DB.prepare("SELECT store_calls, failures, price_rows_written FROM price_refresh_day WHERE store = ?")
-      .bind(store).first<{ store_calls: number; failures: number; price_rows_written: number }>();
-    const validCounters = await counters();
-    const prefix = `history/${store}/${utcDay(options.at).replaceAll("-", "/")}/confirmations/us/`;
-    const confirmationKeys = async () => (await env.DATA.list({ prefix })).objects.map(({ key }) => key);
-    const confirmations = await confirmationKeys();
+        const priced = () =>
+          env.DB.prepare(
+            "SELECT product_id, initial_minor, final_minor FROM price_current WHERE store = ? ORDER BY product_id",
+          )
+            .bind(store)
+            .all();
+        const before = (await priced()).results;
+        expect(before).toHaveLength(changes);
+        const counters = () =>
+          env.DB.prepare(
+            "SELECT store_calls, failures, price_rows_written FROM price_refresh_day WHERE store = ?",
+          )
+            .bind(store)
+            .first<{ store_calls: number; failures: number; price_rows_written: number }>();
+        const validCounters = await counters();
+        const prefix = `history/${store}/${utcDay(options.at).replaceAll("-", "/")}/confirmations/us/`;
+        const confirmationKeys = async () =>
+          (await env.DATA.list({ prefix })).objects.map(({ key }) => key);
+        const confirmations = await confirmationKeys();
 
-    const alert = vi.spyOn(console, "error");
-    try {
-      expect(await sendPage(next[0].ticket, body)).toMatchObject({
-        status: 200, body: { result: "broken", changes: 0, rejected: 0, next: [] },
+        const alert = vi.spyOn(console, "error");
+        try {
+          expect(await sendPage(next[0].ticket, body)).toMatchObject({
+            status: 200,
+            body: { result: "broken", changes: 0, rejected: 0, next: [] },
+          });
+          expect(alert).toHaveBeenCalledWith(
+            expect.objectContaining({
+              event: "price_listing_broken",
+              store,
+              key: fullPage(2),
+              signal: `broken_${store}:${reason}`,
+            }),
+          );
+        } finally {
+          alert.mockRestore();
+        }
+
+        const check = await env.DB.prepare(
+          "SELECT last_error, last_success_at, confirmed_count FROM price_check WHERE store = ? AND check_key = ?",
+        )
+          .bind(store, fullPage(2))
+          .first();
+        expect(check).toEqual({
+          last_error: `broken_${store}:${reason}`,
+          last_success_at: null,
+          confirmed_count: 0,
+        });
+        expect((await priced()).results).toEqual(before);
+        expect(await confirmationKeys()).toEqual(confirmations);
+        const later = (
+          await ingest({ type: "due" }, { ...options, at: options.at + PAGE_TICKET_MS + 1 })
+        ).body as Work;
+        expect(later.pages.some((page) => page.entry.key === fullPage(2))).toBe(false);
+        expect(
+          await env.DB.prepare(
+            "SELECT issues, settled_at FROM ingest_followup WHERE store = ? AND json_extract(job, '$.entry.key') = ?",
+          )
+            .bind(store, fullPage(2))
+            .first(),
+        ).toEqual({ issues: 1, settled_at: options.at });
+        expect(await counters()).toEqual({
+          store_calls: 2,
+          failures: 1,
+          price_rows_written: validCounters!.price_rows_written,
+        });
+        expect(queue.send).not.toHaveBeenCalled();
+        expect(queue.sendBatch).not.toHaveBeenCalled();
+      },
+    );
+
+    if (store === "gamersgate") {
+      it("releases the same ticket for a transient, truncated JSON response", async () => {
+        const due = (await ingest({ type: "due" }, options)).body as Work;
+        const { ticket } = due.pages.find((page) => page.entry.key === fullPage(1))!;
+        expect((await sendPage(ticket, '{"catalog":[')).body).toMatchObject({
+          result: "failed",
+          signal: "gamersgate: invalid JSON",
+          next: [],
+        });
+        expect((await sendPage(ticket, valid)).body).toMatchObject({ result: "written", changes });
+        expect(
+          await env.DB.prepare(
+            "SELECT store_calls, failures FROM price_refresh_day WHERE store = ?",
+          )
+            .bind(store)
+            .first(),
+        ).toEqual({
+          store_calls: 2,
+          failures: 1,
+        });
       });
-      expect(alert).toHaveBeenCalledWith(expect.objectContaining({
-        event: "price_listing_broken", store, key: fullPage(2), signal: `broken_${store}:${reason}`,
-      }));
-    } finally {
-      alert.mockRestore();
     }
-
-    const check = await env.DB.prepare("SELECT last_error, last_success_at, confirmed_count FROM price_check WHERE store = ? AND check_key = ?")
-      .bind(store, fullPage(2)).first();
-    expect(check).toEqual({ last_error: `broken_${store}:${reason}`, last_success_at: null, confirmed_count: 0 });
-    expect((await priced()).results).toEqual(before);
-    expect(await confirmationKeys()).toEqual(confirmations);
-    const later = (await ingest({ type: "due" }, { ...options, at: options.at + PAGE_TICKET_MS + 1 })).body as Work;
-    expect(later.pages.some((page) => page.entry.key === fullPage(2))).toBe(false);
-    expect(await env.DB.prepare("SELECT issues, settled_at FROM ingest_followup WHERE store = ? AND json_extract(job, '$.entry.key') = ?")
-      .bind(store, fullPage(2)).first()).toEqual({ issues: 1, settled_at: options.at });
-    expect(await counters()).toEqual({
-      store_calls: 2, failures: 1, price_rows_written: validCounters!.price_rows_written,
-    });
-    expect(queue.send).not.toHaveBeenCalled();
-    expect(queue.sendBatch).not.toHaveBeenCalled();
-  });
-
-  if (store === "gamersgate") {
-    it("releases the same ticket for a transient, truncated JSON response", async () => {
-      const due = (await ingest({ type: "due" }, options)).body as Work;
-      const { ticket } = due.pages.find((page) => page.entry.key === fullPage(1))!;
-      expect((await sendPage(ticket, '{"catalog":[')).body).toMatchObject({
-        result: "failed", signal: "gamersgate: invalid JSON", next: [],
-      });
-      expect((await sendPage(ticket, valid)).body).toMatchObject({ result: "written", changes });
-      expect(await env.DB.prepare("SELECT store_calls, failures FROM price_refresh_day WHERE store = ?").bind(store).first()).toEqual({
-        store_calls: 2, failures: 1,
-      });
-    });
-  }
-});
+  },
+);
 
 describe("ingest authentication", () => {
   it("rejects a wrong key, a stale or malformed signature, a missing secret and a non-collector store", async () => {
     expect((await ingest({ type: "due" }, { key: "nope" })).status).toBe(401);
     expect((await ingest({ type: "due" }, { signedAt: t0 - 6 * 60_000 })).status).toBe(401);
-    expect((await ingest({ type: "due" }, { raw: { timestamp: String(t0), signature: "zz" } })).status).toBe(401);
-    expect((await ingest({ type: "due" }, { target: { ...env, INGEST_TICKET_SECRET: "x" } })).status).toBe(503);
+    expect(
+      (await ingest({ type: "due" }, { raw: { timestamp: String(t0), signature: "zz" } })).status,
+    ).toBe(401);
+    expect(
+      (await ingest({ type: "due" }, { target: { ...env, INGEST_TICKET_SECRET: "x" } })).status,
+    ).toBe(503);
     expect((await ingest({ type: "due" }, { store: "gog" })).status).toBe(404);
     expect((await ingest({ type: "due" })).status).toBe(200);
   });
 
   it("refuses a replayed signed request", async () => {
     const signedAt = t0 + 5;
-    const signature = await signIngest(collectorKey, signedAt, "epic", JSON.stringify({ type: "due" }));
+    const signature = await signIngest(
+      collectorKey,
+      signedAt,
+      "epic",
+      JSON.stringify({ type: "due" }),
+    );
     const raw = { timestamp: String(signedAt), signature };
     expect((await ingest({ type: "due" }, { raw })).status).toBe(200);
     expect((await ingest({ type: "due" }, { raw })).status).toBe(409);
@@ -201,17 +311,25 @@ describe("ingest authentication", () => {
 
   it("refuses bodies and tickets it did not issue", async () => {
     expect((await ingest({ type: "price", finalMinor: 1 })).status).toBe(400);
-    expect((await ingest({ type: "page", ticket: "e30.00", status: 200, body: "{}" })).status).toBe(400);
+    expect((await ingest({ type: "page", ticket: "e30.00", status: 200, body: "{}" })).status).toBe(
+      400,
+    );
   });
 
   it("counts signed collector usage by UTC day once per run and rejects out-of-window reports", async () => {
     const today = utcDay(t0);
     const yesterday = utcDay(t0 - DAY_MS);
-    const usage = { type: "usage", runId: crypto.randomUUID(), days: { [today]: 3, [yesterday]: 2 } };
+    const usage = {
+      type: "usage",
+      runId: crypto.randomUUID(),
+      days: { [today]: 3, [yesterday]: 2 },
+    };
     expect((await ingest(usage, { key: "nope" })).status).toBe(401);
     expect((await ingest(usage)).status).toBe(200);
     expect((await ingest(usage)).status).toBe(200);
-    expect((await ingest({ ...usage, runId: crypto.randomUUID(), days: { [today]: 4 } })).status).toBe(200);
+    expect(
+      (await ingest({ ...usage, runId: crypto.randomUUID(), days: { [today]: 4 } })).status,
+    ).toBe(200);
     expect((await ingest({ ...usage, days: { [utcDay(t0 - 2 * DAY_MS)]: 8 } })).status).toBe(400);
     expect((await homeLineReadsToday(env.DATA, today)).get("epic")).toBe(7);
     expect((await homeLineReadsToday(env.DATA, yesterday)).get("epic")).toBe(2);
@@ -223,7 +341,9 @@ describe("ingest due work (Epic)", () => {
     const first = (await ingest({ type: "due" })).body as Work;
     expect(first.canary?.ticket).toEqual(expect.any(String));
     expect(first.pages).toEqual([]);
-    expect(((await ingest({ type: "due" }, { at: t0 + 30 * 60_000 })).body as Work).canary).toEqual(first.canary);
+    expect(((await ingest({ type: "due" }, { at: t0 + 30 * 60_000 })).body as Work).canary).toEqual(
+      first.canary,
+    );
     const next = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).canary;
     expect(next?.ticket).toEqual(expect.any(String));
     expect(next).not.toEqual(first.canary);
@@ -238,9 +358,13 @@ describe("ingest due work (Epic)", () => {
     const again = (await ingest({ type: "due" }, { at: t0 + HOUR_MS + 10 * 60_000 })).body as Work;
     expect(again.pages.map((page) => page.ticket)).toEqual(due.pages.map((page) => page.ticket));
     const later = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
-    expect(later.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(false);
+    expect(later.pages.some((page) => due.pages.some((old) => old.ticket === page.ticket))).toBe(
+      false,
+    );
     expect(later.pages.filter((page) => page.entry.key.includes(":on_sale:"))).toHaveLength(18);
-    expect(later.pages.map((page) => page.entry.key).sort()).toEqual(due.pages.map((page) => page.entry.key).sort());
+    expect(later.pages.map((page) => page.entry.key).sort()).toEqual(
+      due.pages.map((page) => page.entry.key).sort(),
+    );
   });
 
   it("keeps the slot's leases and saved tickets when follow-up reissue fails", async () => {
@@ -261,7 +385,9 @@ describe("ingest due work (Epic)", () => {
     const due = await ingest({ type: "due" }, { at, target: { ...ingestEnv, DB: db } });
     expect(due.status).toBe(200);
     expect((due.body as Work).pages).toHaveLength(36);
-    const leases = await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name LIKE 'hot:epic:%' OR name LIKE 'full:epic:%'").first("n");
+    const leases = await env.DB.prepare(
+      "SELECT count(*) AS n FROM job_lease WHERE name LIKE 'hot:epic:%' OR name LIKE 'full:epic:%'",
+    ).first("n");
     expect(leases).toBe(epicAdapter.regions.length * 2);
     const next = await ingest({ type: "due" }, { at: at + 60_000 });
     expect((next.body as Work).pages).toEqual((due.body as Work).pages);
@@ -273,20 +399,28 @@ describe("ingest canary (Epic)", () => {
     return ((await ingest({ type: "due" })).body as Work).canary!.ticket;
   }
 
-  function offerResponses(tweak: (id: string, element: Record<string, unknown>) => void = () => {}) {
+  function offerResponses(
+    tweak: (id: string, element: Record<string, unknown>) => void = () => {},
+  ) {
     const responses: Record<string, { status: number; body: string }> = {};
     for (const element of freeGamesUs.data.Catalog.searchStore.elements) {
       if (element.price.totalPrice.originalPrice === 0) continue;
       const offer = structuredClone(element) as Record<string, unknown>;
       tweak(element.id, offer);
-      responses[`epic:canary:offer:${element.id}`] = { status: 200, body: JSON.stringify({ data: { Catalog: { catalogOffer: offer } } }) };
+      responses[`epic:canary:offer:${element.id}`] = {
+        status: 200,
+        body: JSON.stringify({ data: { Catalog: { catalogOffer: offer } } }),
+      };
     }
     return responses;
   }
 
   it("cross-checks offers the Worker picked from its own feed read, asking for each in turn", async () => {
     const ticket = await canaryTicket();
-    const available = { ...offerResponses(), [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) } };
+    const available = {
+      ...offerResponses(),
+      [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
+    };
     const responses: Record<string, { status: number; body: string }> = {};
     const asked: string[] = [];
     let reply: Record<string, unknown> = {};
@@ -305,7 +439,9 @@ describe("ingest canary (Epic)", () => {
       EPIC_CANARY_LISTING.key,
     ]);
     expect(asked).not.toContain("epic:canary:free_games");
-    expect(await env.DB.prepare("SELECT passes FROM store_canary WHERE store = 'epic'").first("passes")).toBe(1);
+    expect(
+      await env.DB.prepare("SELECT passes FROM store_canary WHERE store = 'epic'").first("passes"),
+    ).toBe(1);
     expect((await ingest({ type: "canary", ticket, responses })).status).toBe(409);
   });
 
@@ -314,7 +450,11 @@ describe("ingest canary (Epic)", () => {
     const responses = {
       ...offerResponses((id, offer) => {
         if (id === "af6b823b8698465f9aedc3bddf2e8686") {
-          const total = (offer.price as { totalPrice: { discountPrice: number; fmtPrice: { discountPrice: string } } }).totalPrice;
+          const total = (
+            offer.price as {
+              totalPrice: { discountPrice: number; fmtPrice: { discountPrice: string } };
+            }
+          ).totalPrice;
           total.discountPrice = 999;
           total.fmtPrice.discountPrice = "$9.99";
         }
@@ -322,35 +462,59 @@ describe("ingest canary (Epic)", () => {
       [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
     };
     const reply = (await ingest({ type: "canary", ticket, responses })).body;
-    expect(reply).toMatchObject({ passed: false, failures: ["af6b823b8698465f9aedc3bddf2e8686: feed 1699/1189, home line 1699/999"] });
+    expect(reply).toMatchObject({
+      passed: false,
+      failures: ["af6b823b8698465f9aedc3bddf2e8686: feed 1699/1189, home line 1699/999"],
+    });
 
-    const next = ((await ingest({ type: "due" }, { at: t0 + 6 * HOUR_MS })).body as Work).canary!.ticket;
+    const next = ((await ingest({ type: "due" }, { at: t0 + 6 * HOUR_MS })).body as Work).canary!
+      .ticket;
     const blocked = (
       await ingest(
-        { type: "canary", ticket: next, responses: { "epic:canary:offer:f0a333114190492c84a9decd2bb43875": { status: 403, body: challenge } } },
+        {
+          type: "canary",
+          ticket: next,
+          responses: {
+            "epic:canary:offer:f0a333114190492c84a9decd2bb43875": { status: 403, body: challenge },
+          },
+        },
         { at: t0 + 6 * HOUR_MS },
       )
     ).body;
     expect(blocked).toMatchObject({ passed: false, failures: ["http_403"] });
-    expect(await env.DB.prepare("SELECT state FROM store_health WHERE store = 'epic'").first("state")).toBe("blocked");
+    expect(
+      await env.DB.prepare("SELECT state FROM store_health WHERE store = 'epic'").first("state"),
+    ).toBe("blocked");
     const afterBlock = t0 + 6 * HOUR_MS;
-    expect(await env.DB.prepare("SELECT blocked_until FROM store_health WHERE store = 'epic'").first("blocked_until"))
-      .toBe(afterBlock + 15 * 60_000);
-    expect((await ingest({ type: "due" }, { at: afterBlock + 10 * 60_000 })).body).toMatchObject({ backingOff: true });
+    expect(
+      await env.DB.prepare("SELECT blocked_until FROM store_health WHERE store = 'epic'").first(
+        "blocked_until",
+      ),
+    ).toBe(afterBlock + 15 * 60_000);
+    expect((await ingest({ type: "due" }, { at: afterBlock + 10 * 60_000 })).body).toMatchObject({
+      backingOff: true,
+    });
     const nextHour = afterBlock + HOUR_MS;
     const retry = ((await ingest({ type: "due" }, { at: nextHour })).body as Work).canary!.ticket;
     const clean = {
       ...offerResponses(),
       [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
     };
-    expect((await ingest({ type: "canary", ticket: retry, responses: clean }, { at: nextHour })).body).toMatchObject({ passed: true });
-    expect(await env.DB.prepare("SELECT state, consecutive_blocks FROM store_health WHERE store = 'epic'").first())
-      .toMatchObject({ state: "ok", consecutive_blocks: 0 });
+    expect(
+      (await ingest({ type: "canary", ticket: retry, responses: clean }, { at: nextHour })).body,
+    ).toMatchObject({ passed: true });
+    expect(
+      await env.DB.prepare(
+        "SELECT state, consecutive_blocks FROM store_health WHERE store = 'epic'",
+      ).first(),
+    ).toMatchObject({ state: "ok", consecutive_blocks: 0 });
   });
 
   it("refuses an oversized responses map", async () => {
     const ticket = await canaryTicket();
-    const responses = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, { status: 200, body: "{}" }]));
+    const responses = Object.fromEntries(
+      Array.from({ length: 17 }, (_, i) => [`k${i}`, { status: 200, body: "{}" }]),
+    );
     expect((await ingest({ type: "canary", ticket, responses })).status).toBe(400);
   });
 });
@@ -364,10 +528,14 @@ describe("ingest pages (Epic)", () => {
 
   it("hands every staging collector its canary only and refuses page tickets issued before cutover", async () => {
     const { ticket } = await onSaleTicket();
-    const staging = { ...ingestEnv, STAGING_PRICE_SAMPLE: { everyHours: 12, regions: ["us"], products: {} } };
+    const staging = {
+      ...ingestEnv,
+      STAGING_PRICE_SAMPLE: { everyHours: 12, regions: ["us"], products: {} },
+    };
     expect((await ingest({ type: "due" }, { target: staging, key: "nope" })).status).toBe(401);
     expect((await ingest({ type: "due" }, { target: staging, at: t0 + HOUR_MS })).body).toEqual({
-      canary: { ticket: expect.any(String) }, pages: [],
+      canary: { ticket: expect.any(String) },
+      pages: [],
     });
     const page = { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) };
     expect((await ingest(page, { target: staging, at: t0 + HOUR_MS })).status).toBe(403);
@@ -381,7 +549,10 @@ describe("ingest pages (Epic)", () => {
 
   it("writes a relayed page once and returns ticketed follow-ups", async () => {
     const { ticket } = await onSaleTicket();
-    const reply = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    const reply = await ingest(
+      { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + HOUR_MS },
+    );
     expect(reply.status).toBe(200);
     expect(reply.body).toMatchObject({ result: "written", changes: 40 });
     const next = reply.body.next as { ticket: string; entry: { key: string } }[];
@@ -391,10 +562,20 @@ describe("ingest pages (Epic)", () => {
     )
       .bind("0".repeat(32))
       .first();
-    expect(row).toMatchObject({ final_minor: 4949, sale_ends_at: Date.parse("2027-01-28T14:00:00.000Z"), fetch_step: "home_proxy", source_route: "store_api" });
-    const retry = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    expect(row).toMatchObject({
+      final_minor: 4949,
+      sale_ends_at: Date.parse("2027-01-28T14:00:00.000Z"),
+      fetch_step: "home_proxy",
+      source_route: "store_api",
+    });
+    const retry = await ingest(
+      { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + HOUR_MS },
+    );
     expect(retry).toMatchObject({ status: 200, body: reply.body });
-    const confirmations = await env.DATA.list({ prefix: "history/epic/2026/12/02/confirmations/us/" });
+    const confirmations = await env.DATA.list({
+      prefix: "history/epic/2026/12/02/confirmations/us/",
+    });
     expect(confirmations.objects).toHaveLength(1);
     const confirmation = await env.DATA.get(confirmations.objects[0].key);
     expect(await confirmation?.json()).toMatchObject({
@@ -408,9 +589,15 @@ describe("ingest pages (Epic)", () => {
 
   it("frees the ticket after a transient failure and fails a short page", async () => {
     const { ticket } = await onSaleTicket();
-    const short = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(12)) }, { at: t0 + HOUR_MS });
+    const short = await ingest(
+      { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(12)) },
+      { at: t0 + HOUR_MS },
+    );
     expect(short.body).toMatchObject({ result: "failed", signal: "epic search: short_page" });
-    const retry = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    const retry = await ingest(
+      { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + HOUR_MS },
+    );
     expect(retry.body).toMatchObject({ result: "written" });
   });
 
@@ -421,7 +608,9 @@ describe("ingest pages (Epic)", () => {
       get(target, property) {
         if (property === "batch") {
           return async (statements: D1PreparedStatement[]) => {
-            await target.prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'epic'").run();
+            await target
+              .prepare("UPDATE store_canary SET enabled_at = NULL WHERE store = 'epic'")
+              .run();
             return target.batch(statements);
           };
         }
@@ -432,30 +621,54 @@ describe("ingest pages (Epic)", () => {
     const body = { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) };
     const raced = await ingest(body, { at: t0 + HOUR_MS, target: { ...ingestEnv, DB: racingDb } });
     expect(raced).toMatchObject({ status: 409, body: { error: { code: "canary_gate_closed" } } });
-    expect(await db.prepare("SELECT COUNT(*) AS n FROM price_current WHERE store = 'epic'").first("n")).toBe(0);
-    expect(await db.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'epic'").first("n")).toBe(0);
-    expect(await db.prepare("SELECT COUNT(*) AS n FROM job_lease WHERE name LIKE 'ingest-ticket:%'").first("n")).toBe(0);
+    expect(
+      await db.prepare("SELECT COUNT(*) AS n FROM price_current WHERE store = 'epic'").first("n"),
+    ).toBe(0);
+    expect(
+      await db.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'epic'").first("n"),
+    ).toBe(0);
+    expect(
+      await db
+        .prepare("SELECT COUNT(*) AS n FROM job_lease WHERE name LIKE 'ingest-ticket:%'")
+        .first("n"),
+    ).toBe(0);
     await db.prepare("UPDATE store_canary SET enabled_at = ?1 WHERE store = 'epic'").bind(t0).run();
-    expect((await ingest(body, { at: t0 + HOUR_MS })).body).toMatchObject({ result: "written", changes: 40 });
+    expect((await ingest(body, { at: t0 + HOUR_MS })).body).toMatchObject({
+      result: "written",
+      changes: 40,
+    });
   });
 
   it("turns a relayed Cloudflare challenge into a store block", async () => {
     const { ticket } = await onSaleTicket();
-    const reply = await ingest({ type: "page", ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS });
+    const reply = await ingest(
+      { type: "page", ticket, status: 403, body: challenge },
+      { at: t0 + HOUR_MS },
+    );
     expect(reply.body).toMatchObject({ result: "blocked" });
-    expect(await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'epic'").first("last_signal")).toBe("http_403");
+    expect(
+      await env.DB.prepare("SELECT last_signal FROM store_health WHERE store = 'epic'").first(
+        "last_signal",
+      ),
+    ).toBe("http_403");
   });
 });
 
 describe("ingest follow-up re-issue (Epic)", () => {
   const followKey = "epic:us:on_sale:editions:40";
-  const pagesAt = async (at: number) => ((await ingest({ type: "due" }, { at })).body as Work).pages.filter((page) => page.entry.key === followKey);
+  const pagesAt = async (at: number) =>
+    ((await ingest({ type: "due" }, { at })).body as Work).pages.filter(
+      (page) => page.entry.key === followKey,
+    );
 
   async function relayFirstPage() {
     await openGate();
     const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
     const { ticket } = due.pages.find((page) => page.entry.key === "epic:us:on_sale:editions:0")!;
-    const reply = await ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS });
+    const reply = await ingest(
+      { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + HOUR_MS },
+    );
     return (reply.body.next as { ticket: string; entry: { key: string } }[])[0];
   }
 
@@ -466,12 +679,28 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const [again] = await pagesAt(t0 + 2 * HOUR_MS);
     expect(again.ticket).not.toBe(lost.ticket);
     expect(await pagesAt(t0 + 2 * HOUR_MS)).toEqual([]);
-    expect((await ingest({ type: "page", ticket: lost.ticket, status: 200, body: "{}" }, { at: t0 + 2 * HOUR_MS })).status).toBe(400);
-    const reply = await ingest({ type: "page", ticket: again.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
+    expect(
+      (
+        await ingest(
+          { type: "page", ticket: lost.ticket, status: 200, body: "{}" },
+          { at: t0 + 2 * HOUR_MS },
+        )
+      ).status,
+    ).toBe(400);
+    const reply = await ingest(
+      { type: "page", ticket: again.ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + 2 * HOUR_MS },
+    );
     expect(reply.body).toMatchObject({ result: "unchanged" });
     expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
-    const rows = await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'epic' AND settled_at IS NULL AND json_extract(job, '$.first') IS NULL").all<{ name: string }>();
-    expect(rows.results.map((row) => row.name)).toEqual([expect.stringMatching(new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`))]);
+    const rows = await env.DB.prepare(
+      "SELECT name FROM ingest_followup WHERE store = 'epic' AND settled_at IS NULL AND json_extract(job, '$.first') IS NULL",
+    ).all<{ name: string }>();
+    expect(rows.results.map((row) => row.name)).toEqual([
+      expect.stringMatching(
+        new RegExp(`^epic:us:\\w+:${t0 + HOUR_MS}:epic:us:on_sale:editions:80$`),
+      ),
+    ]);
   });
 
   it("keeps a page's follow-ups when its relay dies after claiming them", async () => {
@@ -481,28 +710,61 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const data = new Proxy(env.DATA, {
       get: (target, property) =>
         property === "put"
-          ? (key: string, ...rest: unknown[]) => (key.startsWith("ingest/replies/") ? Promise.reject(new Error("r2 down")) : target.put(key, ...(rest as [string])))
+          ? (key: string, ...rest: unknown[]) =>
+              key.startsWith("ingest/replies/")
+                ? Promise.reject(new Error("r2 down"))
+                : target.put(key, ...(rest as [string]))
           : Reflect.get(target, property).bind(target),
     });
-    const relay = ingest({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS, target: { ...ingestEnv, DATA: data } });
+    const relay = ingest(
+      { type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + HOUR_MS, target: { ...ingestEnv, DATA: data } },
+    );
     await expect(relay).rejects.toThrow("r2 down");
     expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
   });
 
   it("never issues a settled page again in its sweep, even when another parent plans it", async () => {
     const lost = await relayFirstPage();
-    const reply = await ingest({ type: "page", ticket: lost.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + HOUR_MS + 60_000 });
+    const reply = await ingest(
+      { type: "page", ticket: lost.ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + HOUR_MS + 60_000 },
+    );
     expect(reply.body).toMatchObject({ result: "unchanged" });
-    const name = (await env.DB.prepare("SELECT name FROM ingest_followup WHERE name LIKE '%:editions:40'").first<string>("name"))!;
+    const name = (await env.DB.prepare(
+      "SELECT name FROM ingest_followup WHERE name LIKE '%:editions:40'",
+    ).first<string>("name"))!;
     const dispatch = `listing:epic:us:${name.split(":")[2]}:second-parent:${t0 + HOUR_MS}`;
-    await env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)")
-      .bind(dispatch, JSON.stringify({ next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }], details: [] }), t0)
+    await env.DB.prepare(
+      "INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)",
+    )
+      .bind(
+        dispatch,
+        JSON.stringify({
+          next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }],
+          details: [],
+        }),
+        t0,
+      )
       .run();
     const [sweep] = name.split(":").slice(2, 3) as ["full"];
     await env.DB.batch([
-      ...followupClaimStatements(env.DB, "epic", { region: "us", sweep, sweepAt: t0 + HOUR_MS }, dispatch, { key: "second-parent", url: "https://store.epicgames.com/x" }, t0 + HOUR_MS + 2 * 60_000),
+      ...followupClaimStatements(
+        env.DB,
+        "epic",
+        { region: "us", sweep, sweepAt: t0 + HOUR_MS },
+        dispatch,
+        { key: "second-parent", url: "https://store.epicgames.com/x" },
+        t0 + HOUR_MS + 2 * 60_000,
+      ),
     ]);
-    expect(await env.DB.prepare("SELECT issues, settled_at IS NOT NULL AS settled FROM ingest_followup WHERE name = ?1").bind(name).first()).toEqual({ issues: 1, settled: 1 });
+    expect(
+      await env.DB.prepare(
+        "SELECT issues, settled_at IS NOT NULL AS settled FROM ingest_followup WHERE name = ?1",
+      )
+        .bind(name)
+        .first(),
+    ).toEqual({ issues: 1, settled: 1 });
     expect(await pagesAt(t0 + 3 * HOUR_MS)).toEqual([]);
   });
 
@@ -511,57 +773,123 @@ describe("ingest follow-up re-issue (Epic)", () => {
     const startKey = "epic:us:on_sale:editions:0";
     const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
     const start = due.pages.find((page) => page.entry.key === startKey)!;
-    const nonce = (JSON.parse(atob(start.ticket.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))) as { n: string }).n;
-    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)").bind(`ingest-ticket:${nonce}`, t0 + 2 * HOUR_MS).run();
-    const again = ((await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work).pages.filter((page) => page.entry.key === startKey);
+    const nonce = (
+      JSON.parse(atob(start.ticket.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))) as {
+        n: string;
+      }
+    ).n;
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)")
+      .bind(`ingest-ticket:${nonce}`, t0 + 2 * HOUR_MS)
+      .run();
+    const again = (
+      (await ingest({ type: "due" }, { at: t0 + 2 * HOUR_MS })).body as Work
+    ).pages.filter((page) => page.entry.key === startKey);
     expect(again).toHaveLength(1);
-    const reply = await ingest({ type: "page", ticket: again[0].ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 2 * HOUR_MS });
+    const reply = await ingest(
+      { type: "page", ticket: again[0].ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + 2 * HOUR_MS },
+    );
     expect(reply.body).toMatchObject({ result: "written" });
   });
 
   it("keeps a page whose read was blocked, and gives up after four issues", async () => {
     const lost = await relayFirstPage();
-    const blocked = await ingest({ type: "page", ticket: lost.ticket, status: 403, body: challenge }, { at: t0 + HOUR_MS + 60_000 });
+    const blocked = await ingest(
+      { type: "page", ticket: lost.ticket, status: 403, body: challenge },
+      { at: t0 + HOUR_MS + 60_000 },
+    );
     expect(blocked.body).toMatchObject({ result: "blocked" });
     await env.DB.prepare("DELETE FROM store_health").run();
     expect(await pagesAt(t0 + 2 * HOUR_MS)).toHaveLength(1);
-    await env.DB.prepare("UPDATE ingest_followup SET issues = 4 WHERE name LIKE '%:editions:40'").run();
+    await env.DB.prepare(
+      "UPDATE ingest_followup SET issues = 4 WHERE name LIKE '%:editions:40'",
+    ).run();
     expect(await pagesAt(t0 + 2 * HOUR_MS + 31 * 60_000)).toEqual([]);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE name LIKE '%:editions:40'").first("n")).toBe(0);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM ingest_followup WHERE name LIKE '%:editions:40'",
+      ).first("n"),
+    ).toBe(0);
   });
 
   it("saves no follow-ups for a sweep a newer one of its kind replaced", async () => {
     const at = t0 + HOUR_MS;
     const dispatch = "listing:epic:us:hot:old-parent:" + at;
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)").bind(
+      env.DB.prepare(
+        "INSERT INTO listing_dispatch (name, payload, created_at) VALUES (?1, ?2, ?3)",
+      ).bind(
         dispatch,
-        JSON.stringify({ next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }], details: [] }),
+        JSON.stringify({
+          next: [{ key: followKey, url: "https://store.epicgames.com/graphql" }],
+          details: [],
+        }),
         at,
       ),
-      ...sweepStartStatements(env.DB, "epic", [{ region: "us", sweep: "hot", sweepAt: at + 2 * HOUR_MS, entry: { key: "new-start", url: "https://store.epicgames.com/x" } }], at + 2 * HOUR_MS),
+      ...sweepStartStatements(
+        env.DB,
+        "epic",
+        [
+          {
+            region: "us",
+            sweep: "hot",
+            sweepAt: at + 2 * HOUR_MS,
+            entry: { key: "new-start", url: "https://store.epicgames.com/x" },
+          },
+        ],
+        at + 2 * HOUR_MS,
+      ),
     ]);
-    await env.DB.batch(followupClaimStatements(env.DB, "epic", { region: "us", sweep: "hot", sweepAt: at }, dispatch, { key: "old-parent", url: "https://store.epicgames.com/y" }, at + 2 * HOUR_MS + 60_000));
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE sweep_at = ?1").bind(at).first("n")).toBe(0);
+    await env.DB.batch(
+      followupClaimStatements(
+        env.DB,
+        "epic",
+        { region: "us", sweep: "hot", sweepAt: at },
+        dispatch,
+        { key: "old-parent", url: "https://store.epicgames.com/y" },
+        at + 2 * HOUR_MS + 60_000,
+      ),
+    );
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS n FROM ingest_followup WHERE sweep_at = ?1")
+        .bind(at)
+        .first("n"),
+    ).toBe(0);
   });
 
   it("ends an older sweep's lost pages when a new sweep of its kind starts", async () => {
     await relayFirstPage();
     const due = (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work;
-    expect(due.pages.filter((page) => page.entry.key.includes(":on_sale:")).map((page) => page.entry.key)).not.toContain(followKey);
-    expect(due.pages.filter((page) => page.entry.key === "epic:us:on_sale:editions:0")).toHaveLength(1);
+    expect(
+      due.pages
+        .filter((page) => page.entry.key.includes(":on_sale:"))
+        .map((page) => page.entry.key),
+    ).not.toContain(followKey);
+    expect(
+      due.pages.filter((page) => page.entry.key === "epic:us:on_sale:editions:0"),
+    ).toHaveLength(1);
   });
 
   it("drops an expired follow-up row if a newer sweep is already running", async () => {
     await openGate();
     const at = t0 + 3 * HOUR_MS;
     await ingest({ type: "due" }, { at });
-    const old = { region: "us", sweep: "hot", sweepAt: at - HOUR_MS, entry: { key: followKey, url: "https://store.epicgames.com/graphql" } };
+    const old = {
+      region: "us",
+      sweep: "hot",
+      sweepAt: at - HOUR_MS,
+      entry: { key: followKey, url: "https://store.epicgames.com/graphql" },
+    };
     const name = "older-epic-followup";
-    await env.DB.prepare("INSERT INTO ingest_followup (name, store, region, sweep, sweep_at, job, expires_at, issues) VALUES (?, 'epic', ?, ?, ?, ?, ?, 1)")
-      .bind(name, old.region, old.sweep, old.sweepAt, JSON.stringify(old), at - 60_000).run();
+    await env.DB.prepare(
+      "INSERT INTO ingest_followup (name, store, region, sweep, sweep_at, job, expires_at, issues) VALUES (?, 'epic', ?, ?, ?, ?, ?, 1)",
+    )
+      .bind(name, old.region, old.sweep, old.sweepAt, JSON.stringify(old), at - 60_000)
+      .run();
     expect(await pagesAt(at + 60_000)).toEqual([]);
-    expect(await env.DB.prepare("SELECT name FROM ingest_followup WHERE name = ?").bind(name).first()).toBeNull();
+    expect(
+      await env.DB.prepare("SELECT name FROM ingest_followup WHERE name = ?").bind(name).first(),
+    ).toBeNull();
   });
 });
 
@@ -569,19 +897,37 @@ describe("ingest observation order (Epic)", () => {
   it("refuses a relay after its ticket's 30-minute window, so a late older page cannot roll back a newer price", async () => {
     await openGate();
     const key = "epic:us:on_sale:editions:0";
-    const older = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).pages.find((page) => page.entry.key === key)!;
-    const newer = ((await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work).pages.find((page) => page.entry.key === key)!;
+    const older = ((await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work).pages.find(
+      (page) => page.entry.key === key,
+    )!;
+    const newer = (
+      (await ingest({ type: "due" }, { at: t0 + 3 * HOUR_MS })).body as Work
+    ).pages.find((page) => page.entry.key === key)!;
     const cheaper = onSalePage(40);
     for (const element of cheaper.data.Catalog.searchStore.elements) {
       element.price.totalPrice.discountPrice = 2999;
       element.price.totalPrice.fmtPrice.discountPrice = "$29.99";
     }
-    expect((await ingest({ type: "page", ticket: newer.ticket, status: 200, body: JSON.stringify(cheaper) }, { at: t0 + 3 * HOUR_MS })).body).toMatchObject({
+    expect(
+      (
+        await ingest(
+          { type: "page", ticket: newer.ticket, status: 200, body: JSON.stringify(cheaper) },
+          { at: t0 + 3 * HOUR_MS },
+        )
+      ).body,
+    ).toMatchObject({
       result: "written",
     });
-    const late = await ingest({ type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) }, { at: t0 + 3 * HOUR_MS + 1_000 });
+    const late = await ingest(
+      { type: "page", ticket: older.ticket, status: 200, body: JSON.stringify(onSalePage(40)) },
+      { at: t0 + 3 * HOUR_MS + 1_000 },
+    );
     expect(late.status).toBe(400);
-    const final = await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'epic' AND product_id = ?").bind("0".repeat(32)).first("final_minor");
+    const final = await env.DB.prepare(
+      "SELECT final_minor FROM price_current WHERE store = 'epic' AND product_id = ?",
+    )
+      .bind("0".repeat(32))
+      .first("final_minor");
     expect(final).toBe(2999);
   });
 });
@@ -592,14 +938,21 @@ describe("ingest canary identity (Epic)", () => {
     const responses: Record<string, { status: number; body: string }> = {
       [EPIC_CANARY_LISTING.key]: { status: 200, body: JSON.stringify(onSalePage(25)) },
     };
-    const elements = freeGamesUs.data.Catalog.searchStore.elements.filter((e) => e.price.totalPrice.originalPrice > 0);
+    const elements = freeGamesUs.data.Catalog.searchStore.elements.filter(
+      (e) => e.price.totalPrice.originalPrice > 0,
+    );
     for (const element of elements) {
       const other = { ...structuredClone(elements[0]), id: "f".repeat(32) };
-      responses[`epic:canary:offer:${element.id}`] = { status: 200, body: JSON.stringify({ data: { Catalog: { catalogOffer: other } } }) };
+      responses[`epic:canary:offer:${element.id}`] = {
+        status: 200,
+        body: JSON.stringify({ data: { Catalog: { catalogOffer: other } } }),
+      };
     }
     const reply = (await ingest({ type: "canary", ticket, responses })).body;
     expect(reply).toMatchObject({ passed: false });
-    expect(reply.failures).toContain("f0a333114190492c84a9decd2bb43875: feed 1499/0, home line another offer");
+    expect(reply.failures).toContain(
+      "f0a333114190492c84a9decd2bb43875: feed 1499/0, home line another offer",
+    );
   });
 });
 
@@ -608,7 +961,12 @@ describe("ingest arrival clock", () => {
     await openGate();
     const due = (await ingest({ type: "due" }, { at: t0 + HOUR_MS })).body as Work;
     const { ticket } = due.pages[0];
-    const text = JSON.stringify({ type: "page", ticket, status: 200, body: JSON.stringify(onSalePage(40)) });
+    const text = JSON.stringify({
+      type: "page",
+      ticket,
+      status: 200,
+      body: JSON.stringify(onSalePage(40)),
+    });
     const started = t0 + HOUR_MS + 29 * 60_000;
     const signature = await signIngest(collectorKey, started, "epic", text);
     const request = new Request("https://game-data-api.test/v1/ingest/epic", {
@@ -617,7 +975,13 @@ describe("ingest arrival clock", () => {
       body: text,
     });
     const times = [started, started + 2 * 60_000];
-    const response = await handleIngest(request, ingestEnv, "epic", () => times.shift() ?? started + 2 * 60_000, directFeed);
+    const response = await handleIngest(
+      request,
+      ingestEnv,
+      "epic",
+      () => times.shift() ?? started + 2 * 60_000,
+      directFeed,
+    );
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: "bad_ticket" } });
   });

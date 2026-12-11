@@ -6,8 +6,15 @@ const ROUTES = [
   "/v1/prices/:store",
 ];
 const OUTCOMES = [
-  "ok", "client_error", "server_error", "rate_limited", "quota_exceeded",
-  "key_revoked", "key_expired", "account_suspended", "forbidden",
+  "ok",
+  "client_error",
+  "server_error",
+  "rate_limited",
+  "quota_exceeded",
+  "key_revoked",
+  "key_expired",
+  "account_suspended",
+  "forbidden",
 ];
 const WINDOWS = {
   baseline: { from: "2026-12-03T18:00:00Z", to: "2026-12-03T20:00:00Z" },
@@ -33,14 +40,21 @@ FORMAT JSON`;
 }
 
 function numberField(value) {
-  if (typeof value === "string" && /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)) value = Number(value);
+  if (typeof value === "string" && /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value))
+    value = Number(value);
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : NaN;
 }
 
 function aggregates(body) {
   const rows = body?.data;
-  if (body?.success === false || body?.errors?.length || body?.exception || !Array.isArray(rows) ||
-      (body.rows !== undefined && body.rows !== rows.length)) return null;
+  if (
+    body?.success === false ||
+    body?.errors?.length ||
+    body?.exception ||
+    !Array.isArray(rows) ||
+    (body.rows !== undefined && body.rows !== rows.length)
+  )
+    return null;
 
   const byRoute = new Map();
   for (const row of rows) {
@@ -51,27 +65,50 @@ function aggregates(body) {
     const gatewayOverheadP95Ms = numberField(row.gatewayOverheadP95Ms);
     const counts = OUTCOMES.map((outcome) => numberField(row[outcome]));
     const accounted = counts.reduce((total, count) => total + count, 0);
-    if (![requests, billableUnits, accounted, ...counts].every(Number.isSafeInteger) ||
-        requests === 0 || billableUnits > requests || accounted > requests ||
-        !Number.isFinite(gatewayOverheadP95Ms)) return null;
+    if (
+      ![requests, billableUnits, accounted, ...counts].every(Number.isSafeInteger) ||
+      requests === 0 ||
+      billableUnits > requests ||
+      accounted > requests ||
+      !Number.isFinite(gatewayOverheadP95Ms)
+    )
+      return null;
     const outcomes = Object.fromEntries(OUTCOMES.map((outcome, i) => [outcome, counts[i]]));
-    byRoute.set(route, { route, requests, billableUnits, gatewayOverheadP95Ms,
-      outcomes: { ...outcomes, other: requests - accounted } });
+    byRoute.set(route, {
+      route,
+      requests,
+      billableUnits,
+      gatewayOverheadP95Ms,
+      outcomes: { ...outcomes, other: requests - accounted },
+    });
   }
 
   const zeroOutcomes = Object.fromEntries([...OUTCOMES, "other"].map((outcome) => [outcome, 0]));
-  return ROUTES.map((route) => byRoute.get(route) ?? {
-    route, requests: 0, billableUnits: 0, gatewayOverheadP95Ms: null, outcomes: zeroOutcomes,
-  });
+  return ROUTES.map(
+    (route) =>
+      byRoute.get(route) ?? {
+        route,
+        requests: 0,
+        billableUnits: 0,
+        gatewayOverheadP95Ms: null,
+        outcomes: zeroOutcomes,
+      },
+  );
 }
 
-export async function readWinterSaleRouteOutcomes(mode, env, { now = Date.now(), request = fetch } = {}) {
+export async function readWinterSaleRouteOutcomes(
+  mode,
+  env,
+  { now = Date.now(), request = fetch } = {},
+) {
   if (!Object.hasOwn(WINDOWS, mode)) throw new Error("Expected baseline or opening");
   const window = WINDOWS[mode];
   const report = {
     window,
-    population: "Metered GET requests after key authentication, across all accounts, stores and query variants",
-    latency: "Sample-weighted p95 of gateway authentication, entitlement and admission timing in milliseconds",
+    population:
+      "Metered GET requests after key authentication, across all accounts, stores and query variants",
+    latency:
+      "Sample-weighted p95 of gateway authentication, entitlement and admission timing in milliseconds",
   };
   const unavailable = (reason) => ({ ...report, status: "unavailable", reason, routes: null });
   if (now < Date.parse(window.to) + INGESTION_GRACE_MS) {
@@ -86,13 +123,16 @@ export async function readWinterSaleRouteOutcomes(mode, env, { now = Date.now(),
 
   let response;
   try {
-    response = await request(`https://api.cloudflare.com/client/v4/accounts/${account}/analytics_engine/sql`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: routeQuery(window),
-      redirect: "error",
-      signal: AbortSignal.timeout(20_000),
-    });
+    response = await request(
+      `https://api.cloudflare.com/client/v4/accounts/${account}/analytics_engine/sql`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: routeQuery(window),
+        redirect: "error",
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
   } catch {
     return unavailable("request_failed");
   }
@@ -105,7 +145,9 @@ export async function readWinterSaleRouteOutcomes(mode, env, { now = Date.now(),
     return unavailable("invalid_json");
   }
   const routes = aggregates(body);
-  return routes ? { ...report, status: "reported", routes } : unavailable("invalid_analytics_result");
+  return routes
+    ? { ...report, status: "reported", routes }
+    : unavailable("invalid_analytics_result");
 }
 
 if (import.meta.main) {

@@ -1,8 +1,21 @@
-import { CAPPED_KEYS, getAccount, KEY_COUNTS_TOWARD_CAP, MAX_ACTIVE_KEYS, type AccountRow, type KeySummaryRow } from "./accounts";
+import {
+  CAPPED_KEYS,
+  getAccount,
+  KEY_COUNTS_TOWARD_CAP,
+  MAX_ACTIVE_KEYS,
+  type AccountRow,
+  type KeySummaryRow,
+} from "./accounts";
 import type { WorkerEnv } from "./env";
 import { HttpError, readBoundedText } from "./http";
 import { issueKey, newAccountId, sha256Hex, timingSafeEqualText, type IssuedKey } from "./keys";
-import { listingSource, OPENING_END, OPENING_START, WINTER_SALE_SIGNUP_SOURCE, type SignupSource } from "./signup-source";
+import {
+  listingSource,
+  OPENING_END,
+  OPENING_START,
+  WINTER_SALE_SIGNUP_SOURCE,
+  type SignupSource,
+} from "./signup-source";
 import { CONTACT_EMAIL } from "./site/html";
 
 export const TOKEN_TTL_MS = 30 * 60_000;
@@ -42,7 +55,10 @@ export interface ClientNetworks {
 
 export function clientNetworksOf(ip: string | null): ClientNetworks {
   const text = (ip ?? "").trim();
-  const v4 = (address: string): ClientNetworks => ({ host: address, wide: `${address.split(".").slice(0, 3).join(".")}.0/24` });
+  const v4 = (address: string): ClientNetworks => ({
+    host: address,
+    wide: `${address.split(".").slice(0, 3).join(".")}.0/24`,
+  });
   if (IPV4.test(text)) return v4(text);
   const groups = text.includes(":") ? ipv6Groups(text) : null;
   if (groups === null) return { host: "unknown", wide: "unknown" };
@@ -53,12 +69,23 @@ export function clientNetworksOf(ip: string | null): ClientNetworks {
   return { host: `${hex.slice(0, 4).join(":")}::/64`, wide: `${hex.slice(0, 3).join(":")}::/48` };
 }
 
-export async function clientNetworkHashes(env: WorkerEnv, ip: string | null): Promise<ClientNetworks | null> {
+export async function clientNetworkHashes(
+  env: WorkerEnv,
+  ip: string | null,
+): Promise<ClientNetworks | null> {
   if (!env.ADMIN_TOKEN_SHA256) return null;
   const material = new TextEncoder().encode(`gda-signup-network:${env.ADMIN_TOKEN_SHA256}`);
-  const key = await crypto.subtle.importKey("raw", material, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    material,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
   const mac = async (value: string) =>
-    [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)))]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
   const networks = clientNetworksOf(ip);
   return { host: await mac(`host:${networks.host}`), wide: await mac(`wide:${networks.wide}`) };
 }
@@ -90,7 +117,12 @@ export function normalizeEmail(value: unknown): string | null {
   // No control characters anywhere (a NUL would end the string early in SQLite's length()).
   if (/[\u0000-\u001f\u007f]/.test(email)) return null;
   if (at < 1 || local.length > 64 || !/^[^\s@<>()",;:\\[\]]+$/.test(local)) return null;
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) return null;
+  if (
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+      domain,
+    )
+  )
+    return null;
   return `${local}@${domain}`;
 }
 
@@ -107,7 +139,12 @@ export function signupQuery(plan: PaidPlan | null, source: SignupSource | null):
   return params.size ? `?${params}` : "";
 }
 
-export function signupVerificationLink(origin: string, token: string, plan: PaidPlan | null, source: SignupSource | null): string {
+export function signupVerificationLink(
+  origin: string,
+  token: string,
+  plan: PaidPlan | null,
+  source: SignupSource | null,
+): string {
   // The fragment keeps the token out of HTTP request URLs.
   return `${origin}/signup/verify${signupQuery(plan, source)}#token=${token}`;
 }
@@ -115,16 +152,30 @@ export function signupVerificationLink(origin: string, token: string, plan: Paid
 export async function readForm(request: Request): Promise<URLSearchParams> {
   const type = request.headers.get("Content-Type") ?? "";
   if (!type.toLowerCase().startsWith("application/x-www-form-urlencoded")) {
-    throw new HttpError(415, "unsupported_media_type", "Send the form as application/x-www-form-urlencoded");
+    throw new HttpError(
+      415,
+      "unsupported_media_type",
+      "Send the form as application/x-www-form-urlencoded",
+    );
   }
   return new URLSearchParams(await readBoundedText(request, MAX_FORM_BYTES));
 }
 
-export async function gateSignup(request: Request, env: WorkerEnv, action: "request" | "redeem" | "billing-request" | "billing-redeem"): Promise<void> {
+export async function gateSignup(
+  request: Request,
+  env: WorkerEnv,
+  action: "request" | "redeem" | "billing-request" | "billing-redeem",
+): Promise<void> {
   if (!env.SIGNUP_LIMITER) return;
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   const { success } = await env.SIGNUP_LIMITER.limit({ key: `${action}:${ip}` });
-  if (!success) throw new HttpError(429, "too_many_signup_attempts", "Too many requests. Wait a minute and try again.", { "Retry-After": "60" });
+  if (!success)
+    throw new HttpError(
+      429,
+      "too_many_signup_attempts",
+      "Too many requests. Wait a minute and try again.",
+      { "Retry-After": "60" },
+    );
 }
 
 function base64Url(bytes: Uint8Array): string {
@@ -143,15 +194,23 @@ export function isSignupToken(value: unknown): value is string {
 
 export function formNonce(): { nonce: string; cookie: string } {
   const nonce = randomToken();
-  return { nonce, cookie: `${CSRF_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600` };
+  return {
+    nonce,
+    cookie: `${CSRF_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`,
+  };
 }
 
 const cookieValue = (request: Request, name: string) =>
-  new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]{43})(?:;|$)`).exec(request.headers.get("Cookie") ?? "")?.[1];
+  new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]{43})(?:;|$)`).exec(
+    request.headers.get("Cookie") ?? "",
+  )?.[1];
 
 export function browserId(request: Request): { id: string; cookie: string } {
   const id = cookieValue(request, BROWSER_COOKIE) ?? randomToken();
-  return { id, cookie: `${BROWSER_COOKIE}=${id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600` };
+  return {
+    id,
+    cookie: `${BROWSER_COOKIE}=${id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`,
+  };
 }
 
 export const requestBrowserId = (request: Request) => cookieValue(request, BROWSER_COOKIE) ?? null;
@@ -165,10 +224,14 @@ export async function recoveryForm(token: string): Promise<{ formId: string; coo
   return { formId, cookie: recoveryCookie(formId, token, TOKEN_TTL_MS / 1000) };
 }
 
-export async function readRecoveryForm(request: Request, formId: string | null): Promise<{ token: string; clearCookie: string } | null> {
+export async function readRecoveryForm(
+  request: Request,
+  formId: string | null,
+): Promise<{ token: string; clearCookie: string } | null> {
   if (!formId || !/^[a-f0-9]{64}$/.test(formId)) return null;
   const token = cookieValue(request, `${RECOVERY_COOKIE_PREFIX}${formId}`);
-  if (!token || !timingSafeEqualText(formId, await sha256Hex(`gda-recovery-form:${token}`))) return null;
+  if (!token || !timingSafeEqualText(formId, await sha256Hex(`gda-recovery-form:${token}`)))
+    return null;
   return { token, clearCookie: recoveryCookie(formId, "", 0) };
 }
 
@@ -184,23 +247,31 @@ export function checkFormOrigin(request: Request, form: URLSearchParams, origin:
     !isSignupToken(nonce) ||
     !timingSafeEqualText(cookie, nonce)
   ) {
-    throw new HttpError(403, "form_expired", "This form has expired. Reload the page and try again.");
+    throw new HttpError(
+      403,
+      "form_expired",
+      "This form has expired. Reload the page and try again.",
+    );
   }
   return nonce;
 }
 
 function openingAttempt(source: SignupSource | null, createdAt: number): boolean {
-  return source === WINTER_SALE_SIGNUP_SOURCE && createdAt >= OPENING_START && createdAt < OPENING_END;
+  return (
+    source === WINTER_SALE_SIGNUP_SOURCE && createdAt >= OPENING_START && createdAt < OPENING_END
+  );
 }
 
 function changeOpeningAttempts(db: D1Database, tokenHash: string, delta: 1 | -1) {
-  return db.prepare(
-    `UPDATE sale_opening_signups SET attempts = attempts + ?1
+  return db
+    .prepare(
+      `UPDATE sale_opening_signups SET attempts = attempts + ?1
      WHERE starts_at = ?2 AND ends_at = ?3 AND attempts + ?1 >= 0 AND EXISTS (
        SELECT 1 FROM signup_tokens WHERE token_hash = ?4 AND new_account = 1 AND funnel_source = ?5
          AND created_at >= ?2 AND created_at < ?3
      )`,
-  ).bind(delta, OPENING_START, OPENING_END, tokenHash, WINTER_SALE_SIGNUP_SOURCE);
+    )
+    .bind(delta, OPENING_START, OPENING_END, tokenHash, WINTER_SALE_SIGNUP_SOURCE);
 }
 
 export async function createSignupToken(
@@ -232,50 +303,108 @@ export async function createSignupToken(
              AND (SELECT count(*) FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?) < ?))`,
       )
       .bind(
-        tokenHash, email, plan, delivery, now, now + TOKEN_TTL_MS, await sha256Hex(browser), host, wide,
-        email, new Date(now).toISOString().slice(0, 10), source === WINTER_SALE_SIGNUP_SOURCE ? source : null, listingSource(source),
-        email, now - 3_600_000, LINKS_PER_EMAIL_PER_HOUR,
+        tokenHash,
         email,
-        since, LINKS_PER_DAY,
-        host, since, LINKS_PER_NETWORK_PER_DAY,
-        wide, since, LINKS_PER_WIDE_NETWORK_PER_DAY,
+        plan,
+        delivery,
+        now,
+        now + TOKEN_TTL_MS,
+        await sha256Hex(browser),
+        host,
+        wide,
+        email,
+        new Date(now).toISOString().slice(0, 10),
+        source === WINTER_SALE_SIGNUP_SOURCE ? source : null,
+        listingSource(source),
+        email,
+        now - 3_600_000,
+        LINKS_PER_EMAIL_PER_HOUR,
+        email,
+        since,
+        LINKS_PER_DAY,
+        host,
+        since,
+        LINKS_PER_NETWORK_PER_DAY,
+        wide,
+        since,
+        LINKS_PER_WIDE_NETWORK_PER_DAY,
       ),
-    db.prepare(
-      `INSERT INTO signup_funnel_days (day, signup_attempts, winter_sale_attempts)
+    db
+      .prepare(
+        `INSERT INTO signup_funnel_days (day, signup_attempts, winter_sale_attempts)
        SELECT funnel_day, 1, coalesce(funnel_source = ?, 0) FROM signup_tokens WHERE token_hash = ? AND new_account = 1
        ON CONFLICT(day) DO UPDATE SET signup_attempts = signup_attempts + 1,
          winter_sale_attempts = winter_sale_attempts + excluded.winter_sale_attempts`,
-    ).bind(WINTER_SALE_SIGNUP_SOURCE, tokenHash),
-    db.prepare(
-      `INSERT INTO signup_listing_days (day, source, attempts)
+      )
+      .bind(WINTER_SALE_SIGNUP_SOURCE, tokenHash),
+    db
+      .prepare(
+        `INSERT INTO signup_listing_days (day, source, attempts)
        SELECT funnel_day, listing_source, 1 FROM signup_tokens WHERE token_hash = ? AND new_account = 1 AND listing_source IS NOT NULL
        ON CONFLICT(day, source) DO UPDATE SET attempts = attempts + 1`,
-    ).bind(tokenHash),
-    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?").bind(email, now - 3_600_000),
-    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND ip_hash = ? AND created_at > ?").bind(host, since),
-    db.prepare("SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?").bind(wide, since),
+      )
+      .bind(tokenHash),
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM signup_tokens WHERE lower(email) = lower(?) AND created_at > ?",
+      )
+      .bind(email, now - 3_600_000),
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND ip_hash = ? AND created_at > ?",
+      )
+      .bind(host, since),
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM signup_tokens WHERE new_account = 1 AND net_hash = ? AND created_at > ?",
+      )
+      .bind(wide, since),
     ...(openingAttempt(source, now) ? [changeOpeningAttempts(db, tokenHash, 1)] : []),
   ]);
   if (insert.meta.changes === 1) return token;
   const count = (result: D1Result) => (result.results[0] as { n: number } | undefined)?.n ?? 0;
   if (count(perAddress) >= LINKS_PER_EMAIL_PER_HOUR) {
-    throw new HttpError(429, "too_many_links", "Too many links were requested for this address. Try again in an hour.", { "Retry-After": "3600" });
+    throw new HttpError(
+      429,
+      "too_many_links",
+      "Too many links were requested for this address. Try again in an hour.",
+      { "Retry-After": "3600" },
+    );
   }
-  if (count(perHost) >= LINKS_PER_NETWORK_PER_DAY || count(perWide) >= LINKS_PER_WIDE_NETWORK_PER_DAY) {
-    throw new HttpError(429, "too_many_signups", "Too many signups from this network today. Try again tomorrow or contact us.", { "Retry-After": "3600" });
+  if (
+    count(perHost) >= LINKS_PER_NETWORK_PER_DAY ||
+    count(perWide) >= LINKS_PER_WIDE_NETWORK_PER_DAY
+  ) {
+    throw new HttpError(
+      429,
+      "too_many_signups",
+      "Too many signups from this network today. Try again tomorrow or contact us.",
+      { "Retry-After": "3600" },
+    );
   }
-  throw new HttpError(503, "signup_busy", "Signup is busy right now. Try again later or contact us.", { "Retry-After": "3600" });
+  throw new HttpError(
+    503,
+    "signup_busy",
+    "Signup is busy right now. Try again later or contact us.",
+    { "Retry-After": "3600" },
+  );
 }
 
 export async function pruneSignupTokens(db: D1Database, now: number): Promise<void> {
-  await db.prepare("DELETE FROM signup_tokens WHERE created_at < ?").bind(now - TOKEN_RETENTION_MS).run();
+  await db
+    .prepare("DELETE FROM signup_tokens WHERE created_at < ?")
+    .bind(now - TOKEN_RETENTION_MS)
+    .run();
 }
 
 export async function markOpeningSignupTracking(db: D1Database, now: number): Promise<void> {
   if (now > OPENING_START) return;
-  await db.prepare(
-    "UPDATE sale_opening_signups SET tracking_started_at = ? WHERE starts_at = ? AND ends_at = ? AND tracking_started_at IS NULL",
-  ).bind(now, OPENING_START, OPENING_END).run();
+  await db
+    .prepare(
+      "UPDATE sale_opening_signups SET tracking_started_at = ? WHERE starts_at = ? AND ends_at = ? AND tracking_started_at IS NULL",
+    )
+    .bind(now, OPENING_START, OPENING_END)
+    .run();
 }
 
 const QUIET_REFUSALS = new Set(["too_many_links", "too_many_signups", "signup_busy"]);
@@ -292,8 +421,23 @@ export async function issueEmailedLink(
 ): Promise<void> {
   try {
     const networks = await clientNetworkHashes(env, ip);
-    const token = await createSignupToken(env.DB, email, plan, "email", browser, now, networks, source);
-    await sendSignupEmail(env, email, signupVerificationLink(origin, token, plan, source), token, openingAttempt(source, now));
+    const token = await createSignupToken(
+      env.DB,
+      email,
+      plan,
+      "email",
+      browser,
+      now,
+      networks,
+      source,
+    );
+    await sendSignupEmail(
+      env,
+      email,
+      signupVerificationLink(origin, token, plan, source),
+      token,
+      openingAttempt(source, now),
+    );
   } catch (error) {
     if (error instanceof HttpError && QUIET_REFUSALS.has(error.code)) return;
     if (!(error instanceof HttpError && error.code === "email_unavailable")) {
@@ -302,7 +446,13 @@ export async function issueEmailedLink(
   }
 }
 
-async function sendSignupEmail(env: WorkerEnv, email: string, link: string, token: string, countOpeningAttempt: boolean): Promise<void> {
+async function sendSignupEmail(
+  env: WorkerEnv,
+  email: string,
+  link: string,
+  token: string,
+  countOpeningAttempt: boolean,
+): Promise<void> {
   await sendVerificationEmail(env, {
     email,
     tokenHash: await sha256Hex(token),
@@ -312,59 +462,105 @@ async function sendSignupEmail(env: WorkerEnv, email: string, link: string, toke
   });
 }
 
-export async function sendAccountEmail(env: WorkerEnv, to: string, subject: string, text: string): Promise<void> {
+export async function sendAccountEmail(
+  env: WorkerEnv,
+  to: string,
+  subject: string,
+  text: string,
+): Promise<void> {
   if (!env.SIGNUP_EMAIL || !env.EMAIL_FROM) throw new Error("Email sender unavailable");
   await env.SIGNUP_EMAIL.send({
-    to, from: { email: env.EMAIL_FROM, name: "Game Data API" }, replyTo: CONTACT_EMAIL, subject,
+    to,
+    from: { email: env.EMAIL_FROM, name: "Game Data API" },
+    replyTo: CONTACT_EMAIL,
+    subject,
     text: `${text}\n\nQuestions: ${CONTACT_EMAIL}\n\nTWO Gaming LLC`,
   });
 }
 
 export async function sendVerificationEmail(
   env: WorkerEnv,
-  message: { email: string; tokenHash: string; subject: string; instruction: string; countOpeningAttempt?: boolean },
+  message: {
+    email: string;
+    tokenHash: string;
+    subject: string;
+    instruction: string;
+    countOpeningAttempt?: boolean;
+  },
 ): Promise<void> {
   try {
-    await sendAccountEmail(env, message.email, message.subject, message.instruction + "\n\n" +
-      "If you did not ask for it, ignore this email: nothing happens unless the link is opened and confirmed.");
+    await sendAccountEmail(
+      env,
+      message.email,
+      message.subject,
+      message.instruction +
+        "\n\n" +
+        "If you did not ask for it, ignore this email: nothing happens unless the link is opened and confirmed.",
+    );
   } catch (error) {
     console.error({ code: "signup_email_failed", name: (error as Error)?.name });
     try {
-      const withdraw = env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(message.tokenHash);
-      if (message.countOpeningAttempt) await env.DB.batch([changeOpeningAttempts(env.DB, message.tokenHash, -1), withdraw]);
+      const withdraw = env.DB.prepare("DELETE FROM signup_tokens WHERE token_hash = ?").bind(
+        message.tokenHash,
+      );
+      if (message.countOpeningAttempt)
+        await env.DB.batch([changeOpeningAttempts(env.DB, message.tokenHash, -1), withdraw]);
       else await withdraw.run();
     } catch (cleanup) {
       console.error({ code: "signup_link_withdraw_failed", name: (cleanup as Error)?.name });
     }
-    throw new HttpError(503, "email_unavailable", "We could not send the email. Try again later or contact us.");
+    throw new HttpError(
+      503,
+      "email_unavailable",
+      "We could not send the email. Try again later or contact us.",
+    );
   }
 }
 
-export type RecoveryKey = Pick<KeySummaryRow, "id" | "name" | "last4" | "created_at"> & { grace_until: string | null };
+export type RecoveryKey = Pick<KeySummaryRow, "id" | "name" | "last4" | "created_at"> & {
+  grace_until: string | null;
+};
 
-type Redeemed = {
-  kind: "issued";
-  account: AccountRow;
-  key: IssuedKey;
-  created: boolean;
-  plan: PaidPlan | null;
-  replacedKeyId: string | null;
-} | { kind: "choose_key"; keys: RecoveryKey[]; selectionChanged: boolean };
+type Redeemed =
+  | {
+      kind: "issued";
+      account: AccountRow;
+      key: IssuedKey;
+      created: boolean;
+      plan: PaidPlan | null;
+      replacedKeyId: string | null;
+    }
+  | { kind: "choose_key"; keys: RecoveryKey[]; selectionChanged: boolean };
 
-const INVALID_LINK = () => new HttpError(400, "link_invalid", "This link has expired or was already used. Ask for a new one.");
+const INVALID_LINK = () =>
+  new HttpError(
+    400,
+    "link_invalid",
+    "This link has expired or was already used. Ask for a new one.",
+  );
 
 export async function redeemSignupToken(
-  env: WorkerEnv, token: string, browser: string | null, now: number, replaceKeyId: string | null,
+  env: WorkerEnv,
+  token: string,
+  browser: string | null,
+  now: number,
+  replaceKeyId: string | null,
 ): Promise<Redeemed> {
   const db = env.DB;
   const tokenHash = await sha256Hex(token);
   const row = await db
-    .prepare("SELECT email, plan, delivery, browser_hash FROM signup_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
+    .prepare(
+      "SELECT email, plan, delivery, browser_hash FROM signup_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+    )
     .bind(tokenHash, now)
     .first<{ email: string; plan: string | null; delivery: Delivery; browser_hash: string }>();
   if (!row) throw INVALID_LINK();
   if (!browser || !timingSafeEqualText(await sha256Hex(browser), row.browser_hash)) {
-    throw new HttpError(403, "link_other_browser", "Open this link in the browser where you asked for it, or ask for a new link here.");
+    throw new HttpError(
+      403,
+      "link_other_browser",
+      "Open this link in the browser where you asked for it, or ask for a new link here.",
+    );
   }
   const plan = paidPlan(row.plan);
   const at = new Date(now).toISOString();
@@ -372,7 +568,9 @@ export async function redeemSignupToken(
   for (let attempt = 0; attempt < 2; attempt++) {
     const redemption = randomToken();
     const spend = db
-      .prepare("UPDATE signup_tokens SET used_at = ?, redemption = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?")
+      .prepare(
+        "UPDATE signup_tokens SET used_at = ?, redemption = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+      )
       .bind(now, redemption, tokenHash, now);
     const unspendUnless = (keyId: string) =>
       db
@@ -381,7 +579,8 @@ export async function redeemSignupToken(
            WHERE token_hash = ? AND redemption = ? AND NOT EXISTS (SELECT 1 FROM api_keys WHERE id = ?)`,
         )
         .bind(tokenHash, redemption, keyId);
-    const spentByUs = "EXISTS (SELECT 1 FROM signup_tokens WHERE token_hash = ? AND redemption = ?)";
+    const spentByUs =
+      "EXISTS (SELECT 1 FROM signup_tokens WHERE token_hash = ? AND redemption = ?)";
     const key = await issueKey(env.KEY_ENV);
 
     const matches = await db
@@ -389,33 +588,70 @@ export async function redeemSignupToken(
       .bind(row.email)
       .all<AccountRow>();
     if (matches.results.length > 1) {
-      throw new HttpError(409, "signin_ambiguous", "More than one account uses this email. Contact us to sign in.");
+      throw new HttpError(
+        409,
+        "signin_ambiguous",
+        "More than one account uses this email. Contact us to sign in.",
+      );
     }
     const existing = matches.results[0];
     if (existing) {
-      if (existing.email !== row.email) throw new HttpError(403, "signin_not_allowed", "This account was registered with a different spelling of the address. Contact us.");
-      if (existing.plan === "internal") throw new HttpError(403, "signin_not_allowed", "This account cannot sign in by email. Contact us.");
-      if (existing.status !== "active") throw new HttpError(403, "account_suspended", "This account is suspended. Contact us.");
+      if (existing.email !== row.email)
+        throw new HttpError(
+          403,
+          "signin_not_allowed",
+          "This account was registered with a different spelling of the address. Contact us.",
+        );
+      if (existing.plan === "internal")
+        throw new HttpError(
+          403,
+          "signin_not_allowed",
+          "This account cannot sign in by email. Contact us.",
+        );
+      if (existing.status !== "active")
+        throw new HttpError(403, "account_suspended", "This account is suspended. Contact us.");
       if (row.delivery !== "email") {
-        throw new HttpError(403, "signin_needs_email", "On this test deployment, links only create new accounts. Use your existing key or contact us.");
+        throw new HttpError(
+          403,
+          "signin_needs_email",
+          "On this test deployment, links only create new accounts. Use your existing key or contact us.",
+        );
       }
       const accountEligible = `EXISTS (SELECT 1 FROM accounts WHERE id = ? AND email = ? AND status = 'active' AND plan != 'internal')
         AND (SELECT count(*) FROM accounts WHERE lower(email) = lower(?)) = 1`;
       const accountBinds = [existing.id, row.email, row.email];
       const capBinds = [existing.id, at, MAX_ACTIVE_KEYS];
       const existingActiveKey = `account_id = ? AND ${KEY_COUNTS_TOWARD_CAP}`;
-      const insert = db.prepare(
-        `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
+      const insert = db
+        .prepare(
+          `INSERT INTO api_keys (id, account_id, name, key_hash, last4, status, created_at)
          SELECT ?, ?, 'email sign-in', ?, ?, 'active', ?
          WHERE ${spentByUs} AND ${accountEligible}
-           AND ${replaceKeyId === null ? `${CAPPED_KEYS} < ?` : `${CAPPED_KEYS} >= ?
-             AND EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND ${existingActiveKey})`}`,
-      ).bind(key.id, existing.id, key.hash, key.last4, at, tokenHash, redemption, ...accountBinds, ...capBinds,
-        ...(replaceKeyId === null ? [] : [replaceKeyId, existing.id, at]));
+           AND ${
+             replaceKeyId === null
+               ? `${CAPPED_KEYS} < ?`
+               : `${CAPPED_KEYS} >= ?
+             AND EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND ${existingActiveKey})`
+           }`,
+        )
+        .bind(
+          key.id,
+          existing.id,
+          key.hash,
+          key.last4,
+          at,
+          tokenHash,
+          redemption,
+          ...accountBinds,
+          ...capBinds,
+          ...(replaceKeyId === null ? [] : [replaceKeyId, existing.id, at]),
+        );
       const writes = [spend, insert];
       if (replaceKeyId !== null) {
-        writes.push(db.prepare(
-          `UPDATE api_keys SET
+        writes.push(
+          db
+            .prepare(
+              `UPDATE api_keys SET
              status = CASE WHEN id = ? THEN 'revoked' ELSE status END,
              revoked_at = CASE WHEN id = ? THEN ? ELSE revoked_at END,
              rotated_to = CASE WHEN id = ? THEN rotated_to ELSE ? END
@@ -423,21 +659,47 @@ export async function redeemSignupToken(
              AND (id = ? OR (rotated_to = ? AND expires_at > ?))
              AND EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND key_hash = ?)
              AND ${spentByUs}`,
-        ).bind(replaceKeyId, replaceKeyId, at, replaceKeyId, key.id,
-          existing.id, replaceKeyId, replaceKeyId, at, key.id, key.hash, tokenHash, redemption));
+            )
+            .bind(
+              replaceKeyId,
+              replaceKeyId,
+              at,
+              replaceKeyId,
+              key.id,
+              existing.id,
+              replaceKeyId,
+              replaceKeyId,
+              at,
+              key.id,
+              key.hash,
+              tokenHash,
+              redemption,
+            ),
+        );
       }
-      writes.push(db.prepare(`UPDATE accounts SET quota_verified_email = email
+      writes.push(
+        db
+          .prepare(`UPDATE accounts SET quota_verified_email = email
         WHERE id = ? AND email = ? AND quota_verified_email IS NOT email
           AND EXISTS (SELECT 1 FROM api_keys WHERE id = ? AND account_id = accounts.id)`)
-        .bind(existing.id, row.email, key.id));
+          .bind(existing.id, row.email, key.id),
+      );
       const [spent, inserted] = await db.batch([...writes, unspendUnless(key.id)]);
       if (spent.meta.changes !== 1) throw INVALID_LINK();
       if (inserted.meta.changes === 1) {
-        return { kind: "issued", account: existing, key, created: false, plan, replacedKeyId: replaceKeyId };
+        return {
+          kind: "issued",
+          account: existing,
+          key,
+          created: false,
+          plan,
+          replacedKeyId: replaceKeyId,
+        };
       }
 
-      const { results: keys } = await db.prepare(
-        `SELECT id, name, last4, created_at,
+      const { results: keys } = await db
+        .prepare(
+          `SELECT id, name, last4, created_at,
            (SELECT max(p.expires_at) FROM api_keys p
             WHERE p.rotated_to = api_keys.id AND p.account_id = api_keys.account_id
               AND p.status = 'active' AND p.expires_at > ?) AS grace_until
@@ -445,9 +707,16 @@ export async function redeemSignupToken(
          WHERE ${existingActiveKey} AND ${accountEligible} AND ${CAPPED_KEYS} >= ?
            AND EXISTS (SELECT 1 FROM signup_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?)
          ORDER BY created_at DESC, id LIMIT ?`,
-      ).bind(at, existing.id, at, ...accountBinds, ...capBinds, tokenHash, now, MAX_ACTIVE_KEYS).all<RecoveryKey>();
-      if (keys.length > 0) return { kind: "choose_key", keys, selectionChanged: replaceKeyId !== null };
-      throw new HttpError(409, "signin_changed", "This sign-in changed. Open the link from your email and try again.");
+        )
+        .bind(at, existing.id, at, ...accountBinds, ...capBinds, tokenHash, now, MAX_ACTIVE_KEYS)
+        .all<RecoveryKey>();
+      if (keys.length > 0)
+        return { kind: "choose_key", keys, selectionChanged: replaceKeyId !== null };
+      throw new HttpError(
+        409,
+        "signin_changed",
+        "This sign-in changed. Open the link from your email and try again.",
+      );
     }
 
     if (replaceKeyId !== null) throw INVALID_LINK();
@@ -474,7 +743,14 @@ export async function redeemSignupToken(
     ]);
     if (spent.meta.changes !== 1) throw INVALID_LINK();
     if (account.meta.changes === 1) {
-      return { kind: "issued", account: (await getAccount(db, id)) as AccountRow, key, created: true, plan, replacedKeyId: null };
+      return {
+        kind: "issued",
+        account: (await getAccount(db, id)) as AccountRow,
+        key,
+        created: true,
+        plan,
+        replacedKeyId: null,
+      };
     }
   }
   throw new HttpError(409, "signup_conflict", "Try the link again.");

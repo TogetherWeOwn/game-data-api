@@ -10,7 +10,9 @@ export const FAMILIES = {
   ids: ["/v1/games/external/:provider/:externalId", "/v1/games/mappings"],
   rank: ["/v1/games/:id/rank", "/v1/ranks"],
 };
-const FAMILY_OF = new Map(Object.entries(FAMILIES).flatMap(([family, routes]) => routes.map((route) => [route, family])));
+const FAMILY_OF = new Map(
+  Object.entries(FAMILIES).flatMap(([family, routes]) => routes.map((route) => [route, family])),
+);
 
 export class D1ServeError extends Error {}
 
@@ -34,24 +36,40 @@ async function query(token, body, account) {
   } catch {
     throw new D1ServeError("Workers Logs: invalid JSON response");
   }
-  if (value?.success === false || value?.errors?.length || !value?.result) throw new D1ServeError("Workers Logs: query failed");
+  if (value?.success === false || value?.errors?.length || !value?.result)
+    throw new D1ServeError("Workers Logs: query failed");
   return value.result;
 }
 
 async function readEvents(context, from, to) {
   const filter = (key, value) => ({ key, value, type: "string", operation: "eq" });
-  const result = await query(context.token, {
-    queryId: "gda-d1-serve", dry: true, view: "events", limit: EVENT_LIMIT, timeframe: { from, to },
-    parameters: { filters: [filter("$metadata.service", context.worker), filter("event", "d1_serve")] },
-  }, context.account);
+  const result = await query(
+    context.token,
+    {
+      queryId: "gda-d1-serve",
+      dry: true,
+      view: "events",
+      limit: EVENT_LIMIT,
+      timeframe: { from, to },
+      parameters: {
+        filters: [filter("$metadata.service", context.worker), filter("event", "d1_serve")],
+      },
+    },
+    context.account,
+  );
   const events = result.events;
-  if (!Array.isArray(events?.events) || !Number.isSafeInteger(events.count) || events.count < events.events.length) {
+  if (
+    !Array.isArray(events?.events) ||
+    !Number.isSafeInteger(events.count) ||
+    events.count < events.events.length
+  ) {
     throw new D1ServeError("Incomplete Workers Logs result");
   }
-  if (events.count === events.events.length && events.events.length < EVENT_LIMIT) return events.events;
+  if (events.count === events.events.length && events.events.length < EVENT_LIMIT)
+    return events.events;
   if (to - from <= MIN_WINDOW_MS) throw new D1ServeError("Too many d1_serve events in one minute");
   const middle = from + Math.floor((to - from) / 2 / MIN_WINDOW_MS) * MIN_WINDOW_MS;
-  return [...await readEvents(context, from, middle), ...await readEvents(context, middle, to)];
+  return [...(await readEvents(context, from, middle)), ...(await readEvents(context, middle, to))];
 }
 
 function percentile(sorted, fraction) {
@@ -62,13 +80,16 @@ function summarize(samples) {
   const walls = samples.map((sample) => sample.handler_ms).sort((a, b) => a - b);
   const replica = samples.filter((sample) => !sample.served_by_primary).length;
   const regions = {};
-  for (const { served_by_region } of samples) regions[served_by_region ?? "unknown"] = (regions[served_by_region ?? "unknown"] ?? 0) + 1;
+  for (const { served_by_region } of samples)
+    regions[served_by_region ?? "unknown"] = (regions[served_by_region ?? "unknown"] ?? 0) + 1;
   return {
     samples: samples.length,
     replica_samples: replica,
     replica_share: samples.length ? Math.round((replica / samples.length) * 1_000) / 1_000 : null,
     handler_ms: { p50: percentile(walls, 0.5), p95: percentile(walls, 0.95) },
-    served_by_region: Object.fromEntries(Object.entries(regions).sort(([a], [b]) => a.localeCompare(b))),
+    served_by_region: Object.fromEntries(
+      Object.entries(regions).sort(([a], [b]) => a.localeCompare(b)),
+    ),
   };
 }
 
@@ -79,12 +100,20 @@ export function report(worker, from, to, events) {
   for (const { source, timestamp } of events) {
     if (!Number.isFinite(timestamp)) throw new D1ServeError("Invalid d1_serve timestamp");
     if (timestamp < from || timestamp >= to) continue;
-    if (source?.event !== "d1_serve" || typeof source.build !== "string" || typeof source.route !== "string" ||
-        typeof source.colo !== "string" || typeof source.served_by_primary !== "boolean" ||
-        !finite(source.handler_ms) || !Number.isInteger(source.status) ||
-        !Number.isInteger(source.reads) || source.reads < 1 || !Number.isInteger(source.replica_reads) ||
-        source.replica_reads > source.reads ||
-        !(source.served_by_region === null || typeof source.served_by_region === "string")) {
+    if (
+      source?.event !== "d1_serve" ||
+      typeof source.build !== "string" ||
+      typeof source.route !== "string" ||
+      typeof source.colo !== "string" ||
+      typeof source.served_by_primary !== "boolean" ||
+      !finite(source.handler_ms) ||
+      !Number.isInteger(source.status) ||
+      !Number.isInteger(source.reads) ||
+      source.reads < 1 ||
+      !Number.isInteger(source.replica_reads) ||
+      source.replica_reads > source.reads ||
+      !(source.served_by_region === null || typeof source.served_by_region === "string")
+    ) {
       throw new D1ServeError("Invalid d1_serve event");
     }
     samples.push(source);
@@ -94,8 +123,10 @@ export function report(worker, from, to, events) {
   const families = {};
   for (const [family, routes] of Object.entries(FAMILIES)) {
     const own = ok.filter((sample) => FAMILY_OF.get(sample.route) === family);
-    const byColo = [...new Set(own.map((sample) => sample.colo))].sort()
-      .map((colo) => ({ colo: colo || "unknown", ...summarize(own.filter((sample) => sample.colo === colo)) }));
+    const byColo = [...new Set(own.map((sample) => sample.colo))].sort().map((colo) => ({
+      colo: colo || "unknown",
+      ...summarize(own.filter((sample) => sample.colo === colo)),
+    }));
     families[family] = { routes, ...summarize(own), by_colo: byColo };
   }
   return {
@@ -106,8 +137,10 @@ export function report(worker, from, to, events) {
     sampled_events: samples.length,
     successful_events: ok.length,
     other_routes: ok.filter((sample) => !FAMILY_OF.has(sample.route)).length,
-    population: "Sampled (at most 1 in 100) successful keyed replica reads that reached D1; response-cache hits log nothing",
-    latency: "Handler wall time in milliseconds, including D1 round trips; replica_share counts the request's first D1 round trip",
+    population:
+      "Sampled (at most 1 in 100) successful keyed replica reads that reached D1; response-cache hits log nothing",
+    latency:
+      "Handler wall time in milliseconds, including D1 round trips; replica_share counts the request's first D1 round trip",
     families,
   };
 }
@@ -116,12 +149,21 @@ async function main() {
   const [worker, day, extra] = process.argv.slice(2);
   const from = Date.parse(`${day}T00:00:00Z`);
   const to = from + DAY_MS;
-  if (!/^game-data-api-(staging|production)$/.test(worker ?? "") || !/^\d{4}-\d{2}-\d{2}$/.test(day ?? "") ||
-      !Number.isFinite(from) || new Date(from).toISOString().slice(0, 10) !== day || to > Date.now() || extra) {
-    throw new D1ServeError("Usage: node scripts/read-d1-serve.mjs game-data-api-{staging|production} YYYY-MM-DD (completed UTC day)");
+  if (
+    !/^game-data-api-(staging|production)$/.test(worker ?? "") ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day ?? "") ||
+    !Number.isFinite(from) ||
+    new Date(from).toISOString().slice(0, 10) !== day ||
+    to > Date.now() ||
+    extra
+  ) {
+    throw new D1ServeError(
+      "Usage: node scripts/read-d1-serve.mjs game-data-api-{staging|production} YYYY-MM-DD (completed UTC day)",
+    );
   }
   const { CF_ACCOUNT_ID: account, CF_OBSERVABILITY_TOKEN: token } = process.env;
-  if (!/^[a-f0-9]{32}$/.test(account ?? "") || !token) throw new D1ServeError("Set CF_ACCOUNT_ID and CF_OBSERVABILITY_TOKEN");
+  if (!/^[a-f0-9]{32}$/.test(account ?? "") || !token)
+    throw new D1ServeError("Set CF_ACCOUNT_ID and CF_OBSERVABILITY_TOKEN");
   const events = await readEvents({ account, token, worker }, from, to);
   console.log(JSON.stringify(report(worker, from, to, events), null, 2));
 }

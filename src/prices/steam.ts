@@ -71,10 +71,14 @@ function parseEntry(productId: string, entry: unknown, region: Region): Offer | 
     return "inconsistent_discount";
   }
   // Steam rounds the percentage (measured 2026-12-02: within 0.47 points on 2,545 discounts).
-  if (discount > 0 && (initialMinor === 0 || Math.abs(discount - (1 - finalMinor / initialMinor) * 100) > 1)) {
+  if (
+    discount > 0 &&
+    (initialMinor === 0 || Math.abs(discount - (1 - finalMinor / initialMinor) * 100) > 1)
+  ) {
     return "inconsistent_discount";
   }
-  const { final_formatted: finalFormatted, initial_formatted: initialFormatted } = overview as SteamPriceOverview;
+  const { final_formatted: finalFormatted, initial_formatted: initialFormatted } =
+    overview as SteamPriceOverview;
   // The one observed wordy form, "Free" (theHunter: Call of the Wild, 2026-12-02: the store sells it
   // at $2.99 and the word describes an owners-only package), leaves the numeric fields to the
   // discount check; any other display that does not read as exactly this amount is rejected.
@@ -84,11 +88,22 @@ function parseEntry(productId: string, entry: unknown, region: Region): Offer | 
   if (finalFormatted !== "Free" && displayToMinor(finalFormatted, currency) !== finalMinor) {
     return "formatted_final_mismatch";
   }
-  if (typeof initialFormatted === "string" && initialFormatted !== "" && displayToMinor(initialFormatted, currency) !== initialMinor) {
+  if (
+    typeof initialFormatted === "string" &&
+    initialFormatted !== "" &&
+    displayToMinor(initialFormatted, currency) !== initialMinor
+  ) {
     return "formatted_initial_mismatch";
   }
 
-  return { productId, status: "priced", currency, initialMinor, finalMinor, discountPercent: discount };
+  return {
+    productId,
+    status: "priced",
+    currency,
+    initialMinor,
+    finalMinor,
+    discountPercent: discount,
+  };
 }
 
 export const steamAdapter: BatchAdapter = {
@@ -139,14 +154,20 @@ const STEAM_CANARY_MIN_PARSE_RATE = 0.8;
 
 async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const failures: string[] = [];
-  const listing = parseSteamSearchPage(await read({ key: "steam:canary:topsellers", url: steamSearchUrl("topsellers", 0) }));
+  const listing = parseSteamSearchPage(
+    await read({ key: "steam:canary:topsellers", url: steamSearchUrl("topsellers", 0) }),
+  );
   if (listing.appids.length < STEAM_CANARY_MIN_LISTED) {
     failures.push(`top sellers listing returned ${listing.appids.length} appids`);
   }
   const hot = [...new Set(listing.appids)].slice(0, STEAM_CANARY_HOT);
   const ids = hot.includes(STEAM_CANARY_ANCHOR) ? hot : [...hot, STEAM_CANARY_ANCHOR];
   const us = STEAM_REGIONS[0];
-  const prices = parseSteamBatch(await read({ key: "steam:canary:hot", url: steamAdapter.batchUrl(ids, us) }), ids, us);
+  const prices = parseSteamBatch(
+    await read({ key: "steam:canary:hot", url: steamAdapter.batchUrl(ids, us) }),
+    ids,
+    us,
+  );
 
   const byId = new Map(prices.offers.map((offer) => [offer.productId, offer]));
   const healthy = hot.filter((appid) => {
@@ -157,15 +178,25 @@ async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise
     const reasons = hot
       .filter((appid) => !healthy.includes(appid))
       .slice(0, 5)
-      .map((appid) => `${appid}:${byId.get(appid)?.status ?? prices.rejected.find((entry) => entry.productId === appid)?.reason}`);
-    failures.push(`HOT appdetails parse rate ${healthy.length}/${hot.length} (${reasons.join(", ")})`);
+      .map(
+        (appid) =>
+          `${appid}:${byId.get(appid)?.status ?? prices.rejected.find((entry) => entry.productId === appid)?.reason}`,
+      );
+    failures.push(
+      `HOT appdetails parse rate ${healthy.length}/${hot.length} (${reasons.join(", ")})`,
+    );
   }
-  if (hot.length > 0 && !hot.some((appid) => appid !== STEAM_CANARY_ANCHOR && byId.get(appid)?.status === "priced")) {
+  if (
+    hot.length > 0 &&
+    !hot.some((appid) => appid !== STEAM_CANARY_ANCHOR && byId.get(appid)?.status === "priced")
+  ) {
     failures.push("HOT appdetails priced no top seller besides the anchor");
   }
   const anchor = byId.get(STEAM_CANARY_ANCHOR);
   if (anchor?.status !== "priced") {
-    const reason = anchor?.status ?? prices.rejected.find((entry) => entry.productId === STEAM_CANARY_ANCHOR)?.reason;
+    const reason =
+      anchor?.status ??
+      prices.rejected.find((entry) => entry.productId === STEAM_CANARY_ANCHOR)?.reason;
     failures.push(`anchor ${STEAM_CANARY_ANCHOR} not priced (${reason})`);
   }
   return { failures, storeCalls: 2, productsChecked: ids.length };
@@ -192,7 +223,11 @@ export function steamSearchUrl(listing: "topsellers" | "reviews", start: number)
 
 /** Bundle rows carry several comma-joined ids and are skipped. */
 export function parseSteamSearchPage(body: string): { appids: string[]; totalCount: number } {
-  const parsed = JSON.parse(body) as { success?: unknown; results_html?: unknown; total_count?: unknown };
+  const parsed = JSON.parse(body) as {
+    success?: unknown;
+    results_html?: unknown;
+    total_count?: unknown;
+  };
   if (parsed.success !== 1 && parsed.success !== true) {
     throw new Error("Steam search returned success=false");
   }

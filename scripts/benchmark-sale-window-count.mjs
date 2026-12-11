@@ -19,18 +19,23 @@ const NEW_MIGRATION = /^0051_/;
 
 const temp = await mkdtemp(join(tmpdir(), "sale-window-count-"));
 const bundle = join(temp, "observed-sale.mjs");
-await writeFile(bundle, (await build({
-  stdin: {
-    resolveDir: process.cwd(),
-    contents: `export { observeSaleWindows } from "./src/prices/observed-sale.ts";
+await writeFile(
+  bundle,
+  (
+    await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        contents: `export { observeSaleWindows } from "./src/prices/observed-sale.ts";
       export { ADAPTERS } from "./src/prices/engine.ts";`,
-  },
-  nodePaths: [resolve("node_modules")],
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  write: false,
-})).outputFiles[0].text);
+      },
+      nodePaths: [resolve("node_modules")],
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      write: false,
+    })
+  ).outputFiles[0].text,
+);
 const { observeSaleWindows, ADAPTERS } = await import(pathToFileURL(bundle).href);
 
 const migrations = await readD1Migrations("migrations");
@@ -42,10 +47,23 @@ const applyMigrations = async (db, list) => {
 
 const steam = ADAPTERS.steam;
 const others = ["gog", "epic"].map((store) => ADAPTERS[store]);
-assert.ok(steam.regions.length >= steamRegionCount && others.every((adapter) => adapter?.canary && adapter.regions.length > 0));
+assert.ok(
+  steam.regions.length >= steamRegionCount &&
+    others.every((adapter) => adapter?.canary && adapter.regions.length > 0),
+);
 const fixture = [
-  ...steam.regions.slice(0, steamRegionCount).map((region, index) => ({ store: "steam", region: region.code, offset: index, count: productsPerRegion })),
-  ...others.map((adapter, index) => ({ store: adapter.store, region: adapter.regions[0].code, offset: 10 + index, count: productsPerRegion })),
+  ...steam.regions.slice(0, steamRegionCount).map((region, index) => ({
+    store: "steam",
+    region: region.code,
+    offset: index,
+    count: productsPerRegion,
+  })),
+  ...others.map((adapter, index) => ({
+    store: adapter.store,
+    region: adapter.regions[0].code,
+    offset: 10 + index,
+    count: productsPerRegion,
+  })),
 ];
 
 function expectedCounts(count, offset) {
@@ -84,7 +102,10 @@ async function seed(db, rows) {
 }
 
 async function plan(db, sql, ...binds) {
-  const { results } = await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...binds).all();
+  const { results } = await db
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .bind(...binds)
+    .all();
   return results.map((row) => row.detail).join(" | ");
 }
 
@@ -93,7 +114,8 @@ async function measureCounts(db, label, at, spec = fixture) {
   let countSql = "";
   const unwrap = new WeakMap();
   const wrap = {
-    batch: (statements) => db.batch(statements.map((statement) => unwrap.get(statement) ?? statement)),
+    batch: (statements) =>
+      db.batch(statements.map((statement) => unwrap.get(statement) ?? statement)),
     prepare(sql) {
       const statement = db.prepare(sql);
       if (!sql.includes("COUNT(*) AS priced")) return statement;
@@ -101,11 +123,19 @@ async function measureCounts(db, label, at, spec = fixture) {
       return {
         bind: (...values) => {
           const bound = statement.bind(...values);
-          const wrapper = { all: async () => {
-            const result = await bound.all();
-            seen.push({ store: values[0], region: values[1], ...result.results[0], rows_read: result.meta.rows_read, rows_written: result.meta.rows_written });
-            return result;
-          } };
+          const wrapper = {
+            all: async () => {
+              const result = await bound.all();
+              seen.push({
+                store: values[0],
+                region: values[1],
+                ...result.results[0],
+                rows_read: result.meta.rows_read,
+                rows_written: result.meta.rows_written,
+              });
+              return result;
+            },
+          };
           unwrap.set(wrapper, bound);
           return wrapper;
         },
@@ -135,43 +165,90 @@ const upsert = () => `INSERT INTO price_current
 async function measureWrites(db) {
   const region = steam.regions[0].code;
   const written = async (label, sql, ...binds) => {
-    const result = await db.prepare(sql).bind(...binds).run();
+    const result = await db
+      .prepare(sql)
+      .bind(...binds)
+      .run();
     return [label, result.meta.rows_written];
   };
   const results = [
     await written("insert (new product, 30% off)", upsert(), region, now, 1400, 30, "k1", now),
-    await written("upsert changing discount_percent (30% -> 50%)", upsert(), region, now + 1, 1000, 50, "k2", now),
-    await written("upsert changing final price, same discount", upsert(), region, now + 2, 1100, 50, "k3", now),
-    await written("upsert changing nothing (same state_key, no row update)", upsert(), region, now + 3, 1100, 50, "k3", now),
-    await written("UPDATE writing the same discount_percent back", `UPDATE price_current SET discount_percent = 50
-      WHERE store = 'steam' AND product_id = 'write-probe' AND region = ?1`, region),
-    await written("UPDATE touching only changed_at", `UPDATE price_current SET changed_at = changed_at + 1
-      WHERE store = 'steam' AND product_id = 'write-probe' AND region = ?1`, region),
+    await written(
+      "upsert changing discount_percent (30% -> 50%)",
+      upsert(),
+      region,
+      now + 1,
+      1000,
+      50,
+      "k2",
+      now,
+    ),
+    await written(
+      "upsert changing final price, same discount",
+      upsert(),
+      region,
+      now + 2,
+      1100,
+      50,
+      "k3",
+      now,
+    ),
+    await written(
+      "upsert changing nothing (same state_key, no row update)",
+      upsert(),
+      region,
+      now + 3,
+      1100,
+      50,
+      "k3",
+      now,
+    ),
+    await written(
+      "UPDATE writing the same discount_percent back",
+      `UPDATE price_current SET discount_percent = 50
+      WHERE store = 'steam' AND product_id = 'write-probe' AND region = ?1`,
+      region,
+    ),
+    await written(
+      "UPDATE touching only changed_at",
+      `UPDATE price_current SET changed_at = changed_at + 1
+      WHERE store = 'steam' AND product_id = 'write-probe' AND region = ?1`,
+      region,
+    ),
   ];
-  await db.prepare("DELETE FROM price_current WHERE store = 'steam' AND product_id = 'write-probe'").run();
+  await db
+    .prepare("DELETE FROM price_current WHERE store = 'steam' AND product_id = 'write-probe'")
+    .run();
   return Object.fromEntries(results);
 }
 
 const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
 
 async function main() {
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    name: "sale-window-count-benchmark",
-    modules: true,
-    script: "export default { fetch: () => new Response('ok') }",
-    compatibilityDate: "2026-12-01",
-    d1Databases: ["DB"],
-  }));
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      name: "sale-window-count-benchmark",
+      modules: true,
+      script: "export default { fetch: () => new Response('ok') }",
+      compatibilityDate: "2026-12-01",
+      d1Databases: ["DB"],
+    }),
+  );
   try {
     const db = await mf.getD1Database("DB");
     await applyMigrations(db, applied);
     const seedStart = performance.now();
     await seed(db, fixture);
     const total = fixture.reduce((sum, { count }) => sum + count, 0);
-    console.log(`Seeded ${total} price_current rows (${fixture.map(({ store, region, count }) => `${store}/${region} ${count}`).join(", ")}) in ${Math.round(performance.now() - seedStart)} ms`);
+    console.log(
+      `Seeded ${total} price_current rows (${fixture.map(({ store, region, count }) => `${store}/${region} ${count}`).join(", ")}) in ${Math.round(performance.now() - seedStart)} ms`,
+    );
 
     const phases = {};
-    phases.before = { ...await measureCounts(db, "before", now), writes: await measureWrites(db) };
+    phases.before = {
+      ...(await measureCounts(db, "before", now)),
+      writes: await measureWrites(db),
+    };
     if (pending.length === 0) {
       console.log("No 0051 migration yet: baseline only.");
     } else {
@@ -180,27 +257,61 @@ async function main() {
       for (const migration of pending) {
         for (const sql of migration.queries) created.push(await db.prepare(sql).run());
       }
-      console.log(`Applied ${pending.map(({ name }) => name).join(", ")} on ${total} rows: ${Math.round(performance.now() - start)} ms, rows_written ${created.map(({ meta }) => meta.rows_written).join("+")}`);
-      phases.after = { ...await measureCounts(db, "after", now + 1), writes: await measureWrites(db) };
+      console.log(
+        `Applied ${pending.map(({ name }) => name).join(", ")} on ${total} rows: ${Math.round(performance.now() - start)} ms, rows_written ${created.map(({ meta }) => meta.rows_written).join("+")}`,
+      );
+      phases.after = {
+        ...(await measureCounts(db, "after", now + 1)),
+        writes: await measureWrites(db),
+      };
     }
 
     const key = ({ store, region }) => `${store}/${region}`;
     for (const [name, phase] of Object.entries(phases)) {
       console.log(`\n${name}: plan  ${phase.explain}`);
-      console.table(phase.rows.map((row) => ({ ...row, expected: JSON.stringify(expectedCounts(fixture.find((f) => f.store === row.store && f.region === row.region).count, fixture.find((f) => f.store === row.store && f.region === row.region).offset)) })));
+      console.table(
+        phase.rows.map((row) => ({
+          ...row,
+          expected: JSON.stringify(
+            expectedCounts(
+              fixture.find((f) => f.store === row.store && f.region === row.region).count,
+              fixture.find((f) => f.store === row.store && f.region === row.region).offset,
+            ),
+          ),
+        })),
+      );
       for (const row of phase.rows) {
         const spec = fixture.find((f) => key(f) === key(row));
-        assert.deepEqual({ priced: row.priced, discounted: row.discounted }, expectedCounts(spec.count, spec.offset), `${name} ${key(row)}`);
+        assert.deepEqual(
+          { priced: row.priced, discounted: row.discounted },
+          expectedCounts(spec.count, spec.offset),
+          `${name} ${key(row)}`,
+        );
       }
       console.log(`${name}: price_current rows_written`);
       console.table(phase.writes);
     }
     if (phases.after) {
-      assert.deepEqual(phases.after.rows.map(({ store, region, priced, discounted }) => ({ store, region, priced, discounted })),
-        phases.before.rows.map(({ store, region, priced, discounted }) => ({ store, region, priced, discounted })), "counts identical before and after");
+      assert.deepEqual(
+        phases.after.rows.map(({ store, region, priced, discounted }) => ({
+          store,
+          region,
+          priced,
+          discounted,
+        })),
+        phases.before.rows.map(({ store, region, priced, discounted }) => ({
+          store,
+          region,
+          priced,
+          discounted,
+        })),
+        "counts identical before and after",
+      );
       const before = phases.before.rows.find(({ store }) => store === "steam").rows_read;
       const after = phases.after.rows.find(({ store }) => store === "steam").rows_read;
-      console.log(`\nSteam count rows_read ${before} -> ${after} (ratio ${(after / before).toFixed(3)}; target <= 0.333)`);
+      console.log(
+        `\nSteam count rows_read ${before} -> ${after} (ratio ${(after / before).toFixed(3)}; target <= 0.333)`,
+      );
       assert.ok(after <= before / 3, "rows_read is at most a third of today's");
       assert.match(phases.after.explain, /COVERING INDEX/);
       assert.doesNotMatch(phases.after.explain, /USING PRIMARY KEY/);
@@ -213,31 +324,56 @@ async function main() {
 }
 
 async function timeIndexBuild(rows) {
-  const migrationSql = pending.flatMap(({ queries }) => queries).filter((sql) => /^(?:\s*--.*\n)*\s*CREATE INDEX/i.test(sql));
+  const migrationSql = pending
+    .flatMap(({ queries }) => queries)
+    .filter((sql) => /^(?:\s*--.*\n)*\s*CREATE INDEX/i.test(sql));
   assert.ok(migrationSql.length > 0, "needs the 0051 migration");
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    name: "sale-window-count-build",
-    modules: true,
-    script: "export default { fetch: () => new Response('ok') }",
-    compatibilityDate: "2026-12-01",
-    d1Databases: ["DB"],
-  }));
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      name: "sale-window-count-build",
+      modules: true,
+      script: "export default { fetch: () => new Response('ok') }",
+      compatibilityDate: "2026-12-01",
+      d1Databases: ["DB"],
+    }),
+  );
   try {
     const db = await mf.getD1Database("DB");
     await applyMigrations(db, applied);
-    const steamEach = Math.floor(rows * 0.85 / steamRegionCount);
+    const steamEach = Math.floor((rows * 0.85) / steamRegionCount);
     const otherEach = Math.floor((rows - steamEach * steamRegionCount) / others.length);
     const plan = [
-      ...steam.regions.slice(0, steamRegionCount).map((region, index) => ({ store: "steam", region: region.code, offset: index, count: steamEach })),
-      ...others.map((adapter, index) => ({ store: adapter.store, region: adapter.regions[0].code, offset: 10 + index, count: otherEach })),
+      ...steam.regions.slice(0, steamRegionCount).map((region, index) => ({
+        store: "steam",
+        region: region.code,
+        offset: index,
+        count: steamEach,
+      })),
+      ...others.map((adapter, index) => ({
+        store: adapter.store,
+        region: adapter.regions[0].code,
+        offset: 10 + index,
+        count: otherEach,
+      })),
     ];
     const seedStart = performance.now();
     await seed(db, plan);
     const total = plan.reduce((sum, { count }) => sum + count, 0);
     const stored = (await db.prepare("SELECT COUNT(*) AS n FROM price_current").first()).n;
     assert.equal(stored, total);
-    console.log(`\nIndex build fixture: ${total} price_current rows seeded in ${Math.round(performance.now() - seedStart)} ms`);
-    const countAt = (label, at) => measureCounts(db, label, at, plan).then(({ rows: counts }) => counts.map(({ store, region, priced, discounted, rows_read }) => ({ store, region, priced, discounted, rows_read })));
+    console.log(
+      `\nIndex build fixture: ${total} price_current rows seeded in ${Math.round(performance.now() - seedStart)} ms`,
+    );
+    const countAt = (label, at) =>
+      measureCounts(db, label, at, plan).then(({ rows: counts }) =>
+        counts.map(({ store, region, priced, discounted, rows_read }) => ({
+          store,
+          region,
+          priced,
+          discounted,
+          rows_read,
+        })),
+      );
     const before = await countAt("build before", now);
     const runs = [];
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -245,12 +381,26 @@ async function timeIndexBuild(rows) {
       const results = [];
       for (const sql of migrationSql) results.push(await db.prepare(sql).run());
       const wall = performance.now() - start;
-      const indexed = (await db.prepare("SELECT COUNT(*) AS n FROM price_current WHERE status = 'priced'").first()).n;
-      runs.push({ attempt: attempt + 1, wall_ms: Math.round(wall), sql_duration_ms: results.map(({ meta }) => meta.timings?.sql_duration_ms ?? meta.duration).join("+"),
-        rows_written: results.reduce((sum, { meta }) => sum + (meta.rows_written ?? 0), 0), index_entries: indexed });
+      const indexed = (
+        await db.prepare("SELECT COUNT(*) AS n FROM price_current WHERE status = 'priced'").first()
+      ).n;
+      runs.push({
+        attempt: attempt + 1,
+        wall_ms: Math.round(wall),
+        sql_duration_ms: results
+          .map(({ meta }) => meta.timings?.sql_duration_ms ?? meta.duration)
+          .join("+"),
+        rows_written: results.reduce((sum, { meta }) => sum + (meta.rows_written ?? 0), 0),
+        index_entries: indexed,
+      });
       if (attempt === 0) {
         const after = await countAt("build after", now + 1);
-        const counted = ({ store, region, priced, discounted }) => ({ store, region, priced, discounted });
+        const counted = ({ store, region, priced, discounted }) => ({
+          store,
+          region,
+          priced,
+          discounted,
+        });
         assert.deepEqual(after.map(counted), before.map(counted), "counts identical at scale");
         console.log(`Count at ${total} rows, before the index:`);
         console.table(before);
@@ -260,7 +410,9 @@ async function timeIndexBuild(rows) {
       if (attempt < 2) await db.prepare("DROP INDEX price_current_region_discount").run();
     }
     console.table(runs);
-    console.log(`CREATE INDEX on ${total} rows: mean ${Math.round(mean(runs.map((run) => run.wall_ms)))} ms wall, rows_written ${runs[0].rows_written}`);
+    console.log(
+      `CREATE INDEX on ${total} rows: mean ${Math.round(mean(runs.map((run) => run.wall_ms)))} ms wall, rows_written ${runs[0].rows_written}`,
+    );
   } finally {
     await mf.dispose();
   }

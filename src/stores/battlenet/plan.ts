@@ -77,6 +77,8 @@ export function productRequest(regionCode: string, family: string, slug: string)
   });
 }
 
-export function planFullRefresh(regions: readonly string[] = BNET_REGIONS.map((r) => r.code)): FetchRequest[] {
+export function planFullRefresh(
+  regions: readonly string[] = BNET_REGIONS.map((r) => r.code),
+): FetchRequest[] {
   return regions.map(homeRequest);
 }

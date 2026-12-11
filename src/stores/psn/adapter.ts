@@ -12,7 +12,16 @@ import type {
 import type { FetchRequest, NormalizedOffer, ParseResult as StoreParse } from "../types";
 import { FetchFailure } from "../../prices/types";
 import { classifyResponse, parseGrid, parseProduct, productUrl, validPageInfo } from "./parse";
-import { gridRequest, parseKey, PSN_CATEGORIES, PSN_GRID_MAX_OFFSET, PSN_GRID_MAX_PAGE, PSN_PRODUCT_ID, productRequests, psnRegion } from "./plan";
+import {
+  gridRequest,
+  parseKey,
+  PSN_CATEGORIES,
+  PSN_GRID_MAX_OFFSET,
+  PSN_GRID_MAX_PAGE,
+  PSN_PRODUCT_ID,
+  productRequests,
+  psnRegion,
+} from "./plan";
 import { isValidMinor } from "../money";
 
 export const PSN_ADAPTER_REGIONS: readonly Region[] = [
@@ -24,7 +33,11 @@ export const PSN_ADAPTER_REGIONS: readonly Region[] = [
 ];
 
 function toEntry(r: FetchRequest): PlanEntry {
-  return { key: r.key, url: r.url, init: { method: r.method ?? "GET", headers: r.headers, body: r.body } };
+  return {
+    key: r.key,
+    url: r.url,
+    init: { method: r.method ?? "GET", headers: r.headers, body: r.body },
+  };
 }
 
 const META_KINDS = new Set(["game", "dlc", "bundle", "edition", "currency"]);
@@ -40,7 +53,8 @@ function meta(n: NormalizedOffer): OfferMeta {
 const toMs = (iso: string | undefined): number | null => (iso ? Date.parse(iso) : null);
 
 export function toCoreOffer(n: NormalizedOffer, fromProduct: boolean): Offer {
-  if (n.isFree || n.unpriced) return { productId: n.storeProductId, status: "no_price", meta: meta(n) };
+  if (n.isFree || n.unpriced)
+    return { productId: n.storeProductId, status: "no_price", meta: meta(n) };
   return {
     productId: n.storeProductId,
     status: "priced",
@@ -51,13 +65,15 @@ export function toCoreOffer(n: NormalizedOffer, fromProduct: boolean): Offer {
     saleEndsAt: fromProduct ? toMs(n.saleEndsAt) : undefined,
     member: fromProduct
       ? n.subscriptionPriceMinor !== undefined
-        ? { program: n.subscriptionProgram ?? "PS_PLUS", priceMinor: n.subscriptionPriceMinor, endsAt: toMs(n.subscriptionPriceEndsAt) }
-        :
-          n.memberUpsell === "discount"
+        ? {
+            program: n.subscriptionProgram ?? "PS_PLUS",
+            priceMinor: n.subscriptionPriceMinor,
+            endsAt: toMs(n.subscriptionPriceEndsAt),
+          }
+        : n.memberUpsell === "discount"
           ? undefined
           : null
-      :
-        n.memberUpsell === "none"
+      : n.memberUpsell === "none"
         ? null
         : undefined,
     meta: meta(n),
@@ -68,17 +84,26 @@ export function validOffer(o: Offer): boolean {
   if (!PSN_PRODUCT_ID.test(o.productId)) return false;
   if (o.status !== "priced") return true;
   const { initialMinor, finalMinor, discountPercent, saleEndsAt, member } = o;
-  if (!isValidMinor(initialMinor) || !isValidMinor(finalMinor) || finalMinor > initialMinor) return false;
-  if (!Number.isSafeInteger(discountPercent) || discountPercent < 0 || discountPercent > 100) return false;
+  if (!isValidMinor(initialMinor) || !isValidMinor(finalMinor) || finalMinor > initialMinor)
+    return false;
+  if (!Number.isSafeInteger(discountPercent) || discountPercent < 0 || discountPercent > 100)
+    return false;
   // The stated discount must match the amounts (the store rounds, so within 1 point).
   const implied = initialMinor === 0 ? 0 : Math.round((1 - finalMinor / initialMinor) * 100);
   // Within one point, or within one minor unit of the stated percentage (a 50%
   // sale on €0.25 is €0.12, which is 52%).
-  const consistent = Math.abs(implied - discountPercent) <= 1 || Math.abs(finalMinor - initialMinor * (1 - discountPercent / 100)) <= 1;
-  if (!consistent || (discountPercent > 0) !== (finalMinor < initialMinor)) return false;
+  const consistent =
+    Math.abs(implied - discountPercent) <= 1 ||
+    Math.abs(finalMinor - initialMinor * (1 - discountPercent / 100)) <= 1;
+  if (!consistent || discountPercent > 0 !== finalMinor < initialMinor) return false;
   if (saleEndsAt != null && !Number.isSafeInteger(saleEndsAt)) return false;
   if (member) {
-    if (!/^[A-Z_]{1,32}$/.test(member.program) || !isValidMinor(member.priceMinor) || member.priceMinor >= finalMinor) return false;
+    if (
+      !/^[A-Z_]{1,32}$/.test(member.program) ||
+      !isValidMinor(member.priceMinor) ||
+      member.priceMinor >= finalMinor
+    )
+      return false;
     if (member.endsAt !== null && !Number.isSafeInteger(member.endsAt)) return false;
   }
   return true;
@@ -103,7 +128,8 @@ function toCore(
       continue;
     }
     offers.push(offer);
-    if (!fromProduct && offer.status === "priced" && n.memberUpsell !== "none") memberCheckIds.add(n.storeProductId);
+    if (!fromProduct && offer.status === "priced" && n.memberUpsell !== "none")
+      memberCheckIds.add(n.storeProductId);
   }
   return { offers, rejected, next: result.next.map(toEntry), memberCheckIds: [...memberCheckIds] };
 }
@@ -113,17 +139,29 @@ function isDealsPage(entry: PlanEntry): boolean {
   return k.type === "grid" && k.categoryId === PSN_CATEGORIES.allDeals;
 }
 
-function listingParse(body: string, region: Region, entry: PlanEntry, withMemberChecks: boolean): ListingParse {
+function listingParse(
+  body: string,
+  region: Region,
+  entry: PlanEntry,
+  withMemberChecks: boolean,
+): ListingParse {
   const json = parseJson(body);
   const errors = (json as { errors?: unknown } | null)?.errors;
-  if (Array.isArray(errors) && errors.length > 0) throw new FetchFailure("broken_psn_graphql_errors", false);
-  const grid = (json as { data?: { categoryGridRetrieve?: { products?: unknown; pageInfo?: unknown } | null } } | null)?.data?.categoryGridRetrieve;
+  if (Array.isArray(errors) && errors.length > 0)
+    throw new FetchFailure("broken_psn_graphql_errors", false);
+  const grid = (
+    json as {
+      data?: { categoryGridRetrieve?: { products?: unknown; pageInfo?: unknown } | null };
+    } | null
+  )?.data?.categoryGridRetrieve;
   const info = validPageInfo(grid?.pageInfo);
   const key = parseKey(entry.key);
   if (info === null || key.type !== "grid" || info.offset !== key.offset) {
     throw new FetchFailure("broken_psn_page_info", false);
   }
-  const count = Array.isArray(grid?.products) ? Math.min(grid.products.length, PSN_GRID_MAX_PAGE) : 0;
+  const count = Array.isArray(grid?.products)
+    ? Math.min(grid.products.length, PSN_GRID_MAX_PAGE)
+    : 0;
   if (info.isLast && info.offset + count < Math.min(info.totalCount, PSN_GRID_MAX_OFFSET)) {
     throw new FetchFailure("broken_psn_page_info", false);
   }
@@ -134,7 +172,9 @@ function listingParse(body: string, region: Region, entry: PlanEntry, withMember
   return {
     ...result,
     total: info.totalCount,
-    ...(withMemberChecks && memberCheckIds.length > 0 && isDealsPage(entry) ? { detailIds: memberCheckIds } : {}),
+    ...(withMemberChecks && memberCheckIds.length > 0 && isDealsPage(entry)
+      ? { detailIds: memberCheckIds }
+      : {}),
   };
 }
 
@@ -152,15 +192,21 @@ export function psnHotPlan(region: Region): PlanEntry[] {
 
 const HOUR_MS = 3_600_000;
 const US: Region = { code: "us", currency: "USD" };
-export const PSN_CANARY_GRID: PlanEntry = toEntry(gridRequest("us", PSN_CATEGORIES.allDeals, 0, { size: 100 }));
+export const PSN_CANARY_GRID: PlanEntry = toEntry(
+  gridRequest("us", PSN_CATEGORIES.allDeals, 0, { size: 100 }),
+);
 const CANARY_MIN_PRICED = 50;
 
-export async function psnCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
+export async function psnCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+): Promise<CanaryResult> {
   const failures: string[] = [];
   const listing = psnAdapter.parseListing(await read(PSN_CANARY_GRID), US, PSN_CANARY_GRID);
   const priced = listing.offers.filter((o) => o.status === "priced");
-  if (priced.length < CANARY_MIN_PRICED) failures.push(`only ${priced.length} priced offers on the US deals page`);
-  if (listing.rejected.length > 0) failures.push(`${listing.rejected.length} rejected: ${listing.rejected[0].reason}`);
+  if (priced.length < CANARY_MIN_PRICED)
+    failures.push(`only ${priced.length} priced offers on the US deals page`);
+  if (listing.rejected.length > 0)
+    failures.push(`${listing.rejected.length} rejected: ${listing.rejected[0].reason}`);
   const hot = priced.find((o) => o.status === "priced" && o.discountPercent > 0);
   if (!hot || hot.status !== "priced") {
     failures.push("no discounted offer on the US deals page");
@@ -204,8 +250,12 @@ export const psnAdapter: ListingAdapter & {
     return [
       gridRequest(c, PSN_CATEGORIES.allDeals),
       gridRequest(c, PSN_CATEGORIES.allPs5Games),
-      gridRequest(c, PSN_CATEGORIES.allPs4Games, 0, { sort: { name: "productReleaseDate", isAscending: false } }),
-      gridRequest(c, PSN_CATEGORIES.allPs4Games, 0, { sort: { name: "productReleaseDate", isAscending: true } }),
+      gridRequest(c, PSN_CATEGORIES.allPs4Games, 0, {
+        sort: { name: "productReleaseDate", isAscending: false },
+      }),
+      gridRequest(c, PSN_CATEGORIES.allPs4Games, 0, {
+        sort: { name: "productReleaseDate", isAscending: true },
+      }),
       gridRequest(c, PSN_CATEGORIES.addOns),
     ].map(toEntry);
   },
@@ -220,9 +270,16 @@ export const psnAdapter: ListingAdapter & {
   detailKeyPrefix: "psn:product:",
 
   parseDetail(body, region, entry) {
-    const { offers, rejected } = toCore(parseProduct(entry.key, parseJson(body), {}, Date.now()), region, true);
+    const { offers, rejected } = toCore(
+      parseProduct(entry.key, parseJson(body), {}, Date.now()),
+      region,
+      true,
+    );
     if (offers.length === 0 && rejected.length === 0) {
-      rejected.push({ productId: entry.key.split(":").slice(3).join(":"), reason: "no_outright_price" });
+      rejected.push({
+        productId: entry.key.split(":").slice(3).join(":"),
+        reason: "no_outright_price",
+      });
     }
     return { offers, rejected };
   },

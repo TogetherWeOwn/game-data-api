@@ -16,7 +16,15 @@ export function storeProductsFromOffers(offers: readonly Offer[]): StoreProduct[
     const meta = offer.meta;
     if (meta?.kind === undefined) return [];
     if (meta.kind !== "game" && meta.kind !== "edition") return [{ productId: offer.productId }];
-    return [{ productId: offer.productId, title: meta.title, slug: meta.slug, parentSlug: meta.parentSlug, edition: meta.edition }];
+    return [
+      {
+        productId: offer.productId,
+        title: meta.title,
+        slug: meta.slug,
+        parentSlug: meta.parentSlug,
+        edition: meta.edition,
+      },
+    ];
   });
 }
 
@@ -47,7 +55,10 @@ function candidates(product: StoreProduct): { slug: string; name: string | null 
   return out.filter((candidate) => candidate.slug !== "");
 }
 
-export function matchProduct(product: StoreProduct, bySlug: ReadonlyMap<string, SlugGame>): string | null {
+export function matchProduct(
+  product: StoreProduct,
+  bySlug: ReadonlyMap<string, SlugGame>,
+): string | null {
   for (const candidate of candidates(product)) {
     const game = bySlug.get(candidate.slug);
     if (game === undefined) continue;
@@ -65,23 +76,43 @@ export async function linkStoreProducts(
 ): Promise<LinkOutcome> {
   const outcome: LinkOutcome = { linked: 0, written: 0, unmatched: 0, unlinked: 0 };
   for (let start = 0; start < products.length; start += CHUNK) {
-    const chunk = products.slice(start, start + CHUNK).filter((product) => normalizeExternalId(provider, product.productId) !== null);
+    const chunk = products
+      .slice(start, start + CHUNK)
+      .filter((product) => normalizeExternalId(provider, product.productId) !== null);
     if (chunk.length === 0) continue;
-    const slugs = [...new Set(chunk.flatMap((product) => candidates(product).map((candidate) => candidate.slug)))];
-    const games = await db.prepare(`
+    const slugs = [
+      ...new Set(
+        chunk.flatMap((product) => candidates(product).map((candidate) => candidate.slug)),
+      ),
+    ];
+    const games = await db
+      .prepare(`
       SELECT s.slug, s.game_id, g.search_name,
         (SELECT COUNT(*) FROM games AS other WHERE other.search_name = g.search_name AND other.merged_into IS NULL) AS same_name
       FROM game_slugs AS s JOIN games AS g ON g.id = s.game_id
       WHERE s.slug IN (SELECT value FROM json_each(?))
-    `).bind(JSON.stringify(slugs)).all<SlugGame>();
+    `)
+      .bind(JSON.stringify(slugs))
+      .all<SlugGame>();
     const bySlug = new Map(games.results.map((row) => [row.slug, row]));
 
-    const bySlugGame = new Map(chunk.map((product) => [product.productId, matchProduct(product, bySlug)]));
+    const bySlugGame = new Map(
+      chunk.map((product) => [product.productId, matchProduct(product, bySlug)]),
+    );
     const byTitle = await resolveCatalogMatches(
       db,
-      chunk.flatMap((product) => bySlugGame.get(product.productId) === null && product.title
-        ? [{ productId: product.productId, title: product.title, edition: product.edition, exactTitle: true }]
-        : []),
+      chunk.flatMap((product) =>
+        bySlugGame.get(product.productId) === null && product.title
+          ? [
+              {
+                productId: product.productId,
+                title: product.title,
+                edition: product.edition,
+                exactTitle: true,
+              },
+            ]
+          : [],
+      ),
       storePlatform(provider),
     );
     const ids = [...bySlugGame.keys()];

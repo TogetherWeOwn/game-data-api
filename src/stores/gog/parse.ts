@@ -1,7 +1,22 @@
-import { FetchFailure, type Offer, type OfferMeta, type ParseResult, type Region } from "../../prices/types";
+import {
+  FetchFailure,
+  type Offer,
+  type OfferMeta,
+  type ParseResult,
+  type Region,
+} from "../../prices/types";
 
 const EXPONENT: Readonly<Record<string, number>> = {
-  USD: 2, GBP: 2, EUR: 2, BRL: 2, CAD: 2, AUD: 2, PLN: 2, RUB: 2, CNY: 2, JPY: 0,
+  USD: 2,
+  GBP: 2,
+  EUR: 2,
+  BRL: 2,
+  CAD: 2,
+  AUD: 2,
+  PLN: 2,
+  RUB: 2,
+  CNY: 2,
+  JPY: 0,
 };
 
 export const GOG_SLUG = /^[a-z0-9][a-z0-9_-]{0,119}$/;
@@ -64,7 +79,11 @@ export function displayToMinor(text: string, currency: string): number | null {
   return decimalToMinor(match[2] === undefined ? whole : `${whole}.${match[2]}`, currency);
 }
 
-const KIND: Readonly<Record<string, OfferMeta["kind"]>> = { game: "game", dlc: "dlc", pack: "bundle" };
+const KIND: Readonly<Record<string, OfferMeta["kind"]>> = {
+  game: "game",
+  dlc: "dlc",
+  pack: "bundle",
+};
 
 function metaOf(p: GogProduct): OfferMeta {
   const meta: OfferMeta = {};
@@ -81,7 +100,9 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
     // Listed but not purchasable yet. Any other product without a price (GOG answers an
     // unsupported currency with `price: null` everywhere) is rejected, so a page of them fails
     // the parse-rate check instead of overwriting real prices with "no price".
-    return p.productState === "coming-soon" ? { productId: p.id, status: "no_price", meta } : { reject: "price_missing" };
+    return p.productState === "coming-soon"
+      ? { productId: p.id, status: "no_price", meta }
+      : { reject: "price_missing" };
   }
   const final = p.price.finalMoney;
   const base = p.price.baseMoney;
@@ -101,7 +122,8 @@ function parseProduct(p: GogProduct, region: Region): Offer | { reject: string }
   ) {
     return { reject: "display_mismatch" };
   }
-  const discountPercent = initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
+  const discountPercent =
+    initialMinor === 0 ? 0 : Math.round(((initialMinor - finalMinor) * 100) / initialMinor);
   return {
     productId: p.id,
     status: "priced",
@@ -136,7 +158,12 @@ export function parseGogCatalogPage(body: string, region: Region): GogListingRes
   if (page.products.length > GOG_MAX_PAGE_PRODUCTS) {
     throw new FetchFailure("gog catalog: more products than one page holds", false);
   }
-  const result: GogListingResult = { offers: [], rejected: [], total: page.productCount, pages: page.pages };
+  const result: GogListingResult = {
+    offers: [],
+    rejected: [],
+    total: page.productCount,
+    pages: page.pages,
+  };
   const seen = new Set<string>();
   for (const product of page.products) {
     if (typeof product?.id !== "string" || !/^\d{1,15}$/.test(product.id)) {
@@ -167,7 +194,11 @@ export function parseGogPromoEnd(html: string): number | null {
     return null;
   }
   const date = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})/.exec(value.date ?? "");
-  const zone = /^[+-]\d{2}:\d{2}$/.test(value.timezone ?? "") ? value.timezone : value.timezone === "UTC" ? "Z" : null;
+  const zone = /^[+-]\d{2}:\d{2}$/.test(value.timezone ?? "")
+    ? value.timezone
+    : value.timezone === "UTC"
+      ? "Z"
+      : null;
   if (!date || !zone) return null;
   const ms = Date.parse(`${date[1]}T${date[2]}${zone}`);
   return Number.isNaN(ms) ? null : ms;
@@ -185,7 +216,9 @@ interface GogPricesResponse {
 }
 
 export function parseGogPrices(
-  body: string, region: Region, { requireExactQuotes = false } = {},
+  body: string,
+  region: Region,
+  { requireExactQuotes = false } = {},
 ): Map<string, { initialMinor: number; finalMinor: number }> {
   const out = new Map<string, { initialMinor: number; finalMinor: number }>();
   let data: GogPricesResponse;
@@ -212,8 +245,15 @@ export function parseGogPrices(
     const initialMinor = minor(matches[0]?.basePrice);
     const finalMinor = minor(matches[0]?.finalPrice);
     const key = String(id);
-    if (requireExactQuotes && (out.has(key) || matches.length !== 1 || initialMinor === null || finalMinor === null ||
-      initialMinor > MAX_MINOR || finalMinor > initialMinor)) {
+    if (
+      requireExactQuotes &&
+      (out.has(key) ||
+        matches.length !== 1 ||
+        initialMinor === null ||
+        finalMinor === null ||
+        initialMinor > MAX_MINOR ||
+        finalMinor > initialMinor)
+    ) {
       throw new FetchFailure("gog prices: expected one valid regional quote per product", false);
     }
     if (initialMinor !== null && finalMinor !== null) out.set(key, { initialMinor, finalMinor });

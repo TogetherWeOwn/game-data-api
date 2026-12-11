@@ -41,31 +41,54 @@ export function fortunaIndexEntry(region: Region, page = 0): PlanEntry {
     url: ALGOLIA_URL,
     init: {
       method: "POST",
-      headers: { "x-algolia-application-id": ALGOLIA_APP, "x-algolia-api-key": ALGOLIA_SEARCH_KEY, "content-type": "application/json" },
+      headers: {
+        "x-algolia-application-id": ALGOLIA_APP,
+        "x-algolia-api-key": ALGOLIA_SEARCH_KEY,
+        "content-type": "application/json",
+      },
       body: JSON.stringify({ params: params.toString() }),
     },
   };
 }
 
-export function fortunaPriceEntry(region: Region, page: number, chunk: number, known: Record<string, KnownProduct>): PlanEntry {
+export function fortunaPriceEntry(
+  region: Region,
+  page: number,
+  chunk: number,
+  known: Record<string, KnownProduct>,
+): PlanEntry {
   return {
     key: `fortuna:${region.code}:prices:${page}:${chunk}`,
     url: `${FORTUNA_ORIGIN}/api/pricing/batch`,
     init: {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ titles: Object.keys(known), country: region.code.toUpperCase(), currency: region.currency }),
+      body: JSON.stringify({
+        titles: Object.keys(known),
+        country: region.code.toUpperCase(),
+        currency: region.currency,
+      }),
     },
     known,
   };
 }
 
 export function fortunaProductPriceEntry(region: Region, productId: string): PlanEntry {
-  const params = new URLSearchParams({ slug: productId, country: region.code.toUpperCase(), currency: region.currency });
-  return { key: `fortuna:${region.code}:product:${productId}`, url: `${FORTUNA_ORIGIN}/api/pricing/product-price?${params.toString()}` };
+  const params = new URLSearchParams({
+    slug: productId,
+    country: region.code.toUpperCase(),
+    currency: region.currency,
+  });
+  return {
+    key: `fortuna:${region.code}:product:${productId}`,
+    url: `${FORTUNA_ORIGIN}/api/pricing/product-price?${params.toString()}`,
+  };
 }
 
-export function fortunaEntryKind(key: string): { region: string; kind: "index" | "prices" | "product" } {
+export function fortunaEntryKind(key: string): {
+  region: string;
+  kind: "index" | "prices" | "product";
+} {
   const match = /^fortuna:([a-z]{2}):(index|prices|product):/.exec(key);
   if (match === null) throw new Error(`not a fortuna entry: ${key}`);
   return { region: match[1], kind: match[2] as "index" | "prices" | "product" };

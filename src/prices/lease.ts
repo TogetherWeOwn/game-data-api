@@ -1,4 +1,9 @@
-export async function acquireLease(db: D1Database, name: string, now: number, durationMs: number): Promise<boolean> {
+export async function acquireLease(
+  db: D1Database,
+  name: string,
+  now: number,
+  durationMs: number,
+): Promise<boolean> {
   const result = await db
     .prepare(
       `INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)

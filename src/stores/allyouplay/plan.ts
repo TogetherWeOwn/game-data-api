@@ -39,7 +39,8 @@ export interface SliceQuery {
 
 export function sweepSlices(): SliceQuery[] {
   const slices: SliceQuery[] = [];
-  for (let lo = 0; lo < SLICE_TOP; lo += SLICE_WIDTH) slices.push({ lo, hi: lo + SLICE_WIDTH, page: 0 });
+  for (let lo = 0; lo < SLICE_TOP; lo += SLICE_WIDTH)
+    slices.push({ lo, hi: lo + SLICE_WIDTH, page: 0 });
   slices.push({ lo: SLICE_TOP, hi: OPEN_END, page: 0 });
   return slices;
 }
@@ -107,7 +108,13 @@ export function entryKind(key: string): { region: string; sweep: SweepKind; isKe
   return { region, sweep, isKey: rest === "key" };
 }
 
-export function queryEntries(region: Region, sweep: SweepKind, apiKey: string, slices: readonly SliceQuery[], name: (index: number) => string): PlanEntry[] {
+export function queryEntries(
+  region: Region,
+  sweep: SweepKind,
+  apiKey: string,
+  slices: readonly SliceQuery[],
+  name: (index: number) => string,
+): PlanEntry[] {
   const entries: PlanEntry[] = [];
   for (let start = 0; start < slices.length; start += QUERIES_PER_REQUEST) {
     const chunk = slices.slice(start, start + QUERIES_PER_REQUEST);
@@ -123,7 +130,10 @@ export function queryEntries(region: Region, sweep: SweepKind, apiKey: string, s
           "x-algolia-api-key": apiKey,
         },
         body: JSON.stringify({
-          requests: chunk.map((slice) => ({ indexName: ALLYOUPLAY_INDEX, params: queryParams(region, sweep, slice) })),
+          requests: chunk.map((slice) => ({
+            indexName: ALLYOUPLAY_INDEX,
+            params: queryParams(region, sweep, slice),
+          })),
         }),
       },
     });

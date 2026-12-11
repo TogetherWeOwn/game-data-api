@@ -27,7 +27,9 @@ function effectiveFinal(point: HistoryPoint, currency: string): number | null {
 }
 
 function isLower(low: Low | null, finalMinor: number, at: number): boolean {
-  return low === null || finalMinor < low.finalMinor || (finalMinor === low.finalMinor && at > low.at);
+  return (
+    low === null || finalMinor < low.finalMinor || (finalMinor === low.finalMinor && at > low.at)
+  );
 }
 
 export function computeLows(
@@ -41,7 +43,12 @@ export function computeLows(
   }
   const yearStart = now - WINDOWS.months12;
   const quarterStart = now - WINDOWS.months3;
-  const lows: Lows = { trackedSince: history[0].observed_at, allTime: null, months12: null, months3: null };
+  const lows: Lows = {
+    trackedSince: history[0].observed_at,
+    allTime: null,
+    months12: null,
+    months3: null,
+  };
   let periodStart = 0;
   let final = effectiveFinal(history[0], currency);
   for (let index = 0; index < history.length; index += 1) {

@@ -22,7 +22,8 @@ export function pageReadAnswer(failed, stdout, stderr) {
   const note = verdict.replace(/^\w+:\s*/, "");
   if (note.startsWith("error:")) return null;
   const http = Number(/HTTP (\d{3})/.exec(note)?.[1] ?? 0);
-  if (/challenge|blocked/.test(note)) return { status: [403, 429, 503].includes(http) ? http : 403, body: "" };
+  if (/challenge|blocked/.test(note))
+    return { status: [403, 429, 503].includes(http) ? http : 403, body: "" };
   if (http >= 400) return { status: http, body: "" };
   return null;
 }
@@ -32,9 +33,14 @@ export function pageReadAnswer(failed, stdout, stderr) {
  * (after " :: "), which can carry upstream text and is never read for fields.
  */
 function pageReadSummary(stderr) {
-  const line = String(stderr).match(/^\[page-read\] .*$/gm)?.at(-1) ?? "";
+  const line =
+    String(stderr)
+      .match(/^\[page-read\] .*$/gm)
+      ?.at(-1) ?? "";
   const cut = line.indexOf(" :: ");
-  return cut < 0 ? { fields: line, verdict: "" } : { fields: line.slice(0, cut), verdict: line.slice(cut + 4) };
+  return cut < 0
+    ? { fields: line, verdict: "" }
+    : { fields: line.slice(0, cut), verdict: line.slice(cut + 4) };
 }
 
 function isJson(text) {
@@ -49,7 +55,11 @@ function isJson(text) {
 export function allowedHost(url, hosts) {
   try {
     const parsed = new URL(url);
-    const plain = parsed.protocol === "https:" && parsed.port === "" && parsed.username === "" && parsed.password === "";
+    const plain =
+      parsed.protocol === "https:" &&
+      parsed.port === "" &&
+      parsed.username === "" &&
+      parsed.password === "";
     return plain && hosts.includes(parsed.hostname) ? parsed.hostname : null;
   } catch {
     return null;
@@ -65,7 +75,8 @@ export function storeAnswer(failed, stdout, stderr, hosts) {
   if (final !== undefined && final !== "-" && allowedHost(final, hosts) === null) {
     return { answer: { status: 403, body: "" }, problem: "offsite_redirect" };
   }
-  if (final === undefined || final === "-") return { answer: null, problem: failed ? "no_answer" : "final_url_missing" };
+  if (final === undefined || final === "-")
+    return { answer: null, problem: failed ? "no_answer" : "final_url_missing" };
   if (isLoginUrl(final)) return { answer: { status: 403, body: "" }, problem: "login_redirect" };
   const answer = pageReadAnswer(failed, stdout, stderr);
   if (answer === null) return { answer, problem: "no_answer" };
@@ -93,12 +104,15 @@ export function isSearchUrl(url) {
  * answer, so the collector re-reads it after a pause like a cut-off document.
  */
 export function humbleSearchLoading(body) {
-  return body.split('data-testid="product-card"').slice(1).some((block) => {
-    const pulse = block.indexOf("animate-pulse");
-    if (pulse === -1) return false;
-    const link = block.indexOf('data-testid="product-link"');
-    return link === -1 || pulse < link;
-  });
+  return body
+    .split('data-testid="product-card"')
+    .slice(1)
+    .some((block) => {
+      const pulse = block.indexOf("animate-pulse");
+      if (pulse === -1) return false;
+      const link = block.indexOf('data-testid="product-link"');
+      return link === -1 || pulse < link;
+    });
 }
 
 function truncatedDocument(body) {

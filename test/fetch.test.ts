@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { fetchStoreBody, MAX_BODY_BYTES, MAX_JSON_DEPTH, nestsDeeperThan, readBounded } from "../src/prices/refresh";
+import {
+  fetchStoreBody,
+  MAX_BODY_BYTES,
+  MAX_JSON_DEPTH,
+  nestsDeeperThan,
+  readBounded,
+} from "../src/prices/refresh";
 import { FetchFailure } from "../src/prices/types";
 
 const failure = async (response: Response) => {
@@ -14,43 +20,77 @@ const failure = async (response: Response) => {
 describe("fetchStoreBody", () => {
   it("treats redirects, throttling and server errors as blocks", async () => {
     for (const status of [302, 403, 429, 500, 503]) {
-      const error = await failure(new Response("", { status, headers: status === 302 ? { Location: "https://example.com/" } : {} }));
+      const error = await failure(
+        new Response("", {
+          status,
+          headers: status === 302 ? { Location: "https://example.com/" } : {},
+        }),
+      );
       expect(error).toMatchObject({ signal: `http_${status}`, blocked: true });
     }
   });
 
   it("retries other statuses and refuses oversized or non-JSON bodies", async () => {
     expect(await failure(new Response("", { status: 404 }))).toMatchObject({ blocked: false });
-    expect(await failure(new Response("x".repeat(MAX_BODY_BYTES + 1)))).toMatchObject({ signal: "body_too_large" });
+    expect(await failure(new Response("x".repeat(MAX_BODY_BYTES + 1)))).toMatchObject({
+      signal: "body_too_large",
+    });
     expect(await failure(new Response("<html>Access Denied</html>"))).toMatchObject({
       signal: "non_json_body",
       blocked: true,
     });
-    expect(await failure(new Response('{"ok":1}' + "\u0000".repeat(10)))).toMatchObject({ signal: "non_json_body", blocked: true });
-    expect(await failure(new Response('{"ok":\u001f1}'))).toMatchObject({ signal: "non_json_body" });
+    expect(await failure(new Response('{"ok":1}' + "\u0000".repeat(10)))).toMatchObject({
+      signal: "non_json_body",
+      blocked: true,
+    });
+    expect(await failure(new Response('{"ok":\u001f1}'))).toMatchObject({
+      signal: "non_json_body",
+    });
   });
 
   it("returns a JSON body, whitespace included", async () => {
-    await expect(fetchStoreBody(async () => new Response('{"ok":1}'), "https://store.steampowered.com/")).resolves.toBe('{"ok":1}');
-    await expect(fetchStoreBody(async () => new Response('{\r\n\t"ok": 1}'), "https://store.steampowered.com/")).resolves.toBe('{\r\n\t"ok": 1}');
+    await expect(
+      fetchStoreBody(async () => new Response('{"ok":1}'), "https://store.steampowered.com/"),
+    ).resolves.toBe('{"ok":1}');
+    await expect(
+      fetchStoreBody(
+        async () => new Response('{\r\n\t"ok": 1}'),
+        "https://store.steampowered.com/",
+      ),
+    ).resolves.toBe('{\r\n\t"ok": 1}');
   });
 
   it("reports a login redirect or explicit challenge on the batch path", async () => {
-    const login = await failure(new Response(null, { status: 302, headers: { Location: "https://login.example.com/" } }));
+    const login = await failure(
+      new Response(null, { status: 302, headers: { Location: "https://login.example.com/" } }),
+    );
     expect(login).toMatchObject({ signal: "login_redirect", blocked: true });
-    const challenge = await failure(new Response("{}", { headers: { "cf-mitigated": "challenge" } }));
+    const challenge = await failure(
+      new Response("{}", { headers: { "cf-mitigated": "challenge" } }),
+    );
     expect(challenge).toMatchObject({ signal: "challenge_cloudflare", blocked: true });
     const json = '{"name":"PerimeterX Captcha Challenge","source":"datadome"}';
-    await expect(fetchStoreBody(async () => new Response(json), "https://store.steampowered.com/")).resolves.toBe(json);
+    await expect(
+      fetchStoreBody(async () => new Response(json), "https://store.steampowered.com/"),
+    ).resolves.toBe(json);
   });
 
   it("refuses JSON nested deeper than the limit, ignoring brackets in strings", async () => {
     const deep = '{"x":' + "[".repeat(MAX_JSON_DEPTH) + "]".repeat(MAX_JSON_DEPTH) + "}";
-    expect(await failure(new Response(deep))).toMatchObject({ signal: "non_json_body", blocked: true });
+    expect(await failure(new Response(deep))).toMatchObject({
+      signal: "non_json_body",
+      blocked: true,
+    });
     const shallow = '{"x":' + "[".repeat(MAX_JSON_DEPTH - 1) + "]".repeat(MAX_JSON_DEPTH - 1) + "}";
-    await expect(fetchStoreBody(async () => new Response(shallow), "https://store.steampowered.com/")).resolves.toBe(shallow);
-    expect(nestsDeeperThan('{"s":"' + "[".repeat(100) + '\\"' + "{".repeat(100) + '"}', 2)).toBe(false);
-    await expect(fetchStoreBody(async () => new Response('\f{"ok":1}'), "https://store.steampowered.com/")).resolves.toBe('\f{"ok":1}');
+    await expect(
+      fetchStoreBody(async () => new Response(shallow), "https://store.steampowered.com/"),
+    ).resolves.toBe(shallow);
+    expect(nestsDeeperThan('{"s":"' + "[".repeat(100) + '\\"' + "{".repeat(100) + '"}', 2)).toBe(
+      false,
+    );
+    await expect(
+      fetchStoreBody(async () => new Response('\f{"ok":1}'), "https://store.steampowered.com/"),
+    ).resolves.toBe('\f{"ok":1}');
   });
 });
 
@@ -74,7 +114,9 @@ describe("readBounded", () => {
   });
 
   it("refuses a fragmented body over the limit", async () => {
-    await expect(readBounded(fragmented("x".repeat(2049)), 2048)).rejects.toMatchObject({ signal: "body_too_large" });
+    await expect(readBounded(fragmented("x".repeat(2049)), 2048)).rejects.toMatchObject({
+      signal: "body_too_large",
+    });
     await expect(readBounded(fragmented("x".repeat(2048)), 2048)).resolves.toHaveLength(2048);
   });
 });

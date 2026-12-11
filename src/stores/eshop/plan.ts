@@ -107,9 +107,10 @@ export function sliceFilters(slice: Slice): string {
 }
 
 export function sliceFromFilters(filters: string): Slice | null {
-  const head = /^topLevelCategory:Games( AND topLevelFilters:Deals)? AND eshopDetails\.regularPrice:(\d+\.\d{2}) TO (\d+\.\d{2})/.exec(
-    filters,
-  );
+  const head =
+    /^topLevelCategory:Games( AND topLevelFilters:Deals)? AND eshopDetails\.regularPrice:(\d+\.\d{2}) TO (\d+\.\d{2})/.exec(
+      filters,
+    );
   if (head === null) {
     return null;
   }
@@ -154,7 +155,10 @@ export function splitSlice(slice: Slice): Slice[] | null {
   if (depth >= SLICE_FACETS.length) {
     return null;
   }
-  return [...SLICE_FACETS[depth].values, null].map((value) => ({ ...slice, facets: [...slice.facets, value] }));
+  return [...SLICE_FACETS[depth].values, null].map((value) => ({
+    ...slice,
+    facets: [...slice.facets, value],
+  }));
 }
 
 export function sliceKey(slice: Slice): string {
@@ -195,7 +199,9 @@ export function algoliaRequests(region: EshopRegion, slices: readonly Slice[]): 
           "x-algolia-application-id": ALGOLIA_APP,
           "x-algolia-api-key": ALGOLIA_SEARCH_KEY,
         },
-        body: JSON.stringify({ requests: group.map((s) => ({ indexName: index, params: algoliaParams(s) })) }),
+        body: JSON.stringify({
+          requests: group.map((s) => ({ indexName: index, params: algoliaParams(s) })),
+        }),
       },
     });
   }
@@ -205,7 +211,9 @@ export function algoliaRequests(region: EshopRegion, slices: readonly Slice[]): 
 type SeedRow = [number, number, (string | null)[]?];
 
 export function seedSlices(region: EshopRegion, scope: SliceScope): Slice[] {
-  const rows = (seeds as unknown as Record<string, Record<SliceScope, SeedRow[]> | undefined>)[region.code]?.[scope];
+  const rows = (seeds as unknown as Record<string, Record<SliceScope, SeedRow[]> | undefined>)[
+    region.code
+  ]?.[scope];
   if (rows === undefined) {
     return [{ scope, lo: 0, hi: 100_000, facets: [] }];
   }
@@ -231,7 +239,8 @@ const SOLR_FIELDS = [
 
 export function solrRequest(region: EshopRegion, scope: SliceScope, page: number): PlanEntry {
   const { lang, code } = solrRegion(region);
-  const filter = scope === "deals" ? "type:(GAME OR DLC) AND price_has_discount_b:true" : "type:(GAME OR DLC)";
+  const filter =
+    scope === "deals" ? "type:(GAME OR DLC) AND price_has_discount_b:true" : "type:(GAME OR DLC)";
   const params = new URLSearchParams({
     q: "*",
     fq: filter,
@@ -249,7 +258,11 @@ export function solrRequest(region: EshopRegion, scope: SliceScope, page: number
 
 export const SOLR_MAX_PAGES = 20;
 
-export function solrFollowPages(region: EshopRegion, scope: SliceScope, total: number): PlanEntry[] {
+export function solrFollowPages(
+  region: EshopRegion,
+  scope: SliceScope,
+  total: number,
+): PlanEntry[] {
   const count = Math.ceil(total / SOLR_PAGE_SIZE);
   if (!Number.isSafeInteger(total) || total < 0 || count > SOLR_MAX_PAGES) {
     throw new FetchFailure("broken_solr_total", false);
@@ -274,7 +287,10 @@ export function priceApiPlan(region: EshopRegion, nsuids: readonly string[]): Pl
   for (let i = 0; i < ids.length; i += PRICE_API_MAX_BATCH) {
     const batch = ids.slice(i, i + PRICE_API_MAX_BATCH);
     const params = new URLSearchParams({ country, lang, ids: batch.join(",") });
-    plan.push({ key: `eshop:price:${code}:${batch[0]}`, url: `https://api.ec.nintendo.com/v1/price?${params}` });
+    plan.push({
+      key: `eshop:price:${code}:${batch[0]}`,
+      url: `https://api.ec.nintendo.com/v1/price?${params}`,
+    });
   }
   return plan;
 }

@@ -31,7 +31,16 @@ interface CurrentRow {
   source_ref: string;
 }
 
-type DisplayPriceRow = Pick<CurrentRow, "status" | "currency" | "initial_minor" | "final_minor" | "discount_percent" | "changed_at" | "sale_ends_at">;
+type DisplayPriceRow = Pick<
+  CurrentRow,
+  | "status"
+  | "currency"
+  | "initial_minor"
+  | "final_minor"
+  | "discount_percent"
+  | "changed_at"
+  | "sale_ends_at"
+>;
 
 interface StoredCurrentRow extends CurrentRow {
   first_seen_at: number;
@@ -57,15 +66,24 @@ type HistoryTuple = [number, string, string | null, number | null];
 const WINDOW_HISTORY_LIMIT = 2_000;
 const PERIOD_LOOKBACK = 50;
 
-const iso = (epochMs: number | null): string | null => (epochMs === null ? null : new Date(epochMs).toISOString());
+const iso = (epochMs: number | null): string | null =>
+  epochMs === null ? null : new Date(epochMs).toISOString();
 
-export function staleAt(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number): number {
+export function staleAt(
+  adapter: StoreAdapter,
+  row: Pick<CurrentRow, "sale_ends_at">,
+  confirmedAt: number,
+): number {
   const freshnessEnd = confirmedAt + STALE_AFTER_MS + 1;
-  const firmEnd = adapter.saleEndsAreFirm === true || (adapter.mode === "listing" && adapter.listingIsSignalOnly === true);
+  const firmEnd =
+    adapter.saleEndsAreFirm === true ||
+    (adapter.mode === "listing" && adapter.listingIsSignalOnly === true);
   return firmEnd ? Math.min(freshnessEnd, row.sale_ends_at ?? Infinity) : freshnessEnd;
 }
 
-function money(row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor" | "discount_percent">) {
+function money(
+  row: Pick<CurrentRow, "currency" | "initial_minor" | "final_minor" | "discount_percent">,
+) {
   if (row.currency === null) {
     return null;
   }
@@ -119,7 +137,11 @@ export function parseRegion(adapter: StoreAdapter, url: URL): string | null {
     return null;
   }
   if (!adapter.regions.some((candidate) => candidate.code === region)) {
-    throw new HttpError(400, "invalid_region", `region must be one of ${adapter.regions.map((r) => r.code).join(", ")}`);
+    throw new HttpError(
+      400,
+      "invalid_region",
+      `region must be one of ${adapter.regions.map((r) => r.code).join(", ")}`,
+    );
   }
   return region;
 }
@@ -145,12 +167,18 @@ function productPrice(
   windows: boolean,
 ) {
   const unsellableHistory = sellableOnly && row.unsellable_history === 1;
-  const lowCurrency = sellableOnly && !unsellableHistory ? row.currency ?? row.low_currency : row.currency;
+  const lowCurrency =
+    sellableOnly && !unsellableHistory ? (row.currency ?? row.low_currency) : row.currency;
   const lows =
     lowCurrency === null
       ? null
       : windows
-        ? computeLows(history, lowCurrency, now, history.length > 0 && history[0].observed_at === row.first_seen_at)
+        ? computeLows(
+            history,
+            lowCurrency,
+            now,
+            history.length > 0 && history[0].observed_at === row.first_seen_at,
+          )
         : { months12: null, months3: null };
   const current = currentPrice(adapter, row, confirmed, now);
   return {
@@ -161,9 +189,15 @@ function productPrice(
         ? null
         : {
             currency: lowCurrency,
-            trackedSince: unsellableHistory || (sellableOnly && row.first_unsellable === 1) ? null : iso(row.first_seen_at),
+            trackedSince:
+              unsellableHistory || (sellableOnly && row.first_unsellable === 1)
+                ? null
+                : iso(row.first_seen_at),
             allTime:
-              row.low_currency === lowCurrency && row.low_minor !== null && row.low_since !== null && row.unsellable_history !== 1
+              row.low_currency === lowCurrency &&
+              row.low_minor !== null &&
+              row.low_since !== null &&
+              row.unsellable_history !== 1
                 ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
                 : null,
             months12: lowJson(lows.months12),
@@ -177,15 +211,23 @@ const pairKey = (productId: string, region: string) => `${region}\u0000${product
 
 function bucketChecks(adapter: StoreAdapter): string {
   const buckets = "check_key IN (SELECT value FROM json_each(?3))";
-  return adapter.hotListingPlan === undefined ? buckets : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
+  return adapter.hotListingPlan === undefined
+    ? buckets
+    : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
 }
 
 function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
-  return adapter.store === "steam" ? steamCheckKeys(productId) : [bucketCheckKey(bucketOf(productId))];
+  return adapter.store === "steam"
+    ? steamCheckKeys(productId)
+    : [bucketCheckKey(bucketOf(productId))];
 }
 
 function canConfirmProduct(adapter: StoreAdapter, checkKey: string, productId: string): boolean {
-  return adapter.mode !== "batch" || !checkKey.startsWith("bucket:") || productCheckKeys(adapter, productId).includes(checkKey);
+  return (
+    adapter.mode !== "batch" ||
+    !checkKey.startsWith("bucket:") ||
+    productCheckKeys(adapter, productId).includes(checkKey)
+  );
 }
 
 /** Product ids per history statement, so one statement's result stays far below D1's size limit. */
@@ -197,7 +239,9 @@ export interface CurrentPricesRead {
   parse(results: readonly D1Result[]): Map<string, ProductPrice[]>;
 }
 
-export async function readCurrentPrices(...args: Parameters<typeof currentPricesRead>): Promise<Map<string, ProductPrice[]>> {
+export async function readCurrentPrices(
+  ...args: Parameters<typeof currentPricesRead>
+): Promise<Map<string, ProductPrice[]>> {
   const read = currentPricesRead(...args);
   return read.parse(await args[0].DB.batch(read.statements));
 }
@@ -227,7 +271,9 @@ export function currentPricesRead(
     return [JSON.stringify(pairs.filter(([productId]) => wanted.has(productId)))];
   };
   const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
-  const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END" : "g.status";
+  const historyStatus = sellableOnly
+    ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END"
+    : "g.status";
   const firstUnsellable = sellableOnly
     ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
@@ -260,16 +306,25 @@ export function currentPricesRead(
     );
     for (let index = 0; index < productIds.length; index += HISTORY_IDS_PER_STATEMENT) {
       const chunk = productIds.slice(index, index + HISTORY_IDS_PER_STATEMENT);
-      histories.push(history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart, ...pairsFor(chunk)));
+      histories.push(
+        history.bind(
+          adapter.store,
+          JSON.stringify(chunk),
+          regionList,
+          windowStart,
+          ...pairsFor(chunk),
+        ),
+      );
     }
   }
   const singleRegionBatch = sellableOnly && !windows && regions.length === 1 && pairs === undefined;
   const currentIds = singleRegionBatch ? [...new Set(productIds)] : productIds;
-  const currentScope = singleRegionBatch ? "c.product_id = wanted.value AND c.region = ?3" : scope("?2", "?3", "?4");
+  const currentScope = singleRegionBatch
+    ? "c.product_id = wanted.value AND c.region = ?3"
+    : scope("?2", "?3", "?4");
   const statements = [
-    env.DB
-      .prepare(
-        `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
+    env.DB.prepare(
+      `SELECT c.product_id, c.region, c.status, c.currency, c.initial_minor, c.final_minor, c.discount_percent,
            c.changed_at, c.sale_ends_at, c.source_route, c.fetch_step, c.api_sellable, c.source_ref,
            c.first_seen_at, c.low_currency, c.low_minor, c.low_since,
            ${adapter.productUrlById ? "NULL" : "s.slug"} AS product_slug,
@@ -278,28 +333,41 @@ export function currentPricesRead(
            ${adapter.productUrlById ? "" : "LEFT JOIN store_product_slug s ON s.store = c.store AND s.product_id = c.product_id"}
            WHERE c.store = ?1 AND ${currentScope} ${sellable}
            ${singleRegionBatch ? "" : "ORDER BY c.product_id, c.region"}`,
-      )
-      .bind(adapter.store, JSON.stringify(currentIds), singleRegionBatch ? regions[0] : regionList, ...pairsFor(productIds)),
+    ).bind(
+      adapter.store,
+      JSON.stringify(currentIds),
+      singleRegionBatch ? regions[0] : regionList,
+      ...pairsFor(productIds),
+    ),
     adapter.mode === "batch"
-      ? env.DB
-          .prepare(
-            `SELECT region, check_key, confirmed FROM price_check
+      ? env.DB.prepare(
+          `SELECT region, check_key, confirmed FROM price_check
              WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))
              AND ${bucketChecks(adapter)}`,
-          )
-          .bind(
-            adapter.store,
-            regionList,
-            JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
-          )
-      : env.DB
-          .prepare(
-            "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
-          )
-          .bind(adapter.store, regionList),
+        ).bind(
+          adapter.store,
+          regionList,
+          JSON.stringify([...new Set(productIds.flatMap((id) => productCheckKeys(adapter, id)))]),
+        )
+      : env.DB.prepare(
+          "SELECT region, check_key, confirmed FROM price_check WHERE store = ?1 AND region IN (SELECT value FROM json_each(?2))",
+        ).bind(adapter.store, regionList),
     ...histories,
   ];
-  return { statements, parse: ([current, checks, ...histories]) => parseCurrentPrices(adapter, productIds, now, sellableOnly, windows, current, checks, histories) };
+  return {
+    statements,
+    parse: ([current, checks, ...histories]) =>
+      parseCurrentPrices(
+        adapter,
+        productIds,
+        now,
+        sellableOnly,
+        windows,
+        current,
+        checks,
+        histories,
+      ),
+  };
 }
 
 function parseCurrentPrices(
@@ -317,7 +385,12 @@ function parseCurrentPrices(
     for (const row of result.results as PairHistoryRow[]) {
       const points = (JSON.parse(row.points) as HistoryTuple[])
         .sort(([leftAt], [rightAt]) => leftAt - rightAt)
-        .map(([observed_at, status, currency, final_minor]) => ({ observed_at, status, currency, final_minor }));
+        .map(([observed_at, status, currency, final_minor]) => ({
+          observed_at,
+          status,
+          currency,
+          final_minor,
+        }));
       historyByPair.set(pairKey(row.product_id, row.region), points);
     }
   }
@@ -338,7 +411,17 @@ function parseCurrentPrices(
     const key = pairKey(row.product_id, row.region);
     const prices = pricesById.get(row.product_id) ?? [];
     pricesById.set(row.product_id, prices);
-    prices.push(productPrice(adapter, row, historyByPair.get(key) ?? [], confirmedByPair.get(key) ?? 0, now, sellableOnly, windows));
+    prices.push(
+      productPrice(
+        adapter,
+        row,
+        historyByPair.get(key) ?? [],
+        confirmedByPair.get(key) ?? 0,
+        now,
+        sellableOnly,
+        windows,
+      ),
+    );
   }
   return pricesById;
 }
@@ -347,14 +430,34 @@ function regionsFor(adapter: StoreAdapter, region: string | null): string[] {
   return region === null ? adapter.regions.map((candidate) => candidate.code) : [region];
 }
 
-async function getProductPrices(c: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
+async function getProductPrices(
+  c: BaseContext,
+  adapter: StoreAdapter,
+  productId: string,
+  now: number,
+) {
   const region = parseRegion(adapter, c.url);
   return cachedRead(c, ["product-prices", adapter.store, productId, region], now, async () => {
-    const prices = (await readCurrentPrices({ DB: c.db ?? c.env.DB }, adapter, [productId], regionsFor(adapter, region), now)).get(productId);
+    const prices = (
+      await readCurrentPrices(
+        { DB: c.db ?? c.env.DB },
+        adapter,
+        [productId],
+        regionsFor(adapter, region),
+        now,
+      )
+    ).get(productId);
     if (prices === undefined) {
-      throw new HttpError(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId}`);
+      throw new HttpError(
+        404,
+        "not_tracked",
+        `No ${adapter.store} prices are tracked for ${productId}`,
+      );
     }
-    return { body: { store: adapter.store, productId, prices }, expiresAt: earliestPriceExpiry(prices) };
+    return {
+      body: { store: adapter.store, productId, prices },
+      expiresAt: earliestPriceExpiry(prices),
+    };
   });
 }
 
@@ -367,35 +470,60 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
   }
   const region = parseRegion(adapter, url);
   const requested = [
-    ...new Set(url.searchParams.getAll("ids").flatMap((value) => value.split(",")).map((id) => id.trim()).filter((id) => id !== "")),
+    ...new Set(
+      url.searchParams
+        .getAll("ids")
+        .flatMap((value) => value.split(","))
+        .map((id) => id.trim())
+        .filter((id) => id !== ""),
+    ),
   ];
   if (requested.length === 0) {
     throw new HttpError(400, "ids_required", "ids must list at least one product id");
   }
   if (requested.length > BATCH_IDS_MAX) {
-    throw new HttpError(400, "too_many_ids", `ids accepts at most ${BATCH_IDS_MAX} distinct product ids`);
+    throw new HttpError(
+      400,
+      "too_many_ids",
+      `ids accepts at most ${BATCH_IDS_MAX} distinct product ids`,
+    );
   }
   return cachedRead(c, ["batch-prices", adapter.store, region, requested], now, async () => {
     const valid = requested.filter((id) => adapter.productIdPattern.test(id));
-    const pricesById = valid.length === 0 ? new Map<string, ProductPrice[]>() : await readCurrentPrices({ DB: db }, adapter, valid, regionsFor(adapter, region), now);
+    const pricesById =
+      valid.length === 0
+        ? new Map<string, ProductPrice[]>()
+        : await readCurrentPrices({ DB: db }, adapter, valid, regionsFor(adapter, region), now);
     const items = requested.map((productId) => {
       const prices = pricesById.get(productId);
       if (prices !== undefined) return { store: adapter.store, productId, prices };
       const error = adapter.productIdPattern.test(productId) ? "not_tracked" : "invalid_product_id";
       return { store: adapter.store, productId, prices: null, error };
     });
-    return { body: { store: adapter.store, region, items }, expiresAt: earliestPriceExpiry([...pricesById.values()].flat()) };
+    return {
+      body: { store: adapter.store, region, items },
+      expiresAt: earliestPriceExpiry([...pricesById.values()].flat()),
+    };
   });
 }
 
-async function getProductHistory({ db, url, principal }: RouteContext, adapter: StoreAdapter, productId: string, now: number) {
+async function getProductHistory(
+  { db, url, principal }: RouteContext,
+  adapter: StoreAdapter,
+  productId: string,
+  now: number,
+) {
   const region = parseRegion(adapter, url);
   if (region === null) {
     throw new HttpError(400, "region_required", "history needs a region");
   }
   const limit = Number(url.searchParams.get("limit") ?? String(HISTORY_LIMIT));
   if (!Number.isInteger(limit) || limit < 1 || limit > HISTORY_LIMIT) {
-    throw new HttpError(400, "invalid_limit", `limit must be an integer from 1 to ${HISTORY_LIMIT}`);
+    throw new HttpError(
+      400,
+      "invalid_limit",
+      `limit must be an integer from 1 to ${HISTORY_LIMIT}`,
+    );
   }
   const beforeParam = url.searchParams.get("before");
   const before = beforeParam === null ? Number.MAX_SAFE_INTEGER : Number(beforeParam);
@@ -414,8 +542,16 @@ async function getProductHistory({ db, url, principal }: RouteContext, adapter: 
     )
     .bind(adapter.store, productId, region, earliest, before, limit + 1)
     .all<SnapshotRow>();
-  if (result.results.length === 0 && beforeParam === null && !(await hasPublicHistory(db, adapter.store, productId, region))) {
-    throw new HttpError(404, "not_tracked", `No ${adapter.store} prices are tracked for ${productId} in ${region}`);
+  if (
+    result.results.length === 0 &&
+    beforeParam === null &&
+    !(await hasPublicHistory(db, adapter.store, productId, region))
+  ) {
+    throw new HttpError(
+      404,
+      "not_tracked",
+      `No ${adapter.store} prices are tracked for ${productId} in ${region}`,
+    );
   }
   const page = result.results.slice(0, limit);
   const oldest = result.results.at(-1)?.observed_at;
@@ -442,17 +578,28 @@ async function getProductHistory({ db, url, principal }: RouteContext, adapter: 
 }
 
 export function hasPublicHistory(db: D1Reader, store: string, productId: string, region: string) {
-  return db.prepare(`SELECT 1 AS tracked FROM game_price_snapshot INDEXED BY game_price_snapshot_public_history
+  return db
+    .prepare(`SELECT 1 AS tracked FROM game_price_snapshot INDEXED BY game_price_snapshot_public_history
     WHERE store = ?1 AND product_id = ?2 AND region = ?3 AND api_sellable = 1 AND source_route != 'affiliate_feed' LIMIT 1`)
-    .bind(store, productId, region).first<number>("tracked");
+    .bind(store, productId, region)
+    .first<number>("tracked");
 }
 
 export function priceHistory(c: RouteContext) {
   const adapter = storeAdapter(c.params.store);
   const productId = productIdFor(adapter, c.params.productId);
   const now = Date.now();
-  return cachedRead(c, ["price-history", adapter.store, productId, ...readParams(c.url, ["region", "before", "limit"])],
-    now, () => getProductHistory(c, adapter, productId, now));
+  return cachedRead(
+    c,
+    [
+      "price-history",
+      adapter.store,
+      productId,
+      ...readParams(c.url, ["region", "before", "limit"]),
+    ],
+    now,
+    () => getProductHistory(c, adapter, productId, now),
+  );
 }
 
 export type PriceHistory = Awaited<ReturnType<typeof getProductHistory>>["body"];
@@ -485,14 +632,18 @@ function confirmationGroup(ids: readonly string[], depth = 0): ConfirmationGroup
   if (depth === 8 || groups.size > 32) {
     // Bound SQLite's expression depth even for irregular IDs. A 1,000-ID page makes at most
     // 84 blocks, so the jsonb_array call stays under D1's 127-argument limit.
-    for (let i = 0; i < ids.length; i += blockSize) children.push(confirmationGroup(ids.slice(i, i + blockSize)));
+    for (let i = 0; i < ids.length; i += blockSize)
+      children.push(confirmationGroup(ids.slice(i, i + blockSize)));
   } else {
     for (const group of groups.values()) children.push(confirmationGroup(group, depth + 1));
   }
   return { prefix, ids: [], children };
 }
 
-function confirmationProjection(group: ConfirmationGroup, sqlText: (value: string) => string): string {
+function confirmationProjection(
+  group: ConfirmationGroup,
+  sqlText: (value: string) => string,
+): string {
   const children = group.children.map((child) => confirmationProjection(child, sqlText));
   const paths = group.ids.map((id) => sqlText("$." + JSON.stringify(id)));
   // A multi-path lookup preserves JSON types, including booleans and missing values.
@@ -505,32 +656,52 @@ function confirmationProjection(group: ConfirmationGroup, sqlText: (value: strin
   return `CASE WHEN escaped OR instr(confirmed, ${prefix}) > 0 THEN ${result} END`;
 }
 
-function listingCheckStatement(db: D1Reader, store: string, region: string, group: ConfirmationGroup) {
+function listingCheckStatement(
+  db: D1Reader,
+  store: string,
+  region: string,
+  group: ConfirmationGroup,
+) {
   // Scalar lookups avoid expanding every JSON member into a billable D1 row.
-  let projection = confirmationProjection(group, (value) => "'" + value.replaceAll("'", "''") + "'");
+  let projection = confirmationProjection(
+    group,
+    (value) => "'" + value.replaceAll("'", "''") + "'",
+  );
   const paths: string[] = [];
   if (new TextEncoder().encode(projection).byteLength > 90_000) {
     // Bind long IDs together to stay below D1's SQL length and parameter limits.
     projection = confirmationProjection(group, (value) => `(?3 ->> ${paths.push(value) - 1})`);
   }
-  return db.prepare(`SELECT json(${projection}) AS confirmed FROM (
+  return db
+    .prepare(`SELECT json(${projection}) AS confirmed FROM (
     SELECT confirmed, instr(confirmed, char(92)) > 0 AS escaped,
       CASE WHEN instr(replace(replace(confirmed, '":' || last_success_at || ',', ''), '":' || last_success_at || '}', ''), ':') = 0
         THEN jsonb(confirmed) ELSE jsonb_patch('{}', confirmed) END AS canonical
     FROM price_check WHERE store = ?1 AND region = ?2 LIMIT -1 OFFSET 0
-  )`).bind(store, region, ...(paths.length ? [JSON.stringify(paths)] : []));
+  )`)
+    .bind(store, region, ...(paths.length ? [JSON.stringify(paths)] : []));
 }
 
-function collectListingConfirmations(value: unknown, group: ConfirmationGroup, times: Map<string, number>) {
+function collectListingConfirmations(
+  value: unknown,
+  group: ConfirmationGroup,
+  times: Map<string, number>,
+) {
   if (!Array.isArray(value)) return;
-  for (const [index, child] of group.children.entries()) collectListingConfirmations(value[index], child, times);
+  for (const [index, child] of group.children.entries())
+    collectListingConfirmations(value[index], child, times);
   for (const [index, id] of group.ids.entries()) {
     const at: unknown = value[index];
-    if (typeof at === "number" && Number.isSafeInteger(at)) times.set(id, Math.max(times.get(id) ?? 0, at));
+    if (typeof at === "number" && Number.isSafeInteger(at))
+      times.set(id, Math.max(times.get(id) ?? 0, at));
   }
 }
 
-async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: StoreAdapter, now: number) {
+async function listPrices(
+  { env, db = env.DB, url }: BaseContext,
+  adapter: StoreAdapter,
+  now: number,
+) {
   const region = parseRegion(adapter, url);
   if (region === null) {
     throw new HttpError(400, "region_required", "listing needs a region");
@@ -538,7 +709,11 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
   const limitParam = url.searchParams.get("limit") ?? "100";
   const limit = Number(limitParam);
   if (!Number.isInteger(limit) || limit < 1 || limit > LIST_LIMIT_MAX) {
-    throw new HttpError(400, "invalid_limit", `limit must be an integer from 1 to ${LIST_LIMIT_MAX}`);
+    throw new HttpError(
+      400,
+      "invalid_limit",
+      `limit must be an integer from 1 to ${LIST_LIMIT_MAX}`,
+    );
   }
   const after = url.searchParams.get("after") ?? "";
   if (after !== "" && !adapter.productIdPattern.test(after)) {
@@ -575,14 +750,19 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
              WHERE store = ?1 AND region = ?2
              AND ${bucketChecks(adapter)}`,
           )
-          .bind(adapter.store, region, JSON.stringify([...new Set(pageIds.flatMap((id) => productCheckKeys(adapter, id)))]))
+          .bind(
+            adapter.store,
+            region,
+            JSON.stringify([...new Set(pageIds.flatMap((id) => productCheckKeys(adapter, id)))]),
+          )
       : listingCheckStatement(db, adapter.store, region, group),
   ]);
   const confirmedById = new Map<string, number>();
   const wanted = new Set(pageIds);
   for (const row of checks.results as { check_key: string; confirmed: string | null }[]) {
     if (group !== null) {
-      if (row.confirmed !== null) collectListingConfirmations(JSON.parse(row.confirmed), group, confirmedById);
+      if (row.confirmed !== null)
+        collectListingConfirmations(JSON.parse(row.confirmed), group, confirmedById);
       continue;
     }
     for (const [id, at] of Object.entries(parseConfirmed(row.confirmed))) {
@@ -592,7 +772,9 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
     }
   }
   let expiresAt = Infinity;
-  const items = (rows.results as (DisplayPriceRow & Pick<CurrentRow, "product_id" | "product_slug">)[]).map((row) => {
+  const items = (
+    rows.results as (DisplayPriceRow & Pick<CurrentRow, "product_id" | "product_slug">)[]
+  ).map((row) => {
     const price = currentPrice(adapter, row, confirmedById.get(row.product_id) ?? 0, now);
     expiresAt = Math.min(expiresAt, price[priceExpiry]);
     return {
@@ -602,7 +784,12 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
     };
   });
   return {
-    body: { store: adapter.store, region, items, next: items.length === limit ? items[items.length - 1].productId : null },
+    body: {
+      store: adapter.store,
+      region,
+      items,
+      next: items.length === limit ? items[items.length - 1].productId : null,
+    },
     expiresAt,
   };
 }
@@ -611,7 +798,13 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   if (url.searchParams.get("view") === "stores") return json(await operatorStoreStatus(env, now));
   const days = Number(url.searchParams.get("days") ?? "7");
   if (!Number.isInteger(days) || days < 1 || days > 90) {
-    return errorResponse(400, "invalid_days", "days must be an integer from 1 to 90", {}, requestId);
+    return errorResponse(
+      400,
+      "invalid_days",
+      "days must be an integer from 1 to 90",
+      {},
+      requestId,
+    );
   }
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
   const [daily, health, freshness, canaries] = await env.DB.batch([
@@ -623,7 +816,9 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
          SUM(bookkeeping_batches - counter_rows_saved) AS counterRowsWritten
        FROM price_refresh_day WHERE day >= ?1 GROUP BY day, store ORDER BY day DESC, store`,
     ).bind(since),
-    env.DB.prepare("SELECT store, state, consecutive_blocks, blocked_until, last_signal FROM store_health"),
+    env.DB.prepare(
+      "SELECT store, state, consecutive_blocks, blocked_until, last_signal FROM store_health",
+    ),
     env.DB.prepare(
       `SELECT store, region, COUNT(*) AS checkUnits, SUM(confirmed_count) AS productsTracked,
          MIN(last_success_at) AS oldestSuccess, MAX(last_success_at) AS newestSuccess,
@@ -639,7 +834,10 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
     d1RowsWrittenIsEstimate: true,
     days: (daily.results as Record<string, number | string>[]).map((row) => ({
       ...row,
-      d1RowsWritten: Number(row.priceRowsWritten) + Number(row.checkRowsWritten) + Number(row.counterRowsWritten),
+      d1RowsWritten:
+        Number(row.priceRowsWritten) +
+        Number(row.checkRowsWritten) +
+        Number(row.counterRowsWritten),
     })),
     health: health.results,
     freshness: (freshness.results as Record<string, number | string | null>[]).map((row) => ({
@@ -677,8 +875,12 @@ export const priceHandlers = {
     const now = Date.now();
     return c.url.searchParams.has("ids")
       ? getBatchPrices(c, adapter, now)
-      : cachedRead(c, ["price-list", adapter.store, ...readParams(c.url, ["region", "after", "limit"])], now,
-        () => listPrices(c, adapter, now));
+      : cachedRead(
+          c,
+          ["price-list", adapter.store, ...readParams(c.url, ["region", "after", "limit"])],
+          now,
+          () => listPrices(c, adapter, now),
+        );
   },
   product: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);

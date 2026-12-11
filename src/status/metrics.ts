@@ -27,7 +27,10 @@ interface Snapshot {
 const snapshots = new WeakMap<R2Bucket, { at: number; value: Snapshot | null }>();
 
 const filter = (key: string, operation: string, value: string | number) => ({
-  key, operation, value, type: typeof value,
+  key,
+  operation,
+  value,
+  type: typeof value,
 });
 
 const operations = new Map<string, { method: string; path: string }[]>();
@@ -37,7 +40,9 @@ export function statusOperations(env: WorkerEnv) {
   const key = `${paidNews}/${newsWebhooks}`;
   let list = operations.get(key);
   if (!list) {
-    list = customerOperations(openApiDocument(true, paidNews, newsWebhooks)).map(({ method, path }) => ({ method, path }));
+    list = customerOperations(openApiDocument(true, paidNews, newsWebhooks)).map(
+      ({ method, path }) => ({ method, path }),
+    );
     operations.set(key, list);
   }
   return list;
@@ -51,14 +56,23 @@ function routeFilters(operation: { method: string; path: string }, routes: Route
     if (route.pattern.replace(/:(\w+)/g, "{$1}") === operation.path) break;
     const earlier = route.pattern.split("/");
     if (earlier.length !== segments.length) continue;
-    const overlap = segments.map((segment, i) => segment.startsWith("{") ? earlier[i] : segment);
-    if (segments.some((segment, i) => segment !== earlier[i] && !segment.startsWith("{") && !earlier[i].startsWith(":"))) continue;
-    if (overlap.some((segment) => segment.startsWith(":"))) throw new Error("Overlapping dynamic status routes");
+    const overlap = segments.map((segment, i) => (segment.startsWith("{") ? earlier[i] : segment));
+    if (
+      segments.some(
+        (segment, i) =>
+          segment !== earlier[i] && !segment.startsWith("{") && !earlier[i].startsWith(":"),
+      )
+    )
+      continue;
+    if (overlap.some((segment) => segment.startsWith(":")))
+      throw new Error("Overlapping dynamic status routes");
     exclusions.push(overlap.join("/"));
   }
-  const regex = segments.map((segment) =>
-    segment.startsWith("{") ? "[^/]+" : segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-  ).join("/");
+  const regex = segments
+    .map((segment) =>
+      segment.startsWith("{") ? "[^/]+" : segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    )
+    .join("/");
   return [
     filter(METHOD, "eq", operation.method),
     filter(PATH, "regex", `^${regex}$`),
@@ -81,7 +95,13 @@ async function withRetry(request: () => Promise<Response>, deadline: number) {
   let response = await request();
   for (let retry = 0; response.status === 429 && retry < 2; retry += 1) {
     const seconds = Number(response.headers.get("Retry-After"));
-    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60 || Date.now() + seconds * 1000 >= deadline) break;
+    if (
+      !Number.isFinite(seconds) ||
+      seconds < 1 ||
+      seconds > 60 ||
+      Date.now() + seconds * 1000 >= deadline
+    )
+      break;
     await response.body?.cancel();
     await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
     response = await request();
@@ -96,8 +116,12 @@ const braces = (pattern: string) => pattern.replace(/:(\w+)/g, "{$1}");
  * Workers wall time includes work deferred with waitUntil, and every keyed request defers the 10 s
  * lease return, so it cannot report response time for those routes.
  */
-async function readRouteLatencies(config: { account: string; token: string; dataset: string }, timeframe: { from: number; to: number },
-  deadline: number, fetcher: typeof fetch) {
+async function readRouteLatencies(
+  config: { account: string; token: string; dataset: string },
+  timeframe: { from: number; to: number },
+  deadline: number,
+  fetcher: typeof fetch,
+) {
   const sql = (time: number) => new Date(time).toISOString().slice(0, 19).replace("T", " ");
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.account)}/analytics_engine/sql`;
   const response = await withRetry(() => {
@@ -111,14 +135,26 @@ async function readRouteLatencies(config: { account: string; token: string; data
     });
   }, deadline);
   if (!response.ok) throw new Error(`Status latency query returned HTTP ${response.status}`);
-  const body = await response.json<{ data?: { method?: unknown; route?: unknown; requests?: unknown; durationP95Ms?: unknown }[] }>();
+  const body = await response.json<{
+    data?: { method?: unknown; route?: unknown; requests?: unknown; durationP95Ms?: unknown }[];
+  }>();
   if (!Array.isArray(body.data)) throw new Error("Status latency query failed");
   const latencies = new Map<string, number>();
   for (const row of body.data) {
     const requests = Number(row.requests);
     const p95 = Number(row.durationP95Ms);
-    const key = typeof row.method === "string" && typeof row.route === "string" ? routeKey(row.method, braces(row.route)) : "";
-    if (!key || !Number.isFinite(requests) || requests <= 0 || !Number.isFinite(p95) || p95 < 0 || latencies.has(key)) {
+    const key =
+      typeof row.method === "string" && typeof row.route === "string"
+        ? routeKey(row.method, braces(row.route))
+        : "";
+    if (
+      !key ||
+      !Number.isFinite(requests) ||
+      requests <= 0 ||
+      !Number.isFinite(p95) ||
+      p95 < 0 ||
+      latencies.has(key)
+    ) {
       throw new Error("Invalid status latency aggregate");
     }
     latencies.set(key, p95);
@@ -126,11 +162,20 @@ async function readRouteLatencies(config: { account: string; token: string; data
   return latencies;
 }
 
-async function query(config: { account: string; token: string }, timeframe: { from: number; to: number },
-  filters: object[], latency: boolean, deadline: number, fetcher: typeof fetch, groupLimit?: number) {
+async function query(
+  config: { account: string; token: string },
+  timeframe: { from: number; to: number },
+  filters: object[],
+  latency: boolean,
+  deadline: number,
+  fetcher: typeof fetch,
+  groupLimit?: number,
+) {
   const calculations = [
     { operator: "count", alias: "requests" },
-    ...(latency ? [{ operator: "p95", alias: "latency", key: "$workers.wallTimeMs", keyType: "number" }] : []),
+    ...(latency
+      ? [{ operator: "p95", alias: "latency", key: "$workers.wallTimeMs", keyType: "number" }]
+      : []),
   ];
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(config.account)}/workers/observability/telemetry/query`;
   const request = () => {
@@ -139,34 +184,59 @@ async function query(config: { account: string; token: string }, timeframe: { fr
     return fetcher(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ queryId: "gda-public-status", dry: true, view: "calculations", chartType: "aggregate", ignoreSeries: true,
-        limit: groupLimit ?? 1, timeframe,
-        parameters: { filters, calculations, groupBys: groupLimit ? [{ value: PATH, type: "string" }] : undefined } }),
+      body: JSON.stringify({
+        queryId: "gda-public-status",
+        dry: true,
+        view: "calculations",
+        chartType: "aggregate",
+        ignoreSeries: true,
+        limit: groupLimit ?? 1,
+        timeframe,
+        parameters: {
+          filters,
+          calculations,
+          groupBys: groupLimit ? [{ value: PATH, type: "string" }] : undefined,
+        },
+      }),
       signal: AbortSignal.timeout(Math.min(10_000, remaining)),
     });
   };
   const response = await withRetry(request, deadline);
   if (!response.ok) throw new Error(`Status log query returned HTTP ${response.status}`);
-  const body = await response.json<{ success: boolean; result?: { calculations?: Calculation[] } }>();
+  const body = await response.json<{
+    success: boolean;
+    result?: { calculations?: Calculation[] };
+  }>();
   const rows = body.result?.calculations;
   if (!body.success || !rows) throw new Error("Status log query failed");
   return calculations.map(({ alias }) => {
     const aggregates = rows.find((row) => row.alias === alias)?.aggregates;
     const results = groupLimit ? aggregates : aggregates?.slice(0, 1);
-    if (!results || (!groupLimit && results.length === 0) ||
-      results.some((result) => !result || !Number.isFinite(result.value) || result.value < 0)) {
+    if (
+      !results ||
+      (!groupLimit && results.length === 0) ||
+      results.some((result) => !result || !Number.isFinite(result.value) || result.value < 0)
+    ) {
       throw new Error("Invalid status log aggregate");
     }
     return results;
   });
 }
 
-export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: number, routes: Route[], fetcher = fetch) {
+export async function refreshEndpointStatus(
+  env: WorkerEnv,
+  scheduledTime: number,
+  routes: Route[],
+  fetcher = fetch,
+) {
   const match = /^game_data_api_(staging|production)_metering$/.exec(env.METERING_DATASET);
   if (!match || !statusEnabled(env) || !env.CF_ACCOUNT_ID || !env.CF_STATUS_LOGS_TOKEN) return;
   const config = {
-    account: env.CF_ACCOUNT_ID, token: env.CF_STATUS_LOGS_TOKEN,
-    analytics: env.CF_ANALYTICS_TOKEN ? { account: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET } : undefined,
+    account: env.CF_ACCOUNT_ID,
+    token: env.CF_STATUS_LOGS_TOKEN,
+    analytics: env.CF_ANALYTICS_TOKEN
+      ? { account: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET }
+      : undefined,
   };
   const end = scheduledTime - 5 * 60_000;
   const previous = await env.DATA.head(KEY);
@@ -179,16 +249,29 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     filter("$metadata.type", "eq", "cf-worker-event"),
     filter("$workers.eventType", "eq", "fetch"),
   ];
-  const successful = [filter(STATUS, "gte", 200), filter(STATUS, "lt", 400), filter(OUTCOME, "eq", "ok")];
+  const successful = [
+    filter(STATUS, "gte", 200),
+    filter(STATUS, "lt", 400),
+    filter(OUTCOME, "eq", "ok"),
+  ];
   const unsuccessful = [
-    { kind: "group", filterCombination: "or", filters: [filter(STATUS, "gte", 500), filter(OUTCOME, "neq", "ok")] },
+    {
+      kind: "group",
+      filterCombination: "or",
+      filters: [filter(STATUS, "gte", 500), filter(OUTCOME, "neq", "ok")],
+    },
     filter(OUTCOME, "neq", "canceled"),
     filter(OUTCOME, "neq", "responseStreamDisconnected"),
   ];
   const operations = statusOperations(env);
   const successes: { count: number; latency?: Aggregate }[] = [];
-  const keyedRoutes = new Set(routes.flatMap((route) => route.auth === "key" ? [routeKey(route.method, braces(route.pattern))] : []));
-  const metered = (operation: { method: string; path: string }) => keyedRoutes.has(routeKey(operation.method, operation.path));
+  const keyedRoutes = new Set(
+    routes.flatMap((route) =>
+      route.auth === "key" ? [routeKey(route.method, braces(route.pattern))] : [],
+    ),
+  );
+  const metered = (operation: { method: string; path: string }) =>
+    keyedRoutes.has(routeKey(operation.method, operation.path));
   let routeLatencies = new Map<string, number>();
   const failures: number[] = [];
   const queries: (() => Promise<void>)[] = [];
@@ -217,12 +300,17 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     const indexes = new Map(group.map(({ path, index }) => [path, index]));
     const paths = group.map(({ path }) => path).join(",");
     queries.push(async () => {
-      const [counts] = await read([filter(METHOD, "eq", method), filter(PATH, "in", paths), ...unsuccessful], false, group.length);
+      const [counts] = await read(
+        [filter(METHOD, "eq", method), filter(PATH, "in", paths), ...unsuccessful],
+        false,
+        group.length,
+      );
       const seen = new Set<number>();
       for (const { groups, value } of counts) {
         const path = groups?.find(({ key }) => key === PATH)?.value;
         const index = typeof path === "string" ? indexes.get(path) : undefined;
-        if (index === undefined || seen.has(index)) throw new Error("Invalid grouped status log aggregate");
+        if (index === undefined || seen.has(index))
+          throw new Error("Invalid grouped status log aggregate");
         seen.add(index);
         failures[index] = value;
       }
@@ -236,31 +324,37 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
   }
   let next = 0;
   let failed = false;
-  await Promise.all(Array.from({ length: MAX_ACTIVE_QUERIES }, async () => {
-    try {
-      while (!failed && next < queries.length) {
-        await queries[next++]();
+  await Promise.all(
+    Array.from({ length: MAX_ACTIVE_QUERIES }, async () => {
+      try {
+        while (!failed && next < queries.length) {
+          await queries[next++]();
+        }
+      } catch (error) {
+        failed = true;
+        throw error;
       }
-    } catch (error) {
-      failed = true;
-      throw error;
-    }
-  }));
+    }),
+  );
   const endpoints: EndpointMetrics[] = operations.map((operation, i) => {
     const { count, latency } = successes[i];
     const requests = count + failures[i];
     return {
       ...operation,
-      uptime_pct: requests > 0 ? 100 * count / requests : null,
-      p95_latency_ms: metered(operation) ? routeLatencies.get(routeKey(operation.method, operation.path)) ?? null
-        : latency && latency.count > 0 ? latency.value : null,
+      uptime_pct: requests > 0 ? (100 * count) / requests : null,
+      p95_latency_ms: metered(operation)
+        ? (routeLatencies.get(routeKey(operation.method, operation.path)) ?? null)
+        : latency && latency.count > 0
+          ? latency.value
+          : null,
     };
   });
   const payload = JSON.stringify({ start, end, endpoints } satisfies Snapshot);
-  const put = (object: R2Object | null) => env.DATA.put(KEY, payload, {
-    customMetadata: { end: String(end) },
-    onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" },
-  });
+  const put = (object: R2Object | null) =>
+    env.DATA.put(KEY, payload, {
+      customMetadata: { end: String(end) },
+      onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" },
+    });
   if (await put(previous)) return;
   const current = await env.DATA.head(KEY);
   if (Number(current?.customMetadata?.end ?? 0) < end && !(await put(current))) {

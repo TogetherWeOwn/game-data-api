@@ -38,7 +38,12 @@ export interface RouteContext extends BaseContext {
 }
 
 export type Route =
-  | { method: Method; pattern: string; auth: "public" | "admin"; handler(c: BaseContext): Promise<Response> }
+  | {
+      method: Method;
+      pattern: string;
+      auth: "public" | "admin";
+      handler(c: BaseContext): Promise<Response>;
+    }
   | {
       method: Method;
       pattern: string;
@@ -53,7 +58,11 @@ export type Route =
 
 export function requireEntitlement(c: RouteContext, entitlement: Entitlement): void {
   if (!c.principal.entitlements.has(entitlement)) {
-    throw new HttpError(403, "entitlement_required", `This request needs the '${entitlement}' entitlement on your plan`);
+    throw new HttpError(
+      403,
+      "entitlement_required",
+      `This request needs the '${entitlement}' entitlement on your plan`,
+    );
   }
 }
 
@@ -103,7 +112,11 @@ export function admissionFor(env: WorkerEnv): Admission {
   return admission;
 }
 
-export function forgetKey(env: WorkerEnv, keyId: string, defer?: (work: Promise<unknown>) => void): void {
+export function forgetKey(
+  env: WorkerEnv,
+  keyId: string,
+  defer?: (work: Promise<unknown>) => void,
+): void {
   resolverFor(env).forget(keyId);
   admissionFor(env).forget(keyId, defer);
 }
@@ -115,10 +128,18 @@ export interface SelfService {
 }
 
 export function selfServiceFor(env: WorkerEnv, origin: string): SelfService {
-  return { origin, emailSignIn: signupDelivery(env) === "email", checkout: checkoutEnabled(billingConfig(env)) };
+  return {
+    origin,
+    emailSignIn: signupDelivery(env) === "email",
+    checkout: checkoutEnabled(billingConfig(env)),
+  };
 }
 
-const NEXT_PLAN: Partial<Record<PlanId, PlanId>> = { free: "starter", starter: "pro", pro: "business" };
+const NEXT_PLAN: Partial<Record<PlanId, PlanId>> = {
+  free: "starter",
+  starter: "pro",
+  pro: "business",
+};
 const count = new Intl.NumberFormat("en-US");
 
 interface PublicError {
@@ -131,7 +152,10 @@ interface PublicError {
 function keyRecovery(code: "api_key_revoked" | "api_key_expired", self: SelfService): PublicError {
   const getNew = self.emailSignIn
     ? { text: "sign in again to get a new key", help: `${self.origin}/signup` }
-    : { text: "create one in the dashboard with another active key, or contact us", help: `${self.origin}/contact` };
+    : {
+        text: "create one in the dashboard with another active key, or contact us",
+        help: `${self.origin}/contact`,
+      };
   const message =
     code === "api_key_revoked"
       ? `This API key was revoked. To keep calling, ${getNew.text}.`
@@ -148,11 +172,14 @@ export function denyError(
 ): PublicError {
   const { origin } = self;
   const current = PLANS[plan];
-  const planKnown = current.requestsPerMinute === limits.requestsPerMinute && current.monthlyQuota === limits.monthlyQuota;
+  const planKnown =
+    current.requestsPerMinute === limits.requestsPerMinute &&
+    current.monthlyQuota === limits.monthlyQuota;
   const next = planKnown ? NEXT_PLAN[plan] : undefined;
   const upgrade = next ? PLANS[next] : undefined;
   const dashboardUpgrade = plan === "free" && self.checkout;
-  const upgradeHelp = dashboardUpgrade && upgrade ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`;
+  const upgradeHelp =
+    dashboardUpgrade && upgrade ? `${origin}/dashboard?plan=${upgrade.id}` : `${origin}/contact`;
   const ownLimits = planKnown ? `the ${current.name} plan allows` : "this key allows";
   switch (deny.code) {
     case "rate_limited": {
@@ -165,7 +192,11 @@ export function denyError(
           (upgrade
             ? `${retry}, or ${dashboardUpgrade ? "upgrade" : "contact us to move"} to ${upgrade.name} for ${count.format(upgrade.requestsPerMinute)} a minute.`
             : `${retry}.`),
-        help: upgrade ? upgradeHelp : planKnown ? origin + apiErrorDoc("rate_limited") : `${origin}/pricing`,
+        help: upgrade
+          ? upgradeHelp
+          : planKnown
+            ? origin + apiErrorDoc("rate_limited")
+            : `${origin}/pricing`,
       };
     }
     case "quota_exceeded": {
@@ -175,10 +206,10 @@ export function denyError(
       const nextStep = nudge
         ? `See ${PLANS[nudge.nextPlan].name} for a higher monthly quota.`
         : upgrade
-        ? dashboardUpgrade
-          ? `To keep calling now, upgrade to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month) from the dashboard.`
-          : `To keep calling now, contact us to move to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month).`
-        : "Contact us for a higher quota.";
+          ? dashboardUpgrade
+            ? `To keep calling now, upgrade to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month) from the dashboard.`
+            : `To keep calling now, contact us to move to ${upgrade.name} (${count.format(upgrade.monthlyQuota)} requests a month).`
+          : "Contact us for a higher quota.";
       return {
         status: 429,
         code: "quota_exceeded",
@@ -191,7 +222,12 @@ export function denyError(
     case "key_expired":
       return keyRecovery("api_key_expired", self);
     default:
-      return { status: 403, code: "account_suspended", message: "This account is suspended. Contact support.", help: `${origin}/contact` };
+      return {
+        status: 403,
+        code: "account_suspended",
+        message: "This account is suspended. Contact support.",
+        help: `${origin}/contact`,
+      };
   }
 }
 
@@ -219,8 +255,18 @@ async function gateKeyLookup(request: Request, env: WorkerEnv, route: string): P
   const ip = request.headers.get("CF-Connecting-IP");
   const { success } = await env.AUTH_LIMITER.limit({ key: ip ?? "unknown" });
   if (!success) {
-    recordAuthGateDenial({ route, colo: String((request as Request & { cf?: { colo?: string } }).cf?.colo ?? ""), ip, build: env.BUILD_COMMIT });
-    throw new HttpError(429, "too_many_auth_attempts", "Too many requests with unrecognised API keys", { "Retry-After": "10" });
+    recordAuthGateDenial({
+      route,
+      colo: String((request as Request & { cf?: { colo?: string } }).cf?.colo ?? ""),
+      ip,
+      build: env.BUILD_COMMIT,
+    });
+    throw new HttpError(
+      429,
+      "too_many_auth_attempts",
+      "Too many requests with unrecognised API keys",
+      { "Retry-After": "10" },
+    );
   }
 }
 
@@ -248,17 +294,44 @@ function withHeaders(response: Response, headers: Record<string, string>): Respo
   return mutable;
 }
 
-function toErrorResponse(error: unknown, requestId: string, origin: string, self?: SelfService): Response {
+function toErrorResponse(
+  error: unknown,
+  requestId: string,
+  origin: string,
+  self?: SelfService,
+): Response {
   if (error instanceof HttpError) {
-    if (!self) return errorResponse(error.status, error.code, error.message, error.headers, requestId, origin + apiErrorDoc(error.code));
+    if (!self)
+      return errorResponse(
+        error.status,
+        error.code,
+        error.message,
+        error.headers,
+        requestId,
+        origin + apiErrorDoc(error.code),
+      );
     const { message, help } = publicError(error, self);
     return errorResponse(error.status, error.code, message, error.headers, requestId, help);
   }
   if (isD1BusyError(error)) {
     const code = "temporarily_unavailable";
-    return errorResponse(503, code, "The database is temporarily busy", { "Retry-After": "5" }, requestId, origin + apiErrorDoc(code));
+    return errorResponse(
+      503,
+      code,
+      "The database is temporarily busy",
+      { "Retry-After": "5" },
+      requestId,
+      origin + apiErrorDoc(code),
+    );
   }
-  return errorResponse(500, "internal_error", "Something went wrong on our side", {}, requestId, origin + apiErrorDoc("internal_error"));
+  return errorResponse(
+    500,
+    "internal_error",
+    "Something went wrong on our side",
+    {},
+    requestId,
+    origin + apiErrorDoc("internal_error"),
+  );
 }
 
 async function requireAdmin(request: Request, env: WorkerEnv): Promise<void> {
@@ -291,13 +364,29 @@ export class Router {
     if (response.headers.get("X-Request-Id") !== requestId) headers["X-Request-Id"] = requestId;
     if (!productionSite) headers["X-Robots-Tag"] = "noindex";
     const decorated = Object.keys(headers).length ? withHeaders(response, headers) : response;
-    const listed = request.method === "GET" && response.status === 200 && isAcquisitionPath(url.pathname);
+    const listed =
+      request.method === "GET" && response.status === 200 && isAcquisitionPath(url.pathname);
     const origin = productionSite ? PRODUCTION_SITE_ORIGIN : url.origin;
-    const card = listed ? { url: origin + url.pathname, image: origin + SHARE_IMAGE_PATH } : undefined;
-    return decoratePage(decorated, requestId, env.CF_WEB_ANALYTICS_TOKEN, statusEnabled(env), productionSite ? card?.url : undefined, card);
+    const card = listed
+      ? { url: origin + url.pathname, image: origin + SHARE_IMAGE_PATH }
+      : undefined;
+    return decoratePage(
+      decorated,
+      requestId,
+      env.CF_WEB_ANALYTICS_TOKEN,
+      statusEnabled(env),
+      productionSite ? card?.url : undefined,
+      card,
+    );
   }
 
-  private async dispatch(request: Request, env: WorkerEnv, ctx: ExecutionContext, url: URL, requestId: string): Promise<Response> {
+  private async dispatch(
+    request: Request,
+    env: WorkerEnv,
+    ctx: ExecutionContext,
+    url: URL,
+    requestId: string,
+  ): Promise<Response> {
     const allowed: string[] = [];
     let matched: { route: Route; params: Record<string, string> } | undefined;
     for (const { route, regex, names } of this.compiled) {
@@ -312,16 +401,37 @@ export class Router {
       try {
         names.forEach((name, i) => (params[name] = decodeURIComponent(match[i + 1])));
       } catch {
-        return errorResponse(400, "invalid_path", "The URL path is not valid percent-encoding", {}, requestId, url.origin + apiErrorDoc("invalid_path"));
+        return errorResponse(
+          400,
+          "invalid_path",
+          "The URL path is not valid percent-encoding",
+          {},
+          requestId,
+          url.origin + apiErrorDoc("invalid_path"),
+        );
       }
       matched = { route, params };
       break;
     }
     if (!matched) {
       if (allowed.length) {
-        return errorResponse(405, "method_not_allowed", `Use ${allowed.join(", ")}`, { Allow: allowed.join(", ") }, requestId, url.origin + apiErrorDoc("method_not_allowed"));
+        return errorResponse(
+          405,
+          "method_not_allowed",
+          `Use ${allowed.join(", ")}`,
+          { Allow: allowed.join(", ") },
+          requestId,
+          url.origin + apiErrorDoc("method_not_allowed"),
+        );
       }
-      return errorResponse(404, "not_found", "Route not found", {}, requestId, url.origin + apiErrorDoc("not_found"));
+      return errorResponse(
+        404,
+        "not_found",
+        "Route not found",
+        {},
+        requestId,
+        url.origin + apiErrorDoc("not_found"),
+      );
     }
 
     const { route, params } = matched;
@@ -337,7 +447,10 @@ export class Router {
     return this.handleKeyRoute(route, base);
   }
 
-  private async handleKeyRoute(route: Extract<Route, { auth: "key" }>, base: BaseContext): Promise<Response> {
+  private async handleKeyRoute(
+    route: Extract<Route, { auth: "key" }>,
+    base: BaseContext,
+  ): Promise<Response> {
     const { request, env, requestId } = base;
     const started = performance.now();
     const gate = () => gateKeyLookup(request, env, route.pattern);
@@ -345,7 +458,12 @@ export class Router {
     try {
       principal = await resolverFor(env).authenticate(request, env.KEY_ENV, gate);
     } catch (error) {
-      return toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
+      return toErrorResponse(
+        error,
+        requestId,
+        base.url.origin,
+        selfServiceFor(env, base.url.origin),
+      );
     }
 
     const colo = String((request as Request & { cf?: { colo?: string } }).cf?.colo ?? "");
@@ -363,7 +481,12 @@ export class Router {
       try {
         principal = await resolverFor(env).authenticate(request, env.KEY_ENV, gate);
       } catch (error) {
-        return toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
+        return toErrorResponse(
+          error,
+          requestId,
+          base.url.origin,
+          selfServiceFor(env, base.url.origin),
+        );
       }
     }
     if (route.entitlement && !principal.entitlements.has(route.entitlement)) {
@@ -372,8 +495,22 @@ export class Router {
         help: "/docs#data",
       };
       const overheadMs = performance.now() - started;
-      meter(env.METERING, { ...event, outcome: "forbidden", status: 403, overheadMs, durationMs: overheadMs, billable: false });
-      return errorResponse(403, "entitlement_required", message, {}, requestId, base.url.origin + help);
+      meter(env.METERING, {
+        ...event,
+        outcome: "forbidden",
+        status: 403,
+        overheadMs,
+        durationMs: overheadMs,
+        billable: false,
+      });
+      return errorResponse(
+        403,
+        "entitlement_required",
+        message,
+        {},
+        requestId,
+        base.url.origin + help,
+      );
     }
 
     let admission: AdmissionResult | undefined;
@@ -384,7 +521,11 @@ export class Router {
           {
             accountId: principal.accountId,
             keyId: principal.keyId,
-            account: { limits: principal.limits, status: principal.accountStatus, revision: principal.revision },
+            account: {
+              limits: principal.limits,
+              status: principal.accountStatus,
+              revision: principal.revision,
+            },
             key: { revoked: false, expiresAt: principal.keyExpiresAt },
           },
           (work) => base.ctx.waitUntil(work),
@@ -393,8 +534,27 @@ export class Router {
       }
     } catch (error) {
       const overheadMs = performance.now() - started;
-      const response = error instanceof HttpError ? toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin)) : toErrorResponse(new HttpError(503, "limiter_unavailable", "Request admission is temporarily unavailable", { "Retry-After": "1" }), requestId, base.url.origin);
-      meter(env.METERING, { ...event, outcome: outcomeFor(response.status), status: response.status, overheadMs, durationMs: overheadMs, billable: false });
+      const response =
+        error instanceof HttpError
+          ? toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin))
+          : toErrorResponse(
+              new HttpError(
+                503,
+                "limiter_unavailable",
+                "Request admission is temporarily unavailable",
+                { "Retry-After": "1" },
+              ),
+              requestId,
+              base.url.origin,
+            );
+      meter(env.METERING, {
+        ...event,
+        outcome: outcomeFor(response.status),
+        status: response.status,
+        overheadMs,
+        durationMs: overheadMs,
+        billable: false,
+      });
       return response;
     }
 
@@ -402,19 +562,41 @@ export class Router {
     headers["Server-Timing"] = `gateway;dur=${overheadMs.toFixed(2)}`;
 
     const deny = admission?.deny;
-    const nudge = admission && (!deny || deny.code === "quota_exceeded")
-      ? quotaUpgrade(principal, admission.accountRevision, admission.monthlyQuota, admission.quotaRemaining, base.url.origin)
-      : undefined;
+    const nudge =
+      admission && (!deny || deny.code === "quota_exceeded")
+        ? quotaUpgrade(
+            principal,
+            admission.accountRevision,
+            admission.monthlyQuota,
+            admission.quotaRemaining,
+            base.url.origin,
+          )
+        : undefined;
     if (admission && nudge) {
-      headers["X-Quota-Upgrade"] = `<${nudge.url}>; plan="${PLANS[nudge.nextPlan].name}"; threshold=${nudge.threshold}`;
+      headers["X-Quota-Upgrade"] =
+        `<${nudge.url}>; plan="${PLANS[nudge.nextPlan].name}"; threshold=${nudge.threshold}`;
       const period = new Date(admission.quotaResetsAt - 1).toISOString().slice(0, 7);
       trackQuotaUpgrade(base, principal, period, nudge);
     }
     if (admission && deny) {
-      const { status, code, message, help } = denyError(deny, principal.plan, admission, selfServiceFor(env, base.url.origin), nudge);
-      if (status === 429) headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
+      const { status, code, message, help } = denyError(
+        deny,
+        principal.plan,
+        admission,
+        selfServiceFor(env, base.url.origin),
+        nudge,
+      );
+      if (status === 429)
+        headers["Retry-After"] = String(Math.max(1, Math.ceil(deny.retryAfterMs / 1000)));
       if (status === 401) headers["WWW-Authenticate"] = 'Bearer realm="game-data-api"';
-      meter(env.METERING, { ...event, outcome: deny.code, status, overheadMs, durationMs: overheadMs, billable: false });
+      meter(env.METERING, {
+        ...event,
+        outcome: deny.code,
+        status,
+        overheadMs,
+        durationMs: overheadMs,
+        billable: false,
+      });
       return errorResponse(status, code, message, headers, requestId, help);
     }
 
@@ -427,10 +609,22 @@ export class Router {
       observer = route.replicaRead && sampleD1Serve() ? observeD1Serves(session) : undefined;
       response = await route.handler({ ...base, principal, db: observer?.db ?? session });
     } catch (error) {
-      response = toErrorResponse(error, requestId, base.url.origin, selfServiceFor(env, base.url.origin));
+      response = toErrorResponse(
+        error,
+        requestId,
+        base.url.origin,
+        selfServiceFor(env, base.url.origin),
+      );
     }
     const durationMs = performance.now() - started;
-    if (observer) logD1Serve(observer, { build: env.BUILD_COMMIT, route: route.pattern, colo, status: response.status, handlerMs: performance.now() - handlerStarted });
+    if (observer)
+      logD1Serve(observer, {
+        build: env.BUILD_COMMIT,
+        route: route.pattern,
+        colo,
+        status: response.status,
+        handlerMs: performance.now() - handlerStarted,
+      });
     trackFirstCall(base, principal, route.pattern, response);
     meter(env.METERING, {
       ...event,

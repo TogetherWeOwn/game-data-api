@@ -15,14 +15,21 @@ export interface D1ServeObserver {
   summary(): D1ServeSummary | null;
 }
 
-const cap = (value: unknown): string | null => (typeof value === "string" ? value.slice(0, 16) : null);
+const cap = (value: unknown): string | null =>
+  typeof value === "string" ? value.slice(0, 16) : null;
 
 export function observeD1Serves(inner: D1Reader): D1ServeObserver {
   let summary: D1ServeSummary | null = null;
 
   const record = (meta: Partial<D1Meta> | undefined): void => {
     if (typeof meta?.served_by_primary !== "boolean") return;
-    summary ??= { reads: 0, replicaReads: 0, primary: meta.served_by_primary, region: cap(meta.served_by_region), colo: cap(meta.served_by_colo) };
+    summary ??= {
+      reads: 0,
+      replicaReads: 0,
+      primary: meta.served_by_primary,
+      region: cap(meta.served_by_region),
+      colo: cap(meta.served_by_colo),
+    };
     summary.reads++;
     if (!meta.served_by_primary) summary.replicaReads++;
   };
@@ -65,7 +72,9 @@ export function observeD1Serves(inner: D1Reader): D1ServeObserver {
   const db: D1Reader = {
     prepare: (query) => new Statement(inner.prepare(query)) as unknown as D1PreparedStatement,
     async batch<T = unknown>(statements: D1PreparedStatement[]) {
-      const results = await inner.batch<T>(statements.map((statement) => (statement as unknown as Statement).target ?? statement));
+      const results = await inner.batch<T>(
+        statements.map((statement) => (statement as unknown as Statement).target ?? statement),
+      );
       record(results[0]?.meta);
       return results;
     },
@@ -79,7 +88,13 @@ export function sampleD1Serve(random: () => number = Math.random): boolean {
 
 export function logD1Serve(
   observer: D1ServeObserver,
-  details: { build: string | undefined; route: string; colo: string; status: number; handlerMs: number },
+  details: {
+    build: string | undefined;
+    route: string;
+    colo: string;
+    status: number;
+    handlerMs: number;
+  },
 ): void {
   const summary = observer.summary();
   if (!summary) return;

@@ -38,7 +38,8 @@ async function query(label, path, token, body) {
   } catch {
     throw new CronTimingError(`${label}: invalid JSON response`);
   }
-  if (value?.success === false || value?.errors?.length) throw new CronTimingError(`${label}: query failed`);
+  if (value?.success === false || value?.errors?.length)
+    throw new CronTimingError(`${label}: query failed`);
   return value;
 }
 
@@ -56,9 +57,17 @@ async function main() {
   const [worker, day, extra] = process.argv.slice(2);
   const from = Date.parse(`${day}T00:00:00Z`);
   const to = from + DAY_MS;
-  if (!/^game-data-api-(staging|production)$/.test(worker) || !/^\d{4}-\d{2}-\d{2}$/.test(day)
-      || !Number.isFinite(from) || new Date(from).toISOString().slice(0, 10) !== day || to > Date.now() || extra) {
-    throw new CronTimingError("Usage: node scripts/read-cron-timings.mjs game-data-api-{staging|production} YYYY-MM-DD (completed UTC day)");
+  if (
+    !/^game-data-api-(staging|production)$/.test(worker) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !Number.isFinite(from) ||
+    new Date(from).toISOString().slice(0, 10) !== day ||
+    to > Date.now() ||
+    extra
+  ) {
+    throw new CronTimingError(
+      "Usage: node scripts/read-cron-timings.mjs game-data-api-{staging|production} YYYY-MM-DD (completed UTC day)",
+    );
   }
   const { CF_ACCOUNT_ID: account, CF_ANALYTICS_TOKEN, CF_OBSERVABILITY_TOKEN } = process.env;
   if (!/^[a-f0-9]{32}$/.test(account ?? "") || !CF_ANALYTICS_TOKEN || !CF_OBSERVABILITY_TOKEN) {
@@ -68,20 +77,39 @@ async function main() {
   const start = new Date(from).toISOString();
   const end = new Date(to).toISOString();
   const [logs, analytics] = await Promise.all([
-    query("Workers Logs", `/accounts/${account}/workers/observability/telemetry/query`, CF_OBSERVABILITY_TOKEN, {
-      queryId: "gda-cron-timings", dry: true, view: "events", limit: EVENT_LIMIT, timeframe: { from, to },
-      parameters: { filters: [
-        filter("$metadata.service", worker),
-        filter("$workers.eventType", "scheduled"),
-        filter("event", "cron_summary"),
-      ] },
+    query(
+      "Workers Logs",
+      `/accounts/${account}/workers/observability/telemetry/query`,
+      CF_OBSERVABILITY_TOKEN,
+      {
+        queryId: "gda-cron-timings",
+        dry: true,
+        view: "events",
+        limit: EVENT_LIMIT,
+        timeframe: { from, to },
+        parameters: {
+          filters: [
+            filter("$metadata.service", worker),
+            filter("$workers.eventType", "scheduled"),
+            filter("event", "cron_summary"),
+          ],
+        },
+      },
+    ),
+    query("Workers Analytics", "/graphql", CF_ANALYTICS_TOKEN, {
+      query: invocationQuery,
+      variables: { account, worker, from: start, to: end },
     }),
-    query("Workers Analytics", "/graphql", CF_ANALYTICS_TOKEN, { query: invocationQuery, variables: { account, worker, from: start, to: end } }),
   ]);
   const events = logs.result?.events;
   const invocations = analytics.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive;
-  if (!Array.isArray(events?.events) || events.events.length >= EVENT_LIMIT || events.count > events.events.length
-      || !Array.isArray(invocations) || invocations.length > 1) {
+  if (
+    !Array.isArray(events?.events) ||
+    events.events.length >= EVENT_LIMIT ||
+    events.count > events.events.length ||
+    !Array.isArray(invocations) ||
+    invocations.length > 1
+  ) {
     throw new CronTimingError("Incomplete Workers Logs or Analytics result");
   }
 
@@ -94,16 +122,35 @@ async function main() {
   for (const { source, timestamp } of events.events) {
     if (!Number.isFinite(timestamp)) throw new CronTimingError("Invalid cron log timestamp");
     if (timestamp < from || timestamp >= to) continue;
-    if (source?.event !== "cron_summary" || typeof source.build !== "string" ||
-        !Number.isInteger(source.scheduled_time) || !duration(source.wall_ms) ||
-        !Array.isArray(source.jobs) || source.jobs.length === 0) {
+    if (
+      source?.event !== "cron_summary" ||
+      typeof source.build !== "string" ||
+      !Number.isInteger(source.scheduled_time) ||
+      !duration(source.wall_ms) ||
+      !Array.isArray(source.jobs) ||
+      source.jobs.length === 0
+    ) {
       throw new CronTimingError("Invalid cron summary");
     }
     const seen = new Set();
-    for (const { name, outcome, error_class, wall_ms, d1_rows_read, r2_heads, r2_puts } of source.jobs) {
-      if (typeof name !== "string" || seen.has(name) || !["fulfilled", "rejected"].includes(outcome) ||
-          !duration(wall_ms) || wall_ms > source.wall_ms ||
-          (error_class !== undefined && (outcome !== "rejected" || !ERROR_CLASSES.includes(error_class)))) {
+    for (const {
+      name,
+      outcome,
+      error_class,
+      wall_ms,
+      d1_rows_read,
+      r2_heads,
+      r2_puts,
+    } of source.jobs) {
+      if (
+        typeof name !== "string" ||
+        seen.has(name) ||
+        !["fulfilled", "rejected"].includes(outcome) ||
+        !duration(wall_ms) ||
+        wall_ms > source.wall_ms ||
+        (error_class !== undefined &&
+          (outcome !== "rejected" || !ERROR_CLASSES.includes(error_class)))
+      ) {
         throw new CronTimingError("Invalid cron job timing");
       }
       seen.add(name);
@@ -116,7 +163,10 @@ async function main() {
       }
       jobs.set(name, job);
       if (name === "mapping_status" && d1_rows_read !== undefined) {
-        if (outcome !== "fulfilled" || ![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))) {
+        if (
+          outcome !== "fulfilled" ||
+          ![d1_rows_read, r2_heads, r2_puts].every((n) => duration(n) && Number.isInteger(n))
+        ) {
           throw new CronTimingError("Invalid mapping status resource counts");
         }
         mappingUsage.samples++;
@@ -130,12 +180,16 @@ async function main() {
     builds.add(source.build);
     slots.add(source.scheduled_time);
   }
-  const rankedJobs = [...jobs].map(([name, job]) => ({
-    name,
-    wall_ms: stats(job.walls),
-    rejected: job.rejected,
-    rejected_by_class: Object.fromEntries(Object.entries(job.rejected_by_class).sort(([a], [b]) => a.localeCompare(b))),
-  })).sort((a, b) => b.wall_ms.p95 - a.wall_ms.p95 || a.name.localeCompare(b.name));
+  const rankedJobs = [...jobs]
+    .map(([name, job]) => ({
+      name,
+      wall_ms: stats(job.walls),
+      rejected: job.rejected,
+      rejected_by_class: Object.fromEntries(
+        Object.entries(job.rejected_by_class).sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    }))
+    .sort((a, b) => b.wall_ms.p95 - a.wall_ms.p95 || a.name.localeCompare(b.name));
   const [invocation] = invocations;
   const requests = invocation?.sum?.requests ?? 0;
   const { wallTimeP50, wallTimeP95 } = invocation?.quantiles ?? {};
@@ -144,21 +198,40 @@ async function main() {
   }
   const expectedSlots = Array.from({ length: 24 }, (_, i) => from + i * HOUR_MS + CRON_MINUTE_MS);
   const missingSlots = expectedSlots.filter((slot) => !slots.has(slot));
-  const complete = missingSlots.length === 0 && handlerWalls.length === 24 && requests === 24 &&
+  const complete =
+    missingSlots.length === 0 &&
+    handlerWalls.length === 24 &&
+    requests === 24 &&
     rankedJobs.every((job) => job.wall_ms.samples === 24);
-  console.log(JSON.stringify({
-    worker, utc_window: { from: start, to: end }, builds: [...builds].sort(),
-    complete, missing_scheduled_slots: missingSlots.map((slot) => new Date(slot).toISOString()),
-    invocation_wall_ms: { requests, p50: invocation ? wallTimeP50 / 1_000 : null, p95: invocation ? wallTimeP95 / 1_000 : null },
-    handler_wall_ms: stats(handlerWalls),
-    jobs: rankedJobs,
-    mapping_status_usage: mappingUsage.samples > 0 ? mappingUsage : null,
-    slowest_observed_job_by_wall_p95: rankedJobs[0]?.name ?? null,
-    logging_overhead: {
-      events: payloadSizes.length,
-      payload_bytes: { ...stats(payloadSizes), total: payloadSizes.reduce((sum, size) => sum + size, 0) },
-    },
-  }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        worker,
+        utc_window: { from: start, to: end },
+        builds: [...builds].sort(),
+        complete,
+        missing_scheduled_slots: missingSlots.map((slot) => new Date(slot).toISOString()),
+        invocation_wall_ms: {
+          requests,
+          p50: invocation ? wallTimeP50 / 1_000 : null,
+          p95: invocation ? wallTimeP95 / 1_000 : null,
+        },
+        handler_wall_ms: stats(handlerWalls),
+        jobs: rankedJobs,
+        mapping_status_usage: mappingUsage.samples > 0 ? mappingUsage : null,
+        slowest_observed_job_by_wall_p95: rankedJobs[0]?.name ?? null,
+        logging_overhead: {
+          events: payloadSizes.length,
+          payload_bytes: {
+            ...stats(payloadSizes),
+            total: payloadSizes.reduce((sum, size) => sum + size, 0),
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 main().catch((error) => {

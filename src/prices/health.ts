@@ -23,7 +23,13 @@ export function isBackingOff(health: StoreHealth | null, now: number): boolean {
   return health?.state === "blocked" && health.blocked_until !== null && health.blocked_until > now;
 }
 
-export async function recordBlock(db: D1Database, store: string, signal: string, now: number, step = "direct"): Promise<void> {
+export async function recordBlock(
+  db: D1Database,
+  store: string,
+  signal: string,
+  now: number,
+  step = "direct",
+): Promise<void> {
   const [first, second, third] = BLOCK_BACKOFF_MS;
   const row = await db
     .prepare(
@@ -55,7 +61,11 @@ export async function recordBlock(db: D1Database, store: string, signal: string,
   });
 }
 
-export async function recordRecovery(db: D1Database, health: StoreHealth | null, now: number): Promise<void> {
+export async function recordRecovery(
+  db: D1Database,
+  health: StoreHealth | null,
+  now: number,
+): Promise<void> {
   if (health?.state !== "blocked") {
     return;
   }

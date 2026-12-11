@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, type PlanEntry } from "../../src/prices/types";
-import { classifyDreamgame, dreamgameAdapter, dreamgameCanary } from "../../src/stores/dreamgame/adapter";
+import {
+  classifyDreamgame,
+  dreamgameAdapter,
+  dreamgameCanary,
+} from "../../src/stores/dreamgame/adapter";
 import { pageModel, parseListingPage } from "../../src/stores/dreamgame/parse";
 import { DREAMGAME_REGIONS, entryKind } from "../../src/stores/dreamgame/plan";
 import deals from "../fixtures/dreamgame/deals_p1.html?raw";
@@ -11,8 +15,18 @@ const us = DREAMGAME_REGIONS[0];
 
 describe("dreamgame plan", () => {
   it("starts each sweep at page 1 of its listing, sorted by name", () => {
-    expect(dreamgameAdapter.listingPlan(us)).toEqual([{ key: "dreamgame:us:full:p1", url: "https://www.dreamgame.com/en/games?orderby=5&pagenumber=1" }]);
-    expect(dreamgameAdapter.hotListingPlan!(us)).toEqual([{ key: "dreamgame:us:hot:p1", url: "https://www.dreamgame.com/en/dream-deals?orderby=5&pagenumber=1" }]);
+    expect(dreamgameAdapter.listingPlan(us)).toEqual([
+      {
+        key: "dreamgame:us:full:p1",
+        url: "https://www.dreamgame.com/en/games?orderby=5&pagenumber=1",
+      },
+    ]);
+    expect(dreamgameAdapter.hotListingPlan!(us)).toEqual([
+      {
+        key: "dreamgame:us:hot:p1",
+        url: "https://www.dreamgame.com/en/dream-deals?orderby=5&pagenumber=1",
+      },
+    ]);
     expect(entryKind("dreamgame:us:hot:p16")).toEqual({ region: "us", sweep: "hot", page: 16 });
     expect(() => entryKind("dreamgame:us:hot:p0")).toThrow();
   });
@@ -40,11 +54,15 @@ describe("dreamgame parse", () => {
 
   it("asks for every further page from page 1 only", () => {
     const first = parseListingPage(deals, us, "hot", 1);
-    expect(first.next.map((entry) => entry.key)).toEqual(Array.from({ length: 15 }, (_, index) => `dreamgame:us:hot:p${index + 2}`));
+    expect(first.next.map((entry) => entry.key)).toEqual(
+      Array.from({ length: 15 }, (_, index) => `dreamgame:us:hot:p${index + 2}`),
+    );
     const second = parseListingPage(games, us, "full", 2);
     expect(second.next).toEqual([]);
     expect(second.total).toBe(2218);
-    expect(second.offers.find((offer) => offer.productId === "68f3254a33189b16b1a53fe7")).toMatchObject({
+    expect(
+      second.offers.find((offer) => offer.productId === "68f3254a33189b16b1a53fe7"),
+    ).toMatchObject({
       status: "priced",
       initialMinor: 2999,
       finalMinor: 2999,
@@ -55,19 +73,43 @@ describe("dreamgame parse", () => {
 
   it("rejects prices shown in another currency, and fails on a page without its model", () => {
     const euro = deals.replace('"Price": "$47.99"', '"Price": "47,99 €"');
-    expect(parseListingPage(euro, us, "hot", 1).rejected).toEqual([{ productId: "69f9e12eb34db7b3e9b5cf9c", reason: "currency_mismatch" }]);
-    expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(/without its catalog model/);
-    expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(FetchFailure);
-    expect(() => parseListingPage(deals, us, "hot", 2)).toThrow(/^dreamgame page 2 answered as another page$/);
+    expect(parseListingPage(euro, us, "hot", 1).rejected).toEqual([
+      { productId: "69f9e12eb34db7b3e9b5cf9c", reason: "currency_mismatch" },
+    ]);
+    expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(
+      /without its catalog model/,
+    );
+    expect(() => parseListingPage("<html><head></head></html>", us, "hot", 1)).toThrow(
+      FetchFailure,
+    );
+    expect(() => parseListingPage(deals, us, "hot", 2)).toThrow(
+      /^dreamgame page 2 answered as another page$/,
+    );
     expect(pageModel(deals)!.Name).toBe("Dream Deals™");
     const emptied = deals.replace(/"Products": \[.*\], "Id"/s, '"Products": [], "Id"');
-    expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(/page 1 empty in a listing of 370/);
-    const shrunk = emptied.replace('"TotalItems": 370', '"TotalItems": 24').replace('"TotalPages": 16', '"TotalPages": 1').replace('"PageNumber": 1', '"PageNumber": 2');
-    expect(parseListingPage(shrunk, us, "hot", 2)).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
-    expect(() => parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1)).toThrow(/370 items in 0 pages, not pages of 24/);
-    expect(() => parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
+    expect(() => parseListingPage(emptied, us, "hot", 1)).toThrow(
+      /page 1 empty in a listing of 370/,
+    );
+    const shrunk = emptied
+      .replace('"TotalItems": 370', '"TotalItems": 24')
+      .replace('"TotalPages": 16', '"TotalPages": 1')
+      .replace('"PageNumber": 1', '"PageNumber": 2');
+    expect(parseListingPage(shrunk, us, "hot", 2)).toEqual({
+      offers: [],
+      rejected: [],
+      next: [],
+      confirmedEmpty: true,
+    });
+    expect(() =>
+      parseListingPage(deals.replace('"TotalPages": 16', '"TotalPages": 0'), us, "hot", 1),
+    ).toThrow(/370 items in 0 pages, not pages of 24/);
+    expect(() =>
+      parseListingPage(deals.replace('"PageSize": 24', '"PageSize": 12'), us, "hot", 1),
+    ).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
     for (const size of ['"' + "x".repeat(5000) + '"', '{"a": [1, 2]}', "1e308"]) {
-      expect(() => parseListingPage(deals.replace('"PageSize": 24', `"PageSize": ${size}`), us, "hot", 1)).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
+      expect(() =>
+        parseListingPage(deals.replace('"PageSize": 24', `"PageSize": ${size}`), us, "hot", 1),
+      ).toThrow(/^dreamgame paging 370 items in 16 pages, not pages of 24$/);
     }
   });
 });
@@ -75,30 +117,67 @@ describe("dreamgame parse", () => {
 describe("dreamgame registration and canary", () => {
   it("is registered as a home-line scrape that links games by title", () => {
     expect(adapterFor("dreamgame")).toBe(dreamgameAdapter);
-    expect(dreamgameAdapter).toMatchObject({ route: "scrape", fetchStep: "home_proxy", apiSellable: true });
-    expect(dreamgameAdapter.productUrl("x", "us", "rounds-4")).toBe("https://www.dreamgame.com/en/rounds-4");
-    expect(dreamgameAdapter.catalogHint!("a", { kind: "game", title: "ROUNDS", steamAppId: "1557740" }, null)).toEqual({ productId: "a", title: "ROUNDS", exactTitle: true });
-    expect(dreamgameAdapter.catalogHint!("a", { kind: "dlc", title: "X Soundtrack" }, null)).toEqual({ productId: "a" });
+    expect(dreamgameAdapter).toMatchObject({
+      route: "scrape",
+      fetchStep: "home_proxy",
+      apiSellable: true,
+    });
+    expect(dreamgameAdapter.productUrl("x", "us", "rounds-4")).toBe(
+      "https://www.dreamgame.com/en/rounds-4",
+    );
+    expect(
+      dreamgameAdapter.catalogHint!(
+        "a",
+        { kind: "game", title: "ROUNDS", steamAppId: "1557740" },
+        null,
+      ),
+    ).toEqual({ productId: "a", title: "ROUNDS", exactTitle: true });
+    expect(
+      dreamgameAdapter.catalogHint!("a", { kind: "dlc", title: "X Soundtrack" }, null),
+    ).toEqual({ productId: "a" });
   });
 
   it("classifies Cloudflare pages as blocks", () => {
     expect(classifyDreamgame({ status: 200, location: null, body: deals })).toBe("ok");
-    expect(classifyDreamgame({ status: 403, location: null, body: "<title>Attention Required! | Cloudflare</title>" })).toBe("blocked");
-    expect(classifyDreamgame({ status: 200, location: null, body: "<html><title>Just a moment...</title>" })).toBe("blocked");
+    expect(
+      classifyDreamgame({
+        status: 403,
+        location: null,
+        body: "<title>Attention Required! | Cloudflare</title>",
+      }),
+    ).toBe("blocked");
+    expect(
+      classifyDreamgame({
+        status: 200,
+        location: null,
+        body: "<html><title>Just a moment...</title>",
+      }),
+    ).toBe("blocked");
     expect(classifyDreamgame({ status: 500, location: null, body: "<html>" })).toBe("broken");
   });
 
-  const reader = (dealsPage: string, gamesPage: string) => async (entry: PlanEntry) => (entry.key.includes(":hot:") ? dealsPage : gamesPage);
+  const reader = (dealsPage: string, gamesPage: string) => async (entry: PlanEntry) =>
+    entry.key.includes(":hot:") ? dealsPage : gamesPage;
   const gamesPage1 = games.replace('"PageNumber": 2', '"PageNumber": 1');
 
   it("passes on both listings' first pages", async () => {
-    expect(await dreamgameCanary(reader(deals, gamesPage1))).toEqual({ failures: [], storeCalls: 2, productsChecked: 31 });
+    expect(await dreamgameCanary(reader(deals, gamesPage1))).toEqual({
+      failures: [],
+      storeCalls: 2,
+      productsChecked: 31,
+    });
   });
 
   it("fails on a thin listing or a currency change", async () => {
-    const thin = gamesPage1.replace('"TotalItems": 2218', '"TotalItems": 12').replace('"TotalPages": 93', '"TotalPages": 1');
+    const thin = gamesPage1
+      .replace('"TotalItems": 2218', '"TotalItems": 12')
+      .replace('"TotalPages": 93', '"TotalPages": 1');
     const euro = deals.replace(/"Price": "\$/g, '"Price": "€');
     const result = await dreamgameCanary(reader(euro, thin));
-    expect(result.failures).toEqual(["only 12 games", "only 0 discounted prices on deals page 1", "7 rejected: currency_mismatch"]);
+    expect(result.failures).toEqual([
+      "only 12 games",
+      "only 0 discounted prices on deals page 1",
+      "7 rejected: currency_mismatch",
+    ]);
   });
 });

@@ -48,10 +48,15 @@ export function entryKind(key: string): HumbleEntry {
   const [store, region, kind, a, b] = key.split(":");
   if (store === "humble" && region) {
     if (kind === "hot" && a === "store" && b === undefined) return { kind: "store", region };
-    if (kind === "full" && (HUMBLE_SORTS as readonly string[]).includes(a) && /^[1-9]\d{0,2}$/.test(b ?? "")) {
+    if (
+      kind === "full" &&
+      (HUMBLE_SORTS as readonly string[]).includes(a) &&
+      /^[1-9]\d{0,2}$/.test(b ?? "")
+    ) {
       return { kind: "search", region, sort: a as HumbleSort, page: Number(b) };
     }
-    if (kind === "product" && HUMBLE_PRODUCT_ID.test(a ?? "") && b === undefined) return { kind: "product", region, productId: a };
+    if (kind === "product" && HUMBLE_PRODUCT_ID.test(a ?? "") && b === undefined)
+      return { kind: "product", region, productId: a };
   }
   throw new Error(`not a humble listing key: ${key}`);
 }

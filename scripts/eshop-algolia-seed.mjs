@@ -16,8 +16,26 @@ const FACETS = [
   ["playerCount", ["Single player", "2+", "3+", "4+"]],
   [
     "gameGenreLabels",
-    ["Action", "Adventure", "Application", "Education", "Fighting", "Music", "Narrative adventure", "Party", "Pinball",
-      "Puzzle", "Racing", "Role playing", "Shooting", "Simulation", "Sports", "Strategy", "Tabletop", "Training"],
+    [
+      "Action",
+      "Adventure",
+      "Application",
+      "Education",
+      "Fighting",
+      "Music",
+      "Narrative adventure",
+      "Party",
+      "Pinball",
+      "Puzzle",
+      "Racing",
+      "Role playing",
+      "Shooting",
+      "Simulation",
+      "Sports",
+      "Strategy",
+      "Tabletop",
+      "Training",
+    ],
   ],
 ];
 
@@ -30,7 +48,11 @@ function filters(scope, lo, hi, facets) {
   parts.push(`eshopDetails.regularPrice:${amount(lo)} TO ${amount(hi)}`);
   facets.forEach((value, depth) => {
     const [attribute, values] = FACETS[depth];
-    parts.push(value === null ? values.map((v) => `NOT ${attribute}:${quote(v)}`).join(" AND ") : `${attribute}:${quote(value)}`);
+    parts.push(
+      value === null
+        ? values.map((v) => `NOT ${attribute}:${quote(v)}`).join(" AND ")
+        : `${attribute}:${quote(value)}`,
+    );
   });
   return parts.join(" AND ");
 }
@@ -38,10 +60,18 @@ function filters(scope, lo, hi, facets) {
 let calls = 0;
 async function count(index, filter) {
   calls++;
-  const params = new URLSearchParams({ query: "", hitsPerPage: "0", filters: filter, analytics: "false" });
-  const response = await fetch(`https://${APP.toLowerCase()}-dsn.algolia.net/1/indexes/${index}?${params}`, {
-    headers: { "x-algolia-application-id": APP, "x-algolia-api-key": KEY },
+  const params = new URLSearchParams({
+    query: "",
+    hitsPerPage: "0",
+    filters: filter,
+    analytics: "false",
   });
+  const response = await fetch(
+    `https://${APP.toLowerCase()}-dsn.algolia.net/1/indexes/${index}?${params}`,
+    {
+      headers: { "x-algolia-application-id": APP, "x-algolia-api-key": KEY },
+    },
+  );
   if (!response.ok) throw new Error(`${response.status} for ${filter}`);
   return (await response.json()).nbHits;
 }
@@ -71,12 +101,19 @@ async function measure(index, scope) {
   const rows = [];
   async function cut(slice) {
     if (slice.n <= SLICE_TARGET || slice.facets.length === FACETS.length) {
-      if (slice.n > 1000) console.warn(`still over the cap: ${filters(scope, slice.lo, slice.hi, slice.facets)}`);
-      return void rows.push(slice.facets.length ? [slice.lo, slice.hi, slice.facets] : [slice.lo, slice.hi]);
+      if (slice.n > 1000)
+        console.warn(`still over the cap: ${filters(scope, slice.lo, slice.hi, slice.facets)}`);
+      return void rows.push(
+        slice.facets.length ? [slice.lo, slice.hi, slice.facets] : [slice.lo, slice.hi],
+      );
     }
     for (const value of [...FACETS[slice.facets.length][1], null]) {
       const facets = [...slice.facets, value];
-      await cut({ ...slice, facets, n: await count(index, filters(scope, slice.lo, slice.hi, facets)) });
+      await cut({
+        ...slice,
+        facets,
+        n: await count(index, filters(scope, slice.lo, slice.hi, facets)),
+      });
     }
   }
   for (const slice of merged) {
@@ -88,7 +125,12 @@ async function measure(index, scope) {
 const seeds = {};
 for (const [code, index] of Object.entries(REGIONS)) {
   seeds[code] = { all: await measure(index, "all"), deals: await measure(index, "deals") };
-  console.log(`${code}: ${seeds[code].all.length} catalog slices, ${seeds[code].deals.length} deal slices`);
+  console.log(
+    `${code}: ${seeds[code].all.length} catalog slices, ${seeds[code].deals.length} deal slices`,
+  );
 }
-writeFileSync(new URL("../src/stores/eshop/seeds.json", import.meta.url), `${JSON.stringify(seeds)}\n`);
+writeFileSync(
+  new URL("../src/stores/eshop/seeds.json", import.meta.url),
+  `${JSON.stringify(seeds)}\n`,
+);
 console.log(`count queries: ${calls}; measured ${new Date().toISOString()}`);

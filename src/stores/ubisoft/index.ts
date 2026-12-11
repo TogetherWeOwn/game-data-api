@@ -1,11 +1,34 @@
 import { titleHint } from "../catalog-map";
-import { FetchFailure, type CanaryResult, type ListingAdapter, type ListingParse, type PlanEntry, type Region } from "../../prices/types";
+import {
+  FetchFailure,
+  type CanaryResult,
+  type ListingAdapter,
+  type ListingParse,
+  type PlanEntry,
+  type Region,
+} from "../../prices/types";
 import { classifyUbisoftResponse, parseUbisoftListing } from "./parse";
-import { UBISOFT_CONFIG_ENTRY, extractUbisoftSearchConfig, ubisoftIndexEntries, ubisoftListingPlan } from "./plan";
-import { UBISOFT_ALGOLIA_APP_ID, UBISOFT_PRODUCT_ID, UBISOFT_REGIONS, UBISOFT_REGION_SITE } from "./sites";
+import {
+  UBISOFT_CONFIG_ENTRY,
+  extractUbisoftSearchConfig,
+  ubisoftIndexEntries,
+  ubisoftListingPlan,
+} from "./plan";
+import {
+  UBISOFT_ALGOLIA_APP_ID,
+  UBISOFT_PRODUCT_ID,
+  UBISOFT_REGIONS,
+  UBISOFT_REGION_SITE,
+} from "./sites";
 
 export { classifyUbisoftResponse, parseUbisoftListing } from "./parse";
-export { UBISOFT_CONFIG_ENTRY, UBISOFT_PRODUCT_TYPES, extractUbisoftSearchConfig, ubisoftIndexEntries, ubisoftListingPlan } from "./plan";
+export {
+  UBISOFT_CONFIG_ENTRY,
+  UBISOFT_PRODUCT_TYPES,
+  extractUbisoftSearchConfig,
+  ubisoftIndexEntries,
+  ubisoftListingPlan,
+} from "./plan";
 export { UBISOFT_PRODUCT_ID, UBISOFT_REGIONS, UBISOFT_REGION_SITE } from "./sites";
 
 const HOUR_MS = 3_600_000;
@@ -20,7 +43,10 @@ export function ubisoftProductUrl(productId: string, region: string): string {
 function searchKeyFrom(html: string): string {
   const config = extractUbisoftSearchConfig(html);
   if (config === null || config.appId !== UBISOFT_ALGOLIA_APP_ID) {
-    throw new FetchFailure(`broken_ubisoft:search_config_${config === null ? "missing" : `app_${config.appId}`}`, false);
+    throw new FetchFailure(
+      `broken_ubisoft:search_config_${config === null ? "missing" : `app_${config.appId}`}`,
+      false,
+    );
   }
   return config.searchKey;
 }
@@ -34,9 +60,17 @@ export function parseUbisoftPage(body: string, region: Region, entry: PlanEntry)
 
 const CANARY_MIN_PRICED = 500;
 export const UBISOFT_CANARY_PRODUCT = "678a6d7b5d3e5372206a0640";
-const CANARY_REGIONS: readonly Region[] = [US, { code: "br", currency: "BRL" }, { code: "mx", currency: "MXN" }];
+const CANARY_REGIONS: readonly Region[] = [
+  US,
+  { code: "br", currency: "BRL" },
+  { code: "mx", currency: "MXN" },
+];
 
-async function readIndex(read: (entry: PlanEntry) => Promise<string>, region: Region, searchKey: string) {
+async function readIndex(
+  read: (entry: PlanEntry) => Promise<string>,
+  region: Region,
+  searchKey: string,
+) {
   const offers: ListingParse["offers"] = [];
   const rejected: ListingParse["rejected"] = [];
   for (const entry of ubisoftIndexEntries(region, searchKey)) {
@@ -47,7 +81,9 @@ async function readIndex(read: (entry: PlanEntry) => Promise<string>, region: Re
   return { offers, rejected };
 }
 
-export async function ubisoftCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
+export async function ubisoftCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+): Promise<CanaryResult> {
   const searchKey = searchKeyFrom(await read(UBISOFT_CONFIG_ENTRY));
   const bodies = new Map<string, Promise<string>>();
   const cachedRead = (entry: PlanEntry) => {
@@ -58,16 +94,25 @@ export async function ubisoftCanary(read: (entry: PlanEntry) => Promise<string>)
   let productsChecked = 0;
   for (const region of CANARY_REGIONS) {
     const index = await readIndex(cachedRead, region, searchKey);
-    const priced = new Set(index.offers.filter((offer) => offer.status === "priced").map((offer) => offer.productId));
+    const priced = new Set(
+      index.offers.filter((offer) => offer.status === "priced").map((offer) => offer.productId),
+    );
     productsChecked += priced.size;
-    if (priced.size < CANARY_MIN_PRICED) failures.push(`${region.code}: only ${priced.size} distinct priced products`);
-    if (index.rejected.length > 0) failures.push(`${region.code}: ${index.rejected.length} rejected (${index.rejected[0].reason})`);
-    if (!priced.has(UBISOFT_CANARY_PRODUCT)) failures.push(`${region.code}: ${UBISOFT_CANARY_PRODUCT} missing or unpriced`);
+    if (priced.size < CANARY_MIN_PRICED)
+      failures.push(`${region.code}: only ${priced.size} distinct priced products`);
+    if (index.rejected.length > 0)
+      failures.push(
+        `${region.code}: ${index.rejected.length} rejected (${index.rejected[0].reason})`,
+      );
+    if (!priced.has(UBISOFT_CANARY_PRODUCT))
+      failures.push(`${region.code}: ${UBISOFT_CANARY_PRODUCT} missing or unpriced`);
   }
   return { failures, storeCalls: 1 + bodies.size, productsChecked };
 }
 
-export function createUbisoftAdapter(options: { regions?: readonly Region[] } = {}): ListingAdapter {
+export function createUbisoftAdapter(
+  options: { regions?: readonly Region[] } = {},
+): ListingAdapter {
   return {
     store: "ubisoft",
     route: "store_api",

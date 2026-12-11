@@ -23,11 +23,17 @@ export function gamesporiumProductUrl(productId: string): string {
 }
 
 export function gamesporiumPageEntry(region: Region, page = 1): PlanEntry {
-  return { key: `gamesporium:${region.code}:page:${page}`, url: `${GAMESPORIUM_ORIGIN}/products.json?limit=${GAMESPORIUM_PAGE_SIZE}&page=${page}` };
+  return {
+    key: `gamesporium:${region.code}:page:${page}`,
+    url: `${GAMESPORIUM_ORIGIN}/products.json?limit=${GAMESPORIUM_PAGE_SIZE}&page=${page}`,
+  };
 }
 
 export function gamesporiumProductEntry(region: Region, productId: string): PlanEntry {
-  return { key: `gamesporium:${region.code}:product:${productId}`, url: `${GAMESPORIUM_ORIGIN}/products/${encodeURIComponent(productId)}.js` };
+  return {
+    key: `gamesporium:${region.code}:product:${productId}`,
+    url: `${GAMESPORIUM_ORIGIN}/products/${encodeURIComponent(productId)}.js`,
+  };
 }
 
 export function gamesporiumPageOf(key: string): { region: string; page: number } {

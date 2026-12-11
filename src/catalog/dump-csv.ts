@@ -36,10 +36,16 @@ function parseRecords(bytes: Uint8Array, required: string[], columns?: string[],
       skip_empty_lines: true,
       info: true,
       to: limit,
-      columns: columns ?? ((fields: string[]) => {
-        if (new Set(fields).size !== fields.length || !required.every((field) => fields.includes(field))) invalidCsv();
-        return (header = fields);
-      }),
+      columns:
+        columns ??
+        ((fields: string[]) => {
+          if (
+            new Set(fields).size !== fields.length ||
+            !required.every((field) => fields.includes(field))
+          )
+            invalidCsv();
+          return (header = fields);
+        }),
     });
   } catch {
     invalidCsv();
@@ -48,7 +54,12 @@ function parseRecords(bytes: Uint8Array, required: string[], columns?: string[],
   return { rows, header };
 }
 
-export async function readGameWindow(bucket: R2Bucket, key: string, offset: number, header?: string[]) {
+export async function readGameWindow(
+  bucket: R2Bucket,
+  key: string,
+  offset: number,
+  header?: string[],
+) {
   const file = await bucket.get(key, { range: { offset, length: WINDOW_BYTES } });
   if (!file) throw new CatalogSourceError("igdb_dump_file_missing");
   const bytes = await file.bytes();
@@ -75,9 +86,14 @@ function releaseDate(value: string): number | null {
   if (nullField(value)) return null;
   if (/^-?\d+$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
   // TIMESTAMP fields can be serialized as ISO 8601 or a UTC SQL timestamp.
-  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/.test(value)) invalidCsv();
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?$/.test(value))
+    invalidCsv();
   const iso = value.replace(" ", "T");
-  const zoned = /[+-]\d{2}$/.test(iso) ? `${iso}:00` : /(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`;
+  const zoned = /[+-]\d{2}$/.test(iso)
+    ? `${iso}:00`
+    : /(?:Z|[+-]\d{2}:?\d{2})$/.test(iso)
+      ? iso
+      : `${iso}Z`;
   const ms = Date.parse(zoned);
   if (!Number.isFinite(ms)) invalidCsv();
   return Math.floor(ms / 1000);
@@ -102,13 +118,20 @@ export async function readDimension(bucket: R2Bucket, key: string): Promise<Map<
 function lookupNames(value: string, dimension: Map<number, string>) {
   if (nullField(value)) return [];
   const trimmed = value.trim();
-  const ids = (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
-    (trimmed.startsWith("{") && trimmed.endsWith("}")) ? trimmed.slice(1, -1) : trimmed;
+  const ids =
+    (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+    (trimmed.startsWith("{") && trimmed.endsWith("}"))
+      ? trimmed.slice(1, -1)
+      : trimmed;
   if (ids.trim() === "") return [];
   return ids.split(",").map((id) => ({ name: dimension.get(numericId(id.trim())) }));
 }
 
-export function dumpGame(record: CsvRecord["record"], genres: Map<number, string>, platforms: Map<number, string>) {
+export function dumpGame(
+  record: CsvRecord["record"],
+  genres: Map<number, string>,
+  platforms: Map<number, string>,
+) {
   const game = readIgdbGame({
     id: numericId(record.id),
     name: record.name,
@@ -117,11 +140,18 @@ export function dumpGame(record: CsvRecord["record"], genres: Map<number, string
     platforms: lookupNames(record.platforms, platforms),
     url: record.url,
   });
-  const { first_release_date, genres: genreNames, platforms: platformNames, igdb_game_url } = game.metadata;
+  const {
+    first_release_date,
+    genres: genreNames,
+    platforms: platformNames,
+    igdb_game_url,
+  } = game.metadata;
   return {
     ...game,
     metadata: {
-      first_release_date, genres: genreNames, platforms: platformNames,
+      first_release_date,
+      genres: genreNames,
+      platforms: platformNames,
       ...(igdb_game_url ? { igdb_game_url } : {}),
     },
   };

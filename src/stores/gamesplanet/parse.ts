@@ -15,7 +15,10 @@ export function gamesplanetSlug(link: string | undefined, productId: string): st
 }
 
 function countries(list: string): string[] {
-  return list.split(",").map((code) => code.trim().toUpperCase()).filter((code) => code !== "");
+  return list
+    .split(",")
+    .map((code) => code.trim().toUpperCase())
+    .filter((code) => code !== "");
 }
 
 function meta(product: string, productId: string): OfferMeta {
@@ -39,7 +42,11 @@ function meta(product: string, productId: string): OfferMeta {
  * carry a standing 10 % below `price_base`, which the store itself shows as a discount. The feed
  * names no sale end, so `saleEndsAt` is left out (the engine keeps any end it has).
  */
-export function parseGamesplanetFeed(body: string, region: GamesplanetRegion, shard: number | null = null): ListingParse {
+export function parseGamesplanetFeed(
+  body: string,
+  region: GamesplanetRegion,
+  shard: number | null = null,
+): ListingParse {
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const products = xmlElements(body, "product");
@@ -64,7 +71,10 @@ export function parseGamesplanetFeed(body: string, region: GamesplanetRegion, sh
     }
     const whitelist = countries(whitelistText);
     const blacklist = countries(blacklistText);
-    if ((whitelist.length > 0 && !whitelist.includes(region.country)) || blacklist.includes(region.country)) {
+    if (
+      (whitelist.length > 0 && !whitelist.includes(region.country)) ||
+      blacklist.includes(region.country)
+    ) {
       offers.push({ productId, status: "unavailable", meta: offerMeta });
       continue;
     }

@@ -22,21 +22,35 @@ export const STEAM_OPENING_MARKETS: readonly string[] = ["us", "gb"];
 export const STEAM_OPENING_DEADLINE = STEAM_OPENING_SLOT + 23 * 60_000;
 const OPENING_RETRY_LATEST = STEAM_OPENING_DEADLINE - 3 * 60_000;
 
-export function steamOpeningRetryDelay(blockedUntil: number | null, now: number, jitterMs: number): number | null {
+export function steamOpeningRetryDelay(
+  blockedUntil: number | null,
+  now: number,
+  jitterMs: number,
+): number | null {
   const at = Math.max(blockedUntil ?? now, now) + jitterMs;
   return at <= OPENING_RETRY_LATEST ? Math.max(1, Math.ceil((at - now) / 1000)) : null;
 }
 
 export function isSteamOpeningRefresh(message: PriceRefreshMessage): boolean {
-  return message.store === "steam" && message.bucket === STEAM_OPENING_BUCKET && message.scheduledAt === STEAM_OPENING_SLOT
-    && STEAM_OPENING_MARKETS.includes(message.region) && Array.isArray(message.productIds)
-    && message.productIds.length > 0 && message.productIds.length <= STEAM_OPENING_APP_IDS.length
-    && new Set(message.productIds).size === message.productIds.length
-    && message.productIds.every((id) => STEAM_OPENING_APP_IDS.includes(id));
+  return (
+    message.store === "steam" &&
+    message.bucket === STEAM_OPENING_BUCKET &&
+    message.scheduledAt === STEAM_OPENING_SLOT &&
+    STEAM_OPENING_MARKETS.includes(message.region) &&
+    Array.isArray(message.productIds) &&
+    message.productIds.length > 0 &&
+    message.productIds.length <= STEAM_OPENING_APP_IDS.length &&
+    new Set(message.productIds).size === message.productIds.length &&
+    message.productIds.every((id) => STEAM_OPENING_APP_IDS.includes(id))
+  );
 }
 
 function extraBucket(productId: string, hour: number): number {
-  return BUCKETS + hour * EXTRA_SHARDS + Math.floor(bucketOf(productId) / STEAM_DAILY_HOURS) % EXTRA_SHARDS;
+  return (
+    BUCKETS +
+    hour * EXTRA_SHARDS +
+    (Math.floor(bucketOf(productId) / STEAM_DAILY_HOURS) % EXTRA_SHARDS)
+  );
 }
 
 export function steamCheckKeys(productId: string): string[] {
@@ -46,7 +60,10 @@ export function steamCheckKeys(productId: string): string[] {
     keys.push(bucketCheckKey(extraBucket(productId, (bucket + offset) % STEAM_DAILY_HOURS)));
   }
   if (STEAM_OPENING_APP_IDS.includes(productId)) keys.push(bucketCheckKey(STEAM_OPENING_BUCKET));
-  keys.push(bucketCheckKey(openingHotBucket(productId)), bucketCheckKey(openingWarmBucket(productId)));
+  keys.push(
+    bucketCheckKey(openingHotBucket(productId)),
+    bucketCheckKey(openingWarmBucket(productId)),
+  );
   return keys;
 }
 
@@ -62,15 +79,22 @@ export function openingWarmSlot(productId: string): number {
 }
 
 export function openingHotBucket(productId: string): number {
-  return OPENING_FIRST_BUCKET + bucketOf(`opening:${productId}`) % OPENING_HOT_SHARDS;
+  return OPENING_FIRST_BUCKET + (bucketOf(`opening:${productId}`) % OPENING_HOT_SHARDS);
 }
 
 export function openingWarmBucket(productId: string): number {
-  return OPENING_FIRST_BUCKET + OPENING_HOT_SHARDS + openingWarmSlot(productId) * OPENING_WARM_SHARDS
-    + bucketOf(`opening:${productId}`) % OPENING_WARM_SHARDS;
+  return (
+    OPENING_FIRST_BUCKET +
+    OPENING_HOT_SHARDS +
+    openingWarmSlot(productId) * OPENING_WARM_SHARDS +
+    (bucketOf(`opening:${productId}`) % OPENING_WARM_SHARDS)
+  );
 }
 
-export function steamPopularity(productIds: readonly string[], ranked: readonly string[]): Map<string, number> {
+export function steamPopularity(
+  productIds: readonly string[],
+  ranked: readonly string[],
+): Map<string, number> {
   const tracked = new Set(productIds);
   const order = new Set([...ranked.filter((id) => tracked.has(id)), ...productIds]);
   return new Map([...order].map((id, rank) => [id, rank + 1]));
@@ -107,11 +131,15 @@ async function watchedSteamApps(
   now: number,
 ): Promise<{ byRegion: Map<string, Map<string, number>>; rowsRead: number }> {
   const byRegion = new Map<string, Map<string, number>>();
-  const scopes = STEAM_REGIONS.filter((region) => regions.includes(region.code)).map((region) => `${region.code}:${region.currency}`);
+  const scopes = STEAM_REGIONS.filter((region) => regions.includes(region.code)).map(
+    (region) => `${region.code}:${region.currency}`,
+  );
   let result: D1Result<{ product_id: string; region: string; newest: number }>;
   try {
-    result = await db.prepare(WATCHED_SQL)
-    .bind(JSON.stringify(scopes), new Date(now).toISOString(), WATCH_RULE_SCAN).all<{ product_id: string; region: string; newest: number }>();
+    result = await db
+      .prepare(WATCHED_SQL)
+      .bind(JSON.stringify(scopes), new Date(now).toISOString(), WATCH_RULE_SCAN)
+      .all<{ product_id: string; region: string; newest: number }>();
   } catch (error) {
     console.error({ event: "price_watched_read_failed", error: String(error) });
     return { byRegion, rowsRead: 0 };
@@ -131,31 +159,44 @@ export async function dueSteamHeatMessages(
   regions: readonly string[],
   now: number,
 ): Promise<{
-  messages: PriceRefreshMessage[]; hotDue: number; warmDue: number; watchedDue: number; watchedSkipped: number;
+  messages: PriceRefreshMessage[];
+  hotDue: number;
+  warmDue: number;
+  watchedDue: number;
+  watchedSkipped: number;
   rowsRead: number;
 }> {
   const hour = Math.floor(now / HOUR_MS) % STEAM_DAILY_HOURS;
   const candidates = productIds.filter((id) => {
-    const offset = (hour - bucketOf(id) % STEAM_DAILY_HOURS + STEAM_DAILY_HOURS) % STEAM_DAILY_HOURS;
+    const offset =
+      (hour - (bucketOf(id) % STEAM_DAILY_HOURS) + STEAM_DAILY_HOURS) % STEAM_DAILY_HOURS;
     return offset > 0 && offset % HOT_HOURS === 0;
   });
-  if (candidates.length === 0) return { messages: [], hotDue: 0, warmDue: 0, watchedDue: 0, watchedSkipped: 0, rowsRead: 0 };
+  if (candidates.length === 0)
+    return { messages: [], hotDue: 0, warmDue: 0, watchedDue: 0, watchedSkipped: 0, rowsRead: 0 };
 
   const [ranked, discounted] = await db.batch<{ product_id: string }>([
-    db.prepare(
-      `SELECT CAST(appid AS TEXT) AS product_id FROM global_app
+    db
+      .prepare(
+        `SELECT CAST(appid AS TEXT) AS product_id FROM global_app
        WHERE peak_24h > 0 AND sampled_at > ?1 ORDER BY peak_24h DESC, appid LIMIT ?2`,
-    ).bind(now - RANK_FRESH_MS, WARM_PRODUCTS),
-    db.prepare(
-      `SELECT id.value AS product_id FROM json_each(?1) AS id
+      )
+      .bind(now - RANK_FRESH_MS, WARM_PRODUCTS),
+    db
+      .prepare(
+        `SELECT id.value AS product_id FROM json_each(?1) AS id
        WHERE EXISTS (
          SELECT 1 FROM price_current AS price
          WHERE price.store = 'steam' AND price.product_id = id.value AND price.status = 'priced'
            AND (price.discount_percent > 0 OR price.sale_ends_at > ?2 AND price.sale_ends_at <= ?3)
        )`,
-    ).bind(JSON.stringify(candidates), now, now + SALE_LOOKAHEAD_MS),
+      )
+      .bind(JSON.stringify(candidates), now, now + SALE_LOOKAHEAD_MS),
   ]);
-  const popularity = steamPopularity(productIds, ranked.results.map((row) => row.product_id));
+  const popularity = steamPopularity(
+    productIds,
+    ranked.results.map((row) => row.product_id),
+  );
   const sales = new Set(discounted.results.map((row) => row.product_id));
   const watched = await watchedSteamApps(db, new Set(candidates), regions, now);
   const due = new Map<string, Map<number, string[]>>(regions.map((region) => [region, new Map()]));
@@ -185,19 +226,39 @@ export async function dueSteamHeatMessages(
   let watchedSkipped = 0;
   for (const region of regions) {
     for (const id of common) add(region, id);
-    const extras = [...(watched.byRegion.get(region) ?? [])].filter(([id]) => !commonSet.has(id))
+    const extras = [...(watched.byRegion.get(region) ?? [])]
+      .filter(([id]) => !commonSet.has(id))
       .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
     for (const [id] of extras.slice(0, WATCHED_PER_HOUR)) add(region, id);
     watchedDue += Math.min(extras.length, WATCHED_PER_HOUR);
     watchedSkipped += Math.max(0, extras.length - WATCHED_PER_HOUR);
   }
-  const bucketIds = [...new Set(regions.flatMap((region) => [...(due.get(region)?.keys() ?? [])]))].sort((a, b) => a - b);
-  const messages = bucketIds.flatMap((bucket) => regions.flatMap((region): PriceRefreshMessage[] => {
-    const ids = due.get(region)?.get(bucket);
-    return ids ? [{ kind: "price.refresh", store: "steam", region, bucket, productIds: ids, scheduledAt: now }] : [];
-  }));
+  const bucketIds = [
+    ...new Set(regions.flatMap((region) => [...(due.get(region)?.keys() ?? [])])),
+  ].sort((a, b) => a - b);
+  const messages = bucketIds.flatMap((bucket) =>
+    regions.flatMap((region): PriceRefreshMessage[] => {
+      const ids = due.get(region)?.get(bucket);
+      return ids
+        ? [
+            {
+              kind: "price.refresh",
+              store: "steam",
+              region,
+              bucket,
+              productIds: ids,
+              scheduledAt: now,
+            },
+          ]
+        : [];
+    }),
+  );
   return {
-    messages, hotDue, warmDue, watchedDue, watchedSkipped,
+    messages,
+    hotDue,
+    warmDue,
+    watchedDue,
+    watchedSkipped,
     rowsRead: (ranked.meta.rows_read ?? 0) + (discounted.meta.rows_read ?? 0) + watched.rowsRead,
   };
 }

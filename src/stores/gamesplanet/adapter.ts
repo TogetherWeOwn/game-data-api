@@ -2,15 +2,23 @@ import type { CanaryResult, ListingAdapter, PlanEntry } from "../../prices/types
 import { HOUR_MS, MIN_PARSE_RATE } from "../shared";
 import { classifyGamesplanet, parseGamesplanetFeed } from "./parse";
 import {
-  GAMESPLANET_PRODUCT_ID, GAMESPLANET_REGIONS, GAMESPLANET_SHARDS, gamesplanetFeedEntry, gamesplanetProductUrl, gamesplanetRegion,
-  gamesplanetShardEntry, gamesplanetShardOfEntry,
+  GAMESPLANET_PRODUCT_ID,
+  GAMESPLANET_REGIONS,
+  GAMESPLANET_SHARDS,
+  gamesplanetFeedEntry,
+  gamesplanetProductUrl,
+  gamesplanetRegion,
+  gamesplanetShardEntry,
+  gamesplanetShardOfEntry,
 } from "./plan";
 
 const MIN_PRICED = 5_000;
 const MIN_SHARED = 0.9;
 const MAX_FEED_BYTES = 32 * 1024 * 1024;
 
-export async function gamesplanetCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
+export async function gamesplanetCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+): Promise<CanaryResult> {
   const failures: string[] = [];
   let usIds: string[] = [];
   let productsChecked = 0;
@@ -19,7 +27,8 @@ export async function gamesplanetCanary(read: (entry: PlanEntry) => Promise<stri
     const entries = parsed.offers.length + parsed.rejected.length;
     const priced = parsed.offers.filter((offer) => offer.status === "priced").length;
     productsChecked += entries;
-    if (parsed.offers.length < MIN_PARSE_RATE * entries) failures.push(`${region.code}: ${parsed.rejected.length} of ${entries} rejected`);
+    if (parsed.offers.length < MIN_PARSE_RATE * entries)
+      failures.push(`${region.code}: ${parsed.rejected.length} of ${entries} rejected`);
     if (priced < MIN_PRICED) failures.push(`${region.code}: only ${priced} priced products`);
     const ids = new Set(parsed.offers.map((offer) => offer.productId));
     if (region.code === "us") {
@@ -47,7 +56,8 @@ export const gamesplanetAdapter: ListingAdapter = {
   classify: classifyGamesplanet,
   productIdPattern: GAMESPLANET_PRODUCT_ID,
   productUrl: gamesplanetProductUrl,
-  listingPlan: (region) => Array.from({ length: GAMESPLANET_SHARDS }, (_, shard) => gamesplanetShardEntry(region, shard)),
+  listingPlan: (region) =>
+    Array.from({ length: GAMESPLANET_SHARDS }, (_, shard) => gamesplanetShardEntry(region, shard)),
   parseListing(body, region, entry) {
     const shard = gamesplanetShardOfEntry(entry);
     if (shard === null) throw new Error(`gamesplanet entry ${entry.key} names no shard`);

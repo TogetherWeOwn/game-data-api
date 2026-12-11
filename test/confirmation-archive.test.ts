@@ -45,27 +45,47 @@ async function replay(warm: boolean, clock: { mockReturnValue: (at: number) => u
     const fetchedAt = midnight + hour * HOUR_MS;
     clock.mockReturnValue(fetchedAt);
     if (hour === 11) ({ bucket } = trackBucket(prefix, calls));
-    for (const [store, region] of [["steam", "us"], ["steam", "gb"], ["epic", "us"]]) {
+    for (const [store, region] of [
+      ["steam", "us"],
+      ["steam", "gb"],
+      ["epic", "us"],
+    ]) {
       if (!warm) ({ bucket } = trackBucket(prefix, calls));
       const sourceRef = `raw/${store}/${region}/bucket-42/${hour}.json`;
-      const productIds = store === "epic" && hour >= 8 && hour < 16
-        ? ["620"] : hour % 2 === 0 ? observation.productIds : ["730", "620", "620"];
-      await archiveConfirmation(bucket, {
-        ...observation, store, region, fetchedAt, productIds, sourceRef, notModifiedReads: hour % 2,
-      }, async () => {
-        await bucket.put(sourceRef, JSON.stringify({ hour, store, region, productIds }));
-      });
+      const productIds =
+        store === "epic" && hour >= 8 && hour < 16
+          ? ["620"]
+          : hour % 2 === 0
+            ? observation.productIds
+            : ["730", "620", "620"];
+      await archiveConfirmation(
+        bucket,
+        {
+          ...observation,
+          store,
+          region,
+          fetchedAt,
+          productIds,
+          sourceRef,
+          notModifiedReads: hour % 2,
+        },
+        async () => {
+          await bucket.put(sourceRef, JSON.stringify({ hour, store, region, productIds }));
+        },
+      );
     }
   }
 
   const { objects } = await env.DATA.list({ prefix: `${prefix}history/` });
-  const evidence = await Promise.all(objects.map(async ({ key }) => {
-    const object = (await env.DATA.get(key))!;
-    const body = await object.text();
-    const { sourceRef } = JSON.parse(body) as { sourceRef: string };
-    const raw = await (await env.DATA.get(prefix + sourceRef))!.text();
-    return { key: key.slice(prefix.length), body, raw, httpMetadata: object.httpMetadata };
-  }));
+  const evidence = await Promise.all(
+    objects.map(async ({ key }) => {
+      const object = (await env.DATA.get(key))!;
+      const body = await object.text();
+      const { sourceRef } = JSON.parse(body) as { sourceRef: string };
+      const raw = await (await env.DATA.get(prefix + sourceRef))!.text();
+      return { key: key.slice(prefix.length), body, raw, httpMetadata: object.httpMetadata };
+    }),
+  );
   return { calls, evidence };
 }
 
@@ -78,8 +98,13 @@ it("reduces confirmation HEADs across a UTC day with identical archive and sourc
     expect(candidate.calls).toEqual({ heads: 24, puts: 14, gets: 0, lists: 0 });
     expect(candidate.evidence).toHaveLength(7);
     expect(candidate.evidence).toEqual(baseline.evidence);
-    const first = candidate.evidence.find(({ key }) => key.startsWith("history/steam/2026/12/17/confirmations/us/"));
-    expect(JSON.parse(first!.body)).toEqual({ ...observation, sourceRef: "raw/steam/us/bucket-42/0.json" });
+    const first = candidate.evidence.find(({ key }) =>
+      key.startsWith("history/steam/2026/12/17/confirmations/us/"),
+    );
+    expect(JSON.parse(first!.body)).toEqual({
+      ...observation,
+      sourceRef: "raw/steam/us/bucket-42/0.json",
+    });
   } finally {
     clock.mockRestore();
   }
@@ -87,7 +112,9 @@ it("reduces confirmation HEADs across a UTC day with identical archive and sourc
 
 it("retries failed probes, source writes and confirmation writes before reusing proof", async () => {
   const { bucket, head, put } = trackBucket("retry/");
-  const ensureSource = vi.fn(async () => { await env.DATA.put(`retry/${observation.sourceRef}`, "source"); });
+  const ensureSource = vi.fn(async () => {
+    await env.DATA.put(`retry/${observation.sourceRef}`, "source");
+  });
   const archive = () => archiveConfirmation(bucket, observation, ensureSource);
 
   head.mockRejectedValueOnce(new Error("head unavailable"));

@@ -4,7 +4,12 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { version } from "../package.json";
 import worker from "../src/index";
 import { ADAPTERS, DAY_MS, HOUR_MS, utcDay } from "../src/prices/engine";
-import { cachedPriceHealth, priceHealth, PRICE_HEALTH_TTL_MS, snapshotPriceFreshness } from "../src/prices/overview";
+import {
+  cachedPriceHealth,
+  priceHealth,
+  PRICE_HEALTH_TTL_MS,
+  snapshotPriceFreshness,
+} from "../src/prices/overview";
 import { readCurrentPrices } from "../src/prices/read";
 import { addRefreshDay, applyOffers } from "../src/prices/refresh";
 import { steamAdapter } from "../src/prices/steam";
@@ -69,12 +74,15 @@ describe("GET /v1/health", () => {
   it("reports per-store price freshness, canary gate and back-off without prices or failure text", async () => {
     const t = Date.UTC(2026, 11, 3, 6);
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('steam', 'us', 'bucket:1', ?1, ?1), ('steam', 'gb', 'bucket:1', ?2, ?3)")
-        .bind(t, t + 60_000, t - 60_000),
-      env.DB.prepare("INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at) VALUES ('steam', NULL, ?1, ?2, 'secret detail', 6, 5, ?2)")
-        .bind(t, t - 6 * 3_600_000),
-      env.DB.prepare("INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, updated_at) VALUES ('steam', 'blocked', 1, ?1, ?2)")
-        .bind(Date.now() + 900_000, t),
+      env.DB.prepare(
+        "INSERT INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('steam', 'us', 'bucket:1', ?1, ?1), ('steam', 'gb', 'bucket:1', ?2, ?3)",
+      ).bind(t, t + 60_000, t - 60_000),
+      env.DB.prepare(
+        "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, enabled_at) VALUES ('steam', NULL, ?1, ?2, 'secret detail', 6, 5, ?2)",
+      ).bind(t, t - 6 * 3_600_000),
+      env.DB.prepare(
+        "INSERT INTO store_health (store, state, consecutive_blocks, blocked_until, updated_at) VALUES ('steam', 'blocked', 1, ?1, ?2)",
+      ).bind(Date.now() + 900_000, t),
     ]);
     try {
       const body = { prices: await priceHealth(env, t + 60_000) };
@@ -119,7 +127,9 @@ describe("GET /v1/health", () => {
     const closes = Date.parse("2027-01-04T18:00:00Z");
     await env.DB.prepare(
       "INSERT INTO store_canary (store, last_run_at, last_pass_at, streak_started_at, enabled_at) VALUES ('steam', ?1, ?1, ?1, ?1), ('gog', ?1, ?1, ?1, ?1)",
-    ).bind(opens - 6 * HOUR_MS).run();
+    )
+      .bind(opens - 6 * HOUR_MS)
+      .run();
     try {
       const before = await priceHealth(env, opens - 1);
       expect(before.steam.canary).toMatchObject({
@@ -147,15 +157,34 @@ describe("GET /v1/health", () => {
     const now = Date.UTC(2026, 11, 4, 12);
     await env.DB.prepare(
       "INSERT INTO store_canary (store, last_run_at, last_pass_at, enabled_at) VALUES ('steam', ?1, ?1, ?2)",
-    ).bind(now - HOUR_MS, now - 2 * DAY_MS).run();
-    const offer = { productId: "620", status: "priced", currency: "USD", initialMinor: 999, finalMinor: 999, discountPercent: 0 } as const;
-    const observe = (fetchedAt: number, offers = [offer], checkKey = "bucket:1") => applyOffers(env, steamAdapter, {
-      region: "us", checkKey, offers, unconfirmedIds: [], rawResponses: [], bodyHash: "same-body", fetchedAt,
-    });
+    )
+      .bind(now - HOUR_MS, now - 2 * DAY_MS)
+      .run();
+    const offer = {
+      productId: "620",
+      status: "priced",
+      currency: "USD",
+      initialMinor: 999,
+      finalMinor: 999,
+      discountPercent: 0,
+    } as const;
+    const observe = (fetchedAt: number, offers = [offer], checkKey = "bucket:1") =>
+      applyOffers(env, steamAdapter, {
+        region: "us",
+        checkKey,
+        offers,
+        unconfirmedIds: [],
+        rawResponses: [],
+        bodyHash: "same-body",
+        fetchedAt,
+      });
     await observe(now - DAY_MS);
     await observe(now - HOUR_MS, [], "bucket:2");
     const expired = await priceHealth(env, now);
-    expect(expired.steam).toMatchObject({ price_freshness: "stale", last_success_at: new Date(now - HOUR_MS).toISOString() });
+    expect(expired.steam).toMatchObject({
+      price_freshness: "stale",
+      last_success_at: new Date(now - HOUR_MS).toISOString(),
+    });
     const unchanged = await observe(now - HOUR_MS);
     expect(unchanged.changes).toBe(0);
     await snapshotPriceFreshness(env, now);
@@ -164,44 +193,95 @@ describe("GET /v1/health", () => {
       env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'"),
     ]);
     const lastSuccess = new Date(now - HOUR_MS).toISOString();
-    expect((await cachedPriceHealth(env, now)).steam).toMatchObject({ price_freshness: "fresh", last_success_at: lastSuccess });
-    expect((await cachedPriceHealth(env, now + 2 * HOUR_MS)).steam).toMatchObject({ price_freshness: "unknown", last_success_at: lastSuccess });
+    expect((await cachedPriceHealth(env, now)).steam).toMatchObject({
+      price_freshness: "fresh",
+      last_success_at: lastSuccess,
+    });
+    expect((await cachedPriceHealth(env, now + 2 * HOUR_MS)).steam).toMatchObject({
+      price_freshness: "unknown",
+      last_success_at: lastSuccess,
+    });
   });
 
   it("counts a signal listing's confirmed prices and expires them at the 24-hour boundary", async () => {
     const now = Date.UTC(2026, 11, 5, 12);
     const checkedAt = now - HOUR_MS;
     const detailAt = now - 2 * DAY_MS;
-    const offer = { productId: "mad-metal", status: "priced", currency: "EUR", initialMinor: 999, finalMinor: 999, discountPercent: 0 } as const;
-    const check = (fetchedAt: number, confirmedIds: string[]) => applyOffers(env, discoverAdapter, {
-      region: "de", checkKey: "discover:de:page:0", fetchedAt, confirmedIds,
-      offers: [], unconfirmedIds: [], rawResponses: [], bodyHash: "listing",
-    });
-    const store = async (at: number) => (await operatorStoreStatus(env, at)).stores.find((row) => row.store === "discover");
+    const offer = {
+      productId: "mad-metal",
+      status: "priced",
+      currency: "EUR",
+      initialMinor: 999,
+      finalMinor: 999,
+      discountPercent: 0,
+    } as const;
+    const check = (fetchedAt: number, confirmedIds: string[]) =>
+      applyOffers(env, discoverAdapter, {
+        region: "de",
+        checkKey: "discover:de:page:0",
+        fetchedAt,
+        confirmedIds,
+        offers: [],
+        unconfirmedIds: [],
+        rawResponses: [],
+        bodyHash: "listing",
+      });
+    const store = async (at: number) =>
+      (await operatorStoreStatus(env, at)).stores.find((row) => row.store === "discover");
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO store_canary (store, last_run_at, last_pass_at, enabled_at) VALUES ('discover', ?1, ?1, ?1)").bind(detailAt),
+      env.DB.prepare(
+        "INSERT INTO store_canary (store, last_run_at, last_pass_at, enabled_at) VALUES ('discover', ?1, ?1, ?1)",
+      ).bind(detailAt),
       env.DB.prepare(`INSERT INTO listing_signal (store, region, product_id, signal_key, signal_since, read_at)
-                      VALUES ('discover', 'de', ?1, 'signal', ?2, ?2)`).bind(offer.productId, detailAt),
+                      VALUES ('discover', 'de', ?1, 'signal', ?2, ?2)`).bind(
+        offer.productId,
+        detailAt,
+      ),
     ]);
     try {
       await applyOffers(env, discoverAdapter, {
-        region: "de", checkKey: "discover:de:product:mad-metal", recordCheck: false, fetchedAt: detailAt,
-        offers: [offer], unconfirmedIds: [], rawResponses: [], bodyHash: "detail",
+        region: "de",
+        checkKey: "discover:de:product:mad-metal",
+        recordCheck: false,
+        fetchedAt: detailAt,
+        offers: [offer],
+        unconfirmedIds: [],
+        rawResponses: [],
+        bodyHash: "detail",
       });
       await check(checkedAt - 1, []);
       expect(await store(now)).toMatchObject({ price_freshness: "stale" });
 
       await check(checkedAt, [offer.productId]);
-      const prices = await readCurrentPrices(env, discoverAdapter, [offer.productId], ["de"], now, false, undefined, false);
-      expect(prices.get(offer.productId)?.[0]).toMatchObject({ status: "priced", checkedAt: new Date(checkedAt).toISOString() });
+      const prices = await readCurrentPrices(
+        env,
+        discoverAdapter,
+        [offer.productId],
+        ["de"],
+        now,
+        false,
+        undefined,
+        false,
+      );
+      expect(prices.get(offer.productId)?.[0]).toMatchObject({
+        status: "priced",
+        checkedAt: new Date(checkedAt).toISOString(),
+      });
       expect(await store(checkedAt + DAY_MS - 1)).toMatchObject({ price_freshness: "fresh" });
       await snapshotPriceFreshness(env, checkedAt + DAY_MS - 1);
-      expect((await cachedPriceHealth(env, checkedAt + DAY_MS - 1)).discover.price_freshness).toBe("fresh");
+      expect((await cachedPriceHealth(env, checkedAt + DAY_MS - 1)).discover.price_freshness).toBe(
+        "fresh",
+      );
       expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "stale" });
       await snapshotPriceFreshness(env, checkedAt + DAY_MS);
-      expect((await cachedPriceHealth(env, checkedAt + DAY_MS - 1 + PRICE_HEALTH_TTL_MS)).discover.price_freshness).toBe("stale");
+      expect(
+        (await cachedPriceHealth(env, checkedAt + DAY_MS - 1 + PRICE_HEALTH_TTL_MS)).discover
+          .price_freshness,
+      ).toBe("stale");
 
-      await env.DB.prepare("UPDATE listing_signal SET read_at = ?1 WHERE store = 'discover'").bind(checkedAt + DAY_MS).run();
+      await env.DB.prepare("UPDATE listing_signal SET read_at = ?1 WHERE store = 'discover'")
+        .bind(checkedAt + DAY_MS)
+        .run();
       expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "fresh" });
       await env.DB.prepare("DELETE FROM price_check WHERE store = 'discover'").run();
       expect(await store(checkedAt + DAY_MS)).toMatchObject({ price_freshness: "fresh" });
@@ -227,30 +307,44 @@ describe("GET /v1/health", () => {
         VALUES ('ea', 'us', 'latest', ?1, ?1, json_object('unpriced', ?1, 'boundary', ?3), 2),
                ('ea', 'us', 'older', ?2, ?2, json_object('still-priced', ?2), 1),
                ('eshop', 'gb', 'eshop:exact:gb', ?1, ?1, json_object('exact', ?1), 1),
-               ('eshop', 'gb', 'eshop:listing:gb', ?3, ?3, '{}', 0)`).bind(recent, earlier, listing),
+               ('eshop', 'gb', 'eshop:listing:gb', ?3, ?3, '{}', 0)`).bind(
+        recent,
+        earlier,
+        listing,
+      ),
       env.DB.prepare(`INSERT INTO price_current
         (store, region, product_id, status, currency, initial_minor, final_minor, discount_percent,
          state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
         VALUES ('ea', 'us', 'unpriced', 'no_price', NULL, NULL, NULL, NULL, 'none', ?1, 'store_api', 'direct', 1, 'test', ?1),
                ('ea', 'us', 'boundary', 'priced', 'USD', 500, 500, 0, 'priced', ?1, 'store_api', 'direct', 1, 'test', ?1),
                ('ea', 'us', 'still-priced', 'priced', 'USD', 500, 500, 0, 'priced', ?1, 'store_api', 'direct', 1, 'test', ?1),
-               ('eshop', 'gb', 'exact', 'priced', 'GBP', 500, 500, 0, 'priced', ?1, 'store_api', 'direct', 1, 'test', ?1)`).bind(recent),
+               ('eshop', 'gb', 'exact', 'priced', 'GBP', 500, 500, 0, 'priced', ?1, 'store_api', 'direct', 1, 'test', ?1)`).bind(
+        recent,
+      ),
     ]);
     try {
       const readSnapshot = async () => {
         await snapshotPriceFreshness(env, now);
         const object = await env.DATA.get("store-health/price-freshness.json");
-        return (await object!.json<{ stores: string[]; checks: { store: string; last_checked_at: number }[] }>());
+        return await object!.json<{
+          stores: string[];
+          checks: { store: string; last_checked_at: number }[];
+        }>();
       };
       const snapshot = await readSnapshot();
       expect(snapshot.stores).toEqual(expect.arrayContaining(["ea", "eshop"]));
       expect(snapshot.checks.find(({ store }) => store === "eshop")).toEqual({
-        store: "eshop", last_checked_at: listing, last_success_at: listing, earliest_success_at: listing,
+        store: "eshop",
+        last_checked_at: listing,
+        last_success_at: listing,
+        earliest_success_at: listing,
       });
 
       await env.DB.batch([
         env.DB.prepare("DELETE FROM price_check WHERE store = 'ea' AND check_key = 'older'"),
-        env.DB.prepare("DELETE FROM price_check WHERE store = 'eshop' AND check_key = 'eshop:listing:gb'"),
+        env.DB.prepare(
+          "DELETE FROM price_check WHERE store = 'eshop' AND check_key = 'eshop:listing:gb'",
+        ),
       ]);
       const after = await readSnapshot();
       expect(after.stores).toContain("eshop");
@@ -268,8 +362,15 @@ describe("GET /v1/health", () => {
   it("lists every adapter for operators and computes today's refresh success rate without seed work", async () => {
     const now = Date.UTC(2026, 11, 4, 12);
     const counters = {
-      storeCalls: 2, productsChecked: 0, unchangedBodies: 0, changes: 0, rejected: 0,
-      failures: 1, priceRowsWritten: 0, checkRowsWritten: 0, bookkeepingBatches: 4,
+      storeCalls: 2,
+      productsChecked: 0,
+      unchangedBodies: 0,
+      changes: 0,
+      rejected: 0,
+      failures: 1,
+      priceRowsWritten: 0,
+      checkRowsWritten: 0,
+      bookkeepingBatches: 4,
     };
     await addRefreshDay(env.DB, utcDay(now), "steam", "us", counters);
     await addRefreshDay(env.DB, utcDay(now), "steam", "seed", { ...counters, failures: 4 });
@@ -277,12 +378,19 @@ describe("GET /v1/health", () => {
     const status = await operatorStoreStatus(env, now);
     expect(status.stores.map(({ store }) => store).sort()).toEqual(Object.keys(ADAPTERS).sort());
     expect(status.stores.find(({ store }) => store === "steam")).toMatchObject({
-      current_route: "direct", home_line_reads_today: 0, refresh_attempts_today: 4, refresh_success_rate_today: 0.75,
+      current_route: "direct",
+      home_line_reads_today: 0,
+      refresh_attempts_today: 4,
+      refresh_success_rate_today: 0.75,
     });
     expect(status.stores.find(({ store }) => store === "epic")).toMatchObject({
-      current_route: "home_line", last_canary_pass_at: null, refresh_success_rate_today: null,
+      current_route: "home_line",
+      last_canary_pass_at: null,
+      refresh_success_rate_today: null,
     });
-    expect(status.stores.find(({ store }) => store === "fireflower")).toMatchObject({ current_route: "direct" });
+    expect(status.stores.find(({ store }) => store === "fireflower")).toMatchObject({
+      current_route: "direct",
+    });
   });
 
   it("reads the price summary at most once per isolate per TTL", async () => {
@@ -316,7 +424,10 @@ describe("GET /v1/health", () => {
       },
     } as unknown as D1Database;
     const t = 2_000_000_000_000;
-    const [failed, ok] = await Promise.allSettled([cachedPriceHealth({ DB: db, DATA: env.DATA }, t), cachedPriceHealth({ DB: db, DATA: env.DATA }, t)]);
+    const [failed, ok] = await Promise.allSettled([
+      cachedPriceHealth({ DB: db, DATA: env.DATA }, t),
+      cachedPriceHealth({ DB: db, DATA: env.DATA }, t),
+    ]);
     expect(failed.status).toBe("rejected");
     expect(ok.status).toBe("fulfilled");
     await expect(cachedPriceHealth({ DB: db, DATA: env.DATA }, t + 1)).resolves.toBeDefined();
@@ -324,14 +435,20 @@ describe("GET /v1/health", () => {
   });
 
   it("returns a reference ID and 503 when the database query fails", async () => {
-    const response = await worker.fetch(new Request(healthUrl), { ...env, DB: env.UNMIGRATED_DB }, createExecutionContext());
+    const response = await worker.fetch(
+      new Request(healthUrl),
+      { ...env, DB: env.UNMIGRATED_DB },
+      createExecutionContext(),
+    );
 
     expect(response.status).toBe(503);
     const referenceId = response.headers.get("X-Request-Id");
     expect(referenceId).toMatch(/^[a-f0-9-]{36}$/);
     expect(await response.json()).toEqual({
       error: {
-        code: "database_unavailable", message: "Database health check failed", referenceId,
+        code: "database_unavailable",
+        message: "Database health check failed",
+        referenceId,
         help: "https://game-data-api.test/docs#error-database_unavailable",
       },
     });
@@ -346,7 +463,9 @@ it("returns JSON and a reference ID for unknown routes", async () => {
   expect(referenceId).toMatch(/^[a-f0-9-]{36}$/);
   expect(await response.json()).toEqual({
     error: {
-      code: "not_found", message: "Route not found", referenceId,
+      code: "not_found",
+      message: "Route not found",
+      referenceId,
       help: "https://game-data-api.test/docs#error-not_found",
     },
   });

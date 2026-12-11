@@ -73,7 +73,8 @@ async function createAlert(c: RouteContext): Promise<Response> {
   const at = new Date(now).toISOString();
   const body = await readJsonObject(c.request);
   const endpoint = alertEndpoint(body.endpoint);
-  if (!endpoint || endpoint.hostname === c.url.hostname) invalid("endpoint must be a public HTTPS URL without credentials, a query, or a fragment");
+  if (!endpoint || endpoint.hostname === c.url.hostname)
+    invalid("endpoint must be a public HTTPS URL without credentials, a query, or a fragment");
   const gameId = body.gameId === undefined ? "" : field(body, "gameId", /^[0-9a-f-]{36}$/);
   if (gameId && !isGameId(gameId)) invalid("gameId must be a game UUID from the Game Data API");
   const store = body.store === undefined ? "" : field(body, "store", /^[a-z0-9]{1,40}$/);
@@ -81,38 +82,71 @@ async function createAlert(c: RouteContext): Promise<Response> {
   const region = field(body, "region", /^[a-z]{2}$/);
   if (!ALL_REGIONS.has(region)) invalid("region must be a supported lowercase region code");
   const currency = field(body, "currency", /^[A-Z]{3}$/);
-  if (currencyExponent(currency) === null) invalid("currency must be a supported ISO 4217 currency code");
+  if (currencyExponent(currency) === null)
+    invalid("currency must be a supported ISO 4217 currency code");
   if (store) {
     const adapter = adapterFor(store);
-    if (!adapter?.apiSellable || !adapter.regions.some((candidate) => candidate.code === region && candidate.currency === currency)) {
+    if (
+      !adapter?.apiSellable ||
+      !adapter.regions.some(
+        (candidate) => candidate.code === region && candidate.currency === currency,
+      )
+    ) {
       invalid("This store does not publish API prices for that region and currency");
     }
   }
   const dropPercent = integer(body.dropPercent, 1, 100, "dropPercent");
   const targetMinor = integer(body.targetMinor, 0, Number.MAX_SAFE_INTEGER, "targetMinor");
-  if ((dropPercent === null) === (targetMinor === null)) invalid("Supply exactly one of dropPercent or targetMinor");
+  if ((dropPercent === null) === (targetMinor === null))
+    invalid("Supply exactly one of dropPercent or targetMinor");
   const id = crypto.randomUUID();
   const signingSecret = newAlertSecret();
   const challenge = newAlertSecret();
   const limit = alertLimitSql("subscriptions");
-  const created = await db.prepare(`INSERT INTO price_alerts
+  const created = await db
+    .prepare(`INSERT INTO price_alerts
       (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, target_minor, created_at)
     SELECT ?1, k.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
     FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = ?12 AND ${currentAlertKey("?13")}
       AND (?5 = '' OR EXISTS (SELECT 1 FROM games WHERE id = ?5))
       AND (SELECT COUNT(*) FROM price_alerts WHERE key_id = k.id) < (${limit})
     RETURNING id, endpoint, game_id, store, region, currency, drop_percent, target_minor, created_at, verified_at`)
-    .bind(id, endpoint.href, signingSecret, challenge, gameId, store, region, currency, dropPercent, targetMinor, now, keyId, at)
+    .bind(
+      id,
+      endpoint.href,
+      signingSecret,
+      challenge,
+      gameId,
+      store,
+      region,
+      currency,
+      dropPercent,
+      targetMinor,
+      now,
+      keyId,
+      at,
+    )
     .first<AlertRow>();
   if (!created) {
-    const allowed = await db.prepare(`SELECT (${limit}) AS cap
+    const allowed = await db
+      .prepare(`SELECT (${limit}) AS cap
       FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = ?1 AND ${currentAlertKey("?2")}`)
-      .bind(keyId, at).first<number>("cap");
-    if (!allowed) throw new HttpError(403, "entitlement_required", "Price alerts are available on Starter, Pro and Business");
-    if (gameId && !await db.prepare("SELECT 1 FROM games WHERE id = ?").bind(gameId).first()) {
+      .bind(keyId, at)
+      .first<number>("cap");
+    if (!allowed)
+      throw new HttpError(
+        403,
+        "entitlement_required",
+        "Price alerts are available on Starter, Pro and Business",
+      );
+    if (gameId && !(await db.prepare("SELECT 1 FROM games WHERE id = ?").bind(gameId).first())) {
       throw new HttpError(404, "game_not_found", "No game with that ID");
     }
-    throw new HttpError(409, "price_alert_limit", `This key can register up to ${allowed} price alerts`);
+    throw new HttpError(
+      409,
+      "price_alert_limit",
+      `This key can register up to ${allowed} price alerts`,
+    );
   }
   return json({ data: alertView(created), signingSecret, challenge }, 201);
 }
@@ -120,7 +154,8 @@ async function createAlert(c: RouteContext): Promise<Response> {
 async function listAlerts({ env, principal }: RouteContext): Promise<Response> {
   const { results } = await env.DB.prepare(`SELECT id, endpoint, game_id, store, region, currency,
     drop_percent, target_minor, created_at, verified_at FROM price_alerts WHERE key_id = ? ORDER BY created_at, id`)
-    .bind(principal.keyId).all<AlertRow>();
+    .bind(principal.keyId)
+    .all<AlertRow>();
   return json({ data: results.map(alertView), limits: PRICE_ALERT_LIMITS[principal.plan] });
 }
 
@@ -128,31 +163,43 @@ async function verifyAlert({ env, principal, params }: RouteContext): Promise<Re
   const id = alertId(params.id);
   const db = env.DB;
   const keyId = principal.keyId;
-  const row = await db.prepare(`SELECT alert.id, endpoint, game_id, store, region, currency,
+  const row = await db
+    .prepare(`SELECT alert.id, endpoint, game_id, store, region, currency,
     drop_percent, target_minor, alert.created_at, verified_at, challenge FROM price_alerts alert
     JOIN api_keys k ON k.id = alert.key_id JOIN accounts a ON a.id = k.account_id
     WHERE alert.id = ?1 AND k.id = ?2 AND ${currentAlertKey("?3")} AND (${alertLimitSql("subscriptions")}) > 0`)
-    .bind(id, keyId, new Date().toISOString()).first<AlertRow & { challenge: string }>();
+    .bind(id, keyId, new Date().toISOString())
+    .first<AlertRow & { challenge: string }>();
   if (!row) throw alertNotFound();
   if (row.verified_at !== null) return json({ data: alertView(row) });
   const endpoint = alertEndpoint(row.endpoint);
-  if (!endpoint || !await verifyWebhookEndpoint(endpoint, "gda-price-alerts", id, row.challenge)) {
-    throw new HttpError(422, "price_alert_verification_failed", "The endpoint did not return the expected webhook challenge");
+  if (
+    !endpoint ||
+    !(await verifyWebhookEndpoint(endpoint, "gda-price-alerts", id, row.challenge))
+  ) {
+    throw new HttpError(
+      422,
+      "price_alert_verification_failed",
+      "The endpoint did not return the expected webhook challenge",
+    );
   }
   const now = Date.now();
-  const verified = await db.prepare(`UPDATE price_alerts SET verified_at = COALESCE(verified_at, ?1)
+  const verified = await db
+    .prepare(`UPDATE price_alerts SET verified_at = COALESCE(verified_at, ?1)
     WHERE id = ?2 AND key_id = ?3 AND EXISTS (
       SELECT 1 FROM api_keys k JOIN accounts a ON a.id = k.account_id
       WHERE k.id = ?3 AND ${currentAlertKey("?4")} AND (${alertLimitSql("subscriptions")}) > 0
     ) RETURNING id, endpoint, game_id, store, region, currency, drop_percent, target_minor, created_at, verified_at`)
-    .bind(now, id, keyId, new Date(now).toISOString()).first<AlertRow>();
+    .bind(now, id, keyId, new Date(now).toISOString())
+    .first<AlertRow>();
   if (!verified) throw alertNotFound();
   return json({ data: alertView(verified) });
 }
 
 async function deleteAlert({ env, params, principal }: RouteContext): Promise<Response> {
   const deleted = await env.DB.prepare("DELETE FROM price_alerts WHERE id = ? AND key_id = ?")
-    .bind(alertId(params.id), principal.keyId).run();
+    .bind(alertId(params.id), principal.keyId)
+    .run();
   if (deleted.meta.changes === 0) throw alertNotFound();
   return json({ id: params.id, deleted: true });
 }
@@ -176,16 +223,24 @@ async function deliveries({ env, principal, url }: RouteContext): Promise<Respon
   if (cursor !== null && (!/^[1-9][0-9]*$/.test(cursor) || !Number.isSafeInteger(before))) {
     invalid("cursor must be a positive delivery cursor");
   }
-  const { results } = await env.DB.prepare(`SELECT sequence, id, alert_id AS alertId, payload, state, attempts,
+  const { results } =
+    await env.DB.prepare(`SELECT sequence, id, alert_id AS alertId, payload, state, attempts,
     last_attempt_at AS lastAttemptAt, last_http_status AS lastHttpStatus, last_error AS lastError, finished_at AS finishedAt
     FROM price_alert_deliveries WHERE key_id = ? AND sequence < ? AND observed_at >= ? ORDER BY sequence DESC LIMIT ?`)
-    .bind(principal.keyId, before, Date.now() - 30 * DAY_MS, PAGE_SIZE + 1).all<DeliveryLogRow>();
+      .bind(principal.keyId, before, Date.now() - 30 * DAY_MS, PAGE_SIZE + 1)
+      .all<DeliveryLogRow>();
   const page = results.slice(0, PAGE_SIZE);
   return json({
     data: page.map((row) => ({
-      id: row.id, alertId: row.alertId, event: JSON.parse(row.payload) as unknown, state: row.state,
-      attempts: row.attempts, lastAttemptAt: row.lastAttemptAt, lastHttpStatus: row.lastHttpStatus,
-      lastError: row.lastError, finishedAt: row.finishedAt,
+      id: row.id,
+      alertId: row.alertId,
+      event: JSON.parse(row.payload) as unknown,
+      state: row.state,
+      attempts: row.attempts,
+      lastAttemptAt: row.lastAttemptAt,
+      lastHttpStatus: row.lastHttpStatus,
+      lastError: row.lastError,
+      finishedAt: row.finishedAt,
     })),
     nextCursor: results.length > PAGE_SIZE ? String(page[PAGE_SIZE - 1].sequence) : null,
   });

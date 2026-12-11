@@ -14,7 +14,8 @@ const t0 = Date.parse("2026-12-04T00:07:00Z");
 const productIds = Array.from({ length: 12_000 }, (_, index) => String(2_000_000 + index));
 const manifest = { store: "steam", generatedAt: t0, firstGeneratedAt: t0, productIds, sources: [] };
 const warm = (n: number) => productIds[HOT_PRODUCTS + n];
-const hours = (id: string, interval: number) => Array.from({ length: 24 / interval }, (_, i) => bucketOf(id) % interval + i * interval);
+const hours = (id: string, interval: number) =>
+  Array.from({ length: 24 / interval }, (_, i) => (bucketOf(id) % interval) + i * interval);
 
 async function schedule(regions: string[], offset = 0): Promise<Map<string, number[]>> {
   const scheduled = new Map<string, number[]>();
@@ -40,8 +41,9 @@ async function account(plan: string) {
 
 it("checks apps with a current verified rule every four hours in the rule's region only", async () => {
   const { keyId } = await account("pro");
-  const [watched, , merged, anyStore, unverified, deleted, epic, wildcard, unmapped, canonical] =
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(warm);
+  const [watched, , merged, anyStore, unverified, deleted, epic, wildcard, unmapped, canonical] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+  ].map(warm);
   await seedWatched(keyId, [
     { appId: watched, createdAt: t0 },
     { appId: productIds[3], createdAt: t0 },
@@ -51,19 +53,33 @@ it("checks apps with a current verified rule every four hours in the rule's regi
     { appId: epic, createdAt: t0, store: "epic" },
   ]);
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES ('canon', 'canon', 'Canon', 'canon', 'igdb')"),
-    env.DB.prepare("INSERT INTO games (id, slug, display_name, search_name, display_source, merged_into) VALUES ('old', 'old', 'Old', 'old', 'steam', 'canon')"),
-    env.DB.prepare("INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?1, 'old')").bind(merged),
+    env.DB.prepare(
+      "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES ('canon', 'canon', 'Canon', 'canon', 'igdb')",
+    ),
+    env.DB.prepare(
+      "INSERT INTO games (id, slug, display_name, search_name, display_source, merged_into) VALUES ('old', 'old', 'Old', 'old', 'steam', 'canon')",
+    ),
+    env.DB.prepare(
+      "INSERT INTO game_external_ids (provider, external_id, game_id) VALUES ('steam', ?1, 'old')",
+    ).bind(merged),
     env.DB.prepare(`INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
-        drop_percent, created_at, verified_at) VALUES ('merged-rule', ?1, 'https://example.com/h', 's', 'c', 'canon', 'steam', 'us', 'USD', 30, ?2, ?2)`)
-      .bind(keyId, t0),
+        drop_percent, created_at, verified_at) VALUES ('merged-rule', ?1, 'https://example.com/h', 's', 'c', 'canon', 'steam', 'us', 'USD', 30, ?2, ?2)`).bind(
+      keyId,
+      t0,
+    ),
     env.DB.prepare(`INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
-        drop_percent, created_at, verified_at) VALUES ('store-wide', ?1, 'https://example.com/h', 's', 'c', '', 'steam', 'us', 'USD', 30, ?2, ?2)`)
-      .bind(keyId, t0),
-    env.DB.prepare("INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES ('no-steam', 'no-steam', 'N', 'n', 'igdb')"),
+        drop_percent, created_at, verified_at) VALUES ('store-wide', ?1, 'https://example.com/h', 's', 'c', '', 'steam', 'us', 'USD', 30, ?2, ?2)`).bind(
+      keyId,
+      t0,
+    ),
+    env.DB.prepare(
+      "INSERT INTO games (id, slug, display_name, search_name, display_source) VALUES ('no-steam', 'no-steam', 'N', 'n', 'igdb')",
+    ),
     env.DB.prepare(`INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
-        drop_percent, created_at, verified_at) VALUES ('unmapped-rule', ?1, 'https://example.com/h', 's', 'c', 'no-steam', 'steam', 'us', 'USD', 30, ?2, ?2)`)
-      .bind(keyId, t0),
+        drop_percent, created_at, verified_at) VALUES ('unmapped-rule', ?1, 'https://example.com/h', 's', 'c', 'no-steam', 'steam', 'us', 'USD', 30, ?2, ?2)`).bind(
+      keyId,
+      t0,
+    ),
     env.DB.prepare("DELETE FROM price_alerts WHERE id LIKE ?1").bind(`alert-${deleted}-%`),
   ]);
   const base = await schedule(["us", "gb"]);
@@ -85,13 +101,17 @@ it("checks apps with a current verified rule every four hours in the rule's regi
   await seedWatched(free.keyId, [{ appId: b, createdAt: t0 }]);
   await seedWatched(revoked.keyId, [{ appId: c, createdAt: t0 }]);
   await env.DB.batch([
-    env.DB.prepare("UPDATE api_keys SET expires_at = '2026-12-01T00:00:00.000Z' WHERE id = ?1").bind(lapsed.keyId),
+    env.DB.prepare(
+      "UPDATE api_keys SET expires_at = '2026-12-01T00:00:00.000Z' WHERE id = ?1",
+    ).bind(lapsed.keyId),
     env.DB.prepare("UPDATE api_keys SET status = 'revoked' WHERE id = ?1").bind(revoked.keyId),
   ]);
   const gated = await schedule(["us"]);
   for (const id of [a, b, c]) expect(gated.get(`us:${id}`), id).toEqual(hours(id, 12));
 
-  await env.DB.prepare("DELETE FROM price_alerts WHERE id LIKE ?1").bind(`alert-${watched}-%`).run();
+  await env.DB.prepare("DELETE FROM price_alerts WHERE id LIKE ?1")
+    .bind(`alert-${watched}-%`)
+    .run();
   expect((await schedule(["us"])).get(`us:${watched}`)).toEqual(hours(watched, 12));
 });
 
@@ -104,14 +124,25 @@ it("is the same on a duplicate cron delivery", async () => {
 });
 
 it("caps watched apps per region and hour and drops the oldest rules first", async () => {
-  await env.DB.batch(["price_alerts", "game_external_ids", "games"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+  await env.DB.batch(
+    ["price_alerts", "game_external_ids", "games"].map((table) =>
+      env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+  );
   const { keyId } = await account("pro");
-  const cohort = productIds.slice(HOT_PRODUCTS).filter((id) => bucketOf(id) % 24 === 0).slice(0, WATCHED_PER_HOUR + 40);
+  const cohort = productIds
+    .slice(HOT_PRODUCTS)
+    .filter((id) => bucketOf(id) % 24 === 0)
+    .slice(0, WATCHED_PER_HOUR + 40);
   expect(cohort.length).toBe(WATCHED_PER_HOUR + 40);
-  await seedWatched(keyId, cohort.map((appId, index) => ({ appId, createdAt: t0 + index })));
+  await seedWatched(
+    keyId,
+    cohort.map((appId, index) => ({ appId, createdAt: t0 + index })),
+  );
   const hour = t0 + 4 * HOUR_MS - 7 * 60_000;
   const due = await dueSteamHeatMessages(env.DB, productIds, ["us", "gb"], hour);
-  const ids = (region: string) => due.messages.filter((m) => m.region === region).flatMap((m) => m.productIds);
+  const ids = (region: string) =>
+    due.messages.filter((m) => m.region === region).flatMap((m) => m.productIds);
   const members = new Set(cohort);
   expect(ids("gb").filter((id) => members.has(id))).toEqual([]);
   expect(due.watchedDue).toBe(WATCHED_PER_HOUR);
@@ -121,38 +152,73 @@ it("caps watched apps per region and hour and drops the oldest rules first", asy
 });
 
 it("produces one alert outbox row for a seeded drop on a watched app, however often it is read", async () => {
-  await env.DB.batch(["price_alerts", "game_external_ids", "games", "price_alert_drops", "price_current"]
-    .map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+  await env.DB.batch(
+    ["price_alerts", "game_external_ids", "games", "price_alert_drops", "price_current"].map(
+      (table) => env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+  );
   const { keyId } = await account("pro");
   const app = warm(77);
   await seedWatched(keyId, [{ appId: app, createdAt: t0 - DAY_MS }]);
-  const read = (fetchedAt: number, finalMinor: number) => applyOffers(env, steamAdapter, {
-    region: "us", checkKey: "fixture", unconfirmedIds: [], fetchedAt, bodyHash: `fixture-${fetchedAt}`, rawResponses: [],
-    offers: [{ productId: app, status: "priced", currency: "USD", initialMinor: 2000, finalMinor, discountPercent: finalMinor === 2000 ? 0 : 50 }],
-  });
+  const read = (fetchedAt: number, finalMinor: number) =>
+    applyOffers(env, steamAdapter, {
+      region: "us",
+      checkKey: "fixture",
+      unconfirmedIds: [],
+      fetchedAt,
+      bodyHash: `fixture-${fetchedAt}`,
+      rawResponses: [],
+      offers: [
+        {
+          productId: app,
+          status: "priced",
+          currency: "USD",
+          initialMinor: 2000,
+          finalMinor,
+          discountPercent: finalMinor === 2000 ? 0 : 50,
+        },
+      ],
+    });
   await read(t0, 2000);
   await read(t0 + 4 * HOUR_MS, 1000);
   await read(t0 + 4 * HOUR_MS + 1, 1000);
   await read(t0 + 8 * HOUR_MS, 1000);
-  const drops = await env.DB.prepare("SELECT product_id, game_id, previous_minor, final_minor FROM price_alert_drops").all();
-  expect(drops.results).toEqual([{ product_id: app, game_id: `game-${app}`, previous_minor: 2000, final_minor: 1000 }]);
+  const drops = await env.DB.prepare(
+    "SELECT product_id, game_id, previous_minor, final_minor FROM price_alert_drops",
+  ).all();
+  expect(drops.results).toEqual([
+    { product_id: app, game_id: `game-${app}`, previous_minor: 2000, final_minor: 1000 },
+  ]);
 });
 
 it("ignores a rule in another currency than its region's and survives a failed rule read", async () => {
-  await env.DB.batch(["price_alerts", "game_external_ids", "games"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+  await env.DB.batch(
+    ["price_alerts", "game_external_ids", "games"].map((table) =>
+      env.DB.prepare(`DELETE FROM ${table}`),
+    ),
+  );
   const { keyId } = await account("pro");
   const [mismatch, ok] = [30, 31].map(warm);
-  await seedWatched(keyId, [{ appId: mismatch, createdAt: t0 }, { appId: ok, createdAt: t0 }]);
+  await seedWatched(keyId, [
+    { appId: mismatch, createdAt: t0 },
+    { appId: ok, createdAt: t0 },
+  ]);
   // The game-only rule was saved as US in euros: Steam US prices are USD, so it can never fire.
-  await env.DB.prepare("UPDATE price_alerts SET currency = 'EUR' WHERE game_id = ?1").bind(`game-${mismatch}`).run();
+  await env.DB.prepare("UPDATE price_alerts SET currency = 'EUR' WHERE game_id = ?1")
+    .bind(`game-${mismatch}`)
+    .run();
   const planned = await schedule(["us"]);
   expect(planned.get(`us:${ok}`)).toEqual(hours(ok, 4));
   expect(planned.get(`us:${mismatch}`)).toEqual(hours(mismatch, 12));
 
   const failing = new Proxy(env.DB, {
-    get: (target, property) => property === "prepare"
-      ? (sql: string) => { if (sql.includes("price_alerts")) throw new Error("rule read failed"); return target.prepare(sql); }
-      : Reflect.get(target, property).bind(target),
+    get: (target, property) =>
+      property === "prepare"
+        ? (sql: string) => {
+            if (sql.includes("price_alerts")) throw new Error("rule read failed");
+            return target.prepare(sql);
+          }
+        : Reflect.get(target, property).bind(target),
   });
   const hour = t0 + 4 * HOUR_MS - 7 * 60_000;
   const healthy = await dueSteamHeatMessages(env.DB, productIds, ["us"], hour);

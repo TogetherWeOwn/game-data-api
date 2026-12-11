@@ -43,7 +43,11 @@ const DE = region("de");
 const NOW = Date.UTC(2026, 11, 2, 20, 10);
 
 function multi(result: object, slice: Slice): string {
-  const params = new URLSearchParams({ query: "", hitsPerPage: "1000", filters: sliceFilters(slice) });
+  const params = new URLSearchParams({
+    query: "",
+    hitsPerPage: "1000",
+    filters: sliceFilters(slice),
+  });
   return JSON.stringify({ results: [{ ...result, params: params.toString() }] });
 }
 
@@ -54,7 +58,12 @@ describe("eShop Algolia slices", () => {
     const slices: Slice[] = [
       SLICE_5999,
       { scope: "deals", lo: 0, hi: 999, facets: [] },
-      { scope: "all", lo: 499, hi: 499, facets: ["E", null, "Nintendo Switch", "Single player", "Role playing"] },
+      {
+        scope: "all",
+        lo: 499,
+        hi: 499,
+        facets: ["E", null, "Nintendo Switch", "Single player", "Role playing"],
+      },
       { scope: "all", lo: 0, hi: 0, facets: [null] },
     ];
     for (const slice of slices) {
@@ -76,7 +85,9 @@ describe("eShop Algolia slices", () => {
     ]);
     const byRating = splitSlice({ scope: "all", lo: 499, hi: 499, facets: [] });
     expect(byRating?.map((s) => s.facets)).toEqual([["E"], ["E10"], ["T"], ["M"], ["RP"], [null]]);
-    expect(splitSlice({ scope: "all", lo: 499, hi: 499, facets: SLICE_FACETS.map(() => null) })).toBeNull();
+    expect(
+      splitSlice({ scope: "all", lo: 499, hi: 499, facets: SLICE_FACETS.map(() => null) }),
+    ).toBeNull();
   });
 
   it("puts at most 3 slices in one multi-query POST", () => {
@@ -85,7 +96,9 @@ describe("eShop Algolia slices", () => {
     expect(plan).toHaveLength(Math.ceil(slices.length / 3));
     const body = JSON.parse(plan[0].init?.body ?? "{}");
     expect(body.requests).toHaveLength(3);
-    expect(new URLSearchParams(body.requests[0].params).get("attributesToRetrieve")).toContain("eshopDetails.regularPrice");
+    expect(new URLSearchParams(body.requests[0].params).get("attributesToRetrieve")).toContain(
+      "eshopDetails.regularPrice",
+    );
     expect(body.requests[0].indexName).toBe("store_all_products_en_us");
     expect(new URLSearchParams(body.requests[0].params).get("hitsPerPage")).toBe("1000");
     expect(plan[0].init?.headers?.["x-algolia-application-id"]).toBe("U3B6GR4UA3");
@@ -131,7 +144,11 @@ describe("eShop Algolia parse", () => {
   });
 
   it("reads regular prices, DLC and bundles, and leaves free titles unpriced", () => {
-    expect(byId.get("70010000130792")).toMatchObject({ initialMinor: 5999, finalMinor: 5999, saleEndsAt: null });
+    expect(byId.get("70010000130792")).toMatchObject({
+      initialMinor: 5999,
+      finalMinor: 5999,
+      saleEndsAt: null,
+    });
     expect(byId.get("70050000082370")).toMatchObject({ initialMinor: 1999, meta: { kind: "dlc" } });
     expect(byId.get("70070000027899")).toMatchObject({ meta: { kind: "bundle" } });
     expect(byId.get("70010000116685")?.status).toBe("no_price");
@@ -140,10 +157,23 @@ describe("eShop Algolia parse", () => {
   });
 
   it("ignores a discount that has not started or has ended", () => {
-    const before = parseAlgoliaResults(multi(sliceUs, SLICE_5999), US, Date.parse("2026-12-01T00:00:00Z"));
-    expect(before.offers.find((o) => o.productId === "70010000112254")).toMatchObject({ finalMinor: 5999, discountPercent: 0 });
-    const after = parseAlgoliaResults(multi(sliceUs, SLICE_5999), US, Date.parse("2026-12-18T00:00:00Z"));
-    expect(after.offers.find((o) => o.productId === "70010000112254")).toMatchObject({ finalMinor: 5999 });
+    const before = parseAlgoliaResults(
+      multi(sliceUs, SLICE_5999),
+      US,
+      Date.parse("2026-12-01T00:00:00Z"),
+    );
+    expect(before.offers.find((o) => o.productId === "70010000112254")).toMatchObject({
+      finalMinor: 5999,
+      discountPercent: 0,
+    });
+    const after = parseAlgoliaResults(
+      multi(sliceUs, SLICE_5999),
+      US,
+      Date.parse("2026-12-18T00:00:00Z"),
+    );
+    expect(after.offers.find((o) => o.productId === "70010000112254")).toMatchObject({
+      finalMinor: 5999,
+    });
   });
 
   it("reads CAD and rejects a currency that is not the region's", () => {
@@ -153,7 +183,9 @@ describe("eShop Algolia parse", () => {
       initialMinor: 11499,
       finalMinor: 8049,
     });
-    expect(parseAlgoliaResults(multi(dealsCa, deals), US, NOW).rejected[0].reason).toBe("currency_mismatch");
+    expect(parseAlgoliaResults(multi(dealsCa, deals), US, NOW).rejected[0].reason).toBe(
+      "currency_mismatch",
+    );
   });
 
   it("splits a slice that hit the 1,000-hit cap and keeps its hits", () => {
@@ -175,7 +207,11 @@ describe("eShop Algolia parse", () => {
   });
 
   it("fails the page, for a retry, when a result holds fewer hits than it reports", () => {
-    const short = { ...sliceUs, nbHits: 600, hits: Array.from({ length: 500 }, () => sliceUs.hits[1]) };
+    const short = {
+      ...sliceUs,
+      nbHits: 600,
+      hits: Array.from({ length: 500 }, () => sliceUs.hits[1]),
+    };
     expect(() => parseAlgoliaResults(multi(short, SLICE_5999), US, NOW)).toThrow(
       expect.objectContaining({ signal: "short_result", blocked: false }),
     );
@@ -189,13 +225,22 @@ describe("eShop Algolia parse", () => {
 
   it("rejects a sale with an unreadable date instead of treating it as open-ended", () => {
     const [onSale, ...rest] = sliceUs.hits;
-    const broken = { ...onSale, eshopDetails: { ...onSale.eshopDetails, discountPriceEnd: "invalid" } };
-    const page = parseAlgoliaResults(multi({ ...sliceUs, hits: [broken, ...rest] }, SLICE_5999), US, Date.parse("2026-12-18T00:00:00Z"));
+    const broken = {
+      ...onSale,
+      eshopDetails: { ...onSale.eshopDetails, discountPriceEnd: "invalid" },
+    };
+    const page = parseAlgoliaResults(
+      multi({ ...sliceUs, hits: [broken, ...rest] }, SLICE_5999),
+      US,
+      Date.parse("2026-12-18T00:00:00Z"),
+    );
     expect(page.rejected).toContainEqual({ productId: onSale.nsuid, reason: "bad_sale_date" });
   });
 
   it("flags a body that is not a multi-query response", () => {
-    expect(parseAlgoliaResults("<html>", US, NOW).rejected).toEqual([{ productId: "*", reason: "malformed_body" }]);
+    expect(parseAlgoliaResults("<html>", US, NOW).rejected).toEqual([
+      { productId: "*", reason: "malformed_body" },
+    ]);
   });
 });
 
@@ -208,15 +253,26 @@ describe("eShop Nintendo Europe index", () => {
     const rest = solrFollowPages(GB, "all", 34763);
     expect(rest).toHaveLength(6);
     expect(new URL(rest[5].url).searchParams.get("start")).toBe("30000");
-    expect(new URL(solrRequest(DE, "deals", 0).url).searchParams.get("fq")).toContain("price_has_discount_b:true");
+    expect(new URL(solrRequest(DE, "deals", 0).url).searchParams.get("fq")).toContain(
+      "price_has_discount_b:true",
+    );
   });
 
   it("reads GBP prices, skips physical-only docs and leaves free titles unpriced", () => {
     const page = parseSolrPage(JSON.stringify(solrGb), GB);
     expect(page.total).toBe(solrGb.response.numFound);
     const byId = new Map(page.offers.map((o) => [o.productId, o]));
-    expect(byId.get("70010000033557")).toMatchObject({ currency: "GBP", initialMinor: 3349, finalMinor: 2009, discountPercent: 40 });
-    expect(byId.get("70010000000691")).toMatchObject({ initialMinor: 1349, finalMinor: 1349, meta: { edition: "Ultimate Edition" } });
+    expect(byId.get("70010000033557")).toMatchObject({
+      currency: "GBP",
+      initialMinor: 3349,
+      finalMinor: 2009,
+      discountPercent: 40,
+    });
+    expect(byId.get("70010000000691")).toMatchObject({
+      initialMinor: 1349,
+      finalMinor: 1349,
+      meta: { edition: "Ultimate Edition" },
+    });
     expect(byId.get("70050000000583")).toMatchObject({ initialMinor: 249, meta: { kind: "dlc" } });
     expect(byId.get("70010000000458")?.status).toBe("no_price");
     expect(page.offers).toHaveLength(4);
@@ -224,26 +280,46 @@ describe("eShop Nintendo Europe index", () => {
   });
 
   it("defers a group doc even when one of its ids is malformed", () => {
-    const doc = { nsuid_txt: ["70010000000126", "bad"], title: "Group", type: "GAME", price_regular_f: 72.48 };
-    const page = parseSolrPage(JSON.stringify({ response: { numFound: 1, start: 0, docs: [doc] } }), GB);
+    const doc = {
+      nsuid_txt: ["70010000000126", "bad"],
+      title: "Group",
+      type: "GAME",
+      price_regular_f: 72.48,
+    };
+    const page = parseSolrPage(
+      JSON.stringify({ response: { numFound: 1, start: 0, docs: [doc] } }),
+      GB,
+    );
     expect(page.offers).toEqual([]);
     expect(page.deferred).toEqual(["70010000000126"]);
   });
 
   it("leaves the sale end out of a Solr discount, so the price API's end is kept", () => {
     const page = parseSolrPage(JSON.stringify(solrGb), GB);
-    expect(page.offers.find((o) => o.productId === "70010000033557")).not.toHaveProperty("saleEndsAt");
+    expect(page.offers.find((o) => o.productId === "70010000033557")).not.toHaveProperty(
+      "saleEndsAt",
+    );
   });
 
   it("defers multi-nsuid docs, whose price is the group's, to the price API", () => {
-    const doc = { nsuid_txt: ["70010000000126", "70070000016292"], title: "Mario Kart 8 Deluxe", type: "GAME", price_regular_f: 72.48, price_has_discount_b: false };
+    const doc = {
+      nsuid_txt: ["70010000000126", "70070000016292"],
+      title: "Mario Kart 8 Deluxe",
+      type: "GAME",
+      price_regular_f: 72.48,
+      price_has_discount_b: false,
+    };
     const page = parseSolrPage(JSON.stringify({ response: { numFound: 1, docs: [doc] } }), GB);
     expect(page.offers).toEqual([]);
     expect(page.deferred).toEqual(["70010000000126", "70070000016292"]);
   });
 
   it("reads EUR for Germany", () => {
-    expect(parseSolrPage(JSON.stringify(solrDe), DE).offers[0]).toMatchObject({ currency: "EUR", initialMinor: 3999, finalMinor: 2399 });
+    expect(parseSolrPage(JSON.stringify(solrDe), DE).offers[0]).toMatchObject({
+      currency: "EUR",
+      initialMinor: 3999,
+      finalMinor: 2399,
+    });
   });
 });
 
@@ -279,25 +355,45 @@ describe("eShop price API (home line)", () => {
 
   it("rejects a price API sale with an unreadable date", () => {
     const [, onSale] = priceApiGb.prices;
-    const broken = { ...priceApiGb, prices: [{ ...onSale, discount_price: { ...onSale.discount_price, end_datetime: "invalid" } }] };
-    expect(parsePriceApi(JSON.stringify(broken), GB, NOW, requested).rejected).toEqual([{ productId: "70010000033557", reason: "bad_sale_date" }]);
+    const broken = {
+      ...priceApiGb,
+      prices: [
+        { ...onSale, discount_price: { ...onSale.discount_price, end_datetime: "invalid" } },
+      ],
+    };
+    expect(parsePriceApi(JSON.stringify(broken), GB, NOW, requested).rejected).toEqual([
+      { productId: "70010000033557", reason: "bad_sale_date" },
+    ]);
   });
 
   it("unwraps the browser's JSON viewer", () => {
     const wrapped = `<html><body><pre>${JSON.stringify(priceApiGb).replaceAll('"', "&quot;")}</pre></body></html>`;
     expect(parsePriceApi(wrapped, GB, NOW, requested).offers).toHaveLength(2);
-    expect(parsePriceApi("<html>Access Denied</html>", GB, NOW, requested).rejected[0].reason).toBe("malformed_body");
+    expect(parsePriceApi("<html>Access Denied</html>", GB, NOW, requested).rejected[0].reason).toBe(
+      "malformed_body",
+    );
   });
 
   it("rejects the wrong market, mixed currency and repeated requested IDs", () => {
     const [notFound, onSale] = priceApiGb.prices;
-    expect(parsePriceApi(JSON.stringify(priceApiGb), DE, NOW, requested).rejected).toEqual([{ productId: "*", reason: "wrong_price_market" }]);
-    const wrongCurrency = { ...onSale, discount_price: { ...onSale.discount_price, currency: "EUR" } };
-    const body = JSON.stringify({ ...priceApiGb, prices: [wrongCurrency, notFound, notFound, { ...onSale, title_id: 70010000000001 }] });
-    expect(parsePriceApi(body, GB, NOW, requested)).toEqual({ offers: [], rejected: [
-      { productId: "70010000033557", reason: "currency_mismatch" },
-      { productId: "70010000096829", reason: "duplicate_id" },
-    ] });
+    expect(parsePriceApi(JSON.stringify(priceApiGb), DE, NOW, requested).rejected).toEqual([
+      { productId: "*", reason: "wrong_price_market" },
+    ]);
+    const wrongCurrency = {
+      ...onSale,
+      discount_price: { ...onSale.discount_price, currency: "EUR" },
+    };
+    const body = JSON.stringify({
+      ...priceApiGb,
+      prices: [wrongCurrency, notFound, notFound, { ...onSale, title_id: 70010000000001 }],
+    });
+    expect(parsePriceApi(body, GB, NOW, requested)).toEqual({
+      offers: [],
+      rejected: [
+        { productId: "70010000033557", reason: "currency_mismatch" },
+        { productId: "70010000096829", reason: "duplicate_id" },
+      ],
+    });
   });
 });
 
@@ -310,25 +406,38 @@ describe("eShop adapter", () => {
   });
 
   it("plans Solr pages after page 0 only, and splits overflowing Algolia slices into new requests", () => {
-    const first = eshopAdapter.parseListing(solrPage(12000, 0, 5000), GB, solrRequest(GB, "all", 0));
+    const first = eshopAdapter.parseListing(
+      solrPage(12000, 0, 5000),
+      GB,
+      solrRequest(GB, "all", 0),
+    );
     expect(first.next?.map((e) => e.key)).toEqual(["eshop:all:gb:p1", "eshop:all:gb:p2"]);
-    expect(eshopAdapter.parseListing(solrPage(12000, 5000, 5000), GB, solrRequest(GB, "all", 1)).next).toBeUndefined();
+    expect(
+      eshopAdapter.parseListing(solrPage(12000, 5000, 5000), GB, solrRequest(GB, "all", 1)).next,
+    ).toBeUndefined();
 
     const hit = sliceUs.hits[1];
     const slice: Slice = { scope: "all", lo: 499, hi: 499, facets: [] };
-    const capped = multi({ ...sliceUs, nbHits: 3561, hits: Array.from({ length: 1000 }, () => hit) }, slice);
+    const capped = multi(
+      { ...sliceUs, nbHits: 3561, hits: Array.from({ length: 1000 }, () => hit) },
+      slice,
+    );
     const split = eshopAdapter.parseListing(capped, US, algoliaRequests(US, [slice])[0]);
-    expect(split.next?.map((e) => JSON.parse(e.init?.body ?? "{}").requests.length)).toEqual([3, 3]);
+    expect(split.next?.map((e) => JSON.parse(e.init?.body ?? "{}").requests.length)).toEqual([
+      3, 3,
+    ]);
   });
 
   it("fails a Solr page that starts elsewhere or is short, so later pages cannot shift", () => {
-    expect(() => eshopAdapter.parseListing(solrPage(12000, 0, 4000), GB, solrRequest(GB, "all", 0))).toThrow(
-      expect.objectContaining({ signal: "short_page" }),
-    );
-    expect(() => eshopAdapter.parseListing(solrPage(12000, 5000, 5000), GB, solrRequest(GB, "all", 0))).toThrow(
-      expect.objectContaining({ signal: "short_page" }),
-    );
-    expect(() => eshopAdapter.parseListing(solrPage(12000, 10000, 2000), GB, solrRequest(GB, "all", 2))).not.toThrow();
+    expect(() =>
+      eshopAdapter.parseListing(solrPage(12000, 0, 4000), GB, solrRequest(GB, "all", 0)),
+    ).toThrow(expect.objectContaining({ signal: "short_page" }));
+    expect(() =>
+      eshopAdapter.parseListing(solrPage(12000, 5000, 5000), GB, solrRequest(GB, "all", 0)),
+    ).toThrow(expect.objectContaining({ signal: "short_page" }));
+    expect(() =>
+      eshopAdapter.parseListing(solrPage(12000, 10000, 2000), GB, solrRequest(GB, "all", 2)),
+    ).not.toThrow();
   });
 
   it("reads a valid Solr page with nothing to price as a success, not an empty page", () => {
@@ -337,7 +446,12 @@ describe("eShop adapter", () => {
         numFound: 2,
         start: 0,
         docs: [
-          { nsuid_txt: ["70010000000126", "70070000016292"], title: "Bundle", type: "GAME", price_regular_f: 72.48 },
+          {
+            nsuid_txt: ["70010000000126", "70070000016292"],
+            title: "Bundle",
+            type: "GAME",
+            price_regular_f: 72.48,
+          },
           { title: "Physical only", type: "GAME", price_regular_f: 49.99 },
         ],
       },
@@ -349,9 +463,15 @@ describe("eShop adapter", () => {
   });
 
   it("links to Nintendo's own product pages", () => {
-    expect(eshopAdapter.productUrl("70010000130792", "us")).toBe("https://www.nintendo.com/us/store/products/70010000130792/");
-    expect(eshopAdapter.productUrl("70010000096829", "ca")).toBe("https://www.nintendo.com/en-ca/store/products/70010000096829/");
-    expect(eshopAdapter.productUrl("70010000033557", "de")).toBe("https://ec.nintendo.com/DE/de/titles/70010000033557");
+    expect(eshopAdapter.productUrl("70010000130792", "us")).toBe(
+      "https://www.nintendo.com/us/store/products/70010000130792/",
+    );
+    expect(eshopAdapter.productUrl("70010000096829", "ca")).toBe(
+      "https://www.nintendo.com/en-ca/store/products/70010000096829/",
+    );
+    expect(eshopAdapter.productUrl("70010000033557", "de")).toBe(
+      "https://ec.nintendo.com/DE/de/titles/70010000033557",
+    );
     expect(eshopAdapter.productIdPattern.test("70010000033557")).toBe(true);
   });
 
@@ -360,7 +480,9 @@ describe("eShop adapter", () => {
       async (entry) =>
         entry.url.includes("algolia")
           ? echo(entry, sliceUs)
-          : JSON.stringify({ response: { numFound: 1, start: 0, docs: solrGb.response.docs.slice(0, 1) } }),
+          : JSON.stringify({
+              response: { numFound: 1, start: 0, docs: solrGb.response.docs.slice(0, 1) },
+            }),
       NOW,
     );
     expect(ok.failures).toEqual([]);
@@ -376,10 +498,19 @@ describe("eShop adapter", () => {
       async (entry) =>
         entry.url.includes("algolia")
           ? echo(entry, { ...sliceUs, hits: dlcOnly })
-          : JSON.stringify({ response: { numFound: 1, start: 0, docs: [{ ...solrGb.response.docs[0], type: "DLC" }] } }),
+          : JSON.stringify({
+              response: {
+                numFound: 1,
+                start: 0,
+                docs: [{ ...solrGb.response.docs[0], type: "DLC" }],
+              },
+            }),
       NOW,
     );
-    expect(result.failures).toEqual(["us deals listing has no discounted game", "gb deals listing has no discounted game"]);
+    expect(result.failures).toEqual([
+      "us deals listing has no discounted game",
+      "gb deals listing has no discounted game",
+    ]);
   });
 
   it("is registered with real cadences (no import-order NaN)", () => {
@@ -403,8 +534,15 @@ describe("eShop adapter", () => {
         isPurchasable: true,
       },
     };
-    const result = { ...sliceUs, nbHits: 1000, hits: Array.from({ length: 1000 }, () => hit), params: "x".repeat(2000) };
-    const body = JSON.stringify({ results: Array.from({ length: ALGOLIA_QUERIES_PER_REQUEST }, () => result) });
+    const result = {
+      ...sliceUs,
+      nbHits: 1000,
+      hits: Array.from({ length: 1000 }, () => hit),
+      params: "x".repeat(2000),
+    };
+    const body = JSON.stringify({
+      results: Array.from({ length: ALGOLIA_QUERIES_PER_REQUEST }, () => result),
+    });
     expect(new TextEncoder().encode(body).byteLength).toBeLessThan(MAX_BODY_BYTES);
   });
 
@@ -412,15 +550,23 @@ describe("eShop adapter", () => {
     const [entry] = algoliaRequests(US, seedSlices(US, "all"));
     const full = JSON.parse(echo(entry, sliceUs)) as { results: object[] };
     const dropped = JSON.stringify({ results: full.results.slice(1) });
-    expect(() => eshopAdapter.parseListing(dropped, US, entry)).toThrow(expect.objectContaining({ signal: "short_result" }));
+    expect(() => eshopAdapter.parseListing(dropped, US, entry)).toThrow(
+      expect.objectContaining({ signal: "short_result" }),
+    );
     expect(() => eshopAdapter.parseListing(JSON.stringify({ results: [] }), US, entry)).toThrow(
       expect.objectContaining({ signal: "short_result" }),
     );
-    expect(eshopAdapter.parseListing(echo(entry, sliceUs), US, entry).offers.length).toBeGreaterThan(0);
+    expect(
+      eshopAdapter.parseListing(echo(entry, sliceUs), US, entry).offers.length,
+    ).toBeGreaterThan(0);
   });
 
   it("reports no total on a follow-up Solr page that runs past a shrinking total", () => {
-    const result = eshopAdapter.parseListing(solrPage(9999, 10000, 0), GB, solrRequest(GB, "all", 2));
+    const result = eshopAdapter.parseListing(
+      solrPage(9999, 10000, 0),
+      GB,
+      solrRequest(GB, "all", 2),
+    );
     expect(result.offers).toEqual([]);
     expect(result.total).toBeUndefined();
     expect(result.confirmedEmpty).toBe(true);
@@ -432,9 +578,13 @@ describe("eShop adapter", () => {
     const result = await eshopAdapter.canary(async (entry) => {
       reads.push(entry.key);
       if (!entry.url.includes("algolia")) {
-        return JSON.stringify({ response: { numFound: 1, start: 0, docs: solrGb.response.docs.slice(0, 1) } });
+        return JSON.stringify({
+          response: { numFound: 1, start: 0, docs: solrGb.response.docs.slice(0, 1) },
+        });
       }
-      const last = reads.filter((key) => key.startsWith("eshop:deals:us")).length === eshopAdapter.hotListingPlan(US).length;
+      const last =
+        reads.filter((key) => key.startsWith("eshop:deals:us")).length ===
+        eshopAdapter.hotListingPlan(US).length;
       return echo(entry, last ? sliceUs : { ...sliceUs, nbHits: regular.length, hits: regular });
     }, NOW);
     expect(result.failures).toEqual([]);
@@ -442,7 +592,9 @@ describe("eShop adapter", () => {
   });
 
   it("refuses to plan Solr pages from an impossible total", () => {
-    const huge = JSON.stringify({ response: { ...JSON.parse(solrPage(10, 0, 5000)).response, numFound: 1_000_000_000 } });
+    const huge = JSON.stringify({
+      response: { ...JSON.parse(solrPage(10, 0, 5000)).response, numFound: 1_000_000_000 },
+    });
     expect(() => eshopAdapter.parseListing(huge, GB, solrRequest(GB, "all", 0))).toThrow(
       expect.objectContaining({ signal: "broken_solr_total", blocked: false }),
     );
@@ -450,7 +602,8 @@ describe("eShop adapter", () => {
 
   it("fails the canary, without throwing, on a short probe", async () => {
     const result = await eshopAdapter.canary(
-      async (entry) => (entry.url.includes("algolia") ? JSON.stringify({ results: [] }) : solrPage(12000, 0, 10)),
+      async (entry) =>
+        entry.url.includes("algolia") ? JSON.stringify({ results: [] }) : solrPage(12000, 0, 10),
       NOW,
     );
     expect(result.failures).toEqual(["us deals short_result", "gb deals short_page"]);
@@ -459,7 +612,9 @@ describe("eShop adapter", () => {
   it("covers every price and every facet value in the committed seeds", () => {
     for (const [code, scopes] of Object.entries(seeds)) {
       for (const [scope, rows] of Object.entries(scopes)) {
-        const slices = (rows as [number, number, (string | null)[]?][]).map(([lo, hi, facets = []]) => ({ lo, hi, facets }));
+        const slices = (rows as [number, number, (string | null)[]?][]).map(
+          ([lo, hi, facets = []]) => ({ lo, hi, facets }),
+        );
         expect(seedCovers(slices), `${code} ${scope}`).toBe(true);
       }
     }
@@ -472,7 +627,9 @@ function seedCovers(slices: { lo: number; hi: number; facets: (string | null)[] 
     const key = `${lo}-${hi}`;
     ranges.set(key, [...(ranges.get(key) ?? []), facets]);
   }
-  const sorted = [...ranges.keys()].map((k) => k.split("-").map(Number)).sort((a, b) => a[0] - b[0]);
+  const sorted = [...ranges.keys()]
+    .map((k) => k.split("-").map(Number))
+    .sort((a, b) => a[0] - b[0]);
   let next = 0;
   for (const [lo, hi] of sorted) {
     if (lo !== next) return false;
@@ -491,12 +648,18 @@ function seedCovers(slices: { lo: number; hi: number; facets: (string | null)[] 
 }
 
 function echo(entry: PlanEntry, result: object): string {
-  const requests = (JSON.parse(entry.init?.body ?? "{}") as { requests: { params: string }[] }).requests;
-  return JSON.stringify({ results: requests.map((request) => ({ ...result, params: request.params })) });
+  const requests = (JSON.parse(entry.init?.body ?? "{}") as { requests: { params: string }[] })
+    .requests;
+  return JSON.stringify({
+    results: requests.map((request) => ({ ...result, params: request.params })),
+  });
 }
 
 function solrPage(numFound: number, start: number, count: number): string {
   const template = solrGb.response.docs[1];
-  const docs = Array.from({ length: count }, (_, i) => ({ ...template, nsuid_txt: [`7001${String(start + i).padStart(10, "0")}`] }));
+  const docs = Array.from({ length: count }, (_, i) => ({
+    ...template,
+    nsuid_txt: [`7001${String(start + i).padStart(10, "0")}`],
+  }));
   return JSON.stringify({ response: { numFound, start, docs } });
 }

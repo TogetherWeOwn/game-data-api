@@ -32,7 +32,11 @@ const body = (fixture: unknown) => JSON.stringify(fixture);
 describe("Epic fetch plan", () => {
   it("pages one category partition at a time through the store GraphQL GET", () => {
     const plan = epicListingPlan(us);
-    expect(plan.map((e) => e.key)).toEqual(["epic:us:full:editions:0", "epic:us:full:addons:0", "epic:us:full:other:0"]);
+    expect(plan.map((e) => e.key)).toEqual([
+      "epic:us:full:editions:0",
+      "epic:us:full:addons:0",
+      "epic:us:full:other:0",
+    ]);
     const url = new URL(plan[1].url);
     expect(url.origin + url.pathname).toBe("https://store.epicgames.com/graphql");
     expect(url.searchParams.get("query")).toContain("searchStore(");
@@ -51,7 +55,10 @@ describe("Epic fetch plan", () => {
   it("adds onSale only to the HOT sweep", () => {
     const [entry] = epicListingPlan(EPIC_REGIONS[3], "on_sale");
     expect(entry.key).toBe("epic:jp:on_sale:editions:0");
-    expect(JSON.parse(new URL(entry.url).searchParams.get("variables")!)).toMatchObject({ country: "JP", onSale: true });
+    expect(JSON.parse(new URL(entry.url).searchParams.get("variables")!)).toMatchObject({
+      country: "JP",
+      onSale: true,
+    });
   });
 
   it("derives follow-up pages in steps of 40 and refuses to page past 10k", () => {
@@ -127,11 +134,16 @@ describe("parseEpicSearchPage", () => {
       finalMinor: 8082,
       discountPercent: 10,
     });
-    expect(parseEpicSearchPage(body(brOnSale), br, now).offers[0]).toMatchObject({ initialMinor: 23900, finalMinor: 21510 });
+    expect(parseEpicSearchPage(body(brOnSale), br, now).offers[0]).toMatchObject({
+      initialMinor: 23900,
+      finalMinor: 21510,
+    });
   });
 
   it("reads the same page through page-read's plaintext viewer wrapper", () => {
-    expect(parseEpicSearchPage(jpOnSaleViaPageRead, jp, now)).toEqual(parseEpicSearchPage(body(jpOnSale), jp, now));
+    expect(parseEpicSearchPage(jpOnSaleViaPageRead, jp, now)).toEqual(
+      parseEpicSearchPage(body(jpOnSale), jp, now),
+    );
   });
 
   it("marks 2099-dated placeholders as no_price and de-duplicates repeated offers", () => {
@@ -144,12 +156,15 @@ describe("parseEpicSearchPage", () => {
 
   it("marks expired offers unavailable", () => {
     const expired = structuredClone(usOnSale);
-    (expired.data.Catalog.searchStore.elements[0] as { expiryDate: string | null }).expiryDate = "2026-12-01T00:00:00.000Z";
+    (expired.data.Catalog.searchStore.elements[0] as { expiryDate: string | null }).expiryDate =
+      "2026-12-01T00:00:00.000Z";
     expect(parseEpicSearchPage(body(expired), us, now).offers[0].status).toBe("unavailable");
   });
 
   it("rejects a currency the region does not charge and a display string that disagrees", () => {
-    expect(parseEpicSearchPage(body(jpOnSale), us, now).rejected[0].reason).toBe("currency_mismatch");
+    expect(parseEpicSearchPage(body(jpOnSale), us, now).rejected[0].reason).toBe(
+      "currency_mismatch",
+    );
     const broken = structuredClone(usOnSale);
     broken.data.Catalog.searchStore.elements[0].price.totalPrice.fmtPrice.discountPrice = "$44.94";
     expect(parseEpicSearchPage(body(broken), us, now).rejected).toEqual([
@@ -160,7 +175,10 @@ describe("parseEpicSearchPage", () => {
   it("leaves the sale end unknown when a discount has no rule end date", () => {
     const noRule = structuredClone(usOnSale);
     noRule.data.Catalog.searchStore.elements[0].price.lineOffers = [{ appliedRules: [] }];
-    expect(parseEpicSearchPage(body(noRule), us, now).offers[0]).toMatchObject({ discountPercent: 10, saleEndsAt: undefined });
+    expect(parseEpicSearchPage(body(noRule), us, now).offers[0]).toMatchObject({
+      discountPercent: 10,
+      saleEndsAt: undefined,
+    });
   });
 
   it("turns a GraphQL error with no data into a retryable failure", () => {
@@ -178,11 +196,15 @@ describe("parseEpicSearchPage", () => {
 
 describe("unwrapEpicBody", () => {
   it("flags the Cloudflare managed challenge as a block", () => {
-    expect(() => unwrapEpicBody(challenge)).toThrow(expect.objectContaining({ blocked: true, signal: "epic: cloudflare challenge" }));
+    expect(() => unwrapEpicBody(challenge)).toThrow(
+      expect.objectContaining({ blocked: true, signal: "epic: cloudflare challenge" }),
+    );
   });
 
   it("unescapes HTML entities inside the viewer", () => {
-    expect(unwrapEpicBody('<html><body><pre>{"t":"A &amp; B &lt;3"}</pre></body></html>')).toBe('{"t":"A & B <3"}');
+    expect(unwrapEpicBody('<html><body><pre>{"t":"A &amp; B &lt;3"}</pre></body></html>')).toBe(
+      '{"t":"A & B <3"}',
+    );
   });
 });
 
@@ -197,14 +219,24 @@ describe("parseEpicFreeGames", () => {
       discountPercent: 100,
       saleEndsAt: Date.parse("2026-12-03T16:00:00.000Z"),
     });
-    expect(byTitle.get("TerraScape")).toMatchObject({ finalMinor: 1189, discountPercent: 30, saleEndsAt: Date.parse("2026-12-21T16:00:00.000Z") });
+    expect(byTitle.get("TerraScape")).toMatchObject({
+      finalMinor: 1189,
+      discountPercent: 30,
+      saleEndsAt: Date.parse("2026-12-21T16:00:00.000Z"),
+    });
     expect(byTitle.get("Ghostrunner 2")).toMatchObject({ finalMinor: 3999, saleEndsAt: null });
-    expect(byTitle.get("Firestone – Idle Clicker Online RPG")).toMatchObject({ finalMinor: 0, initialMinor: 0, saleEndsAt: null });
+    expect(byTitle.get("Firestone – Idle Clicker Online RPG")).toMatchObject({
+      finalMinor: 0,
+      initialMinor: 0,
+      saleEndsAt: null,
+    });
   });
 
   it("does not report a sale end once the promotion window has passed", () => {
     const later = Date.parse("2026-12-04T00:00:00Z");
-    const bread = parseEpicFreeGames(body(freeGamesUs), us, later).offers.find((o) => o.meta?.title === "Bread and Fred");
+    const bread = parseEpicFreeGames(body(freeGamesUs), us, later).offers.find(
+      (o) => o.meta?.title === "Bread and Fred",
+    );
     expect(bread).toMatchObject({ finalMinor: 0, saleEndsAt: undefined });
   });
 });
@@ -226,7 +258,14 @@ describe("Epic chained paging", () => {
     const shrunk = structuredClone(usOnSale);
     shrunk.data.Catalog.searchStore.paging = { count: 40, total: 35 };
     shrunk.data.Catalog.searchStore.elements = [];
-    const entry = { key: "epic:us:on_sale:editions:40", url: "https://store.epicgames.com/graphql?x" };
-    expect(epicAdapter.parseListing(body(shrunk), us, entry)).toMatchObject({ offers: [], total: 0, next: [] });
+    const entry = {
+      key: "epic:us:on_sale:editions:40",
+      url: "https://store.epicgames.com/graphql?x",
+    };
+    expect(epicAdapter.parseListing(body(shrunk), us, entry)).toMatchObject({
+      offers: [],
+      total: 0,
+      next: [],
+    });
   });
 });

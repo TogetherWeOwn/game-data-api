@@ -35,8 +35,9 @@ async function readCoverage(db: D1Database, pageSize: number) {
   for (;;) {
     const lower = after ? "WHERE (store, product_id, region) > (?2, ?3, ?4)" : "";
     const cursor = after ? [after.store, after.product_id, after.last_region] : [];
-    const { results, meta } = await db.prepare(
-      `SELECT p.store, p.product_id, max(p.region) AS last_region, count(*) AS regions,
+    const { results, meta } = await db
+      .prepare(
+        `SELECT p.store, p.product_id, max(p.region) AS last_region, count(*) AS regions,
          max(p.status = 'priced') AS priced, CASE WHEN max(p.status = 'priced') THEN EXISTS (
          SELECT 1 FROM game_external_ids WHERE provider = p.store AND external_id = p.product_id
        ) ELSE 0 END AS mapped
@@ -44,12 +45,18 @@ async function readCoverage(db: D1Database, pageSize: number) {
          SELECT store, product_id, region, status FROM price_current ${lower}
          ORDER BY store, product_id, region LIMIT ?1
        ) AS p GROUP BY p.store, p.product_id ORDER BY p.store, p.product_id`,
-    ).bind(pageSize, ...cursor).all<CoverageProduct>();
+      )
+      .bind(pageSize, ...cursor)
+      .all<CoverageProduct>();
     rowsRead += meta.rows_read;
     let regions = 0;
     for (const row of results) {
       regions += row.regions;
-      if (!row.priced || (row.store === lastPriced?.store && row.product_id === lastPriced.product_id)) continue;
+      if (
+        !row.priced ||
+        (row.store === lastPriced?.store && row.product_id === lastPriced.product_id)
+      )
+        continue;
       const current = counts.get(row.store) ?? { store: row.store, priced: 0, mapped: 0 };
       current.priced += 1;
       current.mapped += row.mapped;
@@ -63,13 +70,18 @@ async function readCoverage(db: D1Database, pageSize: number) {
   }
 }
 
-export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">, at: number, pageSize = COVERAGE_PAGE) {
+export async function snapshotMappingStatus(
+  env: Pick<WorkerEnv, "DB" | "DATA">,
+  at: number,
+  pageSize = COVERAGE_PAGE,
+) {
   const usage = { d1_rows_read: 0, r2_heads: 1, r2_puts: 0 };
   const previous = await env.DATA.head(STATUS_KEY);
   if (Number(previous?.customMetadata?.at ?? 0) >= at) return usage;
   const { coverage, rowsRead } = await readCoverage(env.DB, pageSize);
-  const review = await env.DB.prepare("SELECT provider, count(*) AS pending FROM catalog_map_review GROUP BY provider ORDER BY provider")
-    .all<{ provider: string; pending: number }>();
+  const review = await env.DB.prepare(
+    "SELECT provider, count(*) AS pending FROM catalog_map_review GROUP BY provider ORDER BY provider",
+  ).all<{ provider: string; pending: number }>();
   usage.d1_rows_read = rowsRead + review.meta.rows_read;
   const pending = new Map(review.results.map((row) => [row.provider, row.pending]));
   const stores: MappingStatus["stores"] = coverage.map((row) => ({
@@ -80,9 +92,13 @@ export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">,
     reviewPending: pending.get(row.store) ?? 0,
   }));
   for (const [store, count] of pending) {
-    if (!stores.some((row) => row.store === store)) stores.push({ store, priced: 0, mapped: 0, mappedPercent: null, reviewPending: count });
+    if (!stores.some((row) => row.store === store))
+      stores.push({ store, priced: 0, mapped: 0, mappedPercent: null, reviewPending: count });
   }
-  const payload = JSON.stringify({ computed_at: new Date(at).toISOString(), stores } satisfies MappingStatus);
+  const payload = JSON.stringify({
+    computed_at: new Date(at).toISOString(),
+    stores,
+  } satisfies MappingStatus);
   const put = (object: R2Object | null) => {
     usage.r2_puts++;
     return env.DATA.put(STATUS_KEY, payload, {
@@ -100,7 +116,9 @@ export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">,
 }
 
 async function status(data: R2Bucket): Promise<MappingStatus> {
-  return await (await data.get(STATUS_KEY))?.json<MappingStatus>() ?? { computed_at: null, stores: [] };
+  return (
+    (await (await data.get(STATUS_KEY))?.json<MappingStatus>()) ?? { computed_at: null, stores: [] }
+  );
 }
 
 interface ReviewRow {
@@ -120,29 +138,42 @@ async function review(db: D1Database, store: string, after: string) {
     .all<ReviewRow>();
   const ids = [...new Set(results.flatMap((row) => JSON.parse(row.candidates) as string[]))];
   const names = new Map(
-    (await db.prepare("SELECT id, display_name FROM games WHERE id IN (SELECT value FROM json_each(?1))").bind(JSON.stringify(ids)).all<{ id: string; display_name: string }>())
-      .results.map((row) => [row.id, row.display_name]),
+    (
+      await db
+        .prepare("SELECT id, display_name FROM games WHERE id IN (SELECT value FROM json_each(?1))")
+        .bind(JSON.stringify(ids))
+        .all<{ id: string; display_name: string }>()
+    ).results.map((row) => [row.id, row.display_name]),
   );
   return {
     data: results.map((row) => ({
       productId: row.external_id,
       title: row.title,
       observedAt: new Date(row.observed_at).toISOString(),
-      candidates: (JSON.parse(row.candidates) as string[]).map((id) => ({ gameId: id, name: names.get(id) ?? null })),
+      candidates: (JSON.parse(row.candidates) as string[]).map((id) => ({
+        gameId: id,
+        name: names.get(id) ?? null,
+      })),
     })),
     next: results.length === REVIEW_PAGE ? results[results.length - 1].external_id : null,
   };
 }
 
 export const mappingRoutes: Route[] = [
-  { method: "GET", pattern: "/v1/catalog/mappings/status", auth: "admin", handler: async (c) => json(await status(c.env.DATA)) },
+  {
+    method: "GET",
+    pattern: "/v1/catalog/mappings/status",
+    auth: "admin",
+    handler: async (c) => json(await status(c.env.DATA)),
+  },
   {
     method: "GET",
     pattern: "/v1/catalog/mappings/review/:store",
     auth: "admin",
     handler: async (c) => {
       const store = c.params.store;
-      if (!/^[a-z0-9]{1,32}$/.test(store)) throw new HttpError(400, "invalid_store", "store must be a store name");
+      if (!/^[a-z0-9]{1,32}$/.test(store))
+        throw new HttpError(400, "invalid_store", "store must be a store name");
       return json(await review(c.env.DB, store, c.url.searchParams.get("after") ?? ""));
     },
   },

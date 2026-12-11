@@ -1,5 +1,13 @@
 import { currencyExponent, decimalTextToMinor } from "../../prices/money";
-import type { KnownProduct, ListingParse, Offer, OfferMeta, PlanEntry, PricedOffer, Region } from "../../prices/types";
+import type {
+  KnownProduct,
+  ListingParse,
+  Offer,
+  OfferMeta,
+  PlanEntry,
+  PricedOffer,
+  Region,
+} from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
 import { MUVE_PRODUCT_ID, muveListingEntry, muvePriceEntry } from "./plan";
 
@@ -18,70 +26,128 @@ function regionalMatches(json: Record<string, unknown>, region: Region): boolean
   return regional.currency === region.currency && regional.country === region.code.toUpperCase();
 }
 
-export function parseMuveListing(body: string, region: Region, entry: PlanEntry, page: number): ListingParse & { listed?: number } {
+export function parseMuveListing(
+  body: string,
+  region: Region,
+  entry: PlanEntry,
+  page: number,
+): ListingParse & { listed?: number } {
   const json = parseJson(body);
   if (!isRecord(json) || !Array.isArray(json.data)) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable listing page" }] };
   }
   // The API falls back to its default channel (PLN, Poland) for a country or currency it refuses.
-  if (!regionalMatches(json, region)) return { offers: [], rejected: [{ productId: entry.key, reason: "answered for another region" }] };
+  if (!regionalMatches(json, region))
+    return {
+      offers: [],
+      rejected: [{ productId: entry.key, reason: "answered for another region" }],
+    };
   const known: Record<string, KnownProduct> = {};
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   const pagination = isRecord(json.pagination) ? json.pagination : {};
   if (json.data.length === 0 && typeof pagination.pages === "number" && page <= pagination.pages) {
-    return { offers: [], rejected: [{ productId: entry.key, reason: "empty page of a listed catalog" }] };
+    return {
+      offers: [],
+      rejected: [{ productId: entry.key, reason: "empty page of a listed catalog" }],
+    };
   }
   for (const item of json.data) {
     if (!isRecord(item) || item.on_stock !== true) continue;
     const sku = typeof item.sku === "string" ? item.sku : "";
     if (!MUVE_PRODUCT_ID.test(sku)) continue;
-    const title = typeof item.name === "string" && item.name.trim() !== "" ? item.name.trim() : undefined;
-    const slug = typeof item.url_key === "string" && /^[a-z0-9-]+$/.test(item.url_key) ? item.url_key : undefined;
+    const title =
+      typeof item.name === "string" && item.name.trim() !== "" ? item.name.trim() : undefined;
+    const slug =
+      typeof item.url_key === "string" && /^[a-z0-9-]+$/.test(item.url_key)
+        ? item.url_key
+        : undefined;
     const product: KnownProduct = { id: sku, title, slug };
     // The store writes "None" (or null) where a product has no price in this country; anything
     // else, readable or not, is left to the price read.
-    if (item.final_price === "None" || item.final_price === null) offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
+    if (item.final_price === "None" || item.final_price === null)
+      offers.push({ productId: sku, status: "unavailable", meta: meta(product) });
     else known[sku] = product;
   }
   const next: PlanEntry[] = [];
   if (page === 1 && typeof pagination.pages === "number") {
-    for (let later = 2; later <= pagination.pages; later += 1) next.push(muveListingEntry(region, later));
+    for (let later = 2; later <= pagination.pages; later += 1)
+      next.push(muveListingEntry(region, later));
   }
   if (Object.keys(known).length > 0) next.push(muvePriceEntry(region, page, known));
-  return { offers, rejected, next, listed: typeof pagination.count === "number" ? pagination.count : undefined };
+  return {
+    offers,
+    rejected,
+    next,
+    listed: typeof pagination.count === "number" ? pagination.count : undefined,
+  };
 }
 
-export function muveOffer(record: Record<string, unknown>, product: KnownProduct, region: Region): PricedOffer | string {
+export function muveOffer(
+  record: Record<string, unknown>,
+  product: KnownProduct,
+  region: Region,
+): PricedOffer | string {
   if (record.is_range === true) return "price range";
   const regular = major(record.price, region.currency);
   if (regular === null || regular <= 0) return "unreadable price";
-  if (record.has_special_price !== true) return pricedOffer(product.id, region.currency, regular, null, meta(product));
+  if (record.has_special_price !== true)
+    return pricedOffer(product.id, region.currency, regular, null, meta(product));
   const special = major(record.special_price, region.currency);
   if (special === null) return "unreadable special price";
-  const ends = typeof record.special_to_date === "string" ? Date.parse(record.special_to_date.replace(" ", "T")) : Number.NaN;
-  return pricedOffer(product.id, region.currency, regular, { major: special, endsAt: Number.isNaN(ends) ? null : ends }, meta(product));
+  const ends =
+    typeof record.special_to_date === "string"
+      ? Date.parse(record.special_to_date.replace(" ", "T"))
+      : Number.NaN;
+  return pricedOffer(
+    product.id,
+    region.currency,
+    regular,
+    { major: special, endsAt: Number.isNaN(ends) ? null : ends },
+    meta(product),
+  );
 }
 
 export function parseMuvePrices(body: string, region: Region, entry: PlanEntry): ListingParse {
   const json = parseJson(body);
   const known = entry.known ?? {};
-  if (!isRecord(json) || !Array.isArray(json.data)) return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable prices" }] };
-  if (!regionalMatches(json, region)) return { offers: [], rejected: [{ productId: entry.key, reason: "answered for another region" }] };
+  if (!isRecord(json) || !Array.isArray(json.data))
+    return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable prices" }] };
+  if (!regionalMatches(json, region))
+    return {
+      offers: [],
+      rejected: [{ productId: entry.key, reason: "answered for another region" }],
+    };
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   const answered = new Set<string>();
   for (const record of json.data) {
-    if (!isRecord(record) || typeof record.sku !== "string" || !Object.hasOwn(known, record.sku) || answered.has(record.sku)) continue;
+    if (
+      !isRecord(record) ||
+      typeof record.sku !== "string" ||
+      !Object.hasOwn(known, record.sku) ||
+      answered.has(record.sku)
+    )
+      continue;
     answered.add(record.sku);
     const offer = muveOffer(record, known[record.sku], region);
     if (typeof offer === "string") rejected.push({ productId: record.sku, reason: offer });
     else offers.push(offer);
   }
-  for (const sku of Object.keys(known)) if (!answered.has(sku)) rejected.push({ productId: sku, reason: "left out of the price answer" });
+  for (const sku of Object.keys(known))
+    if (!answered.has(sku))
+      rejected.push({ productId: sku, reason: "left out of the price answer" });
   return { offers, rejected };
 }
 
-export function parseMuve(body: string, region: Region, entry: PlanEntry, kind: "page" | "prices", page: number): ListingParse {
-  return kind === "page" ? parseMuveListing(body, region, entry, page) : parseMuvePrices(body, region, entry);
+export function parseMuve(
+  body: string,
+  region: Region,
+  entry: PlanEntry,
+  kind: "page" | "prices",
+  page: number,
+): ListingParse {
+  return kind === "page"
+    ? parseMuveListing(body, region, entry, page)
+    : parseMuvePrices(body, region, entry);
 }

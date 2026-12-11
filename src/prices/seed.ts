@@ -76,8 +76,8 @@ function readProgress(value: unknown, run: number): SeedProgress | null {
     new Set(progress.productIds).size !== progress.productIds.length ||
     !Array.isArray(progress.sources) ||
     progress.sources.length > LISTINGS.length ||
-    new Set(progress.sources.map((source) => (source as { listing?: unknown } | null)?.listing)).size !==
-      progress.sources.length ||
+    new Set(progress.sources.map((source) => (source as { listing?: unknown } | null)?.listing))
+      .size !== progress.sources.length ||
     !progress.sources.every(
       (source) =>
         typeof source === "object" &&
@@ -179,7 +179,12 @@ export async function seedSteamTopList(
       }
     }
     if (loaded === null) {
-      await db.prepare("UPDATE seed_state SET done = 1 WHERE store = 'steam' AND run = ?1 AND version = ?2").bind(run, claimed).run();
+      await db
+        .prepare(
+          "UPDATE seed_state SET done = 1 WHERE store = 'steam' AND run = ?1 AND version = ?2",
+        )
+        .bind(run, claimed)
+        .run();
       console.error({ event: "price_seed_progress_invalid", store: "steam", run, cursor });
       return { result: "failed", signal: "progress_invalid" };
     }
@@ -203,7 +208,9 @@ export async function seedSteamTopList(
       }
       storeCalls += 1;
       source.pages += 1;
-      const page = parseSteamSearchPage(await fetchStoreBody(fetcher, steamSearchUrl(listing, start)));
+      const page = parseSteamSearchPage(
+        await fetchStoreBody(fetcher, steamSearchUrl(listing, start)),
+      );
       for (const appid of page.appids) {
         if (!seen.has(appid) && progress.productIds.length < TRACKED_PRODUCTS) {
           seen.add(appid);
@@ -212,12 +219,19 @@ export async function seedSteamTopList(
         }
       }
       const listingDone =
-        page.appids.length === 0 || start + PAGE_SIZE >= page.totalCount || source.pages >= MAX_PAGES_PER_LISTING;
-      if (progress.productIds.length >= TRACKED_PRODUCTS || (listingDone && listing === LISTINGS[LISTINGS.length - 1])) {
+        page.appids.length === 0 ||
+        start + PAGE_SIZE >= page.totalCount ||
+        source.pages >= MAX_PAGES_PER_LISTING;
+      if (
+        progress.productIds.length >= TRACKED_PRODUCTS ||
+        (listingDone && listing === LISTINGS[LISTINGS.length - 1])
+      ) {
         finished = true;
         break;
       }
-      next = listingDone ? { listing: LISTINGS[LISTINGS.indexOf(listing) + 1], start: 0 } : { listing, start: start + PAGE_SIZE };
+      next = listingDone
+        ? { listing: LISTINGS[LISTINGS.indexOf(listing) + 1], start: 0 }
+        : { listing, start: start + PAGE_SIZE };
     }
   } catch (error) {
     const signal = error instanceof FetchFailure ? error.signal : "seed_parse_error";
@@ -225,7 +239,13 @@ export async function seedSteamTopList(
     if (error instanceof FetchFailure && error.blocked) {
       await recordBlock(db, "steam", `seed_${signal}`, now());
     }
-    console.warn({ event: "price_seed_failed", store: "steam", signal, storeCalls, found: progress.productIds.length });
+    console.warn({
+      event: "price_seed_failed",
+      store: "steam",
+      signal,
+      storeCalls,
+      found: progress.productIds.length,
+    });
     return { result: "failed", signal };
   }
   await addRefreshDay(db, utcDay(now()), "steam", "seed", counters(storeCalls, 0));
@@ -245,7 +265,12 @@ export async function seedSteamTopList(
       return { result: "skipped", reason: "superseded" };
     }
     await env.REFRESH_QUEUE.send(
-      { kind: "price.seed", store: "steam", scheduledAt: message.scheduledAt, step: { run, ...next, version: claimed } },
+      {
+        kind: "price.seed",
+        store: "steam",
+        scheduledAt: message.scheduledAt,
+        step: { run, ...next, version: claimed },
+      },
       { contentType: "json" },
     );
     return { result: "continued", found: progress.productIds.length, next };
@@ -253,16 +278,24 @@ export async function seedSteamTopList(
 
   const markDone = () =>
     db
-      .prepare("UPDATE seed_state SET done = 1, updated_at = ?3 WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0")
+      .prepare(
+        "UPDATE seed_state SET done = 1, updated_at = ?3 WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0",
+      )
       .bind(run, claimed, now())
       .run();
   if (progress.productIds.length < MIN_SEED_PRODUCTS) {
     await markDone();
-    console.warn({ event: "price_seed_too_small", store: "steam", found: progress.productIds.length });
+    console.warn({
+      event: "price_seed_too_small",
+      store: "steam",
+      found: progress.productIds.length,
+    });
     return { result: "failed", signal: "too_small" };
   }
   const holder = await db
-    .prepare("SELECT 1 AS held FROM seed_state WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0")
+    .prepare(
+      "SELECT 1 AS held FROM seed_state WHERE store = 'steam' AND run = ?1 AND version = ?2 AND done = 0",
+    )
     .bind(run, claimed)
     .first<number>("held");
   if (holder === null) {
@@ -270,12 +303,15 @@ export async function seedSteamTopList(
   }
   const generatedAt = now();
   const previous = await env.DATA.get(manifestKey("steam"));
-  const previousManifest = previous === null ? null : await previous.json<Partial<ProductManifest>>();
+  const previousManifest =
+    previous === null ? null : await previous.json<Partial<ProductManifest>>();
   const manifest: ProductManifest = {
     store: "steam",
     generatedAt,
     firstGeneratedAt:
-      typeof previousManifest?.firstGeneratedAt === "number" ? previousManifest.firstGeneratedAt : generatedAt,
+      typeof previousManifest?.firstGeneratedAt === "number"
+        ? previousManifest.firstGeneratedAt
+        : generatedAt,
     productIds: progress.productIds,
     sources: progress.sources,
   };
@@ -283,15 +319,23 @@ export async function seedSteamTopList(
   await env.DATA.put(`manifests/steam/${utcDay(generatedAt)}.json`, body, {
     httpMetadata: { contentType: "application/json" },
   });
-  await env.DATA.put(manifestKey("steam"), body, { httpMetadata: { contentType: "application/json" } });
+  await env.DATA.put(manifestKey("steam"), body, {
+    httpMetadata: { contentType: "application/json" },
+  });
   await markDone();
-  console.log({ event: "price_seed_done", store: "steam", products: manifest.productIds.length, sources: manifest.sources });
+  console.log({
+    event: "price_seed_done",
+    store: "steam",
+    products: manifest.productIds.length,
+    sources: manifest.sources,
+  });
   return { result: "done", products: manifest.productIds.length };
 }
 
 export async function resumeStalledSeed(env: WorkerEnv, now: number): Promise<boolean> {
-  const state = await env.DB
-    .prepare("SELECT * FROM seed_state WHERE store = 'steam' AND done = 0 AND updated_at < ?1")
+  const state = await env.DB.prepare(
+    "SELECT * FROM seed_state WHERE store = 'steam' AND done = 0 AND updated_at < ?1",
+  )
     .bind(now - SEED_STALL_MS)
     .first<SeedState>();
   if (state === null) {
@@ -306,6 +350,12 @@ export async function resumeStalledSeed(env: WorkerEnv, now: number): Promise<bo
     },
     { contentType: "json" },
   );
-  console.warn({ event: "price_seed_resumed", store: "steam", run: state.run, listing: state.listing, start: state.start });
+  console.warn({
+    event: "price_seed_resumed",
+    store: "steam",
+    run: state.run,
+    listing: state.listing,
+    start: state.start,
+  });
   return true;
 }

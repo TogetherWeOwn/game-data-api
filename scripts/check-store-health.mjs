@@ -8,17 +8,28 @@ const failuresBeforeAlert = 4;
 
 function storeIncidents(prices, previousStale) {
   const rows = Object.entries(prices ?? {});
-  const valid = rows.length > 0 && rows.every(([store, row]) =>
-    /^[a-z0-9]+$/.test(store) &&
-    ["pending", "warming", "fresh", "stale", "unknown"].includes(row?.price_freshness) &&
-    (row.canary === null || ["pending", "passing", "failing"].includes(row.canary?.status)),
-  );
+  const valid =
+    rows.length > 0 &&
+    rows.every(
+      ([store, row]) =>
+        /^[a-z0-9]+$/.test(store) &&
+        ["pending", "warming", "fresh", "stale", "unknown"].includes(row?.price_freshness) &&
+        (row.canary === null || ["pending", "passing", "failing"].includes(row.canary?.status)),
+    );
   if (!valid) throw new Error("Store health is unavailable");
 
   const freshnessUnavailable = rows.some(([, row]) => row.price_freshness === "unknown");
   return {
-    stale: freshnessUnavailable ? previousStale : rows.filter(([, row]) => row.price_freshness === "stale").map(([store]) => store).sort(),
-    failingCanaries: rows.filter(([, row]) => row.canary?.status === "failing").map(([store]) => store).sort(),
+    stale: freshnessUnavailable
+      ? previousStale
+      : rows
+          .filter(([, row]) => row.price_freshness === "stale")
+          .map(([store]) => store)
+          .sort(),
+    failingCanaries: rows
+      .filter(([, row]) => row.canary?.status === "failing")
+      .map(([store]) => store)
+      .sort(),
     freshnessUnavailable,
   };
 }
@@ -26,10 +37,14 @@ function storeIncidents(prices, previousStale) {
 export async function checkStoreHealth(state, getPrices, notifyStores, notifyMonitorFailure) {
   let next = state;
   try {
-    const { stale, failingCanaries, freshnessUnavailable } = storeIncidents(await getPrices(), state.stale);
+    const { stale, failingCanaries, freshnessUnavailable } = storeIncidents(
+      await getPrices(),
+      state.stale,
+    );
     const newlyStale = stale.filter((store) => !state.stale.includes(store));
     const newlyFailing = failingCanaries.filter((store) => !state.failingCanaries?.includes(store));
-    if (newlyStale.length > 0 || newlyFailing.length > 0) await notifyStores({ stale: newlyStale, failingCanaries: newlyFailing });
+    if (newlyStale.length > 0 || newlyFailing.length > 0)
+      await notifyStores({ stale: newlyStale, failingCanaries: newlyFailing });
     next = { ...state, stale, failingCanaries };
     if (freshnessUnavailable) throw new Error("Store price freshness is unavailable");
     return { state: { ...next, failures: 0 }, failed: false };
@@ -62,9 +77,12 @@ async function main() {
   let unreadableState = false;
   try {
     const previous = JSON.parse(await readFile(statePath, "utf8"));
-    if (!Array.isArray(previous?.stale) ||
+    if (
+      !Array.isArray(previous?.stale) ||
       (previous.failingCanaries !== undefined && !Array.isArray(previous.failingCanaries)) ||
-      !Number.isInteger(previous.failures) || previous.failures < 0) {
+      !Number.isInteger(previous.failures) ||
+      previous.failures < 0
+    ) {
       throw new SyntaxError("Invalid store health state");
     }
     state = previous;
@@ -79,10 +97,22 @@ async function main() {
     return;
   }
   const send = async (title, text) => {
-    await exec(process.env.OMB_CLI_BIN ?? "openmausbot", [
-      "send", "--port", "8799", "Head of Engineering", "--task", "new",
-      "--title", title, "--text", text,
-    ], { timeout: 30_000 });
+    await exec(
+      process.env.OMB_CLI_BIN ?? "openmausbot",
+      [
+        "send",
+        "--port",
+        "8799",
+        "Head of Engineering",
+        "--task",
+        "new",
+        "--title",
+        title,
+        "--text",
+        text,
+      ],
+      { timeout: 30_000 },
+    );
   };
   if (unreadableState) console.error("Store health state was unreadable and will be rebuilt");
   const result = await checkStoreHealth(
@@ -90,14 +120,21 @@ async function main() {
     getPrices,
     ({ stale, failingCanaries }) => {
       const details = [];
-      if (failingCanaries.length > 0) details.push(`Live route canary failed for ${failingCanaries.join(", ")}. See price_canary_failed in Workers Logs.`);
+      if (failingCanaries.length > 0)
+        details.push(
+          `Live route canary failed for ${failingCanaries.join(", ")}. See price_canary_failed in Workers Logs.`,
+        );
       if (stale.length > 0) details.push(`No fresh price for 24 hours for ${stale.join(", ")}.`);
-      return send(`Game Data API store health at ${url.host}`, `${details.join("\n")}\nHealth: ${url.href}`);
+      return send(
+        `Game Data API store health at ${url.host}`,
+        `${details.join("\n")}\nHealth: ${url.href}`,
+      );
     },
-    () => send(
-      "Game Data API store health monitor failing",
-      `Four consecutive store health checks failed for ${url.host}. Check ${url.href}, the freshness cron and the ops monitor log.`,
-    ),
+    () =>
+      send(
+        "Game Data API store health monitor failing",
+        `Four consecutive store health checks failed for ${url.host}. Check ${url.href}, the freshness cron and the ops monitor log.`,
+      ),
   );
   if (unreadableState || JSON.stringify(result.state) !== JSON.stringify(state)) {
     const temporary = `${statePath}.tmp`;
@@ -109,7 +146,11 @@ async function main() {
 
 if (import.meta.main) {
   await main().catch((error) => {
-    console.error(Number.isInteger(error.code) ? `Store health alert exited ${error.code}` : "Store health check failed");
+    console.error(
+      Number.isInteger(error.code)
+        ? `Store health alert exited ${error.code}`
+        : "Store health check failed",
+    );
     process.exitCode = 1;
   });
 }

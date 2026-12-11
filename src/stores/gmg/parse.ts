@@ -14,7 +14,9 @@ import { balancedObject } from "../shared";
 type Json = Record<string, unknown>;
 
 function object(value: unknown): Json | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null;
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Json)
+    : null;
 }
 
 function parseJson(body: string): unknown {
@@ -36,19 +38,32 @@ function discountPercent(initialMinor: number, finalMinor: number): number {
 
 function metaOf(hit: Json): OfferMeta {
   const meta: OfferMeta = { kind: hit.IsDlc === true ? "dlc" : "game" };
-  if (typeof hit.DisplayName === "string" && hit.DisplayName.trim() !== "") meta.title = hit.DisplayName.trim();
-  if (typeof hit.SteamAppId === "string" && /^[1-9][0-9]{0,9}$/.test(hit.SteamAppId)) meta.steamAppId = hit.SteamAppId;
+  if (typeof hit.DisplayName === "string" && hit.DisplayName.trim() !== "")
+    meta.title = hit.DisplayName.trim();
+  if (typeof hit.SteamAppId === "string" && /^[1-9][0-9]{0,9}$/.test(hit.SteamAppId))
+    meta.steamAppId = hit.SteamAppId;
   return meta;
 }
 
-function offerOfHit(hit: Json, region: Region, index: string): Offer | { productId: string; reason: string } {
+function offerOfHit(
+  hit: Json,
+  region: Region,
+  index: string,
+): Offer | { productId: string; reason: string } {
   const productId = gmgSlugOfPath(hit.Url);
   if (productId === null) {
-    return { productId: String(hit.GameVariantId ?? "?"), reason: `unusable url ${JSON.stringify(hit.Url)}` };
+    return {
+      productId: String(hit.GameVariantId ?? "?"),
+      reason: `unusable url ${JSON.stringify(hit.Url)}`,
+    };
   }
   const meta = metaOf(hit);
   const entry = object(object(hit.Regions)?.[index]);
-  if (entry === null || entry.IsExcludeFromCurrentCountry === true || entry.ReleaseDateStatus === "OutOfStock") {
+  if (
+    entry === null ||
+    entry.IsExcludeFromCurrentCountry === true ||
+    entry.ReleaseDateStatus === "OutOfStock"
+  ) {
     return { productId, status: "unavailable", meta };
   }
   if (entry.CurrencyCode !== region.currency) {
@@ -57,10 +72,15 @@ function offerOfHit(hit: Json, region: Region, index: string): Offer | { product
   if (entry.IsComingSoon === true || entry.IsHideDrp === true || hit.IsFreeToPlay === true) {
     return { productId, status: "no_price", meta };
   }
-  const initialMinor = typeof entry.Rrp === "number" ? majorToMinor(entry.Rrp, region.currency) : null;
-  const finalMinor = typeof entry.Drp === "number" ? majorToMinor(entry.Drp, region.currency) : null;
+  const initialMinor =
+    typeof entry.Rrp === "number" ? majorToMinor(entry.Rrp, region.currency) : null;
+  const finalMinor =
+    typeof entry.Drp === "number" ? majorToMinor(entry.Drp, region.currency) : null;
   if (initialMinor === null || finalMinor === null) {
-    return { productId, reason: `unreadable price ${JSON.stringify(entry.Rrp)}/${JSON.stringify(entry.Drp)}` };
+    return {
+      productId,
+      reason: `unreadable price ${JSON.stringify(entry.Rrp)}/${JSON.stringify(entry.Drp)}`,
+    };
   }
   if (finalMinor > initialMinor) {
     return { productId, reason: `price ${finalMinor} above was-price ${initialMinor}` };
@@ -89,20 +109,39 @@ function halves(region: Region, from: number, until: number): PlanEntry[] | null
   return [gmgSliceEntry(region, from, middle), gmgSliceEntry(region, middle, until)];
 }
 
-export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): ParseResult & { total?: number; next?: PlanEntry[] } {
+export function parseGmgSlice(
+  body: string,
+  region: Region,
+  entry: PlanEntry,
+): ParseResult & { total?: number; next?: PlanEntry[] } {
   const { index } = gmgRegion(region);
   const slice = gmgSliceOfKey(entry.key);
   const page = object(parseJson(body));
-  if (slice === null || page === null || !Array.isArray(page.hits) || !Number.isSafeInteger(page.nbHits)) {
+  if (
+    slice === null ||
+    page === null ||
+    !Array.isArray(page.hits) ||
+    !Number.isSafeInteger(page.nbHits)
+  ) {
     return { offers: [], rejected: [{ productId: entry.key, reason: "not an index slice" }] };
   }
   const total = page.nbHits as number;
   // Algolia may estimate counts; only an exhaustive count equal to the hits returned is complete.
   // Both flags where present must say exhaustive, and at least one must be present.
-  const flags = [page.exhaustiveNbHits, object(page.exhaustive)?.nbHits].filter((flag) => flag !== undefined);
+  const flags = [page.exhaustiveNbHits, object(page.exhaustive)?.nbHits].filter(
+    (flag) => flag !== undefined,
+  );
   const exhaustive = flags.length > 0 && flags.every((flag) => flag === true);
   if (total < 0 || total < page.hits.length) {
-    return { offers: [], rejected: [{ productId: entry.key, reason: `inconsistent count ${total} for ${page.hits.length} hits` }] };
+    return {
+      offers: [],
+      rejected: [
+        {
+          productId: entry.key,
+          reason: `inconsistent count ${total} for ${page.hits.length} hits`,
+        },
+      ],
+    };
   }
   if (!exhaustive || total > page.hits.length) {
     const next = halves(region, slice.from, slice.until);
@@ -120,7 +159,10 @@ export function parseGmgSlice(body: string, region: Region, entry: PlanEntry): P
     }
     const id = hit.GameVariantId;
     if (!Number.isSafeInteger(id) || (id as number) < slice.from || (id as number) >= slice.until) {
-      result.rejected.push({ productId: entry.key, reason: `GameVariantId ${JSON.stringify(id)} outside the slice` });
+      result.rejected.push({
+        productId: entry.key,
+        reason: `GameVariantId ${JSON.stringify(id)} outside the slice`,
+      });
       continue;
     }
     const offer = offerOfHit(hit, region, index);
@@ -168,9 +210,17 @@ function codeMask(code: string): string {
 }
 
 export function gmgProductPageData(html: string): Json | null {
-  for (const script of html.matchAll(/<script(?=[\t\n\f\r />])([^>]*)>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi)) {
+  for (const script of html.matchAll(
+    /<script(?=[\t\n\f\r />])([^>]*)>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi,
+  )) {
     const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(script[1])?.[1].toLowerCase();
-    if (type !== undefined && type !== "text/javascript" && type !== "application/javascript" && type !== "module") continue;
+    if (
+      type !== undefined &&
+      type !== "text/javascript" &&
+      type !== "application/javascript" &&
+      type !== "module"
+    )
+      continue;
     for (const marker of codeMask(script[2]).matchAll(/\bvar\s+games\s*=\s*(?=\{)/g)) {
       const text = balancedObject(script[2], marker.index + marker[0].length);
       const data = text === null ? null : object(parseJson(text));
@@ -185,8 +235,12 @@ export function gmgProductPageData(html: string): Json | null {
 function editionsOf(data: Json): Json[] {
   const editions: Json[] = [];
   for (const platform of Array.isArray(data.platforms) ? data.platforms : []) {
-    for (const drm of Array.isArray(object(platform)?.Drms) ? (object(platform)!.Drms as unknown[]) : []) {
-      for (const edition of Array.isArray(object(drm)?.Editions) ? (object(drm)!.Editions as unknown[]) : []) {
+    for (const drm of Array.isArray(object(platform)?.Drms)
+      ? (object(platform)!.Drms as unknown[])
+      : []) {
+      for (const edition of Array.isArray(object(drm)?.Editions)
+        ? (object(drm)!.Editions as unknown[])
+        : []) {
         const found = object(edition);
         if (found !== null) editions.push(found);
       }
@@ -197,7 +251,11 @@ function editionsOf(data: Json): Json[] {
 
 function campaignEnd(edition: Json): number | undefined {
   const campaign = object(edition.CampaignInfo);
-  if (campaign === null || campaign.IsBaseCampaign === true || typeof campaign.EndDate !== "string") {
+  if (
+    campaign === null ||
+    campaign.IsBaseCampaign === true ||
+    typeof campaign.EndDate !== "string"
+  ) {
     return undefined;
   }
   const end = Date.parse(campaign.EndDate);
@@ -224,16 +282,20 @@ export function parseGmgProductPage(html: string, region: Region, entry: PlanEnt
   }
   const meta: OfferMeta = {};
   if (typeof edition.GameName === "string") meta.title = edition.GameName;
-  if (typeof edition.Name === "string" && edition.Name !== "Standard Edition") meta.edition = edition.Name;
-  if (typeof edition.SteamAppId === "string" && /^[1-9][0-9]{0,9}$/.test(edition.SteamAppId)) meta.steamAppId = edition.SteamAppId;
+  if (typeof edition.Name === "string" && edition.Name !== "Standard Edition")
+    meta.edition = edition.Name;
+  if (typeof edition.SteamAppId === "string" && /^[1-9][0-9]{0,9}$/.test(edition.SteamAppId))
+    meta.steamAppId = edition.SteamAppId;
   if (edition.IsOutOfStock === true || edition.IsSellable === false) {
     return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   }
   if (edition.IsComingSoon === true || edition.IsFreeToPlay === true) {
     return { offers: [{ productId, status: "no_price", meta }], rejected: [] };
   }
-  const finalMinor = typeof edition.Price === "number" ? majorToMinor(edition.Price, region.currency) : null;
-  const initialMinor = typeof edition.OldPrice === "number" ? majorToMinor(edition.OldPrice, region.currency) : null;
+  const finalMinor =
+    typeof edition.Price === "number" ? majorToMinor(edition.Price, region.currency) : null;
+  const initialMinor =
+    typeof edition.OldPrice === "number" ? majorToMinor(edition.OldPrice, region.currency) : null;
   if (finalMinor === null) {
     return fail(`unreadable price ${JSON.stringify(edition.Price)}`);
   }
@@ -245,16 +307,18 @@ export function parseGmgProductPage(html: string, region: Region, entry: PlanEnt
   }
   const discounted = initialMinor > finalMinor;
   return {
-    offers: [{
-      productId,
-      status: "priced",
-      currency: region.currency,
-      initialMinor,
-      finalMinor,
-      discountPercent: discountPercent(initialMinor, finalMinor),
-      saleEndsAt: discounted ? campaignEnd(edition) : null,
-      meta,
-    }],
+    offers: [
+      {
+        productId,
+        status: "priced",
+        currency: region.currency,
+        initialMinor,
+        finalMinor,
+        discountPercent: discountPercent(initialMinor, finalMinor),
+        saleEndsAt: discounted ? campaignEnd(edition) : null,
+        meta,
+      },
+    ],
     rejected: [],
   };
 }

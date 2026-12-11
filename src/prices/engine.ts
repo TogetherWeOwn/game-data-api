@@ -103,14 +103,16 @@ export function stateKey(offer: Offer): string {
   if (offer.status !== "priced") {
     return offer.status;
   }
-  return [
-    "priced",
-    offer.currency,
-    offer.initialMinor,
-    offer.finalMinor,
-    offer.discountPercent,
-    offer.saleEndsAt ?? "",
-  ].join("|") + memberKey(offer.member);
+  return (
+    [
+      "priced",
+      offer.currency,
+      offer.initialMinor,
+      offer.finalMinor,
+      offer.discountPercent,
+      offer.saleEndsAt ?? "",
+    ].join("|") + memberKey(offer.member)
+  );
 }
 
 function memberKey(member: MemberPrice | null | undefined): string {

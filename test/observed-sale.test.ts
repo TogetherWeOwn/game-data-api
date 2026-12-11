@@ -4,7 +4,10 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAY_MS, HOUR_MS } from "../src/prices/engine";
 import { dueListingWork, refreshListingEntry, releaseLeases } from "../src/prices/listing";
 import {
-  baselineShare, MIN_BASELINE_SAMPLES, observeSaleWindows, isHalfHourSample,
+  baselineShare,
+  MIN_BASELINE_SAMPLES,
+  observeSaleWindows,
+  isHalfHourSample,
 } from "../src/prices/observed-sale";
 import worker from "../src/index";
 import { priceHealth } from "../src/prices/overview";
@@ -20,16 +23,32 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await env.DB.batch(["store_discount_sample", "store_observed_sale", "price_current", "game_price_snapshot", "price_check", "store_canary", "job_lease"]
-    .map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
+  await env.DB.batch(
+    [
+      "store_discount_sample",
+      "store_observed_sale",
+      "price_current",
+      "game_price_snapshot",
+      "price_check",
+      "store_canary",
+      "job_lease",
+    ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
+  );
 });
 
-const promoCards = promo.match(/<article[\s\S]*<\/article>/)![0]
-  .replace(/&quot;e&quot;:&quot;[^&]*&quot;/g, "&quot;e&quot;:&quot;2027-06-30T23:59:59.000-03:00&quot;");
+const promoCards = promo
+  .match(/<article[\s\S]*<\/article>/)![0]
+  .replace(
+    /&quot;e&quot;:&quot;[^&]*&quot;/g,
+    "&quot;e&quot;:&quot;2027-06-30T23:59:59.000-03:00&quot;",
+  );
 function nuuvemPage(onSale: number): string {
   let index = 0;
-  const cards = promoCards.replace(/data-price="([^"]*)" data-base-price="([^"]*)"/g, (whole, _price, base: string) =>
-    index++ < onSale ? whole : `data-price="${base}" data-base-price="${base}"`);
+  const cards = promoCards.replace(
+    /data-price="([^"]*)" data-base-price="([^"]*)"/g,
+    (whole, _price, base: string) =>
+      index++ < onSale ? whole : `data-price="${base}" data-base-price="${base}"`,
+  );
   return `<section id="home-products-best-sellers">${cards}</section>`;
 }
 
@@ -41,7 +60,8 @@ function dreamgamePage(onSale: number): string {
       if (index++ >= onSale) return whole;
       const final = (Math.round(Number(value) * 60) / 100).toFixed(2);
       return `"OldPrice": "$${shown}", "OldPriceValue": ${value}, "CatalogPrice": null, "Price": "$${final}", "PriceValue": ${final}`;
-    });
+    },
+  );
 }
 
 interface Replay {
@@ -53,10 +73,19 @@ interface Replay {
 }
 
 const replays: Record<"direct" | "home_line", Replay> = {
-  direct: { adapter: nuuvemAdapter, entry: sellersEntry(NUUVEM_REGIONS[0]), page: nuuvemPage, usual: 4, storeWide: 20 },
+  direct: {
+    adapter: nuuvemAdapter,
+    entry: sellersEntry(NUUVEM_REGIONS[0]),
+    page: nuuvemPage,
+    usual: 4,
+    storeWide: 20,
+  },
   home_line: {
     adapter: dreamgameAdapter,
-    entry: { key: "dreamgame:us:full:p2", url: "https://www.dreamgame.com/en/games?orderby=5&pagenumber=2" },
+    entry: {
+      key: "dreamgame:us:full:p2",
+      url: "https://www.dreamgame.com/en/games?orderby=5&pagenumber=2",
+    },
     page: dreamgamePage,
     usual: 3,
     storeWide: 20,
@@ -65,9 +94,21 @@ const replays: Record<"direct" | "home_line", Replay> = {
 
 async function sweep({ adapter, entry, page }: Replay, onSale: number, at: number) {
   const message: PriceListingMessage = {
-    kind: "price.listing", store: adapter.store, region: adapter.regions[0].code, entry, sweep: "full", sweepAt: at, first: false,
+    kind: "price.listing",
+    store: adapter.store,
+    region: adapter.regions[0].code,
+    entry,
+    sweep: "full",
+    sweepAt: at,
+    first: false,
   };
-  const outcome = await refreshListingEntry(env, adapter, message, async () => new Response(page(onSale)), () => at);
+  const outcome = await refreshListingEntry(
+    env,
+    adapter,
+    message,
+    async () => new Response(page(onSale)),
+    () => at,
+  );
   expect(outcome.result).not.toBe("failed");
 }
 
@@ -78,16 +119,22 @@ async function canaryEveryHours(adapter: StoreAdapter, at: number): Promise<numb
   return lease === undefined ? null : Number(lease.split(":")[2]) / HOUR_MS;
 }
 
-const openGate = (store: string, at: number) => env.DB.prepare(
-  "INSERT INTO store_canary (store, last_run_at, last_pass_at, streak_started_at, enabled_at) VALUES (?1, ?2, ?2, ?2, ?2)",
-).bind(store, at).run();
+const openGate = (store: string, at: number) =>
+  env.DB.prepare(
+    "INSERT INTO store_canary (store, last_run_at, last_pass_at, streak_started_at, enabled_at) VALUES (?1, ?2, ?2, ?2, ?2)",
+  )
+    .bind(store, at)
+    .run();
 
 const T0 = Date.UTC(2026, 11, 7, 0, 7);
 
 async function warmBaseline(replay: Replay) {
   await sweep(replay, replay.usual, T0 - HOUR_MS);
   for (let i = 0; i < 16; i += 1) {
-    expect(await observeSaleWindows(env.DB, T0 + i * 6 * HOUR_MS)).toMatchObject({ opened: [], closed: [] });
+    expect(await observeSaleWindows(env.DB, T0 + i * 6 * HOUR_MS)).toMatchObject({
+      opened: [],
+      closed: [],
+    });
   }
   return T0 + 4 * DAY_MS;
 }
@@ -103,27 +150,55 @@ describe.each(Object.entries(replays))("observed sale window (%s store)", (_kind
     await sweep(replay, replay.storeWide, t - 10 * 60_000);
     await env.DB.prepare(`INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
       VALUES (?1, ?2, 'unrelated:page', ?3, ?3, json_object('other-product', ?3), 1)`)
-      .bind(adapter.store, adapter.regions[0].code, t + 20 * 60_000).run();
-    for (const at of [t, t + 28 * 60_000, t + HOUR_MS, t + HOUR_MS + 28 * 60_000, t + 2 * HOUR_MS]) {
-      expect(await observeSaleWindows(env.DB, at)).toMatchObject({ sampled: 1, opened: [], closed: [] });
+      .bind(adapter.store, adapter.regions[0].code, t + 20 * 60_000)
+      .run();
+    for (const at of [
+      t,
+      t + 28 * 60_000,
+      t + HOUR_MS,
+      t + HOUR_MS + 28 * 60_000,
+      t + 2 * HOUR_MS,
+    ]) {
+      expect(await observeSaleWindows(env.DB, at)).toMatchObject({
+        sampled: 1,
+        opened: [],
+        closed: [],
+      });
     }
     await sweep(replay, replay.usual, t + 2 * HOUR_MS + 20 * 60_000);
-    expect(await observeSaleWindows(env.DB, t + 2 * HOUR_MS + 28 * 60_000)).toMatchObject({ opened: [] });
+    expect(await observeSaleWindows(env.DB, t + 2 * HOUR_MS + 28 * 60_000)).toMatchObject({
+      opened: [],
+    });
 
     await sweep(replay, replay.usual + 2, t + 3 * HOUR_MS);
     await sweep(replay, replay.usual + 2, t + 3 * HOUR_MS + 20 * 60_000);
-    expect(await observeSaleWindows(env.DB, t + 3 * HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [] });
-    expect(await observeSaleWindows(env.DB, t + 3 * HOUR_MS + 35 * 60_000)).toMatchObject({ opened: [] });
+    expect(await observeSaleWindows(env.DB, t + 3 * HOUR_MS + 7 * 60_000)).toMatchObject({
+      opened: [],
+    });
+    expect(await observeSaleWindows(env.DB, t + 3 * HOUR_MS + 35 * 60_000)).toMatchObject({
+      opened: [],
+    });
 
     const opening = t + 18 * HOUR_MS;
     const opened = opening + 2 * HOUR_MS + 35 * 60_000;
     await sweep(replay, replay.storeWide, opening + 20 * 60_000);
-    expect(await observeSaleWindows(env.DB, opening + 35 * 60_000, { confirmOnly: true })).toMatchObject({ sampled: 0 });
-    expect(await observeSaleWindows(env.DB, opening + HOUR_MS + 7 * 60_000)).toMatchObject({ sampled: 1, opened: [] });
-    expect(await observeSaleWindows(env.DB, opening + HOUR_MS + 35 * 60_000, { confirmOnly: true })).toMatchObject({ sampled: 1, opened: [] });
-    expect(await observeSaleWindows(env.DB, opening + 2 * HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [] });
+    expect(
+      await observeSaleWindows(env.DB, opening + 35 * 60_000, { confirmOnly: true }),
+    ).toMatchObject({ sampled: 0 });
+    expect(await observeSaleWindows(env.DB, opening + HOUR_MS + 7 * 60_000)).toMatchObject({
+      sampled: 1,
+      opened: [],
+    });
+    expect(
+      await observeSaleWindows(env.DB, opening + HOUR_MS + 35 * 60_000, { confirmOnly: true }),
+    ).toMatchObject({ sampled: 1, opened: [] });
+    expect(await observeSaleWindows(env.DB, opening + 2 * HOUR_MS + 7 * 60_000)).toMatchObject({
+      opened: [],
+    });
     await sweep(replay, replay.storeWide, opening + 2 * HOUR_MS + 15 * 60_000);
-    expect(await observeSaleWindows(env.DB, opened, { confirmOnly: true })).toMatchObject({ opened: [adapter.store] });
+    expect(await observeSaleWindows(env.DB, opened, { confirmOnly: true })).toMatchObject({
+      opened: [adapter.store],
+    });
     expect(await observeSaleWindows(env.DB, opened)).toMatchObject({ sampled: 0, opened: [] });
     expect(await canaryEveryHours(adapter, opened + 60_000)).toBe(1);
     const during = (await priceHealth(env, opened + 60_000))[adapter.store].canary;
@@ -140,15 +215,23 @@ describe.each(Object.entries(replays))("observed sale window (%s store)", (_kind
     expect(during?.observed_sale_window?.baseline_share).toBeLessThan(0.25);
     expect(during?.observed_sale_window?.opened_share).toBeGreaterThan(0.75);
 
-    expect(await observeSaleWindows(env.DB, opening + 5 * DAY_MS)).toMatchObject({ opened: [], closed: [] });
+    expect(await observeSaleWindows(env.DB, opening + 5 * DAY_MS)).toMatchObject({
+      opened: [],
+      closed: [],
+    });
 
     const closing = opening + 7 * DAY_MS;
     await sweep(replay, replay.usual, closing + 20 * 60_000);
-    expect(await observeSaleWindows(env.DB, closing + 35 * 60_000)).toMatchObject({ closed: [adapter.store] });
+    expect(await observeSaleWindows(env.DB, closing + 35 * 60_000)).toMatchObject({
+      closed: [adapter.store],
+    });
     expect(await canaryEveryHours(adapter, closing + HOUR_MS)).toBe(6);
     expect((await priceHealth(env, closing + HOUR_MS))[adapter.store].canary).toMatchObject({
       cadence_hours: 6,
-      observed_sale_window: { state: "closed", closed_at: new Date(closing + 35 * 60_000).toISOString() },
+      observed_sale_window: {
+        state: "closed",
+        closed_at: new Date(closing + 35 * 60_000).toISOString(),
+      },
     });
   });
 
@@ -156,7 +239,10 @@ describe.each(Object.entries(replays))("observed sale window (%s store)", (_kind
     await openGate(adapter.store, T0);
     await sweep(replay, replay.storeWide, T0 - HOUR_MS);
     for (let i = 0; i < 8; i += 1) {
-      expect(await observeSaleWindows(env.DB, T0 + i * 30 * 60_000)).toMatchObject({ sampled: 1, opened: [] });
+      expect(await observeSaleWindows(env.DB, T0 + i * 30 * 60_000)).toMatchObject({
+        sampled: 1,
+        opened: [],
+      });
     }
   });
 });
@@ -166,40 +252,57 @@ async function openWindow(replay: Replay): Promise<number> {
   await sweep(replay, replay.storeWide, t + 10 * 60_000);
   await observeSaleWindows(env.DB, t + 35 * 60_000);
   await sweep(replay, replay.storeWide, t + 50 * 60_000);
-  expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({ opened: [replay.adapter.store] });
+  expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({
+    opened: [replay.adapter.store],
+  });
   return t + HOUR_MS + 7 * 60_000;
 }
 
 describe("observed sale window lifetime", () => {
   const replay = replays.direct;
-  const openRow = () => env.DB.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL").first();
+  const openRow = () =>
+    env.DB.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL").first();
 
   it("closes after 28 days even if the share never falls back", async () => {
     const opened = await openWindow(replay);
     expect(await observeSaleWindows(env.DB, opened + 27 * DAY_MS)).toMatchObject({ closed: [] });
-    expect(await observeSaleWindows(env.DB, opened + 28 * DAY_MS)).toMatchObject({ closed: ["nuuvem"] });
+    expect(await observeSaleWindows(env.DB, opened + 28 * DAY_MS)).toMatchObject({
+      closed: ["nuuvem"],
+    });
     expect(await openRow()).toBeNull();
-    expect(await observeSaleWindows(env.DB, opened + 28 * DAY_MS + HOUR_MS)).toMatchObject({ opened: [] });
+    expect(await observeSaleWindows(env.DB, opened + 28 * DAY_MS + HOUR_MS)).toMatchObject({
+      opened: [],
+    });
   });
 
   it("closes a window whose store lost its prices instead of leaving it open", async () => {
     const opened = await openWindow(replay);
     await env.DB.prepare(`UPDATE price_current SET status = 'unavailable', currency = NULL, initial_minor = NULL,
       final_minor = NULL, discount_percent = NULL, sale_ends_at = NULL WHERE store = 'nuuvem'`).run();
-    expect(await observeSaleWindows(env.DB, opened + 30 * 60_000, { confirmOnly: true })).toMatchObject({ sampled: 0, closed: ["nuuvem"] });
-    expect(await env.DB.prepare("SELECT closed_share FROM store_observed_sale").first()).toEqual({ closed_share: 0 });
+    expect(
+      await observeSaleWindows(env.DB, opened + 30 * 60_000, { confirmOnly: true }),
+    ).toMatchObject({ sampled: 0, closed: ["nuuvem"] });
+    expect(await env.DB.prepare("SELECT closed_share FROM store_observed_sale").first()).toEqual({
+      closed_share: 0,
+    });
   });
 
   it("reopens for the next sale once the share has fallen back", async () => {
     const opened = await openWindow(replay);
     await sweep(replay, replay.usual, opened + HOUR_MS);
-    expect(await observeSaleWindows(env.DB, opened + HOUR_MS + 28 * 60_000)).toMatchObject({ closed: ["nuuvem"] });
+    expect(await observeSaleWindows(env.DB, opened + HOUR_MS + 28 * 60_000)).toMatchObject({
+      closed: ["nuuvem"],
+    });
     const next = opened + 3 * DAY_MS;
     await sweep(replay, replay.storeWide, next);
     await observeSaleWindows(env.DB, next + 7 * 60_000);
     await sweep(replay, replay.storeWide, next + 20 * 60_000);
-    expect(await observeSaleWindows(env.DB, next + 35 * 60_000, { confirmOnly: true })).toMatchObject({ opened: ["nuuvem"] });
-    expect(await env.DB.prepare("SELECT COUNT(*) AS windows FROM store_observed_sale").first()).toEqual({ windows: 2 });
+    expect(
+      await observeSaleWindows(env.DB, next + 35 * 60_000, { confirmOnly: true }),
+    ).toMatchObject({ opened: ["nuuvem"] });
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS windows FROM store_observed_sale").first(),
+    ).toEqual({ windows: 2 });
   });
 });
 
@@ -211,7 +314,9 @@ describe("observed sale window with a closed gate or a Steam event", () => {
     await sweep(replay, replay.storeWide, t + 10 * 60_000);
     await observeSaleWindows(env.DB, t + 35 * 60_000);
     await sweep(replay, replay.storeWide, t + 50 * 60_000);
-    expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({ opened: ["dreamgame"] });
+    expect(await observeSaleWindows(env.DB, t + HOUR_MS + 7 * 60_000)).toMatchObject({
+      opened: ["dreamgame"],
+    });
     expect(await canaryEveryHours(replay.adapter, t + HOUR_MS + 8 * 60_000)).toBe(1);
     const work = await dueListingWork(env, replay.adapter, t + HOUR_MS + 8 * 60_000);
     await releaseLeases(env.DB, work.leases);
@@ -222,17 +327,27 @@ describe("observed sale window with a closed gate or a Steam event", () => {
     const opens = Date.parse("2026-12-17T18:00:00Z");
     await openGate("steam", opens - DAY_MS);
     await env.DB.prepare(`INSERT INTO store_observed_sale (store, opened_at, baseline_share, opened_share)
-      VALUES ('steam', ?1, 0.1, 0.6)`).bind(opens + HOUR_MS).run();
+      VALUES ('steam', ?1, 0.1, 0.6)`)
+      .bind(opens + HOUR_MS)
+      .run();
     const health = await priceHealth(env, opens + 2 * HOUR_MS);
     expect(health.steam.canary).toMatchObject({
       cadence_hours: 1,
-      observed_sale_window: { source: "observed_discount_share", state: "open", baseline_share: 0.1 },
+      observed_sale_window: {
+        source: "observed_discount_share",
+        state: "open",
+        baseline_share: 0.1,
+      },
       sale_window: { source: "steamworks_calendar", starts_at: "2026-12-17T18:00:00.000Z" },
     });
-    await env.DB.prepare("UPDATE store_observed_sale SET closed_at = ?1, closed_share = 0.1").bind(opens + DAY_MS).run();
+    await env.DB.prepare("UPDATE store_observed_sale SET closed_at = ?1, closed_share = 0.1")
+      .bind(opens + DAY_MS)
+      .run();
     const steam = (await import("../src/prices/steam")).steamAdapter;
     expect(await canaryEveryHours(steam, opens + 2 * DAY_MS)).toBe(1);
-    const { results } = await env.DB.prepare("SELECT DISTINCT store FROM price_sale_event").all<{ store: string }>();
+    const { results } = await env.DB.prepare("SELECT DISTINCT store FROM price_sale_event").all<{
+      store: string;
+    }>();
     expect(results.map(({ store }) => store)).toEqual(["steam"]);
   });
 });
@@ -243,7 +358,12 @@ describe("observed sale cron", () => {
     await sweep(replays.home_line, replays.home_line.usual, T0);
     const run = (scheduledTime: number) =>
       worker.scheduled({ cron: "*/5 * * * *", scheduledTime, noRetry() {} }, env);
-    const samples = async () => (await env.DB.prepare("SELECT store, sampled_at FROM store_discount_sample ORDER BY sampled_at, store").all()).results;
+    const samples = async () =>
+      (
+        await env.DB.prepare(
+          "SELECT store, sampled_at FROM store_discount_sample ORDER BY sampled_at, store",
+        ).all()
+      ).results;
     await run(T0 + 28 * 60_000);
     expect(await samples()).toEqual([]);
     await observeSaleWindows(env.DB, T0 + HOUR_MS);
@@ -266,12 +386,17 @@ function strainedDb(overloaded: number, rowsRead = 0) {
     prepare: (sql: string) => {
       const statement = env.DB.prepare(sql);
       if (!sql.includes("COUNT(*) AS priced")) return statement;
-      return { bind: (...values: unknown[]) => ({ all: async () => {
-        state.attempts += 1;
-        if (state.left-- > 0) throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
-        const result = await statement.bind(...values).all();
-        return { ...result, meta: { ...result.meta, rows_read: rowsRead } };
-      } }) };
+      return {
+        bind: (...values: unknown[]) => ({
+          all: async () => {
+            state.attempts += 1;
+            if (state.left-- > 0)
+              throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long.");
+            const result = await statement.bind(...values).all();
+            return { ...result, meta: { ...result.meta, rows_read: rowsRead } };
+          },
+        }),
+      };
     },
   } as unknown as Parameters<typeof observeSaleWindows>[0];
   return { db, state };
@@ -301,19 +426,35 @@ describe("observed sale D1 pacing", () => {
   it("rejects once an overload outlasts the retries, and writes nothing", async () => {
     await seed();
     const { db, state } = strainedDb(10);
-    await expect(observeSaleWindows(db, T0, { pauseMs: 0, retryWaitMs: 0 })).rejects.toThrow(/overloaded/);
+    await expect(observeSaleWindows(db, T0, { pauseMs: 0, retryWaitMs: 0 })).rejects.toThrow(
+      /overloaded/,
+    );
     expect(state.attempts).toBe(3);
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM store_discount_sample").first<{ n: number }>())?.n).toBe(0);
+    expect(
+      (
+        await env.DB.prepare("SELECT COUNT(*) AS n FROM store_discount_sample").first<{
+          n: number;
+        }>()
+      )?.n,
+    ).toBe(0);
   });
 
   it("surfaces other D1 errors at once", async () => {
     await seed();
     const { db, state } = strainedDb(0);
-    const failing = { ...db, prepare: (sql: string) => {
-      if (sql.includes("COUNT(*) AS priced")) { state.attempts += 1; throw new Error("D1_ERROR: no such table: price_current"); }
-      return db.prepare(sql);
-    } };
-    await expect(observeSaleWindows(failing, T0, { pauseMs: 0, retryWaitMs: 0 })).rejects.toThrow(/no such table/);
+    const failing = {
+      ...db,
+      prepare: (sql: string) => {
+        if (sql.includes("COUNT(*) AS priced")) {
+          state.attempts += 1;
+          throw new Error("D1_ERROR: no such table: price_current");
+        }
+        return db.prepare(sql);
+      },
+    };
+    await expect(observeSaleWindows(failing, T0, { pauseMs: 0, retryWaitMs: 0 })).rejects.toThrow(
+      /no such table/,
+    );
     expect(state.attempts).toBe(1);
   });
 
@@ -335,17 +476,38 @@ describe("observed sale D1 pacing", () => {
 });
 
 describe("observed sale baseline", () => {
-  const sample = (at: number, discounted: number, inWindow = 0) =>
-    ({ store: "x", sampled_at: at, priced: 100, discounted, elevated: 0, in_window: inWindow });
+  const sample = (at: number, discounted: number, inWindow = 0) => ({
+    store: "x",
+    sampled_at: at,
+    priced: 100,
+    discounted,
+    elevated: 0,
+    in_window: inWindow,
+  });
 
   it("needs enough samples over three days and ignores samples taken in a window", () => {
     const now = 10 * DAY_MS;
-    const spread = Array.from({ length: MIN_BASELINE_SAMPLES }, (_, i) => sample(now - 4 * DAY_MS + i * 6 * HOUR_MS, 10));
+    const spread = Array.from({ length: MIN_BASELINE_SAMPLES }, (_, i) =>
+      sample(now - 4 * DAY_MS + i * 6 * HOUR_MS, 10),
+    );
     expect(baselineShare(spread, now)).toBe(0.1);
     expect(baselineShare(spread.slice(1), now)).toBeNull();
     const recent = Array.from({ length: 40 }, (_, i) => sample(now - (i + 1) * HOUR_MS, 10));
     expect(baselineShare(recent, now)).toBeNull();
-    expect(baselineShare([...spread, ...spread.map((s) => ({ ...s, sampled_at: s.sampled_at + 1, discounted: 90, in_window: 1 }))], now)).toBe(0.1);
+    expect(
+      baselineShare(
+        [
+          ...spread,
+          ...spread.map((s) => ({
+            ...s,
+            sampled_at: s.sampled_at + 1,
+            discounted: 90,
+            in_window: 1,
+          })),
+        ],
+        now,
+      ),
+    ).toBe(0.1);
   });
 
   it("adds the half-hour sample at minute 35 of the five-minute cron", () => {
@@ -356,18 +518,32 @@ describe("observed sale baseline", () => {
 });
 
 describe("observed sale region count index", () => {
-  const rows = (store: string, region: string, specs: { status: string; discount?: number; count: number }[]) => {
+  const rows = (
+    store: string,
+    region: string,
+    specs: { status: string; discount?: number; count: number }[],
+  ) => {
     const statements: D1PreparedStatement[] = [];
     let id = 0;
     for (const { status, discount = 0, count } of specs) {
       for (let i = 0; i < count; i += 1, id += 1) {
         const priced = status === "priced";
-        statements.push(env.DB.prepare(`INSERT INTO price_current
+        statements.push(
+          env.DB.prepare(`INSERT INTO price_current
           (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent, state_key, changed_at,
            source_route, fetch_step, api_sellable, source_ref, first_seen_at)
-          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'k', ?9, 'store_api', 'direct', 1, 'fixture', ?9)`)
-          .bind(store, `${status}-${discount}-${id}`, region, status, priced ? "USD" : null, priced ? 1000 : null,
-            priced ? 1000 - discount * 10 : null, priced ? discount : null, T0));
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'k', ?9, 'store_api', 'direct', 1, 'fixture', ?9)`).bind(
+            store,
+            `${status}-${discount}-${id}`,
+            region,
+            status,
+            priced ? "USD" : null,
+            priced ? 1000 : null,
+            priced ? 1000 - discount * 10 : null,
+            priced ? discount : null,
+            T0,
+          ),
+        );
       }
     }
     return statements;
@@ -380,11 +556,15 @@ describe("observed sale region count index", () => {
       prepare: (sql: string) => {
         const statement = env.DB.prepare(sql);
         if (!sql.includes("COUNT(*) AS priced")) return statement;
-        return { bind: (...values: unknown[]) => ({ all: async () => {
-          const result = await statement.bind(...values).all();
-          counts.push({ sql, values, rowsRead: result.meta.rows_read });
-          return result;
-        } }) };
+        return {
+          bind: (...values: unknown[]) => ({
+            all: async () => {
+              const result = await statement.bind(...values).all();
+              counts.push({ sql, values, rowsRead: result.meta.rows_read });
+              return result;
+            },
+          }),
+        };
       },
     } as unknown as Parameters<typeof observeSaleWindows>[0];
     await observeSaleWindows(db, at, { pauseMs: 0, retryWaitMs: 0 });
@@ -393,22 +573,34 @@ describe("observed sale region count index", () => {
 
   it("counts only the default region's priced rows, and reads only those entries", async () => {
     await env.DB.batch([
-      ...rows("steam", "us", [{ status: "priced", discount: 25, count: 20 }, { status: "priced", discount: 0, count: 8 },
-        { status: "no_price", count: 3 }, { status: "unavailable", count: 2 }]),
-      ...rows("steam", "gb", [{ status: "priced", discount: 70, count: 50 }, { status: "no_price", count: 4 }]),
+      ...rows("steam", "us", [
+        { status: "priced", discount: 25, count: 20 },
+        { status: "priced", discount: 0, count: 8 },
+        { status: "no_price", count: 3 },
+        { status: "unavailable", count: 2 },
+      ]),
+      ...rows("steam", "gb", [
+        { status: "priced", discount: 70, count: 50 },
+        { status: "no_price", count: 4 },
+      ]),
       ...rows("gog", "us", [{ status: "priced", discount: 70, count: 40 }]),
     ]);
     const [count] = await scan(T0);
     expect(count.values).toEqual(["steam", "us"]);
-    expect(await env.DB.prepare("SELECT priced, discounted FROM store_discount_sample WHERE store = 'steam'").first())
-      .toEqual({ priced: 28, discounted: 20 });
+    expect(
+      await env.DB.prepare(
+        "SELECT priced, discounted FROM store_discount_sample WHERE store = 'steam'",
+      ).first(),
+    ).toEqual({ priced: 28, discounted: 20 });
     expect(count.rowsRead).toBeLessThanOrEqual(29);
   });
 
   it("plans the count as a covering index search, not a primary key scan of the store", async () => {
     await env.DB.batch(rows("steam", "us", [{ status: "priced", discount: 25, count: 20 }]));
     const [count] = await scan(T0);
-    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${count.sql}`).bind(...count.values).all<{ detail: string }>();
+    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${count.sql}`)
+      .bind(...count.values)
+      .all<{ detail: string }>();
     const detail = plan.results.map((row) => row.detail).join(" | ");
     expect(detail).toContain("COVERING INDEX price_current_region_discount (store=? AND region=?)");
     expect(detail).not.toContain("USING PRIMARY KEY");

@@ -22,10 +22,19 @@ export function indieGalaRegion(region: Region): IndieGalaRegion {
 }
 
 export function indieGalaFeedEntry(region: Region, page: number): PlanEntry {
-  return { key: `indiegala:${region.code}:page:${page}`, url: `${INDIEGALA_ORIGIN}/store_games_rss?page=${page}` };
+  return {
+    key: `indiegala:${region.code}:page:${page}`,
+    url: `${INDIEGALA_ORIGIN}/store_games_rss?page=${page}`,
+  };
 }
 
 /** `/store/product/<id>` redirects to the product's slug page, so a missing slug still links. */
-export function indieGalaProductUrl(productId: string, _region: string, slug?: string | null): string {
-  return slug ? `${INDIEGALA_ORIGIN}/store/game/${slug}/${productId}` : `${INDIEGALA_ORIGIN}/store/product/${productId}`;
+export function indieGalaProductUrl(
+  productId: string,
+  _region: string,
+  slug?: string | null,
+): string {
+  return slug
+    ? `${INDIEGALA_ORIGIN}/store/game/${slug}/${productId}`
+    : `${INDIEGALA_ORIGIN}/store/product/${productId}`;
 }

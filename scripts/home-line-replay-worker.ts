@@ -100,7 +100,8 @@ function metered<T extends object>(real: T): T {
         bump(meter.r2.ops, name);
         const result = value.apply(target, args) as unknown;
         if (name === "resumeMultipartUpload") return metered(result as R2MultipartUpload);
-        if (name === "createMultipartUpload") return (result as Promise<R2MultipartUpload>).then(metered);
+        if (name === "createMultipartUpload")
+          return (result as Promise<R2MultipartUpload>).then(metered);
         return result;
       };
     },
@@ -140,7 +141,12 @@ function wrap(env: WorkerEnv): WorkerEnv {
       PRICE_ALERT_QUEUE: queue("alerts", env.PRICE_ALERT_QUEUE),
       STEAM_NEWS_QUEUE: queue("news", env.STEAM_NEWS_QUEUE),
       METERING: { writeDataPoint: () => void (meter.metering += 1) },
-      AI: { run: async () => { meter.ai += 1; throw new Error("Workers AI is off in the replay"); } } as unknown as Ai,
+      AI: {
+        run: async () => {
+          meter.ai += 1;
+          throw new Error("Workers AI is off in the replay");
+        },
+      } as unknown as Ai,
     };
     wrappedEnvs.set(env, wrapped);
   }
@@ -161,12 +167,17 @@ async function control(url: URL, env: WorkerEnv): Promise<Response> {
       fetchStep: adapter.fetchStep,
       regions: adapter.regions.map((region) => region.code),
       sweepEveryMs: adapter.mode === "listing" ? adapter.sweepEveryMs : null,
-      hotSweepEveryMs: adapter.hotListingPlan !== undefined ? (adapter.hotSweepEveryMs ?? null) : null,
+      hotSweepEveryMs:
+        adapter.hotListingPlan !== undefined ? (adapter.hotSweepEveryMs ?? null) : null,
       canary: adapter.canary !== undefined,
     });
   }
   if (url.pathname === "/__replay/archive") {
-    const totals = await archiveDay(wrap(env), url.searchParams.get("store") ?? "", url.searchParams.get("day") ?? "");
+    const totals = await archiveDay(
+      wrap(env),
+      url.searchParams.get("store") ?? "",
+      url.searchParams.get("day") ?? "",
+    );
     return Response.json(totals);
   }
   return new Response("not found", { status: 404 });
@@ -180,7 +191,13 @@ export default {
     if (url.pathname.startsWith("/v1/ingest/")) {
       bump(meter.ingest, String(response.status));
       if (response.status >= 400) {
-        const code = await response.clone().json().then((body) => (body as { error?: { code?: string } })?.error?.code, () => undefined);
+        const code = await response
+          .clone()
+          .json()
+          .then(
+            (body) => (body as { error?: { code?: string } })?.error?.code,
+            () => undefined,
+          );
         bump(meter.rejections, `${response.status} ${code ?? "?"}`);
       }
     }

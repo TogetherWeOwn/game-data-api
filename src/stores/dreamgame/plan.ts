@@ -20,11 +20,16 @@ export type SweepKind = keyof typeof DREAMGAME_LISTINGS;
 export const DREAMGAME_PRODUCT_ID = /^[0-9a-f]{24}$/;
 
 export function dreamgameProductUrl(slug?: string | null): string {
-  return slug ? `https://www.dreamgame.com/en/${encodeURIComponent(slug)}` : "https://www.dreamgame.com/en/games";
+  return slug
+    ? `https://www.dreamgame.com/en/${encodeURIComponent(slug)}`
+    : "https://www.dreamgame.com/en/games";
 }
 
 export function pageEntry(region: Region, sweep: SweepKind, page: number): PlanEntry {
-  return { key: `dreamgame:${region.code}:${sweep}:p${page}`, url: `${DREAMGAME_LISTINGS[sweep]}?orderby=5&pagenumber=${page}` };
+  return {
+    key: `dreamgame:${region.code}:${sweep}:p${page}`,
+    url: `${DREAMGAME_LISTINGS[sweep]}?orderby=5&pagenumber=${page}`,
+  };
 }
 
 export function entryKind(key: string): { region: string; sweep: SweepKind; page: number } {

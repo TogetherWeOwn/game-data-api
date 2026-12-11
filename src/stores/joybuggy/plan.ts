@@ -28,9 +28,16 @@ export function joyBuggyPageOf(key: string): number | null {
 }
 
 export function joyBuggyDetailEntry(productId: string): PlanEntry {
-  return { key: "joybuggy:canary:detail", url: `${JOYBUGGY_ORIGIN}/api/v1/product/id/${productId}` };
+  return {
+    key: "joybuggy:canary:detail",
+    url: `${JOYBUGGY_ORIGIN}/api/v1/product/id/${productId}`,
+  };
 }
 
-export function joyBuggyProductUrl(_productId: string, _region: string, slug?: string | null): string {
+export function joyBuggyProductUrl(
+  _productId: string,
+  _region: string,
+  slug?: string | null,
+): string {
   return slug && JOYBUGGY_SLUG.test(slug) ? `${JOYBUGGY_ORIGIN}/${slug}` : `${JOYBUGGY_ORIGIN}/`;
 }

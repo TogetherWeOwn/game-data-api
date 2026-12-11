@@ -8,7 +8,15 @@ import {
   type PlanEntry,
   type Region,
 } from "../../prices/types";
-import { EA_LISTING_MAX, EA_PAGE_SIZE, EA_SUBSCRIPTION_ID, eaGameIdOf, eaListingPage, eaOffsetOf, type EaSubscriptionLevel } from "./plan";
+import {
+  EA_LISTING_MAX,
+  EA_PAGE_SIZE,
+  EA_SUBSCRIPTION_ID,
+  eaGameIdOf,
+  eaListingPage,
+  eaOffsetOf,
+  type EaSubscriptionLevel,
+} from "./plan";
 
 export interface SubscriptionAvailability {
   productId: string;
@@ -36,8 +44,7 @@ function parseJson(body: string): Record<string, unknown> {
     if (isRecord(data)) {
       return data;
     }
-  } catch {
-  }
+  } catch {}
   // Akamai block pages and challenges are HTML.
   throw new FetchFailure("ea:unparseable", true);
 }
@@ -47,7 +54,13 @@ function parseJson(body: string): Record<string, unknown> {
  * `override-country-code`, so a currency other than the region's fails the whole response rather
  * than storing another country's price.
  */
-function priceOffer(productId: string, price: unknown, region: Region, meta: OfferMeta, free: boolean): Offer | Rejection {
+function priceOffer(
+  productId: string,
+  price: unknown,
+  region: Region,
+  meta: OfferMeta,
+  free: boolean,
+): Offer | Rejection {
   // EA says "no EA app price" with `price: null` (mobile and console games) or `price: {}`;
   // a missing or mistyped field is a broken entry and must not overwrite a stored price.
   if (price !== null && !isRecord(price)) {
@@ -55,18 +68,28 @@ function priceOffer(productId: string, price: unknown, region: Region, meta: Off
   }
   if (price === null || Object.keys(price).length === 0) {
     // Listed on ea.com but not sold in the EA app in this region (retired, console-only, …).
-    return free ? { productId, status: "no_price", meta } : { productId, status: "unavailable", meta };
+    return free
+      ? { productId, status: "no_price", meta }
+      : { productId, status: "unavailable", meta };
   }
   const p = price as EaPrice;
   if (p.currency !== region.currency) {
-    throw new FetchFailure(`ea:currency_mismatch:${region.code}/${region.currency}/${String(p.currency)}`, false);
+    throw new FetchFailure(
+      `ea:currency_mismatch:${region.code}/${region.currency}/${String(p.currency)}`,
+      false,
+    );
   }
   if (typeof p.displayTotal !== "string" || typeof p.displayTotalWithDiscount !== "string") {
     return { productId, reason: "missing_display_price" };
   }
   const initialMinor = displayToMinor(p.displayTotal, region.currency);
   const finalMinor = displayToMinor(p.displayTotalWithDiscount, region.currency);
-  if (initialMinor === null || finalMinor === null || !Number.isSafeInteger(initialMinor) || !Number.isSafeInteger(finalMinor)) {
+  if (
+    initialMinor === null ||
+    finalMinor === null ||
+    !Number.isSafeInteger(initialMinor) ||
+    !Number.isSafeInteger(finalMinor)
+  ) {
     return { productId, reason: `bad_price:${p.displayTotal}/${p.displayTotalWithDiscount}` };
   }
   if (typeof p.discountPercentage !== "number") {
@@ -74,7 +97,9 @@ function priceOffer(productId: string, price: unknown, region: Region, meta: Off
   }
   if (initialMinor === 0 && finalMinor === 0) {
     // Free (Apex Legends' $0.00 edition, stated 0%): listed without a price.
-    return p.discountPercentage === 0 ? { productId, status: "no_price", meta } : { productId, reason: `discount_mismatch:${p.discountPercentage}/0` };
+    return p.discountPercentage === 0
+      ? { productId, status: "no_price", meta }
+      : { productId, reason: `discount_mismatch:${p.discountPercentage}/0` };
   }
   if (initialMinor < finalMinor) {
     return { productId, reason: "base_below_final" };
@@ -111,7 +136,12 @@ function slugOf(value: unknown): string | null {
 
 export function parseEaListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const data = parseJson(body);
-  if (!Array.isArray(data.items) || typeof data.totalItems !== "number" || !Number.isSafeInteger(data.totalItems) || data.totalItems < 0) {
+  if (
+    !Array.isArray(data.items) ||
+    typeof data.totalItems !== "number" ||
+    !Number.isSafeInteger(data.totalItems) ||
+    data.totalItems < 0
+  ) {
     throw new FetchFailure("broken_ea:list_shape", false);
   }
   const total = data.totalItems;
@@ -154,7 +184,10 @@ export function parseEaGameDetail(body: string, region: Region, entry: PlanEntry
     throw new FetchFailure(`ea:detail_mismatch:${entry.key}/${String(game.slug)}`, false);
   }
   const addonsInfo = game.addonsInfo;
-  if (!Array.isArray(game.platformDetails) || !(addonsInfo === undefined || (isRecord(addonsInfo) && Array.isArray(addonsInfo.items)))) {
+  if (
+    !Array.isArray(game.platformDetails) ||
+    !(addonsInfo === undefined || (isRecord(addonsInfo) && Array.isArray(addonsInfo.items)))
+  ) {
     throw new FetchFailure("broken_ea:detail_shape", false);
   }
   const free = game.isFreeToPlay === true;
@@ -183,10 +216,22 @@ export function parseEaGameDetail(body: string, region: Region, entry: PlanEntry
     if (typeof game.name === "string") {
       meta.title = meta.edition === undefined ? game.name : `${game.name} - ${meta.edition}`;
     }
-    push(result, priceOffer(`${gameId}:${editionSlug}`, edition.price, region, meta, free || edition.isFree === true));
+    push(
+      result,
+      priceOffer(
+        `${gameId}:${editionSlug}`,
+        edition.price,
+        region,
+        meta,
+        free || edition.isFree === true,
+      ),
+    );
   }
 
-  const addons = isRecord(game.addonsInfo) && Array.isArray(game.addonsInfo.items) ? records(game.addonsInfo.items) : [];
+  const addons =
+    isRecord(game.addonsInfo) && Array.isArray(game.addonsInfo.items)
+      ? records(game.addonsInfo.items)
+      : [];
   for (const addon of addons) {
     const addonSlug = slugOf(addon.slug);
     if (addonSlug === null) {
@@ -226,8 +271,9 @@ export function eaSubscriptionProductIds(item: unknown): string[] {
   if (!isRecord(item)) return [];
   const franchise = slugOf(item.franchiseSlug);
   if (!franchise) return [];
-  return [...new Set([slugOf(item.slug), slugOf(item.externalSystemSlug)])]
-    .flatMap((slug) => slug === null ? [] : [`${franchise}/${slug}`]);
+  return [...new Set([slugOf(item.slug), slugOf(item.externalSystemSlug)])].flatMap((slug) =>
+    slug === null ? [] : [`${franchise}/${slug}`],
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -41,7 +41,9 @@ export interface DocOperation {
 
 export function customerOperations(document = openApiDocument()): DocOperation[] {
   const out: DocOperation[] = [];
-  for (const [path, item] of Object.entries(document.paths as Record<string, Record<string, OpenApiOperation>>)) {
+  for (const [path, item] of Object.entries(
+    document.paths as Record<string, Record<string, OpenApiOperation>>,
+  )) {
     for (const method of METHODS) {
       const operation = item[method];
       if (!operation) continue;
@@ -57,8 +59,11 @@ export function customerOperations(document = openApiDocument()): DocOperation[]
 function schemaText(schema?: ParameterSchema): string {
   if (!schema) return "";
   if (schema.enum) return `one of ${schema.enum.join(", ")}`;
-  const type = Array.isArray(schema.type) ? schema.type.join(" | ") : schema.type ?? "";
-  const range = schema.minimum !== undefined || schema.maximum !== undefined ? ` ${schema.minimum ?? ""}–${schema.maximum ?? ""}` : "";
+  const type = Array.isArray(schema.type) ? schema.type.join(" | ") : (schema.type ?? "");
+  const range =
+    schema.minimum !== undefined || schema.maximum !== undefined
+      ? ` ${schema.minimum ?? ""}–${schema.maximum ?? ""}`
+      : "";
   return `${type}${range}${schema.pattern ? ` matching ${schema.pattern}` : ""}`;
 }
 
@@ -67,7 +72,10 @@ function inlineCode(text: string): SafeHtml {
 }
 
 function anchorFor(op: DocOperation): string {
-  return `${op.method}-${op.path}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return `${op.method}-${op.path}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
 }
 
 function codeBlock(label: string, value: string): SafeHtml {
@@ -82,10 +90,18 @@ function exampleGameUrls(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(exampleGameUrls);
   if (typeof value !== "object" || value === null) return [];
   const { igdb_url, ...fields } = value as Record<string, unknown>;
-  return [...(typeof igdb_url === "string" ? [igdb_url] : []), ...Object.values(fields).flatMap(exampleGameUrls)];
+  return [
+    ...(typeof igdb_url === "string" ? [igdb_url] : []),
+    ...Object.values(fields).flatMap(exampleGameUrls),
+  ];
 }
 
-function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAvailable: boolean): SafeHtml {
+function renderOperation(
+  op: DocOperation,
+  origin: string,
+  first: boolean,
+  sdkAvailable: boolean,
+): SafeHtml {
   const params = op.operation.parameters ?? [];
   const statuses = Object.entries(op.operation.responses ?? {});
   const examples = requestExamples(op, origin);
@@ -94,17 +110,24 @@ function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAv
   return html`<section class="endpoint" id="${anchorFor(op)}">
     <h3><span class="method">${op.method}</span> ${op.path}</h3>
     <p>${inlineCode(op.operation.summary ?? "")} ${op.auth === "key" ? html`<span class="badge">API key</span>` : html`<span class="badge">No auth</span>`}</p>
-    ${params.length
-      ? html`<table><thead><tr><th scope="col">Parameter</th><th scope="col">In</th><th scope="col">Type</th></tr></thead><tbody>${params.map(
-          (param) => html`<tr><td><code>${param.name}</code>${param.required ? " (required)" : ""}${param.description ? html`<br><span class="muted">${inlineCode(param.description)}</span>` : ""}</td><td>${param.in}</td><td>${schemaText(param.schema)}</td></tr>`,
-        )}</tbody></table>`
-      : ""}
+    ${
+      params.length
+        ? html`<table><thead><tr><th scope="col">Parameter</th><th scope="col">In</th><th scope="col">Type</th></tr></thead><tbody>${params.map(
+            (param) =>
+              html`<tr><td><code>${param.name}</code>${param.required ? " (required)" : ""}${param.description ? html`<br><span class="muted">${inlineCode(param.description)}</span>` : ""}</td><td>${param.in}</td><td>${schemaText(param.schema)}</td></tr>`,
+          )}</tbody></table>`
+        : ""
+    }
     ${op.operation.description ? html`<p>${inlineCode(op.operation.description)}</p>` : ""}
     ${sdkAvailable && op.operation.operationId === "listDeals" ? html`<p><a href="#typescript-deals">TypeScript SDK deals pagination example</a></p>` : ""}
-    ${statuses.length
-      ? html`<p class="muted">Responses: ${statuses.map(([status, response], i) => html`${i ? "; " : ""}<code>${status}</code> ${inlineCode(response.description ?? "")}`)}</p>`
-      : ""}
-    ${requestDisclosure(first, html`<summary>Request examples</summary>
+    ${
+      statuses.length
+        ? html`<p class="muted">Responses: ${statuses.map(([status, response], i) => html`${i ? "; " : ""}<code>${status}</code> ${inlineCode(response.description ?? "")}`)}</p>`
+        : ""
+    }
+    ${requestDisclosure(
+      first,
+      html`<summary>Request examples</summary>
       ${examples.env === "GDA_GAME_ID" ? html`<p>Set <code>GDA_GAME_ID</code> to the <code>data.id</code> from the <a href="#get-v1-games-external-provider-externalid">external-ID lookup</a>.</p>` : ""}
       ${examples.env === "GDA_TARGET_KEY_ID" ? html`<p>Use a spare key when trying this request. Set <code>GDA_TARGET_KEY_ID</code> to its <code>id</code> from <a href="#get-v1-keys">the key list</a>.</p>` : ""}
       ${examples.env === "GDA_EXPORT_URL" ? html`<p>Set <code>GDA_EXPORT_URL</code> to the full <code>download_url</code> from <a href="#get-v1-exports-dataset">the link request</a>. Use the same key for both calls.</p>` : ""}
@@ -112,7 +135,8 @@ function renderOperation(op: DocOperation, origin: string, first: boolean, sdkAv
       <h4>TypeScript (fetch)</h4>${codeBlock("TypeScript fetch request", examples.typescript)}
       <h4>Python (requests)</h4>${codeBlock("Python requests example", examples.python)}
       <h4>Python (standard library)</h4>${codeBlock("Python standard library example", examples.pythonStdlib)}
-    `)}
+    `,
+    )}
     ${Object.entries(Object.values(media ?? {})[0]?.examples ?? {}).map(([name, { value }]) => {
       const label = `${success?.[0]} response example${name === "default" ? "" : ` (${name})`}`;
       const links = [...new Set(exampleGameUrls(value))];
@@ -150,8 +174,11 @@ function errorsAndData(publicStatus: boolean): SafeHtml {
   <p><code>GET /v1/usage</code> reports <code>quota.used</code> as requests spent this month; it only grows until the monthly reset. Requests held in leases that may still be returned appear in <code>quota.reserved</code> and count against the cap until the lease settles. That takes seconds for a lease that is handed back and a few minutes for one that is used up completely, counted from the account's next data request that needs a new lease. <code>quota.remaining</code> is the limit minus <code>used</code> and <code>reserved</code>.</p>
   <p>Account, usage, key management and checkout requests are free and available at zero data quota. They share a limit of 120 requests per minute across all keys on the account.</p>
   <p>Free and Starter accounts get <code>X-Quota-Upgrade</code> on metered responses when their monthly quota reaches 80% or the cap. The header includes a pricing URL, the next plan and the threshold. Thresholds use the gateway’s quota view, which can include units reserved by other Workers. On <code>429 quota_exceeded</code>, <code>error.message</code> names that plan and <code>error.help</code> gives its pricing URL. View the same guidance in the dashboard or in <code>GET /v1/usage</code>.</p>
-  <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(API_ERRORS).map(
-    ([code, [status, fix]]) => html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
+  <table><thead><tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">What to do</th></tr></thead><tbody>${Object.entries(
+    API_ERRORS,
+  ).map(
+    ([code, [status, fix]]) =>
+      html`<tr id="error-${code}"><td>${status}</td><td><code>${code}</code></td><td>${inlineCode(fix)}</td></tr>`,
   )}</tbody></table>
   <h3 id="troubleshooting-1010">403 with <code>error code: 1010</code></h3>
   <p>A plain-text <code>403</code> body of <code>error code: 1010</code> comes from Cloudflare before the request reaches the API, so it has no <code>X-Request-Id</code> and spends no quota. Cloudflare refuses some default client signatures, including Python's <code>urllib</code> (<code>Python-urllib/3.x</code>). Set your own <code>User-Agent</code> header, for example <code>User-Agent: ${EXAMPLE_USER_AGENT}</code>, as in the Python standard library examples. curl, Node.js <code>fetch</code> and Python <code>requests</code> work with their defaults.</p>
@@ -213,7 +240,9 @@ function priceAlertQuickstart(): SafeHtml {
   <p>Use a Starter, Pro or Business API key, a Cloudflare account with Wrangler signed in, and <code>curl</code> and <code>jq</code>. Set <code>GDA_URL</code> to the API origin and <code>GDA_KEY</code> to the matching key. In an empty directory, save the <a href="${PRICE_ALERT_RECEIVER_PATH}">receiver Worker module</a> as <code>price-drop-receiver.mjs</code>.</p>
   <ol>
     <li>Create the inbox database with <code>npx wrangler d1 create price-drop-inbox</code>. Save this as <code>wrangler.jsonc</code> and replace the database ID with the one Wrangler prints.
-    ${codeBlock("Receiver configuration", `{
+    ${codeBlock(
+      "Receiver configuration",
+      `{
   "name": "price-drop-receiver",
   "main": "price-drop-receiver.mjs",
   "compatibility_date": "2026-11-29",
@@ -224,11 +253,14 @@ function priceAlertQuickstart(): SafeHtml {
     "database_name": "price-drop-inbox",
     "database_id": "YOUR_DATABASE_ID"
   }]
-}`)}
+}`,
+    )}
     <p>Save the SQL as <code>inbox.sql</code>. Apply it with <code>npx wrangler d1 execute DB --remote --file inbox.sql</code> and deploy with <code>npx wrangler deploy</code>.</p>
     ${codeBlock("Inbox schema", PRICE_ALERT_INBOX_SCHEMA)}</li>
     <li>Set <code>RECEIVER_URL</code> to the HTTPS origin Wrangler prints, without a trailing slash. Register a rule for Steam US price drops of at least 20% and load its credentials as Worker secrets. This example serves one rule per receiver. Add a <code>gameId</code> to watch one game and conserve your daily event allowance.
-    ${codeBlock("Register and configure one rule in Bash", String.raw`ALERT_ID=$(
+    ${codeBlock(
+      "Register and configure one rule in Bash",
+      String.raw`ALERT_ID=$(
   set -euo pipefail
   registration=$(mktemp)
   trap 'rm -f -- "$registration"' EXIT
@@ -241,19 +273,26 @@ function priceAlertQuickstart(): SafeHtml {
     | select(all(.[]; type == "string" and length > 0))' "$registration" |
     npx wrangler secret bulk >&2
   jq -er '.data.id' "$registration"
-)`)}</li>
+)`,
+    )}</li>
     <li>Activate the rule, then check the delivery log after a qualifying price is observed.
-    ${codeBlock("Verify ownership and check deliveries", String.raw`printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
+    ${codeBlock(
+      "Verify ownership and check deliveries",
+      String.raw`printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
   curl --fail-with-body --silent --show-error -H @- -X POST "$GDA_URL/v1/price-alerts/$ALERT_ID/verify"
 printf 'Authorization: Bearer %s\n' "$GDA_KEY" |
-  curl --fail-with-body --silent --show-error -H @- "$GDA_URL/v1/price-alerts/deliveries"`)}</li>
+  curl --fail-with-body --silent --show-error -H @- "$GDA_URL/v1/price-alerts/deliveries"`,
+    )}</li>
   </ol>
   <p>The receiver verifies the raw bytes within a five-minute timestamp window and returns <code>204</code> after the event is stored. A retry or concurrent delivery with the same signed ID leaves one inbox row. Inspect the inbox with <code>npx wrangler d1 execute DB --remote --command 'SELECT event_id, received_at FROM price_drop_inbox'</code>. If you add downstream actions, use the same event ID as their idempotency key and keep inbox IDs at least through the API's 24-hour delivery window.</p>
   <p>If delivery fails, check <code>attempts</code>, <code>lastHttpStatus</code> and <code>lastError</code> in the delivery log. When <a href="/contact">contacting support</a>, include the event ID and latest attempt status. Keep API keys and signing secrets private.</p>
   <p>To stop the example, use the registration key to call <code>DELETE /v1/price-alerts/$ALERT_ID</code>, then delete the example Worker and its D1 database.</p>`;
 }
 
-function typescriptClient(origin: string, sdk: NonNullable<ReturnType<typeof sdkRelease>>): SafeHtml {
+function typescriptClient(
+  origin: string,
+  sdk: NonNullable<ReturnType<typeof sdkRelease>>,
+): SafeHtml {
   const tarball = `${sdk.path}/${sdk.filename}`;
   return html`<h2 id="typescript-client">TypeScript client</h2>
     <p><a href="${tarball}">Download the TypeScript client ${sdk.version} (.tgz)</a> ·
@@ -282,7 +321,11 @@ export function docsPage(
     groups.set(group, [...(groups.get(group) ?? []), op]);
   }
   return page(
-    { title: "API documentation · Game Data API", description: "Endpoints, authentication and quick-start examples for the Game Data API.", path: "/docs" },
+    {
+      title: "API documentation · Game Data API",
+      description: "Endpoints, authentication and quick-start examples for the Game Data API.",
+      path: "/docs",
+    },
     html`<h1>API documentation</h1>
     <p class="lead">Version ${document.info.version}. REST over HTTPS with JSON responses and NDJSON file downloads. This page uses the <a href="/v1/openapi.json">OpenAPI 3.1 document</a>.</p>
     <p><a href="/docs/mcp">Connect an MCP client</a></p>
@@ -292,7 +335,8 @@ export function docsPage(
     <h2 id="reference">Reference</h2>
     <nav aria-label="Endpoints"><ul>${[...groups.keys()].map((group) => html`<li><a href="#group-${group}">${group}</a></li>`)}</ul></nav>
     ${[...groups.entries()].map(
-      ([group, ops]) => html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
+      ([group, ops]) =>
+        html`<h2 id="group-${group}">${group}</h2>${ops.map((op) => renderOperation(op, origin, op.operation.operationId === "getGameByExternalId", sdk !== undefined))}`,
     )}
     ${freshnessSection("/v1/status" in document.paths)}
     ${errorsAndData("/v1/status" in document.paths)}`,

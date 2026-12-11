@@ -34,7 +34,13 @@ export function meter(dataset: AnalyticsEngineDataset, event: MeterEvent): void 
     dataset.writeDataPoint({
       indexes: [event.accountId],
       blobs: [event.keyId, event.method, event.route, event.outcome, event.requestId, event.colo],
-      doubles: [1, event.status, event.overheadMs, event.billable ? 1 : 0, Math.max(event.durationMs, MIN_DURATION_MS)],
+      doubles: [
+        1,
+        event.status,
+        event.overheadMs,
+        event.billable ? 1 : 0,
+        Math.max(event.durationMs, MIN_DURATION_MS),
+      ],
     });
   } catch {
     console.error({ code: "metering_write_failed", requestId: event.requestId });
@@ -77,7 +83,8 @@ FORMAT JSON`;
 export function routeLatencyQuery(dataset: string, fromIso: string, toIso: string): string {
   if (!DATASET_PATTERN.test(dataset)) throw new Error("invalid dataset name");
   for (const timestamp of [fromIso, toIso]) {
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(timestamp)) throw new Error("invalid timestamp");
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(timestamp))
+      throw new Error("invalid timestamp");
   }
   return `SELECT blob2 AS method, blob3 AS route,
   SUM(_sample_interval) AS requests,
@@ -101,7 +108,11 @@ export async function readUsage(
   fetcher: typeof fetch = fetch,
 ): Promise<UsageRow[]> {
   if (!config.accountId || !config.token) {
-    throw new HttpError(503, "analytics_unavailable", "Usage analytics are not configured in this environment");
+    throw new HttpError(
+      503,
+      "analytics_unavailable",
+      "Usage analytics are not configured in this environment",
+    );
   }
   const sinceIso = since.toISOString().slice(0, 19).replace("T", " ");
   const response = await fetcher(
@@ -113,7 +124,11 @@ export async function readUsage(
     },
   );
   if (!response.ok) {
-    throw new HttpError(502, "analytics_upstream_error", "Usage analytics are temporarily unavailable");
+    throw new HttpError(
+      502,
+      "analytics_upstream_error",
+      "Usage analytics are temporarily unavailable",
+    );
   }
   const body = (await response.json()) as { data?: Record<string, unknown>[] };
   return (body.data ?? []).map((row) => ({

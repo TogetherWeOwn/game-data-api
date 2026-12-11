@@ -49,7 +49,9 @@ export function durableObjectTags(wranglerText, environment) {
 }
 
 export function versionVar(version, name) {
-  const binding = version?.resources?.bindings?.find((b) => b?.type === "plain_text" && b.name === name);
+  const binding = version?.resources?.bindings?.find(
+    (b) => b?.type === "plain_text" && b.name === name,
+  );
   return typeof binding?.text === "string" && binding.text !== "" ? binding.text : undefined;
 }
 
@@ -61,18 +63,32 @@ export function versionVar(version, name) {
  * newest first, for a caller that must skip versions of the same commit.
  */
 export function selectVersions(deployments) {
-  if (!Array.isArray(deployments) || deployments.length === 0) return { current: null, previous: null, earlier: [], split: false };
-  const newestFirst = [...deployments].sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)));
+  if (!Array.isArray(deployments) || deployments.length === 0)
+    return { current: null, previous: null, earlier: [], split: false };
+  const newestFirst = [...deployments].sort((a, b) =>
+    String(b.created_on).localeCompare(String(a.created_on)),
+  );
   const latest = newestFirst[0].versions ?? [];
-  if (latest.length !== 1 || latest[0].percentage !== 100) return { current: null, previous: null, earlier: [], split: true };
-  const current = { versionId: latest[0].version_id, deploymentId: newestFirst[0].id, createdOn: newestFirst[0].created_on };
+  if (latest.length !== 1 || latest[0].percentage !== 100)
+    return { current: null, previous: null, earlier: [], split: true };
+  const current = {
+    versionId: latest[0].version_id,
+    deploymentId: newestFirst[0].id,
+    createdOn: newestFirst[0].created_on,
+  };
   const earlier = [];
   const seen = new Set([current.versionId]);
   for (const deployment of newestFirst.slice(1)) {
-    const stable = (deployment.versions ?? []).find((v) => v.percentage === 100 && !seen.has(v.version_id));
+    const stable = (deployment.versions ?? []).find(
+      (v) => v.percentage === 100 && !seen.has(v.version_id),
+    );
     if (!stable) continue;
     seen.add(stable.version_id);
-    earlier.push({ versionId: stable.version_id, deploymentId: deployment.id, createdOn: deployment.created_on });
+    earlier.push({
+      versionId: stable.version_id,
+      deploymentId: deployment.id,
+      createdOn: deployment.created_on,
+    });
   }
   return { current, previous: earlier[0] ?? null, earlier, split: false };
 }
@@ -132,7 +148,8 @@ export function splitStatements(sql) {
       current += " ";
     } else if (ch === ";") {
       const text = current.trim();
-      if (/^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(text) && !/\bEND$/i.test(text)) current += ch;
+      if (/^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(text) && !/\bEND$/i.test(text))
+        current += ch;
       else flush();
     } else {
       current += ch;
@@ -145,15 +162,28 @@ export function splitStatements(sql) {
 const name = String.raw`["'\`\[]?([A-Za-z0-9_]+)["'\`\]]?`;
 
 function classifyStatement(statement, created) {
-  const create = statement.match(new RegExp(String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\w+\.)?${name}`, "i"));
+  const create = statement.match(
+    new RegExp(
+      String.raw`^CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\w+\.)?${name}`,
+      "i",
+    ),
+  );
   if (create) {
     created.add(create[1].toLowerCase());
     return ["additive"];
   }
-  const index = statement.match(new RegExp(String.raw`^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+${name}`, "i"));
+  const index = statement.match(
+    new RegExp(
+      String.raw`^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+${name}`,
+      "i",
+    ),
+  );
   if (index) {
     if (index[1] && !created.has(index[2].toLowerCase())) {
-      return ["destructive", `unique index on the existing table ${index[2]} can reject writes from the older Worker`];
+      return [
+        "destructive",
+        `unique index on the existing table ${index[2]} can reject writes from the older Worker`,
+      ];
     }
     return ["additive"];
   }
@@ -161,13 +191,19 @@ function classifyStatement(statement, created) {
   if (/^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(statement)) {
     return ["destructive", "a trigger fires on writes made by the older Worker"];
   }
-  const alter = statement.match(new RegExp(String.raw`^ALTER\s+TABLE\s+(?:\w+\.)?${name}\s+(.*)$`, "i"));
+  const alter = statement.match(
+    new RegExp(String.raw`^ALTER\s+TABLE\s+(?:\w+\.)?${name}\s+(.*)$`, "i"),
+  );
   if (alter) {
     const [, table, rest] = alter;
     if (/^RENAME\b/i.test(rest)) return ["destructive", `renames ${table} or one of its columns`];
     if (/^DROP\b/i.test(rest)) return ["destructive", `drops a column of ${table}`];
     if (/^ADD\b/i.test(rest)) {
-      if (/\bNOT\s+NULL\b/i.test(rest) && !/\bDEFAULT\b/i.test(rest) && !created.has(table.toLowerCase())) {
+      if (
+        /\bNOT\s+NULL\b/i.test(rest) &&
+        !/\bDEFAULT\b/i.test(rest) &&
+        !created.has(table.toLowerCase())
+      ) {
         return ["destructive", `adds a NOT NULL column without a default to ${table}`];
       }
       return ["additive"];
@@ -175,23 +211,37 @@ function classifyStatement(statement, created) {
     return ["unknown", `unrecognized ALTER TABLE ${table} statement`];
   }
   if (/^DROP\b/i.test(statement)) return ["destructive", "drops a schema object"];
-  if (/^(?:DELETE|UPDATE|REPLACE|TRUNCATE)\b/i.test(statement)) return ["destructive", "rewrites or removes existing rows"];
-  if (/^INSERT\s+OR\s+REPLACE\b/i.test(statement) || /\bON\s+CONFLICT\b[^;]*\bDO\s+UPDATE\b/i.test(statement)) {
+  if (/^(?:DELETE|UPDATE|REPLACE|TRUNCATE)\b/i.test(statement))
+    return ["destructive", "rewrites or removes existing rows"];
+  if (
+    /^INSERT\s+OR\s+REPLACE\b/i.test(statement) ||
+    /\bON\s+CONFLICT\b[^;]*\bDO\s+UPDATE\b/i.test(statement)
+  ) {
     return ["destructive", "an upsert rewrites existing rows"];
   }
-  const insert = statement.match(new RegExp(String.raw`^INSERT\s+(?:OR\s+(?:IGNORE|ABORT|FAIL|ROLLBACK)\s+)?INTO\s+(?:\w+\.)?${name}`, "i"));
+  const insert = statement.match(
+    new RegExp(
+      String.raw`^INSERT\s+(?:OR\s+(?:IGNORE|ABORT|FAIL|ROLLBACK)\s+)?INTO\s+(?:\w+\.)?${name}`,
+      "i",
+    ),
+  );
   if (insert) {
     const table = insert[1].toLowerCase();
     if (table === "schema_version" || created.has(table)) return ["additive"];
-    return ["unknown", `inserts rows into the existing table ${insert[1]}, which the older Worker may read`];
+    return [
+      "unknown",
+      `inserts rows into the existing table ${insert[1]}, which the older Worker may read`,
+    ];
   }
   return ["unknown", `unrecognized statement: ${statement.slice(0, 60)}`];
 }
 
 export function classifyMigration(sql) {
-  if (typeof sql !== "string" || sql.trim() === "") return { verdict: "unknown", reasons: ["the migration SQL is not available"] };
+  if (typeof sql !== "string" || sql.trim() === "")
+    return { verdict: "unknown", reasons: ["the migration SQL is not available"] };
   const statements = splitStatements(sql);
-  if (statements.length === 0) return { verdict: "unknown", reasons: ["the migration has no statements"] };
+  if (statements.length === 0)
+    return { verdict: "unknown", reasons: ["the migration has no statements"] };
   const created = new Set();
   const destructive = [];
   const unknown = [];
@@ -212,52 +262,99 @@ export function assessRollback(input) {
   const refusals = [];
   const notes = [];
   const refuse = (code, message) => refusals.push({ code, message });
-  const { current, target, healthCommit, targetMigrations, appliedMigrations, migrationSql = {}, replica = {} } = input;
+  const {
+    current,
+    target,
+    healthCommit,
+    targetMigrations,
+    appliedMigrations,
+    migrationSql = {},
+    replica = {},
+  } = input;
 
-  if (!target?.versionId) refuse("no_previous_version", "no earlier Worker version at 100% traffic to roll back to");
-  if (target?.versionId && target.versionId === current?.versionId) refuse("same_version", "the target is the live version");
-  if (target?.commit && target.commit === current?.commit) refuse("same_commit", "the target version runs the same commit as the live version, so rolling back would not change the code");
-  if (!COMMIT.test(target?.commit ?? "")) refuse("target_commit_unknown", "the target version carries no BUILD_COMMIT, so its code cannot be identified");
-  if (!COMMIT.test(current?.commit ?? "")) refuse("current_commit_unknown", "the live version carries no BUILD_COMMIT, so its schema needs cannot be identified");
+  if (!target?.versionId)
+    refuse("no_previous_version", "no earlier Worker version at 100% traffic to roll back to");
+  if (target?.versionId && target.versionId === current?.versionId)
+    refuse("same_version", "the target is the live version");
+  if (target?.commit && target.commit === current?.commit)
+    refuse(
+      "same_commit",
+      "the target version runs the same commit as the live version, so rolling back would not change the code",
+    );
+  if (!COMMIT.test(target?.commit ?? ""))
+    refuse(
+      "target_commit_unknown",
+      "the target version carries no BUILD_COMMIT, so its code cannot be identified",
+    );
+  if (!COMMIT.test(current?.commit ?? ""))
+    refuse(
+      "current_commit_unknown",
+      "the live version carries no BUILD_COMMIT, so its schema needs cannot be identified",
+    );
   if (healthCommit !== undefined && current?.commit && healthCommit !== current.commit) {
-    refuse("deploy_in_flight", `/v1/health reports ${healthCommit} but the live version is ${current.commit}; a deploy may be running`);
+    refuse(
+      "deploy_in_flight",
+      `/v1/health reports ${healthCommit} but the live version is ${current.commit}; a deploy may be running`,
+    );
   }
 
   if (!current?.tags || !target?.tags) {
-    refuse("do_tags_unknown", "the Durable Object migration tags of the live or target commit could not be read");
+    refuse(
+      "do_tags_unknown",
+      "the Durable Object migration tags of the live or target commit could not be read",
+    );
   } else if (current.tags.join(",") !== target.tags.join(",")) {
-    refuse("do_tags_differ", `Durable Object migration tags differ (live: ${current.tags.join(" ") || "none"}; target: ${target.tags.join(" ") || "none"}); Cloudflare cannot roll across a Durable Object migration`);
+    refuse(
+      "do_tags_differ",
+      `Durable Object migration tags differ (live: ${current.tags.join(" ") || "none"}; target: ${target.tags.join(" ") || "none"}); Cloudflare cannot roll across a Durable Object migration`,
+    );
   } else {
     notes.push(`Durable Object migration tags match (${target.tags.join(" ") || "none"})`);
   }
 
   const newer = [];
   if (!Array.isArray(appliedMigrations) || !Array.isArray(targetMigrations)) {
-    refuse("migrations_unknown", "the applied D1 migrations or the target's migration files could not be read");
+    refuse(
+      "migrations_unknown",
+      "the applied D1 migrations or the target's migration files could not be read",
+    );
   } else {
     const known = new Set(targetMigrations);
     const applied = new Set(appliedMigrations);
     const missing = targetMigrations.filter((n) => !applied.has(n));
-    if (missing.length) refuse("target_migration_unapplied", `the target expects migrations the database has not applied: ${missing.join(", ")}`);
+    if (missing.length)
+      refuse(
+        "target_migration_unapplied",
+        `the target expects migrations the database has not applied: ${missing.join(", ")}`,
+      );
     for (const migrationName of appliedMigrations.filter((n) => !known.has(n))) {
       const { verdict, reasons } = classifyMigration(migrationSql[migrationName]);
       newer.push({ name: migrationName, verdict, reasons });
       if (verdict !== "additive") {
-        refuse(verdict === "destructive" ? "newer_destructive_migration" : "newer_unknown_migration",
-          `${migrationName} is newer than the target and ${verdict === "destructive" ? "not backward compatible" : "cannot be classified"}: ${reasons.join("; ")}`);
+        refuse(
+          verdict === "destructive" ? "newer_destructive_migration" : "newer_unknown_migration",
+          `${migrationName} is newer than the target and ${verdict === "destructive" ? "not backward compatible" : "cannot be classified"}: ${reasons.join("; ")}`,
+        );
       }
     }
-    notes.push(newer.length
-      ? `${newer.length} newer migration${newer.length === 1 ? "" : "s"} under the target, all additive: ${newer.map((m) => m.name).join(", ")}`
-      : "the database has no migration newer than the target");
+    notes.push(
+      newer.length
+        ? `${newer.length} newer migration${newer.length === 1 ? "" : "s"} under the target, all additive: ${newer.map((m) => m.name).join(", ")}`
+        : "the database has no migration newer than the target",
+    );
   }
 
   if (!REPLICA_MODES.includes(replica.actual)) {
     refuse("replica_mode_unknown", "the D1 read replication mode could not be read");
   } else if (!REPLICA_MODES.includes(replica.configured)) {
-    refuse("replica_mode_unknown", `D1_READ_REPLICATION must be auto or disabled, not ${JSON.stringify(replica.configured)}`);
+    refuse(
+      "replica_mode_unknown",
+      `D1_READ_REPLICATION must be auto or disabled, not ${JSON.stringify(replica.configured)}`,
+    );
   } else if (replica.actual !== replica.configured) {
-    notes.push(`D1 read replication is ${replica.actual} but ${replica.configured} is configured; the rollback sets ${replica.configured} after verifying`);
+    notes.push(
+      `D1 read replication is ${replica.actual} but ${replica.configured} is configured; the rollback sets ${replica.configured} after verifying`,
+    );
   } else {
     notes.push(`D1 read replication is ${replica.actual}, as configured`);
   }
@@ -267,10 +364,12 @@ export function assessRollback(input) {
 
 export function healthGate(health, { commit, billingExpected }) {
   const failures = [];
-  if (health?.commit !== commit) failures.push(`commit is ${health?.commit ?? "missing"}, not ${commit}`);
+  if (health?.commit !== commit)
+    failures.push(`commit is ${health?.commit ?? "missing"}, not ${commit}`);
   if (health?.d1Reachable !== true) failures.push("D1 is not reachable");
   if (billingExpected) {
-    if (health?.billing?.webhook !== "verified") failures.push(`billing.webhook is ${health?.billing?.webhook ?? "missing"}, not verified`);
+    if (health?.billing?.webhook !== "verified")
+      failures.push(`billing.webhook is ${health?.billing?.webhook ?? "missing"}, not verified`);
   } else if (health?.billing?.mode !== "off") {
     failures.push(`billing is ${health?.billing?.mode ?? "missing"}, expected off`);
   }

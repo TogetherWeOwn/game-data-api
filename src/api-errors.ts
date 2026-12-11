@@ -8,12 +8,27 @@ export const API_ERRORS = {
   invalid_limit: [400, "Choose a limit within the endpoint's documented range."],
   invalid_offset: [400, "Choose an offset within the endpoint's documented range."],
   invalid_after: [400, "Pass the listing's `next` value as `after`."],
-  invalid_before: [400, "Pass the history response's `next` value as `before` in epoch milliseconds."],
-  invalid_cursor: [400, "Pass the response's `next` as `cursor` and keep the previous filters and sort."],
-  invalid_platform: [400, "Choose a supported subscription platform, or omit platform for every platform."],
-  subscription_service_not_found: [404, "Use game-pass, ea-play, ubisoft-plus, ps-plus or apple-arcade."],
+  invalid_before: [
+    400,
+    "Pass the history response's `next` value as `before` in epoch milliseconds.",
+  ],
+  invalid_cursor: [
+    400,
+    "Pass the response's `next` as `cursor` and keep the previous filters and sort.",
+  ],
+  invalid_platform: [
+    400,
+    "Choose a supported subscription platform, or omit platform for every platform.",
+  ],
+  subscription_service_not_found: [
+    404,
+    "Use game-pass, ea-play, ubisoft-plus, ps-plus or apple-arcade.",
+  ],
   invalid_game_id: [400, "Use the catalog UUID returned by an external-ID or slug lookup."],
-  invalid_news_cursor: [400, "Pass the news response's next cursor for the same requested game ID and kind."],
+  invalid_news_cursor: [
+    400,
+    "Pass the news response's next cursor for the same requested game ID and kind.",
+  ],
   invalid_news_kind: [400, "Use patch, hotfix, event or news as the kind filter."],
   invalid_slug: [400, "Use the slug returned by a catalog lookup."],
   invalid_provider: [400, "Use a supported store provider from the endpoint's parameter list."],
@@ -33,19 +48,31 @@ export const API_ERRORS = {
   invalid_plan: [400, "Use `starter`, `pro` or `business` to open Checkout."],
   missing_api_key: [401, "Send the key as `Authorization: Bearer <key>`."],
   invalid_api_key: [401, "Check that you copied the whole key."],
-  wrong_environment_key: [401, "Send `gda_live_` keys to production and `gda_test_` keys to staging."],
+  wrong_environment_key: [
+    401,
+    "Send `gda_live_` keys to production and `gda_test_` keys to staging.",
+  ],
   api_key_revoked: [401, "Follow the `help` link to recover access."],
   api_key_expired: [401, "Use the replacement key or follow the `help` link to recover access."],
   account_suspended: [403, "Contact support."],
   entitlement_required: [403, "Use the public request options documented for the endpoint."],
-  invalid_export_signature: [403, "Request a fresh download link and use it with the same API key."],
+  invalid_export_signature: [
+    403,
+    "Request a fresh download link and use it with the same API key.",
+  ],
   not_found: [404, "Check the path against the endpoint reference."],
-  not_tracked: [404, "Check the store, product ID and region. That price may be outside our coverage."],
+  not_tracked: [
+    404,
+    "Check the store, product ID and region. That price may be outside our coverage.",
+  ],
   sale_event_not_found: [404, "Use a started sale event ID or omit `event` for the latest event."],
   unknown_store: [404, "Choose a store from the endpoint's supported stores."],
   game_not_found: [404, "Resolve the catalog ID again by store product ID or slug."],
   requirements_outside_pilot: [404, "Use a Steam app ID in the system requirements catalog."],
-  chart_not_found: [404, "Check the chart name. A supported chart may be waiting for its next snapshot."],
+  chart_not_found: [
+    404,
+    "Check the chart name. A supported chart may be waiting for its next snapshot.",
+  ],
   unknown_export: [404, "Use prices, ranks or mappings as the dataset."],
   export_not_found: [404, "Request a new link for the same dataset."],
   account_not_found: [404, "Contact support with the request reference."],
@@ -57,25 +84,52 @@ export const API_ERRORS = {
   key_revoked: [409, "Choose an active key for this operation."],
   key_revoke_conflict: [409, "Wait for `Retry-After` before trying the revoke again."],
   key_already_rotated: [409, "Rotate the replacement key."],
-  predecessor_in_grace: [409, "Wait for the earlier rotation's grace period or revoke its predecessor."],
+  predecessor_in_grace: [
+    409,
+    "Wait for the earlier rotation's grace period or revoke its predecessor.",
+  ],
   subscription_exists: [409, "Contact support to change your subscription."],
   internal_account: [409, "Use your customer account to open Checkout."],
-  checkout_pending: [409, "Resume the open Checkout or confirm that it should close before opening another plan. Honor `Retry-After` when supplied."],
+  checkout_pending: [
+    409,
+    "Resume the open Checkout or confirm that it should close before opening another plan. Honor `Retry-After` when supplied.",
+  ],
   checkout_processing: [409, "Wait for your plan to update, then check your account."],
-  checkout_on_hold: [409, "Contact support with the request reference to check your earlier payment."],
-  chart_list_retired: [410, "Official Steam chart lists have been retired. Use GET /v1/games/{id}/rank and read data.charts for the game's positions."],
+  checkout_on_hold: [
+    409,
+    "Contact support with the request reference to check your earlier payment.",
+  ],
+  chart_list_retired: [
+    410,
+    "Official Steam chart lists have been retired. Use GET /v1/games/{id}/rank and read data.charts for the game's positions.",
+  ],
   body_too_large: [413, "Reduce your JSON request body or split the request into batches."],
-  price_alert_verification_failed: [422, "Check the HTTPS verification path and its X-GDA-Webhook-Challenge response header."],
+  price_alert_verification_failed: [
+    422,
+    "Check the HTTPS verification path and its X-GDA-Webhook-Challenge response header.",
+  ],
   rate_limited: [429, "Wait the number of seconds in `Retry-After` before calling again."],
-  quota_exceeded: [429, "Follow `help` to upgrade or contact support, or wait until `X-Quota-Reset`."],
+  quota_exceeded: [
+    429,
+    "Follow `help` to upgrade or contact support, or wait until `X-Quota-Reset`.",
+  ],
   too_many_auth_attempts: [429, "Wait for `Retry-After` and check your key before trying again."],
-  internal_error: [500, "Try again later. Contact support with the request reference if the error persists."],
+  internal_error: [
+    500,
+    "Try again later. Contact support with the request reference if the error persists.",
+  ],
   analytics_upstream_error: [502, "Retry later, or omit `breakdown` to read your quota."],
-  billing_upstream_error: [502, "Try again later. Contact support with the request reference if the error persists."],
+  billing_upstream_error: [
+    502,
+    "Try again later. Contact support with the request reference if the error persists.",
+  ],
   limiter_unavailable: [503, "Wait for `Retry-After` before trying again."],
   temporarily_unavailable: [503, "Wait for `Retry-After` before trying again."],
   billing_unavailable: [503, "Try again later or check billing status at `GET /v1/health`."],
-  export_unavailable: [503, "Try again later. Contact support with the request reference if the error persists."],
+  export_unavailable: [
+    503,
+    "Try again later. Contact support with the request reference if the error persists.",
+  ],
   sale_calendar_unavailable: [503, "Try again later."],
   billing_busy: [503, "Wait briefly and try again."],
   analytics_unavailable: [503, "Omit `breakdown` to read your quota without the analytics report."],
@@ -91,11 +145,13 @@ export function apiErrorDoc(code: string): string {
 
 export const HISTORICAL_LOWS_UPGRADE_ANCHOR = "historical-lows-upgrade";
 export const HISTORICAL_LOWS_DENIAL = {
-  message: "Dedicated historical lows require Starter or higher. Upgrade your account, then retry with the same API key.",
+  message:
+    "Dedicated historical lows require Starter or higher. Upgrade your account, then retry with the same API key.",
   help: `/docs#${HISTORICAL_LOWS_UPGRADE_ANCHOR}`,
 };
 
 export const SALE_CALENDAR_DENIAL = {
-  message: "The sale calendar requires Starter or higher. Upgrade your account, then retry with the same API key.",
+  message:
+    "The sale calendar requires Starter or higher. Upgrade your account, then retry with the same API key.",
   help: HISTORICAL_LOWS_DENIAL.help,
 };

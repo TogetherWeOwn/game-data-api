@@ -1,5 +1,13 @@
 import { majorToMinor } from "../../prices/money";
-import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
+import {
+  FetchFailure,
+  type ListingParse,
+  type Offer,
+  type OfferMeta,
+  type ParseResult,
+  type PlanEntry,
+  type Region,
+} from "../../prices/types";
 import { decodeXmlText, editionFromTitle, isRecord, pricedOffer } from "../shared";
 import {
   WINGAMESTORE_MAX_PAGES,
@@ -26,12 +34,15 @@ import {
  */
 
 const ENTRY_START = /<li id="searchpage(\d+)-prod-\d+" class="prodband[^"]*">/g;
-const CLICK_BOX = /<a class="click-box" href="https:\/\/www\.wingamestore\.com\/product\/([0-9]+)\/([^/"]+)\/" title="([^"]*)"/;
-const PRICE_EM = /<span class="price">\s*(?:<span class="was">\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/span>\s*)?<em>\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/em>/;
+const CLICK_BOX =
+  /<a class="click-box" href="https:\/\/www\.wingamestore\.com\/product\/([0-9]+)\/([^/"]+)\/" title="([^"]*)"/;
+const PRICE_EM =
+  /<span class="price">\s*(?:<span class="was">\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/span>\s*)?<em>\s*<i>([^<]*)<\/i>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/em>/;
 const PERCENT_OFF = /<span class="(?:percentoff|save)">\s*-([0-9]{1,3})\s*<i>%<\/i>/;
 const TOTAL = /<span id="list-results-total">\s*([0-9][0-9,]*)\s+MATCHING\b/;
 
-const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Add-?on|Costume Pack|Skin Pack)\b/i;
+const DLC =
+  /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Add-?on|Costume Pack|Skin Pack)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection|Franchise Pack)\b/i;
 
 const CURRENCY_SYMBOL: Readonly<Record<string, string>> = { USD: "$" };
@@ -56,7 +67,8 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   const cost = html.slice(html.indexOf('<div class="cost'));
   const price = PRICE_EM.exec(cost);
   if (price === null) return { productId, status: "no_price", meta };
-  if (price[3].trim() !== CURRENCY_SYMBOL[region.currency]) return { productId, reason: `currency_${price[3].trim()}` };
+  if (price[3].trim() !== CURRENCY_SYMBOL[region.currency])
+    return { productId, reason: `currency_${price[3].trim()}` };
   const finalMinor = majorToMinor(Number(price[4]), region.currency);
   if (finalMinor === null) return { productId, reason: "inexact_minor_units" };
   const percent = PERCENT_OFF.exec(cost);
@@ -71,13 +83,20 @@ function parseEntry(html: string, region: Region): Offer | { productId: string; 
   };
 }
 
-export function parseWingamestorePage(html: string, region: Region): ListingParse & { total: number; pageShown: number | null } {
+export function parseWingamestorePage(
+  html: string,
+  region: Region,
+): ListingParse & { total: number; pageShown: number | null } {
   const totalMatch = TOTAL.exec(html);
   if (totalMatch === null) throw new FetchFailure("broken_wingamestore:not_listing", false);
   const total = Number(totalMatch[1].replaceAll(",", ""));
   const cards = [...html.matchAll(ENTRY_START)];
-  if (cards.length > WINGAMESTORE_PAGE_SIZE) throw new FetchFailure("broken_wingamestore:oversized_page", false);
-  if (Math.ceil(total / WINGAMESTORE_PAGE_SIZE) > WINGAMESTORE_MAX_PAGES || (total === 0 && cards.length > 0)) {
+  if (cards.length > WINGAMESTORE_PAGE_SIZE)
+    throw new FetchFailure("broken_wingamestore:oversized_page", false);
+  if (
+    Math.ceil(total / WINGAMESTORE_PAGE_SIZE) > WINGAMESTORE_MAX_PAGES ||
+    (total === 0 && cards.length > 0)
+  ) {
     throw new FetchFailure("broken_wingamestore:page_count", false);
   }
   const starts = cards.map((match) => match.index);
@@ -92,7 +111,7 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
   const seen = new Set<string>();
   starts.forEach((start, index) => {
     const end = html.indexOf("</li>", start);
-    const entry = html.slice(start, end === -1 ? starts[index + 1] ?? html.length : end);
+    const entry = html.slice(start, end === -1 ? (starts[index + 1] ?? html.length) : end);
     const parsed = parseEntry(entry, region);
     if (seen.has(parsed.productId)) return;
     seen.add(parsed.productId);
@@ -102,9 +121,14 @@ export function parseWingamestorePage(html: string, region: Region): ListingPars
   return { offers, rejected, total, pageShown };
 }
 
-export function parseWingamestoreListing(html: string, region: Region, entry: PlanEntry): ListingParse {
+export function parseWingamestoreListing(
+  html: string,
+  region: Region,
+  entry: PlanEntry,
+): ListingParse {
   const { region: code, sweep, page } = wingamestorePageOf(entry.key);
-  if (code !== region.code) throw new Error(`wingamestore entry ${entry.key} read for region ${region.code}`);
+  if (code !== region.code)
+    throw new Error(`wingamestore entry ${entry.key} read for region ${region.code}`);
   const { total, pageShown, ...parsed } = parseWingamestorePage(html, region);
   const entries = parsed.offers.length + parsed.rejected.length;
   const pages = Math.ceil(total / WINGAMESTORE_PAGE_SIZE);
@@ -152,7 +176,11 @@ function saleEnd(html: string): number | null {
 const BUYABLE = new Set(["InStock", "PreOrder", "PreSale", "OnlineOnly", "LimitedAvailability"]);
 const NOT_SOLD = new Set(["OutOfStock", "SoldOut", "Discontinued"]);
 
-export function parseWingamestoreProduct(html: string, region: Region, entry: PlanEntry): ParseResult {
+export function parseWingamestoreProduct(
+  html: string,
+  region: Region,
+  entry: PlanEntry,
+): ParseResult {
   const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });
   const data = wingamestoreProductData(html);
@@ -162,24 +190,40 @@ export function parseWingamestoreProduct(html: string, region: Region, entry: Pl
   const meta = wingamestoreMeta(data.name.trim());
   const offer = data.offers;
   if (!isRecord(offer)) return fail("no offer");
-  const availability = typeof offer.availability === "string" ? offer.availability.replace(/^https?:\/\/schema\.org\//, "") : "";
-  if (NOT_SOLD.has(availability)) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+  const availability =
+    typeof offer.availability === "string"
+      ? offer.availability.replace(/^https?:\/\/schema\.org\//, "")
+      : "";
+  if (NOT_SOLD.has(availability))
+    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (!BUYABLE.has(availability)) return fail(`availability ${JSON.stringify(offer.availability)}`);
-  if (offer.priceCurrency !== region.currency) return fail(`page priced in ${JSON.stringify(offer.priceCurrency)}`);
-  const ldPrice = typeof offer.price === "string" || typeof offer.price === "number" ? Number(offer.price) : Number.NaN;
-  if (!Number.isFinite(ldPrice) || ldPrice < 0) return fail(`unreadable price ${JSON.stringify(offer.price)}`);
+  if (offer.priceCurrency !== region.currency)
+    return fail(`page priced in ${JSON.stringify(offer.priceCurrency)}`);
+  const ldPrice =
+    typeof offer.price === "string" || typeof offer.price === "number"
+      ? Number(offer.price)
+      : Number.NaN;
+  if (!Number.isFinite(ldPrice) || ldPrice < 0)
+    return fail(`unreadable price ${JSON.stringify(offer.price)}`);
 
   const barStart = html.indexOf('<div id="price-bar"');
   if (barStart === -1) return fail("no price bar");
   const bar = PRICE_EM.exec(html.slice(barStart, html.indexOf("</div>", barStart)));
   if (bar === null) return fail("unreadable price bar");
   const symbol = CURRENCY_SYMBOL[region.currency];
-  if (bar[3].trim() !== symbol || (bar[1] !== undefined && bar[1].trim() !== symbol)) return fail("price bar not in dollars");
+  if (bar[3].trim() !== symbol || (bar[1] !== undefined && bar[1].trim() !== symbol))
+    return fail("price bar not in dollars");
   const now = Number(bar[4]);
   if (majorToMinor(now, region.currency) !== majorToMinor(ldPrice, region.currency)) {
     return fail(`price bar ${bar[4]} disagrees with structured data ${String(offer.price)}`);
   }
   const regular = bar[2] === undefined ? now : Number(bar[2]);
-  const priced = pricedOffer(productId, region.currency, regular, regular === now ? null : { major: now, endsAt: saleEnd(html) }, meta);
+  const priced = pricedOffer(
+    productId,
+    region.currency,
+    regular,
+    regular === now ? null : { major: now, endsAt: saleEnd(html) },
+    meta,
+  );
   return typeof priced === "string" ? fail(priced) : { offers: [priced], rejected: [] };
 }

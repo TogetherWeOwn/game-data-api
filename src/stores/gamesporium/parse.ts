@@ -1,7 +1,20 @@
 import { currencyExponent, decimalTextToMinor, hundredthsToMinor } from "../../prices/money";
-import type { ListingParse, Offer, OfferMeta, PlanEntry, PricedOffer, Region } from "../../prices/types";
+import type {
+  ListingParse,
+  Offer,
+  OfferMeta,
+  PlanEntry,
+  PricedOffer,
+  Region,
+} from "../../prices/types";
 import { isRecord, parseJson, pricedOffer } from "../shared";
-import { GAMESPORIUM_MAX_PAGES, GAMESPORIUM_PAGE_SIZE, GAMESPORIUM_PRODUCT_ID, gamesporiumPageEntry, gamesporiumPageOf } from "./plan";
+import {
+  GAMESPORIUM_MAX_PAGES,
+  GAMESPORIUM_PAGE_SIZE,
+  GAMESPORIUM_PRODUCT_ID,
+  gamesporiumPageEntry,
+  gamesporiumPageOf,
+} from "./plan";
 
 const KINDS: Readonly<Record<string, OfferMeta["kind"]>> = {
   game: "game",
@@ -15,29 +28,50 @@ const KINDS: Readonly<Record<string, OfferMeta["kind"]>> = {
 
 /** Price fields as major units: `products.json` writes decimal text ("40.49"), `.js` cents. */
 function major(value: unknown, currency: string): number | null {
-  const minor = typeof value === "string" ? decimalTextToMinor(value, currency) : typeof value === "number" ? hundredthsToMinor(value, currency) : null;
+  const minor =
+    typeof value === "string"
+      ? decimalTextToMinor(value, currency)
+      : typeof value === "number"
+        ? hundredthsToMinor(value, currency)
+        : null;
   const exponent = currencyExponent(currency);
   return minor === null || exponent === null ? null : minor / 10 ** exponent;
 }
 
-function countryVariant(product: Record<string, unknown>, region: Region): Record<string, unknown> | undefined {
+function countryVariant(
+  product: Record<string, unknown>,
+  region: Region,
+): Record<string, unknown> | undefined {
   if (!Array.isArray(product.variants)) return undefined;
   const country = region.code.toUpperCase();
-  return product.variants.find((variant): variant is Record<string, unknown> => isRecord(variant) && variant.option1 === country);
+  return product.variants.find(
+    (variant): variant is Record<string, unknown> =>
+      isRecord(variant) && variant.option1 === country,
+  );
 }
 
 /** A compare-at price above the price is the sale's regular price; Shopify names no sale end. */
-export function gamesporiumOffer(product: Record<string, unknown>, productId: string, region: Region, meta: OfferMeta): Offer | string {
+export function gamesporiumOffer(
+  product: Record<string, unknown>,
+  productId: string,
+  region: Region,
+  meta: OfferMeta,
+): Offer | string {
   // Shopify always sends variants: a product without them is a cut record, not a product gone.
   if (!Array.isArray(product.variants)) return "missing variants";
-  if (product.variants.some((variant) => !isRecord(variant) || typeof variant.option1 !== "string")) return "unreadable variant";
+  if (product.variants.some((variant) => !isRecord(variant) || typeof variant.option1 !== "string"))
+    return "unreadable variant";
   const variant = countryVariant(product, region);
-  if (variant === undefined || variant.available === false) return { productId, status: "unavailable", meta };
+  if (variant === undefined || variant.available === false)
+    return { productId, status: "unavailable", meta };
   // Shopify always says whether a variant is available: without it the record is cut short.
   if (variant.available !== true) return "unreadable availability";
   const price = major(variant.price, region.currency);
   if (price === null) return "unreadable price";
-  const noCompare = variant.compare_at_price === null || variant.compare_at_price === undefined || variant.compare_at_price === "";
+  const noCompare =
+    variant.compare_at_price === null ||
+    variant.compare_at_price === undefined ||
+    variant.compare_at_price === "";
   const compare = noCompare ? null : major(variant.compare_at_price, region.currency);
   if (compare === null && !noCompare) return "unreadable compare-at price";
   return compare !== null && compare > price
@@ -60,11 +94,18 @@ export function parseGamesporiumPage(body: string, region: Region, entry: PlanEn
     const productId = typeof product.handle === "string" ? product.handle : "";
     const title = typeof product.title === "string" ? product.title.trim() : "";
     if (!GAMESPORIUM_PRODUCT_ID.test(productId) || title === "") {
-      rejected.push({ productId: productId || entry.key, reason: "product without handle or title" });
+      rejected.push({
+        productId: productId || entry.key,
+        reason: "product without handle or title",
+      });
       continue;
     }
     const kind = KINDS[String(product.product_type).toLowerCase()];
-    const offer = gamesporiumOffer(product, productId, region, { title, slug: productId, ...(kind ? { kind } : {}) });
+    const offer = gamesporiumOffer(product, productId, region, {
+      title,
+      slug: productId,
+      ...(kind ? { kind } : {}),
+    });
     if (typeof offer === "string") rejected.push({ productId, reason: offer });
     else offers.push(offer);
   }
@@ -73,7 +114,11 @@ export function parseGamesporiumPage(body: string, region: Region, entry: PlanEn
   return { offers, rejected, next: full ? [gamesporiumPageEntry(region, page + 1)] : [] };
 }
 
-export function parseGamesporiumProduct(body: string, productId: string, region: Region): PricedOffer | string {
+export function parseGamesporiumProduct(
+  body: string,
+  productId: string,
+  region: Region,
+): PricedOffer | string {
   const json = parseJson(body);
   if (!isRecord(json)) return "unreadable product";
   if (json.handle !== productId) return `answered for ${String(json.handle)}`;

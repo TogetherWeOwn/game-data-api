@@ -58,7 +58,11 @@ function pages(cap: number, keyPrefix: string, url: (offset: number) => string):
   return plan;
 }
 
-export function eaListingPage(region: Region, offset: number, sweep: "list" | "recheck" = "list"): PlanEntry {
+export function eaListingPage(
+  region: Region,
+  offset: number,
+  sweep: "list" | "recheck" = "list",
+): PlanEntry {
   return {
     key: `ea:${sweep}:${region.code}:${offset}`,
     url: apiUrl("/game/list", region, { offset: String(offset), limit: String(EA_PAGE_SIZE) }),
@@ -103,7 +107,9 @@ export function eaGameIdOf(entry: PlanEntry): string | null {
     return null;
   }
   const gameId = entry.key.slice(entry.key.indexOf(":", DETAIL_KEY.length) + 1);
-  return EA_PRODUCT_ID.test(gameId) && !gameId.includes(":") && gameId.split("/").length === 2 ? gameId : null;
+  return EA_PRODUCT_ID.test(gameId) && !gameId.includes(":") && gameId.split("/").length === 2
+    ? gameId
+    : null;
 }
 
 /** ea.com picks the country from the visitor, so the region does not change the link. */
@@ -116,7 +122,10 @@ export function eaProductUrl(productId: string): string {
 }
 
 /** Membership does not vary by region, so one region is enough. */
-export function eaSubscriptionPlan(level: EaSubscriptionLevel, region: Region = EA_REGIONS[0]): PlanEntry[] {
+export function eaSubscriptionPlan(
+  level: EaSubscriptionLevel,
+  region: Region = EA_REGIONS[0],
+): PlanEntry[] {
   return pages(EA_SUBSCRIPTION_CAP[level], `ea:sub:${level}`, (offset) =>
     apiUrl("/game/list/subscription", region, {
       subscriptionLevel: level,

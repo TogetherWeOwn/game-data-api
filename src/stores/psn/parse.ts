@@ -1,6 +1,14 @@
 import { discountPercent, displayPriceToMinor, isValidMinor } from "../money";
 import type { FetchRequest, NormalizedOffer, OfferKind, ParseResult } from "../types";
-import { gridRequest, parseKey, psnRegion, PSN_GRID_MAX_OFFSET, PSN_GRID_MAX_PAGE, PSN_PRODUCT_ID, type PsnRegion } from "./plan";
+import {
+  gridRequest,
+  parseKey,
+  psnRegion,
+  PSN_GRID_MAX_OFFSET,
+  PSN_GRID_MAX_PAGE,
+  PSN_PRODUCT_ID,
+  type PsnRegion,
+} from "./plan";
 
 interface GridPrice {
   basePrice?: string | null;
@@ -60,8 +68,18 @@ interface ProductResponse {
 }
 
 const DLC_CLASSES = new Set([
-  "ADD_ON_PACK", "SEASON_PASS", "CHARACTER", "MAP", "LEVEL", "VEHICLE", "COSTUME",
-  "SOUNDTRACK", "THEME", "AVATAR", "UPGRADE", "EXPANSION",
+  "ADD_ON_PACK",
+  "SEASON_PASS",
+  "CHARACTER",
+  "MAP",
+  "LEVEL",
+  "VEHICLE",
+  "COSTUME",
+  "SOUNDTRACK",
+  "THEME",
+  "AVATAR",
+  "UPGRADE",
+  "EXPANSION",
 ]);
 
 export function kindFromClassification(c: string | null | undefined): OfferKind {
@@ -81,7 +99,8 @@ export function kindFromClassification(c: string | null | undefined): OfferKind 
 
 export const MAX_TITLE = 300;
 const MAX_EDITION_TAIL = 120;
-const EDITION_RE = /[-–:]?\s*((?:[\p{L}\p{N}'’&]+\s+){0,4}(?:Edition|Bundle|Collection|Pack))\s*$/iu;
+const EDITION_RE =
+  /[-–:]?\s*((?:[\p{L}\p{N}'’&]+\s+){0,4}(?:Edition|Bundle|Collection|Pack))\s*$/iu;
 
 export function editionFromName(name: string, kind: OfferKind): string | undefined {
   if (kind !== "edition" && kind !== "bundle" && kind !== "game") return undefined;
@@ -113,19 +132,35 @@ function parseDiscountText(t: string | null | undefined): number | undefined {
  * amount: there is no rescaling, so a foreign or contradicting display
  * ("R$0.13" beside USD 1299) rejects the amount.
  */
-export function valueToMinor(value: unknown, display: string | null | undefined, currency: string): number | null {
+export function valueToMinor(
+  value: unknown,
+  display: string | null | undefined,
+  currency: string,
+): number | null {
   if (!isValidMinor(value)) return null;
   if (!display || !/\d/.test(display)) return value;
   return displayIn(display, currency) === value ? value : null;
 }
 
-function amount(value: unknown, display: string | null | undefined, currency: string): number | null {
-  return value === undefined || value === null ? displayIn(display, currency) : valueToMinor(value, display, currency);
+function amount(
+  value: unknown,
+  display: string | null | undefined,
+  currency: string,
+): number | null {
+  return value === undefined || value === null
+    ? displayIn(display, currency)
+    : valueToMinor(value, display, currency);
 }
 
 const CURRENCY_MARKS: Record<string, readonly string[]> = {
-  USD: ["$"], CAD: ["$", "C$", "CA$"], AUD: ["$", "A$", "AU$"], BRL: ["R$"], GBP: ["£"], EUR: ["€"],
-  JPY: ["¥", "円", "￥"], KRW: ["₩", "원", "￦"],
+  USD: ["$"],
+  CAD: ["$", "C$", "CA$"],
+  AUD: ["$", "A$", "AU$"],
+  BRL: ["R$"],
+  GBP: ["£"],
+  EUR: ["€"],
+  JPY: ["¥", "円", "￥"],
+  KRW: ["₩", "원", "￦"],
 };
 
 function displayIn(display: string | null | undefined, currency: string): number | null {
@@ -135,7 +170,10 @@ function displayIn(display: string | null | undefined, currency: string): number
   return displayPriceToMinor(display, currency);
 }
 
-function subscriptionLabel(service: string | undefined, upsellText: string | null | undefined): string | undefined {
+function subscriptionLabel(
+  service: string | undefined,
+  upsellText: string | null | undefined,
+): string | undefined {
   const text = upsellText ?? "";
   switch (service) {
     case "PS_PLUS":
@@ -181,7 +219,11 @@ function gridSubscriptions(p: GridPrice): string[] | undefined {
 function memberUpsell(p: GridPrice): "none" | "discount" | undefined {
   const b = p.upsellServiceBranding;
   if (Array.isArray(b) && b.length === 1 && b[0] === "NONE") return "none";
-  if (b?.includes("PS_PLUS") && !/^(Extra|Premium|Essential|Included)$/i.test((p.upsellText ?? "").trim())) return "discount";
+  if (
+    b?.includes("PS_PLUS") &&
+    !/^(Extra|Premium|Essential|Included)$/i.test((p.upsellText ?? "").trim())
+  )
+    return "discount";
   return undefined;
 }
 
@@ -190,7 +232,11 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
   if (!price || typeof p.name !== "string" || p.name.length > MAX_TITLE) return null;
   const kind = kindFromClassification(p.storeDisplayClassification);
   const isFree = price.isFree === true;
-  if (isFree && !(freeDisplay(price.basePrice, r.currency) && freeDisplay(price.discountedPrice, r.currency))) return null;
+  if (
+    isFree &&
+    !(freeDisplay(price.basePrice, r.currency) && freeDisplay(price.discountedPrice, r.currency))
+  )
+    return null;
   const base = isFree ? 0 : displayIn(price.basePrice, r.currency);
   const now = isFree ? 0 : displayIn(price.discountedPrice, r.currency);
   if (base === null || now === null || now > base) return null;
@@ -217,7 +263,12 @@ function gridOffer(r: PsnRegion, p: GridProduct): NormalizedOffer | null {
   return offer;
 }
 
-function unpricedOffer(r: PsnRegion, id: string, name: unknown, kind: OfferKind): NormalizedOffer | null {
+function unpricedOffer(
+  r: PsnRegion,
+  id: string,
+  name: unknown,
+  kind: OfferKind,
+): NormalizedOffer | null {
   if (typeof name !== "string" || name.length > MAX_TITLE) return null;
   return {
     store: "psn",
@@ -237,7 +288,8 @@ function unpricedOffer(r: PsnRegion, id: string, name: unknown, kind: OfferKind)
 }
 
 function freeDisplay(display: string | null | undefined, currency: string): boolean {
-  if (typeof display !== "string" || display.trim().length === 0 || display.length > 40) return false;
+  if (typeof display !== "string" || display.trim().length === 0 || display.length > 40)
+    return false;
   return !/\d/.test(display) || displayIn(display, currency) === 0;
 }
 
@@ -248,22 +300,35 @@ const UNAVAILABLE_LABELS: ReadonlySet<string> = new Set(["Unavailable"]);
 function isListedUnavailable(p: GridProduct): boolean {
   const pr = p.price;
   if (!pr || pr.isFree !== false) return false;
-  return typeof pr.basePrice === "string" && pr.basePrice === pr.discountedPrice && UNAVAILABLE_LABELS.has(pr.basePrice.trim());
+  return (
+    typeof pr.basePrice === "string" &&
+    pr.basePrice === pr.discountedPrice &&
+    UNAVAILABLE_LABELS.has(pr.basePrice.trim())
+  );
 }
 
 function isUnknownLabel(p: GridProduct): boolean {
   const pr = p.price;
   if (!pr || pr.isFree !== false) return false;
-  return typeof pr.basePrice === "string" && pr.basePrice.trim().length > 0 && pr.basePrice === pr.discountedPrice && !/\d/.test(pr.basePrice);
+  return (
+    typeof pr.basePrice === "string" &&
+    pr.basePrice.trim().length > 0 &&
+    pr.basePrice === pr.discountedPrice &&
+    !/\d/.test(pr.basePrice)
+  );
 }
 
 const PSN_GRID_MIN_PAGE = 100;
 
-export function validPageInfo(info: unknown): { offset: number; size: number; totalCount: number; isLast: boolean } | null {
+export function validPageInfo(
+  info: unknown,
+): { offset: number; size: number; totalCount: number; isLast: boolean } | null {
   if (typeof info !== "object" || info === null) return null;
   const { offset, size, totalCount, isLast } = info as Record<string, unknown>;
-  const int = (n: unknown, lo: number, hi: number): n is number => Number.isSafeInteger(n) && (n as number) >= lo && (n as number) <= hi;
-  if (!int(offset, 0, PSN_GRID_MAX_OFFSET) || !int(size, PSN_GRID_MIN_PAGE, PSN_GRID_MAX_PAGE)) return null;
+  const int = (n: unknown, lo: number, hi: number): n is number =>
+    Number.isSafeInteger(n) && (n as number) >= lo && (n as number) <= hi;
+  if (!int(offset, 0, PSN_GRID_MAX_OFFSET) || !int(size, PSN_GRID_MIN_PAGE, PSN_GRID_MAX_PAGE))
+    return null;
   if (!int(totalCount, 0, 1_000_000) || typeof isLast !== "boolean") return null;
   return { offset, size, totalCount, isLast };
 }
@@ -289,7 +354,12 @@ export function parseGrid(key: string, body: unknown): ParseResult {
       continue;
     }
     if (isListedUnavailable(p)) {
-      const u = unpricedOffer(r, p.id, p.name, kindFromClassification(p.storeDisplayClassification));
+      const u = unpricedOffer(
+        r,
+        p.id,
+        p.name,
+        kindFromClassification(p.storeDisplayClassification),
+      );
       if (u) offers.push(u);
       else rejected.push({ productId: p.id, reason: "bad_title" });
       continue;
@@ -316,7 +386,8 @@ export function parseGrid(key: string, body: unknown): ParseResult {
 const TRIAL_RE = /TRIAL/;
 
 function epochMs(v: unknown): number | null {
-  const n = typeof v === "string" && /^\d{1,15}$/.test(v) ? Number(v) : typeof v === "number" ? v : NaN;
+  const n =
+    typeof v === "string" && /^\d{1,15}$/.test(v) ? Number(v) : typeof v === "number" ? v : NaN;
   return Number.isSafeInteger(n) && n >= 946_684_800_000 && n < 4_102_444_800_000 ? n : null;
 }
 
@@ -332,29 +403,64 @@ const MEMBER_CTA = "UPSELL_PS_PLUS_DISCOUNT";
 
 const MAX_CTAS = 20;
 
-export function parseProduct(key: string, body: unknown, hint: ProductHint = {}, nowMs = Date.now()): ParseResult {
+export function parseProduct(
+  key: string,
+  body: unknown,
+  hint: ProductHint = {},
+  nowMs = Date.now(),
+): ParseResult {
   const k = parseKey(key);
   if (k.type !== "product") throw new Error(`not a product key: ${key}`);
   const r = psnRegion(k.region);
   const prod = (body as ProductResponse)?.data?.productRetrieve;
   if (!prod) return { offers: [], next: [], seen: 1, parsed: 0 };
-  if (prod.id !== k.productId || !PSN_PRODUCT_ID.test(prod.id) || typeof prod.name !== "string" || prod.name.length > MAX_TITLE) {
-    return { offers: [], next: [], seen: 1, parsed: 0, rejected: [{ productId: k.productId, reason: "product_id_mismatch" }] };
+  if (
+    prod.id !== k.productId ||
+    !PSN_PRODUCT_ID.test(prod.id) ||
+    typeof prod.name !== "string" ||
+    prod.name.length > MAX_TITLE
+  ) {
+    return {
+      offers: [],
+      next: [],
+      seen: 1,
+      parsed: 0,
+      rejected: [{ productId: k.productId, reason: "product_id_mismatch" }],
+    };
   }
   const ctas = prod.webctas;
   if (
     !Array.isArray(ctas) ||
     ctas.length > MAX_CTAS ||
-    !ctas.every((c) => typeof c === "object" && c !== null && typeof c.type === "string" && (c.price === undefined || c.price === null || typeof c.price === "object"))
+    !ctas.every(
+      (c) =>
+        typeof c === "object" &&
+        c !== null &&
+        typeof c.type === "string" &&
+        (c.price === undefined || c.price === null || typeof c.price === "object"),
+    )
   ) {
-    return { offers: [], next: [], seen: 1, parsed: 0, rejected: [{ productId: k.productId, reason: "malformed_ctas" }] };
+    return {
+      offers: [],
+      next: [],
+      seen: 1,
+      parsed: 0,
+      rejected: [{ productId: k.productId, reason: "malformed_ctas" }],
+    };
   }
 
-  const reject = (reason: string): ParseResult => ({ offers: [], next: [], seen: 1, parsed: 0, rejected: [{ productId: k.productId, reason }] });
+  const reject = (reason: string): ParseResult => ({
+    offers: [],
+    next: [],
+    seen: 1,
+    parsed: 0,
+    rejected: [{ productId: k.productId, reason }],
+  });
   const errors = (body as { errors?: unknown }).errors;
   if (Array.isArray(errors) && errors.length > 0) return reject("graphql_errors");
 
-  if (ctas.some((c) => !PURCHASE_CTAS.has(c.type) && !c.type.startsWith("UPSELL_"))) return reject("unrecognized_cta");
+  if (ctas.some((c) => !PURCHASE_CTAS.has(c.type) && !c.type.startsWith("UPSELL_")))
+    return reject("unrecognized_cta");
   const purchases = ctas.filter((c) => PURCHASE_CTAS.has(c.type));
   if (purchases.length === 0) {
     const u = unpricedOffer(r, prod.id, prod.name, hint.kind ?? "other");
@@ -362,15 +468,23 @@ export function parseProduct(key: string, body: unknown, hint: ProductHint = {},
   }
   const outright = purchases[0];
   if (
-    !purchases.every((c) => c.price && !c.price.isTiedToSubscription && (c.price.serviceBranding ?? ["NONE"]).every((b) => b === "NONE"))
+    !purchases.every(
+      (c) =>
+        c.price &&
+        !c.price.isTiedToSubscription &&
+        (c.price.serviceBranding ?? ["NONE"]).every((b) => b === "NONE"),
+    )
   ) {
     return reject("incomplete_purchase_cta");
   }
   const p = outright.price!;
   const currency = (p.currencyCode ?? r.currency).toUpperCase();
   if (p.isFree === true) {
-    const values = [p.basePriceValue, p.discountedValue].every((v) => v === undefined || v === null || v === 0);
-    if (!values || !freeDisplay(p.basePrice, currency) || !freeDisplay(p.discountedPrice, currency)) return reject("free_with_price");
+    const values = [p.basePriceValue, p.discountedValue].every(
+      (v) => v === undefined || v === null || v === 0,
+    );
+    if (!values || !freeDisplay(p.basePrice, currency) || !freeDisplay(p.discountedPrice, currency))
+      return reject("free_with_price");
   }
   const base = p.isFree === true ? 0 : amount(p.basePriceValue, p.basePrice, currency);
   const now =
@@ -381,7 +495,8 @@ export function parseProduct(key: string, body: unknown, hint: ProductHint = {},
       : p.isFree === true
         ? 0
         : amount(p.discountedValue, p.discountedPrice, currency);
-  if (base === null || now === null || currency !== r.currency || now > base) return reject("invalid_amount");
+  if (base === null || now === null || currency !== r.currency || now > base)
+    return reject("invalid_amount");
   const kind = hint.kind ?? "other";
 
   const offer: NormalizedOffer = {
@@ -409,7 +524,13 @@ export function parseProduct(key: string, body: unknown, hint: ProductHint = {},
     const cp = c.price;
     const cur = cp?.currencyCode ? cp.currencyCode.toUpperCase() : currency;
     const member = cp ? amount(cp.discountedValue, cp.discountedPrice, currency) : null;
-    if (!cp || cur !== currency || member === null || !cp.serviceBranding?.includes("PS_PLUS") || cp.isTiedToSubscription) {
+    if (
+      !cp ||
+      cur !== currency ||
+      member === null ||
+      !cp.serviceBranding?.includes("PS_PLUS") ||
+      cp.isTiedToSubscription
+    ) {
       memberUnknown = true;
       continue;
     }
@@ -425,7 +546,8 @@ export function parseProduct(key: string, body: unknown, hint: ProductHint = {},
 
   const subs = new Set<string>();
   for (const c of ctas) {
-    if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !c.price || TRIAL_RE.test(c.type)) continue;
+    if (c.type === MEMBER_CTA || PURCHASE_CTAS.has(c.type) || !c.price || TRIAL_RE.test(c.type))
+      continue;
     const service = c.price.serviceBranding?.find((s) => s !== "NONE");
     if (!service) continue;
     const cp = c.price;
@@ -439,19 +561,24 @@ export function parseProduct(key: string, body: unknown, hint: ProductHint = {},
   return { offers: [offer], next: [], seen: 1, parsed: 1 };
 }
 
-
 export type ResponseClass = "ok" | "blocked" | "empty" | "broken";
 
 export function classifyResponse(status: number, body: string, location?: string): ResponseClass {
   if (status === 403 || status === 429 || status === 503) return "blocked";
   if (status >= 300 && status < 400) {
-    return location && /\/(signin|login)\b|my\.account\.sony\.com|captcha|challenge/i.test(location) ? "blocked" : "broken";
+    return location && /\/(signin|login)\b|my\.account\.sony\.com|captcha|challenge/i.test(location)
+      ? "blocked"
+      : "broken";
   }
   let json: unknown;
   try {
     json = JSON.parse(body);
   } catch {
-    if (/Access Denied|Reference\s*(?:&#32;)?(?:&#35;|#)|captcha|challenge-platform|cf-chl-|datadome|px-captcha/i.test(body.slice(0, 20_000))) {
+    if (
+      /Access Denied|Reference\s*(?:&#32;)?(?:&#35;|#)|captcha|challenge-platform|cf-chl-|datadome|px-captcha/i.test(
+        body.slice(0, 20_000),
+      )
+    ) {
       return "blocked";
     }
     return "broken";
@@ -461,8 +588,19 @@ export function classifyResponse(status: number, body: string, location?: string
   if (Array.isArray(errors) && errors.length > 0) {
     const messages = errors
       .slice(0, 5)
-      .map((e) => (typeof e === "object" && e !== null && typeof (e as { message?: unknown }).message === "string" ? (e as { message: string }).message.slice(0, 200) : ""));
-    if (messages.some((m) => /not whitelisted|Cross-Site Request Forgery|PersistedQueryNotFound/i.test(m))) return "broken";
+      .map((e) =>
+        typeof e === "object" &&
+        e !== null &&
+        typeof (e as { message?: unknown }).message === "string"
+          ? (e as { message: string }).message.slice(0, 200)
+          : "",
+      );
+    if (
+      messages.some((m) =>
+        /not whitelisted|Cross-Site Request Forgery|PersistedQueryNotFound/i.test(m),
+      )
+    )
+      return "broken";
     if (typeof data !== "object" || data === null) return "broken";
   }
   if (status >= 400) return "broken";
@@ -472,7 +610,8 @@ export function classifyResponse(status: number, body: string, location?: string
     const grid = d.categoryGridRetrieve as { products?: unknown; pageInfo?: unknown } | null;
     if (typeof grid !== "object" || grid === null) return "broken";
     if (Array.isArray(grid.products) && grid.products.length > 0) return "ok";
-    if ((grid.pageInfo as { totalCount?: unknown } | null | undefined)?.totalCount === 0) return "empty";
+    if ((grid.pageInfo as { totalCount?: unknown } | null | undefined)?.totalCount === 0)
+      return "empty";
     return validPageInfo(grid.pageInfo) === null ? "blocked" : "ok";
   }
   if ("productRetrieve" in d) return d.productRetrieve ? "ok" : "empty";

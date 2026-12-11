@@ -18,14 +18,16 @@ export function steamAppDetailsUrl(app: string, market: SteamDateMarket): string
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (value && typeof value === "object" && !Array.isArray(value))
+    return value as Record<string, unknown>;
 }
 
 function dateOnly(value: unknown): string | undefined {
   if (typeof value !== "string") return;
   const text = value.trim();
   const dayFirst = /^([0-9]{1,2}) ([A-Z][a-z]{2}),? ([0-9]{4})$/.exec(text);
-  const parts = dayFirst ? [dayFirst[2], dayFirst[1], dayFirst[3]]
+  const parts = dayFirst
+    ? [dayFirst[2], dayFirst[1], dayFirst[3]]
     : /^([A-Z][a-z]{2}) ([0-9]{1,2}), ([0-9]{4})$/.exec(text)?.slice(1);
   if (!parts) return;
   const [monthName, day, year] = parts;
@@ -37,9 +39,17 @@ function dateOnly(value: unknown): string | undefined {
 }
 
 export function parseSteamDateEvidence(
-  body: unknown, app: string, market: SteamDateMarket, checkedAt: Date,
+  body: unknown,
+  app: string,
+  market: SteamDateMarket,
+  checkedAt: Date,
 ): SteamDateEvidence | undefined {
-  if (!/^[1-9][0-9]{0,9}$/.test(app) || (market !== "us" && market !== "jp") || !Number.isFinite(+checkedAt)) return;
+  if (
+    !/^[1-9][0-9]{0,9}$/.test(app) ||
+    (market !== "us" && market !== "jp") ||
+    !Number.isFinite(+checkedAt)
+  )
+    return;
   const entry = record(record(body)?.[app]);
   const data = record(entry?.data);
   if (entry?.success !== true || data?.steam_appid !== Number(app) || data.type !== "game") return;
@@ -52,8 +62,14 @@ export function parseSteamDateEvidence(
   if (!date) return;
 
   return {
-    store: "steam", namespace: "app", product_id: app, market, platform: "windows",
-    release_date: date, source_url: steamAppDetailsUrl(app, market), checked_at: checkedAt.toISOString(),
+    store: "steam",
+    namespace: "app",
+    product_id: app,
+    market,
+    platform: "windows",
+    release_date: date,
+    source_url: steamAppDetailsUrl(app, market),
+    checked_at: checkedAt.toISOString(),
   };
 }
 
@@ -62,11 +78,17 @@ export function steamDateManifest(rows: readonly SteamDateEvidence[]): SteamDate
   for (const row of rows) {
     const key = `${row.store}:${row.namespace}:${row.product_id}:${row.market}:${row.platform}`;
     const previous = byCoordinate.get(key);
-    if (previous && (previous.release_date !== row.release_date || previous.source_url !== row.source_url ||
-        previous.checked_at !== row.checked_at)) {
+    if (
+      previous &&
+      (previous.release_date !== row.release_date ||
+        previous.source_url !== row.source_url ||
+        previous.checked_at !== row.checked_at)
+    ) {
       throw new Error(`Conflicting Steam date evidence for ${key}`);
     }
     byCoordinate.set(key, row);
   }
-  return [...byCoordinate].sort(([left], [right]) => left.localeCompare(right, "en")).map(([, row]) => row);
+  return [...byCoordinate]
+    .sort(([left], [right]) => left.localeCompare(right, "en"))
+    .map(([, row]) => row);
 }

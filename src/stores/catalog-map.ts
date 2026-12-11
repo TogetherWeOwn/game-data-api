@@ -17,7 +17,10 @@ interface Row {
 async function rows(db: D1Database, sql: string, keys: string[]): Promise<Row[]> {
   const found: Row[] = [];
   for (let offset = 0; offset < keys.length; offset += BATCH) {
-    const { results } = await db.prepare(sql).bind(JSON.stringify(keys.slice(offset, offset + BATCH))).all<Row>();
+    const { results } = await db
+      .prepare(sql)
+      .bind(JSON.stringify(keys.slice(offset, offset + BATCH)))
+      .all<Row>();
     found.push(...results);
   }
   return found;
@@ -46,7 +49,10 @@ const TERMINAL_SQL = `WITH RECURSIVE chain(start, id, hops) AS (
   )
   SELECT chain.start AS key, chain.id AS game_id FROM chain JOIN games ON games.id = chain.id WHERE games.merged_into IS NULL`;
 
-export async function terminals(db: D1Database, gameIds: Iterable<string>): Promise<Map<string, string>> {
+export async function terminals(
+  db: D1Database,
+  gameIds: Iterable<string>,
+): Promise<Map<string, string>> {
   const found = await rows(db, TERMINAL_SQL, [...new Set(gameIds)]);
   return new Map(found.map((row) => [row.key, row.game_id]));
 }
@@ -56,9 +62,17 @@ interface Matches {
   found: Set<string>;
 }
 
-async function matches(db: D1Database, sql: string, keys: string[], keep: (row: Row) => boolean = () => true): Promise<Matches> {
+async function matches(
+  db: D1Database,
+  sql: string,
+  keys: string[],
+  keep: (row: Row) => boolean = () => true,
+): Promise<Matches> {
   const found = (await rows(db, sql, [...new Set(keys)])).filter(keep);
-  const canonical = await terminals(db, found.map((row) => row.game_id));
+  const canonical = await terminals(
+    db,
+    found.map((row) => row.game_id),
+  );
   const games = new Map<string, Set<string>>();
   for (const row of found) {
     const game = canonical.get(row.game_id);
@@ -87,7 +101,8 @@ function prefixed(prefix: string, found: Matches): Matches {
 
 export function titleHint(productId: string, meta: OfferMeta | undefined): CatalogHint | null {
   if (meta === undefined) return null;
-  if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined) return { productId };
+  if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined)
+    return { productId };
   return { productId, title: meta.title, edition: meta.edition, exactTitle: true };
 }
 
@@ -113,31 +128,64 @@ const GAME_PLATFORMS_SQL = `SELECT games.id AS key, games.id AS game_id, games.d
 export function gamePlatforms(raw: string | null): string[] {
   try {
     const platforms: unknown = JSON.parse(raw ?? "null");
-    return Array.isArray(platforms) ? platforms.filter((value): value is string => typeof value === "string") : [];
+    return Array.isArray(platforms)
+      ? platforms.filter((value): value is string => typeof value === "string")
+      : [];
   } catch {
     return [];
   }
 }
 
-export function runsOnPlatform(platform: Platform, source: string, platforms: readonly string[]): boolean | null {
+export function runsOnPlatform(
+  platform: Platform,
+  source: string,
+  platforms: readonly string[],
+): boolean | null {
   if (platform === "pc" && (source === "steam" || source === "gog")) return true;
   return platforms.length > 0 ? platforms.includes(PLATFORM_NAMES[platform]) : null;
 }
 
-async function onPlatform(db: D1Database, platform: Platform, gameIds: Iterable<string>): Promise<Map<string, boolean | null>> {
-  const found = await rows(db, GAME_PLATFORMS_SQL, [...new Set(gameIds)]) as (Row & { source: string; platforms: string | null })[];
-  return new Map(found.map((row) => [row.game_id, runsOnPlatform(platform, row.source, gamePlatforms(row.platforms))]));
+async function onPlatform(
+  db: D1Database,
+  platform: Platform,
+  gameIds: Iterable<string>,
+): Promise<Map<string, boolean | null>> {
+  const found = (await rows(db, GAME_PLATFORMS_SQL, [...new Set(gameIds)])) as (Row & {
+    source: string;
+    platforms: string | null;
+  })[];
+  return new Map(
+    found.map((row) => [
+      row.game_id,
+      runsOnPlatform(platform, row.source, gamePlatforms(row.platforms)),
+    ]),
+  );
 }
 
-export async function resolveCatalogGames(db: D1Database, hints: readonly CatalogHint[], platform: Platform = "pc"): Promise<Map<string, string>> {
+export async function resolveCatalogGames(
+  db: D1Database,
+  hints: readonly CatalogHint[],
+  platform: Platform = "pc",
+): Promise<Map<string, string>> {
   const { mapped } = await resolveCatalogMatches(db, hints, platform);
   return new Map([...mapped].map(([productId, match]) => [productId, match.gameId]));
 }
 
-export async function resolveCatalogMatches(db: D1Database, hints: readonly CatalogHint[], platform: Platform = "pc"): Promise<Resolution> {
-  const products = new Map<string, { ids: Set<string>; titles: Set<string>; exact: boolean; edition?: string }>();
+export async function resolveCatalogMatches(
+  db: D1Database,
+  hints: readonly CatalogHint[],
+  platform: Platform = "pc",
+): Promise<Resolution> {
+  const products = new Map<
+    string,
+    { ids: Set<string>; titles: Set<string>; exact: boolean; edition?: string }
+  >();
   for (const hint of hints) {
-    const product = products.get(hint.productId) ?? { ids: new Set(), titles: new Set(), exact: false };
+    const product = products.get(hint.productId) ?? {
+      ids: new Set(),
+      titles: new Set(),
+      exact: false,
+    };
     if (hint.exactTitle) product.exact = true;
     if (hint.steamAppId) product.ids.add(`steam:${hint.steamAppId}`);
     if (hint.igdbId) product.ids.add(`igdb:${hint.igdbId}`);
@@ -146,15 +194,29 @@ export async function resolveCatalogMatches(db: D1Database, hints: readonly Cata
     products.set(hint.productId, product);
   }
   const all = [...products.values()];
-  const wanted = (prefix: string) => all.flatMap((product) => [...product.ids].filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)));
+  const wanted = (prefix: string) =>
+    all.flatMap((product) =>
+      [...product.ids].filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)),
+    );
   const steam = prefixed("steam:", await matches(db, STEAM_SQL, wanted("steam:")));
   const igdb = prefixed("igdb:", await matches(db, IGDB_SQL, wanted("igdb:")));
-  const ids: Matches = { games: new Map([...steam.games, ...igdb.games]), found: new Set([...steam.found, ...igdb.found]) };
+  const ids: Matches = {
+    games: new Map([...steam.games, ...igdb.games]),
+    found: new Set([...steam.found, ...igdb.found]),
+  };
   const needTitles = all.filter((product) => ![...product.ids].some((id) => ids.found.has(id)));
   const titles = [...new Set(needTitles.flatMap((product) => [...product.titles]))];
-  const byName = await matches(db, NAME_SQL, titles.map((title) => searchName(title)));
+  const byName = await matches(
+    db,
+    NAME_SQL,
+    titles.map((title) => searchName(title)),
+  );
   // Shorter slugs are whole, also IGDB's own ("belmonts" for "Belmont’s").
-  const slugTitles = [...new Set(needTitles.filter((product) => !product.exact).flatMap((product) => [...product.titles]))];
+  const slugTitles = [
+    ...new Set(
+      needTitles.filter((product) => !product.exact).flatMap((product) => [...product.titles]),
+    ),
+  ];
   const bySlug = await matches(
     db,
     SLUG_SQL,
@@ -164,7 +226,10 @@ export async function resolveCatalogMatches(db: D1Database, hints: readonly Cata
   const titleGames = (title: string, exact: boolean) => {
     if (exact) return [...(byName.games.get(searchName(title)) ?? [])];
     const slug = catalogSlug(title);
-    return [...(byName.games.get(searchName(title)) ?? []), ...(slug ? (bySlug.games.get(slug) ?? []) : [])];
+    return [
+      ...(byName.games.get(searchName(title)) ?? []),
+      ...(slug ? (bySlug.games.get(slug) ?? []) : []),
+    ];
   };
 
   const resolution: Resolution = { mapped: new Map(), ambiguous: new Map() };
@@ -178,21 +243,36 @@ export async function resolveCatalogMatches(db: D1Database, hints: readonly Cata
       if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method: "id" });
       continue;
     }
-    const candidates = new Set([...product.titles].flatMap((title) => titleGames(title, product.exact)));
+    const candidates = new Set(
+      [...product.titles].flatMap((title) => titleGames(title, product.exact)),
+    );
     const game = only(candidates);
     if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method: "title" });
     else if (candidates.size > 1) several.set(productId, { candidates, method: "title" });
     else if (product.titles.size > 0) unmatched.push(productId);
   }
 
-  const variants = new Map(unmatched.map((productId) => {
-    const product = products.get(productId)!;
-    return [productId, [...product.titles].flatMap((title) => titleVariants(title, product.edition))];
-  }));
-  const byVariant = await matches(db, NAME_SQL, [...variants.values()].flatMap((list) => list.map((variant) => variant.name)));
+  const variants = new Map(
+    unmatched.map((productId) => {
+      const product = products.get(productId)!;
+      return [
+        productId,
+        [...product.titles].flatMap((title) => titleVariants(title, product.edition)),
+      ];
+    }),
+  );
+  const byVariant = await matches(
+    db,
+    NAME_SQL,
+    [...variants.values()].flatMap((list) => list.map((variant) => variant.name)),
+  );
   for (const [productId, list] of variants) {
     for (const method of ["cleaned", "edition_base"] as const) {
-      const candidates = new Set(list.filter((variant) => variant.method === method).flatMap((variant) => [...(byVariant.games.get(variant.name) ?? [])]));
+      const candidates = new Set(
+        list
+          .filter((variant) => variant.method === method)
+          .flatMap((variant) => [...(byVariant.games.get(variant.name) ?? [])]),
+      );
       if (candidates.size === 0) continue;
       const game = only(candidates);
       if (game !== undefined) resolution.mapped.set(productId, { gameId: game, method });
@@ -202,10 +282,18 @@ export async function resolveCatalogMatches(db: D1Database, hints: readonly Cata
   }
 
   const open = [...several].filter(([, entry]) => entry.candidates.size <= MAX_CANDIDATES);
-  const runs = await onPlatform(db, platform, open.flatMap(([, entry]) => [...entry.candidates]));
+  const runs = await onPlatform(
+    db,
+    platform,
+    open.flatMap(([, entry]) => [...entry.candidates]),
+  );
   for (const [productId, entry] of open) {
-    const known = [...entry.candidates].every((candidate) => typeof runs.get(candidate) === "boolean");
-    const game = known ? only(new Set([...entry.candidates].filter((candidate) => runs.get(candidate) === true))) : undefined;
+    const known = [...entry.candidates].every(
+      (candidate) => typeof runs.get(candidate) === "boolean",
+    );
+    const game = known
+      ? only(new Set([...entry.candidates].filter((candidate) => runs.get(candidate) === true)))
+      : undefined;
     if (game !== undefined) {
       resolution.mapped.set(productId, { gameId: game, method: "platform" });
       continue;

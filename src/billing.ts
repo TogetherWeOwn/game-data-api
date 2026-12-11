@@ -29,7 +29,11 @@ export function billingConfig(env: WorkerEnv): BillingConfig {
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
     portalConfiguration: env.STRIPE_PORTAL_CONFIGURATION,
     upgradeConfiguration: env.STRIPE_UPGRADE_CONFIGURATION,
-    prices: { starter: env.STRIPE_PRICE_STARTER, pro: env.STRIPE_PRICE_PRO, business: env.STRIPE_PRICE_BUSINESS },
+    prices: {
+      starter: env.STRIPE_PRICE_STARTER,
+      pro: env.STRIPE_PRICE_PRO,
+      business: env.STRIPE_PRICE_BUSINESS,
+    },
   };
 }
 
@@ -41,12 +45,17 @@ export function stripeMode(config: Pick<BillingConfig, "secretKey" | "mode">): S
 
 function requireMode(config: BillingConfig): StripeMode {
   const mode = stripeMode(config);
-  if (!mode) throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
+  if (!mode)
+    throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
   return mode;
 }
 
 export function checkoutEnabled(config: BillingConfig): boolean {
-  return config.checkout !== false && stripeMode(config) !== null && /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "");
+  return (
+    config.checkout !== false &&
+    stripeMode(config) !== null &&
+    /^whsec_[A-Za-z0-9_]+$/.test(config.webhookSecret ?? "")
+  );
 }
 
 export function billingPortalEnabled(config: BillingConfig): boolean {
@@ -58,7 +67,12 @@ type PortalFeatures = {
   payment_method_update?: { enabled?: boolean };
   subscription_cancel?: { enabled?: boolean; mode?: string; proration_behavior?: string };
   subscription_pause?: { enabled?: boolean };
-  subscription_update?: { enabled?: boolean; default_allowed_updates?: string[]; proration_behavior?: string; products?: { prices?: string[] }[] };
+  subscription_update?: {
+    enabled?: boolean;
+    default_allowed_updates?: string[];
+    proration_behavior?: string;
+    products?: { prices?: string[] }[];
+  };
 };
 type PortalConfiguration = {
   id?: unknown;
@@ -68,9 +82,18 @@ type PortalConfiguration = {
   login_page?: { enabled?: boolean };
 };
 
-const portalUnavailable = () => new HttpError(503, "billing_unavailable", "Billing management is unavailable. Try again later or contact us.");
+const portalUnavailable = () =>
+  new HttpError(
+    503,
+    "billing_unavailable",
+    "Billing management is unavailable. Try again later or contact us.",
+  );
 
-async function portalFeatures(config: BillingConfig, configuration: string, expandProducts = false): Promise<PortalFeatures> {
+async function portalFeatures(
+  config: BillingConfig,
+  configuration: string,
+  expandProducts = false,
+): Promise<PortalFeatures> {
   let portalConfig: PortalConfiguration | null;
   const url = new URL(`https://api.stripe.com/v1/billing_portal/configurations/${configuration}`);
   // Stripe omits the allowed products on an unexpanded response.
@@ -80,12 +103,17 @@ async function portalFeatures(config: BillingConfig, configuration: string, expa
       headers: { Authorization: `Bearer ${config.secretKey}` },
       signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
     });
-    portalConfig = response.ok ? await response.json() as typeof portalConfig : null;
+    portalConfig = response.ok ? ((await response.json()) as typeof portalConfig) : null;
   } catch {
     throw portalUnavailable();
   }
-  if (portalConfig?.id !== configuration || portalConfig.livemode !== (config.mode === "live") || portalConfig.active !== true ||
-      portalConfig.login_page?.enabled !== false || !portalConfig.features) {
+  if (
+    portalConfig?.id !== configuration ||
+    portalConfig.livemode !== (config.mode === "live") ||
+    portalConfig.active !== true ||
+    portalConfig.login_page?.enabled !== false ||
+    !portalConfig.features
+  ) {
     throw portalUnavailable();
   }
   return portalConfig.features;
@@ -97,50 +125,84 @@ export async function createBillingPortalSession(
   subscriptionId: string,
   returnUrl: string,
 ): Promise<string> {
-  if (!billingPortalEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer)) throw portalUnavailable();
+  if (!billingPortalEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer))
+    throw portalUnavailable();
   const subscription = await fetchSubscription(config, subscriptionId);
   if (subscription.customer !== customer || TERMINAL_STATUSES.has(subscription.status)) {
-    throw new HttpError(409, "subscription_unavailable", "This subscription can no longer be managed here. Contact us for help.");
+    throw new HttpError(
+      409,
+      "subscription_unavailable",
+      "This subscription can no longer be managed here. Contact us for help.",
+    );
   }
 
   const configuration = config.portalConfiguration as string;
   const features = await portalFeatures(config, configuration);
-  if (features.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
-      features.subscription_cancel?.enabled !== true || features.subscription_cancel.mode !== "at_period_end" ||
-      features.subscription_cancel.proration_behavior !== "none" || features.subscription_update?.enabled !== false ||
-      features.subscription_pause?.enabled === true) {
+  if (
+    features.customer_update?.enabled !== false ||
+    features.payment_method_update?.enabled !== true ||
+    features.subscription_cancel?.enabled !== true ||
+    features.subscription_cancel.mode !== "at_period_end" ||
+    features.subscription_cancel.proration_behavior !== "none" ||
+    features.subscription_update?.enabled !== false ||
+    features.subscription_pause?.enabled === true
+  ) {
     throw portalUnavailable();
   }
   return openPortal(config, { customer, configuration, return_url: returnUrl });
 }
 
 export function billingUpgradeEnabled(config: BillingConfig): boolean {
-  return checkoutEnabled(config) && /^bpc_[A-Za-z0-9]+$/.test(config.upgradeConfiguration ?? "") &&
-    /^price_[A-Za-z0-9]+$/.test(config.prices.starter ?? "") && /^price_[A-Za-z0-9]+$/.test(config.prices.pro ?? "");
+  return (
+    checkoutEnabled(config) &&
+    /^bpc_[A-Za-z0-9]+$/.test(config.upgradeConfiguration ?? "") &&
+    /^price_[A-Za-z0-9]+$/.test(config.prices.starter ?? "") &&
+    /^price_[A-Za-z0-9]+$/.test(config.prices.pro ?? "")
+  );
 }
 
 export async function createBillingUpgradeSession(
-  config: BillingConfig, customer: string, subscriptionId: string, returnUrl: string,
+  config: BillingConfig,
+  customer: string,
+  subscriptionId: string,
+  returnUrl: string,
 ): Promise<string> {
-  if (!billingUpgradeEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer)) throw portalUnavailable();
+  if (!billingUpgradeEnabled(config) || !/^cus_[A-Za-z0-9]+$/.test(customer))
+    throw portalUnavailable();
   const subscription = await fetchSubscription(config, subscriptionId);
-  if (subscription.customer !== customer || subscription.status !== "active" ||
-      subscription.priceId !== config.prices.starter || !subscription.itemId) {
-    throw new HttpError(409, "subscription_unavailable", "This subscription cannot upgrade online. Contact us for help.");
+  if (
+    subscription.customer !== customer ||
+    subscription.status !== "active" ||
+    subscription.priceId !== config.prices.starter ||
+    !subscription.itemId
+  ) {
+    throw new HttpError(
+      409,
+      "subscription_unavailable",
+      "This subscription cannot upgrade online. Contact us for help.",
+    );
   }
   const configuration = config.upgradeConfiguration as string;
   const price = config.prices.pro as string;
   const features = await portalFeatures(config, configuration, true);
   const update = features.subscription_update;
-  if (features.customer_update?.enabled !== false || features.payment_method_update?.enabled !== true ||
-      features.subscription_cancel?.enabled !== false ||
-      features.subscription_pause?.enabled === true || update?.enabled !== true ||
-      update.proration_behavior !== "always_invoice" || update.default_allowed_updates?.join(",") !== "price" ||
-      update.products?.length !== 1 || update.products[0].prices?.join(",") !== price) {
+  if (
+    features.customer_update?.enabled !== false ||
+    features.payment_method_update?.enabled !== true ||
+    features.subscription_cancel?.enabled !== false ||
+    features.subscription_pause?.enabled === true ||
+    update?.enabled !== true ||
+    update.proration_behavior !== "always_invoice" ||
+    update.default_allowed_updates?.join(",") !== "price" ||
+    update.products?.length !== 1 ||
+    update.products[0].prices?.join(",") !== price
+  ) {
     throw portalUnavailable();
   }
   return openPortal(config, {
-    customer, configuration, return_url: returnUrl,
+    customer,
+    configuration,
+    return_url: returnUrl,
     "flow_data[type]": "subscription_update_confirm",
     "flow_data[subscription_update_confirm][subscription]": subscriptionId,
     "flow_data[subscription_update_confirm][items][0][id]": subscription.itemId,
@@ -150,11 +212,28 @@ export async function createBillingUpgradeSession(
 
 async function openPortal(config: BillingConfig, form: Record<string, string>): Promise<string> {
   const { customer, configuration } = form;
-  const session = await stripeRequest(config, "billing_portal/sessions", form, crypto.randomUUID(), stripeHttp.fetch);
-  const invalidSession = () => new HttpError(502, "billing_upstream_error", "Unexpected billing session from the payment provider");
-  if (session.customer !== customer || session.configuration !== configuration || typeof session.url !== "string") throw invalidSession();
+  const session = await stripeRequest(
+    config,
+    "billing_portal/sessions",
+    form,
+    crypto.randomUUID(),
+    stripeHttp.fetch,
+  );
+  const invalidSession = () =>
+    new HttpError(
+      502,
+      "billing_upstream_error",
+      "Unexpected billing session from the payment provider",
+    );
+  if (
+    session.customer !== customer ||
+    session.configuration !== configuration ||
+    typeof session.url !== "string"
+  )
+    throw invalidSession();
   const url = URL.parse(session.url);
-  if (url?.origin !== "https://billing.stripe.com" || url.username || url.password) throw invalidSession();
+  if (url?.origin !== "https://billing.stripe.com" || url.username || url.password)
+    throw invalidSession();
   return url.href;
 }
 
@@ -186,7 +265,7 @@ async function stripeRequest(
       body: new URLSearchParams(form),
       signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
     });
-    body = response.ok ? (await response.json()) as Record<string, unknown> : null;
+    body = response.ok ? ((await response.json()) as Record<string, unknown>) : null;
   } catch {
     throw new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
   }
@@ -209,7 +288,8 @@ export function httpsUrl(value: unknown, field: string): string {
   } catch {
     throw new HttpError(400, "invalid_request", `${field} must be an https URL`);
   }
-  if (url.protocol !== "https:") throw new HttpError(400, "invalid_request", `${field} must be an https URL`);
+  if (url.protocol !== "https:")
+    throw new HttpError(400, "invalid_request", `${field} must be an https URL`);
   return url.toString();
 }
 
@@ -242,7 +322,14 @@ export async function createCheckoutSession(
   config: BillingConfig,
   input: CheckoutInput,
   fetcher: typeof fetch = stripeHttp.fetch,
-): Promise<{ url: string; sessionId: string; customerId: string; plan: PlanId; priceId: string; expiresAt: number | null }> {
+): Promise<{
+  url: string;
+  sessionId: string;
+  customerId: string;
+  plan: PlanId;
+  priceId: string;
+  expiresAt: number | null;
+}> {
   if (!checkoutEnabled(config)) {
     throw new HttpError(503, "billing_unavailable", "Billing is not available in this environment");
   }
@@ -250,7 +337,8 @@ export async function createCheckoutSession(
     throw new HttpError(400, "invalid_plan", "plan must be one of: starter, pro, business");
   }
   const price = config.prices[input.plan];
-  if (!price) throw new HttpError(503, "billing_unavailable", `The ${input.plan} plan has no price yet`);
+  if (!price)
+    throw new HttpError(503, "billing_unavailable", `The ${input.plan} plan has no price yet`);
   const successUrl = httpsUrl(input.successUrl, "successUrl");
   const cancelUrl = httpsUrl(input.cancelUrl, "cancelUrl");
 
@@ -286,8 +374,17 @@ export async function createCheckoutSession(
     input.attemptId ?? crypto.randomUUID(),
     fetcher,
   );
-  const expiresAt = Number.isSafeInteger(session.expires_at) ? (session.expires_at as number) : input.expiresAt ?? null;
-  return { url: String(session.url), sessionId: String(session.id), customerId, plan: input.plan, priceId: price, expiresAt };
+  const expiresAt = Number.isSafeInteger(session.expires_at)
+    ? (session.expires_at as number)
+    : (input.expiresAt ?? null);
+  return {
+    url: String(session.url),
+    sessionId: String(session.id),
+    customerId,
+    plan: input.plan,
+    priceId: price,
+    expiresAt,
+  };
 }
 
 export interface CheckoutState {
@@ -299,15 +396,23 @@ export interface CheckoutState {
   metadata: Record<string, unknown>;
 }
 
-export async function fetchCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<CheckoutState> {
+export async function fetchCheckoutSession(
+  config: BillingConfig,
+  sessionId: string,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<CheckoutState> {
   const mode = requireMode(config);
-  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  const upstream = () =>
+    new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
   let body: Record<string, unknown> | null;
   try {
-    const response = await fetcher(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
-      headers: { Authorization: `Bearer ${config.secretKey}` },
-      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
-    });
+    const response = await fetcher(
+      `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        headers: { Authorization: `Bearer ${config.secretKey}` },
+        signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+      },
+    );
     if (!response.ok) throw upstream();
     body = (await response.json()) as Record<string, unknown> | null;
   } catch {
@@ -315,13 +420,30 @@ export async function fetchCheckoutSession(config: BillingConfig, sessionId: str
   }
   if (typeof body !== "object" || body === null) throw upstream();
   const status = body.status;
-  if (body.livemode !== (mode === "live") || (status !== "open" && status !== "complete" && status !== "expired")) {
-    throw new HttpError(502, "billing_upstream_error", "Unexpected checkout session from the payment provider");
+  if (
+    body.livemode !== (mode === "live") ||
+    (status !== "open" && status !== "complete" && status !== "expired")
+  ) {
+    throw new HttpError(
+      502,
+      "billing_upstream_error",
+      "Unexpected checkout session from the payment provider",
+    );
   }
-  const subscription = typeof body.subscription === "string" ? body.subscription : (body.subscription as { id?: unknown } | null)?.id;
-  const customer = typeof body.customer === "string" ? body.customer : (body.customer as { id?: unknown } | null)?.id;
-  const invoice = typeof body.invoice === "string" ? body.invoice : (body.invoice as { id?: unknown } | null)?.id;
-  const metadata = typeof body.metadata === "object" && body.metadata !== null ? (body.metadata as Record<string, unknown>) : {};
+  const subscription =
+    typeof body.subscription === "string"
+      ? body.subscription
+      : (body.subscription as { id?: unknown } | null)?.id;
+  const customer =
+    typeof body.customer === "string"
+      ? body.customer
+      : (body.customer as { id?: unknown } | null)?.id;
+  const invoice =
+    typeof body.invoice === "string" ? body.invoice : (body.invoice as { id?: unknown } | null)?.id;
+  const metadata =
+    typeof body.metadata === "object" && body.metadata !== null
+      ? (body.metadata as Record<string, unknown>)
+      : {};
   return {
     status,
     url: typeof body.url === "string" ? body.url : null,
@@ -336,9 +458,15 @@ export async function fetchCheckoutSession(config: BillingConfig, sessionId: str
  * Stripe's own copy must carry the proof purpose and this `deployId`, so a probe from
  * an earlier deploy (Stripe re-signs retries) never counts.
  */
-export async function proofSessionExpired(config: BillingConfig, sessionId: string, deployId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
+export async function proofSessionExpired(
+  config: BillingConfig,
+  sessionId: string,
+  deployId: string,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<boolean> {
   requireMode(config);
-  const retry = () => new HttpError(503, "billing_upstream_error", "Could not confirm the proof session yet; retry");
+  const retry = () =>
+    new HttpError(503, "billing_upstream_error", "Could not confirm the proof session yet; retry");
   let missing = false;
   const probe: typeof fetch = async (input, init) => {
     const response = await fetcher(input, init);
@@ -347,7 +475,8 @@ export async function proofSessionExpired(config: BillingConfig, sessionId: stri
   };
   try {
     const state = await fetchCheckoutSession(config, sessionId, probe);
-    if (state.metadata.purpose !== PROOF_SESSION_PURPOSE || state.metadata.deploy !== deployId) return false;
+    if (state.metadata.purpose !== PROOF_SESSION_PURPOSE || state.metadata.deploy !== deployId)
+      return false;
     if (state.status === "open") throw retry();
     return state.status === "expired";
   } catch (error) {
@@ -357,10 +486,25 @@ export async function proofSessionExpired(config: BillingConfig, sessionId: stri
 }
 
 /** Stripe arbitrates expiration against payment. */
-export async function expireCheckoutSession(config: BillingConfig, sessionId: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<"expired" | "complete"> {
-  const unexpected = () => new HttpError(502, "billing_upstream_error", "The payment provider could not confirm the checkout closed");
+export async function expireCheckoutSession(
+  config: BillingConfig,
+  sessionId: string,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<"expired" | "complete"> {
+  const unexpected = () =>
+    new HttpError(
+      502,
+      "billing_upstream_error",
+      "The payment provider could not confirm the checkout closed",
+    );
   try {
-    const result = await stripeRequest(config, `checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {}, `expire-${sessionId}`, fetcher);
+    const result = await stripeRequest(
+      config,
+      `checkout/sessions/${encodeURIComponent(sessionId)}/expire`,
+      {},
+      `expire-${sessionId}`,
+      fetcher,
+    );
     if (result.id === sessionId && result.status === "expired") return "expired";
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 502) throw error;
@@ -389,7 +533,11 @@ export async function verifyStripeSignature(
     false,
     ["sign"],
   );
-  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${timestamp}.${payload}`));
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`${timestamp}.${payload}`),
+  );
   const expected = [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
   let valid = false;
   for (const signature of signatures) {
@@ -416,7 +564,10 @@ const PAID_CHECKOUT = new Set(["paid", "no_payment_required"]);
 
 export function billingChangeFor(config: BillingConfig, event: StripeEvent): BillingChange {
   const object = event.data.object;
-  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+  if (
+    event.type === "checkout.session.completed" ||
+    event.type === "checkout.session.async_payment_succeeded"
+  ) {
     if (
       typeof object.id !== "string" ||
       object.mode !== "subscription" ||
@@ -427,11 +578,23 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
       // Unpaid or async-pending sessions wait for async_payment_succeeded.
       return { kind: "ignore" };
     }
-    return { kind: "link", sessionId: object.id, customerId: object.customer, subscriptionId: object.subscription };
+    return {
+      kind: "link",
+      sessionId: object.id,
+      customerId: object.customer,
+      subscriptionId: object.subscription,
+    };
   }
-  if (event.type === "checkout.session.async_payment_failed" || event.type === "checkout.session.expired") {
+  if (
+    event.type === "checkout.session.async_payment_failed" ||
+    event.type === "checkout.session.expired"
+  ) {
     if (typeof object.id !== "string") return { kind: "ignore" };
-    const subscription = event.type === "checkout.session.async_payment_failed" && typeof object.subscription === "string" ? object.subscription : null;
+    const subscription =
+      event.type === "checkout.session.async_payment_failed" &&
+      typeof object.subscription === "string"
+        ? object.subscription
+        : null;
     return { kind: "unpaid", sessionId: object.id, subscriptionId: subscription };
   }
   if (event.type.startsWith("customer.subscription.")) {
@@ -442,14 +605,24 @@ export function billingChangeFor(config: BillingConfig, event: StripeEvent): Bil
     // A paid invoice can settle a plan change without changing the subscription itself (a
     // renewal that bills a deferred upgrade), so it re-reads its subscription too. Older API
     // versions name the subscription on the invoice, newer ones under parent.
-    const parent = object.parent as { subscription_details?: { subscription?: unknown } } | null | undefined;
-    const subscription = typeof object.subscription === "string" ? object.subscription : parent?.subscription_details?.subscription;
-    return typeof subscription === "string" ? { kind: "plan", subscriptionId: subscription } : { kind: "ignore" };
+    const parent = object.parent as
+      | { subscription_details?: { subscription?: unknown } }
+      | null
+      | undefined;
+    const subscription =
+      typeof object.subscription === "string"
+        ? object.subscription
+        : parent?.subscription_details?.subscription;
+    return typeof subscription === "string"
+      ? { kind: "plan", subscriptionId: subscription }
+      : { kind: "ignore" };
   }
   return { kind: "ignore" };
 }
 
-export function parseSignatureHeader(header: string | null): { timestamp: string; signatures: string[] } | null {
+export function parseSignatureHeader(
+  header: string | null,
+): { timestamp: string; signatures: string[] } | null {
   if (!header || header.length > 1024) return null;
   let timestamp = "";
   const signatures: string[] = [];
@@ -471,17 +644,36 @@ export interface SubscriptionState {
   latestInvoice?: string | null;
 }
 
-export async function checkoutInvoiceStatus(config: BillingConfig, invoice: string, fetcher: typeof fetch = stripeHttp.fetch): Promise<string> {
+export async function checkoutInvoiceStatus(
+  config: BillingConfig,
+  invoice: string,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<string> {
   const mode = requireMode(config);
-  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
+  const upstream = () =>
+    new HttpError(
+      502,
+      "billing_upstream_error",
+      "The payment provider did not settle the subscription",
+    );
   if (!/^in_[A-Za-z0-9]+$/.test(invoice)) throw upstream();
   try {
     const response = await fetcher(`https://api.stripe.com/v1/invoices/${invoice}`, {
       headers: { Authorization: `Bearer ${config.secretKey}` },
       signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
     });
-    const body = await response.json() as { id?: unknown; livemode?: unknown; status?: unknown } | null;
-    if (!response.ok || body?.id !== invoice || body.livemode !== (mode === "live") || typeof body.status !== "string") throw upstream();
+    const body = (await response.json()) as {
+      id?: unknown;
+      livemode?: unknown;
+      status?: unknown;
+    } | null;
+    if (
+      !response.ok ||
+      body?.id !== invoice ||
+      body.livemode !== (mode === "live") ||
+      typeof body.status !== "string"
+    )
+      throw upstream();
     return body.status;
   } catch {
     throw upstream();
@@ -498,7 +690,8 @@ export async function fetchSubscription(
   }
   const mode = requireMode(config);
   const secretKey = config.secretKey as string;
-  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  const upstream = () =>
+    new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
   let body: Record<string, unknown>;
   try {
     const response = await fetcher(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
@@ -510,11 +703,25 @@ export async function fetchSubscription(
   } catch {
     throw upstream();
   }
-  if (typeof body !== "object" || body === null || body.livemode !== (mode === "live") || typeof body.customer !== "string" || typeof body.status !== "string") {
-    throw new HttpError(502, "billing_upstream_error", "Unexpected subscription from the payment provider");
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    body.livemode !== (mode === "live") ||
+    typeof body.customer !== "string" ||
+    typeof body.status !== "string"
+  ) {
+    throw new HttpError(
+      502,
+      "billing_upstream_error",
+      "Unexpected subscription from the payment provider",
+    );
   }
-  const items = (body.items as { data?: { id?: unknown; price?: { id?: string } }[] } | undefined)?.data ?? [];
-  const latest = typeof body.latest_invoice === "string" ? body.latest_invoice : (body.latest_invoice as { id?: unknown } | null | undefined)?.id;
+  const items =
+    (body.items as { data?: { id?: unknown; price?: { id?: string } }[] } | undefined)?.data ?? [];
+  const latest =
+    typeof body.latest_invoice === "string"
+      ? body.latest_invoice
+      : (body.latest_invoice as { id?: unknown } | null | undefined)?.id;
   return {
     id: subscriptionId,
     customer: body.customer,
@@ -525,11 +732,22 @@ export async function fetchSubscription(
   };
 }
 
-export async function priceSettled(config: BillingConfig, subscription: SubscriptionState, fetcher: typeof fetch = stripeHttp.fetch): Promise<boolean> {
+export async function priceSettled(
+  config: BillingConfig,
+  subscription: SubscriptionState,
+  fetcher: typeof fetch = stripeHttp.fetch,
+): Promise<boolean> {
   const mode = requireMode(config);
   const invoice = subscription.latestInvoice;
-  if (!invoice || !subscription.priceId || !subscription.itemId || !/^in_[A-Za-z0-9]+$/.test(invoice)) return false;
-  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
+  if (
+    !invoice ||
+    !subscription.priceId ||
+    !subscription.itemId ||
+    !/^in_[A-Za-z0-9]+$/.test(invoice)
+  )
+    return false;
+  const upstream = () =>
+    new HttpError(502, "billing_upstream_error", "The payment provider could not be reached");
   const get = async (path: string): Promise<Record<string, unknown>> => {
     let body: Record<string, unknown> | null;
     try {
@@ -553,12 +771,16 @@ export async function priceSettled(config: BillingConfig, subscription: Subscrip
     price?: { id?: unknown } | string | null;
     pricing?: { price_details?: { price?: unknown } } | null;
     subscription_item?: unknown;
-    parent?: { type?: string; subscription_item_details?: { subscription_item?: unknown; subscription?: unknown } } | null;
+    parent?: {
+      type?: string;
+      subscription_item_details?: { subscription_item?: unknown; subscription?: unknown };
+    } | null;
     discount_amounts?: Amount[] | null;
     pretax_credit_amounts?: Amount[] | null;
   };
   type Lines = { data?: Line[]; has_more?: boolean };
-  const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
+  const integer = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value);
   const sumPositive = (amounts: Amount[]) => {
     if (!Array.isArray(amounts)) throw upstream();
     return amounts.reduce((sum, entry) => {
@@ -567,34 +789,66 @@ export async function priceSettled(config: BillingConfig, subscription: Subscrip
     }, 0);
   };
   const body = await get(`invoices/${invoice}`);
-  if (body.id !== invoice || body.livemode !== (mode === "live") || body.customer !== subscription.customer) throw upstream();
+  if (
+    body.id !== invoice ||
+    body.livemode !== (mode === "live") ||
+    body.customer !== subscription.customer
+  )
+    throw upstream();
   const paid = body.amount_paid;
   const due = body.amount_due;
-  if (body.status !== "paid" || !integer(paid) || !integer(due) || due <= 0 || paid < due || body.amount_remaining !== 0) return false;
+  if (
+    body.status !== "paid" ||
+    !integer(paid) ||
+    !integer(due) ||
+    due <= 0 ||
+    paid < due ||
+    body.amount_remaining !== 0
+  )
+    return false;
 
   let net = 0;
   const balance = body.starting_balance;
   const shipping = body.amount_shipping;
-  let other = (integer(balance) ? Math.max(0, balance) : 0) + (integer(shipping) ? Math.max(0, shipping) : 0);
+  let other =
+    (integer(balance) ? Math.max(0, balance) : 0) + (integer(shipping) ? Math.max(0, shipping) : 0);
   const taxes = (body.total_taxes ?? body.total_tax_amounts ?? []) as Amount[];
   other += sumPositive(taxes);
   let lines = body.lines as Lines | undefined;
   for (let page = 0; page < 10; page++) {
     if (!Array.isArray(lines?.data) || typeof lines.has_more !== "boolean") throw upstream();
     for (const line of lines.data) {
-      if (!integer(line.amount) || (line.livemode !== undefined && line.livemode !== (mode === "live"))) throw upstream();
-      const price = typeof line.price === "string" ? line.price : (line.price?.id ?? line.pricing?.price_details?.price);
+      if (
+        !integer(line.amount) ||
+        (line.livemode !== undefined && line.livemode !== (mode === "live"))
+      )
+        throw upstream();
+      const price =
+        typeof line.price === "string"
+          ? line.price
+          : (line.price?.id ?? line.pricing?.price_details?.price);
       const details = line.parent?.subscription_item_details;
-      const item = line.parent ? (line.parent.type === "subscription_item_details" ? details?.subscription_item : null) : line.subscription_item;
+      const item = line.parent
+        ? line.parent.type === "subscription_item_details"
+          ? details?.subscription_item
+          : null
+        : line.subscription_item;
       const credits = sumPositive(line.pretax_credit_amounts ?? line.discount_amounts ?? []);
       const amount = line.amount > 0 ? Math.max(0, line.amount - credits) : line.amount;
-      if (item === subscription.itemId && price === subscription.priceId && (!details?.subscription || details.subscription === subscription.id)) net += amount;
+      if (
+        item === subscription.itemId &&
+        price === subscription.priceId &&
+        (!details?.subscription || details.subscription === subscription.id)
+      )
+        net += amount;
       else other += Math.max(0, amount);
     }
     if (!lines.has_more) return net > 0 && due > other;
     const last = lines.data.at(-1)?.id;
     if (typeof last !== "string") throw upstream();
-    lines = await get(`invoices/${invoice}/lines?limit=100&starting_after=${encodeURIComponent(last)}`);
+    lines = await get(
+      `invoices/${invoice}/lines?limit=100&starting_after=${encodeURIComponent(last)}`,
+    );
   }
   return false;
 }
@@ -614,7 +868,12 @@ export async function endUnpaidSubscription(
   reserveCleanup: () => Promise<boolean> = async () => true,
 ): Promise<"paid" | "ended" | "reconcile"> {
   const mode = requireMode(config);
-  const upstream = () => new HttpError(502, "billing_upstream_error", "The payment provider did not settle the subscription");
+  const upstream = () =>
+    new HttpError(
+      502,
+      "billing_upstream_error",
+      "The payment provider did not settle the subscription",
+    );
   const call = async (path: string, method: "POST" | "DELETE") => {
     try {
       const response = await fetcher(`https://api.stripe.com/v1/${path}`, {
@@ -635,19 +894,31 @@ export async function endUnpaidSubscription(
   const before = await fetchSubscription(config, subscriptionId, fetcher);
   const status = () => checkoutInvoiceStatus(config, invoice, fetcher);
   if ((await status()) === "paid") return "paid";
-  if (TERMINAL_STATUSES.has(before.status)) return before.latestInvoice === invoice ? "ended" : "reconcile";
+  if (TERMINAL_STATUSES.has(before.status))
+    return before.latestInvoice === invoice ? "ended" : "reconcile";
   if (before.latestInvoice !== invoice || !(await reserveCleanup())) return "reconcile";
   const preVoid = await fetchSubscription(config, subscriptionId, fetcher);
-  if (preVoid.latestInvoice !== invoice || preVoid.status !== before.status || preVoid.priceId !== before.priceId ||
-      preVoid.itemId !== before.itemId || preVoid.customer !== before.customer) return "reconcile";
+  if (
+    preVoid.latestInvoice !== invoice ||
+    preVoid.status !== before.status ||
+    preVoid.priceId !== before.priceId ||
+    preVoid.itemId !== before.itemId ||
+    preVoid.customer !== before.customer
+  )
+    return "reconcile";
   if (!(await call(`invoices/${invoice}/void`, "POST")).ok) {
     const now = await status();
     if (now === "paid") return "paid";
     if (now !== "void") throw upstream();
   }
   const after = await fetchSubscription(config, subscriptionId, fetcher);
-  if (after.latestInvoice !== invoice || after.priceId !== before.priceId || after.itemId !== before.itemId ||
-      after.customer !== before.customer) return "reconcile";
+  if (
+    after.latestInvoice !== invoice ||
+    after.priceId !== before.priceId ||
+    after.itemId !== before.itemId ||
+    after.customer !== before.customer
+  )
+    return "reconcile";
   if (TERMINAL_STATUSES.has(after.status)) return "ended";
   // Voiding a subscription's first invoice can make Stripe mark it active; with the same
   // (now void) invoice still the latest and the same price, nothing else happened.
@@ -658,11 +929,19 @@ export async function endUnpaidSubscription(
   if (!TERMINAL_STATUSES.has(ended.status)) throw upstream();
   // Stripe has no conditional cancel: a newer invoice made between the read above and the
   // cancel (say a paid proration) can only be caught here, and is left for a person.
-  if (ended.latestInvoice !== invoice || ended.priceId !== before.priceId || ended.itemId !== before.itemId) return "reconcile";
+  if (
+    ended.latestInvoice !== invoice ||
+    ended.priceId !== before.priceId ||
+    ended.itemId !== before.itemId
+  )
+    return "reconcile";
   return "ended";
 }
 
-export async function webhookProofId(config: Pick<BillingConfig, "secretKey" | "webhookSecret">, deployId = "local"): Promise<string> {
+export async function webhookProofId(
+  config: Pick<BillingConfig, "secretKey" | "webhookSecret">,
+  deployId = "local",
+): Promise<string> {
   const scope = `game-data-api webhook proof ${deployId} ${config.secretKey ?? ""} ${config.webhookSecret ?? ""}`;
   return `webhook-proof:${(await sha256Hex(scope)).slice(0, 32)}`;
 }
@@ -676,7 +955,12 @@ export function accessFor(
 ): { plan: PlanId; ended: boolean } | null {
   if (TERMINAL_STATUSES.has(subscription.status)) return { plan: "free", ended: true };
   if (subscription.status === "unpaid") return { plan: "free", ended: false };
-  if (subscription.status !== "active" && subscription.status !== "trialing" && subscription.status !== "past_due") return null;
+  if (
+    subscription.status !== "active" &&
+    subscription.status !== "trialing" &&
+    subscription.status !== "past_due"
+  )
+    return null;
   const plan = planForPrice(config, subscription.priceId ?? "") ?? retiredPlan;
   return plan ? { plan, ended: false } : null;
 }
@@ -686,19 +970,32 @@ const PRICE_CACHE_SECONDS = 3_600;
 export function formatPrice(price: Record<string, unknown>): string | null {
   const amount = price.unit_amount;
   const currency = price.currency;
-  const recurring = price.recurring as { interval?: unknown; interval_count?: unknown } | null | undefined;
+  const recurring = price.recurring as
+    | { interval?: unknown; interval_count?: unknown }
+    | null
+    | undefined;
   const interval = recurring?.interval;
   if (
-    !Number.isSafeInteger(amount) || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency) ||
-    typeof interval !== "string" || (recurring?.interval_count ?? 1) !== 1
+    !Number.isSafeInteger(amount) ||
+    typeof currency !== "string" ||
+    !/^[a-z]{3}$/.test(currency) ||
+    typeof interval !== "string" ||
+    (recurring?.interval_count ?? 1) !== 1
   ) {
     return null;
   }
-  const format = new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase() });
+  const format = new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: currency.toUpperCase(),
+  });
   const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
   const value = (amount as number) / 10 ** digits;
   const whole = Number.isInteger(value)
-    ? new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase(), maximumFractionDigits: 0 }).format(value)
+    ? new Intl.NumberFormat("en-US", {
+        style: "currency",
+        currency: currency.toUpperCase(),
+        maximumFractionDigits: 0,
+      }).format(value)
     : format.format(value);
   return `${whole} / ${interval}`;
 }
@@ -706,7 +1003,8 @@ export function formatPrice(price: Record<string, unknown>): string | null {
 export async function planAmounts(
   config: BillingConfig,
   fetcher: typeof fetch = stripeHttp.fetch,
-  cache: Cache | undefined = (globalThis as { caches?: CacheStorage & { default?: Cache } }).caches?.default,
+  cache: Cache | undefined = (globalThis as { caches?: CacheStorage & { default?: Cache } }).caches
+    ?.default,
 ): Promise<Partial<Record<PlanId, string>>> {
   const mode = stripeMode(config);
   if (!mode) return {};
@@ -731,7 +1029,10 @@ export async function planAmounts(
         const text = formatPrice(body);
         if (!text) return;
         out[plan] = text;
-        await cache?.put(cacheKey, new Response(text, { headers: { "Cache-Control": `max-age=${PRICE_CACHE_SECONDS}` } }));
+        await cache?.put(
+          cacheKey,
+          new Response(text, { headers: { "Cache-Control": `max-age=${PRICE_CACHE_SECONDS}` } }),
+        );
       } catch {
         console.error({ code: "stripe_price_lookup_failed" });
       }

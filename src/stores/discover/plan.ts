@@ -20,7 +20,11 @@ function regionHeaders(region: Region): Record<string, string> {
 }
 
 export function discoverListingEntry(region: Region, page = 0): PlanEntry {
-  const params = new URLSearchParams({ page: String(page), size: String(DISCOVER_PAGE_SIZE), region: region.code.toUpperCase() });
+  const params = new URLSearchParams({
+    page: String(page),
+    size: String(DISCOVER_PAGE_SIZE),
+    region: region.code.toUpperCase(),
+  });
   return {
     key: `discover:${region.code}:page:${page}`,
     url: `${API}/game-prospects/sellable-top-games?${params.toString()}`,
@@ -30,8 +34,13 @@ export function discoverListingEntry(region: Region, page = 0): PlanEntry {
 
 export const DISCOVER_DETAIL_PREFIX = "discover:de:product:";
 
-export function discoverProductEntry(region: Region, productId: string, productUuid: string | undefined): PlanEntry {
-  if (productUuid === undefined) throw new Error("Discover detail planned without a listing product UUID");
+export function discoverProductEntry(
+  region: Region,
+  productId: string,
+  productUuid: string | undefined,
+): PlanEntry {
+  if (productUuid === undefined)
+    throw new Error("Discover detail planned without a listing product UUID");
   return {
     key: `discover:${region.code}:product:${productId}`,
     url: `${API}/game-prospects/${productId}`,

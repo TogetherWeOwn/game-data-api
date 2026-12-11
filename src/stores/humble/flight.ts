@@ -44,8 +44,7 @@ export function flightRows(text: string): Map<string, unknown> {
     if (payload.startsWith("[") || payload.startsWith("{")) {
       try {
         rows.set(id, JSON.parse(payload));
-      } catch {
-      }
+      } catch {}
     }
     at = end + 1;
   }

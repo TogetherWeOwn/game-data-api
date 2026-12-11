@@ -1,6 +1,4 @@
-const ZERO_DECIMAL = new Set([
-  "JPY", "KRW", "CLP", "ISK", "VND", "UGX", "PYG", "XAF", "XOF",
-]);
+const ZERO_DECIMAL = new Set(["JPY", "KRW", "CLP", "ISK", "VND", "UGX", "PYG", "XAF", "XOF"]);
 const THREE_DECIMAL = new Set(["KWD", "BHD", "OMR", "JOD", "TND"]);
 
 export function currencyScale(currency: string): number {

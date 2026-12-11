@@ -1,7 +1,13 @@
 import { currencyExponent } from "../../prices/money";
 import type { ListingParse, Offer, OfferMeta, ParseResult, Region } from "../../prices/types";
 import { flightRows, flightText, objects, resolve } from "./flight";
-import { HUMBLE_PRODUCT_ID, SEARCH_RESULT_CAP, productEntry, searchEntry, type HumbleSort } from "./plan";
+import {
+  HUMBLE_PRODUCT_ID,
+  SEARCH_RESULT_CAP,
+  productEntry,
+  searchEntry,
+  type HumbleSort,
+} from "./plan";
 
 type Rejected = ParseResult["rejected"][number];
 
@@ -17,7 +23,12 @@ function cents(value: unknown, region: Region): number | string {
   const money = value as Money;
   if (money.currencyCode !== region.currency) return `currency_${String(money.currencyCode)}`;
   if (money.fractionDigits !== currencyExponent(region.currency)) return "fraction_digits";
-  if (typeof money.centAmount !== "number" || !Number.isSafeInteger(money.centAmount) || money.centAmount < 0) return "bad_amount";
+  if (
+    typeof money.centAmount !== "number" ||
+    !Number.isSafeInteger(money.centAmount) ||
+    money.centAmount < 0
+  )
+    return "bad_amount";
   return money.centAmount;
 }
 
@@ -35,19 +46,31 @@ function kindOf(productType: unknown, dlc: unknown): OfferMeta["kind"] | undefin
  * One product's `displayPrice` (commercetools money: cents, currency, fraction digits). The list
  * price is omitted, or points at the current price, when there is no sale; `validUntil` ends a sale.
  */
-function priceOffer(productId: string, displayPrice: Record<string, unknown>, rows: ReadonlyMap<string, unknown>, region: Region, meta: OfferMeta): Offer | Rejected {
+function priceOffer(
+  productId: string,
+  displayPrice: Record<string, unknown>,
+  rows: ReadonlyMap<string, unknown>,
+  region: Region,
+  meta: OfferMeta,
+): Offer | Rejected {
   const current = cents(resolve(rows, displayPrice.currentPrice), region);
   if (typeof current === "string") return { productId, reason: current };
-  const omitted = displayPrice.basePrice === undefined || displayPrice.basePrice === null || displayPrice.basePrice === "$undefined";
+  const omitted =
+    displayPrice.basePrice === undefined ||
+    displayPrice.basePrice === null ||
+    displayPrice.basePrice === "$undefined";
   const baseValue = omitted ? undefined : resolve(rows, displayPrice.basePrice);
-  if (!omitted && (baseValue === undefined || typeof baseValue === "string")) return { productId, reason: "unresolved_base" };
+  if (!omitted && (baseValue === undefined || typeof baseValue === "string"))
+    return { productId, reason: "unresolved_base" };
   const base = omitted ? current : cents(baseValue, region);
   if (typeof base === "string") return { productId, reason: `base_${base}` };
   if (current > base) return { productId, reason: "final_above_full" };
-  if (displayPrice.isSale === true && current === base) return { productId, reason: "sale_without_list_price" };
+  if (displayPrice.isSale === true && current === base)
+    return { productId, reason: "sale_without_list_price" };
   if (base === 0) return { productId, status: "no_price", meta };
   const discounted = current < base;
-  const until = typeof displayPrice.validUntil === "string" ? Date.parse(displayPrice.validUntil) : NaN;
+  const until =
+    typeof displayPrice.validUntil === "string" ? Date.parse(displayPrice.validUntil) : NaN;
   return {
     productId,
     status: "priced",
@@ -68,12 +91,29 @@ export function parseEmbeddedPrices(html: string, region: Region): ParseResult {
   for (const row of rows.values()) {
     for (const object of objects(row)) {
       const displayPrice = resolve(rows, object.displayPrice);
-      if (displayPrice === null || typeof displayPrice !== "object" || Array.isArray(displayPrice)) {
+      if (
+        displayPrice === null ||
+        typeof displayPrice !== "object" ||
+        Array.isArray(displayPrice)
+      ) {
         const page = resolve(rows, object.storePage) as Record<string, unknown> | undefined;
-        const unresolvedSlug = typeof object.slug === "string" ? object.slug : typeof page?.slug === "string" ? page.slug : undefined;
-        if (typeof object.displayPrice === "string" && object.displayPrice.startsWith("$") && unresolvedSlug && !seen.has(unresolvedSlug)) {
+        const unresolvedSlug =
+          typeof object.slug === "string"
+            ? object.slug
+            : typeof page?.slug === "string"
+              ? page.slug
+              : undefined;
+        if (
+          typeof object.displayPrice === "string" &&
+          object.displayPrice.startsWith("$") &&
+          unresolvedSlug &&
+          !seen.has(unresolvedSlug)
+        ) {
           seen.add(unresolvedSlug);
-          rejected.push({ productId: unresolvedSlug.slice(0, 100), reason: "unresolved_display_price" });
+          rejected.push({
+            productId: unresolvedSlug.slice(0, 100),
+            reason: "unresolved_display_price",
+          });
         }
         continue;
       }
@@ -90,7 +130,10 @@ export function parseEmbeddedPrices(html: string, region: Region): ParseResult {
       if (typeof title === "string" && title.trim()) meta.title = title.trim().slice(0, 512);
       const kind = kindOf(object.productType ?? storePage?.productType, storePage?.dlc);
       if (kind) meta.kind = kind;
-      if (object.isAvailableInThisCountry === false || storePage?.disallowedInThisCountry === true) {
+      if (
+        object.isAvailableInThisCountry === false ||
+        storePage?.disallowedInThisCountry === true
+      ) {
         offers.set(slug, { productId: slug, status: "unavailable", meta });
         continue;
       }
@@ -118,7 +161,12 @@ function isPlaceholderCard(block: string): boolean {
   return link === -1 || pulse < link;
 }
 
-export function parseSearchCards(html: string): { slugs: string[]; cards: number; placeholders: number; results: number | null } {
+export function parseSearchCards(html: string): {
+  slugs: string[];
+  cards: number;
+  placeholders: number;
+  results: number | null;
+} {
   const slugs: string[] = [];
   const blocks = html.split('data-testid="product-card"').slice(1);
   let placeholders = 0;
@@ -128,11 +176,17 @@ export function parseSearchCards(html: string): { slugs: string[]; cards: number
       continue;
     }
     const slug = /href="\/store\/([^"?#]+)"/.exec(block)?.[1];
-    if (slug !== undefined && HUMBLE_PRODUCT_ID.test(slug) && !slugs.includes(slug)) slugs.push(slug);
+    if (slug !== undefined && HUMBLE_PRODUCT_ID.test(slug) && !slugs.includes(slug))
+      slugs.push(slug);
   }
   // "50 of 14636 products viewed" (the page's own counter; "1000 results" elsewhere is UI copy).
   const results = /\b\d[\d,]* of (\d[\d,]*) products viewed\b/.exec(html)?.[1];
-  return { slugs, cards: blocks.length - placeholders, placeholders, results: results === undefined ? null : Number(results.replace(/,/g, "")) };
+  return {
+    slugs,
+    cards: blocks.length - placeholders,
+    placeholders,
+    results: results === undefined ? null : Number(results.replace(/,/g, "")),
+  };
 }
 
 /**
@@ -141,10 +195,16 @@ export function parseSearchCards(html: string): { slugs: string[]; cards: number
  * $59.99, without their badges), so every card's price is read from its product page, in the same
  * sweep.
  */
-export function parseSearchPage(html: string, region: Region, sort: HumbleSort, page: number): ListingParse {
+export function parseSearchPage(
+  html: string,
+  region: Region,
+  sort: HumbleSort,
+  page: number,
+): ListingParse {
   const { slugs, cards, placeholders, results } = parseSearchCards(html);
   if (placeholders > 0) throw new Error("humble search page still loading");
-  if (cards === 0 && results === null) throw new Error("humble search page without cards or counter");
+  if (cards === 0 && results === null)
+    throw new Error("humble search page without cards or counter");
   const next = slugs.map((slug) => productEntry(region, slug));
   if (page === 1 && cards > 0) {
     // The counter renders late (missing on 2026-12-03 in one of three reads); the catalogue
@@ -153,7 +213,12 @@ export function parseSearchPage(html: string, region: Region, sort: HumbleSort, 
     const pages = Math.ceil(Math.min(results ?? SEARCH_RESULT_CAP, SEARCH_RESULT_CAP) / size);
     for (let other = 2; other <= pages; other += 1) next.push(searchEntry(region, sort, other));
   }
-  return { offers: [], rejected: [], total: page === 1 && slugs.length === 0 && results !== null ? results : undefined, next };
+  return {
+    offers: [],
+    rejected: [],
+    total: page === 1 && slugs.length === 0 && results !== null ? results : undefined,
+    next,
+  };
 }
 
 export function isAgeGate(html: string): boolean {

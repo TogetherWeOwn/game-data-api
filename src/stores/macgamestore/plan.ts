@@ -10,11 +10,24 @@ export const MACGAMESTORE_PAGE_SIZE = 50;
 export const MACGAMESTORE_DETAILS_PER_PAGE = 2;
 
 export const MACGAMESTORE_CATEGORIES: readonly { id: number; path: string }[] = [
-  { id: 1, path: "Action" }, { id: 2, path: "Adventure" }, { id: 3, path: "Arcade" }, { id: 4, path: "Racing" },
-  { id: 5, path: "Role-Playing" }, { id: 6, path: "Shooters" }, { id: 7, path: "Simulation" }, { id: 8, path: "Sports" },
-  { id: 9, path: "Strategy" }, { id: 17, path: "Board-Card" }, { id: 18, path: "Utilities" }, { id: 19, path: "Puzzle" },
-  { id: 20, path: "Kids" }, { id: 21, path: "Hidden-Object" }, { id: 22, path: "Time-Management" }, { id: 23, path: "Match-3" },
-  { id: 24, path: "Indie" }, { id: 26, path: "Casual" },
+  { id: 1, path: "Action" },
+  { id: 2, path: "Adventure" },
+  { id: 3, path: "Arcade" },
+  { id: 4, path: "Racing" },
+  { id: 5, path: "Role-Playing" },
+  { id: 6, path: "Shooters" },
+  { id: 7, path: "Simulation" },
+  { id: 8, path: "Sports" },
+  { id: 9, path: "Strategy" },
+  { id: 17, path: "Board-Card" },
+  { id: 18, path: "Utilities" },
+  { id: 19, path: "Puzzle" },
+  { id: 20, path: "Kids" },
+  { id: 21, path: "Hidden-Object" },
+  { id: 22, path: "Time-Management" },
+  { id: 23, path: "Match-3" },
+  { id: 24, path: "Indie" },
+  { id: 26, path: "Casual" },
 ];
 
 export function macGameStorePageEntry(region: Region, categoryId: number, page: number): PlanEntry {
@@ -43,5 +56,8 @@ export function macGameStoreProductUrl(productId: string): string {
 }
 
 export function macGameStoreDetailEntry(productId: string, region: Region): PlanEntry {
-  return { key: `macgamestore:${region.code}:product:${productId}`, url: macGameStoreProductUrl(productId) };
+  return {
+    key: `macgamestore:${region.code}:product:${productId}`,
+    url: macGameStoreProductUrl(productId),
+  };
 }

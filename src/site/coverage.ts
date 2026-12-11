@@ -140,24 +140,37 @@ console.log(JSON.stringify({ appId, event: event || null, markets: report }, nul
 `;
 }
 
-function storeLaunch(launch: ReturnType<typeof storeLaunchState> | null, statusOpen: boolean): SafeHtml {
+function storeLaunch(
+  launch: ReturnType<typeof storeLaunchState> | null,
+  statusOpen: boolean,
+): SafeHtml {
   const statusLink = statusOpen && html` See <a href="/status">service status</a> for freshness.`;
   if (launch === null) {
     return html`<p>The list of live stores is unavailable right now.${statusOpen ? html` Check <a href="/status">service status</a> for the current list.` : ""}</p>`;
   }
-  const list = (stores: string[]) => stores.length ? html`<ul>${stores.map((store) => html`<li><code>${store}</code></li>`)}</ul>` : html`<p>None.</p>`;
+  const list = (stores: string[]) =>
+    stores.length
+      ? html`<ul>${stores.map((store) => html`<li><code>${store}</code></li>`)}</ul>`
+      : html`<p>None.</p>`;
   return html`<p>Not every store in the API is live yet. A store goes live after its price checks pass six runs in a row.${statusLink}</p>
   <h3 id="live-stores">Live stores</h3>${list(launch.live)}
   <h3 id="awaiting-stores">Awaiting launch</h3>${list(launch.awaiting)}`;
 }
 
-export function coveragePage(origin: string, launch: ReturnType<typeof storeLaunchState> | null, statusOpen: boolean): Response {
-  return page({
-    title: "Check catalog and price coverage · Game Data API",
-    description: "Check catalog and price coverage, compare observed sale lows, or import a Pro store ID mapping snapshot.",
-    path: "/docs/coverage",
-    cache: launch === null ? "no-store" : "public",
-  }, html`<h1>Check catalog and price coverage</h1>
+export function coveragePage(
+  origin: string,
+  launch: ReturnType<typeof storeLaunchState> | null,
+  statusOpen: boolean,
+): Response {
+  return page(
+    {
+      title: "Check catalog and price coverage · Game Data API",
+      description:
+        "Check catalog and price coverage, compare observed sale lows, or import a Pro store ID mapping snapshot.",
+      path: "/docs/coverage",
+      cache: launch === null ? "no-store" : "public",
+    },
+    html`<h1>Check catalog and price coverage</h1>
   <p class="lead">Use a Free key to see which of your store products map to the catalog and which have current prices in your target markets.</p>
   <h2 id="store-launch">Which stores are live</h2>
   ${storeLaunch(launch, statusOpen)}
@@ -225,5 +238,6 @@ export function coveragePage(origin: string, launch: ReturnType<typeof storeLaun
   </div>
   <p>Both methods returned the same game IDs for 249 mapped products and reported one absent ID in the 250-ID run. Pro saved one request (33%) with a ready snapshot, counting the link and file download. Each preparation poll adds one request. Once imported, repeat joins use zero API requests until you refresh the file.</p>
   <p>Mapping snapshots contain store and Game Data API identifiers only. They refresh on demand after 20 hours and can be served for up to 24 hours. The snapshot omits IDs still attached to merged catalog games. Batch lookup follows those merges and can resolve a product missing from the snapshot. Use batch lookup for those misses, changes newer than <code>as_of</code>, or additional mapping fields.</p>
-  <p>Check <a href="/pricing">plan limits</a> and look for the Pro upgrade in your <a href="/dashboard">dashboard</a>. If the upgrade is unavailable there, <a href="/contact">contact us to change plans</a>.</p>`);
+  <p>Check <a href="/pricing">plan limits</a> and look for the Pro upgrade in your <a href="/dashboard">dashboard</a>. If the upgrade is unavailable there, <a href="/contact">contact us to change plans</a>.</p>`,
+  );
 }

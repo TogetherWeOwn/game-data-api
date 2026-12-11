@@ -21,7 +21,10 @@ function dealsPage(discounted: string, count = 60, base = "$59.99", discountText
   first.id = SALE_ID;
   first.storeDisplayClassification = "FULL_GAME";
   first.price = { ...first.price, basePrice: base, discountedPrice: discounted, discountText };
-  const rest = Array.from({ length: count - 1 }, (_, i) => ({ ...structuredClone(template), id: `UP0000-CUSA00000_00-PAD${String(i).padStart(13, "0")}` }));
+  const rest = Array.from({ length: count - 1 }, (_, i) => ({
+    ...structuredClone(template),
+    id: `UP0000-CUSA00000_00-PAD${String(i).padStart(13, "0")}`,
+  }));
   body.data.categoryGridRetrieve.products = [first, ...rest];
   return JSON.stringify(body);
 }
@@ -38,19 +41,30 @@ function reader(pages: Record<string, string>, calls: PlanEntry[] = []) {
 describe("psnCanary", () => {
   it("passes when the deals page is full and the HOT product read agrees, in two calls", async () => {
     const calls: PlanEntry[] = [];
-    const result = await psnCanary(reader({ grid: dealsPage("$14.99"), detail: JSON.stringify(sale) }, calls));
+    const result = await psnCanary(
+      reader({ grid: dealsPage("$14.99"), detail: JSON.stringify(sale) }, calls),
+    );
     expect(result).toEqual({ failures: [], storeCalls: 2, productsChecked: 61 });
-    expect(calls.map((c) => c.key)).toEqual([PSN_CANARY_GRID.key, psnAdapter.detailRequest(SALE_ID, { code: "us", currency: "USD" }).key]);
+    expect(calls.map((c) => c.key)).toEqual([
+      PSN_CANARY_GRID.key,
+      psnAdapter.detailRequest(SALE_ID, { code: "us", currency: "USD" }).key,
+    ]);
     expect(PSN_CANARY_GRID.url).toContain("%22size%22%3A100");
   });
 
   it("fails when the grid and the product read disagree on the price", async () => {
-    const result = await psnCanary(reader({ grid: dealsPage("$19.99", 60, "$59.99", "-67%"), detail: JSON.stringify(sale) }));
-    expect(result.failures).toEqual([`grid ${SALE_ID} USD 5999/1999 -67% != product ${SALE_ID} USD 5999/1499 -75%`]);
+    const result = await psnCanary(
+      reader({ grid: dealsPage("$19.99", 60, "$59.99", "-67%"), detail: JSON.stringify(sale) }),
+    );
+    expect(result.failures).toEqual([
+      `grid ${SALE_ID} USD 5999/1999 -67% != product ${SALE_ID} USD 5999/1499 -75%`,
+    ]);
   });
 
   it("fails on a thin deals page", async () => {
-    const result = await psnCanary(reader({ grid: dealsPage("$14.99", 10), detail: JSON.stringify(sale) }));
+    const result = await psnCanary(
+      reader({ grid: dealsPage("$14.99", 10), detail: JSON.stringify(sale) }),
+    );
     expect(result.failures).toContain("only 10 priced offers on the US deals page");
   });
 
@@ -63,7 +77,11 @@ describe("psnCanary", () => {
 
 describe("psnCanary compares every public price field", () => {
   it("fails when only the base price differs", async () => {
-    const result = await psnCanary(reader({ grid: dealsPage("$14.99", 60, "$69.99", "-79%"), detail: JSON.stringify(sale) }));
-    expect(result.failures.some((f) => f.includes("6999/1499") && f.includes("5999/1499"))).toBe(true);
+    const result = await psnCanary(
+      reader({ grid: dealsPage("$14.99", 60, "$69.99", "-79%"), detail: JSON.stringify(sale) }),
+    );
+    expect(result.failures.some((f) => f.includes("6999/1499") && f.includes("5999/1499"))).toBe(
+      true,
+    );
   });
 });

@@ -17,10 +17,15 @@ export function ipBucket(ip: string | null): string {
   const groups = ip.split("::")[0].split(":").filter(Boolean);
   while (groups.length < 3) groups.push("0");
   const bucket = groups.slice(0, 3).map((group) => group.toLowerCase());
-  return bucket.every((group) => /^[0-9a-f]{1,4}$/.test(group)) ? `${bucket.join(":")}::/48` : "unknown";
+  return bucket.every((group) => /^[0-9a-f]{1,4}$/.test(group))
+    ? `${bucket.join(":")}::/48`
+    : "unknown";
 }
 
-export function createAuthGateDenialLog(now: () => number = () => Date.now(), log: Log = (line) => console.log(line)) {
+export function createAuthGateDenialLog(
+  now: () => number = () => Date.now(),
+  log: Log = (line) => console.log(line),
+) {
   let lastLoggedAt = -Infinity;
   let unlogged = 0;
   return (denial: AuthGateDenial): void => {

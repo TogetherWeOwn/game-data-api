@@ -9,7 +9,11 @@ async function status(path) {
       signal: AbortSignal.timeout(20_000),
     });
     const payload = await response.json().catch(() => ({}));
-    return { http: response.status, codes: (payload.errors ?? []).map((error) => error.code), result: payload.result };
+    return {
+      http: response.status,
+      codes: (payload.errors ?? []).map((error) => error.code),
+      result: payload.result,
+    };
   } catch (error) {
     return { http: 0, codes: [String(error)], result: undefined };
   }
@@ -17,15 +21,25 @@ async function status(path) {
 
 const zones = await status("/zones?per_page=50");
 const visible = Array.isArray(zones.result) ? zones.result : [];
-console.log(`Zones visible to the deploy token: HTTP ${zones.http}, ${visible.length} zone(s) ${JSON.stringify(zones.codes)}`);
+console.log(
+  `Zones visible to the deploy token: HTTP ${zones.http}, ${visible.length} zone(s) ${JSON.stringify(zones.codes)}`,
+);
 const tally = { dns: {}, workersRoutes: {}, configRules: {} };
-const bump = (name, { http }) => { tally[name][http] = (tally[name][http] ?? 0) + 1; };
+const bump = (name, { http }) => {
+  tally[name][http] = (tally[name][http] ?? 0) + 1;
+};
 for (const zone of visible) {
   bump("dns", await status(`/zones/${zone.id}/dns_records?per_page=1`));
   bump("workersRoutes", await status(`/zones/${zone.id}/workers/routes`));
-  bump("configRules", await status(`/zones/${zone.id}/rulesets/phases/http_config_settings/entrypoint`));
+  bump(
+    "configRules",
+    await status(`/zones/${zone.id}/rulesets/phases/http_config_settings/entrypoint`),
+  );
 }
-if (visible.length) console.log(`Read probes by HTTP status across those zones: ${JSON.stringify(tally)}`);
+if (visible.length)
+  console.log(`Read probes by HTTP status across those zones: ${JSON.stringify(tally)}`);
 if (zones.http === 200 && !visible.length) {
-  console.log("::notice::The deploy token sees no zone, so it lacks Zone Read (and so DNS Edit, Workers Routes Edit and Config Rules Edit) for a custom API hostname");
+  console.log(
+    "::notice::The deploy token sees no zone, so it lacks Zone Read (and so DNS Edit, Workers Routes Edit and Config Rules Edit) for a custom API hostname",
+  );
 }

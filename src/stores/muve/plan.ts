@@ -37,13 +37,25 @@ export function muveListingEntry(region: Region, page = 1): PlanEntry {
   return { key: `muve:${region.code}:page:${page}`, url: `${API}/products/?${params.toString()}` };
 }
 
-export function muvePriceEntry(region: Region, page: number, known: Record<string, KnownProduct>): PlanEntry {
+export function muvePriceEntry(
+  region: Region,
+  page: number,
+  known: Record<string, KnownProduct>,
+): PlanEntry {
   const params = new URLSearchParams(regional(region));
   for (const sku of Object.keys(known)) params.append("sku[]", sku);
-  return { key: `muve:${region.code}:prices:${page}`, url: `${API}/prices/?${params.toString()}`, known };
+  return {
+    key: `muve:${region.code}:prices:${page}`,
+    url: `${API}/prices/?${params.toString()}`,
+    known,
+  };
 }
 
-export function muveEntryKind(key: string): { region: string; kind: "page" | "prices"; page: number } {
+export function muveEntryKind(key: string): {
+  region: string;
+  kind: "page" | "prices";
+  page: number;
+} {
   const match = /^muve:([a-z]{2}):(page|prices):(\d+)$/.exec(key);
   if (match === null) throw new Error(`not a muve entry: ${key}`);
   return { region: match[1], kind: match[2] as "page" | "prices", page: Number(match[3]) };

@@ -35,8 +35,17 @@ export const FAILURE_TEXT = {
   prices_missing: "HTTP 200 JSON without a `prices` array",
 };
 
-const KNOWN_CODES = { 401: ["invalid_api_key", "wrong_environment_key", "missing_api_key", "api_key_revoked", "api_key_expired"],
-  403: ["entitlement_required", "account_suspended"], 429: ["quota_exceeded", "rate_limited"] };
+const KNOWN_CODES = {
+  401: [
+    "invalid_api_key",
+    "wrong_environment_key",
+    "missing_api_key",
+    "api_key_revoked",
+    "api_key_expired",
+  ],
+  403: ["entitlement_required", "account_suspended"],
+  429: ["quota_exceeded", "rate_limited"],
+};
 
 const pass = (check, status) => ({ check, ok: true, code: null, status });
 const fail = (check, code, status) => ({ check, ok: false, code, status });
@@ -60,7 +69,9 @@ export function classify(check, status, text) {
     } catch {
       return fail(check, "malformed_json", status);
     }
-    return Array.isArray(body?.prices) ? pass(check, status) : fail(check, "prices_missing", status);
+    return Array.isArray(body?.prices)
+      ? pass(check, status)
+      : fail(check, "prices_missing", status);
   }
   if (status >= 300 && status < 400) return fail(check, "unexpected_redirect", status);
   if (status >= 500) return fail(check, "server_error", status);
@@ -97,15 +108,27 @@ export function freshState() {
 }
 
 function validState(value) {
-  const entry = (row) => row && Number.isInteger(row.failures) && row.failures >= 0 && typeof row.paged === "boolean" &&
+  const entry = (row) =>
+    row &&
+    Number.isInteger(row.failures) &&
+    row.failures >= 0 &&
+    typeof row.paged === "boolean" &&
     (row.code === null || typeof row.code === "string");
-  return value?.version === 1 && value.checks && typeof value.checks === "object" &&
+  return (
+    value?.version === 1 &&
+    value.checks &&
+    typeof value.checks === "object" &&
     Object.values(value.checks).every(entry) &&
-    (value.freeRanAt === null || Number.isFinite(value.freeRanAt));
+    (value.freeRanAt === null || Number.isFinite(value.freeRanAt))
+  );
 }
 
 export function freeDue(state, now) {
-  return state.freeRanAt === null || floorMinute(now) - state.freeRanAt >= FREE_INTERVAL_MS || state.freeRanAt > now;
+  return (
+    state.freeRanAt === null ||
+    floorMinute(now) - state.freeRanAt >= FREE_INTERVAL_MS ||
+    state.freeRanAt > now
+  );
 }
 
 export function advance(state, results, now) {
@@ -140,8 +163,10 @@ export function settle(state, { pages = [], recoveries = [] }) {
 }
 
 export function pageText(host, pages) {
-  const lines = pages.map(({ check, code, status }) =>
-    `${check}: ${code}${status ? ` (HTTP ${status})` : ""}: ${FAILURE_TEXT[code] ?? "unrecognised failure"}`);
+  const lines = pages.map(
+    ({ check, code, status }) =>
+      `${check}: ${code}${status ? ` (HTTP ${status})` : ""}: ${FAILURE_TEXT[code] ?? "unrecognised failure"}`,
+  );
   return `${lines.join("\n")}\nThe check failed on two runs in a row. Health: https://${host}${HEALTH_PATH} Price read: GET ${PRICE_PATH}`;
 }
 
@@ -169,9 +194,22 @@ async function writeState(path, state) {
 
 function openmausbotSender(env) {
   return async (title, text) => {
-    await exec(env.OMB_CLI_BIN ?? "openmausbot", [
-      "send", "--port", "8799", "Head of Engineering", "--task", "new", "--title", title, "--text", text,
-    ], { timeout: 30_000 });
+    await exec(
+      env.OMB_CLI_BIN ?? "openmausbot",
+      [
+        "send",
+        "--port",
+        "8799",
+        "Head of Engineering",
+        "--task",
+        "new",
+        "--title",
+        title,
+        "--text",
+        text,
+      ],
+      { timeout: 30_000 },
+    );
   };
 }
 
@@ -185,7 +223,8 @@ function parseArguments(argv, env) {
   let origin;
   try {
     const url = new URL(base);
-    const loopback = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    const loopback =
+      url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
     if ((url.protocol !== "https:" && !loopback) || url.username || url.password) throw new Error();
     origin = url.origin;
   } catch {
@@ -194,7 +233,8 @@ function parseArguments(argv, env) {
   const keys = {};
   for (const [check, name] of Object.entries(KEY_ENV)) {
     const key = env[name];
-    if (!key || !/^[\x21-\x7e]+$/.test(key)) throw new Usage(`Set ${name} to the ${check} key for this environment.`);
+    if (!key || !/^[\x21-\x7e]+$/.test(key))
+      throw new Usage(`Set ${name} to the ${check} key for this environment.`);
     keys[check] = key;
   }
   return { origin, statePath, dryRun: mode === "--dry-run", keys };
@@ -202,7 +242,12 @@ function parseArguments(argv, env) {
 
 export async function main(argv, env, deps = {}) {
   const { origin, statePath, dryRun, keys } = parseArguments(argv, env);
-  const { fetchFn = fetch, now = Date.now(), log = (line) => console.error(line), timeoutMs = TIMEOUT_MS } = deps;
+  const {
+    fetchFn = fetch,
+    now = Date.now(),
+    log = (line) => console.error(line),
+    timeoutMs = TIMEOUT_MS,
+  } = deps;
   const send = deps.send ?? openmausbotSender(env);
   const host = new URL(origin).host;
   const state = await readState(statePath, log);
@@ -214,10 +259,24 @@ export async function main(argv, env, deps = {}) {
     probe("starter", origin, keys.starter, options),
     ...(runFree ? [probe("free", origin, keys.free, options)] : []),
   ]);
-  const checks = results.map(({ check, ok, code, status }) => ({ check, state: ok ? "pass" : "fail", code, status }));
+  const checks = results.map(({ check, ok, code, status }) => ({
+    check,
+    state: ok ? "pass" : "fail",
+    code,
+    status,
+  }));
   if (!runFree) checks.push({ check: "free", state: "skipped", code: null, status: null });
-  log(`keyed-synthetic ${host} ${checks.map((c) => `${c.check}=${c.state === "fail" ? `fail:${c.code}` : c.state}`).join(" ")}`);
-  if (dryRun) return { host, dryRun: true, checks, failed: checks.some((c) => c.state === "fail"), delivery: "skipped" };
+  log(
+    `keyed-synthetic ${host} ${checks.map((c) => `${c.check}=${c.state === "fail" ? `fail:${c.code}` : c.state}`).join(" ")}`,
+  );
+  if (dryRun)
+    return {
+      host,
+      dryRun: true,
+      checks,
+      failed: checks.some((c) => c.state === "fail"),
+      delivery: "skipped",
+    };
 
   const step = advance(state, results, now);
   let next = step.state;
@@ -233,7 +292,10 @@ export async function main(argv, env, deps = {}) {
   }
   if (step.recoveries.length > 0) {
     try {
-      await send(`Game Data API keyed reads recovered at ${host}`, recoveryText(host, step.recoveries));
+      await send(
+        `Game Data API keyed reads recovered at ${host}`,
+        recoveryText(host, step.recoveries),
+      );
       next = settle(next, { recoveries: step.recoveries });
     } catch {
       log("keyed-synthetic alert delivery failed");

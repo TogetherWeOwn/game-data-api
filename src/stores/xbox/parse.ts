@@ -38,7 +38,11 @@ interface CatalogPrice {
  * - The browse template has no sale end; a discount here leaves `saleEndsAt` out so the end the HOT
  *   listing recorded for the same sale is kept.
  */
-export function parseDisplayCatalog(body: string, productIds: readonly string[], market: XboxMarket): ParseResult {
+export function parseDisplayCatalog(
+  body: string,
+  productIds: readonly string[],
+  market: XboxMarket,
+): ParseResult {
   const result: ParseResult = { offers: [], rejected: [] };
   const json = parseJson(body);
   const products = isRecord(json) ? json.Products : undefined;
@@ -49,7 +53,14 @@ export function parseDisplayCatalog(body: string, productIds: readonly string[],
     return result;
   }
 
-  if (products.some((product) => !isRecord(product) || typeof product.ProductId !== "string" || !PRODUCT_ID.test(product.ProductId))) {
+  if (
+    products.some(
+      (product) =>
+        !isRecord(product) ||
+        typeof product.ProductId !== "string" ||
+        !PRODUCT_ID.test(product.ProductId),
+    )
+  ) {
     for (const productId of productIds) {
       result.rejected.push({ productId, reason: "malformed_body" });
     }
@@ -81,9 +92,16 @@ export function parseDisplayCatalog(body: string, productIds: readonly string[],
   return result;
 }
 
-function parseCatalogProduct(productId: string, product: Record<string, unknown>, market: XboxMarket): Offer | string {
-  const localized = Array.isArray(product.LocalizedProperties) ? product.LocalizedProperties[0] : undefined;
-  const title = isRecord(localized) && typeof localized.ProductTitle === "string" ? localized.ProductTitle : "";
+function parseCatalogProduct(
+  productId: string,
+  product: Record<string, unknown>,
+  market: XboxMarket,
+): Offer | string {
+  const localized = Array.isArray(product.LocalizedProperties)
+    ? product.LocalizedProperties[0]
+    : undefined;
+  const title =
+    isRecord(localized) && typeof localized.ProductTitle === "string" ? localized.ProductTitle : "";
   const meta = metaFor(product.ProductKind, title);
 
   const skus = product.DisplaySkuAvailabilities;
@@ -180,7 +198,11 @@ export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPag
   page.continuation = channel.encodedCT;
 
   for (const summary of json.productSummaries) {
-    if (!isRecord(summary) || typeof summary.productId !== "string" || !PRODUCT_ID.test(summary.productId)) {
+    if (
+      !isRecord(summary) ||
+      typeof summary.productId !== "string" ||
+      !PRODUCT_ID.test(summary.productId)
+    ) {
       page.rejected.push({ productId: "?", reason: "malformed_summary" });
       continue;
     }
@@ -197,11 +219,19 @@ export function parseEmeraldBrowse(body: string, market: XboxMarket): EmeraldPag
   return page;
 }
 
-function parseEmeraldSummary(productId: string, summary: Record<string, unknown>, market: XboxMarket): Offer | string {
+function parseEmeraldSummary(
+  productId: string,
+  summary: Record<string, unknown>,
+  market: XboxMarket,
+): Offer | string {
   const title = typeof summary.title === "string" ? summary.title : "";
   const meta = metaFor(summary.productKind, title);
-  const passIds = Array.isArray(summary.includedWithPassesProductIds) ? summary.includedWithPassesProductIds : [];
-  const passes = passIds.flatMap((id) => (typeof id === "string" && Object.hasOwn(XBOX_PASSES, id) ? [XBOX_PASSES[id]] : []));
+  const passIds = Array.isArray(summary.includedWithPassesProductIds)
+    ? summary.includedWithPassesProductIds
+    : [];
+  const passes = passIds.flatMap((id) =>
+    typeof id === "string" && Object.hasOwn(XBOX_PASSES, id) ? [XBOX_PASSES[id]] : [],
+  );
   if (passes.length > 0) {
     meta.subscriptions = [...new Set(passes)].sort();
   }
@@ -209,13 +239,19 @@ function parseEmeraldSummary(productId: string, summary: Record<string, unknown>
   if (
     !Array.isArray(prices) ||
     !prices.every(
-      (entry) => isRecord(entry) && isRecord(entry.eligibilityInfo) && typeof entry.eligibilityInfo.eligibility === "string",
+      (entry) =>
+        isRecord(entry) &&
+        isRecord(entry.eligibilityInfo) &&
+        typeof entry.eligibilityInfo.eligibility === "string",
     )
   ) {
     return "malformed_prices";
   }
   const offer = prices.find(
-    (entry) => isRecord(entry) && isRecord(entry.eligibilityInfo) && entry.eligibilityInfo.eligibility === "None",
+    (entry) =>
+      isRecord(entry) &&
+      isRecord(entry.eligibilityInfo) &&
+      entry.eligibilityInfo.eligibility === "None",
   );
   if (!isRecord(offer)) {
     return { productId, status: "unavailable", meta };
@@ -230,6 +266,7 @@ function parseEmeraldSummary(productId: string, summary: Record<string, unknown>
   if (listPrice === 0 && msrp === 0) {
     return { productId, status: "no_price", meta };
   }
-  const sale = listPrice < msrp ? { major: listPrice, endsAt: parseEmeraldDate(offer.endDateUtc) } : null;
+  const sale =
+    listPrice < msrp ? { major: listPrice, endsAt: parseEmeraldDate(offer.endDateUtc) } : null;
   return pricedOffer(productId, market.currency, Math.max(listPrice, msrp), sale, meta);
 }

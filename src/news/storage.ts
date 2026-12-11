@@ -9,19 +9,30 @@ const RELEASE_HASH_BATCH = 500;
 
 export async function backfillSteamReleaseHashes(db: D1Database): Promise<boolean> {
   const primary = db.withSession("first-primary");
-  const { results } = await primary.prepare(`SELECT appid, event_id, title_key FROM steam_news_items
+  const { results } = await primary
+    .prepare(`SELECT appid, event_id, title_key FROM steam_news_items
     WHERE title_hash IS NULL ORDER BY appid, event_id LIMIT ?`)
-    .bind(RELEASE_HASH_BATCH).all<{ appid: number; event_id: string; title_key: string }>();
+    .bind(RELEASE_HASH_BATCH)
+    .all<{ appid: number; event_id: string; title_key: string }>();
   if (!results.length) return true;
 
-  const hashes = await Promise.all(results.map(async row => ({ ...row, hash: await releaseTitleHash(row.title_key) })));
-  await primary.prepare(`UPDATE steam_news_items AS item SET title_hash = digest.value ->> '$.hash'
+  const hashes = await Promise.all(
+    results.map(async (row) => ({ ...row, hash: await releaseTitleHash(row.title_key) })),
+  );
+  await primary
+    .prepare(`UPDATE steam_news_items AS item SET title_hash = digest.value ->> '$.hash'
     FROM json_each(?) AS digest
     WHERE (item.appid, item.event_id, item.title_key) =
       (digest.value ->> '$.appid', digest.value ->> '$.event_id', digest.value ->> '$.title_key')
-      AND item.title_hash IS NULL`).bind(JSON.stringify(hashes)).run();
+      AND item.title_hash IS NULL`)
+    .bind(JSON.stringify(hashes))
+    .run();
 
-  return await primary.prepare("SELECT 1 FROM steam_news_items WHERE title_hash IS NULL LIMIT 1").first() === null;
+  return (
+    (await primary
+      .prepare("SELECT 1 FROM steam_news_items WHERE title_hash IS NULL LIMIT 1")
+      .first()) === null
+  );
 }
 
 export interface Source {
@@ -48,49 +59,77 @@ interface StoredItem {
   model_kind: Content["modelKind"];
 }
 
-export interface Alias { gid: string; event: string }
+export interface Alias {
+  gid: string;
+  event: string;
+}
 
-export async function claim(db: D1Database, app: number, slot: number, now: number): Promise<Source | null> {
-  return db.prepare(`
+export async function claim(
+  db: D1Database,
+  app: number,
+  slot: number,
+  now: number,
+): Promise<Source | null> {
+  return db
+    .prepare(`
     INSERT INTO steam_news_sources (appid, slot, lease, lease_until) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(appid) DO UPDATE SET slot = excluded.slot, lease = excluded.lease, lease_until = excluded.lease_until
     WHERE steam_news_sources.next_at <= ?5 AND steam_news_sources.lease_until <= ?5
       AND (excluded.slot > steam_news_sources.slot OR
            (excluded.slot = steam_news_sources.slot AND steam_news_sources.lease IS NOT NULL))
     RETURNING *
-  `).bind(app, slot, crypto.randomUUID(), now + 2 * 60_000, now).first<Source>();
+  `)
+    .bind(app, slot, crypto.randomUUID(), now + 2 * 60_000, now)
+    .first<Source>();
 }
 
 export async function readMatches(
-  db: D1Database, app: number, rss: readonly FeedItem[], api: readonly FeedItem[], canonicalApi: readonly FeedItem[],
+  db: D1Database,
+  app: number,
+  rss: readonly FeedItem[],
+  api: readonly FeedItem[],
+  canonicalApi: readonly FeedItem[],
 ): Promise<{ items: StoredItem[]; aliases: Alias[]; removed: string[] }> {
   if (!rss.length && !api.length) return { items: [], aliases: [], removed: [] };
-  const dates = JSON.stringify([...new Set([...rss, ...api].map(item => item.publishedAt))]);
-  const events = JSON.stringify([...rss, ...canonicalApi].map(item => item.id));
-  const gids = JSON.stringify(api.map(item => item.id));
+  const dates = JSON.stringify([...new Set([...rss, ...api].map((item) => item.publishedAt))]);
+  const events = JSON.stringify([...rss, ...canonicalApi].map((item) => item.id));
+  const gids = JSON.stringify(api.map((item) => item.id));
   const [stored, aliases, removed] = await db.batch<StoredItem | Alias | { event_id: string }>([
-    db.prepare(`SELECT event_id, title_key, published_at, rights, api_patch, body_hash, model_kind FROM steam_news_items
+    db
+      .prepare(`SELECT event_id, title_key, published_at, rights, api_patch, body_hash, model_kind FROM steam_news_items
       WHERE appid = ?1 AND (published_at IN (SELECT value FROM json_each(?2))
         OR event_id IN (SELECT value FROM json_each(?3)))`)
       .bind(app, dates, events),
-    db.prepare(`SELECT api_gid AS gid, event_id AS event FROM steam_news_aliases
+    db
+      .prepare(`SELECT api_gid AS gid, event_id AS event FROM steam_news_aliases
       WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?2))
       UNION ALL SELECT api_gid, event_id FROM steam_news_tombstone_aliases
-      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?2))`).bind(app, gids),
-    db.prepare(`SELECT event_id FROM steam_news_tombstones
+      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?2))`)
+      .bind(app, gids),
+    db
+      .prepare(`SELECT event_id FROM steam_news_tombstones
       WHERE appid = ?1 AND event_id IN (SELECT value FROM json_each(?2))
       UNION SELECT event_id FROM steam_news_tombstone_aliases
-      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?3))`).bind(app, events, gids),
+      WHERE appid = ?1 AND api_gid IN (SELECT value FROM json_each(?3))`)
+      .bind(app, events, gids),
   ]);
   return {
     items: stored.results as StoredItem[],
     aliases: aliases.results as Alias[],
-    removed: (removed.results as { event_id: string }[]).map(row => row.event_id),
+    removed: (removed.results as { event_id: string }[]).map((row) => row.event_id),
   };
 }
 
-export interface ItemWrite { item: FeedItem; content: Content; apiPatch: boolean; backfill?: boolean }
-export interface Restriction { event: string; rights: Rights }
+export interface ItemWrite {
+  item: FeedItem;
+  content: Content;
+  apiPatch: boolean;
+  backfill?: boolean;
+}
+export interface Restriction {
+  event: string;
+  rights: Rights;
+}
 export interface Poll {
   source: Source;
   gameId: string;
@@ -125,17 +164,39 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
   let writesIndex = -1;
   if (p.items.length) {
     writesIndex = statements.length;
-    const rows = await Promise.all(p.items.map(async ({ item, content, apiPatch, backfill }) => {
-      const key = titleKey(item.title);
-      return {
-        id: item.id, title: item.title, key, titleHash: await releaseTitleHash(key), url: item.url, date: item.publishedAt,
-        natural: !backfill && p.source.first_success !== null && item.publishedAt > p.source.first_success && item.publishedAt <= p.now ? 1 : 0,
-        kind: content.kind, apiPatch: +apiPatch, factsKind: content.factsKind, modelKind: content.modelKind, version: content.version, build: content.build,
-        change: content.change ? JSON.stringify(content.change) : null,
-        summary: content.summary, digest: content.bodyHash, rights: content.rights,
-      };
-    }));
-    statements.push(db.prepare(`
+    const rows = await Promise.all(
+      p.items.map(async ({ item, content, apiPatch, backfill }) => {
+        const key = titleKey(item.title);
+        return {
+          id: item.id,
+          title: item.title,
+          key,
+          titleHash: await releaseTitleHash(key),
+          url: item.url,
+          date: item.publishedAt,
+          natural:
+            !backfill &&
+            p.source.first_success !== null &&
+            item.publishedAt > p.source.first_success &&
+            item.publishedAt <= p.now
+              ? 1
+              : 0,
+          kind: content.kind,
+          apiPatch: +apiPatch,
+          factsKind: content.factsKind,
+          modelKind: content.modelKind,
+          version: content.version,
+          build: content.build,
+          change: content.change ? JSON.stringify(content.change) : null,
+          summary: content.summary,
+          digest: content.bodyHash,
+          rights: content.rights,
+        };
+      }),
+    );
+    statements.push(
+      db
+        .prepare(`
       INSERT INTO steam_news_items (appid, event_id, game_id, published_at, first_seen_at, natural, title, title_key,
         source_url, kind, facts_kind, model_kind, api_patch, version, build, changed_value, summary, body_hash, rights, title_hash)
       SELECT ?1, candidate.value ->> '$.id', ?3, candidate.value ->> '$.date', ?4, candidate.value ->> '$.natural',
@@ -162,16 +223,33 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
           OR steam_news_items.changed_value IS NOT excluded.changed_value OR steam_news_items.api_patch IS NOT excluded.api_patch
           OR steam_news_items.body_hash IS NOT excluded.body_hash OR steam_news_items.summary IS NOT excluded.summary
           OR steam_news_items.title_hash IS NOT excluded.title_hash)
-    `).bind(appid, lease, p.gameId, p.now, JSON.stringify(rows), aliases));
+    `)
+        .bind(appid, lease, p.gameId, p.now, JSON.stringify(rows), aliases),
+    );
   }
   statements.push(
-    db.prepare(`INSERT INTO steam_news_polls (slot, appid, started_at, status, rss_status, api_status, rejected, unconfirmed, rights, accepted, item_writes)
+    db
+      .prepare(`INSERT INTO steam_news_polls (slot, appid, started_at, status, rss_status, api_status, rejected, unconfirmed, rights, accepted, item_writes)
       SELECT ?3, ?1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ${writesIndex < 0 ? "0" : "changes()"} WHERE ${LIVE_LEASE}
       ON CONFLICT(slot, appid) DO NOTHING`)
-      .bind(appid, lease, slot, p.startedAt, p.status, p.rssStatus, p.apiStatus, p.rejected, p.unconfirmed, p.rights, p.items.length),
+      .bind(
+        appid,
+        lease,
+        slot,
+        p.startedAt,
+        p.status,
+        p.rssStatus,
+        p.apiStatus,
+        p.rejected,
+        p.unconfirmed,
+        p.rights,
+        p.items.length,
+      ),
   );
   if (p.aliases.length) {
-    statements.push(db.prepare(`
+    statements.push(
+      db
+        .prepare(`
       INSERT INTO steam_news_tombstone_aliases (appid, api_gid, event_id)
       SELECT ?1, value ->> '$.gid', value ->> '$.event' FROM json_each(?3)
       WHERE ${LIVE_LEASE} AND EXISTS (
@@ -180,26 +258,45 @@ export async function save(db: D1Database, poll: Poll): Promise<number> {
         SELECT 1 FROM steam_news_aliases WHERE appid = ?1 AND api_gid = value ->> '$.gid'
       )
       ON CONFLICT(appid, api_gid) DO NOTHING
-    `).bind(appid, lease, aliases));
-    statements.push(db.prepare(`
+    `)
+        .bind(appid, lease, aliases),
+    );
+    statements.push(
+      db
+        .prepare(`
       INSERT INTO steam_news_aliases (appid, api_gid, event_id)
       SELECT ?1, value ->> '$.gid', value ->> '$.event' FROM json_each(?3)
       WHERE ${LIVE_LEASE} AND EXISTS (
         SELECT 1 FROM steam_news_items WHERE appid = ?1 AND event_id = value ->> '$.event'
       )
       ON CONFLICT(appid, api_gid) DO NOTHING
-    `).bind(appid, lease, aliases));
+    `)
+        .bind(appid, lease, aliases),
+    );
   }
   statements.push(
-    db.prepare(`UPDATE steam_news_sources SET lease = NULL, lease_until = 0, next_at = ?3, api_due_at = ?4,
+    db
+      .prepare(`UPDATE steam_news_sources SET lease = NULL, lease_until = 0, next_at = ?3, api_due_at = ?4,
         failures = CASE WHEN ?5 THEN 0 ELSE failures + 1 END,
         first_success = CASE WHEN ?5 THEN coalesce(first_success, ?6) ELSE first_success END,
         last_success = CASE WHEN ?5 THEN ?6 ELSE last_success END,
         etag = CASE WHEN ?7 THEN ?8 ELSE etag END, last_modified = CASE WHEN ?7 THEN ?9 ELSE last_modified END,
         full_at = CASE WHEN ?11 THEN 0 WHEN ?7 THEN ?6 ELSE full_at END, rights = ?10
       WHERE appid = ?1 AND lease = ?2`)
-      .bind(appid, lease, p.retryAt, p.apiDueAt, +p.successful, p.now, +p.full, p.etag, p.modified, p.rights, +p.verifyAgain),
+      .bind(
+        appid,
+        lease,
+        p.retryAt,
+        p.apiDueAt,
+        +p.successful,
+        p.now,
+        +p.full,
+        p.etag,
+        p.modified,
+        p.rights,
+        +p.verifyAgain,
+      ),
   );
   const results = await db.batch(statements);
-  return writesIndex === -1 ? 0 : results[writesIndex].meta.changes ?? 0;
+  return writesIndex === -1 ? 0 : (results[writesIndex].meta.changes ?? 0);
 }

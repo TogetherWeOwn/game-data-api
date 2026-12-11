@@ -85,7 +85,12 @@ export interface GridSort {
   isAscending: boolean;
 }
 
-export function gridKey(region: string, categoryId: string, offset: number, sort?: GridSort): string {
+export function gridKey(
+  region: string,
+  categoryId: string,
+  offset: number,
+  sort?: GridSort,
+): string {
   const s = sort ? `:${sort.name}:${sort.isAscending ? "asc" : "desc"}` : "";
   return `psn:grid:${region}:${categoryId}:${offset}${s}`;
 }
@@ -97,7 +102,11 @@ export function gridRequest(
   opts: { size?: number; sort?: GridSort; hashIndex?: number } = {},
 ): FetchRequest {
   const r = psnRegion(region);
-  const size = Math.min(opts.size ?? PSN_GRID_MAX_PAGE, PSN_GRID_MAX_PAGE, PSN_GRID_MAX_OFFSET - offset);
+  const size = Math.min(
+    opts.size ?? PSN_GRID_MAX_PAGE,
+    PSN_GRID_MAX_PAGE,
+    PSN_GRID_MAX_OFFSET - offset,
+  );
   const variables = {
     id: categoryId,
     pageArgs: { size, offset },
@@ -113,7 +122,12 @@ export function gridRequest(
   };
 }
 
-export function gridPlan(region: string, categoryId: string, totalCount?: number, sort?: GridSort): FetchRequest[] {
+export function gridPlan(
+  region: string,
+  categoryId: string,
+  totalCount?: number,
+  sort?: GridSort,
+): FetchRequest[] {
   if (totalCount === undefined) return [gridRequest(region, categoryId, 0, { sort })];
   const end = Math.min(totalCount, PSN_GRID_MAX_OFFSET);
   const out: FetchRequest[] = [];
@@ -137,7 +151,9 @@ export function productRequests(region: string, productIds: string[]): FetchRequ
   }));
 }
 
-export function parseKey(key: string):
+export function parseKey(
+  key: string,
+):
   | { type: "grid"; region: string; categoryId: string; offset: number; sort?: GridSort }
   | { type: "product"; region: string; productId: string } {
   const parts = key.split(":");
@@ -148,6 +164,7 @@ export function parseKey(key: string):
       : undefined;
     return { type: "grid", region: parts[2], categoryId: parts[3], offset: Number(parts[4]), sort };
   }
-  if (parts[1] === "product") return { type: "product", region: parts[2], productId: parts.slice(3).join(":") };
+  if (parts[1] === "product")
+    return { type: "product", region: parts[2], productId: parts.slice(3).join(":") };
   throw new Error(`unknown PSN key: ${key}`);
 }

@@ -17,10 +17,17 @@ if (!cache || !log || !url) {
 }
 
 const db = new DatabaseSync(cache, { readOnly: true });
-const row = db.prepare("SELECT status, html, final_url FROM cache WHERE url = ? ORDER BY fetched_at DESC LIMIT 1").get(url);
+const row = db
+  .prepare(
+    "SELECT status, html, final_url FROM cache WHERE url = ? ORDER BY fetched_at DESC LIMIT 1",
+  )
+  .get(url);
 db.close();
 if (delayMs > 0) await new Promise((done) => setTimeout(done, delayMs));
-appendFileSync(log, `${JSON.stringify({ url, hit: row !== undefined, status: row?.status ?? null })}\n`);
+appendFileSync(
+  log,
+  `${JSON.stringify({ url, hit: row !== undefined, status: row?.status ?? null })}\n`,
+);
 if (row === undefined) {
   console.error("[page-read] final=- :: home: error: not in the replay cache");
   process.exit(1);

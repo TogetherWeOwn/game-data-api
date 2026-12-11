@@ -20,8 +20,10 @@ const MAX_SITEMAP_XML_BYTES = 256 * 1024 * 1024;
 export const MIN_XBOX_PRODUCTS = 10_000;
 export const MIN_SHARE_OF_PREVIOUS = 0.9;
 
-const SITEMAP_FILE = /<loc>(https:\/\/www\.xbox\.com\/sitemap\/pdp-en-US-sitemap-\d{1,3}\.xml\.gz)<\/loc>/g;
-const PRODUCT_LOC = /<loc>https:\/\/www\.xbox\.com\/en-US\/games\/store\/[^<\/]{0,300}\/([0-9a-zA-Z]{12})<\/loc>/g;
+const SITEMAP_FILE =
+  /<loc>(https:\/\/www\.xbox\.com\/sitemap\/pdp-en-US-sitemap-\d{1,3}\.xml\.gz)<\/loc>/g;
+const PRODUCT_LOC =
+  /<loc>https:\/\/www\.xbox\.com\/en-US\/games\/store\/[^<\/]{0,300}\/([0-9a-zA-Z]{12})<\/loc>/g;
 const CARRY = 512;
 
 export function parseSitemapIndex(xml: string): string[] {
@@ -59,7 +61,10 @@ async function fetchOk(fetcher: Fetcher, url: string): Promise<Response> {
   if (response.status !== 200) {
     await response.body?.cancel();
     const blocked =
-      response.status === 403 || response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400);
+      response.status === 403 ||
+      response.status === 429 ||
+      response.status >= 500 ||
+      (response.status >= 300 && response.status < 400);
     throw new FetchFailure(`http_${response.status}`, blocked);
   }
   return response;
@@ -91,7 +96,10 @@ async function readIndex(fetcher: Fetcher): Promise<string[]> {
   if (response.body === null) {
     throw new FetchFailure("empty_body", false);
   }
-  const reader = response.body.pipeThrough(byteCap(MAX_INDEX_BYTES)).pipeThrough(decodeText()).getReader();
+  const reader = response.body
+    .pipeThrough(byteCap(MAX_INDEX_BYTES))
+    .pipeThrough(decodeText())
+    .getReader();
   let text = "";
   for (;;) {
     const { done, value } = await reader.read();
@@ -102,7 +110,10 @@ async function readIndex(fetcher: Fetcher): Promise<string[]> {
   }
 }
 
-export async function scanSitemap(body: ReadableStream<Uint8Array>, scanner: SitemapIdScanner): Promise<void> {
+export async function scanSitemap(
+  body: ReadableStream<Uint8Array>,
+  scanner: SitemapIdScanner,
+): Promise<void> {
   let transportFailed = false;
   let cancelled = false;
   const source = body.getReader();
@@ -129,11 +140,16 @@ export async function scanSitemap(body: ReadableStream<Uint8Array>, scanner: Sit
     await scanStream(watched, scanner);
   } catch (error) {
     if (error instanceof FetchFailure) throw error;
-    throw transportFailed ? new FetchFailure("body_read_error", true) : new FetchFailure("sitemap_unreadable", false);
+    throw transportFailed
+      ? new FetchFailure("body_read_error", true)
+      : new FetchFailure("sitemap_unreadable", false);
   }
 }
 
-async function scanStream(body: ReadableStream<Uint8Array>, scanner: SitemapIdScanner): Promise<void> {
+async function scanStream(
+  body: ReadableStream<Uint8Array>,
+  scanner: SitemapIdScanner,
+): Promise<void> {
   const reader = body
     .pipeThrough(byteCap(MAX_SITEMAP_GZ_BYTES))
     .pipeThrough(gunzip())
@@ -154,14 +170,24 @@ export type XboxSeedOutcome =
   | { result: "skipped"; reason: string }
   | { result: "failed"; signal: string; products: number };
 
-export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now: () => number): Promise<XboxSeedOutcome> {
+export async function seedXboxFromSitemaps(
+  env: WorkerEnv,
+  fetcher: Fetcher,
+  now: () => number,
+): Promise<XboxSeedOutcome> {
   if (isBackingOff(await getStoreHealth(env.DB, "xbox"), now())) {
     return { result: "skipped", reason: "store_backing_off" };
   }
   const scanner = new SitemapIdScanner();
   let files: string[] = [];
   const fail = (signal: string): XboxSeedOutcome => {
-    console.warn({ event: "price_seed_failed", store: "xbox", signal, found: scanner.ids.size, files: files.length });
+    console.warn({
+      event: "price_seed_failed",
+      store: "xbox",
+      signal,
+      found: scanner.ids.size,
+      files: files.length,
+    });
     return { result: "failed", signal, products: scanner.ids.size };
   };
   const shards: ProductManifest["sources"] = [];
@@ -194,10 +220,15 @@ export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now
   }
 
   const previous = await env.DATA.get(manifestKey("xbox"));
-  const previousManifest = previous === null ? null : await previous.json<Partial<ProductManifest>>();
-  const previousCount = Array.isArray(previousManifest?.productIds) ? previousManifest.productIds.length : 0;
+  const previousManifest =
+    previous === null ? null : await previous.json<Partial<ProductManifest>>();
+  const previousCount = Array.isArray(previousManifest?.productIds)
+    ? previousManifest.productIds.length
+    : 0;
   const previousShards = Array.isArray(previousManifest?.sources)
-    ? previousManifest.sources.map((source) => source.listing).filter((listing) => listing.startsWith(SITEMAP_SHARD_PREFIX))
+    ? previousManifest.sources
+        .map((source) => source.listing)
+        .filter((listing) => listing.startsWith(SITEMAP_SHARD_PREFIX))
     : [];
   if (previousShards.some((shard) => !files.includes(shard))) {
     return fail("shard_missing");
@@ -210,7 +241,9 @@ export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now
     store: "xbox",
     generatedAt,
     firstGeneratedAt:
-      typeof previousManifest?.firstGeneratedAt === "number" ? previousManifest.firstGeneratedAt : generatedAt,
+      typeof previousManifest?.firstGeneratedAt === "number"
+        ? previousManifest.firstGeneratedAt
+        : generatedAt,
     productIds: [...scanner.ids].sort(),
     sources: shards,
   };
@@ -218,7 +251,14 @@ export async function seedXboxFromSitemaps(env: WorkerEnv, fetcher: Fetcher, now
   await env.DATA.put(`manifests/xbox/${utcDay(generatedAt)}.json`, body, {
     httpMetadata: { contentType: "application/json" },
   });
-  await env.DATA.put(manifestKey("xbox"), body, { httpMetadata: { contentType: "application/json" } });
-  console.log({ event: "price_seed_done", store: "xbox", products: manifest.productIds.length, files: files.length });
+  await env.DATA.put(manifestKey("xbox"), body, {
+    httpMetadata: { contentType: "application/json" },
+  });
+  console.log({
+    event: "price_seed_done",
+    store: "xbox",
+    products: manifest.productIds.length,
+    files: files.length,
+  });
   return { result: "done", products: manifest.productIds.length, files: files.length };
 }

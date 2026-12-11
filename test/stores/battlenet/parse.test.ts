@@ -58,14 +58,22 @@ describe("Battle.net parse", () => {
     const res = parseBattlenet(homeRequest("US"), homeUs);
     expect(res.offers).toEqual([]);
     expect(res.next).toHaveLength(25);
-    expect(res.next.map((r) => r.url)).toContain("https://us.shop.battle.net/en-us/family/diablo-iv");
+    expect(res.next.map((r) => r.url)).toContain(
+      "https://us.shop.battle.net/en-us/family/diablo-iv",
+    );
     expect(res.next.every((r) => !r.url.includes("/product/"))).toBe(true);
   });
 
   it("parses single-product family cards into USD offers with editions", () => {
     const res = parseBattlenet(familyRequest("US", "diablo-iv"), d4us);
     const byId = Object.fromEntries(res.offers.map((o) => [o.storeProductId, o]));
-    expect(Object.keys(byId).sort()).toEqual(["1831178", "1971190", "1971232", "1971233", "2027418"]);
+    expect(Object.keys(byId).sort()).toEqual([
+      "1831178",
+      "1971190",
+      "1971232",
+      "1971233",
+      "2027418",
+    ]);
     expect(byId["1971190"]).toEqual({
       store: "battlenet",
       storeProductId: "1971190",
@@ -85,7 +93,9 @@ describe("Battle.net parse", () => {
     });
     expect(byId["1831178"].kind).toBe("game");
     expect(byId["2027418"].kind).toBe("bundle");
-    expect(res.next.map((r) => r.url)).toEqual(["https://us.shop.battle.net/en-us/product/diablo-iv-platinum"]);
+    expect(res.next.map((r) => r.url)).toEqual([
+      "https://us.shop.battle.net/en-us/product/diablo-iv-platinum",
+    ]);
     expect(res.parsed).toBe(res.seen);
   });
 
@@ -118,7 +128,9 @@ describe("Battle.net parse", () => {
     const req = productRequest("US", "diablo-iv", "diablo-iv-lord-of-hatred");
     const res = parseBattlenet(req, lohUs);
     expect(res.offers).toHaveLength(3);
-    expect(res.offers.every((o) => !o.title.includes("DNT") && !o.edition?.includes("DNT"))).toBe(true);
+    expect(res.offers.every((o) => !o.title.includes("DNT") && !o.edition?.includes("DNT"))).toBe(
+      true,
+    );
   });
 
   it("skips in-game-coin prices and queues the real-money coin card", () => {
@@ -130,7 +142,9 @@ describe("Battle.net parse", () => {
 
   it("queues the WoW subscription (multi-term) and keeps single products", () => {
     const res = parseBattlenet(familyRequest("US", "world-of-warcraft"), wowUs);
-    expect(res.next.map((r) => decodeKey(r.key))).toMatchObject([{ page: "product", family: "world-of-warcraft" }]);
+    expect(res.next.map((r) => decodeKey(r.key))).toMatchObject([
+      { page: "product", family: "world-of-warcraft" },
+    ]);
     expect(res.offers).toHaveLength(1);
   });
 });
@@ -140,12 +154,26 @@ describe("Battle.net prices", () => {
   // raw = sale price, fullAmount = undiscounted display, discountAmount = sale display.
   it("derives the base price from fullAmount on a sale", () => {
     expect(
-      priceFields({ currency: "USD", fullAmount: "$$69.99", discountAmount: "$$34.99", raw: 34.99, discountPercentage: 50 }),
-    ).toEqual({ currency: "USD", priceMinor: 3499, basePriceMinor: 6999, discountPercent: 50, isFree: false });
+      priceFields({
+        currency: "USD",
+        fullAmount: "$$69.99",
+        discountAmount: "$$34.99",
+        raw: 34.99,
+        discountPercentage: 50,
+      }),
+    ).toEqual({
+      currency: "USD",
+      priceMinor: 3499,
+      basePriceMinor: 6999,
+      discountPercent: 50,
+      isFree: false,
+    });
   });
 
   it("falls back to the percentage when no display base is usable", () => {
-    expect(priceFields({ currency: "EUR", fullAmount: null, raw: 30, discountPercentage: 25 })).toMatchObject({
+    expect(
+      priceFields({ currency: "EUR", fullAmount: null, raw: 30, discountPercentage: 25 }),
+    ).toMatchObject({
       basePriceMinor: 4000,
       discountPercent: 25,
     });
@@ -161,28 +189,50 @@ describe("Battle.net prices", () => {
     expect(priceFields({ currency: "USD", raw: -5 })).toBe("invalid");
     expect(priceFields({ currency: "KRW", raw: 99900.05 })).toBe("invalid");
     expect(priceFields({ currency: "USD", raw: 1e12 })).toBe("invalid");
-    expect(priceFields({ currency: "USD", fullAmount: "$69.99", raw: 34.99, discountPercentage: 10 })).toBe("invalid");
+    expect(
+      priceFields({ currency: "USD", fullAmount: "$69.99", raw: 34.99, discountPercentage: 10 }),
+    ).toBe("invalid");
   });
 
   it("rejects a non-string fullAmount", () => {
-    expect(priceFields({ currency: "USD", fullAmount: 69.99, raw: 34.99, discountPercentage: 50 })).toBe("invalid");
+    expect(
+      priceFields({ currency: "USD", fullAmount: 69.99, raw: 34.99, discountPercentage: 50 }),
+    ).toBe("invalid");
   });
 
   it("derives the base from rawDiscountAmount when the display base is unusable", () => {
     expect(
-      priceFields({ currency: "USD", fullAmount: "n/a", raw: 30, rawDiscountAmount: 10, discountPercentage: 25 }),
-    ).toEqual({ currency: "USD", priceMinor: 3000, basePriceMinor: 4000, discountPercent: 25, isFree: false });
+      priceFields({
+        currency: "USD",
+        fullAmount: "n/a",
+        raw: 30,
+        rawDiscountAmount: 10,
+        discountPercentage: 25,
+      }),
+    ).toEqual({
+      currency: "USD",
+      priceMinor: 3000,
+      basePriceMinor: 4000,
+      discountPercent: 25,
+      isFree: false,
+    });
   });
 
   it("keeps a 100% promotion priced, not free", () => {
-    expect(priceFields({ currency: "USD", fullAmount: "$39.99", raw: 0, discountPercentage: 100 })).toEqual({
+    expect(
+      priceFields({ currency: "USD", fullAmount: "$39.99", raw: 0, discountPercentage: 100 }),
+    ).toEqual({
       currency: "USD",
       priceMinor: 0,
       basePriceMinor: 3999,
       discountPercent: 100,
       isFree: false,
     });
-    expect(priceFields({ currency: "USD", raw: 0 })).toMatchObject({ priceMinor: 0, basePriceMinor: 0, isFree: true });
+    expect(priceFields({ currency: "USD", raw: 0 })).toMatchObject({
+      priceMinor: 0,
+      basePriceMinor: 0,
+      isFree: true,
+    });
   });
 
   it("classifies kinds", () => {
@@ -196,10 +246,18 @@ describe("Battle.net prices", () => {
 describe("Battle.net block classification", () => {
   it("flags blocks and login redirects", () => {
     expect(classifyBattlenet({ status: 429, body: "" })).toBe("blocked");
-    expect(classifyBattlenet({ status: 403, body: "<title>Access Denied</title>" })).toBe("blocked");
-    expect(classifyBattlenet({ status: 200, body: "<html>Just a moment...</html>" })).toBe("blocked");
+    expect(classifyBattlenet({ status: 403, body: "<title>Access Denied</title>" })).toBe(
+      "blocked",
+    );
+    expect(classifyBattlenet({ status: 200, body: "<html>Just a moment...</html>" })).toBe(
+      "blocked",
+    );
     expect(
-      classifyBattlenet({ status: 307, body: "", location: "https://oauth.battle.net/authorize?response_type=code" }),
+      classifyBattlenet({
+        status: 307,
+        body: "",
+        location: "https://oauth.battle.net/authorize?response_type=code",
+      }),
     ).toBe("blocked");
   });
 

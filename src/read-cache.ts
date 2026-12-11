@@ -62,10 +62,13 @@ export async function cachedRead(
   now: number,
   produce: () => Promise<CacheableRead | Response>,
 ): Promise<Response> {
-  const key = c.principal && JSON.stringify([c.url.origin, c.env.BUILD_COMMIT, c.principal.plan, ...parts]);
+  const key =
+    c.principal && JSON.stringify([c.url.origin, c.env.BUILD_COMMIT, c.principal.plan, ...parts]);
   if (!key || key.length > MAX_KEY_LENGTH) {
     const result = await produce();
-    return result instanceof Response ? result : clientResponse(JSON.stringify(result.body), "miss");
+    return result instanceof Response
+      ? result
+      : clientResponse(JSON.stringify(result.body), "miss");
   }
   let localCache = byDatabase.get(c.env.DB);
   if (!localCache) {
@@ -98,13 +101,20 @@ export async function cachedRead(
   if (seconds > 0 && body.length <= MAX_BODY_LENGTH) {
     remember(localCache, key, { body, until });
     if (edge) {
-      c.ctx.waitUntil(edge.cache.put(edge.request, new Response(body, {
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": `public, max-age=${seconds}`,
-          [EXPIRY_HEADER]: String(until),
-        },
-      })).catch(() => undefined));
+      c.ctx.waitUntil(
+        edge.cache
+          .put(
+            edge.request,
+            new Response(body, {
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": `public, max-age=${seconds}`,
+                [EXPIRY_HEADER]: String(until),
+              },
+            }),
+          )
+          .catch(() => undefined),
+      );
     }
   }
   return clientResponse(body, "miss");

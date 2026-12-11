@@ -22,7 +22,11 @@ describe("computeLows", () => {
 
   it("counts the price already in effect when the window opens as the low", () => {
     const history = [priced(120, 300), priced(30, 900)];
-    expect(computeLows(history, "USD", now)!.months3).toEqual({ finalMinor: 300, at: now - 120 * DAY_MS, exact: true });
+    expect(computeLows(history, "USD", now)!.months3).toEqual({
+      finalMinor: 300,
+      at: now - 120 * DAY_MS,
+      exact: true,
+    });
   });
 
   it("excludes the price that a change replaced exactly at the window start", () => {
@@ -35,24 +39,44 @@ describe("computeLows", () => {
 
   it("traces a low's period back past the window start through same-price changes", () => {
     const history = [priced(400, 1000), priced(200, 300), priced(95, 300), priced(30, 900)];
-    expect(computeLows(history, "USD", now)!.months3).toEqual({ finalMinor: 300, at: now - 200 * DAY_MS, exact: true });
+    expect(computeLows(history, "USD", now)!.months3).toEqual({
+      finalMinor: 300,
+      at: now - 200 * DAY_MS,
+      exact: true,
+    });
   });
 
   it("marks a low whose period runs past the start of a truncated history as not exact", () => {
     const slice = [priced(200, 300), priced(95, 300), priced(30, 900)];
-    expect(computeLows(slice, "USD", now, false)!.months3).toEqual({ finalMinor: 300, at: now - 200 * DAY_MS, exact: false });
+    expect(computeLows(slice, "USD", now, false)!.months3).toEqual({
+      finalMinor: 300,
+      at: now - 200 * DAY_MS,
+      exact: false,
+    });
     const later = [priced(200, 300), priced(100, 900), priced(40, 300)];
-    expect(computeLows(later, "USD", now, false)!.months3).toEqual({ finalMinor: 300, at: now - 40 * DAY_MS, exact: true });
+    expect(computeLows(later, "USD", now, false)!.months3).toEqual({
+      finalMinor: 300,
+      at: now - 40 * DAY_MS,
+      exact: true,
+    });
   });
 
   it("reports the latest period at the low", () => {
     const history = [priced(50, 700), priced(40, 1000), priced(30, 700)];
-    expect(computeLows(history, "USD", now)!.months3).toEqual({ finalMinor: 700, at: now - 30 * DAY_MS, exact: true });
+    expect(computeLows(history, "USD", now)!.months3).toEqual({
+      finalMinor: 700,
+      at: now - 30 * DAY_MS,
+      exact: true,
+    });
   });
 
   it("does not restart a low's period on a discount-only change at the same final price", () => {
     const history = [priced(60, 500), priced(40, 500), priced(20, 900)];
-    expect(computeLows(history, "USD", now)!.months3).toEqual({ finalMinor: 500, at: now - 60 * DAY_MS, exact: true });
+    expect(computeLows(history, "USD", now)!.months3).toEqual({
+      finalMinor: 500,
+      at: now - 60 * DAY_MS,
+      exact: true,
+    });
   });
 
   it("ignores unpriced periods and other currencies", () => {
@@ -61,7 +85,11 @@ describe("computeLows", () => {
       { observed_at: now - 15 * DAY_MS, status: "unavailable", currency: null, final_minor: null },
       priced(5, 1500),
     ];
-    expect(computeLows(history, "USD", now)!.allTime).toEqual({ finalMinor: 1500, at: now - 5 * DAY_MS, exact: true });
+    expect(computeLows(history, "USD", now)!.allTime).toEqual({
+      finalMinor: 1500,
+      at: now - 5 * DAY_MS,
+      exact: true,
+    });
   });
 
   it("returns null without history", () => {

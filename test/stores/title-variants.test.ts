@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { titleVariants } from "../../src/stores/title-variants";
 
-const names = (title: string, edition?: string) => titleVariants(title, edition).map((variant) => `${variant.method}:${variant.name}`);
+const names = (title: string, edition?: string) =>
+  titleVariants(title, edition).map((variant) => `${variant.method}:${variant.name}`);
 
 describe("store title variants", () => {
   it("drops marks and store or platform tags before anything else", () => {
-    expect(names("Command & Conquer™ Red Alert™ 3")).toEqual(["cleaned:command & conquer red alert 3"]);
+    expect(names("Command & Conquer™ Red Alert™ 3")).toEqual([
+      "cleaned:command & conquer red alert 3",
+    ]);
     expect(names("Steelrising (GOG)")).toEqual(["cleaned:steelrising"]);
     expect(names("Chivalry 2 [Steam]")).toEqual(["cleaned:chivalry 2"]);
     expect(names("Bladesong - Early Access")).toEqual(["cleaned:bladesong"]);
@@ -21,7 +24,9 @@ describe("store title variants", () => {
     ]);
     expect(names("FOR HONOR Year 8 Gold Edition")).toEqual(["edition_base:for honor"]);
     expect(names("Borderlands 3 Super Deluxe Edition")).toEqual(["edition_base:borderlands 3"]);
-    expect(names("Ash Of Gods: Redemption Deluxe")).toContain("edition_base:ash of gods: redemption");
+    expect(names("Ash Of Gods: Redemption Deluxe")).toContain(
+      "edition_base:ash of gods: redemption",
+    );
   });
 
   it("strips the store's own edition name, whatever its words", () => {
@@ -29,12 +34,15 @@ describe("store title variants", () => {
       "cleaned:wintermoor tactics club - wintermost edition",
       "edition_base:wintermoor tactics club",
     ]);
-    expect(names("Wintermoor Tactics Club: Wintermost Edition")).toEqual(["cleaned:wintermoor tactics club - wintermost edition"]);
+    expect(names("Wintermoor Tactics Club: Wintermost Edition")).toEqual([
+      "cleaned:wintermoor tactics club - wintermost edition",
+    ]);
     expect(names("Orbital Bullet", "Standard Edition")).toEqual([]);
   });
 
   it("never strips add-on words or the editions IGDB lists as games of their own", () => {
-    const bases = (title: string) => names(title).filter((name) => name.startsWith("edition_base:"));
+    const bases = (title: string) =>
+      names(title).filter((name) => name.startsWith("edition_base:"));
     expect(bases("Anno 1800 - Season 3 Pass")).toEqual([]);
     expect(bases("Flatout Complete Pack")).toEqual([]);
     expect(bases("Divinity: Original Sin Enhanced Edition")).toEqual([]);
@@ -49,15 +57,28 @@ describe("store title variants", () => {
       "cleaned:the elder scrolls v: skyrim: special edition",
       "cleaned:the elder scrolls v - skyrim - special edition",
     ]);
-    expect(names("Halo: The Master Chief Collection - Anniversary Edition").filter((name) => name.startsWith("edition_base:"))).toEqual([]);
+    expect(
+      names("Halo: The Master Chief Collection - Anniversary Edition").filter((name) =>
+        name.startsWith("edition_base:"),
+      ),
+    ).toEqual([]);
   });
 
   it("never strips a store edition string that may carry a subtitle", () => {
-    const bases = (title: string, edition: string) => names(title, edition).filter((name) => name.startsWith("edition_base:"));
-    expect(bases("World of Warcraft: Midnight Heroic Edition", "Midnight Heroic Edition")).toEqual([]);
-    expect(bases("World of Warcraft: Dragonflight Epic Edition", "Dragonflight Epic Edition")).toEqual([]);
-    expect(bases("Final Fantasy VII Remake Intergrade Deluxe Edition", "Remake Intergrade Deluxe Edition"))
-      .toEqual(["edition_base:final fantasy vii remake intergrade"]);
+    const bases = (title: string, edition: string) =>
+      names(title, edition).filter((name) => name.startsWith("edition_base:"));
+    expect(bases("World of Warcraft: Midnight Heroic Edition", "Midnight Heroic Edition")).toEqual(
+      [],
+    );
+    expect(
+      bases("World of Warcraft: Dragonflight Epic Edition", "Dragonflight Epic Edition"),
+    ).toEqual([]);
+    expect(
+      bases(
+        "Final Fantasy VII Remake Intergrade Deluxe Edition",
+        "Remake Intergrade Deluxe Edition",
+      ),
+    ).toEqual(["edition_base:final fantasy vii remake intergrade"]);
   });
 
   it("strips a bare platform word only after a separator", () => {
@@ -68,6 +89,9 @@ describe("store title variants", () => {
   });
 
   it("tries both apostrophe forms", () => {
-    expect(names("Assassin’s Creed® Unity")).toEqual(["cleaned:assassin’s creed unity", "cleaned:assassin's creed unity"]);
+    expect(names("Assassin’s Creed® Unity")).toEqual([
+      "cleaned:assassin’s creed unity",
+      "cleaned:assassin's creed unity",
+    ]);
   });
 });

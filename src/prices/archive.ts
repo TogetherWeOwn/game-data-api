@@ -24,9 +24,15 @@ export function archiveMarkerKey(store: string, day: string): string {
   return `${COMPLETED_PREFIX}${day}/${store}.json`;
 }
 
-export async function listArchiveMarkers(bucket: R2Bucket, oldestDay: string): Promise<Set<string>> {
+export async function listArchiveMarkers(
+  bucket: R2Bucket,
+  oldestDay: string,
+): Promise<Set<string>> {
   const keys = new Set<string>();
-  let page = await bucket.list({ prefix: COMPLETED_PREFIX, startAfter: `${COMPLETED_PREFIX}${oldestDay}/` });
+  let page = await bucket.list({
+    prefix: COMPLETED_PREFIX,
+    startAfter: `${COMPLETED_PREFIX}${oldestDay}/`,
+  });
   for (;;) {
     for (const { key } of page.objects) keys.add(key);
     if (!page.truncated) return keys;
@@ -55,7 +61,11 @@ function rememberConfirmation(bucket: R2Bucket, key: string): void {
   if (keys.size > MAX_CONFIRMED_KEYS) keys.delete(keys.keys().next().value!);
 }
 
-export async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<string | null> {
+export async function promoteArchiveMarker(
+  bucket: R2Bucket,
+  store: string,
+  day: string,
+): Promise<string | null> {
   const marker = await bucket.get(legacyArchiveMarkerKey(store, day));
   if (marker === null) return null;
   const body = await marker.text();
@@ -64,12 +74,15 @@ export async function promoteArchiveMarker(bucket: R2Bucket, store: string, day:
 }
 
 export async function checkArchiveMarker(
-  bucket: R2Bucket, store: string, day: string, markers: ReadonlySet<string> | null,
+  bucket: R2Bucket,
+  store: string,
+  day: string,
+  markers: ReadonlySet<string> | null,
 ): Promise<"indexed" | "legacy" | "missing"> {
   const key = archiveMarkerKey(store, day);
   if (markers?.has(key)) return "indexed";
   if (await bucket.head(legacyArchiveMarkerKey(store, day))) return "legacy";
-  return markers === null && await bucket.head(key) ? "indexed" : "missing";
+  return markers === null && (await bucket.head(key)) ? "indexed" : "missing";
 }
 
 interface DailyConfirmation {
@@ -98,7 +111,7 @@ export async function archiveConfirmation(
   const key = `${archivePrefix(store, day)}confirmations/${region}/${scope}.json`;
   const cacheable = !skipHead && store !== "psn";
   if (cacheable && (confirmedKeys.get(bucket)?.get(key) ?? 0) > Date.now()) return;
-  if (!skipHead && await bucket.head(key)) {
+  if (!skipHead && (await bucket.head(key))) {
     if (cacheable) rememberConfirmation(bucket, key);
     return;
   }
@@ -109,10 +122,15 @@ export async function archiveConfirmation(
   });
   // A null conditional PUT means another writer already published this key.
   if (cacheable) rememberConfirmation(bucket, key);
-  if (result !== null) console.log({ event: "price_heartbeat", store, region, products: productIds.length });
+  if (result !== null)
+    console.log({ event: "price_heartbeat", store, region, products: productIds.length });
 }
 
-export async function archiveDay(env: WorkerEnv, store: string, day: string): Promise<ArchiveTotals> {
+export async function archiveDay(
+  env: WorkerEnv,
+  store: string,
+  day: string,
+): Promise<ArchiveTotals> {
   const start = Date.parse(`${day}T00:00:00Z`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(start) || utcDay(start) !== day) {
     throw new Error(`Invalid archive day ${day}`);
@@ -128,13 +146,12 @@ export async function archiveDay(env: WorkerEnv, store: string, day: string): Pr
   let parts = 0;
   let rows = 0;
   for (;;) {
-    const page = await env.DB
-      .prepare(
-        `SELECT * FROM game_price_snapshot
+    const page = await env.DB.prepare(
+      `SELECT * FROM game_price_snapshot
          WHERE store = ?1 AND observed_at >= ?2 AND observed_at < ?3
            AND (product_id, region, observed_at) > (?4, ?5, ?6)
          ORDER BY product_id, region, observed_at LIMIT ?7`,
-      )
+    )
       .bind(store, start, start + DAY_MS, ...cursor, PAGE)
       .all<SnapshotRow>();
     if (page.results.length > 0) {

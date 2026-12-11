@@ -2,11 +2,25 @@ import { env } from "cloudflare:workers";
 import { admin, call, createAccount, migrate } from "./helpers";
 import worker from "../src/index";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { bucketCheckKey, bucketOf, BUCKETS, DAY_MS, HOUR_MS, sha256Hex } from "../src/prices/engine";
+import {
+  bucketCheckKey,
+  bucketOf,
+  BUCKETS,
+  DAY_MS,
+  HOUR_MS,
+  sha256Hex,
+} from "../src/prices/engine";
 import { STEAM_DAILY_HOURS } from "../src/prices/heat";
 import { BLOCK_BACKOFF_MS } from "../src/prices/health";
 import { priceHandlers } from "../src/prices/read";
-import { applyOffers, collectRefreshDays, KeyedSteamWebApiRead, MAX_BATCH_READ_BYTES, refreshBucket, type Fetcher } from "../src/prices/refresh";
+import {
+  applyOffers,
+  collectRefreshDays,
+  KeyedSteamWebApiRead,
+  MAX_BATCH_READ_BYTES,
+  refreshBucket,
+  type Fetcher,
+} from "../src/prices/refresh";
 import type { PricedOffer } from "../src/prices/types";
 import { dueBucketMessages, runScheduler } from "../src/prices/scheduler";
 import { steamAdapter } from "../src/prices/steam";
@@ -14,7 +28,12 @@ import type { PriceRefreshMessage, PriceSeedMessage } from "../src/prices/types"
 import { handleQueue } from "../src/queue";
 import { archiveDay } from "../src/prices/archive";
 import { getStoreHealth, recordBlock, recordRecovery } from "../src/prices/health";
-import { resumeStalledSeed, SEED_PAGES_PER_STEP, SEED_STALL_MS, seedSteamTopList } from "../src/prices/seed";
+import {
+  resumeStalledSeed,
+  SEED_PAGES_PER_STEP,
+  SEED_STALL_MS,
+  seedSteamTopList,
+} from "../src/prices/seed";
 import us from "./fixtures/steam-appdetails-us.json";
 
 const ids = ["730", "1091500", "1675200", "620", "99999999"];
@@ -40,26 +59,60 @@ function fetcherFor(body: unknown, calls: string[] = []): Fetcher {
 }
 
 async function count(sql: string, ...bindings: unknown[]): Promise<number> {
-  return (await env.DB.prepare(sql).bind(...bindings).first<number>("n")) ?? 0;
+  return (
+    (await env.DB.prepare(sql)
+      .bind(...bindings)
+      .first<number>("n")) ?? 0
+  );
 }
 
 describe("refreshBucket", () => {
   it("writes once, then writes nothing for an identical or replayed read", async () => {
     const calls: string[] = [];
-    const first = await refreshBucket(env, steamAdapter, message(ids), fetcherFor(us, calls), () => t0);
-    expect(first).toMatchObject({ result: "written", storeCalls: 1, productsChecked: 5, changes: 5, rejected: 0 });
+    const first = await refreshBucket(
+      env,
+      steamAdapter,
+      message(ids),
+      fetcherFor(us, calls),
+      () => t0,
+    );
+    expect(first).toMatchObject({
+      result: "written",
+      storeCalls: 1,
+      productsChecked: 5,
+      changes: 5,
+      rejected: 0,
+    });
     expect(calls).toHaveLength(1);
-    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE region = 'us'")).toBe(5);
+    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE region = 'us'")).toBe(
+      5,
+    );
 
-    const replay = await refreshBucket(env, steamAdapter, message(ids), fetcherFor(us), () => t0 + HOUR_MS);
+    const replay = await refreshBucket(
+      env,
+      steamAdapter,
+      message(ids),
+      fetcherFor(us),
+      () => t0 + HOUR_MS,
+    );
     expect(replay).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
 
     const reformatted = JSON.stringify(us, null, 1);
-    const again = await refreshBucket(env, steamAdapter, message(ids), fetcherFor(reformatted), () => t0 + 2 * HOUR_MS);
+    const again = await refreshBucket(
+      env,
+      steamAdapter,
+      message(ids),
+      fetcherFor(reformatted),
+      () => t0 + 2 * HOUR_MS,
+    );
     expect(again).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
-    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE region = 'us'")).toBe(5);
+    expect(await count("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE region = 'us'")).toBe(
+      5,
+    );
 
-    const check = await env.DB.prepare("SELECT * FROM price_check WHERE region = 'us' AND check_key = ?")
+    const check = await env.DB.prepare(
+      "SELECT * FROM price_check WHERE region = 'us' AND check_key = ?",
+    )
       .bind(bucketCheckKey(900))
       .first<{ last_success_at: number }>();
     expect(check?.last_success_at).toBe(t0 + 2 * HOUR_MS);
@@ -76,12 +129,20 @@ describe("refreshBucket", () => {
       final_formatted: "$4.99",
     };
     const at = t0 + 3 * HOUR_MS;
-    const outcome = await refreshBucket(env, steamAdapter, message(ids), fetcherFor(changed), () => at);
+    const outcome = await refreshBucket(
+      env,
+      steamAdapter,
+      message(ids),
+      fetcherFor(changed),
+      () => at,
+    );
     expect(outcome).toMatchObject({ result: "written", changes: 1 });
     // D1 counts the snapshot/current rows, deal, region-count and history indexes, and history trigger writes.
     expect(outcome.priceRowsWritten).toBe(11);
 
-    const current = await env.DB.prepare("SELECT * FROM price_current WHERE product_id = '620' AND region = 'us'").first();
+    const current = await env.DB.prepare(
+      "SELECT * FROM price_current WHERE product_id = '620' AND region = 'us'",
+    ).first();
     expect(current).toMatchObject({
       status: "priced",
       currency: "USD",
@@ -104,7 +165,13 @@ describe("refreshBucket", () => {
     const big = "{" + " ".repeat(1.9 * 1024 * 1024);
     const oneByOne = { ...steamAdapter, maxBatch: 1 };
     await expect(
-      refreshBucket(env, oneByOne, message(ids, "us", 950), fetcherFor(big, calls), () => t0 + 20 * HOUR_MS),
+      refreshBucket(
+        env,
+        oneByOne,
+        message(ids, "us", 950),
+        fetcherFor(big, calls),
+        () => t0 + 20 * HOUR_MS,
+      ),
     ).rejects.toThrow("body_too_large");
     expect(calls).toHaveLength(5);
   });
@@ -113,31 +180,48 @@ describe("refreshBucket", () => {
     const calls: string[] = [];
     const over = "{" + " ".repeat(MAX_BATCH_READ_BYTES);
     await expect(
-      refreshBucket(env, steamAdapter, message(ids, "us", 951), fetcherFor(over, calls), () => t0 + 21 * HOUR_MS),
+      refreshBucket(
+        env,
+        steamAdapter,
+        message(ids, "us", 951),
+        fetcherFor(over, calls),
+        () => t0 + 21 * HOUR_MS,
+      ),
     ).rejects.toThrow("body_too_large");
     expect(calls).toHaveLength(1);
   });
 
   it("ignores a read older than the stored change", async () => {
-    const outcome = await refreshBucket(env, steamAdapter, message(ids, "us", 901), fetcherFor(us), () => t0 + HOUR_MS);
+    const outcome = await refreshBucket(
+      env,
+      steamAdapter,
+      message(ids, "us", 901),
+      fetcherFor(us),
+      () => t0 + HOUR_MS,
+    );
     expect(outcome.changes).toBe(0);
     expect(
-      await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = '620' AND region = 'us'").first(
-        "final_minor",
-      ),
+      await env.DB.prepare(
+        "SELECT final_minor FROM price_current WHERE product_id = '620' AND region = 'us'",
+      ).first("final_minor"),
     ).toBe(499);
   });
 
   it("backs off 15 min, then 1 h, then 6 h on repeated blocks and resets after a clean read", async () => {
     const blocked: Fetcher = async () => new Response("Access Denied", { status: 403 });
     const at = t0 + 10 * HOUR_MS;
-    expect((await refreshBucket(env, steamAdapter, message(ids, "gb", 1), blocked, () => at)).result).toBe("blocked");
-    let health = await env.DB.prepare("SELECT * FROM store_health WHERE store = 'steam'").first<{ blocked_until: number }>();
+    expect(
+      (await refreshBucket(env, steamAdapter, message(ids, "gb", 1), blocked, () => at)).result,
+    ).toBe("blocked");
+    let health = await env.DB.prepare("SELECT * FROM store_health WHERE store = 'steam'").first<{
+      blocked_until: number;
+    }>();
     expect(health?.blocked_until).toBe(at + BLOCK_BACKOFF_MS[0]);
 
-    expect((await refreshBucket(env, steamAdapter, message(ids, "gb", 1), blocked, () => at + 60_000)).result).toBe(
-      "skipped_backoff",
-    );
+    expect(
+      (await refreshBucket(env, steamAdapter, message(ids, "gb", 1), blocked, () => at + 60_000))
+        .result,
+    ).toBe("skipped_backoff");
     const second = at + BLOCK_BACKOFF_MS[0] + 1;
     await refreshBucket(env, steamAdapter, message(ids, "gb", 1), blocked, () => second);
     health = await env.DB.prepare("SELECT * FROM store_health WHERE store = 'steam'").first();
@@ -147,13 +231,17 @@ describe("refreshBucket", () => {
     const third = second + BLOCK_BACKOFF_MS[1] + 1;
     await refreshBucket(env, steamAdapter, message(ids, "gb", 1), challenge, () => third);
     health = await env.DB.prepare("SELECT * FROM store_health WHERE store = 'steam'").first();
-    expect(health).toMatchObject({ blocked_until: third + BLOCK_BACKOFF_MS[2], last_signal: "non_json_body" });
+    expect(health).toMatchObject({
+      blocked_until: third + BLOCK_BACKOFF_MS[2],
+      last_signal: "non_json_body",
+    });
 
     const gb = JSON.stringify(us).replaceAll("USD", "GBP").replaceAll("$", "£");
     const clean = third + BLOCK_BACKOFF_MS[2] + 1;
-    expect((await refreshBucket(env, steamAdapter, message(ids, "gb", 1), fetcherFor(gb), () => clean)).result).toBe(
-      "written",
-    );
+    expect(
+      (await refreshBucket(env, steamAdapter, message(ids, "gb", 1), fetcherFor(gb), () => clean))
+        .result,
+    ).toBe("written");
     health = await env.DB.prepare("SELECT * FROM store_health WHERE store = 'steam'").first();
     expect(health).toMatchObject({ state: "ok", consecutive_blocks: 0, blocked_until: null });
   });
@@ -161,7 +249,13 @@ describe("refreshBucket", () => {
   it("treats a mostly unparseable batch as a block and writes no prices", async () => {
     await env.DB.prepare("DELETE FROM store_health").run();
     const broken = Object.fromEntries(ids.map((id) => [id, { success: "maybe" }]));
-    const outcome = await refreshBucket(env, steamAdapter, message(ids, "ca", 2), fetcherFor(broken), () => t0);
+    const outcome = await refreshBucket(
+      env,
+      steamAdapter,
+      message(ids, "ca", 2),
+      fetcherFor(broken),
+      () => t0,
+    );
     expect(outcome).toMatchObject({ result: "blocked", rejected: 5 });
     expect(await count("SELECT COUNT(*) AS n FROM price_current WHERE region = 'ca'")).toBe(0);
     await env.DB.prepare("DELETE FROM store_health").run();
@@ -184,12 +278,32 @@ describe("refreshBucket", () => {
         },
       },
     });
-    await refreshBucket(env, steamAdapter, message(jpIds, "jp", 950), fetcherFor(yen(200000)), () => t0);
-    await refreshBucket(env, steamAdapter, message(jpIds, "jp", 950), fetcherFor(JSON.stringify(yen(200000), null, 1)), () => t0 + 2 * HOUR_MS);
-    const late = await refreshBucket(env, steamAdapter, message(jpIds, "jp", 950), fetcherFor(yen(100000)), () => t0 + HOUR_MS);
+    await refreshBucket(
+      env,
+      steamAdapter,
+      message(jpIds, "jp", 950),
+      fetcherFor(yen(200000)),
+      () => t0,
+    );
+    await refreshBucket(
+      env,
+      steamAdapter,
+      message(jpIds, "jp", 950),
+      fetcherFor(JSON.stringify(yen(200000), null, 1)),
+      () => t0 + 2 * HOUR_MS,
+    );
+    const late = await refreshBucket(
+      env,
+      steamAdapter,
+      message(jpIds, "jp", 950),
+      fetcherFor(yen(100000)),
+      () => t0 + HOUR_MS,
+    );
     expect(late.changes).toBe(0);
     expect(
-      await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = '8000001'").first("final_minor"),
+      await env.DB.prepare(
+        "SELECT final_minor FROM price_current WHERE product_id = '8000001'",
+      ).first("final_minor"),
     ).toBe(2000);
   });
 
@@ -231,9 +345,13 @@ describe("refreshBucket", () => {
     });
     await apply({ ...env, DB: interleaved }, 1000, t0 + 2 * HOUR_MS);
     expect(older).toBeDefined();
-    const current = await env.DB.prepare("SELECT final_minor, changed_at FROM price_current WHERE product_id = '8100001'").first();
+    const current = await env.DB.prepare(
+      "SELECT final_minor, changed_at FROM price_current WHERE product_id = '8100001'",
+    ).first();
     expect(current).toEqual({ final_minor: 1000, changed_at: t0 + 2 * HOUR_MS });
-    const check = await env.DB.prepare("SELECT last_success_at, body_hash FROM price_check WHERE check_key = 'bucket:race'").first();
+    const check = await env.DB.prepare(
+      "SELECT last_success_at, body_hash FROM price_check WHERE check_key = 'bucket:race'",
+    ).first();
     expect(check).toEqual({ last_success_at: t0 + 2 * HOUR_MS, body_hash: "h1000" });
   });
 
@@ -264,20 +382,47 @@ describe("refreshBucket", () => {
         return async (statements: D1PreparedStatement[]) => {
           calls += 1;
           if (calls === 1) {
-            await refreshBucket(env, steamAdapter, msg, fetcherFor(body(199900)), () => t0 + HOUR_MS);
+            await refreshBucket(
+              env,
+              steamAdapter,
+              msg,
+              fetcherFor(body(199900)),
+              () => t0 + HOUR_MS,
+            );
           }
           return target.batch(statements);
         };
       },
     });
-    await refreshBucket({ ...env, DB: interleaved }, steamAdapter, msg, fetcherFor(body(99900)), () => t0 + 2 * HOUR_MS);
-    expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = '8300001'").first("final_minor")).toBe(999);
+    await refreshBucket(
+      { ...env, DB: interleaved },
+      steamAdapter,
+      msg,
+      fetcherFor(body(99900)),
+      () => t0 + 2 * HOUR_MS,
+    );
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor FROM price_current WHERE product_id = '8300001'",
+      ).first("final_minor"),
+    ).toBe(999);
     await refreshBucket(env, steamAdapter, msg, fetcherFor(body(99900)), () => t0 + 3 * HOUR_MS);
-    expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = '8300001'").first("final_minor")).toBe(999);
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor FROM price_current WHERE product_id = '8300001'",
+      ).first("final_minor"),
+    ).toBe(999);
   });
 
   it("keeps a confirmation a concurrent read committed for a product this read rejects", async () => {
-    const offer: PricedOffer = { productId: "8400001", status: "priced", currency: "USD", initialMinor: 999, finalMinor: 999, discountPercent: 0 };
+    const offer: PricedOffer = {
+      productId: "8400001",
+      status: "priced",
+      currency: "USD",
+      initialMinor: 999,
+      finalMinor: 999,
+      discountPercent: 0,
+    };
     const apply = (target: typeof env, validated: boolean, at: number) =>
       applyOffers(target, steamAdapter, {
         region: "us",
@@ -302,12 +447,16 @@ describe("refreshBucket", () => {
       },
     });
     await apply({ ...env, DB: interleaved }, false, t0 + 2 * HOUR_MS);
-    const confirmed = await env.DB.prepare("SELECT confirmed FROM price_check WHERE check_key = 'bucket:confirm-race'").first<string>("confirmed");
+    const confirmed = await env.DB.prepare(
+      "SELECT confirmed FROM price_check WHERE check_key = 'bucket:confirm-race'",
+    ).first<string>("confirmed");
     expect(JSON.parse(confirmed!)).toEqual({ "8400001": t0 + HOUR_MS });
   });
 
   it("names each raw response by the digest of exactly what is stored", async () => {
-    const ref = await env.DB.prepare("SELECT source_ref FROM price_current WHERE product_id = '620' AND region = 'us'").first<string>("source_ref");
+    const ref = await env.DB.prepare(
+      "SELECT source_ref FROM price_current WHERE product_id = '620' AND region = 'us'",
+    ).first<string>("source_ref");
     const stored = await (await env.DATA.get(ref!))!.text();
     expect(ref!.endsWith(`/${await sha256Hex(stored)}.json`)).toBe(true);
   });
@@ -340,24 +489,57 @@ describe("refreshBucket", () => {
     const first = now - 10 * HOUR_MS;
     const second = now - HOUR_MS;
     const unchanged = now - 5 * HOUR_MS;
-    await refreshBucket(env, steamAdapter, message(sameBucket, "ca", target), fetcherFor(priced), () => first);
-    await refreshBucket(env, steamAdapter, message(sameBucket, "ca", target), fetcherFor(priced), () => unchanged);
-    const oneGarbled = { ...priced, [sameBucket[0]]: { success: true, data: { price_overview: "garbled" } } };
-    const outcome = await refreshBucket(env, steamAdapter, message(sameBucket, "ca", target), fetcherFor(oneGarbled), () => second);
+    await refreshBucket(
+      env,
+      steamAdapter,
+      message(sameBucket, "ca", target),
+      fetcherFor(priced),
+      () => first,
+    );
+    await refreshBucket(
+      env,
+      steamAdapter,
+      message(sameBucket, "ca", target),
+      fetcherFor(priced),
+      () => unchanged,
+    );
+    const oneGarbled = {
+      ...priced,
+      [sameBucket[0]]: { success: true, data: { price_overview: "garbled" } },
+    };
+    const outcome = await refreshBucket(
+      env,
+      steamAdapter,
+      message(sameBucket, "ca", target),
+      fetcherFor(oneGarbled),
+      () => second,
+    );
     expect(outcome).toMatchObject({ result: "unchanged", rejected: 1 });
 
     const read = async (id: string) =>
-      (await (await priceGet(`/v1/prices/steam/${id}?region=ca`)).json<{
-        prices: { checkedAt: string }[];
-      }>()).prices[0].checkedAt;
+      (
+        await (
+          await priceGet(`/v1/prices/steam/${id}?region=ca`)
+        ).json<{
+          prices: { checkedAt: string }[];
+        }>()
+      ).prices[0].checkedAt;
     expect(await read(sameBucket[0])).toBe(new Date(unchanged).toISOString());
     expect(await read(sameBucket[1])).toBe(new Date(second).toISOString());
-    await refreshBucket(env, steamAdapter, message(sameBucket, "ca", target), fetcherFor(oneGarbled), () => second + 60_000);
+    await refreshBucket(
+      env,
+      steamAdapter,
+      message(sameBucket, "ca", target),
+      fetcherFor(oneGarbled),
+      () => second + 60_000,
+    );
     expect(await read(sameBucket[0])).toBe(new Date(unchanged).toISOString());
     const listing = await (
       await priceGet(`/v1/prices/steam?region=ca&limit=1000`)
     ).json<{ items: { productId: string; checkedAt: string }[] }>();
-    expect(listing.items.find((item) => item.productId === sameBucket[0])?.checkedAt).toBe(new Date(unchanged).toISOString());
+    expect(listing.items.find((item) => item.productId === sameBucket[0])?.checkedAt).toBe(
+      new Date(unchanged).toISOString(),
+    );
     expect(listing.items.find((item) => item.productId === sameBucket[1])?.checkedAt).toBe(
       new Date(second + 60_000).toISOString(),
     );
@@ -373,14 +555,21 @@ describe("refreshBucket", () => {
     const big = Array.from({ length: 150 }, (_, index) => String(5_000_000 + index));
     const outcome = await refreshBucket(env, steamAdapter, message(big, "br", 4), echo, () => t0);
     expect(outcome).toMatchObject({ storeCalls: 2, productsChecked: 150, changes: 150 });
-    expect(calls.map((url) => new URL(url).searchParams.get("appids")!.split(",").length)).toEqual([100, 50]);
+    expect(calls.map((url) => new URL(url).searchParams.get("appids")!.split(",").length)).toEqual([
+      100, 50,
+    ]);
   });
 
   it("counts calls, changes and D1 rows per day", async () => {
     const day = await env.DB.prepare(
       "SELECT * FROM price_refresh_day WHERE day = '2026-12-02' AND store = 'steam' AND region = 'us'",
     ).first();
-    expect(day).toMatchObject({ store_calls: 5, products_checked: 25, changes: 6, unchanged_bodies: 1 });
+    expect(day).toMatchObject({
+      store_calls: 5,
+      products_checked: 25,
+      changes: 6,
+      unchanged_bodies: 1,
+    });
     expect(day?.price_rows_written).toBe(39);
   });
 
@@ -393,26 +582,52 @@ describe("refreshBucket", () => {
     const midnight = beforeMidnight + 60_000;
     const tag = 'W/"store-batch"';
     const modified = "Thu, 10 Dec 2026 23:00:00 GMT";
-    const first = await refreshBucket(env, steamAdapter, work, async (_url, headers) => {
-      expect(headers).toBeUndefined();
-      return Response.json({ [productId]: body }, { headers: { ETag: tag, "Last-Modified": modified } });
-    }, () => beforeMidnight);
+    const first = await refreshBucket(
+      env,
+      steamAdapter,
+      work,
+      async (_url, headers) => {
+        expect(headers).toBeUndefined();
+        return Response.json(
+          { [productId]: body },
+          { headers: { ETag: tag, "Last-Modified": modified } },
+        );
+      },
+      () => beforeMidnight,
+    );
     expect(first).toMatchObject({ result: "written", changes: 1 });
     const unchanged: Fetcher = async (_url, headers) => {
       expect(headers).toEqual({ "If-None-Match": tag, "If-Modified-Since": modified });
       return new Response(null, { status: 304 });
     };
     const heartbeat = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight);
-    expect(heartbeat).toMatchObject({ result: "unchanged", storeCalls: 1, changes: 0, priceRowsWritten: 0 });
-    const replay = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight + HOUR_MS);
+    expect(heartbeat).toMatchObject({
+      result: "unchanged",
+      storeCalls: 1,
+      changes: 0,
+      priceRowsWritten: 0,
+    });
+    const replay = await refreshBucket(
+      env,
+      steamAdapter,
+      work,
+      unchanged,
+      () => midnight + HOUR_MS,
+    );
     expect(replay).toMatchObject({ changes: 0, priceRowsWritten: 0 });
 
     const snapshots = await env.DB.prepare(
       "SELECT observed_at, state_key, source_ref FROM game_price_snapshot WHERE store = 'steam' AND region = 'gb' AND product_id = ? ORDER BY observed_at",
-    ).bind(productId).all();
+    )
+      .bind(productId)
+      .all();
     expect(snapshots.results).toHaveLength(1);
-    const archived = (day: string) => env.DATA.list({ prefix: `history/steam/2026/12/${day}/confirmations/gb/` });
-    for (const [day, fetchedAt] of [["10", beforeMidnight], ["11", midnight]] as const) {
+    const archived = (day: string) =>
+      env.DATA.list({ prefix: `history/steam/2026/12/${day}/confirmations/gb/` });
+    for (const [day, fetchedAt] of [
+      ["10", beforeMidnight],
+      ["11", midnight],
+    ] as const) {
       const { objects } = await archived(day);
       expect(objects).toHaveLength(1);
       const row = await (await env.DATA.get(objects[0].key))!.json();
@@ -425,28 +640,65 @@ describe("refreshBucket", () => {
         notModifiedReads: day === "10" ? 0 : 1,
       });
     }
-    expect(await env.DB.prepare("SELECT changed_at, low_since FROM price_current WHERE store = 'steam' AND region = 'gb' AND product_id = ?").bind(productId).first())
-      .toMatchObject({ changed_at: beforeMidnight, low_since: beforeMidnight });
-    expect(await env.DB.prepare("SELECT store_calls, changes, price_rows_written, not_modified_reads FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-11'").first())
-      .toMatchObject({ store_calls: 2, changes: 0, price_rows_written: 0, not_modified_reads: 2 });
-    expect(await env.DB.prepare("SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-10'").first())
-      .toMatchObject({ store_calls: 1, not_modified_reads: 0 });
+    expect(
+      await env.DB.prepare(
+        "SELECT changed_at, low_since FROM price_current WHERE store = 'steam' AND region = 'gb' AND product_id = ?",
+      )
+        .bind(productId)
+        .first(),
+    ).toMatchObject({ changed_at: beforeMidnight, low_since: beforeMidnight });
+    expect(
+      await env.DB.prepare(
+        "SELECT store_calls, changes, price_rows_written, not_modified_reads FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-11'",
+      ).first(),
+    ).toMatchObject({ store_calls: 2, changes: 0, price_rows_written: 0, not_modified_reads: 2 });
+    expect(
+      await env.DB.prepare(
+        "SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE store = 'steam' AND region = 'gb' AND day = '2026-12-10'",
+      ).first(),
+    ).toMatchObject({ store_calls: 1, not_modified_reads: 0 });
 
     const expiresAt = beforeMidnight + DAY_MS;
-    const fullRead = await refreshBucket(env, steamAdapter, work, async (_url, headers) => {
-      expect(headers).toBeUndefined();
-      return Response.json({ [productId]: body }, { headers: { ETag: tag, "Last-Modified": modified } });
-    }, () => expiresAt);
+    const fullRead = await refreshBucket(
+      env,
+      steamAdapter,
+      work,
+      async (_url, headers) => {
+        expect(headers).toBeUndefined();
+        return Response.json(
+          { [productId]: body },
+          { headers: { ETag: tag, "Last-Modified": modified } },
+        );
+      },
+      () => expiresAt,
+    );
     expect(fullRead).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
-    const restored = await refreshBucket(env, steamAdapter, work, unchanged, () => midnight + DAY_MS);
+    const restored = await refreshBucket(
+      env,
+      steamAdapter,
+      work,
+      unchanged,
+      () => midnight + DAY_MS,
+    );
     expect(restored).toMatchObject({ result: "unchanged", changes: 0, priceRowsWritten: 0 });
 
     const blockedAt = midnight + 2 * DAY_MS;
-    const blocked = await refreshBucket(env, steamAdapter, work, async () => new Response(null, { status: 429 }), () => blockedAt);
+    const blocked = await refreshBucket(
+      env,
+      steamAdapter,
+      work,
+      async () => new Response(null, { status: 429 }),
+      () => blockedAt,
+    );
     expect(blocked).toMatchObject({ result: "blocked", priceRowsWritten: 0 });
     expect((await archived("13")).objects).toHaveLength(0);
-    expect(await env.DB.prepare("SELECT last_success_at, checked_at FROM price_check WHERE region = 'gb' AND check_key = ?")
-      .bind(bucketCheckKey(940)).first()).toEqual({ last_success_at: midnight + DAY_MS, checked_at: blockedAt });
+    expect(
+      await env.DB.prepare(
+        "SELECT last_success_at, checked_at FROM price_check WHERE region = 'gb' AND check_key = ?",
+      )
+        .bind(bucketCheckKey(940))
+        .first(),
+    ).toEqual({ last_success_at: midnight + DAY_MS, checked_at: blockedAt });
     await env.DB.prepare("DELETE FROM store_health WHERE store = 'steam'").run();
   });
 });
@@ -458,7 +710,10 @@ describe("store health", () => {
     const seenByProbe = await getStoreHealth(env.DB, "steam");
     await recordBlock(env.DB, "steam", "http_403", t0 + 20 * 60_000);
     await recordRecovery(env.DB, seenByProbe, t0 + 21 * 60_000);
-    expect(await getStoreHealth(env.DB, "steam")).toMatchObject({ state: "blocked", consecutive_blocks: 2 });
+    expect(await getStoreHealth(env.DB, "steam")).toMatchObject({
+      state: "blocked",
+      consecutive_blocks: 2,
+    });
     await env.DB.prepare("DELETE FROM store_health").run();
   });
 
@@ -467,7 +722,10 @@ describe("store health", () => {
     await recordBlock(env.DB, "steam", "http_429", t0);
     await recordRecovery(env.DB, await getStoreHealth(env.DB, "steam"), t0 + HOUR_MS);
     await recordBlock(env.DB, "steam", "timeout", t0 + HOUR_MS / 2);
-    expect(await getStoreHealth(env.DB, "steam")).toMatchObject({ state: "ok", updated_at: t0 + HOUR_MS });
+    expect(await getStoreHealth(env.DB, "steam")).toMatchObject({
+      state: "ok",
+      updated_at: t0 + HOUR_MS,
+    });
     await env.DB.prepare("DELETE FROM store_health").run();
   });
 });
@@ -481,7 +739,10 @@ describe("seed", () => {
       const params = new URL(url).searchParams;
       const start = Number(params.get("start"));
       const reviews = params.get("sort_by") !== null;
-      const ids = reviews || start >= 3_000 ? [] : Array.from({ length: 100 }, (_, index) => start + index + 1);
+      const ids =
+        reviews || start >= 3_000
+          ? []
+          : Array.from({ length: 100 }, (_, index) => start + index + 1);
       return Response.json({
         success: 1,
         total_count: reviews ? 0 : 3_000,
@@ -489,26 +750,63 @@ describe("seed", () => {
       });
     };
     const sent: PriceSeedMessage[] = [];
-    const queue = { send: async (body: PriceSeedMessage) => void sent.push(body) } as unknown as Queue;
+    const queue = {
+      send: async (body: PriceSeedMessage) => void sent.push(body),
+    } as unknown as Queue;
     const seedEnv = { ...env, REFRESH_QUEUE: queue };
-    const first = await seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: t0 }, pages, () => t0, 0);
+    const first = await seedSteamTopList(
+      seedEnv,
+      { kind: "price.seed", store: "steam", scheduledAt: t0 },
+      pages,
+      () => t0,
+      0,
+    );
     expect(first).toMatchObject({ result: "continued", found: 100 * SEED_PAGES_PER_STEP });
     expect(calls).toBe(SEED_PAGES_PER_STEP);
     const step = sent[0];
     const second = await seedSteamTopList(seedEnv, step, pages, () => t0 + 60_000, 0);
     expect(second).toEqual({ result: "done", products: 3_000 });
-    expect(await seedSteamTopList(seedEnv, step, pages, () => t0 + 120_000, 0)).toEqual({ result: "skipped", reason: "stale_step" });
-    const manifest = await (await env.DATA.get("manifests/steam/top.json"))!.json<{ productIds: string[]; firstGeneratedAt: number }>();
+    expect(await seedSteamTopList(seedEnv, step, pages, () => t0 + 120_000, 0)).toEqual({
+      result: "skipped",
+      reason: "stale_step",
+    });
+    const manifest = await (await env.DATA.get("manifests/steam/top.json"))!.json<{
+      productIds: string[];
+      firstGeneratedAt: number;
+    }>();
     expect(manifest.productIds).toHaveLength(3_000);
     expect(manifest.productIds[0]).toBe("1");
     expect(manifest.firstGeneratedAt).toBe(t0 + 60_000);
     await env.DATA.delete("manifests/steam/top.json");
-    for (const step of [null, { run: t0, listing: "x", start: 0, version: 0 }, { run: t0, listing: "topsellers", start: 50, version: 0 }]) {
+    for (const step of [
+      null,
+      { run: t0, listing: "x", start: 0, version: 0 },
+      { run: t0, listing: "topsellers", start: 50, version: 0 },
+    ]) {
       expect(
-        await seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: t0, step } as unknown as PriceSeedMessage, pages, () => t0, 0),
+        await seedSteamTopList(
+          seedEnv,
+          {
+            kind: "price.seed",
+            store: "steam",
+            scheduledAt: t0,
+            step,
+          } as unknown as PriceSeedMessage,
+          pages,
+          () => t0,
+          0,
+        ),
       ).toEqual({ result: "skipped", reason: "invalid_message" });
     }
-    expect(await seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: t0 }, pages, () => t0, 0)).toEqual({
+    expect(
+      await seedSteamTopList(
+        seedEnv,
+        { kind: "price.seed", store: "steam", scheduledAt: t0 },
+        pages,
+        () => t0,
+        0,
+      ),
+    ).toEqual({
       result: "skipped",
       reason: "run_active_or_replayed",
     });
@@ -519,8 +817,15 @@ describe("seed", () => {
     const pages: Fetcher = async (url) => {
       const start = Number(new URL(url).searchParams.get("start"));
       const reviews = new URL(url).searchParams.get("sort_by") !== null;
-      const ids = reviews || start >= 1_500 ? [] : Array.from({ length: 100 }, (_, index) => 20_000 + start + index);
-      return Response.json({ success: 1, total_count: reviews ? 0 : 1_500, results_html: ids.map((id) => `<a data-ds-appid="${id}"></a>`).join("") });
+      const ids =
+        reviews || start >= 1_500
+          ? []
+          : Array.from({ length: 100 }, (_, index) => 20_000 + start + index);
+      return Response.json({
+        success: 1,
+        total_count: reviews ? 0 : 1_500,
+        results_html: ids.map((id) => `<a data-ds-appid="${id}"></a>`).join(""),
+      });
     };
     let failPublish = true;
     const flakyData = new Proxy(env.DATA, {
@@ -534,19 +839,40 @@ describe("seed", () => {
       },
     });
     const sent: PriceSeedMessage[] = [];
-    const queue = { send: async (body: PriceSeedMessage) => void sent.push(body) } as unknown as Queue;
+    const queue = {
+      send: async (body: PriceSeedMessage) => void sent.push(body),
+    } as unknown as Queue;
     const seedEnv = { ...env, DATA: flakyData, REFRESH_QUEUE: queue };
     await expect(
-      seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: run }, pages, () => run, 0),
+      seedSteamTopList(
+        seedEnv,
+        { kind: "price.seed", store: "steam", scheduledAt: run },
+        pages,
+        () => run,
+        0,
+      ),
     ).rejects.toThrow("R2 unavailable");
-    expect(await env.DB.prepare("SELECT done FROM seed_state WHERE store = 'steam'").first("done")).toBe(0);
     expect(
-      await seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: run + HOUR_MS }, pages, () => run + HOUR_MS, 0),
+      await env.DB.prepare("SELECT done FROM seed_state WHERE store = 'steam'").first("done"),
+    ).toBe(0);
+    expect(
+      await seedSteamTopList(
+        seedEnv,
+        { kind: "price.seed", store: "steam", scheduledAt: run + HOUR_MS },
+        pages,
+        () => run + HOUR_MS,
+        0,
+      ),
     ).toEqual({ result: "skipped", reason: "run_active_or_replayed" });
     failPublish = false;
     expect(await resumeStalledSeed(seedEnv, run + SEED_STALL_MS + 60_000)).toBe(true);
-    expect(await seedSteamTopList(seedEnv, sent[0], pages, () => run + HOUR_MS, 0)).toEqual({ result: "done", products: 1_500 });
-    expect(await env.DB.prepare("SELECT done FROM seed_state WHERE store = 'steam'").first("done")).toBe(1);
+    expect(await seedSteamTopList(seedEnv, sent[0], pages, () => run + HOUR_MS, 0)).toEqual({
+      result: "done",
+      products: 1_500,
+    });
+    expect(
+      await env.DB.prepare("SELECT done FROM seed_state WHERE store = 'steam'").first("done"),
+    ).toBe(1);
     await env.DATA.delete("manifests/steam/top.json");
   });
 
@@ -555,8 +881,15 @@ describe("seed", () => {
     const pages: Fetcher = async (url) => {
       const start = Number(new URL(url).searchParams.get("start"));
       const reviews = new URL(url).searchParams.get("sort_by") !== null;
-      const ids = reviews || start >= 2_500 ? [] : Array.from({ length: 100 }, (_, index) => start + index + 1);
-      return Response.json({ success: 1, total_count: reviews ? 0 : 2_500, results_html: ids.map((id) => `<a data-ds-appid="${id}"></a>`).join("") });
+      const ids =
+        reviews || start >= 2_500
+          ? []
+          : Array.from({ length: 100 }, (_, index) => start + index + 1);
+      return Response.json({
+        success: 1,
+        total_count: reviews ? 0 : 2_500,
+        results_html: ids.map((id) => `<a data-ds-appid="${id}"></a>`).join(""),
+      });
     };
     let sendFails = true;
     const sent: PriceSeedMessage[] = [];
@@ -568,15 +901,27 @@ describe("seed", () => {
     } as unknown as Queue;
     const seedEnv = { ...env, REFRESH_QUEUE: queue };
     await expect(
-      seedSteamTopList(seedEnv, { kind: "price.seed", store: "steam", scheduledAt: run }, pages, () => run, 0),
+      seedSteamTopList(
+        seedEnv,
+        { kind: "price.seed", store: "steam", scheduledAt: run },
+        pages,
+        () => run,
+        0,
+      ),
     ).rejects.toThrow("queue unavailable");
     sendFails = false;
     expect(await resumeStalledSeed(seedEnv, run + 60_000)).toBe(false);
     expect(await resumeStalledSeed(seedEnv, run + SEED_STALL_MS + 60_000)).toBe(true);
     const resumed = sent[0];
     expect(resumed.step).toMatchObject({ listing: "topsellers", start: 2_000, version: 1 });
-    expect(await seedSteamTopList(seedEnv, resumed, pages, () => run + HOUR_MS, 0)).toEqual({ result: "done", products: 2_500 });
-    expect(await seedSteamTopList(seedEnv, resumed, pages, () => run + HOUR_MS, 0)).toEqual({ result: "skipped", reason: "stale_step" });
+    expect(await seedSteamTopList(seedEnv, resumed, pages, () => run + HOUR_MS, 0)).toEqual({
+      result: "done",
+      products: 2_500,
+    });
+    expect(await seedSteamTopList(seedEnv, resumed, pages, () => run + HOUR_MS, 0)).toEqual({
+      result: "skipped",
+      reason: "stale_step",
+    });
     await env.DATA.delete("manifests/steam/top.json");
   });
 });
@@ -615,7 +960,11 @@ describe("applyOffers", () => {
     const hotKey = "bucket:overlap-hot";
     await applyOffers(env, steamAdapter, input);
     await applyOffers(env, steamAdapter, {
-      ...input, checkKey: hotKey, offers: [], confirmedIds: [offers[0].productId], fetchedAt: t0 + 2,
+      ...input,
+      checkKey: hotKey,
+      offers: [],
+      confirmedIds: [offers[0].productId],
+      fetchedAt: t0 + 2,
     });
     const overlapping = {
       ...input,
@@ -626,13 +975,20 @@ describe("applyOffers", () => {
     expect(late.changedProductIds).toEqual(offers.slice(1).map((offer) => offer.productId));
 
     const later = await applyOffers({ ...env, DB: db }, steamAdapter, {
-      ...overlapping, offers, fetchedAt: t0 + 3,
+      ...overlapping,
+      offers,
+      fetchedAt: t0 + 3,
     });
     expect(later.changedProductIds).toEqual(offers.slice(1).map((offer) => offer.productId));
-    const repeat = await applyOffers({ ...env, DB: db }, steamAdapter, { ...input, fetchedAt: t0 + 4 });
+    const repeat = await applyOffers({ ...env, DB: db }, steamAdapter, {
+      ...input,
+      fetchedAt: t0 + 4,
+    });
     expect(repeat.changes).toBe(0);
     const noOverlap = await applyOffers({ ...env, DB: db }, steamAdapter, {
-      ...input, fetchedAt: t0 + 5, crossCheckKeys: () => [hotKey],
+      ...input,
+      fetchedAt: t0 + 5,
+      crossCheckKeys: () => [hotKey],
     });
     expect(noOverlap.changes).toBe(0);
     expect(snapshotReads[2] - snapshotReads[1]).toBeLessThan(10);
@@ -670,7 +1026,11 @@ describe("applyOffers", () => {
     const result = await applyOffers({ ...env, DB: db }, steamAdapter, input);
     expect(result.changedProductIds).toEqual(offers.map((offer) => offer.productId));
     expect(statementsPerBatch).toEqual([6]);
-    expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = ?1").bind(offers[0].productId).first("final_minor")).toBe(1000);
+    expect(
+      await env.DB.prepare("SELECT final_minor FROM price_current WHERE product_id = ?1")
+        .bind(offers[0].productId)
+        .first("final_minor"),
+    ).toBe(1000);
     expect((await applyOffers(env, steamAdapter, input)).changes).toBe(0);
   });
 
@@ -694,10 +1054,15 @@ describe("applyOffers", () => {
         unconfirmedIds: [],
       });
     const saleEndsAt = t0 + 48 * HOUR_MS;
-    expect(await apply({ ...base, saleEndsAt }, t0)).toMatchObject({ changes: 1, changedProductIds: ["7000001"] });
+    expect(await apply({ ...base, saleEndsAt }, t0)).toMatchObject({
+      changes: 1,
+      changedProductIds: ["7000001"],
+    });
     expect((await apply(base, t0 + HOUR_MS)).changes).toBe(0);
     expect(
-      await env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE product_id = '7000001'").first("sale_ends_at"),
+      await env.DB.prepare(
+        "SELECT sale_ends_at FROM price_current WHERE product_id = '7000001'",
+      ).first("sale_ends_at"),
     ).toBe(saleEndsAt);
     expect((await apply({ ...base, saleEndsAt: null }, t0 + 2 * HOUR_MS)).changes).toBe(1);
   });
@@ -723,7 +1088,9 @@ describe("sale end inheritance", () => {
       fetchedAt: at,
     });
   const endOf = (productId: string) =>
-    env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE product_id = ?").bind(productId).first("sale_ends_at");
+    env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE product_id = ?")
+      .bind(productId)
+      .first("sale_ends_at");
 
   it("does not carry an end to a different sale or past its expiry", async () => {
     await apply(env, { ...sale("7100001"), saleEndsAt: t0 + 10 * HOUR_MS }, t0);
@@ -751,7 +1118,11 @@ describe("sale end inheritance", () => {
         return async (statements: D1PreparedStatement[]) => {
           calls += 1;
           if (calls === 1) {
-            await apply(env, { ...sale("7100003"), saleEndsAt: t0 + 48 * HOUR_MS }, t0 + HOUR_MS / 4);
+            await apply(
+              env,
+              { ...sale("7100003"), saleEndsAt: t0 + 48 * HOUR_MS },
+              t0 + HOUR_MS / 4,
+            );
           }
           return target.batch(statements);
         };
@@ -783,14 +1154,20 @@ describe("stored all-time low", () => {
         fetchedAt: at,
       });
     const low = () =>
-      env.DB.prepare("SELECT low_minor, low_since, first_seen_at FROM price_current WHERE product_id = '8200001'").first();
+      env.DB.prepare(
+        "SELECT low_minor, low_since, first_seen_at FROM price_current WHERE product_id = '8200001'",
+      ).first();
     await apply(2000, 2000, t0);
     await apply(2000, 1000, t0 + HOUR_MS);
     await apply(1600, 1000, t0 + 2 * HOUR_MS);
     expect(await low()).toEqual({ low_minor: 1000, low_since: t0 + HOUR_MS, first_seen_at: t0 });
     await apply(2000, 2000, t0 + 3 * HOUR_MS);
     await apply(2000, 1000, t0 + 4 * HOUR_MS);
-    expect(await low()).toEqual({ low_minor: 1000, low_since: t0 + 4 * HOUR_MS, first_seen_at: t0 });
+    expect(await low()).toEqual({
+      low_minor: 1000,
+      low_since: t0 + 4 * HOUR_MS,
+      first_seen_at: t0,
+    });
     await apply(2000, 800, t0 + 5 * HOUR_MS);
     expect(await low()).toEqual({ low_minor: 800, low_since: t0 + 5 * HOUR_MS, first_seen_at: t0 });
   });
@@ -810,7 +1187,10 @@ describe("queue", () => {
     });
     const batch = {
       queue: "test",
-      messages: [msg("a", { kind: "catalog.unknown" }), msg("b", { ...message(["620"], "de", 3), store: "nostore" })],
+      messages: [
+        msg("a", { kind: "catalog.unknown" }),
+        msg("b", { ...message(["620"], "de", 3), store: "nostore" }),
+      ],
       ackAll: () => undefined,
       retryAll: () => undefined,
     } as unknown as MessageBatch<unknown>;
@@ -831,17 +1211,36 @@ describe("keyed Steam Web API reads", () => {
       applyOffers(env, steamAdapter, {
         region: "us",
         checkKey: "bucket:77",
-        offers: [{ productId: "424242", status: "priced", currency: "USD", initialMinor: 999, finalMinor: 999, discountPercent: 0 }],
+        offers: [
+          {
+            productId: "424242",
+            status: "priced",
+            currency: "USD",
+            initialMinor: 999,
+            finalMinor: 999,
+            discountPercent: 0,
+          },
+        ],
         unconfirmedIds: [],
         rawResponses: [{ url: keyedUrl, body: "{}" }],
         bodyHash: "0".repeat(64),
         fetchedAt: t0,
       }),
     ).rejects.toBeInstanceOf(KeyedSteamWebApiRead);
-    expect((await env.DATA.list({ prefix: "raw/steam/us/bucket_77/" })).objects.length).toBe(before);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'steam' AND check_key = 'bucket:77'").first("n")).toBe(0);
+    expect((await env.DATA.list({ prefix: "raw/steam/us/bucket_77/" })).objects.length).toBe(
+      before,
+    );
     expect(
-      await env.DB.prepare("SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'steam' AND product_id = '424242' AND observed_at = ?").bind(t0).first("n"),
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM price_check WHERE store = 'steam' AND check_key = 'bucket:77'",
+      ).first("n"),
+    ).toBe(0);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'steam' AND product_id = '424242' AND observed_at = ?",
+      )
+        .bind(t0)
+        .first("n"),
     ).toBe(0);
   });
 });
@@ -858,7 +1257,16 @@ describe("queue dispatch", () => {
       ack: () => acked.push(index),
       retry: () => retried.push(index),
     }));
-    return { batch: { queue: "test", messages, ackAll: () => undefined, retryAll: () => undefined } as unknown as MessageBatch<unknown>, acked, retried };
+    return {
+      batch: {
+        queue: "test",
+        messages,
+        ackAll: () => undefined,
+        retryAll: () => undefined,
+      } as unknown as MessageBatch<unknown>,
+      acked,
+      retried,
+    };
   };
 
   it("runs archive and seed jobs, and retries a seed for a store without one", async () => {
@@ -885,49 +1293,97 @@ describe("queue dispatch", () => {
     await handleQueue(batch, env, { fetcher: counting, now: () => t0 });
     expect(acked).toEqual([0]);
     expect(storeCalls).toBe(0);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'steam' AND check_key = 'bucket:5'").first("n")).toBe(0);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM price_check WHERE store = 'steam' AND check_key = 'bucket:5'",
+      ).first("n"),
+    ).toBe(0);
   });
 
   it("keeps each unit confirmation and combines the daily counters of a queue batch", async () => {
     const at = Date.parse("2026-11-29T04:05:00Z");
-    await env.DB.prepare("INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?1, ?1)").bind(at).run();
-    const { batch, acked, retried } = batchOf(...[1800, 1801, 1802].map((bucket) => message(ids, "us", bucket)));
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?1, ?1)",
+    )
+      .bind(at)
+      .run();
+    const { batch, acked, retried } = batchOf(
+      ...[1800, 1801, 1802].map((bucket) => message(ids, "us", bucket)),
+    );
     await handleQueue(batch, env, { fetcher: fetcherFor(us), now: () => at });
     expect(acked).toEqual([0, 1, 2]);
     expect(retried).toEqual([]);
-    expect(await count("SELECT count(*) AS n FROM price_check WHERE store = 'steam' AND last_success_at = ?", at)).toBe(3);
-    expect(await env.DB.prepare(`
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM price_check WHERE store = 'steam' AND last_success_at = ?",
+        at,
+      ),
+    ).toBe(3);
+    expect(
+      await env.DB.prepare(`
       SELECT store_calls, products_checked, bookkeeping_batches, counter_rows_saved, check_rows_written
       FROM price_refresh_day WHERE day = '2026-11-29' AND store = 'steam' AND region = 'us'
-    `).first()).toEqual({
-      store_calls: 3, products_checked: 15, bookkeeping_batches: 3, counter_rows_saved: 2, check_rows_written: 3,
+    `).first(),
+    ).toEqual({
+      store_calls: 3,
+      products_checked: 15,
+      bookkeeping_batches: 3,
+      counter_rows_saved: 2,
+      check_rows_written: 3,
     });
     await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
   });
 
   it("samples unchanged first deliveries while retaining changes, redeliveries and skips", async () => {
     const body = message(["8800808"], "us", 808);
-    const storefront = { "8800808": { success: true, data: { price_overview: {
-      currency: "USD", initial: 999, final: 613, discount_percent: 39, initial_formatted: "$9.99", final_formatted: "$6.13",
-    } } } };
+    const storefront = {
+      "8800808": {
+        success: true,
+        data: {
+          price_overview: {
+            currency: "USD",
+            initial: 999,
+            final: 613,
+            discount_percent: 39,
+            initial_formatted: "$9.99",
+            final_formatted: "$6.13",
+          },
+        },
+      },
+    };
     const deps = { fetcher: fetcherFor(storefront), now: () => t0 + 2 * DAY_MS };
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const random = vi.spyOn(Math, "random").mockReturnValue(0.9);
     try {
-      await env.DB.prepare("INSERT OR REPLACE INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?, ?)").bind(t0, t0).run();
+      await env.DB.prepare(
+        "INSERT OR REPLACE INTO store_canary (store, last_run_at, enabled_at) VALUES ('steam', ?, ?)",
+      )
+        .bind(t0, t0)
+        .run();
       await handleQueue(batchOf(body).batch, env, deps);
       const omitted = batchOf(body);
       await handleQueue(omitted.batch, env, deps);
       expect(omitted.acked).toEqual([0]);
       const retry = batchOf(body);
-      await handleQueue({ ...retry.batch, messages: [{ ...retry.batch.messages[0], attempts: 2 }] }, env, deps);
+      await handleQueue(
+        { ...retry.batch, messages: [{ ...retry.batch.messages[0], attempts: 2 }] },
+        env,
+        deps,
+      );
       random.mockReturnValue(0.05);
       await handleQueue(batchOf(body).batch, env, deps);
       await env.DB.prepare("DELETE FROM store_canary WHERE store = 'steam'").run();
       await handleQueue(batchOf(body).batch, env, deps);
-      expect(log.mock.calls.filter(([entry]) => entry.event === "queue_done").map(([entry]) =>
-        [entry.attempts, entry.outcome.result],
-      )).toEqual([[1, "written"], [2, "unchanged"], [1, "unchanged"], [1, "skipped_canary_gate"]]);
+      expect(
+        log.mock.calls
+          .filter(([entry]) => entry.event === "queue_done")
+          .map(([entry]) => [entry.attempts, entry.outcome.result]),
+      ).toEqual([
+        [1, "written"],
+        [2, "unchanged"],
+        [1, "unchanged"],
+        [1, "skipped_canary_gate"],
+      ]);
     } finally {
       random.mockRestore();
       log.mockRestore();
@@ -940,13 +1396,17 @@ describe("archive", () => {
     const start = Date.parse("2026-12-02T00:00:00Z");
     const expected = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM game_price_snapshot WHERE store = 'steam' AND observed_at >= ?1 AND observed_at < ?2",
-    ).bind(start, start + DAY_MS).first<number>("n");
+    )
+      .bind(start, start + DAY_MS)
+      .first<number>("n");
     expect(expected).toBeGreaterThan(0);
     const result = await archiveDay(env, "steam", "2026-12-02");
     expect(result.rows).toBe(expected);
     const part = await (await env.DATA.get("history/steam/2026/12/02/part-00000.ndjson"))!.text();
     expect(part.trim().split("\n")).toHaveLength(Math.min(expected!, 5_000));
-    const marker = await (await env.DATA.get("history/steam/2026/12/02/_complete.json"))!.json<{ rows: number }>();
+    const marker = await (await env.DATA.get("history/steam/2026/12/02/_complete.json"))!.json<{
+      rows: number;
+    }>();
     expect(marker.rows).toBe(expected);
     await expect(archiveDay(env, "steam", "2026-02-30")).rejects.toThrow("Invalid archive day");
   });
@@ -981,7 +1441,9 @@ describe("scheduler", () => {
 
   it("queues the seed when there is no list yet, once per lease", async () => {
     const sent: unknown[] = [];
-    const queue = { sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)) };
+    const queue = {
+      sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)),
+    };
     const scheduledEnv = { ...env, REFRESH_QUEUE: queue as unknown as Queue };
     await env.DB.prepare("DELETE FROM store_health").run();
     const [first] = await runScheduler(scheduledEnv, t0);
@@ -991,7 +1453,11 @@ describe("scheduler", () => {
     expect(second).toMatchObject({ seedQueued: false, archiveQueued: 0 });
     expect(sent).toContainEqual({ kind: "price.archive", store: "steam", day: "2026-12-01" });
     expect(sent).toContainEqual({ kind: "price.seed", store: "steam", scheduledAt: t0 });
-    expect(sent).toContainEqual({ kind: "price.canary", store: "steam", scheduledAt: t0 + HOUR_MS });
+    expect(sent).toContainEqual({
+      kind: "price.canary",
+      store: "steam",
+      scheduledAt: t0 + HOUR_MS,
+    });
     expect(sent.filter((body) => (body as { store?: string }).store === "steam")).toHaveLength(10);
 
     await archiveDay(env, "steam", "2026-12-01");
@@ -1006,12 +1472,17 @@ describe("scheduler", () => {
     expect(sent.filter((body) => (body as { kind: string }).kind === "price.refresh")).toEqual([]);
     await env.DB.prepare(
       "INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, streak_runs, enabled_at) VALUES ('steam', ?1, ?2, ?2, 6, 6, 6, ?2)",
-    ).bind(t0 - DAY_MS, t0).run();
+    )
+      .bind(t0 - DAY_MS, t0)
+      .run();
     const [third] = await runScheduler(scheduledEnv, t0 + 4 * HOUR_MS);
     expect(third.refreshQueued).toBeGreaterThan(0);
     expect(third.seedQueued).toBe(false);
     expect(third.staleRegions).toEqual([]);
-    await env.DATA.put("manifests/steam/top.json", JSON.stringify({ ...manifest, firstGeneratedAt: t0 - 2 * 24 * HOUR_MS }));
+    await env.DATA.put(
+      "manifests/steam/top.json",
+      JSON.stringify({ ...manifest, firstGeneratedAt: t0 - 2 * 24 * HOUR_MS }),
+    );
     const [later] = await runScheduler(scheduledEnv, t0 + 5 * HOUR_MS);
     expect(later.staleRegions).toEqual(steamAdapter.regions.map((region) => region.code));
 
@@ -1030,23 +1501,32 @@ describe("scheduler", () => {
     for (const region of steamAdapter.regions) {
       await env.DB.prepare(
         "INSERT OR REPLACE INTO price_check (store, region, check_key, checked_at, last_success_at) VALUES ('steam', ?, ?, ?, ?)",
-      ).bind(region.code, bucketCheckKey(bucket), dayLater, dayLater).run();
+      )
+        .bind(region.code, bucketCheckKey(bucket), dayLater, dayLater)
+        .run();
     }
-    await env.DATA.put("manifests/steam/top.json", JSON.stringify({ ...manifest, generatedAt: dayLater, firstGeneratedAt: t0 - 2 * DAY_MS }));
+    await env.DATA.put(
+      "manifests/steam/top.json",
+      JSON.stringify({ ...manifest, generatedAt: dayLater, firstGeneratedAt: t0 - 2 * DAY_MS }),
+    );
     const [graced] = await runScheduler(scheduledEnv, dayLater);
     expect(graced.staleRegions).toEqual([]);
 
     const failingList = new Proxy(env.DATA, {
       get(target, property) {
         const value = Reflect.get(target, property, target);
-        if (property === "list") return async (options?: R2ListOptions) => {
-          if (options?.prefix === "manifests/steam/") throw new Error("R2 list unavailable");
-          return target.list(options);
-        };
+        if (property === "list")
+          return async (options?: R2ListOptions) => {
+            if (options?.prefix === "manifests/steam/") throw new Error("R2 list unavailable");
+            return target.list(options);
+          };
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
-    const [degraded] = await runScheduler({ ...scheduledEnv, DATA: failingList }, dayLater + HOUR_MS);
+    const [degraded] = await runScheduler(
+      { ...scheduledEnv, DATA: failingList },
+      dayLater + HOUR_MS,
+    );
     expect(degraded.store).toBe("steam");
     expect(degraded.staleRegions).toEqual(steamAdapter.regions.map((region) => region.code));
   }, 30_000);
@@ -1090,28 +1570,46 @@ describe("listing snapshot", () => {
       },
     });
     const response = await priceHandlers.list({
-      request: new Request("https://game-data-api.test/v1/prices/steam?region=ca&after=8500000&limit=1"),
+      request: new Request(
+        "https://game-data-api.test/v1/prices/steam?region=ca&after=8500000&limit=1",
+      ),
       env: { ...env, DB: interleaved },
       ctx: {} as ExecutionContext,
       url: new URL("https://game-data-api.test/v1/prices/steam?region=ca&after=8500000&limit=1"),
       params: { store: "steam" },
       requestId: "test",
     });
-    const item = (await response.json<{ items: { productId: string; status: string; price: { finalMinor: number } | null }[] }>()).items[0];
-    expect(item).toMatchObject({ productId: "8500001", status: "priced", price: { finalMinor: 500 } });
+    const item = (
+      await response.json<{
+        items: { productId: string; status: string; price: { finalMinor: number } | null }[];
+      }>()
+    ).items[0];
+    expect(item).toMatchObject({
+      productId: "8500001",
+      status: "priced",
+      price: { finalMinor: 500 },
+    });
   });
 });
 
 describe("read path", () => {
   it("serves current prices with freshness, lows and provenance", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: t0 + HOUR_MS });
-    const response = await priceGet("/v1/prices/steam/620?region=us").finally(() => vi.useRealTimers());
+    const response = await priceGet("/v1/prices/steam/620?region=us").finally(() =>
+      vi.useRealTimers(),
+    );
     expect(response.status).toBe(200);
     const body = await response.json<{ prices: Record<string, unknown>[] }>();
     expect(body.prices).toHaveLength(1);
     expect(body.prices[0]).toMatchObject({
       region: "us",
-      price: { currency: "USD", exponent: 2, initialMinor: 999, finalMinor: 499, discountPercent: 50 },
+      price: {
+        currency: "USD",
+        exponent: 2,
+        initialMinor: 999,
+        finalMinor: 499,
+        discountPercent: 50,
+      },
       provenance: {
         store: "steam",
         storeUrl: "https://store.steampowered.com/app/620/?cc=us",
@@ -1125,7 +1623,8 @@ describe("read path", () => {
 
   it("serves change history and a keyset-paged listing", async () => {
     const history = await priceGet("/v1/prices/steam/620/history?region=us");
-    const changes = (await history.json<{ changes: { price: { finalMinor: number } }[] }>()).changes;
+    const changes = (await history.json<{ changes: { price: { finalMinor: number } }[] }>())
+      .changes;
     expect(changes.map((change) => change.price.finalMinor)).toEqual([499, 999]);
     const first = await (
       await priceGet("/v1/prices/steam/620/history?region=us&limit=1")
@@ -1157,33 +1656,67 @@ describe("read path", () => {
 
   it("reports refresh volume and D1 writes", async () => {
     const response = await admin("/v1/prices/status");
-    const status = await response.json<{ days: { store: string; storeCalls: number; notModifiedReads: number; d1RowsWritten: number }[] }>();
+    const status = await response.json<{
+      days: {
+        store: string;
+        storeCalls: number;
+        notModifiedReads: number;
+        d1RowsWritten: number;
+      }[];
+    }>();
     expect(status.days.find((day) => day.store === "steam")?.storeCalls).toBeGreaterThan(0);
-    expect(status.days.every((day) => Number.isInteger(day.notModifiedReads) && day.notModifiedReads <= day.storeCalls)).toBe(true);
+    expect(
+      status.days.every(
+        (day) => Number.isInteger(day.notModifiedReads) && day.notModifiedReads <= day.storeCalls,
+      ),
+    ).toBe(true);
     const freshness = (status as unknown as { freshness: { productsTracked: number }[] }).freshness;
     expect(freshness.some((row) => Number(row.productsTracked) > 0)).toBe(true);
   });
 
   it("adds up 304 reads when a queue batch coalesces its day counters", async () => {
-    const counters = { storeCalls: 1, productsChecked: 1, unchangedBodies: 0, changes: 0, rejected: 0, failures: 0, priceRowsWritten: 0, checkRowsWritten: 0, bookkeepingBatches: 1 };
+    const counters = {
+      storeCalls: 1,
+      productsChecked: 1,
+      unchangedBodies: 0,
+      changes: 0,
+      rejected: 0,
+      failures: 0,
+      priceRowsWritten: 0,
+      checkRowsWritten: 0,
+      bookkeepingBatches: 1,
+    };
     const batch = collectRefreshDays(env.DB);
     await batch.record("2026-12-30", "steam", "ca", counters);
     await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
     await batch.record("2026-12-30", "steam", "ca", { ...counters, notModifiedReads: 1 });
     await batch.record("2026-12-30", "steam", "ca", counters);
     await batch.flush();
-    expect(await env.DB.prepare("SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE day = '2026-12-30' AND store = 'steam' AND region = 'ca'").first())
-      .toMatchObject({ store_calls: 4, not_modified_reads: 2 });
+    expect(
+      await env.DB.prepare(
+        "SELECT store_calls, not_modified_reads FROM price_refresh_day WHERE day = '2026-12-30' AND store = 'steam' AND region = 'ca'",
+      ).first(),
+    ).toMatchObject({ store_calls: 4, not_modified_reads: 2 });
   });
 
   it("shows operators each store's canary with its last failure text", async () => {
     await env.DB.prepare(
       "INSERT OR REPLACE INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, last_failure, runs, passes, streak_runs, enabled_at) VALUES ('discover', NULL, ?1, NULL, 'only 12 products listed', 1, 0, 0, NULL)",
-    ).bind(t0).run();
-    const status = await (await admin("/v1/prices/status")).json<{ canaries: Record<string, unknown>[] }>();
+    )
+      .bind(t0)
+      .run();
+    const status = await (
+      await admin("/v1/prices/status")
+    ).json<{ canaries: Record<string, unknown>[] }>();
     expect(status.canaries.find((row) => row.store === "discover")).toEqual({
-      store: "discover", runs: 1, passes: 0, streakRuns: 0, lastRunAt: new Date(t0).toISOString(), lastPassAt: null,
-      lastFailure: "only 12 products listed", gateOpenedAt: null,
+      store: "discover",
+      runs: 1,
+      passes: 0,
+      streakRuns: 0,
+      lastRunAt: new Date(t0).toISOString(),
+      lastPassAt: null,
+      lastFailure: "only 12 products listed",
+      gateOpenedAt: null,
     });
   });
 });
@@ -1191,12 +1724,32 @@ describe("read path", () => {
 describe("worker entry points", () => {
   it("runs the scheduler on cron and the dispatcher on queue batches", async () => {
     const sent: unknown[] = [];
-    const queue = { sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)), send: async () => undefined } as unknown as Queue;
-    await worker.scheduled({ scheduledTime: t0 + 20 * DAY_MS, cron: "7 * * * *", noRetry: () => undefined }, { ...env, REFRESH_QUEUE: queue });
+    const queue = {
+      sendBatch: async (batch: { body: unknown }[]) => void sent.push(...batch.map((m) => m.body)),
+      send: async () => undefined,
+    } as unknown as Queue;
+    await worker.scheduled(
+      { scheduledTime: t0 + 20 * DAY_MS, cron: "7 * * * *", noRetry: () => undefined },
+      { ...env, REFRESH_QUEUE: queue },
+    );
     expect(sent.length).toBeGreaterThan(0);
     let acked = 0;
     await worker.queue(
-      { queue: "test", messages: [{ id: "1", body: { kind: "nothing" }, attempts: 1, timestamp: new Date(), ack: () => (acked += 1), retry: () => undefined }], ackAll: () => undefined, retryAll: () => undefined } as unknown as MessageBatch<unknown>,
+      {
+        queue: "test",
+        messages: [
+          {
+            id: "1",
+            body: { kind: "nothing" },
+            attempts: 1,
+            timestamp: new Date(),
+            ack: () => (acked += 1),
+            retry: () => undefined,
+          },
+        ],
+        ackAll: () => undefined,
+        retryAll: () => undefined,
+      } as unknown as MessageBatch<unknown>,
       env,
     );
     expect(acked).toBe(1);

@@ -10,7 +10,12 @@ const MAX_LEDGER = 4_096;
 const KEY_END_RETENTION_MS = 3_600_000;
 const TAIL_DIVISOR = 8;
 
-export type DenyCode = "rate_limited" | "quota_exceeded" | "key_revoked" | "key_expired" | "account_suspended";
+export type DenyCode =
+  | "rate_limited"
+  | "quota_exceeded"
+  | "key_revoked"
+  | "key_expired"
+  | "account_suspended";
 export type AccountStatus = "active" | "suspended";
 
 export interface AccountState {
@@ -92,7 +97,9 @@ export function monthEnd(now: number): number {
 }
 
 function wholeUnits(value: unknown, max: number): number {
-  return typeof value === "number" && Number.isSafeInteger(value) ? Math.min(Math.max(value, 0), max) : 0;
+  return typeof value === "number" && Number.isSafeInteger(value)
+    ? Math.min(Math.max(value, 0), max)
+    : 0;
 }
 
 export class AccountLimiter extends DurableObject<unknown> {
@@ -119,8 +126,10 @@ export class AccountLimiter extends DurableObject<unknown> {
       this.period = month.period;
       this.monthUsed = month.used;
     }
-    for (const [name, window] of await this.ctx.storage.list<Window>({ prefix: "w:" })) this.windows.set(name.slice(2), window);
-    for (const [name, end] of await this.ctx.storage.list<KeyEnd>({ prefix: "k:" })) this.keyEnds.set(name.slice(2), end);
+    for (const [name, window] of await this.ctx.storage.list<Window>({ prefix: "w:" }))
+      this.windows.set(name.slice(2), window);
+    for (const [name, end] of await this.ctx.storage.list<KeyEnd>({ prefix: "k:" }))
+      this.keyEnds.set(name.slice(2), end);
     const entries = [...(await this.ctx.storage.list<LedgerEntry>({ prefix: "l:" }))];
     entries.sort((a, b) => a[1].grant.expiresAt - b[1].grant.expiresAt);
     for (const [name, entry] of entries) this.ledger.set(name.slice(2), entry);
@@ -171,7 +180,8 @@ export class AccountLimiter extends DurableObject<unknown> {
   }
 
   async endKeyAt(keyId: string, at: number, code: KeyEnd["code"]): Promise<void> {
-    if (this.endKey(keyId, { at, code })) await this.ctx.storage.put(`k:${keyId}`, this.keyEnds.get(keyId));
+    if (this.endKey(keyId, { at, code }))
+      await this.ctx.storage.put(`k:${keyId}`, this.keyEnds.get(keyId));
     await this.pruneKeyEnds(this.clock());
   }
 
@@ -182,7 +192,11 @@ export class AccountLimiter extends DurableObject<unknown> {
     if (writes) await this.ctx.storage.put(writes);
   }
 
-  private applyReturn(keyId: string, returned: ReturnedUnits, now: number): Record<string, unknown> | null {
+  private applyReturn(
+    keyId: string,
+    returned: ReturnedUnits,
+    now: number,
+  ): Record<string, unknown> | null {
     const entry = this.ledger.get(returned.leaseId);
     if (!entry || entry.returned || entry.keyId !== keyId) return null;
     const units = wholeUnits(returned.units, entry.grant.granted);
@@ -209,8 +223,10 @@ export class AccountLimiter extends DurableObject<unknown> {
     this.rollMonth(now);
     const writes: Record<string, unknown> = {};
     if (this.adopt(request.account)) writes.config = this.config;
-    if (this.mergeKeyHint(request.keyId, request.key, now)) writes[`k:${request.keyId}`] = this.keyEnds.get(request.keyId);
-    if (request.returned) Object.assign(writes, this.applyReturn(request.keyId, request.returned, now));
+    if (this.mergeKeyHint(request.keyId, request.key, now))
+      writes[`k:${request.keyId}`] = this.keyEnds.get(request.keyId);
+    if (request.returned)
+      Object.assign(writes, this.applyReturn(request.keyId, request.returned, now));
 
     const { limits, status, revision } = this.config as AccountState;
     const window = this.windowFor(request.keyId, now);
@@ -223,13 +239,18 @@ export class AccountLimiter extends DurableObject<unknown> {
     let deny: Grant["deny"];
     if (status === "suspended") deny = { code: "account_suspended", retryAfterMs: 0 };
     else if (keyEnd && now >= keyEnd.at) deny = { code: keyEnd.code, retryAfterMs: 0 };
-    else if (quotaRemaining === 0) deny = { code: "quota_exceeded", retryAfterMs: quotaResetsAt - now };
+    else if (quotaRemaining === 0)
+      deny = { code: "quota_exceeded", retryAfterMs: quotaResetsAt - now };
     else if (rateRemaining === 0) deny = { code: "rate_limited", retryAfterMs: windowEnd - now };
 
     const want = Math.max(1, wholeUnits(request.want, MAX_LEASE));
     const granted = deny
       ? 0
-      : Math.min(want, Math.ceil(rateRemaining / TAIL_DIVISOR), Math.ceil(quotaRemaining / TAIL_DIVISOR));
+      : Math.min(
+          want,
+          Math.ceil(rateRemaining / TAIL_DIVISOR),
+          Math.ceil(quotaRemaining / TAIL_DIVISOR),
+        );
 
     window.used += granted;
     this.monthUsed += granted;
@@ -237,7 +258,12 @@ export class AccountLimiter extends DurableObject<unknown> {
     const grant: Grant = {
       accountRevision: revision,
       granted,
-      expiresAt: Math.min(windowEnd, now + LEASE_TTL_MS, quotaResetsAt, keyEnd && !deny ? keyEnd.at : Infinity),
+      expiresAt: Math.min(
+        windowEnd,
+        now + LEASE_TTL_MS,
+        quotaResetsAt,
+        keyEnd && !deny ? keyEnd.at : Infinity,
+      ),
       windowStart: window.start,
       period: this.period,
       requestsPerMinute: limits.requestsPerMinute,
@@ -331,13 +357,16 @@ export class AccountLimiter extends DurableObject<unknown> {
   }
 
   private async pruneKeyEnds(now: number): Promise<void> {
-    const stale = [...this.keyEnds].filter(([, end]) => end.at + KEY_END_RETENTION_MS < now).map(([keyId]) => keyId);
+    const stale = [...this.keyEnds]
+      .filter(([, end]) => end.at + KEY_END_RETENTION_MS < now)
+      .map(([keyId]) => keyId);
     for (const keyId of stale) this.keyEnds.delete(keyId);
     await this.deleteKeys(stale.map((keyId) => `k:${keyId}`));
   }
 
   /** storage.delete takes at most 128 keys per call. */
   private async deleteKeys(names: string[]): Promise<void> {
-    for (let i = 0; i < names.length; i += 128) await this.ctx.storage.delete(names.slice(i, i + 128));
+    for (let i = 0; i < names.length; i += 128)
+      await this.ctx.storage.delete(names.slice(i, i + 128));
   }
 }

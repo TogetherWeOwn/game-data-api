@@ -39,7 +39,9 @@ function eshopRegion(region: Pick<Region, "code">): EshopRegion {
 
 function sweepPlan(region: Region, scope: SliceScope): PlanEntry[] {
   const eshop = eshopRegion(region);
-  return eshop.source === "algolia" ? algoliaRequests(eshop, seedSlices(eshop, scope)) : [solrRequest(eshop, scope, 0)];
+  return eshop.source === "algolia"
+    ? algoliaRequests(eshop, seedSlices(eshop, scope))
+    : [solrRequest(eshop, scope, 0)];
 }
 
 function solrEntryPage(entry: PlanEntry): { scope: SliceScope; page: number } | null {
@@ -50,7 +52,9 @@ function solrEntryPage(entry: PlanEntry): { scope: SliceScope; page: number } | 
 function requestedFilters(entry: PlanEntry): string[] | undefined {
   try {
     const body = JSON.parse(entry.init?.body ?? "") as { requests?: { params?: string }[] };
-    return body.requests?.map((request) => new URLSearchParams(request.params ?? "").get("filters") ?? "");
+    return body.requests?.map(
+      (request) => new URLSearchParams(request.params ?? "").get("filters") ?? "",
+    );
   } catch {
     return undefined;
   }
@@ -91,26 +95,45 @@ export const eshopAdapter = {
       const page = parseAlgoliaResults(body, eshop, Date.now(), requestedFilters(entry));
       const next = page.next.length > 0 ? algoliaRequests(eshop, page.next) : undefined;
       return {
-        offers: page.offers, rejected: page.rejected, next,
+        offers: page.offers,
+        rejected: page.rejected,
+        next,
         ...(page.offers.length === 0 && page.rejected.length === 0 && { confirmedEmpty: true }),
       };
     }
     const position = solrEntryPage(entry);
     const start = Number(new URL(entry.url).searchParams.get("start") ?? "0");
-    const page = parseSolrPage(body, eshop, position === null ? undefined : { start, rows: SOLR_PAGE_SIZE });
+    const page = parseSolrPage(
+      body,
+      eshop,
+      position === null ? undefined : { start, rows: SOLR_PAGE_SIZE },
+    );
     const next =
       position !== null && position.page === 0 && page.total !== undefined
         ? solrFollowPages(eshop, position.scope, page.total)
         : undefined;
     const deferred = position?.scope === "all" ? [...new Set(page.deferred)] : [];
     const [exact] = priceApiPlan(eshop, deferred.sort().slice(0, PRICE_API_MAX_BATCH));
-    const homeFollowup = exact === undefined ? undefined : {
-      entry: { ...exact, key: exactPriceKey(region.code) }, candidates: deferred.length,
-    };
+    const homeFollowup =
+      exact === undefined
+        ? undefined
+        : {
+            entry: { ...exact, key: exactPriceKey(region.code) },
+            candidates: deferred.length,
+          };
     const entries = page.offers.length + page.rejected.length;
-    const total = position?.page === 0 && (entries > 0 || page.rawDocs === 0) ? page.total : undefined;
-    const confirmedEmpty = entries === 0 && page.total !== undefined && (page.rawDocs > 0 || start >= page.total);
-    return { offers: page.offers, rejected: page.rejected, total, next, homeFollowup, ...(confirmedEmpty && { confirmedEmpty: true }) };
+    const total =
+      position?.page === 0 && (entries > 0 || page.rawDocs === 0) ? page.total : undefined;
+    const confirmedEmpty =
+      entries === 0 && page.total !== undefined && (page.rawDocs > 0 || start >= page.total);
+    return {
+      offers: page.offers,
+      rejected: page.rejected,
+      total,
+      next,
+      homeFollowup,
+      ...(confirmedEmpty && { confirmedEmpty: true }),
+    };
   },
 
   async canary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
@@ -149,7 +172,9 @@ export const eshopAdapter = {
         }
         found = page.offers.some(
           (offer): offer is PricedOffer =>
-            offer.status === "priced" && offer.finalMinor < offer.initialMinor && offer.meta?.kind === "game",
+            offer.status === "priced" &&
+            offer.finalMinor < offer.initialMinor &&
+            offer.meta?.kind === "game",
         );
         if (found) {
           break;
@@ -165,7 +190,8 @@ export const eshopAdapter = {
 
 export function eshopPriceRelayKeys(region: string): string[] {
   return (["all", "deals"] as const).flatMap((scope) =>
-    Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`));
+    Array.from({ length: SOLR_MAX_PAGES }, (_, page) => `eshop:${scope}:${region}:p${page}`),
+  );
 }
 
 export function isEshopPriceRelay(entry: PlanEntry, region: string): boolean {
@@ -186,7 +212,9 @@ export const eshopPriceRelayAdapter = {
     const result = parsePriceApi(body, eshopRegion(region), fetchedAt, requested);
     const invalid = result.rejected.find(({ productId }) => productId === "*");
     if (invalid !== undefined) throw new FetchFailure(`broken_eshop_${invalid.reason}`, false);
-    const returned = new Set([...result.offers, ...result.rejected].map(({ productId }) => productId));
+    const returned = new Set(
+      [...result.offers, ...result.rejected].map(({ productId }) => productId),
+    );
     const omittedIds = requested.filter((id) => !returned.has(id));
     if (returned.size === 0) throw new FetchFailure("broken_eshop_no_requested_prices", false);
     console.log({

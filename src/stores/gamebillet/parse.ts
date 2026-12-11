@@ -1,7 +1,21 @@
 import { majorToMinor } from "../../prices/money";
-import { FetchFailure, type ListingParse, type Offer, type OfferMeta, type ParseResult, type PlanEntry, type Region } from "../../prices/types";
+import {
+  FetchFailure,
+  type ListingParse,
+  type Offer,
+  type OfferMeta,
+  type ParseResult,
+  type PlanEntry,
+  type Region,
+} from "../../prices/types";
 import { decodeXmlText, editionFromTitle, pricedOffer } from "../shared";
-import { GAMEBILLET_MAX_PAGES, GAMEBILLET_PAGE_SIZE, GAMEBILLET_PRODUCT_ID, gamebilletPageEntry, gamebilletPageOf } from "./plan";
+import {
+  GAMEBILLET_MAX_PAGES,
+  GAMEBILLET_PAGE_SIZE,
+  GAMEBILLET_PRODUCT_ID,
+  gamebilletPageEntry,
+  gamebilletPageOf,
+} from "./plan";
 
 /*
  * Listing page (`/allproducts?orderby=5&pagenumber=N`, nopCommerce), as the home line's browser
@@ -21,13 +35,15 @@ import { GAMEBILLET_MAX_PAGES, GAMEBILLET_PAGE_SIZE, GAMEBILLET_PRODUCT_ID, game
 
 const CARD_START = /<div class="grid-item grid-item--card[^"]*">/g;
 const CARD_LINK = /<a href="\/([^"/?#]{1,600})" title="Show details for ([^"]*)"/;
-const CARD_BUY = /addproducttocart\/catalog\/[0-9]+\/[^>]*>\s*([^<]*?)\s*<\/a>\s*(?:<span>\s*([^<]*?)\s*<\/span>)?/;
+const CARD_BUY =
+  /addproducttocart\/catalog\/[0-9]+\/[^>]*>\s*([^<]*?)\s*<\/a>\s*(?:<span>\s*([^<]*?)\s*<\/span>)?/;
 const TOTAL_PAGES = /<div class="total-pages">\s*([0-9]+)\s*\/\s*([0-9]+)\s*<\/div>/;
 const SALE = /^Sale\s+([0-9]{1,3})\s*%$/i;
 const SOLD_OUT = /^Sold\s*Out$/i;
 const BUY_NOW = /^Buy\s*Now$/i;
 
-const DLC = /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Add-?on|Costume Pack|Skin Pack)\b/i;
+const DLC =
+  /\b(?:DLC|Soundtrack|OST|Season Pass|Expansion Pass|Expansion|Add-?on|Costume Pack|Skin Pack)\b/i;
 const BUNDLE = /\b(?:Bundle|Collection|Franchise Pack)\b/i;
 const SYMBOLS: Readonly<Record<string, string>> = { USD: "$" };
 
@@ -61,7 +77,8 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
   const label = decodeXmlText(buy[1]).trim();
   if (SOLD_OUT.test(label)) return { productId, status: "unavailable", meta };
   const sale = SALE.exec(label);
-  if (sale === null && !BUY_NOW.test(label)) return { productId, reason: `label_${label.slice(0, 40)}` };
+  if (sale === null && !BUY_NOW.test(label))
+    return { productId, reason: `label_${label.slice(0, 40)}` };
   if (buy[2] === undefined) return { productId, status: "no_price", meta };
   const now = gamebilletAmount(buy[2], region.currency);
   const finalMinor = now === null ? null : majorToMinor(now, region.currency);
@@ -77,19 +94,26 @@ function parseCard(card: string, region: Region): Offer | { productId: string; r
   };
 }
 
-export function parseGamebilletPage(html: string, region: Region): ListingParse & { page: number; pages: number } {
+export function parseGamebilletPage(
+  html: string,
+  region: Region,
+): ListingParse & { page: number; pages: number } {
   const total = TOTAL_PAGES.exec(html);
   const starts = [...html.matchAll(CARD_START)].map((match) => match.index);
   // An empty listing has no pager; anything else without one is not a listing page.
-  if (total === null && starts.length > 0) throw new FetchFailure("broken_gamebillet:missing_pager", false);
-  if (total === null && !/class="catalog-page/.test(html)) throw new FetchFailure("broken_gamebillet:not_listing", false);
-  if (starts.length > GAMEBILLET_PAGE_SIZE) throw new FetchFailure("broken_gamebillet:oversized_page", false);
+  if (total === null && starts.length > 0)
+    throw new FetchFailure("broken_gamebillet:missing_pager", false);
+  if (total === null && !/class="catalog-page/.test(html))
+    throw new FetchFailure("broken_gamebillet:not_listing", false);
+  if (starts.length > GAMEBILLET_PAGE_SIZE)
+    throw new FetchFailure("broken_gamebillet:oversized_page", false);
   const page = total === null ? 1 : Number(total[1]);
   const pages = total === null ? 0 : Number(total[2]);
   if (pages > GAMEBILLET_MAX_PAGES || (pages === 0 && starts.length > 0)) {
     throw new FetchFailure("broken_gamebillet:page_count", false);
   }
-  if (!Number.isSafeInteger(page) || page < 1) throw new FetchFailure("broken_gamebillet:wrong_page", false);
+  if (!Number.isSafeInteger(page) || page < 1)
+    throw new FetchFailure("broken_gamebillet:wrong_page", false);
   const offers: Offer[] = [];
   const rejected: { productId: string; reason: string }[] = [];
   const seen = new Set<string>();
@@ -103,9 +127,14 @@ export function parseGamebilletPage(html: string, region: Region): ListingParse 
   return { offers, rejected, page, pages };
 }
 
-export function parseGamebilletListing(html: string, region: Region, entry: PlanEntry): ListingParse {
+export function parseGamebilletListing(
+  html: string,
+  region: Region,
+  entry: PlanEntry,
+): ListingParse {
   const { region: code, sweep, page } = gamebilletPageOf(entry.key);
-  if (code !== region.code) throw new Error(`gamebillet entry ${entry.key} read for region ${region.code}`);
+  if (code !== region.code)
+    throw new Error(`gamebillet entry ${entry.key} read for region ${region.code}`);
   const { page: shown, pages, ...parsed } = parseGamebilletPage(html, region);
   const entries = parsed.offers.length + parsed.rejected.length;
   if (page > pages && page > 1 && (shown === pages || entries === 0)) {
@@ -119,9 +148,11 @@ export function parseGamebilletListing(html: string, region: Region, entry: Plan
 
 const TITLE = /<title>([^<]*)<\/title>/;
 const ACTIVATES = /<span class="activate-product">(?:<[^>]*>|\s)*ACTIVATES IN ([^<]*?)\s*<\/span>/i;
-const BUY_BUTTON = /id="add-to-cart-button-[0-9]+"[^>]*>([^<]*?)(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>)?\s*<\/a>\s*<span>\s*([^<]*?)\s*<\/span>/;
+const BUY_BUTTON =
+  /id="add-to-cart-button-[0-9]+"[^>]*>([^<]*?)(?:<ins>\s*-([0-9]{1,3})\s*%\s*<\/ins>)?\s*<\/a>\s*<span>\s*([^<]*?)\s*<\/span>/;
 const WAS = /<del\b[^>]*>\s*([^<]*?)\s*<\/del>/;
-const SALE_END = /ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)/;
+const SALE_END =
+  /ConvertUTCTimeToLocalTime\('([0-9]{2})\/([0-9]{2})\/([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) UTC'\)/;
 
 function divEnd(html: string, start: number): number | null {
   const tags = /<div\b|<\/div>/g;
@@ -140,11 +171,21 @@ export function gamebilletSaleEnd(block: string): number | null {
   const [, month, day, year, hour, minute, second] = match.map(Number);
   const at = Date.UTC(year, month - 1, day, hour, minute, second);
   const check = new Date(at);
-  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day &&
-    check.getUTCHours() === hour && check.getUTCMinutes() === minute && check.getUTCSeconds() === second ? at : null;
+  return check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day &&
+    check.getUTCHours() === hour &&
+    check.getUTCMinutes() === minute &&
+    check.getUTCSeconds() === second
+    ? at
+    : null;
 }
 
-export function parseGamebilletProduct(html: string, region: Region, entry: PlanEntry): ParseResult {
+export function parseGamebilletProduct(
+  html: string,
+  region: Region,
+  entry: PlanEntry,
+): ParseResult {
   const productId = /:product:(.+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });
   const title = TITLE.exec(html);
@@ -158,23 +199,38 @@ export function parseGamebilletProduct(html: string, region: Region, entry: Plan
   if (blockEnd === null) return fail("unclosed buy block");
   const block = html.slice(blockStart, blockEnd);
   const activates = ACTIVATES.exec(html);
-  if (activates !== null && !/\bUS\b/.test(activates[1])) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+  if (activates !== null && !/\bUS\b/.test(activates[1]))
+    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   const button = BUY_BUTTON.exec(block);
   if (button === null) {
-    return /Sold\s*Out|Out of stock/i.test(block) ? { offers: [{ productId, status: "unavailable", meta }], rejected: [] } : fail("no add-to-cart price");
+    return /Sold\s*Out|Out of stock/i.test(block)
+      ? { offers: [{ productId, status: "unavailable", meta }], rejected: [] }
+      : fail("no add-to-cart price");
   }
   // A product that cannot be bought keeps its button, disabled and labelled "Sold Out".
-  if (/Sold\s*Out/i.test(button[1])) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+  if (/Sold\s*Out/i.test(button[1]))
+    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
   if (activates === null) return fail("no activation region");
   const now = gamebilletAmount(button[3], region.currency);
   if (now === null) return fail(`price ${JSON.stringify(button[3])}`);
   const was = WAS.exec(block);
   const regular = was === null ? now : gamebilletAmount(was[1], region.currency);
   if (regular === null) return fail(`regular price ${JSON.stringify(was?.[1])}`);
-  if (button[2] !== undefined && Number(button[2]) > 0 && was === null) return fail("discount without a regular price");
-  const script = /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(html.slice(blockEnd));
+  if (button[2] !== undefined && Number(button[2]) > 0 && was === null)
+    return fail("discount without a regular price");
+  const script =
+    /^\s*<script(?=[\t\n\f\r />])[^>]*>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/i.exec(
+      html.slice(blockEnd),
+    );
   const endsAt = gamebilletSaleEnd(block) ?? gamebilletSaleEnd(script?.[1] ?? "");
-  if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(block)) return fail("countdown without a readable end");
-  const priced = pricedOffer(productId, region.currency, regular, regular === now ? null : { major: now, endsAt }, meta);
+  if (regular !== now && endsAt === null && /class="countdown-timer\b/.test(block))
+    return fail("countdown without a readable end");
+  const priced = pricedOffer(
+    productId,
+    region.currency,
+    regular,
+    regular === now ? null : { major: now, endsAt },
+    meta,
+  );
   return typeof priced === "string" ? fail(priced) : { offers: [priced], rejected: [] };
 }

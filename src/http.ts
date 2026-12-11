@@ -40,7 +40,8 @@ export class HttpError extends Error {
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 
 export async function readBoundedText(request: Request, maxBytes: number): Promise<string> {
-  const tooLarge = () => new HttpError(413, "body_too_large", `Request bodies are limited to ${maxBytes} bytes`);
+  const tooLarge = () =>
+    new HttpError(413, "body_too_large", `Request bodies are limited to ${maxBytes} bytes`);
   const declared = Number(request.headers.get("Content-Length") ?? "0");
   if (declared > maxBytes) throw tooLarge();
   if (!request.body) return "";
@@ -66,7 +67,10 @@ export async function readBoundedText(request: Request, maxBytes: number): Promi
   return new TextDecoder().decode(bytes);
 }
 
-export async function readJsonObject(request: Request, maxBytes = MAX_JSON_BODY_BYTES): Promise<Record<string, unknown>> {
+export async function readJsonObject(
+  request: Request,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
   const text = await readBoundedText(request, maxBytes);
   if (text.trim() === "") return {};
   let parsed: unknown;
@@ -89,7 +93,11 @@ export function optionalString(
   const value = body[field];
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string" || value.length === 0 || value.length > maxLength) {
-    throw new HttpError(400, "invalid_request", `${field} must be a string of 1-${maxLength} characters`);
+    throw new HttpError(
+      400,
+      "invalid_request",
+      `${field} must be a string of 1-${maxLength} characters`,
+    );
   }
   return value;
 }

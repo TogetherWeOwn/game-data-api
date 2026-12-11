@@ -1,7 +1,21 @@
-import type { CanaryResult, ListingAdapter, ListingParse, PlanEntry, PricedOffer, Region, ResponseClass } from "../../prices/types";
+import type {
+  CanaryResult,
+  ListingAdapter,
+  ListingParse,
+  PlanEntry,
+  PricedOffer,
+  Region,
+  ResponseClass,
+} from "../../prices/types";
 import { HOUR_MS } from "../shared";
 import { parseListingPage } from "./parse";
-import { DREAMGAME_PRODUCT_ID, DREAMGAME_REGIONS, dreamgameProductUrl, entryKind, pageEntry } from "./plan";
+import {
+  DREAMGAME_PRODUCT_ID,
+  DREAMGAME_REGIONS,
+  dreamgameProductUrl,
+  entryKind,
+  pageEntry,
+} from "./plan";
 
 export const DREAMGAME_SWEEP_EVERY_MS = 24 * HOUR_MS;
 export const DREAMGAME_HOT_SWEEP_EVERY_MS = 4 * HOUR_MS;
@@ -11,23 +25,37 @@ const CANARY_MIN_DEALS = 50;
 const CANARY_MIN_DISCOUNTED = 5;
 const CANARY_MIN_PRICED = 12;
 
-export async function dreamgameCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
+export async function dreamgameCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+): Promise<CanaryResult> {
   const us = DREAMGAME_REGIONS[0];
   const failures: string[] = [];
   const deals = parseListingPage(await read(pageEntry(us, "hot", 1)), us, "hot", 1);
   const games = parseListingPage(await read(pageEntry(us, "full", 1)), us, "full", 1);
-  const discounted = deals.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.finalMinor < offer.initialMinor);
+  const discounted = deals.offers.filter(
+    (offer): offer is PricedOffer =>
+      offer.status === "priced" && offer.finalMinor < offer.initialMinor,
+  );
   if ((deals.total ?? 0) < CANARY_MIN_DEALS) failures.push(`only ${deals.total ?? 0} deals`);
   if ((games.total ?? 0) < CANARY_MIN_GAMES) failures.push(`only ${games.total ?? 0} games`);
-  if (discounted.length < CANARY_MIN_DISCOUNTED) failures.push(`only ${discounted.length} discounted prices on deals page 1`);
+  if (discounted.length < CANARY_MIN_DISCOUNTED)
+    failures.push(`only ${discounted.length} discounted prices on deals page 1`);
   const priced = games.offers.filter((offer) => offer.status === "priced").length;
   if (priced < CANARY_MIN_PRICED) failures.push(`only ${priced} priced games on games page 1`);
   const rejected = [...deals.rejected, ...games.rejected];
   if (rejected.length > 0) failures.push(`${rejected.length} rejected: ${rejected[0].reason}`);
-  return { failures, storeCalls: 2, productsChecked: deals.offers.length + games.offers.length + rejected.length };
+  return {
+    failures,
+    storeCalls: 2,
+    productsChecked: deals.offers.length + games.offers.length + rejected.length,
+  };
 }
 
-export function classifyDreamgame(response: { status: number; location: string | null; body: string }): ResponseClass {
+export function classifyDreamgame(response: {
+  status: number;
+  location: string | null;
+  body: string;
+}): ResponseClass {
   const challenge = /<title>\s*(?:Just a moment|Attention Required)|\bcf-chl-/i.test(response.body);
   if (challenge || [403, 429, 503].includes(response.status)) return "blocked";
   if (response.status >= 300 && response.status < 400) return "blocked";
@@ -37,7 +65,8 @@ export function classifyDreamgame(response: { status: number; location: string |
 
 function parseListing(body: string, region: Region, entry: PlanEntry): ListingParse {
   const kind = entryKind(entry.key);
-  if (kind.region !== region.code) throw new Error(`dreamgame entry ${entry.key} read for region ${region.code}`);
+  if (kind.region !== region.code)
+    throw new Error(`dreamgame entry ${entry.key} read for region ${region.code}`);
   return parseListingPage(body, region, kind.sweep, kind.page);
 }
 
@@ -63,7 +92,8 @@ export const dreamgameAdapter: ListingAdapter = {
   canary: dreamgameCanary,
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game" && meta.kind !== "edition" || meta.title === undefined) return { productId };
+    if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined)
+      return { productId };
     return { productId, title: meta.title, exactTitle: true, edition: meta.edition };
   },
 };

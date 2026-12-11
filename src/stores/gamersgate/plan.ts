@@ -22,19 +22,33 @@ export type GamersgateSweep = keyof typeof GAMERSGATE_LISTINGS;
 
 export const GAMERSGATE_PRODUCT_ID = /^[1-9][0-9]{0,11}$/;
 
-export function gamersgatePageEntry(region: Region, sweep: GamersgateSweep, page: number): PlanEntry {
+export function gamersgatePageEntry(
+  region: Region,
+  sweep: GamersgateSweep,
+  page: number,
+): PlanEntry {
   return {
     key: `gamersgate:${region.code}:${sweep}:p${page}`,
     url: `${GAMERSGATE_LISTINGS[sweep]}?page=${page}&per_page=${GAMERSGATE_PAGE_SIZE}&sort=alphabetically`,
   };
 }
 
-export function gamersgatePageOf(key: string): { region: string; sweep: GamersgateSweep; page: number } {
+export function gamersgatePageOf(key: string): {
+  region: string;
+  sweep: GamersgateSweep;
+  page: number;
+} {
   const match = /^gamersgate:([a-z]{2}):(full|hot):p([1-9][0-9]{0,3})$/.exec(key);
   if (match === null) throw new Error(`not a gamersgate listing key: ${key}`);
   return { region: match[1], sweep: match[2] as GamersgateSweep, page: Number(match[3]) };
 }
 
-export function gamersgateProductUrl(_productId: string, _region?: string, slug?: string | null): string {
-  return slug ? `${GAMERSGATE_ORIGIN}/product/${encodeURIComponent(slug)}/` : `${GAMERSGATE_ORIGIN}/games/`;
+export function gamersgateProductUrl(
+  _productId: string,
+  _region?: string,
+  slug?: string | null,
+): string {
+  return slug
+    ? `${GAMERSGATE_ORIGIN}/product/${encodeURIComponent(slug)}/`
+    : `${GAMERSGATE_ORIGIN}/games/`;
 }

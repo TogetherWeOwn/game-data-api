@@ -67,12 +67,21 @@ function blend(target: Raster, x: number, y: number, color: Color, alpha: number
   const below = target.rgba[at + 3] / 255;
   const out = alpha + below * (1 - alpha);
   for (let channel = 0; channel < 3; channel++) {
-    target.rgba[at + channel] = Math.round((color[channel] * alpha + target.rgba[at + channel] * below * (1 - alpha)) / out);
+    target.rgba[at + channel] = Math.round(
+      (color[channel] * alpha + target.rgba[at + channel] * below * (1 - alpha)) / out,
+    );
   }
   target.rgba[at + 3] = Math.round(out * 255);
 }
 
-function fillRect(target: Raster, x: number, y: number, width: number, height: number, color: Color): void {
+function fillRect(
+  target: Raster,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  color: Color,
+): void {
   for (let row = y; row < y + height; row++) {
     for (let column = x; column < x + width; column++) blend(target, column, row, color, 1);
   }
@@ -82,15 +91,30 @@ export function textWidth(text: string, scale: number): number {
   return text.length * GLYPH_ADVANCE * scale - scale;
 }
 
-function drawText(target: Raster, text: string, x: number, y: number, scale: number, color: Color): void {
-  if (x + textWidth(text, scale) > target.width) throw new Error(`"${text}" does not fit at scale ${scale}`);
+function drawText(
+  target: Raster,
+  text: string,
+  x: number,
+  y: number,
+  scale: number,
+  color: Color,
+): void {
+  if (x + textWidth(text, scale) > target.width)
+    throw new Error(`"${text}" does not fit at scale ${scale}`);
   [...text].forEach((letter, index) => {
     const glyph = GLYPHS[letter];
     if (!glyph) throw new Error(`No glyph for "${letter}"`);
     glyph.split(" ").forEach((row, rowIndex) => {
       [...row].forEach((cell, columnIndex) => {
         if (cell !== "1") return;
-        fillRect(target, x + (index * GLYPH_ADVANCE + columnIndex) * scale, y + rowIndex * scale, scale, scale, color);
+        fillRect(
+          target,
+          x + (index * GLYPH_ADVANCE + columnIndex) * scale,
+          y + rowIndex * scale,
+          scale,
+          scale,
+          color,
+        );
       });
     });
   });
@@ -99,17 +123,36 @@ function drawText(target: Raster, text: string, x: number, y: number, scale: num
 const MARK_UNITS = 32;
 const MARK_RADIUS = 7;
 const MARK_STROKE = 3;
-const MARK_PATH: readonly (readonly [number, number])[] = [[6, 22], [12, 22], [12, 15], [19, 15], [19, 19], [26, 19], [26, 9]];
+const MARK_PATH: readonly (readonly [number, number])[] = [
+  [6, 22],
+  [12, 22],
+  [12, 15],
+  [19, 15],
+  [19, 19],
+  [26, 19],
+  [26, 9],
+];
 const MARK_STEPS = MARK_PATH.slice(1).map(([x, y], i) => {
   const [fromX, fromY] = MARK_PATH[i];
   const half = MARK_STROKE / 2;
-  return { left: Math.min(fromX, x) - half, right: Math.max(fromX, x) + half, top: Math.min(fromY, y) - half, bottom: Math.max(fromY, y) + half };
+  return {
+    left: Math.min(fromX, x) - half,
+    right: Math.max(fromX, x) + half,
+    top: Math.min(fromY, y) - half,
+    bottom: Math.max(fromY, y) + half,
+  };
 });
 
 function inRoundedSquare(u: number, v: number): boolean {
   const dx = Math.max(MARK_RADIUS - u, u - (MARK_UNITS - MARK_RADIUS), 0);
   const dy = Math.max(MARK_RADIUS - v, v - (MARK_UNITS - MARK_RADIUS), 0);
-  return u >= 0 && v >= 0 && u <= MARK_UNITS && v <= MARK_UNITS && dx * dx + dy * dy <= MARK_RADIUS * MARK_RADIUS;
+  return (
+    u >= 0 &&
+    v >= 0 &&
+    u <= MARK_UNITS &&
+    v <= MARK_UNITS &&
+    dx * dx + dy * dy <= MARK_RADIUS * MARK_RADIUS
+  );
 }
 
 function drawMark(target: Raster, left: number, top: number, size: number): void {
@@ -124,7 +167,12 @@ function drawMark(target: Raster, left: number, top: number, size: number): void
           const v = ((y + (sy + 0.5) / samples) / size) * MARK_UNITS;
           if (!inRoundedSquare(u, v)) continue;
           square++;
-          if (MARK_STEPS.some((step) => u >= step.left && u <= step.right && v >= step.top && v <= step.bottom)) line++;
+          if (
+            MARK_STEPS.some(
+              (step) => u >= step.left && u <= step.right && v >= step.top && v <= step.bottom,
+            )
+          )
+            line++;
         }
       }
       const total = samples * samples;
@@ -140,13 +188,25 @@ export function renderFavicon(size: number): Raster {
   return icon;
 }
 
-function drawSteps(target: Raster, points: readonly (readonly [number, number])[], thickness: number, color: Color): void {
+function drawSteps(
+  target: Raster,
+  points: readonly (readonly [number, number])[],
+  thickness: number,
+  color: Color,
+): void {
   const half = thickness / 2;
   points.slice(1).forEach(([x, y], i) => {
     const [fromX, fromY] = points[i];
     const left = Math.min(fromX, x) - half;
     const top = Math.min(fromY, y) - half;
-    fillRect(target, left, top, Math.max(fromX, x) + half - left, Math.max(fromY, y) + half - top, color);
+    fillRect(
+      target,
+      left,
+      top,
+      Math.max(fromX, x) + half - left,
+      Math.max(fromY, y) + half - top,
+      color,
+    );
   });
 }
 
@@ -156,14 +216,37 @@ export function renderShareImage(): Raster {
   const margin = 72;
 
   drawMark(image, margin, 56, 88);
-  drawText(image, "GAME DATA API", margin + 88 + 28, 56 + Math.round((88 - GLYPH_ROWS * 5) / 2), 5, FOREGROUND);
+  drawText(
+    image,
+    "GAME DATA API",
+    margin + 88 + 28,
+    56 + Math.round((88 - GLYPH_ROWS * 5) / 2),
+    5,
+    FOREGROUND,
+  );
 
   drawText(image, "GAME PRICES, HISTORY,", margin, 196, 7, FOREGROUND);
   drawText(image, "RANKS AND CROSS-STORE IDS", margin, 196 + GLYPH_ROWS * 7 + 24, 7, ACCENT);
   drawText(image, "OFFICIAL-STORE DATA FOR DEVELOPERS", margin, 368, 4, MUTED);
 
   for (const y of [410, 470, 530]) fillRect(image, margin, y, width - margin * 2, 2, RULE);
-  drawSteps(image, [[margin + 5, 440], [300, 440], [300, 520], [520, 520], [520, 480], [700, 480], [700, 548], [880, 548], [880, 432], [width - margin - 5, 432]], 10, ACCENT);
+  drawSteps(
+    image,
+    [
+      [margin + 5, 440],
+      [300, 440],
+      [300, 520],
+      [520, 520],
+      [520, 480],
+      [700, 480],
+      [700, 548],
+      [880, 548],
+      [880, 432],
+      [width - margin - 5, 432],
+    ],
+    10,
+    ACCENT,
+  );
 
   drawText(image, "BY TWO GAMING LLC", margin, 584, 3, MUTED);
   return image;

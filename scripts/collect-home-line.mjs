@@ -3,9 +3,21 @@ import { execFile } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { allowedHost as hostIn, humbleSearchLoading, isSearchUrl, pageReadMoved, readSpaced, storeAnswer } from "./collector-lib.mjs";
+import {
+  allowedHost as hostIn,
+  humbleSearchLoading,
+  isSearchUrl,
+  pageReadMoved,
+  readSpaced,
+  storeAnswer,
+} from "./collector-lib.mjs";
 
-const BNET_SHOP_HOSTS = ["us.shop.battle.net", "eu.shop.battle.net", "kr.shop.battle.net", "tw.shop.battle.net"];
+const BNET_SHOP_HOSTS = [
+  "us.shop.battle.net",
+  "eu.shop.battle.net",
+  "kr.shop.battle.net",
+  "tw.shop.battle.net",
+];
 
 const READ_HOSTS = {
   // Its Spree JSON answers the official API on the plain tier.
@@ -53,11 +65,23 @@ const HOME_LINE_HOSTS = {
   zapagames: ["zapagames.com"],
 };
 const CALLER_JOB = {
-  epic: "PRICE-EPIC", eshop: "PRICE-ESHOP", battlenet: "PRICE-BNET", gmg: "PRICE-GMG", humble: "PRICE-HUMBLE", allyouplay: "PRICE-ALLYOUPLAY",
-  dreamgame: "PRICE-DREAMGAME", newegg: "PRICE-NEWEGG", macgamestore: "PRICE-MACGAMESTORE",
-  wingamestore: "PRICE-WINGAMESTORE", gamersgate: "PRICE-GAMERSGATE", gamebillet: "PRICE-GAMEBILLET",
-  gamesporium: "PRICE-GAMESPORIUM", fireflower: "PRICE-FIREFLOWER", playsum: "PRICE-PLAYSUM",
-  rockstar: "PRICE-ROCKSTAR", zapagames: "PRICE-ZAPAGAMES",
+  epic: "PRICE-EPIC",
+  eshop: "PRICE-ESHOP",
+  battlenet: "PRICE-BNET",
+  gmg: "PRICE-GMG",
+  humble: "PRICE-HUMBLE",
+  allyouplay: "PRICE-ALLYOUPLAY",
+  dreamgame: "PRICE-DREAMGAME",
+  newegg: "PRICE-NEWEGG",
+  macgamestore: "PRICE-MACGAMESTORE",
+  wingamestore: "PRICE-WINGAMESTORE",
+  gamersgate: "PRICE-GAMERSGATE",
+  gamebillet: "PRICE-GAMEBILLET",
+  gamesporium: "PRICE-GAMESPORIUM",
+  fireflower: "PRICE-FIREFLOWER",
+  playsum: "PRICE-PLAYSUM",
+  rockstar: "PRICE-ROCKSTAR",
+  zapagames: "PRICE-ZAPAGAMES",
 };
 const MAX_PAGES_PER_RUN = 20_000;
 const INGEST_TIMEOUT_MS = 60_000;
@@ -74,9 +98,11 @@ const base = process.env.GDA_INGEST_URL ?? "";
 const key = process.env.GDA_INGEST_KEY ?? "";
 const pageRead = process.env.PAGE_READ ?? "/home/ubuntu/t3-handoff/bin/page-read";
 const concurrency = Number(process.env.COLLECTOR_CONCURRENCY ?? 4);
-if (!Object.hasOwn(READ_HOSTS, store ?? "")) fail(`usage: collect-home-line.mjs <${Object.keys(READ_HOSTS).join("|")}>`);
+if (!Object.hasOwn(READ_HOSTS, store ?? ""))
+  fail(`usage: collect-home-line.mjs <${Object.keys(READ_HOSTS).join("|")}>`);
 if (!key) fail("GDA_INGEST_KEY is required");
-if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) fail("COLLECTOR_CONCURRENCY must be 1-8");
+if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)
+  fail("COLLECTOR_CONCURRENCY must be 1-8");
 let ingestUrl;
 try {
   ingestUrl = new URL(`/v1/ingest/${store}`, base);
@@ -84,7 +110,8 @@ try {
   fail("GDA_INGEST_URL is not a URL");
 }
 const local = ["127.0.0.1", "localhost"].includes(ingestUrl.hostname);
-if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:")) fail("GDA_INGEST_URL must be https");
+if (ingestUrl.protocol !== "https:" && !(local && ingestUrl.protocol === "http:"))
+  fail("GDA_INGEST_URL must be https");
 const caller = `game-data-api:${CALLER_JOB[store]}`;
 
 const lockDir = `${tmpdir()}/gda-collector-${store}.lock`;
@@ -119,7 +146,12 @@ async function post(body) {
         return await postOnce(body);
       }
     } catch (error) {
-      if (error?.status !== 429 || attempt >= RATE_LIMIT_WAITS_MS.length || rateLimitRetries >= RATE_LIMIT_MAX_RETRIES) throw error;
+      if (
+        error?.status !== 429 ||
+        attempt >= RATE_LIMIT_WAITS_MS.length ||
+        rateLimitRetries >= RATE_LIMIT_MAX_RETRIES
+      )
+        throw error;
       rateLimitRetries += 1;
       const wait = RATE_LIMIT_WAITS_MS[attempt] * (1 + Math.random() / 2);
       cooldownUntil = Math.max(cooldownUntil, Date.now() + wait);
@@ -133,13 +165,18 @@ async function postOnce(body) {
   const signature = createHmac("sha256", key).update(`${timestamp}.${store}.${text}`).digest("hex");
   const response = await fetch(ingestUrl, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-gda-timestamp": String(timestamp), "x-gda-signature": signature },
+    headers: {
+      "content-type": "application/json",
+      "x-gda-timestamp": String(timestamp),
+      "x-gda-signature": signature,
+    },
     body: text,
     redirect: "error",
     signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
   });
   const answer = await response.text();
-  if (response.status === 429) throw Object.assign(new Error("ingest_429_rate_limited"), { status: 429 });
+  if (response.status === 429)
+    throw Object.assign(new Error("ingest_429_rate_limited"), { status: 429 });
   let reply;
   try {
     reply = JSON.parse(answer);
@@ -147,7 +184,10 @@ async function postOnce(body) {
     throw new Error("reply_truncated");
   }
   if (!response.ok) {
-    throw Object.assign(new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`), { status: response.status, code: reply?.error?.code });
+    throw Object.assign(new Error(`ingest_${response.status}_${reply?.error?.code ?? "error"}`), {
+      status: response.status,
+      code: reply?.error?.code,
+    });
   }
   return reply;
 }
@@ -166,22 +206,49 @@ function read(entry) {
     execFile(
       pageRead,
       ["--tier", tier, "--fresh", "-f", "html", "--caller", caller, "--", entry.url],
-      { maxBuffer: 32 * 1024 * 1024, timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } },
+      {
+        maxBuffer: 32 * 1024 * 1024,
+        timeout: 120_000,
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      },
       (error, stdout, stderr) => {
         let { answer, problem } = storeAnswer(Boolean(error), stdout, stderr, READ_HOSTS[store]);
-        if (answer !== null && answer.status === 200 && SAME_PAGE_PRODUCTS.has(store) && String(entry.key).includes(":product:") && pageReadMoved(stderr, entry.url)) {
+        if (
+          answer !== null &&
+          answer.status === 200 &&
+          SAME_PAGE_PRODUCTS.has(store) &&
+          String(entry.key).includes(":product:") &&
+          pageReadMoved(stderr, entry.url)
+        ) {
           answer = { status: 404, body: "" };
           problem = "product_moved";
         }
-        if (answer !== null && answer.status === 200 && store === "humble" && isSearchUrl(entry.url) && humbleSearchLoading(answer.body)) {
+        if (
+          answer !== null &&
+          answer.status === 200 &&
+          store === "humble" &&
+          isSearchUrl(entry.url) &&
+          humbleSearchLoading(answer.body)
+        ) {
           answer = null;
           problem = "unrendered_page";
         }
         if (problem !== null) {
-          const code = problem === "no_answer" ? (error?.code ?? (error ? "page_read_failed" : "no_answer")) : problem;
-          console.error(JSON.stringify({ event: "collector_read_failed", key: String(entry.key).slice(0, 120), code }));
+          const code =
+            problem === "no_answer"
+              ? (error?.code ?? (error ? "page_read_failed" : "no_answer"))
+              : problem;
+          console.error(
+            JSON.stringify({
+              event: "collector_read_failed",
+              key: String(entry.key).slice(0, 120),
+              code,
+            }),
+          );
         }
-        resolve(answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer);
+        resolve(
+          answer !== null && store === "eshop" ? { ...answer, observedAt: Date.now() } : answer,
+        );
       },
     );
   });
@@ -207,13 +274,29 @@ const readWithRetries = (entry, waitsMs) =>
     sleep,
   );
 
-const summary = { store, reads: 0, pages: 0, changes: 0, blocked: null, canary: null, failures: 0, skipped: 0 };
+const summary = {
+  store,
+  reads: 0,
+  pages: 0,
+  changes: 0,
+  blocked: null,
+  canary: null,
+  failures: 0,
+  skipped: 0,
+};
 let due;
 try {
   due = await post({ type: "due" });
 } catch (error) {
   if (error?.status === 403 && error?.code === "ingest_disabled") {
-    console.log(JSON.stringify({ event: "collector_skipped", at: new Date().toISOString(), store, reason: "ingest_disabled" }));
+    console.log(
+      JSON.stringify({
+        event: "collector_skipped",
+        at: new Date().toISOString(),
+        store,
+        reason: "ingest_disabled",
+      }),
+    );
     process.exit(0);
   }
   throw error;
@@ -234,7 +317,11 @@ async function collectCanary() {
         responses[reply.need.key] = answer;
         continue;
       }
-      summary.canary = { passed: reply.passed, failures: reply.failures?.slice(0, 5), enabledAt: reply.enabledAt };
+      summary.canary = {
+        passed: reply.passed,
+        failures: reply.failures?.slice(0, 5),
+        enabledAt: reply.enabledAt,
+      };
       if (!reply.passed) summary.failures += 1;
       break;
     }
@@ -260,8 +347,9 @@ async function worker() {
         summary.pages += 1;
         summary.changes += outcome.changes ?? 0;
         if (outcome.result === "failed") summary.failures += 1;
-      if (outcome.result === "broken") summary.failures += 1;
-      if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
+        if (outcome.result === "broken") summary.failures += 1;
+        if (outcome.result === "blocked" || outcome.result === "skipped_backoff")
+          summary.blocked = page.entry.key;
         for (const next of outcome.next ?? []) {
           if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;
           seen.add(next.ticket);
@@ -284,7 +372,8 @@ async function worker() {
         else summary.failures += 1;
       }
       if (outcome.result === "broken") summary.failures += 1;
-      if (outcome.result === "blocked" || outcome.result === "skipped_backoff") summary.blocked = page.entry.key;
+      if (outcome.result === "blocked" || outcome.result === "skipped_backoff")
+        summary.blocked = page.entry.key;
       for (const next of outcome.next ?? []) {
         if (seen.size >= MAX_PAGES_PER_RUN || seen.has(next.ticket)) continue;
         seen.add(next.ticket);
@@ -292,7 +381,13 @@ async function worker() {
       }
     } catch (error) {
       summary.failures += 1;
-      console.error(JSON.stringify({ event: "collector_page_failed", key: String(page.entry?.key).slice(0, 120), error: String(error?.message ?? error).slice(0, 120) }));
+      console.error(
+        JSON.stringify({
+          event: "collector_page_failed",
+          key: String(page.entry?.key).slice(0, 120),
+          error: String(error?.message ?? error).slice(0, 120),
+        }),
+      );
     } finally {
       inFlight -= 1;
     }
@@ -300,16 +395,27 @@ async function worker() {
 }
 try {
   await collectCanary();
-  const results = await Promise.allSettled(Array.from({ length: store === "eshop" ? 1 : concurrency }, worker));
+  const results = await Promise.allSettled(
+    Array.from({ length: store === "eshop" ? 1 : concurrency }, worker),
+  );
   const failure = results.find((result) => result.status === "rejected");
   if (failure !== undefined) throw failure.reason;
 } finally {
-  console.log(JSON.stringify({ event: "collector_run", at: new Date().toISOString(), ...summary, homeReadsByDay }));
+  console.log(
+    JSON.stringify({
+      event: "collector_run",
+      at: new Date().toISOString(),
+      ...summary,
+      homeReadsByDay,
+    }),
+  );
   if (Object.keys(homeReadsByDay).length > 0) {
     try {
       await post({ type: "usage", runId, days: homeReadsByDay });
     } catch (error) {
-      console.error(JSON.stringify({ event: "collector_usage_failed", store, status: error?.status ?? null }));
+      console.error(
+        JSON.stringify({ event: "collector_usage_failed", store, status: error?.status ?? null }),
+      );
       summary.failures += 1;
     }
   }

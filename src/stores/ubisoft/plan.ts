@@ -50,8 +50,14 @@ export const UBISOFT_PRODUCT_TYPES = ["Games", "DLCs"] as const;
 
 export function ubisoftIndexEntries(region: Region, searchKey: string): PlanEntry[] {
   const site = siteOf(region);
-  const init = { headers: { "X-Algolia-Application-Id": UBISOFT_ALGOLIA_APP_ID, "X-Algolia-API-Key": searchKey } };
-  return UBISOFT_PRODUCT_TYPES.map((type) => ({ key: `ubisoft:${site}:${type}`, url: indexUrl(site, type), init }));
+  const init = {
+    headers: { "X-Algolia-Application-Id": UBISOFT_ALGOLIA_APP_ID, "X-Algolia-API-Key": searchKey },
+  };
+  return UBISOFT_PRODUCT_TYPES.map((type) => ({
+    key: `ubisoft:${site}:${type}`,
+    url: indexUrl(site, type),
+    init,
+  }));
 }
 
 function indexUrl(site: string, productType: string): string {
@@ -67,7 +73,9 @@ function indexUrl(site: string, productType: string): string {
   return `${host}/1/indexes/${ubisoftIndexName(site)}?${params}`;
 }
 
-export function extractUbisoftSearchConfig(html: string): { appId: string; searchKey: string } | null {
+export function extractUbisoftSearchConfig(
+  html: string,
+): { appId: string; searchKey: string } | null {
   const appId = /"ALGOLIA_(?:APP|API)_ID":"([A-Z0-9]+)"/.exec(html)?.[1];
   const searchKey = /"ALGOLIA_API_KEY":"([0-9a-f]{32})"/.exec(html)?.[1];
   return appId && searchKey ? { appId, searchKey } : null;

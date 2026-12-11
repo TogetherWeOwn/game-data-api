@@ -36,25 +36,47 @@ const DAY = 24 * HOUR_MS;
 
 beforeEach(async () => {
   await env.DB.batch([
-    ...["price_check", "price_current", "game_price_snapshot", "job_lease", "store_health", "global_app"]
-      .map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
-    env.DB.prepare("UPDATE price_sale_event SET starts_at = ?1, cancelled_at = NULL WHERE id = 'steam-winter-2026'").bind(START),
+    ...[
+      "price_check",
+      "price_current",
+      "game_price_snapshot",
+      "job_lease",
+      "store_health",
+      "global_app",
+    ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
+    env.DB.prepare(
+      "UPDATE price_sale_event SET starts_at = ?1, cancelled_at = NULL WHERE id = 'steam-winter-2026'",
+    ).bind(START),
   ]);
 });
 
 const plan = (slot: number, at = tick(slot)) => dueSteamOpeningMessages(env.DB, APPS, REGIONS, at);
 
-async function run(messages: PriceRefreshMessage[], at: number, fail: (message: PriceRefreshMessage) => Response | null = () => null) {
+async function run(
+  messages: PriceRefreshMessage[],
+  at: number,
+  fail: (message: PriceRefreshMessage) => Response | null = () => null,
+) {
   const results: string[] = [];
   for (const message of messages) {
     const failure = fail(message);
-    results.push((await refreshBucket(env, steamAdapter, message,
-      async (url) => failure ?? storefront(url, () => true), () => at)).result);
+    results.push(
+      (
+        await refreshBucket(
+          env,
+          steamAdapter,
+          message,
+          async (url) => failure ?? storefront(url, () => true),
+          () => at,
+        )
+      ).result,
+    );
   }
   return results;
 }
 
-const ids = (messages: PriceRefreshMessage[]) => new Set(messages.flatMap((message) => message.productIds));
+const ids = (messages: PriceRefreshMessage[]) =>
+  new Set(messages.flatMap((message) => message.productIds));
 
 it("keeps the opening buckets after the daily, HOT/WARM and example ranges, stable per app", () => {
   expect(OPENING_FIRST_BUCKET).toBe(128 + 48 + 1);
@@ -73,7 +95,9 @@ it("reads HOT apps in the first slot and each WARM app in its slot, then shows t
   const first = await plan(0);
   expect(first).toMatchObject({ slot: 0, hotChecks: 1_000, warmChecks: 0, deferred: 0 });
   expect(ids(first.messages)).toEqual(new Set(HOT));
-  expect(first.messages.every((message) => message.productIds.length <= steamAdapter.maxBatch)).toBe(true);
+  expect(
+    first.messages.every((message) => message.productIds.length <= steamAdapter.maxBatch),
+  ).toBe(true);
   await run(first.messages, tick(0));
 
   const warmSeen = new Set<string>();
@@ -105,9 +129,15 @@ it("queues a repeated cron delivery of the same tick once", async () => {
 });
 
 it("plans nothing for a cancelled event or after the opening window", async () => {
-  await env.DB.prepare("UPDATE price_sale_event SET cancelled_at = ?1 WHERE id = 'steam-winter-2026'").bind(START).run();
+  await env.DB.prepare(
+    "UPDATE price_sale_event SET cancelled_at = ?1 WHERE id = 'steam-winter-2026'",
+  )
+    .bind(START)
+    .run();
   expect(await plan(0)).toMatchObject({ slot: null, messages: [] });
-  await env.DB.prepare("UPDATE price_sale_event SET cancelled_at = NULL WHERE id = 'steam-winter-2026'").run();
+  await env.DB.prepare(
+    "UPDATE price_sale_event SET cancelled_at = NULL WHERE id = 'steam-winter-2026'",
+  ).run();
   expect(await plan(0, START + OPENING_WINDOW_MS)).toMatchObject({ slot: null, messages: [] });
 });
 
@@ -115,7 +145,9 @@ it("starts over when the event moves, so reads before the new start do not count
   await run((await plan(0)).messages, tick(0));
   expect((await plan(1)).hotChecks).toBe(0);
   const moved = START + 3 * HOUR_MS;
-  await env.DB.prepare("UPDATE price_sale_event SET starts_at = ?1 WHERE id = 'steam-winter-2026'").bind(moved).run();
+  await env.DB.prepare("UPDATE price_sale_event SET starts_at = ?1 WHERE id = 'steam-winter-2026'")
+    .bind(moved)
+    .run();
   expect((await plan(2)).slot).toBeNull();
   const again = await dueSteamOpeningMessages(env.DB, APPS, REGIONS, moved + 7 * 60_000);
   expect(again).toMatchObject({ slot: 0, hotChecks: 1_000 });
@@ -124,15 +156,20 @@ it("starts over when the event moves, so reads before the new start do not count
 it("queues buckets again after back-off or failed reads, without duplicate history", async () => {
   const first = await plan(0);
   const blocked = first.messages.find((message) => message.region === "gb")!;
-  const results = await run(first.messages, tick(0), (message) => message === blocked ? new Response("", { status: 429 }) : null);
+  const results = await run(first.messages, tick(0), (message) =>
+    message === blocked ? new Response("", { status: 429 }) : null,
+  );
   expect(results.filter((result) => result === "blocked")).toHaveLength(1);
   expect(results).toContain("skipped_backoff");
   const skipped = first.messages.filter((_, index) => results[index] !== "written");
 
   const retry = await plan(1);
-  expect(retry.messages.map((message) => `${message.region}|${message.bucket}`))
-    .toEqual(expect.arrayContaining(skipped.map((message) => `${message.region}|${message.bucket}`)));
-  expect(retry.hotChecks).toBe(skipped.reduce((sum, message) => sum + message.productIds.length, 0));
+  expect(retry.messages.map((message) => `${message.region}|${message.bucket}`)).toEqual(
+    expect.arrayContaining(skipped.map((message) => `${message.region}|${message.bucket}`)),
+  );
+  expect(retry.hotChecks).toBe(
+    skipped.reduce((sum, message) => sum + message.productIds.length, 0),
+  );
   await env.DB.prepare("DELETE FROM store_health").run();
   await run(retry.messages, tick(1));
   await run(first.messages.slice(0, 2), tick(1) + 60_000);
@@ -147,23 +184,42 @@ it("queues buckets again after back-off or failed reads, without duplicate histo
 it("limits catch-up after missed ticks to one regular WARM slot per tick, HOT first", async () => {
   const late = await plan(5);
   expect(late.messages).toHaveLength(12 * REGIONS.length);
-  for (const region of REGIONS) expect(late.messages.filter((message) => message.region === region)).toHaveLength(12);
+  for (const region of REGIONS)
+    expect(late.messages.filter((message) => message.region === region)).toHaveLength(12);
   expect(late.hotChecks).toBe(1_000);
   expect(late.deferred).toBeGreaterThan(0);
-  expect(late.messages.slice(0, 16).every((message) => message.bucket < OPENING_FIRST_BUCKET + OPENING_HOT_SHARDS)).toBe(true);
+  expect(
+    late.messages
+      .slice(0, 16)
+      .every((message) => message.bucket < OPENING_FIRST_BUCKET + OPENING_HOT_SHARDS),
+  ).toBe(true);
 });
 
 it("adds the opening reads to the hourly Steam schedule in every region", async () => {
-  await env.DATA.put(manifestKey("steam"), JSON.stringify({
-    store: "steam", generatedAt: tick(0), firstGeneratedAt: tick(0) - 2 * DAY, productIds: APPS, sources: [],
-  }));
+  await env.DATA.put(
+    manifestKey("steam"),
+    JSON.stringify({
+      store: "steam",
+      generatedAt: tick(0),
+      firstGeneratedAt: tick(0) - 2 * DAY,
+      productIds: APPS,
+      sources: [],
+    }),
+  );
   await env.DB.prepare(`INSERT INTO store_canary (store, last_run_at, last_pass_at, runs, passes, enabled_at)
-    VALUES ('steam', ?1, ?1, 6, 6, ?1) ON CONFLICT (store) DO UPDATE SET enabled_at = excluded.enabled_at`).bind(tick(0)).run();
-  const sendBatch = vi.fn<(batch: { body: PriceRefreshMessage }[]) => Promise<void>>().mockResolvedValue(undefined);
+    VALUES ('steam', ?1, ?1, 6, 6, ?1) ON CONFLICT (store) DO UPDATE SET enabled_at = excluded.enabled_at`)
+    .bind(tick(0))
+    .run();
+  const sendBatch = vi
+    .fn<(batch: { body: PriceRefreshMessage }[]) => Promise<void>>()
+    .mockResolvedValue(undefined);
   await runScheduler({ ...env, REFRESH_QUEUE: { sendBatch } as unknown as Queue }, tick(0));
-  const opening = sendBatch.mock.calls.flatMap(([batch]) => batch.map(({ body }) => body))
+  const opening = sendBatch.mock.calls
+    .flatMap(([batch]) => batch.map(({ body }) => body))
     .filter((body) => body.kind === "price.refresh" && body.bucket >= OPENING_FIRST_BUCKET);
-  expect(new Set(opening.map((body) => body.region))).toEqual(new Set(steamAdapter.regions.map((region) => region.code)));
+  expect(new Set(opening.map((body) => body.region))).toEqual(
+    new Set(steamAdapter.regions.map((region) => region.code)),
+  );
   expect(ids(opening)).toEqual(new Set(HOT));
 });
 
@@ -171,7 +227,11 @@ it("runs alongside the four example opening checks without duplicate history", a
   const tracked = [...STEAM_OPENING_APP_IDS, ...APPS.slice(STEAM_OPENING_APP_IDS.length)];
   expect(STEAM_OPENING_SLOT).toBe(tick(0));
   const examples = STEAM_OPENING_MARKETS.map((region): PriceRefreshMessage => ({
-    kind: "price.refresh", store: "steam", region, bucket: STEAM_OPENING_BUCKET, productIds: [...STEAM_OPENING_APP_IDS],
+    kind: "price.refresh",
+    store: "steam",
+    region,
+    bucket: STEAM_OPENING_BUCKET,
+    productIds: [...STEAM_OPENING_APP_IDS],
     scheduledAt: STEAM_OPENING_SLOT,
   }));
   expect(examples.every(isSteamOpeningRefresh)).toBe(true);
@@ -180,12 +240,16 @@ it("runs alongside the four example opening checks without duplicate history", a
   expect(ids(cohort.messages)).toEqual(expect.objectContaining({ size: 500 }));
   for (const id of STEAM_OPENING_APP_IDS) {
     expect(ids(cohort.messages).has(id)).toBe(true);
-    expect(steamCheckKeys(id)).toEqual(expect.arrayContaining([`bucket:${STEAM_OPENING_BUCKET}`, `bucket:${openingHotBucket(id)}`]));
+    expect(steamCheckKeys(id)).toEqual(
+      expect.arrayContaining([`bucket:${STEAM_OPENING_BUCKET}`, `bucket:${openingHotBucket(id)}`]),
+    );
   }
   await run(cohort.messages, tick(0) + 60_000);
   const history = await env.DB.prepare(
     `SELECT COUNT(*) AS rows, COUNT(DISTINCT product_id || region) AS pairs FROM game_price_snapshot
      WHERE store = 'steam' AND product_id IN (SELECT value FROM json_each(?1))`,
-  ).bind(JSON.stringify(STEAM_OPENING_APP_IDS)).first<{ rows: number; pairs: number }>();
+  )
+    .bind(JSON.stringify(STEAM_OPENING_APP_IDS))
+    .first<{ rows: number; pairs: number }>();
   expect(history).toEqual({ rows: 4, pairs: 4 });
 });

@@ -32,12 +32,20 @@ async function batchGamePrices(c: RouteContext): Promise<Response> {
   const body = await readJsonObject(c.request);
   const requested = readBatchGameIds(body.ids);
   const region = parseRegion(body.region);
-  if (region === null) throw new HttpError(400, "region_required", "region is required for a batch lookup");
+  if (region === null)
+    throw new HttpError(400, "region_required", "region is required for a batch lookup");
   const now = Date.now();
-  return cachedRead(c, ["game-price-batch", region, requested], now, () => readGamePriceBatch(c, requested, region, now));
+  return cachedRead(c, ["game-price-batch", region, requested], now, () =>
+    readGamePriceBatch(c, requested, region, now),
+  );
 }
 
-async function readGamePriceBatch(c: RouteContext, requested: string[], region: string, now: number) {
+async function readGamePriceBatch(
+  c: RouteContext,
+  requested: string[],
+  region: string,
+  now: number,
+) {
   const { games, unique } = await resolveGameBatch(c.db, requested, region);
   const prices = await pricesForGames({ DB: c.db }, unique, region, now, false);
   const byGame = new Map(unique.map((game, index) => [game.id, prices[index]]));
@@ -54,15 +62,38 @@ async function readGamePriceBatch(c: RouteContext, requested: string[], region: 
   };
 }
 
-const DEAL_PARAMS = ["store", "region", "currency", "min_discount", "max_price", "sort", "limit", "cursor"] as const;
+const DEAL_PARAMS = [
+  "store",
+  "region",
+  "currency",
+  "min_discount",
+  "max_price",
+  "sort",
+  "limit",
+  "cursor",
+] as const;
 
 export async function deals(c: RouteContext): Promise<Response> {
   const now = Date.now();
-  return cachedRead(c, ["deals", ...readParams(c.url, DEAL_PARAMS)], now, () => listDeals({ DB: c.db }, c.url, now));
+  return cachedRead(c, ["deals", ...readParams(c.url, DEAL_PARAMS)], now, () =>
+    listDeals({ DB: c.db }, c.url, now),
+  );
 }
 
 export const offerRoutes: Route[] = [
-  { method: "GET", pattern: "/v1/games/:id/prices", auth: "key", replicaRead: true, handler: gamePrices },
-  { method: "POST", pattern: "/v1/games/prices", auth: "key", replicaRead: true, handler: batchGamePrices },
+  {
+    method: "GET",
+    pattern: "/v1/games/:id/prices",
+    auth: "key",
+    replicaRead: true,
+    handler: gamePrices,
+  },
+  {
+    method: "POST",
+    pattern: "/v1/games/prices",
+    auth: "key",
+    replicaRead: true,
+    handler: batchGamePrices,
+  },
   { method: "GET", pattern: "/v1/deals", auth: "key", replicaRead: true, handler: deals },
 ];

@@ -33,5 +33,8 @@ export function zoomListEntry(region: Region, list: string): PlanEntry {
 }
 
 export function zoomProductEntry(region: Region, productId: string): PlanEntry {
-  return { key: `zoom:${region.code}:product:${productId}`, url: `${ZOOM_ORIGIN}/public/product/${productId}` };
+  return {
+    key: `zoom:${region.code}:product:${productId}`,
+    url: `${ZOOM_ORIGIN}/public/product/${productId}`,
+  };
 }

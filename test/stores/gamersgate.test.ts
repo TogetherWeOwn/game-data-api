@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { adapterFor } from "../../src/prices/engine";
 import { FetchFailure, type PlanEntry } from "../../src/prices/types";
-import { classifyGamersgate, gamersgateAdapter, gamersgateCanary } from "../../src/stores/gamersgate/adapter";
+import {
+  classifyGamersgate,
+  gamersgateAdapter,
+  gamersgateCanary,
+} from "../../src/stores/gamersgate/adapter";
 import { displayAmount, parseGamersgateListing } from "../../src/stores/gamersgate/parse";
-import { GAMERSGATE_REGIONS, gamersgatePageEntry, gamersgatePageOf } from "../../src/stores/gamersgate/plan";
+import {
+  GAMERSGATE_REGIONS,
+  gamersgatePageEntry,
+  gamersgatePageOf,
+} from "../../src/stores/gamersgate/plan";
 import games from "../fixtures/gamersgate/games_p1.json?raw";
 import offers from "../fixtures/gamersgate/offers_p1.json?raw";
 
@@ -21,14 +29,26 @@ describe("gamersgate plan", () => {
     expect(adapterFor("gamersgate")).toBe(gamersgateAdapter);
     expect(gamersgateAdapter.fetchStep).toBe("home_proxy");
     expect(gamersgateAdapter.listingPlan(us)).toEqual([
-      { key: "gamersgate:us:full:p1", url: "https://www.gamersgate.com/api/games/?page=1&per_page=90&sort=alphabetically" },
+      {
+        key: "gamersgate:us:full:p1",
+        url: "https://www.gamersgate.com/api/games/?page=1&per_page=90&sort=alphabetically",
+      },
     ]);
     expect(gamersgateAdapter.hotListingPlan!(us)).toEqual([
-      { key: "gamersgate:us:hot:p1", url: "https://www.gamersgate.com/api/offers/?page=1&per_page=90&sort=alphabetically" },
+      {
+        key: "gamersgate:us:hot:p1",
+        url: "https://www.gamersgate.com/api/offers/?page=1&per_page=90&sort=alphabetically",
+      },
     ]);
-    expect(gamersgatePageOf("gamersgate:us:hot:p23")).toEqual({ region: "us", sweep: "hot", page: 23 });
+    expect(gamersgatePageOf("gamersgate:us:hot:p23")).toEqual({
+      region: "us",
+      sweep: "hot",
+      page: 23,
+    });
     expect(() => gamersgatePageOf("gamersgate:us:full:p0")).toThrow();
-    expect(gamersgateAdapter.productUrl("3560727", "us", "1954-alcatraz")).toBe("https://www.gamersgate.com/product/1954-alcatraz/");
+    expect(gamersgateAdapter.productUrl("3560727", "us", "1954-alcatraz")).toBe(
+      "https://www.gamersgate.com/product/1954-alcatraz/",
+    );
   });
 });
 
@@ -49,15 +69,30 @@ describe("gamersgate parse", () => {
       discountPercent: 90,
       meta: { title: "1954 Alcatraz", kind: "game", slug: "1954-alcatraz" },
     });
-    expect(byId.get("24852700")).toMatchObject({ initialMinor: 1999, finalMinor: 1999, discountPercent: 0, saleEndsAt: null });
+    expect(byId.get("24852700")).toMatchObject({
+      initialMinor: 1999,
+      finalMinor: 1999,
+      discountPercent: 0,
+      saleEndsAt: null,
+    });
     expect(byId.get("4129182")!.meta!.kind).toBe("dlc");
-    const asPage = (page: number) => JSON.stringify({ ...JSON.parse(games), page_number: String(page) });
+    const asPage = (page: number) =>
+      JSON.stringify({ ...JSON.parse(games), page_number: String(page) });
     const page2 = parseGamersgateListing(asPage(2), us, gamersgatePageEntry(us, "full", 2));
     expect(page2.next).toEqual([gamersgatePageEntry(us, "full", 3)]);
-    expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 119)).next).toEqual([]);
+    expect(
+      parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 119)).next,
+    ).toEqual([]);
     expect(page2.total).toBeUndefined();
-    expect(() => parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2))).toThrow("broken_gamersgate:wrong_page");
-    expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 120))).toEqual({ offers: [], rejected: [], next: [], confirmedEmpty: true });
+    expect(() => parseGamersgateListing(games, us, gamersgatePageEntry(us, "full", 2))).toThrow(
+      "broken_gamersgate:wrong_page",
+    );
+    expect(parseGamersgateListing(asPage(119), us, gamersgatePageEntry(us, "full", 120))).toEqual({
+      offers: [],
+      rejected: [],
+      next: [],
+      confirmedEmpty: true,
+    });
   });
 
   it("records unavailable products and rejects other currencies or mismatched prices", () => {
@@ -68,8 +103,14 @@ describe("gamersgate parse", () => {
       items[3].baseprice = "€ 9.99";
     });
     const parsed = parseGamersgateListing(edited, us, full1);
-    expect(parsed.offers.find((offer) => offer.productId === "24852700")).toMatchObject({ status: "unavailable" });
-    expect(parsed.rejected.map((entry) => entry.reason)).toEqual(["currency_EUR", "price_mismatch", 'bad_baseprice_"€ 9.99"']);
+    expect(parsed.offers.find((offer) => offer.productId === "24852700")).toMatchObject({
+      status: "unavailable",
+    });
+    expect(parsed.rejected.map((entry) => entry.reason)).toEqual([
+      "currency_EUR",
+      "price_mismatch",
+      'bad_baseprice_"€ 9.99"',
+    ]);
   });
 
   it("reads display amounts", () => {
@@ -80,7 +121,9 @@ describe("gamersgate parse", () => {
   });
 
   it("throws on a body that is not a catalog page, or an absurd page count", () => {
-    expect(() => parseGamersgateListing("<html>Just a moment...</html>", us, full1)).toThrow(FetchFailure);
+    expect(() => parseGamersgateListing("<html>Just a moment...</html>", us, full1)).toThrow(
+      FetchFailure,
+    );
     const absurd = JSON.stringify({ ...JSON.parse(games), number_of_pages: 5000 });
     expect(() => parseGamersgateListing(absurd, us, full1)).toThrow("broken_gamersgate:page_count");
   });
@@ -90,7 +133,9 @@ describe("gamersgate classify and canary", () => {
   const response = (status: number, body = "") => ({ status, body, location: null });
   it("accepts catalog JSON only", () => {
     expect(classifyGamersgate(response(200, games))).toBe("ok");
-    expect(classifyGamersgate(response(200, "<html><title>Just a moment...</title></html>"))).toBe("blocked");
+    expect(classifyGamersgate(response(200, "<html><title>Just a moment...</title></html>"))).toBe(
+      "blocked",
+    );
     expect(classifyGamersgate(response(429))).toBe("blocked");
     expect(classifyGamersgate(response(404))).toBe("broken");
   });
@@ -104,8 +149,13 @@ describe("gamersgate classify and canary", () => {
   it("checks both listings' size, prices and currency", async () => {
     const result = await gamersgateCanary(reader({ [hot1.key]: offers, [full1.key]: games }));
     // The fixtures are cut to 8 and 11 entries; live pages hold 90.
-    expect(result.failures).toEqual(["only 8 discounted prices on offers page 1", "only 11 priced products on catalog page 1"]);
-    const euro = withCatalog(offers, (items) => items.forEach((item) => (item.currency_code = "EUR")));
+    expect(result.failures).toEqual([
+      "only 8 discounted prices on offers page 1",
+      "only 11 priced products on catalog page 1",
+    ]);
+    const euro = withCatalog(offers, (items) =>
+      items.forEach((item) => (item.currency_code = "EUR")),
+    );
     const failed = await gamersgateCanary(reader({ [hot1.key]: euro, [full1.key]: games }));
     expect(failed.failures.at(-1)).toBe("8 rejected: currency_EUR");
   });

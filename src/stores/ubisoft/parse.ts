@@ -41,7 +41,12 @@ export function classifyUbisoftResponse(response: { status: number; body: string
   if (response.body.includes(INVALID_KEY)) {
     return "broken";
   }
-  if (response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500) {
+  if (
+    response.status === 401 ||
+    response.status === 403 ||
+    response.status === 429 ||
+    response.status >= 500
+  ) {
     return "blocked";
   }
   if (response.status !== 200) {
@@ -66,7 +71,8 @@ export function parseUbisoftListing(body: string, region: Region): UbisoftListin
     throw new FetchFailure("broken_ubisoft:not_index_json", false);
   }
   if (!isRecord(data) || !Array.isArray(data.hits) || typeof data.nbHits !== "number") {
-    const message = isRecord(data) && typeof data.message === "string" ? data.message : "index_shape";
+    const message =
+      isRecord(data) && typeof data.message === "string" ? data.message : "index_shape";
     throw new FetchFailure(`broken_ubisoft:${message}`, false);
   }
 
@@ -75,7 +81,12 @@ export function parseUbisoftListing(body: string, region: Region): UbisoftListin
     throw new FetchFailure(`broken_ubisoft:slice_over_cap:${hits.length}/${data.nbHits}`, false);
   }
   const currency = region.currency;
-  const carriers = hits.filter((hit) => isRecord(hit.price) && typeof hit.price[currency] === "number" && majorToMinor(hit.price[currency], currency) !== null);
+  const carriers = hits.filter(
+    (hit) =>
+      isRecord(hit.price) &&
+      typeof hit.price[currency] === "number" &&
+      majorToMinor(hit.price[currency], currency) !== null,
+  );
   if (hits.length > 0 && carriers.length === 0) {
     throw new FetchFailure(`broken_ubisoft:currency_mismatch:${region.code}/${currency}`, false);
   }
@@ -83,7 +94,10 @@ export function parseUbisoftListing(body: string, region: Region): UbisoftListin
   const result: UbisoftListingResult = { offers: [], rejected: [], total: data.nbHits };
   for (const hit of hits) {
     if (typeof hit.id !== "string" || !UBISOFT_PRODUCT_ID.test(hit.id)) {
-      result.rejected.push({ productId: typeof hit.id === "string" ? hit.id : "?", reason: "bad_id" });
+      result.rejected.push({
+        productId: typeof hit.id === "string" ? hit.id : "?",
+        reason: "bad_id",
+      });
       continue;
     }
     const kind = kindOf(hit);
@@ -106,7 +120,10 @@ function toOffer(
   currency: string,
   meta: OfferMeta,
 ): Offer | { productId: string; reason: string } {
-  if (!isRecord(hit.price) || !(hit.default_price === undefined || hit.default_price === null || isRecord(hit.default_price))) {
+  if (
+    !isRecord(hit.price) ||
+    !(hit.default_price === undefined || hit.default_price === null || isRecord(hit.default_price))
+  ) {
     return { productId, reason: "bad_price_map" };
   }
   if (Object.keys(hit.price).length === 0) {
@@ -129,7 +146,11 @@ function toOffer(
   }
   const baseRaw = isRecord(hit.default_price) ? hit.default_price[currency] : undefined;
   const initialMinor =
-    baseRaw === undefined || baseRaw === null ? finalMinor : typeof baseRaw === "number" ? majorToMinor(baseRaw, currency) : null;
+    baseRaw === undefined || baseRaw === null
+      ? finalMinor
+      : typeof baseRaw === "number"
+        ? majorToMinor(baseRaw, currency)
+        : null;
   if (initialMinor === null) {
     return { productId, reason: `bad_base_price:${String(baseRaw)}` };
   }
@@ -173,18 +194,21 @@ function metaOf(hit: UbisoftHit, kind: OfferMeta["kind"]): OfferMeta {
     meta.edition = hit.Edition;
   }
   const plans = Array.isArray(hit.partofSubscriptionOffer)
-    ? hit.partofSubscriptionOffer.filter((plan): plan is string => typeof plan === "string" && plan !== "")
+    ? hit.partofSubscriptionOffer.filter(
+        (plan): plan is string => typeof plan === "string" && plan !== "",
+      )
     : [];
   if (plans.length > 0) {
-    meta.subscriptions = plans.map((plan) => SUBSCRIPTION_ID[plan] ?? plan.toUpperCase().replace(/\W+/g, "_"));
+    meta.subscriptions = plans.map(
+      (plan) => SUBSCRIPTION_ID[plan] ?? plan.toUpperCase().replace(/\W+/g, "_"),
+    );
   }
   if (typeof hit.link === "string") {
     const slug = /store\.ubisoft\.com\/[a-z]+\/([^/]+)\/[0-9a-f]+\.html/.exec(hit.link)?.[1];
     if (slug !== undefined) {
       try {
         meta.slug = decodeURIComponent(slug);
-      } catch {
-      }
+      } catch {}
     }
   }
   return meta;

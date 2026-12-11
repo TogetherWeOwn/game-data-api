@@ -4,14 +4,35 @@ import { getStoreHealth, isBackingOff, recordBlock, recordRecovery } from "../..
 import { acquireLease } from "../../prices/lease";
 import { readEntry, type EntryFetcher } from "../../prices/listing";
 import { addRefreshDay, applyOffers, recordFailure } from "../../prices/refresh";
-import { FetchFailure, type PriceCanaryMessage, type PriceGogHotMessage, type PriceListingMessage } from "../../prices/types";
+import {
+  FetchFailure,
+  type PriceCanaryMessage,
+  type PriceGogHotMessage,
+  type PriceListingMessage,
+} from "../../prices/types";
 import { GOG_CANARY_ENTRY, gogAdapter } from "./adapter";
 import { parseGogCatalogPage, parseGogPrices } from "./parse";
-import { GOG_PAGE_SIZE, GOG_QUERY_RESULT_CAP, GOG_REGIONS, gogListingKey, gogListingUrl, gogPricesUrl } from "./plan";
 import {
-  GOG_HOT_CHECK_PREFIX, GOG_HOT_SLOT_HOURS, GOG_MORNING_FULL_HOUR, GOG_NEXT_FULL_HOUR, GOG_PILOT_CANARY_HOURS,
-  GOG_PILOT_COVERAGE_HOUR, GOG_PILOT_DAY_MS as DAY, GOG_PILOT_HOUR_MS as HOUR, GOG_PILOT_MORNING_FULL_HOUR, GOG_REPLACEMENT_HOUR,
-  gogPilotCanaryReceipt, gogPilotDay,
+  GOG_PAGE_SIZE,
+  GOG_QUERY_RESULT_CAP,
+  GOG_REGIONS,
+  gogListingKey,
+  gogListingUrl,
+  gogPricesUrl,
+} from "./plan";
+import {
+  GOG_HOT_CHECK_PREFIX,
+  GOG_HOT_SLOT_HOURS,
+  GOG_MORNING_FULL_HOUR,
+  GOG_NEXT_FULL_HOUR,
+  GOG_PILOT_CANARY_HOURS,
+  GOG_PILOT_COVERAGE_HOUR,
+  GOG_PILOT_DAY_MS as DAY,
+  GOG_PILOT_HOUR_MS as HOUR,
+  GOG_PILOT_MORNING_FULL_HOUR,
+  GOG_REPLACEMENT_HOUR,
+  gogPilotCanaryReceipt,
+  gogPilotDay,
 } from "./pilot-window";
 
 const US = GOG_REGIONS[0];
@@ -34,18 +55,27 @@ const READY_SQL = `EXISTS (
 )`;
 
 function receipts(build: string, day: number): string {
-  return JSON.stringify(Array.from({ length: GOG_PILOT_CANARY_HOURS }, (_, index) =>
-    gogPilotCanaryReceipt(build, day / HOUR - GOG_PILOT_CANARY_HOURS + index),
-  ));
+  return JSON.stringify(
+    Array.from({ length: GOG_PILOT_CANARY_HOURS }, (_, index) =>
+      gogPilotCanaryReceipt(build, day / HOUR - GOG_PILOT_CANARY_HOURS + index),
+    ),
+  );
 }
 
 async function pilotReady(env: WorkerEnv, day: number): Promise<boolean> {
   if (gogPilotDay(env.GOG_US_HOT_PILOT_DAY) !== day) return false;
-  return (await env.DB.prepare(`SELECT 1 WHERE ${READY_SQL}`).bind(day, receipts(env.BUILD_COMMIT, day)).first()) !== null;
+  return (
+    (await env.DB.prepare(`SELECT 1 WHERE ${READY_SQL}`)
+      .bind(day, receipts(env.BUILD_COMMIT, day))
+      .first()) !== null
+  );
 }
 
 export async function planGogPilot(
-  env: WorkerEnv, now: number, normal: ListingMessage[], leases: string[],
+  env: WorkerEnv,
+  now: number,
+  normal: ListingMessage[],
+  leases: string[],
 ): Promise<(ListingMessage | PriceGogHotMessage)[]> {
   const day = Math.floor(now / DAY) * DAY;
   const hour = Math.floor((now - day) / HOUR);
@@ -55,23 +85,37 @@ export async function planGogPilot(
   const marker = `gog:pilot:replaced:${day}`;
 
   if (hour > GOG_REPLACEMENT_HOUR && hour < GOG_NEXT_FULL_HOUR) {
-    const replaced = await env.DB.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(marker).first();
+    const replaced = await env.DB.prepare("SELECT 1 FROM job_lease WHERE name = ?")
+      .bind(marker)
+      .first();
     if (replaced !== null) {
       const full = await env.DB.prepare(
         "SELECT 1 FROM price_check WHERE store = 'gog' AND region = 'us' AND check_key = ? AND last_success_at >= ?",
-      ).bind(GAME_PAGE, replacementAt).first();
+      )
+        .bind(GAME_PAGE, replacementAt)
+        .first();
       const hot = await env.DB.prepare(
         "SELECT 1 FROM price_check WHERE store = 'gog' AND region = 'us' AND check_key = ? AND last_success_at >= ?",
-      ).bind(REPLACEMENT_KEY, replacementAt).first();
+      )
+        .bind(REPLACEMENT_KEY, replacementAt)
+        .first();
       if (full === null && (hot === null || !(await pilotReady(env, day)))) {
         const lease = `gog:pilot:recover:${Math.floor(now / HOUR)}`;
         if (await acquireLease(env.DB, lease, now, HOUR)) {
           leases.push(lease);
           console.warn({ event: "gog_us_pilot_full_recovery", scheduledAt: now });
-          return [...normal, {
-            kind: "price.listing", store: "gog", region: US.code, sweep: "full", first: true, sweepAt: now,
-            entry: { key: GAME_PAGE, url: gogListingUrl(US, "game", 1) },
-          }];
+          return [
+            ...normal,
+            {
+              kind: "price.listing",
+              store: "gog",
+              region: US.code,
+              sweep: "full",
+              first: true,
+              sweepAt: now,
+              entry: { key: GAME_PAGE, url: gogListingUrl(US, "game", 1) },
+            },
+          ];
         }
         return normal;
       }
@@ -80,19 +124,29 @@ export async function planGogPilot(
 
   if (hour !== GOG_MORNING_FULL_HOUR && hour % GOG_HOT_SLOT_HOURS !== 0) return normal;
   if (!(await pilotReady(env, day))) return normal;
-  const fullGame = normal.find((message): message is PriceListingMessage =>
-    message.kind === "price.listing" && message.sweep === "full" && message.entry.key === GAME_PAGE,
+  const fullGame = normal.find(
+    (message): message is PriceListingMessage =>
+      message.kind === "price.listing" &&
+      message.sweep === "full" &&
+      message.entry.key === GAME_PAGE,
   );
   if (hour === GOG_MORNING_FULL_HOUR) {
-    return normal.map((message) => message === fullGame ? {
-      ...fullGame, sweepAt: now + (GOG_PILOT_MORNING_FULL_HOUR - GOG_MORNING_FULL_HOUR) * HOUR,
-    } : message);
+    return normal.map((message) =>
+      message === fullGame
+        ? {
+            ...fullGame,
+            sweepAt: now + (GOG_PILOT_MORNING_FULL_HOUR - GOG_MORNING_FULL_HOUR) * HOUR,
+          }
+        : message,
+    );
   }
   if (hour === GOG_REPLACEMENT_HOUR) {
     if (fullGame === undefined) return normal;
     const coverage = await env.DB.prepare(
       "SELECT 1 FROM price_check WHERE store = 'gog' AND region = 'us' AND check_key = ?1 AND last_success_at >= ?2 AND last_success_at < ?3",
-    ).bind(HOT_KEY, coverageAt, coverageAt + HOUR).first();
+    )
+      .bind(HOT_KEY, coverageAt, coverageAt + HOUR)
+      .first();
     if (coverage === null) return normal;
   }
   const lease = `gog:pilot:hot:${Math.floor(now / HOUR)}`;
@@ -104,13 +158,18 @@ export async function planGogPilot(
     leases.push(marker);
   }
   const hot: PriceGogHotMessage = { kind: "price.gog-hot", scheduledAt: now, replacesSweep };
-  return replacesSweep ? normal.map((message) => message === fullGame ? hot : message) : [...normal, hot];
+  return replacesSweep
+    ? normal.map((message) => (message === fullGame ? hot : message))
+    : [...normal, hot];
 }
 
 async function completePreviousSweep(db: D1Database, day: number, total: number): Promise<boolean> {
   if (total <= 0 || total > GOG_QUERY_RESULT_CAP) return false;
-  const pages = Array.from({ length: Math.ceil(total / GOG_PAGE_SIZE) }, (_, index) => gogListingKey(US, "game", index + 1));
-  const result = await db.prepare(`SELECT COUNT(DISTINCT checks.check_key) AS pages, COUNT(*) AS entries,
+  const pages = Array.from({ length: Math.ceil(total / GOG_PAGE_SIZE) }, (_, index) =>
+    gogListingKey(US, "game", index + 1),
+  );
+  const result = await db
+    .prepare(`SELECT COUNT(DISTINCT checks.check_key) AS pages, COUNT(*) AS entries,
       COUNT(DISTINCT confirmed.key) AS products
     FROM price_check AS checks CROSS JOIN json_each(checks.confirmed) AS confirmed
     WHERE checks.store = 'gog' AND checks.region = 'us' AND checks.check_key IN (SELECT value FROM json_each(?1))
@@ -121,15 +180,24 @@ async function completePreviousSweep(db: D1Database, day: number, total: number)
 }
 
 export async function refreshGogHot(
-  env: WorkerEnv, message: PriceGogHotMessage, fetchEntry: EntryFetcher, now: () => number,
+  env: WorkerEnv,
+  message: PriceGogHotMessage,
+  fetchEntry: EntryFetcher,
+  now: () => number,
 ) {
   const day = Math.floor(message.scheduledAt / DAY) * DAY;
   const slot = Math.floor(message.scheduledAt / HOUR);
   const hour = slot % 24;
   const start = now();
   const skipped = { result: "skipped", storeCalls: 0 };
-  if (!Number.isSafeInteger(message.scheduledAt) || message.scheduledAt > start || Math.floor(start / HOUR) !== slot ||
-      hour % GOG_HOT_SLOT_HOURS !== 0 || message.replacesSweep !== (hour === GOG_REPLACEMENT_HOUR)) return skipped;
+  if (
+    !Number.isSafeInteger(message.scheduledAt) ||
+    message.scheduledAt > start ||
+    Math.floor(start / HOUR) !== slot ||
+    hour % GOG_HOT_SLOT_HOURS !== 0 ||
+    message.replacesSweep !== (hour === GOG_REPLACEMENT_HOUR)
+  )
+    return skipped;
   if (!(await pilotReady(env, day))) return skipped;
   const health = await getStoreHealth(env.DB, "gog");
   if (isBackingOff(health, start)) return skipped;
@@ -148,33 +216,62 @@ export async function refreshGogHot(
   };
   try {
     const listing = parseGogCatalogPage(await read(GOG_CANARY_ENTRY), US);
-    if (listing.rejected.length > 0 || listing.offers.length !== GOG_PAGE_SIZE || listing.offers.some((offer) => offer.meta?.kind !== "game")) {
+    if (
+      listing.rejected.length > 0 ||
+      listing.offers.length !== GOG_PAGE_SIZE ||
+      listing.offers.some((offer) => offer.meta?.kind !== "game")
+    ) {
       throw new FetchFailure("gog pilot: incomplete trending page", false);
     }
-    if ((hour === GOG_PILOT_COVERAGE_HOUR || message.replacesSweep) && !(await completePreviousSweep(env.DB, day, listing.total))) {
+    if (
+      (hour === GOG_PILOT_COVERAGE_HOUR || message.replacesSweep) &&
+      !(await completePreviousSweep(env.DB, day, listing.total))
+    ) {
       throw new FetchFailure("gog pilot: incomplete preceding sweep", false);
     }
     const candidates = listing.offers.filter((offer) => offer.status === "priced");
-    const { results: tracked } = await env.DB.prepare(`SELECT product_id, state_key, initial_minor, final_minor, discount_percent, sale_ends_at
+    const { results: tracked } =
+      await env.DB.prepare(`SELECT product_id, state_key, initial_minor, final_minor, discount_percent, sale_ends_at
       FROM price_current WHERE store = 'gog' AND region = 'us' AND status = 'priced' AND currency = 'USD'
         AND source_route = 'store_api' AND fetch_step = 'direct' AND api_sellable = 1
-        AND product_id IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify(candidates.map((offer) => offer.productId)))
-      .all<{ product_id: string; state_key: string; initial_minor: number; final_minor: number; discount_percent: number; sale_ends_at: number | null }>();
+        AND product_id IN (SELECT value FROM json_each(?1))`)
+        .bind(JSON.stringify(candidates.map((offer) => offer.productId)))
+        .all<{
+          product_id: string;
+          state_key: string;
+          initial_minor: number;
+          final_minor: number;
+          discount_percent: number;
+          sale_ends_at: number | null;
+        }>();
     if (tracked.length === 0) throw new FetchFailure("gog pilot: no tracked HOT games", false);
     const ids = tracked.map((row) => row.product_id);
-    const prices = parseGogPrices(await read({ key: checkKey, url: gogPricesUrl(US, ids) }), US, { requireExactQuotes: true });
+    const prices = parseGogPrices(await read({ key: checkKey, url: gogPricesUrl(US, ids) }), US, {
+      requireExactQuotes: true,
+    });
     const fetchedAt = now();
     const listed = new Map(candidates.map((offer) => [offer.productId, offer]));
-    if (prices.size !== ids.length || tracked.some((row) => {
-      const offer = listed.get(row.product_id)!;
-      const price = prices.get(row.product_id);
-      return price?.initialMinor !== row.initial_minor || price.finalMinor !== row.final_minor ||
-        offer.initialMinor !== row.initial_minor || offer.finalMinor !== row.final_minor ||
-        offer.discountPercent !== row.discount_percent || (row.sale_ends_at !== null && row.sale_ends_at <= fetchedAt);
-    })) throw new FetchFailure("gog pilot: price or sale evidence mismatch", false);
-    if (Math.floor(fetchedAt / HOUR) !== slot) throw new FetchFailure("gog pilot: expired slot", false);
+    if (
+      prices.size !== ids.length ||
+      tracked.some((row) => {
+        const offer = listed.get(row.product_id)!;
+        const price = prices.get(row.product_id);
+        return (
+          price?.initialMinor !== row.initial_minor ||
+          price.finalMinor !== row.final_minor ||
+          offer.initialMinor !== row.initial_minor ||
+          offer.finalMinor !== row.final_minor ||
+          offer.discountPercent !== row.discount_percent ||
+          (row.sale_ends_at !== null && row.sale_ends_at <= fetchedAt)
+        );
+      })
+    )
+      throw new FetchFailure("gog pilot: price or sale evidence mismatch", false);
+    if (Math.floor(fetchedAt / HOUR) !== slot)
+      throw new FetchFailure("gog pilot: expired slot", false);
 
-    const guard = env.DB.prepare(`SELECT json('gog_pilot_changed') WHERE NOT (${READY_SQL}) OR EXISTS (
+    const guard =
+      env.DB.prepare(`SELECT json('gog_pilot_changed') WHERE NOT (${READY_SQL}) OR EXISTS (
       SELECT 1 FROM store_health WHERE store = 'gog' AND state = 'blocked' AND blocked_until > ?4
     ) OR EXISTS (
       SELECT 1 FROM json_each(?3) AS expected WHERE NOT EXISTS (
@@ -184,22 +281,50 @@ export async function refreshGogHot(
       )
     )`).bind(day, receipts(env.BUILD_COMMIT, day), JSON.stringify(tracked), fetchedAt);
     const applied = await applyOffers(env, gogAdapter, {
-      region: US.code, checkKey, offers: [], confirmedIds: ids, unconfirmedIds: [], before: [guard],
-      rawResponses, bodyHash: await sha256Hex(JSON.stringify(rawResponses)), fetchedAt, requireOpenGate: true,
+      region: US.code,
+      checkKey,
+      offers: [],
+      confirmedIds: ids,
+      unconfirmedIds: [],
+      before: [guard],
+      rawResponses,
+      bodyHash: await sha256Hex(JSON.stringify(rawResponses)),
+      fetchedAt,
+      requireOpenGate: true,
     });
-    confirmation = { fetchedAt, productsChecked: ids.length, checkRowsWritten: applied.checkRowsWritten };
+    confirmation = {
+      fetchedAt,
+      productsChecked: ids.length,
+      checkRowsWritten: applied.checkRowsWritten,
+    };
   } catch (error) {
     const signal = error instanceof FetchFailure ? error.signal : "gog pilot: confirmation failed";
     const blocked = error instanceof FetchFailure && error.blocked;
     const at = now();
     if (blocked) await recordBlock(env.DB, "gog", signal, at, "direct");
-    await recordFailure(env, "gog", US.code, checkKey, { storeCalls, rejected: 0 }, signal, at, blocked);
+    await recordFailure(
+      env,
+      "gog",
+      US.code,
+      checkKey,
+      { storeCalls, rejected: 0 },
+      signal,
+      at,
+      blocked,
+    );
     return { result: blocked ? "blocked" : "full_sweep_required", storeCalls, signal };
   }
   const { fetchedAt, productsChecked, checkRowsWritten } = confirmation;
   await addRefreshDay(env.DB, utcDay(fetchedAt), "gog", US.code, {
-    storeCalls, productsChecked, unchangedBodies: 0, changes: 0, rejected: 0, failures: 0,
-    priceRowsWritten: 0, checkRowsWritten, bookkeepingBatches: 1,
+    storeCalls,
+    productsChecked,
+    unchangedBodies: 0,
+    changes: 0,
+    rejected: 0,
+    failures: 0,
+    priceRowsWritten: 0,
+    checkRowsWritten,
+    bookkeepingBatches: 1,
   });
   await recordRecovery(env.DB, health, fetchedAt);
   return { result: "confirmed", storeCalls, productsChecked, checkRowsWritten };

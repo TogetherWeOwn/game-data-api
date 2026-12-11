@@ -24,50 +24,101 @@ interface StoredSlug {
   observedAt: number;
 }
 
-async function storedSlugs(db: D1Database, store: string, productIds: readonly string[]): Promise<Map<string, StoredSlug>> {
+async function storedSlugs(
+  db: D1Database,
+  store: string,
+  productIds: readonly string[],
+): Promise<Map<string, StoredSlug>> {
   if (productIds.length === 0) return new Map();
   const rows = await db
-    .prepare("SELECT product_id, slug, observed_at FROM store_product_slug WHERE store = ?1 AND product_id IN (SELECT value FROM json_each(?2))")
+    .prepare(
+      "SELECT product_id, slug, observed_at FROM store_product_slug WHERE store = ?1 AND product_id IN (SELECT value FROM json_each(?2))",
+    )
     .bind(store, JSON.stringify(productIds))
     .all<{ product_id: string; slug: string; observed_at: number }>();
-  return new Map(rows.results.map((row) => [row.product_id, { slug: row.slug, observedAt: row.observed_at }]));
+  return new Map(
+    rows.results.map((row) => [row.product_id, { slug: row.slug, observedAt: row.observed_at }]),
+  );
 }
 
-async function activeLeases(db: D1Database, names: readonly string[], now: number): Promise<Set<string>> {
+async function activeLeases(
+  db: D1Database,
+  names: readonly string[],
+  now: number,
+): Promise<Set<string>> {
   if (names.length === 0) return new Set();
   const rows = await db
-    .prepare("SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2")
+    .prepare(
+      "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?1)) AND leased_until > ?2",
+    )
     .bind(JSON.stringify(names), now)
     .all<{ name: string }>();
   return new Set(rows.results.map((row) => row.name));
 }
 
-function hintsFor(adapter: StoreAdapter, products: readonly { productId: string; meta?: OfferMeta }[], slugs: Map<string, StoredSlug>): CatalogHint[] {
+function hintsFor(
+  adapter: StoreAdapter,
+  products: readonly { productId: string; meta?: OfferMeta }[],
+  slugs: Map<string, StoredSlug>,
+): CatalogHint[] {
   const hint = adapter.catalogHint;
   if (hint === undefined) return [];
-  return products.flatMap((product) => hint.call(adapter, product.productId, product.meta, slugs.get(product.productId)?.slug ?? null) ?? []);
+  return products.flatMap(
+    (product) =>
+      hint.call(
+        adapter,
+        product.productId,
+        product.meta,
+        slugs.get(product.productId)?.slug ?? null,
+      ) ?? [],
+  );
 }
 
-const evidenceTime = (slugs: Map<string, StoredSlug>, at: number) => (productId: string) => slugs.get(productId)?.observedAt ?? at;
+const evidenceTime = (slugs: Map<string, StoredSlug>, at: number) => (productId: string) =>
+  slugs.get(productId)?.observedAt ?? at;
 
-export async function linkResellerPage(env: WorkerEnv, adapter: StoreAdapter, offers: readonly Offer[], at: number): Promise<void> {
-  if (!isResellerLinkedProvider(adapter.store) || adapter.catalogHint === undefined || offers.length === 0) return;
+export async function linkResellerPage(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  offers: readonly Offer[],
+  at: number,
+): Promise<void> {
+  if (
+    !isResellerLinkedProvider(adapter.store) ||
+    adapter.catalogHint === undefined ||
+    offers.length === 0
+  )
+    return;
   const store = adapter.store;
   const ids = [...new Set(offers.map((offer) => offer.productId))];
-  const slugs = adapter.slugRedirect === undefined ? new Map<string, StoredSlug>() : await storedSlugs(env.DB, store, ids);
-  await linkResellerProducts(env.DB, store, hintsFor(adapter, offers, slugs), evidenceTime(slugs, at));
+  const slugs =
+    adapter.slugRedirect === undefined
+      ? new Map<string, StoredSlug>()
+      : await storedSlugs(env.DB, store, ids);
+  await linkResellerProducts(
+    env.DB,
+    store,
+    hintsFor(adapter, offers, slugs),
+    evidenceTime(slugs, at),
+  );
   if (adapter.slugRedirect === undefined || adapter.fetchStep !== "direct") return;
-  const busy = await activeLeases(env.DB, [cooldownLease(store), ...ids.flatMap((id) => [readLease(store, id), askLease(store, id)])], at);
+  const busy = await activeLeases(
+    env.DB,
+    [cooldownLease(store), ...ids.flatMap((id) => [readLease(store, id), askLease(store, id)])],
+    at,
+  );
   if (busy.has(cooldownLease(store))) return;
   const due = ids.filter((id) => !busy.has(readLease(store, id)) && !busy.has(askLease(store, id)));
-  const wanted = [...due.filter((id) => !slugs.has(id)), ...due.filter((id) => slugs.has(id))].slice(0, SLUG_READS_PER_PAGE);
+  const wanted = [
+    ...due.filter((id) => !slugs.has(id)),
+    ...due.filter((id) => slugs.has(id)),
+  ].slice(0, SLUG_READS_PER_PAGE);
   if (wanted.length === 0) return;
-  const claimed = await env.DB
-    .prepare(
-      `INSERT INTO job_lease (name, leased_until) SELECT value, ?2 FROM json_each(?1) WHERE true
+  const claimed = await env.DB.prepare(
+    `INSERT INTO job_lease (name, leased_until) SELECT value, ?2 FROM json_each(?1) WHERE true
        ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until WHERE job_lease.leased_until <= ?3
        RETURNING name`,
-    )
+  )
     .bind(JSON.stringify(wanted.map((id) => askLease(store, id))), at + ASK_HOLD_MS, at)
     .all<{ name: string }>();
   const mine = new Set(claimed.results.map((row) => row.name));
@@ -80,7 +131,12 @@ export async function linkResellerPage(env: WorkerEnv, adapter: StoreAdapter, of
 export type SlugFetcher = (url: string) => Promise<Response>;
 
 export const defaultSlugFetcher: SlugFetcher = (url) =>
-  fetch(url, { method: "GET", headers: { "User-Agent": USER_AGENT }, redirect: "manual", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  fetch(url, {
+    method: "GET",
+    headers: { "User-Agent": USER_AGENT },
+    redirect: "manual",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
 
 export interface SlugReadOutcome {
   read: number;
@@ -88,17 +144,30 @@ export interface SlugReadOutcome {
   stopped: string | null;
 }
 
-export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, message: PriceSlugsMessage, fetchSlug: SlugFetcher, now: () => number): Promise<SlugReadOutcome> {
+export async function readSlugRedirects(
+  env: WorkerEnv,
+  adapter: StoreAdapter,
+  message: PriceSlugsMessage,
+  fetchSlug: SlugFetcher,
+  now: () => number,
+): Promise<SlugReadOutcome> {
   const redirect = adapter.slugRedirect;
   if (redirect === undefined) throw new Error(`${adapter.store} has no slug redirects`);
   const store = adapter.store;
   const db = env.DB;
   const outcome: SlugReadOutcome = { read: 0, slugs: 0, stopped: null };
   const started = now();
-  const ids = [...new Set(message.productIds)].filter((id) => adapter.productIdPattern.test(id)).slice(0, SLUG_READS_PER_PAGE);
-  const busy = await activeLeases(db, [cooldownLease(store), ...ids.map((id) => readLease(store, id))], started);
+  const ids = [...new Set(message.productIds)]
+    .filter((id) => adapter.productIdPattern.test(id))
+    .slice(0, SLUG_READS_PER_PAGE);
+  const busy = await activeLeases(
+    db,
+    [cooldownLease(store), ...ids.map((id) => readLease(store, id))],
+    started,
+  );
   if (busy.has(cooldownLease(store))) outcome.stopped = "cooldown";
-  const toRead = outcome.stopped === null ? ids.filter((id) => !busy.has(readLease(store, id))) : [];
+  const toRead =
+    outcome.stopped === null ? ids.filter((id) => !busy.has(readLease(store, id))) : [];
   const mutations: D1PreparedStatement[] = [];
   const completed: [name: string, leasedUntil: number][] = [];
   let rest: string[] = [];
@@ -126,33 +195,45 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
       break;
     }
     outcome.read += 1;
-    const slug = status >= 300 && status < 400 ? redirect.slugOf(response.headers.get("Location")) : null;
+    const slug =
+      status >= 300 && status < 400 ? redirect.slugOf(response.headers.get("Location")) : null;
     const at = now();
     if (slug !== null) {
       mutations.push(slugUpsert(db, store, productId, slug, at));
       outcome.slugs += 1;
     } else if (status === 404 || status === 410) {
-      if (isResellerLinkedProvider(store)) await linkResellerProducts(db, store, [{ productId }], at);
+      if (isResellerLinkedProvider(store))
+        await linkResellerProducts(db, store, [{ productId }], at);
       mutations.push(...forgetSlug(db, store, productId, at));
     }
-    completed.push([readLease(store, productId), at + (slug === null ? READ_AGAIN_MS : REVALIDATE_MS)]);
+    completed.push([
+      readLease(store, productId),
+      at + (slug === null ? READ_AGAIN_MS : REVALIDATE_MS),
+    ]);
   }
   if (outcome.stopped !== null && outcome.stopped !== "budget" && outcome.stopped !== "cooldown") {
     const at = now();
     await db
-      // eslint-disable-next-line local/upsert-guard -- each stop restarts the cooldown from now
-      .prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until")
+      .prepare(
+        // eslint-disable-next-line local/upsert-guard -- each stop restarts the cooldown from now
+        "INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until",
+      )
       .bind(cooldownLease(store), at + COOLDOWN_MS)
       .run();
     console.warn({ event: "slug_reads_stopped", store, signal: outcome.stopped });
   }
   if (completed.length > 0) {
-    await db.batch([...mutations, db.prepare(`
+    await db.batch([
+      ...mutations,
+      db
+        .prepare(`
       INSERT INTO job_lease (name, leased_until)
       SELECT value->>0, value->>1 FROM json_each(?) WHERE true
       ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until
       WHERE excluded.leased_until IS NOT job_lease.leased_until
-    `).bind(JSON.stringify(completed))]);
+    `)
+        .bind(JSON.stringify(completed)),
+    ]);
   }
   if (rest.length > 0) {
     const next: PriceSlugsMessage = { kind: "price.slugs", store, productIds: rest };
@@ -160,8 +241,13 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
   }
   if (isResellerLinkedProvider(store)) {
     const slugs = await storedSlugs(db, store, ids);
-    const hints = hintsFor(adapter, [...slugs.keys()].map((productId) => ({ productId })), slugs);
-    if (hints.length > 0) await linkResellerProducts(db, store, hints, (productId) => slugs.get(productId)!.observedAt);
+    const hints = hintsFor(
+      adapter,
+      [...slugs.keys()].map((productId) => ({ productId })),
+      slugs,
+    );
+    if (hints.length > 0)
+      await linkResellerProducts(db, store, hints, (productId) => slugs.get(productId)!.observedAt);
   }
   return outcome;
 }

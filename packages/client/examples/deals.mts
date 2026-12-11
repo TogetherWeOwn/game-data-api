@@ -1,4 +1,8 @@
-import { createGameDataClient, GameDataError, type RequestOptions } from "@togetherweown/game-data-client";
+import {
+  createGameDataClient,
+  GameDataError,
+  type RequestOptions,
+} from "@togetherweown/game-data-client";
 
 const apiKey = process.env.GDA_KEY;
 if (!apiKey) throw new Error("Set GDA_KEY to your Game Data API key.");
@@ -43,12 +47,18 @@ try {
     console.error("Deals pagination cancelled.");
     process.exitCode = 130;
   } else if (error instanceof GameDataError) {
-    console.error(`HTTP ${error.status} (${error.code}): ${error.message} [request ID ${error.referenceId ?? "unavailable"}]`);
+    console.error(
+      `HTTP ${error.status} (${error.code}): ${error.message} [request ID ${error.referenceId ?? "unavailable"}]`,
+    );
     const retryAfter = error.response.headers.get("Retry-After");
     if (retryAfter !== null) {
-      const retryAt = new Date(/^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : retryAfter);
+      const retryAt = new Date(
+        /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : retryAfter,
+      );
       if (Number.isFinite(retryAt.getTime())) {
-        console.error(`Retry-After: ${retryAfter}. If retrying, wait until ${retryAt.toISOString()}.`);
+        console.error(
+          `Retry-After: ${retryAfter}. If retrying, wait until ${retryAt.toISOString()}.`,
+        );
       }
     }
     process.exitCode = 1;

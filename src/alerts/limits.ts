@@ -9,7 +9,9 @@ export const PRICE_ALERT_LIMITS = {
 } satisfies Record<PlanId, { subscriptions: number; deliveriesPerDay: number }>;
 
 export function alertLimitSql(field: "subscriptions" | "deliveriesPerDay"): string {
-  const clauses = Object.entries(PRICE_ALERT_LIMITS).map(([plan, limits]) => `WHEN '${plan}' THEN ${limits[field]}`);
+  const clauses = Object.entries(PRICE_ALERT_LIMITS).map(
+    ([plan, limits]) => `WHEN '${plan}' THEN ${limits[field]}`,
+  );
   return `CASE a.plan ${clauses.join(" ")} ELSE 0 END`;
 }
 

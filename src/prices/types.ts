@@ -79,7 +79,11 @@ interface AdapterBase {
   hotSweepEveryMs?: number;
   parseHotListing?(body: string, region: Region, entry: PlanEntry): ListingParse;
   canary?(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
-  catalogHint?(productId: string, meta: OfferMeta | undefined, slug: string | null): CatalogHint | null;
+  catalogHint?(
+    productId: string,
+    meta: OfferMeta | undefined,
+    slug: string | null,
+  ): CatalogHint | null;
   slugRedirect?: { url(productId: string): string; slugOf(location: string | null): string | null };
   readsDirectly?(entry: PlanEntry): boolean;
   followupReissueMs?: number;
@@ -131,7 +135,11 @@ export interface ListingAdapter extends AdapterBase {
   sweepEveryMs: number;
   canary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult>;
   detailRequest?(productId: string, region: Region, meta?: OfferMeta): PlanEntry;
-  resolveLegacyDetail?(entry: PlanEntry, region: Region, read: (entry: PlanEntry) => Promise<string | null>): Promise<PlanEntry>;
+  resolveLegacyDetail?(
+    entry: PlanEntry,
+    region: Region,
+    read: (entry: PlanEntry) => Promise<string | null>,
+  ): Promise<PlanEntry>;
   detailKeyPrefix?: string;
   /** The listing lags the store (GMG's index is rebuilt about daily), so its rows are change signals only (`listing_signal`). */
   listingIsSignalOnly?: boolean;

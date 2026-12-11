@@ -57,8 +57,12 @@ async function getJson(url, attempts = 4, token) {
 }
 
 const tracked = [];
-for (let after = ""; ; ) {
-  const page = await getJson(`${api}/v1/prices/steam?region=${regions[0]}&limit=1000&after=${after}`, 4, apiKey);
+for (let after = ""; ;) {
+  const page = await getJson(
+    `${api}/v1/prices/steam?region=${regions[0]}&limit=1000&after=${after}`,
+    4,
+    apiKey,
+  );
   tracked.push(...page.items.map((item) => item.productId));
   if (page.next === null) break;
   after = page.next;
@@ -78,15 +82,24 @@ const sample = [];
 while (sample.length < target) {
   sample.push(pool.splice(Math.floor(random() * pool.length), 1)[0]);
 }
-console.error(`tracked=${tracked.length} sample=${sample.length} regions=${regions.join(",")} seed=${args.seed}`);
+console.error(
+  `tracked=${tracked.length} sample=${sample.length} regions=${regions.join(",")} seed=${args.seed}`,
+);
 
 const minorDigits = (currency) =>
-  new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
+  new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions()
+    .maximumFractionDigits;
 
 function steamState(entry) {
-  if (typeof entry !== "object" || entry === null) return { status: "malformed", reason: "missing_entry" };
+  if (typeof entry !== "object" || entry === null)
+    return { status: "malformed", reason: "missing_entry" };
   if (entry.success === false) return { status: "unavailable" };
-  if (entry.success !== true || typeof entry.data !== "object" || entry.data === null || Array.isArray(entry.data)) {
+  if (
+    entry.success !== true ||
+    typeof entry.data !== "object" ||
+    entry.data === null ||
+    Array.isArray(entry.data)
+  ) {
     return { status: "malformed", reason: "unexpected_shape" };
   }
   const overview = entry.data.price_overview;
@@ -123,7 +136,9 @@ const startedAt = new Date().toISOString();
 for (const [index, appid] of sample.entries()) {
   const ours = await getJson(`${api}/v1/prices/steam/${appid}`, 4, apiKey);
   for (const region of regions) {
-    const entry = (await getJson(`https://store.steampowered.com/api/appdetails?appids=${appid}&cc=${region}`))[appid];
+    const entry = (
+      await getJson(`https://store.steampowered.com/api/appdetails?appids=${appid}&cc=${region}`)
+    )[appid];
     const checkedAt = new Date().toISOString();
     const served = ours.prices.find((price) => price.region === region);
     const expected = steamState(entry);
@@ -142,17 +157,24 @@ for (const [index, appid] of sample.entries()) {
   }
   if ((index + 1) % 10 === 0) {
     const bad = comparisons.filter((c) => !c.match).length;
-    console.error(`${index + 1}/${sample.length} apps, ${comparisons.length} comparisons, ${bad} mismatches`);
+    console.error(
+      `${index + 1}/${sample.length} apps, ${comparisons.length} comparisons, ${bad} mismatches`,
+    );
   }
 }
 
 const pricedByRegion = new Map(regions.map((region) => [region, 0]));
 for (const c of comparisons) {
-  if (c.expected.status === "priced") pricedByRegion.set(c.region, pricedByRegion.get(c.region) + 1);
+  if (c.expected.status === "priced")
+    pricedByRegion.set(c.region, pricedByRegion.get(c.region) + 1);
 }
 const coverageProblems = [
-  ...(sample.length < sampleSize ? [`sampled ${sample.length} of ${sampleSize} requested apps`] : []),
-  ...[...pricedByRegion].filter(([, count]) => count === 0).map(([region]) => `no priced comparison in ${region}`),
+  ...(sample.length < sampleSize
+    ? [`sampled ${sample.length} of ${sampleSize} requested apps`]
+    : []),
+  ...[...pricedByRegion]
+    .filter(([, count]) => count === 0)
+    .map(([region]) => `no priced comparison in ${region}`),
 ];
 const status = adminToken ? await getJson(`${api}/v1/prices/status?days=3`, 4, adminToken) : null;
 const mismatches = comparisons.filter((c) => !c.match);
@@ -175,6 +197,12 @@ const report = {
 };
 const text = JSON.stringify(report, null, 2);
 if (args.out) await writeFile(args.out, `${text}\n`);
-console.log(JSON.stringify({ ...report, mismatchDetails: mismatches.slice(0, 20), sample: undefined, status: undefined }, null, 2));
+console.log(
+  JSON.stringify(
+    { ...report, mismatchDetails: mismatches.slice(0, 20), sample: undefined, status: undefined },
+    null,
+    2,
+  ),
+);
 if (coverageProblems.length > 0) console.error(`coverage: ${coverageProblems.join("; ")}`);
 process.exit(mismatches.length === 0 && coverageProblems.length === 0 ? 0 : 1);

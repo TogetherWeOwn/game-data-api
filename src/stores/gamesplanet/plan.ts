@@ -54,7 +54,11 @@ export function gamesplanetFeedEntry(region: Region): PlanEntry {
 }
 
 /** Any slug before `--<uid>` redirects to the product's own page, so a missing slug still links. */
-export function gamesplanetProductUrl(productId: string, regionCode: string, slug?: string | null): string {
+export function gamesplanetProductUrl(
+  productId: string,
+  regionCode: string,
+  slug?: string | null,
+): string {
   const host = GAMESPLANET_REGIONS.find((candidate) => candidate.code === regionCode)?.host ?? "us";
   return `https://${host}.gamesplanet.com/game/${slug ?? "game"}--${productId}`;
 }

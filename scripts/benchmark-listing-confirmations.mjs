@@ -7,7 +7,11 @@ import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
-const base = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", process.argv[2] ?? "origin/main"], { encoding: "utf8" }).trim();
+const base = execFileSync(
+  "git",
+  ["rev-parse", "--verify", "--end-of-options", process.argv[2] ?? "origin/main"],
+  { encoding: "utf8" },
+).trim();
 const temp = await mkdtemp(join(tmpdir(), "listing-confirmations-"));
 const now = Date.UTC(2026, 11, 5, 12);
 const hour = 3_600_000;
@@ -17,14 +21,18 @@ async function seed(db) {
   for (const migration of await readD1Migrations("migrations")) {
     await db.batch(migration.queries.map((sql) => db.prepare(sql)));
   }
-  await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1<?1)
+  await db
+    .prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1<?1)
     INSERT INTO price_current
       (store, product_id, region, status, currency, initial_minor, final_minor, discount_percent,
        state_key, changed_at, source_route, fetch_step, api_sellable, source_ref, first_seen_at)
     SELECT 'gog', CAST(1207600000+i AS TEXT), 'us', 'priced', 'USD', 2000, 1000, 50,
-      'fixture', ?2, 'store_api', 'direct', 1, 'fixture', ?2 FROM n`).bind(products, now - 80 * hour).run();
+      'fixture', ?2, 'store_api', 'direct', 1, 'fixture', ?2 FROM n`)
+    .bind(products, now - 80 * hour)
+    .run();
 
-  await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1<?1),
+  await db
+    .prepare(`WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1<?1),
     pages AS (
       SELECT i/100 AS page, 0 AS sweep, i FROM n
       UNION ALL SELECT CAST((i*21)%?1 AS INTEGER)/100, 1, i FROM n WHERE i%3=0
@@ -32,7 +40,9 @@ async function seed(db) {
     INSERT INTO price_check (store, region, check_key, checked_at, last_success_at, confirmed, confirmed_count)
     SELECT 'gog', 'us', printf('page:%d:%d', sweep, page), ?2, ?2,
       json_group_object(CAST(1207600000+i AS TEXT), ?2+sweep*?3), COUNT(*)
-    FROM pages WHERE i%53!=0 GROUP BY sweep, page`).bind(products, now - 2 * hour, hour).run();
+    FROM pages WHERE i%53!=0 GROUP BY sweep, page`)
+    .bind(products, now - 2 * hour, hour)
+    .run();
 }
 
 async function worker() {
@@ -85,12 +95,20 @@ async function worker() {
     format: "esm",
     write: false,
   });
-  return new Miniflare(convertV4MiniflareOptions({
-    modules: true, script: bundle.outputFiles[0].text, compatibilityDate: "2026-12-01", d1Databases: ["DB"],
-  }));
+  return new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: bundle.outputFiles[0].text,
+      compatibilityDate: "2026-12-01",
+      d1Databases: ["DB"],
+    }),
+  );
 }
 
-const percentile = (samples, p) => samples.map(({ handlerMs }) => handlerMs).sort((a, b) => a - b)[Math.ceil(samples.length * p) - 1];
+const percentile = (samples, p) =>
+  samples.map(({ handlerMs }) => handlerMs).sort((a, b) => a - b)[
+    Math.ceil(samples.length * p) - 1
+  ];
 
 let mf;
 try {
@@ -105,7 +123,9 @@ try {
     for (let i = -10; i < 80; i++) {
       const pair = {};
       for (const build of i % 2 === 0 ? ["baseline", "candidate"] : ["candidate", "baseline"]) {
-        const response = await mf.dispatchFetch(`http://fixture/v1/prices/gog?region=us&after=1207602053&limit=${limit}&build=${build}`);
+        const response = await mf.dispatchFetch(
+          `http://fixture/v1/prices/gog?region=us&after=1207602053&limit=${limit}&build=${build}`,
+        );
         assert.equal(response.status, 200);
         pair[build] = await response.json();
         if (i >= 0) samples[build].push(pair[build]);
@@ -118,12 +138,17 @@ try {
     const before = samples.baseline[0].checkBytes;
     const after = samples.candidate[0].checkBytes;
     if (limit === 100) assert.ok(after <= before * 0.75);
-    console.log(JSON.stringify({
-      limit, checkBytes: [before, after], reductionPercent: (1 - after / before) * 100,
-      publicBytes: samples.candidate[0].bytes, rowsRead: [samples.baseline[0].rowsRead, samples.candidate[0].rowsRead],
-      p50Ms: Object.values(samples).map((branch) => percentile(branch, 0.5)),
-      p95Ms: Object.values(samples).map((branch) => percentile(branch, 0.95)),
-    }));
+    console.log(
+      JSON.stringify({
+        limit,
+        checkBytes: [before, after],
+        reductionPercent: (1 - after / before) * 100,
+        publicBytes: samples.candidate[0].bytes,
+        rowsRead: [samples.baseline[0].rowsRead, samples.candidate[0].rowsRead],
+        p50Ms: Object.values(samples).map((branch) => percentile(branch, 0.5)),
+        p95Ms: Object.values(samples).map((branch) => percentile(branch, 0.95)),
+      }),
+    );
   }
 } finally {
   await mf?.dispose();

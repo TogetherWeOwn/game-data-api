@@ -67,15 +67,21 @@ function median(values: number[]): number {
 }
 
 export function baselineShare(samples: readonly Sample[], now: number): number | null {
-  const usable = samples.filter((sample) =>
-    sample.in_window === 0 && sample.sampled_at >= now - BASELINE_MS && sample.sampled_at < now);
+  const usable = samples.filter(
+    (sample) =>
+      sample.in_window === 0 && sample.sampled_at >= now - BASELINE_MS && sample.sampled_at < now,
+  );
   if (usable.length < MIN_BASELINE_SAMPLES) return null;
-  if (Math.min(...usable.map((sample) => sample.sampled_at)) > now - MIN_BASELINE_SPAN_MS) return null;
+  if (Math.min(...usable.map((sample) => sample.sampled_at)) > now - MIN_BASELINE_SPAN_MS)
+    return null;
   return median(usable.map((sample) => sample.discounted / sample.priced));
 }
 
 export function isElevated(priced: number, discounted: number, baseline: number): boolean {
-  return discounted / priced >= baseline + OPEN_RISE && discounted - baseline * priced >= MIN_EXTRA_DISCOUNTED;
+  return (
+    discounted / priced >= baseline + OPEN_RISE &&
+    discounted - baseline * priced >= MIN_EXTRA_DISCOUNTED
+  );
 }
 
 export interface ObservationSummary {
@@ -104,7 +110,9 @@ const RECONFIRMED_DISCOUNTED = `WITH confirmed AS (
 export function elevatedSince(samples: readonly Sample[], now: number): number | null {
   let since: number | null = null;
   let after = now;
-  for (const sample of [...samples].filter(({ sampled_at }) => sampled_at < now).sort((a, b) => b.sampled_at - a.sampled_at)) {
+  for (const sample of [...samples]
+    .filter(({ sampled_at }) => sampled_at < now)
+    .sort((a, b) => b.sampled_at - a.sampled_at)) {
     if (sample.elevated !== 1 || after - sample.sampled_at > SAMPLE_EVERY_MS + HOUR_MS / 4) break;
     since = sample.sampled_at;
     after = sample.sampled_at;
@@ -113,14 +121,21 @@ export function elevatedSince(samples: readonly Sample[], now: number): number |
 }
 
 export async function observeSaleWindows(
-  db: D1Reader, now: number,
+  db: D1Reader,
+  now: number,
   { confirmOnly = false, pauseMs = STORE_READ_PAUSE_MS, retryWaitMs = OVERLOAD_RETRY_WAIT_MS } = {},
 ): Promise<ObservationSummary> {
-  const [recent, open] = await retryOverloaded(() => db.batch([
-    db.prepare(`SELECT store, sampled_at, priced, discounted, elevated, in_window FROM store_discount_sample
-      WHERE sampled_at >= ?1 AND sampled_at <= ?2`).bind(now - BASELINE_MS, now),
-    db.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL"),
-  ]), retryWaitMs);
+  const [recent, open] = await retryOverloaded(
+    () =>
+      db.batch([
+        db
+          .prepare(`SELECT store, sampled_at, priced, discounted, elevated, in_window FROM store_discount_sample
+      WHERE sampled_at >= ?1 AND sampled_at <= ?2`)
+          .bind(now - BASELINE_MS, now),
+        db.prepare("SELECT * FROM store_observed_sale WHERE closed_at IS NULL"),
+      ]),
+    retryWaitMs,
+  );
   const samplesBy = new Map<string, Sample[]>();
   for (const sample of recent.results as Sample[]) {
     const samples = samplesBy.get(sample.store);
@@ -128,13 +143,24 @@ export async function observeSaleWindows(
     else samples.push(sample);
   }
   const openBy = new Map((open.results as ObservedSaleRow[]).map((row) => [row.store, row]));
-  const latest = (store: string) => samplesBy.get(store)?.reduce((a, b) => (b.sampled_at > a.sampled_at ? b : a));
-  const summary: ObservationSummary = { sampled: 0, opened: [], closed: [], d1_rows_read: 0, d1_rows_written: 0 };
+  const latest = (store: string) =>
+    samplesBy.get(store)?.reduce((a, b) => (b.sampled_at > a.sampled_at ? b : a));
+  const summary: ObservationSummary = {
+    sampled: 0,
+    opened: [],
+    closed: [],
+    d1_rows_read: 0,
+    d1_rows_written: 0,
+  };
   const reads: D1Result[] = [recent, open];
   const writes: D1PreparedStatement[] = [];
   const close = (window: ObservedSaleRow, share: number) => {
-    writes.push(db.prepare(`UPDATE store_observed_sale SET closed_at = ?3, closed_share = ?4
-      WHERE store = ?1 AND opened_at = ?2 AND closed_at IS NULL`).bind(window.store, window.opened_at, now, share));
+    writes.push(
+      db
+        .prepare(`UPDATE store_observed_sale SET closed_at = ?3, closed_share = ?4
+      WHERE store = ?1 AND opened_at = ?2 AND closed_at IS NULL`)
+        .bind(window.store, window.opened_at, now, share),
+    );
     summary.closed.push(window.store);
   };
   let lastRead = 0;
@@ -143,8 +169,15 @@ export async function observeSaleWindows(
     const samples = samplesBy.get(store) ?? [];
     if (samples.some((sample) => sample.sampled_at === now)) continue;
     if (lastRead >= PACE_AFTER_ROWS) await sleep(pauseMs);
-    const result = await retryOverloaded(() => db.prepare(`SELECT COUNT(*) AS priced, COUNT(*) FILTER (WHERE discount_percent > 0) AS discounted
-      FROM price_current WHERE store = ?1 AND region = ?2 AND status = 'priced'`).bind(store, region).all<StoreCounts>(), retryWaitMs);
+    const result = await retryOverloaded(
+      () =>
+        db
+          .prepare(`SELECT COUNT(*) AS priced, COUNT(*) FILTER (WHERE discount_percent > 0) AS discounted
+      FROM price_current WHERE store = ?1 AND region = ?2 AND status = 'priced'`)
+          .bind(store, region)
+          .all<StoreCounts>(),
+      retryWaitMs,
+    );
     reads.push(result);
     lastRead = result.meta.rows_read ?? 0;
     const { priced, discounted } = result.results[0];
@@ -171,24 +204,39 @@ export async function observeSaleWindows(
       let reconfirmed = 0;
       if (baseline !== null && elevated && since !== null) {
         const confirmed = await retryOverloaded(
-          () => db.prepare(RECONFIRMED_DISCOUNTED).bind(store, region, since).all<{ reconfirmed: number }>(), retryWaitMs);
+          () =>
+            db
+              .prepare(RECONFIRMED_DISCOUNTED)
+              .bind(store, region, since)
+              .all<{ reconfirmed: number }>(),
+          retryWaitMs,
+        );
         reads.push(confirmed);
         lastRead += confirmed.meta.rows_read ?? 0;
         reconfirmed = confirmed.results[0].reconfirmed;
       }
       if (baseline !== null && since !== null && isElevated(priced, reconfirmed, baseline)) {
-        writes.push(db.prepare(`INSERT INTO store_observed_sale (store, opened_at, baseline_share, opened_share)
-          VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING`).bind(store, now, baseline, share));
+        writes.push(
+          db
+            .prepare(`INSERT INTO store_observed_sale (store, opened_at, baseline_share, opened_share)
+          VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING`)
+            .bind(store, now, baseline, share),
+        );
         summary.opened.push(store);
         inWindow = true;
       }
     }
-    writes.push(db.prepare(`INSERT INTO store_discount_sample (store, sampled_at, priced, discounted, elevated, in_window)
+    writes.push(
+      db
+        .prepare(`INSERT INTO store_discount_sample (store, sampled_at, priced, discounted, elevated, in_window)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING`)
-      .bind(store, now, priced, discounted, elevated ? 1 : 0, inWindow ? 1 : 0));
+        .bind(store, now, priced, discounted, elevated ? 1 : 0, inWindow ? 1 : 0),
+    );
     summary.sampled += 1;
   }
-  writes.push(db.prepare("DELETE FROM store_discount_sample WHERE sampled_at < ?1").bind(now - KEEP_MS));
+  writes.push(
+    db.prepare("DELETE FROM store_discount_sample WHERE sampled_at < ?1").bind(now - KEEP_MS),
+  );
   const results = await db.batch(writes);
   for (const { meta } of [...reads, ...results]) {
     summary.d1_rows_read += meta.rows_read ?? 0;
@@ -198,8 +246,10 @@ export async function observeSaleWindows(
 }
 
 export function observedSaleWindows(db: D1Reader, now: number): D1PreparedStatement {
-  return db.prepare(`SELECT store, opened_at, closed_at, baseline_share, opened_share, closed_share
-    FROM store_observed_sale WHERE closed_at IS NULL OR closed_at > ?1 ORDER BY opened_at`).bind(now - BASELINE_MS);
+  return db
+    .prepare(`SELECT store, opened_at, closed_at, baseline_share, opened_share, closed_share
+    FROM store_observed_sale WHERE closed_at IS NULL OR closed_at > ?1 ORDER BY opened_at`)
+    .bind(now - BASELINE_MS);
 }
 
 export function isHalfHourSample(scheduledTime: number): boolean {
@@ -207,6 +257,10 @@ export function isHalfHourSample(scheduledTime: number): boolean {
 }
 
 export async function isObservedSaleOpen(db: D1Reader, store: string): Promise<boolean> {
-  return await db.prepare("SELECT 1 FROM store_observed_sale WHERE store = ?1 AND closed_at IS NULL")
-    .bind(store).first() !== null;
+  return (
+    (await db
+      .prepare("SELECT 1 FROM store_observed_sale WHERE store = ?1 AND closed_at IS NULL")
+      .bind(store)
+      .first()) !== null
+  );
 }

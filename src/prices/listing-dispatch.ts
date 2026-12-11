@@ -21,8 +21,14 @@ export function queueListingDispatch(queue: Queue) {
   return queue.send({ kind: LISTING_DISPATCH }, { delaySeconds: DISPATCH_SECONDS });
 }
 
-export function stagePsnDetails(db: D1Database, listing: string, message: PriceListingMessage, at: number) {
-  return db.prepare(`
+export function stagePsnDetails(
+  db: D1Database,
+  listing: string,
+  message: PriceListingMessage,
+  at: number,
+) {
+  return db
+    .prepare(`
     INSERT INTO listing_dispatch (name, payload, created_at)
     SELECT 'psn-detail:' || ?4 || ':' || name || ':' || group_concat(detail.value ->> '$.key' ORDER BY detail.key),
       json_object('region', ?2, 'sweepAt', ?4, 'details', json_group_array(json(detail.value) ORDER BY detail.key)), ?3
@@ -30,11 +36,18 @@ export function stagePsnDetails(db: D1Database, listing: string, message: PriceL
     WHERE name = ?1 AND sent_at IS NULL
     GROUP BY CAST(detail.key / ?5 AS INTEGER)
     ON CONFLICT(name) DO NOTHING
-  `).bind(listing, message.region, at, message.sweepAt, PAGES_PER_BATCH);
+  `)
+    .bind(listing, message.region, at, message.sweepAt, PAGES_PER_BATCH);
 }
 
-export function stageListingPages(db: D1Database, listing: string, message: PriceListingMessage, at: number) {
-  return db.prepare(`
+export function stageListingPages(
+  db: D1Database,
+  listing: string,
+  message: PriceListingMessage,
+  at: number,
+) {
+  return db
+    .prepare(`
     INSERT INTO listing_dispatch (name, payload, created_at)
     SELECT 'price-listing:' || ?4 || ':' || name || ':' || group_concat(page.value ->> '$.key' ORDER BY page.key),
       json_object('region', ?2, 'sweepAt', ?4, 'store', ?6, 'sweep', ?7,
@@ -43,13 +56,24 @@ export function stageListingPages(db: D1Database, listing: string, message: Pric
     WHERE name = ?1 AND sent_at IS NULL AND json_array_length(payload, '$.next') > ?8
     GROUP BY CAST(page.key / ?5 AS INTEGER)
     ON CONFLICT(name) DO NOTHING
-  `).bind(listing, message.region, at, message.sweepAt, PAGES_PER_BATCH, message.store, message.sweep, IMMEDIATE_FOLLOWUP_LIMIT);
+  `)
+    .bind(
+      listing,
+      message.region,
+      at,
+      message.sweepAt,
+      PAGES_PER_BATCH,
+      message.store,
+      message.sweep,
+      IMMEDIATE_FOLLOWUP_LIMIT,
+    );
 }
 
 export async function wakeListingDispatch(env: WorkerEnv, now: number): Promise<void> {
   await env.DB.prepare(`DELETE FROM listing_dispatch WHERE ${STAGED} AND sent_at < ?1`)
-    .bind(now - 2 * DAY_MS).run();
-  if (await env.DB.prepare(FIRST_PENDING).first<string>("name") !== null) {
+    .bind(now - 2 * DAY_MS)
+    .run();
+  if ((await env.DB.prepare(FIRST_PENDING).first<string>("name")) !== null) {
     await queueListingDispatch(env.REFRESH_QUEUE);
   }
 }
@@ -60,24 +84,42 @@ interface StagedBatch {
   created_at: number;
 }
 
-export async function dispatchListings(env: WorkerEnv, now: number): Promise<{ sent: number; waitedMs?: number }> {
-  if (!await acquireLease(env.DB, LEASE, now, DISPATCH_SECONDS * 1000)) return { sent: 0 };
+export async function dispatchListings(
+  env: WorkerEnv,
+  now: number,
+): Promise<{ sent: number; waitedMs?: number }> {
+  if (!(await acquireLease(env.DB, LEASE, now, DISPATCH_SECONDS * 1000))) return { sent: 0 };
   const first = await env.DB.prepare(
     `SELECT name, payload, created_at FROM listing_dispatch WHERE name = (${FIRST_PENDING})`,
   ).first<StagedBatch>();
   if (first === null) return { sent: 0 };
   const payload = JSON.parse(first.payload) as { region: string; sweepAt: number } & (
-    { pages: PlanEntry[]; store: string; sweep: SweepKind } | { details: PlanEntry[] }
+    | { pages: PlanEntry[]; store: string; sweep: SweepKind }
+    | { details: PlanEntry[] }
   );
   const { region, sweepAt } = payload;
-  const messages = "pages" in payload
-    ? payload.pages.map((entry): PriceListingMessage => ({
-        kind: "price.listing", store: payload.store, region, sweep: payload.sweep, sweepAt, entry, first: false,
-      }))
-    : payload.details.map((entry): PriceDetailMessage => ({ kind: "price.detail", store: "psn", region, sweepAt, entry }));
+  const messages =
+    "pages" in payload
+      ? payload.pages.map((entry): PriceListingMessage => ({
+          kind: "price.listing",
+          store: payload.store,
+          region,
+          sweep: payload.sweep,
+          sweepAt,
+          entry,
+          first: false,
+        }))
+      : payload.details.map((entry): PriceDetailMessage => ({
+          kind: "price.detail",
+          store: "psn",
+          region,
+          sweepAt,
+          entry,
+        }));
   await sendListingMessages(env.REFRESH_QUEUE, messages);
   await env.DB.prepare("UPDATE listing_dispatch SET sent_at = ?2 WHERE name = ?1")
-    .bind(first.name, now).run();
+    .bind(first.name, now)
+    .run();
   await queueListingDispatch(env.REFRESH_QUEUE);
   return { sent: messages.length, waitedMs: Math.max(0, now - first.created_at) };
 }
@@ -105,11 +147,16 @@ export function queueBatches<T extends object>(bodies: readonly T[]): T[][] {
   return batches;
 }
 
-export async function sendListingMessages(queue: Queue, bodies: readonly (PriceListingMessage | PriceDetailMessage)[]): Promise<void> {
+export async function sendListingMessages(
+  queue: Queue,
+  bodies: readonly (PriceListingMessage | PriceDetailMessage)[],
+): Promise<void> {
   for (const batch of queueBatches(bodies)) {
-    await queue.sendBatch(batch.map((body) => ({
-      body,
-      contentType: "json",
-    })));
+    await queue.sendBatch(
+      batch.map((body) => ({
+        body,
+        contentType: "json",
+      })),
+    );
   }
 }

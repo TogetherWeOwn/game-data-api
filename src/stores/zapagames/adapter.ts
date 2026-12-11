@@ -1,6 +1,20 @@
-import type { ListingAdapter, ListingParse, Offer, OfferMeta, PlanEntry, Region } from "../../prices/types";
+import type {
+  ListingAdapter,
+  ListingParse,
+  Offer,
+  OfferMeta,
+  PlanEntry,
+  Region,
+} from "../../prices/types";
 import { classifyHomePage, htmlAttribute } from "../home-page";
-import { decodeXmlText, editionFromTitle, HOUR_MS, isRecord, parseJson, pricedOffer } from "../shared";
+import {
+  decodeXmlText,
+  editionFromTitle,
+  HOUR_MS,
+  isRecord,
+  parseJson,
+  pricedOffer,
+} from "../shared";
 
 const ORIGIN = "https://zapagames.com";
 const US = { code: "us", currency: "USD" };
@@ -9,13 +23,18 @@ const SLUG = /^[\p{L}\p{N}][\p{L}\p{N}\p{Pd}]{0,199}$/u;
 const LISTS = ["steam", "on-sale", "new-releases", "bestsellers"] as const;
 const PAGE_SIZE = 15;
 
-const listEntry = (list: typeof LISTS[number]): PlanEntry => ({
+const listEntry = (list: (typeof LISTS)[number]): PlanEntry => ({
   key: `zapagames:us:${list}`,
   url: `${ORIGIN}/games/${list}`,
 });
-const productUrl = (id: string, slug?: string | null) => slug && SLUG.test(slug) && slug !== "index"
-  ? `${ORIGIN}/${encodeURIComponent(slug)}` : `${ORIGIN}/index.php?route=product/product&product_id=${id}`;
-const detailEntry = (id: string): PlanEntry => ({ key: `zapagames:us:product:${id}`, url: productUrl(id) });
+const productUrl = (id: string, slug?: string | null) =>
+  slug && SLUG.test(slug) && slug !== "index"
+    ? `${ORIGIN}/${encodeURIComponent(slug)}`
+    : `${ORIGIN}/index.php?route=product/product&product_id=${id}`;
+const detailEntry = (id: string): PlanEntry => ({
+  key: `zapagames:us:product:${id}`,
+  url: productUrl(id),
+});
 
 function dollars(text: string | undefined): number | null {
   const match = /^\s*\$([0-9]+(?:,[0-9]{3})*\.[0-9]{2})\s*$/.exec(text ?? "");
@@ -27,23 +46,41 @@ function productSlug(url: string | undefined, id: string): string | undefined {
   const href = decodeXmlText(url);
   if (!href.startsWith(`${ORIGIN}/`)) return undefined;
   const slug = href.slice(ORIGIN.length + 1);
-  const idLink = /^index\.php\?route=product\/product&(?:path=[0-9_]+&)?product_id=([0-9]+)$/.exec(slug);
+  const idLink = /^index\.php\?route=product\/product&(?:path=[0-9_]+&)?product_id=([0-9]+)$/.exec(
+    slug,
+  );
   if (idLink?.[1] === id) return "index";
   return SLUG.test(slug) ? slug : undefined;
 }
 
 function metadata(title: string, slug: string): OfferMeta {
   const edition = editionFromTitle(title);
-  const kind = /\b(?:DLC|soundtrack|season pass|expansion)\b/i.test(title) ? "dlc"
-    : /\b(?:bundle|collection|pack)\b/i.test(title) ? "bundle" : edition ? "edition" : "game";
+  const kind = /\b(?:DLC|soundtrack|season pass|expansion)\b/i.test(title)
+    ? "dlc"
+    : /\b(?:bundle|collection|pack)\b/i.test(title)
+      ? "bundle"
+      : edition
+        ? "edition"
+        : "game";
   return { title, slug, kind, edition };
 }
 
-export function parseZapagamesListing(html: string, region: Region, entry: PlanEntry): ListingParse {
-  const canon = [...html.matchAll(/<link\b[^>]*>/gi)].find(([tag]) => htmlAttribute(tag, "rel") === "canonical")?.[0];
+export function parseZapagamesListing(
+  html: string,
+  region: Region,
+  entry: PlanEntry,
+): ListingParse {
+  const canon = [...html.matchAll(/<link\b[^>]*>/gi)].find(
+    ([tag]) => htmlAttribute(tag, "rel") === "canonical",
+  )?.[0];
   const cards = html.split(/<div class="product-thumb\b[^"]*">/i).slice(1);
-  if (canon === undefined || htmlAttribute(canon, "href") !== entry.url ||
-      !html.includes(`"currency":"${region.currency}"`) || cards.length === 0 || cards.length > PAGE_SIZE) {
+  if (
+    canon === undefined ||
+    htmlAttribute(canon, "href") !== entry.url ||
+    !html.includes(`"currency":"${region.currency}"`) ||
+    cards.length === 0 ||
+    cards.length > PAGE_SIZE
+  ) {
     return { offers: [], rejected: [{ productId: "*", reason: "missing Zapagames USD listing" }] };
   }
   const offers: Offer[] = [];
@@ -64,31 +101,56 @@ export function parseZapagamesListing(html: string, region: Region, entry: PlanE
     const currentText = /<span class="price">([^<]+)<\/span>/i.exec(prices)?.[1] ?? prices;
     const final = dollars(currentText);
     const initial = before === undefined ? final : dollars(before);
-    const offer = initial === null || final === null ? "missing listing price"
-      : pricedOffer(id, region.currency, initial, before === undefined ? null : { major: final }, metadata(title, slug));
+    const offer =
+      initial === null || final === null
+        ? "missing listing price"
+        : pricedOffer(
+            id,
+            region.currency,
+            initial,
+            before === undefined ? null : { major: final },
+            metadata(title, slug),
+          );
     if (typeof offer === "string") rejected.push({ productId: id, reason: offer });
     else offers.push(offer);
   }
   return { offers, rejected };
 }
 
-export function parseZapagamesProduct(html: string, region: Region, entry: PlanEntry): ListingParse {
+export function parseZapagamesProduct(
+  html: string,
+  region: Region,
+  entry: PlanEntry,
+): ListingParse {
   const id = entry.key.split(":").at(-1) ?? "";
-  const fail = (reason: string): ListingParse => ({ offers: [], rejected: [{ productId: id, reason }] });
+  const fail = (reason: string): ListingParse => ({
+    offers: [],
+    rejected: [{ productId: id, reason }],
+  });
   const input = /<input\b[^>]*\bname="product_id"[^>]*>/i.exec(html)?.[0] ?? "";
   if (!PRODUCT_ID.test(id) || htmlAttribute(input, "value") !== id) return fail("wrong product");
   let schema: Record<string, unknown> | undefined;
-  for (const [, body] of html.matchAll(/<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)) {
+  for (const [, body] of html.matchAll(
+    /<script\b[^>]*\btype="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi,
+  )) {
     const data = parseJson(body);
     if (isRecord(data) && data["@type"] === "Product") schema = data;
   }
   const slug = productSlug(typeof schema?.url === "string" ? schema.url : undefined, id);
   const title = typeof schema?.name === "string" ? decodeXmlText(schema.name).trim() : "";
-  if (slug === undefined || title === "" || !isRecord(schema?.offers) || schema.offers.priceCurrency !== region.currency) {
+  if (
+    slug === undefined ||
+    title === "" ||
+    !isRecord(schema?.offers) ||
+    schema.offers.priceCurrency !== region.currency
+  ) {
     return fail("missing USD product model");
   }
   const meta = metadata(title, slug);
-  const activation = /This version of the product (can(?:not|(?:'|&#39;|&#x27;|&apos;)t)? be activated) in\s*<strong>\s*United States\s*<\/strong>/i.exec(html);
+  const activation =
+    /This version of the product (can(?:not|(?:'|&#39;|&#x27;|&apos;)t)? be activated) in\s*<strong>\s*United States\s*<\/strong>/i.exec(
+      html,
+    );
   if (activation === null) return fail("missing United States activation");
   const stock = /<div class="product__stock\b[^"]*">\s*([^<]+)/i.exec(html)?.[1].trim();
   if (activation[1].toLowerCase() !== "can be activated" || stock === "Out of Stock") {
@@ -100,8 +162,15 @@ export function parseZapagamesProduct(html: string, region: Region, entry: PlanE
   const final = dollars(/<span class="price-new">([^<]+)<\/span>/i.exec(bar)?.[1] ?? bar);
   const before = /<span class="price-old">([^<]+)<\/span>/i.exec(bar)?.[1];
   const initial = before === undefined ? final : dollars(before);
-  if (initial === null || final === null || (before === undefined && bar.includes("price-percent"))) return fail("invalid product price bar");
-  const offer = pricedOffer(id, region.currency, initial, before === undefined ? null : { major: final }, meta);
+  if (initial === null || final === null || (before === undefined && bar.includes("price-percent")))
+    return fail("invalid product price bar");
+  const offer = pricedOffer(
+    id,
+    region.currency,
+    initial,
+    before === undefined ? null : { major: final },
+    meta,
+  );
   return typeof offer === "string" ? fail(offer) : { offers: [offer], rejected: [] };
 }
 
@@ -134,7 +203,9 @@ export const zapagamesAdapter: ListingAdapter = {
       const listing = parseZapagamesListing(await read(entry), US, entry);
       storeCalls += 1;
       productsChecked += listing.offers.length + listing.rejected.length;
-      failures.push(...listing.rejected.map(({ productId, reason }) => `${list} ${productId}: ${reason}`));
+      failures.push(
+        ...listing.rejected.map(({ productId, reason }) => `${list} ${productId}: ${reason}`),
+      );
       if (listing.offers.length < 10) failures.push(`too few Zapagames products in ${list}`);
       if (list === "on-sale") saleOffers = listing.offers;
     }
@@ -147,7 +218,11 @@ export const zapagamesAdapter: ListingAdapter = {
       productsChecked += 1;
       const own = detail.offers.at(0);
       if (own?.status === "unavailable") continue;
-      if (own?.status !== "priced" || own.finalMinor !== sample.finalMinor || own.initialMinor !== sample.initialMinor) {
+      if (
+        own?.status !== "priced" ||
+        own.finalMinor !== sample.finalMinor ||
+        own.initialMinor !== sample.initialMinor
+      ) {
         failures.push(`${sample.productId}: Zapagames listing and product prices disagree`);
       } else {
         agreed = true;

@@ -22,23 +22,41 @@ export interface PublisherPublication {
   content: Content;
 }
 
-export async function qualifyPublisherPublication(item: PublisherItem, scope: PublicationScope, digest?: (body: string) => Promise<string>) {
+export async function qualifyPublisherPublication(
+  item: PublisherItem,
+  scope: PublicationScope,
+  digest?: (body: string) => Promise<string>,
+) {
   if (scope.tombstoned) return { status: "removed" } as const;
   const body = await prepareItemBody(item, scope.feedRights, item.url);
-  const excerpt = body.rights === "reserved" ? { rights: body.rights, reprint: false }
-    : await inspectBody(item.description(), body.rights, item.url);
+  const excerpt =
+    body.rights === "reserved"
+      ? { rights: body.rights, reprint: false }
+      : await inspectBody(item.description(), body.rights, item.url);
   if (body.reprint || excerpt.reprint) return { status: "reprint" } as const;
   const rights = combineRights(body.rights, excerpt.rights, scope.articleRights);
   const publication: PublisherPublication = {
-    gameId: scope.gameId, source: item.source, eventId: item.id, sourceUrl: item.url, title: item.title,
+    gameId: scope.gameId,
+    source: item.source,
+    eventId: item.id,
+    sourceUrl: item.url,
+    title: item.title,
     publishedAt: item.publishedAt,
-    content: await normalizePreparedItem(item, rights === "clear" ? body : { rights, text: "", raw: "" }, item.tags, digest),
+    content: await normalizePreparedItem(
+      item,
+      rights === "clear" ? body : { rights, text: "", raw: "" },
+      item.tags,
+      digest,
+    ),
   };
   return { status: "accepted", publication } as const;
 }
 
-export async function resolvePublisherGame(db: D1Database, source: PublisherItem["source"]): Promise<string | null> {
+export async function resolvePublisherGame(
+  db: D1Database,
+  source: PublisherItem["source"],
+): Promise<string | null> {
   const { provider, externalId } = PUBLISHER_SOURCES[source].game;
   const gameId = await resolveExternalGameId(db, provider, externalId);
-  return gameId === null ? null : (await terminals(db, [gameId])).get(gameId) ?? null;
+  return gameId === null ? null : ((await terminals(db, [gameId])).get(gameId) ?? null);
 }

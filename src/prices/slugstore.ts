@@ -1,6 +1,12 @@
 import type { Offer } from "./types";
 
-export function slugUpsert(db: D1Database, store: string, productId: string, slug: string, observedAt: number): D1PreparedStatement {
+export function slugUpsert(
+  db: D1Database,
+  store: string,
+  productId: string,
+  slug: string,
+  observedAt: number,
+): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO store_product_slug (store, product_id, slug, observed_at)
@@ -12,9 +18,18 @@ export function slugUpsert(db: D1Database, store: string, productId: string, slu
     .bind(store, productId, slug, observedAt);
 }
 
-export function forgetSlug(db: D1Database, store: string, productId: string, goneAt: number): D1PreparedStatement[] {
+export function forgetSlug(
+  db: D1Database,
+  store: string,
+  productId: string,
+  goneAt: number,
+): D1PreparedStatement[] {
   return [
-    db.prepare("DELETE FROM store_product_slug WHERE store = ?1 AND product_id = ?2 AND observed_at <= ?3").bind(store, productId, goneAt),
+    db
+      .prepare(
+        "DELETE FROM store_product_slug WHERE store = ?1 AND product_id = ?2 AND observed_at <= ?3",
+      )
+      .bind(store, productId, goneAt),
     db
       .prepare(
         `INSERT INTO store_product_slug_gone (store, product_id, gone_at) VALUES (?1, ?2, ?3)
@@ -24,8 +39,15 @@ export function forgetSlug(db: D1Database, store: string, productId: string, gon
   ];
 }
 
-export async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], observedAt: number): Promise<void> {
+export async function recordSlugs(
+  db: D1Database,
+  store: string,
+  offers: readonly Offer[],
+  observedAt: number,
+): Promise<void> {
   const slugs = offers.filter((offer) => offer.meta?.slug);
   if (slugs.length === 0) return;
-  await db.batch(slugs.map((offer) => slugUpsert(db, store, offer.productId, offer.meta!.slug!, observedAt)));
+  await db.batch(
+    slugs.map((offer) => slugUpsert(db, store, offer.productId, offer.meta!.slug!, observedAt)),
+  );
 }

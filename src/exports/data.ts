@@ -19,7 +19,8 @@ interface PriceDropRow {
   changed_at: number;
 }
 
-const DIRECT_PRICE = "p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')";
+const DIRECT_PRICE =
+  "p.status = 'priced' AND p.api_sellable = 1 AND p.source_route IN ('store_api', 'scrape')";
 const previousPrice = (amount: string) => `
   SELECT CASE WHEN h.status = 'priced' AND h.api_sellable = 1 AND h.currency = p.currency
     AND h.source_route IN ('store_api', 'scrape') AND h.final_minor > p.final_minor
@@ -77,7 +78,10 @@ type PriceCandidate = Omit<PriceDropRow, "game_id" | "previous_minor"> & {
 
 async function* priceDropRows(db: D1Database, now: number, usage: { d1_rows_read: number }) {
   const since = now - PRICE_DROP_WINDOW;
-  const recent = await db.prepare(RECENT_DROPS).bind(since, now, RECENT_DROP_LIMIT + 1).all<PriceDropRow>();
+  const recent = await db
+    .prepare(RECENT_DROPS)
+    .bind(since, now, RECENT_DROP_LIMIT + 1)
+    .all<PriceDropRow>();
   usage.d1_rows_read += recent.meta.rows_read;
   if (recent.results.length <= RECENT_DROP_LIMIT) {
     yield* recent.results;
@@ -88,7 +92,9 @@ async function* priceDropRows(db: D1Database, now: number, usage: { d1_rows_read
   let afterProduct = "";
   let afterRegion = "";
   for (;;) {
-    const { results, meta } = await page.bind(afterProduct, afterRegion, since, now, PAGE).all<PriceCandidate>();
+    const { results, meta } = await page
+      .bind(afterProduct, afterRegion, since, now, PAGE)
+      .all<PriceCandidate>();
     usage.d1_rows_read += meta.rows_read;
     for (const row of results) {
       const { game_id, previous_minor } = row;
@@ -132,7 +138,9 @@ export async function* mappingRows(db: D1Database) {
   for (const store of STORE_PROVIDERS) {
     let after = "";
     for (;;) {
-      const { results } = await page.bind(store, after, PAGE).all<{ game_id: string; store: string; store_product_id: string }>();
+      const { results } = await page
+        .bind(store, after, PAGE)
+        .all<{ game_id: string; store: string; store_product_id: string }>();
       yield* results;
       if (results.length < PAGE) break;
       after = results[results.length - 1].store_product_id;

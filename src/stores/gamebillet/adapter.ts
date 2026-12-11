@@ -1,7 +1,21 @@
-import { FetchFailure, type CanaryResult, type ListingAdapter, type PlanEntry, type PricedOffer, type ResponseClass } from "../../prices/types";
+import {
+  FetchFailure,
+  type CanaryResult,
+  type ListingAdapter,
+  type PlanEntry,
+  type PricedOffer,
+  type ResponseClass,
+} from "../../prices/types";
 import { HOUR_MS } from "../shared";
 import { parseGamebilletListing, parseGamebilletProduct } from "./parse";
-import { GAMEBILLET_PAGE_SIZE, GAMEBILLET_PRODUCT_ID, GAMEBILLET_REGIONS, gamebilletDetailEntry, gamebilletPageEntry, gamebilletProductUrl } from "./plan";
+import {
+  GAMEBILLET_PAGE_SIZE,
+  GAMEBILLET_PRODUCT_ID,
+  GAMEBILLET_REGIONS,
+  gamebilletDetailEntry,
+  gamebilletPageEntry,
+  gamebilletProductUrl,
+} from "./plan";
 
 const CANARY_MIN_PAGES = 150;
 const CANARY_MIN_PRICED = 15;
@@ -15,7 +29,10 @@ const CANARY_SLOT_MS = 6 * HOUR_MS;
 
 export const GAMEBILLET_DETAILS_PER_PAGE = 2;
 
-export async function gamebilletCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
+export async function gamebilletCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+  now: number,
+): Promise<CanaryResult> {
   const us = GAMEBILLET_REGIONS[0];
   const failures: string[] = [];
   const hotEntry = gamebilletPageEntry(us, "hot", 1);
@@ -25,8 +42,11 @@ export async function gamebilletCanary(read: (entry: PlanEntry) => Promise<strin
   let storeCalls = 2;
   const pages = (all.total ?? 0) / GAMEBILLET_PAGE_SIZE;
   if (pages < CANARY_MIN_PAGES) failures.push(`only ${pages} listing pages`);
-  const discounted = deals.offers.filter((offer): offer is PricedOffer => offer.status === "priced" && offer.discountPercent > 0);
-  if (discounted.length < CANARY_MIN_PRICED) failures.push(`only ${discounted.length} discounted cards on hot deals page 1`);
+  const discounted = deals.offers.filter(
+    (offer): offer is PricedOffer => offer.status === "priced" && offer.discountPercent > 0,
+  );
+  if (discounted.length < CANARY_MIN_PRICED)
+    failures.push(`only ${discounted.length} discounted cards on hot deals page 1`);
   const priced = all.offers.filter((offer) => offer.status === "priced").length;
   if (priced < CANARY_MIN_PRICED) failures.push(`only ${priced} priced cards on listing page 1`);
   const rejected = [...deals.rejected, ...all.rejected];
@@ -54,25 +74,43 @@ export async function gamebilletCanary(read: (entry: PlanEntry) => Promise<strin
     const page = parseGamebilletProduct(body, us, entry);
     const [offer] = page.offers;
     if (offer?.status !== "priced") {
-      pageFailures.push(`${listed.productId}: ${page.rejected[0]?.reason ?? `page says ${offer?.status ?? "nothing"}`}`);
+      pageFailures.push(
+        `${listed.productId}: ${page.rejected[0]?.reason ?? `page says ${offer?.status ?? "nothing"}`}`,
+      );
     } else if (offer.finalMinor !== listed.finalMinor || offer.initialMinor <= offer.finalMinor) {
-      pageFailures.push(`${listed.productId}: page ${offer.initialMinor}->${offer.finalMinor}, card ${listed.finalMinor}`);
+      pageFailures.push(
+        `${listed.productId}: page ${offer.initialMinor}->${offer.finalMinor}, card ${listed.finalMinor}`,
+      );
     } else {
       validated = true;
       break;
     }
   }
-  if (!validated) failures.push(`no product page validated (${pageFailures.join("; ") || "no discounted card to read"})`);
-  return { failures, storeCalls, productsChecked: deals.offers.length + all.offers.length + rejected.length + storeCalls - 2 };
+  if (!validated)
+    failures.push(
+      `no product page validated (${pageFailures.join("; ") || "no discounted card to read"})`,
+    );
+  return {
+    failures,
+    storeCalls,
+    productsChecked: deals.offers.length + all.offers.length + rejected.length + storeCalls - 2,
+  };
 }
 
-export function classifyGamebillet(response: { status: number; location: string | null; body: string }): ResponseClass {
+export function classifyGamebillet(response: {
+  status: number;
+  location: string | null;
+  body: string;
+}): ResponseClass {
   const { status, body } = response;
-  if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400)) return "blocked";
+  if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400))
+    return "blocked";
   if (status === 404 || status === 410) return "empty";
   if (status !== 200) return "broken";
   if (/<title>\s*(?:Just a moment|Attention Required)|\bcf-chl-/i.test(body)) return "blocked";
-  return /<div class="total-pages">|class="catalog-page|<div class="buy-block/.test(body) ? "ok" : "blocked";
+  return /<div class="total-pages">|class="catalog-page|<div class="buy-block/.test(body)
+    ? "ok"
+    : "blocked";
 }
 
 export const gamebilletAdapter: ListingAdapter = {
@@ -97,7 +135,8 @@ export const gamebilletAdapter: ListingAdapter = {
   detailsPerPage: GAMEBILLET_DETAILS_PER_PAGE,
   catalogHint(productId, meta) {
     if (meta === undefined) return null;
-    if (meta.kind !== "game" && meta.kind !== "edition" || meta.title === undefined) return { productId };
+    if ((meta.kind !== "game" && meta.kind !== "edition") || meta.title === undefined)
+      return { productId };
     return { productId, title: meta.title, exactTitle: true, edition: meta.edition };
   },
 };

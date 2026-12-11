@@ -1,9 +1,21 @@
 import { decimalTextToMinor } from "../../prices/money";
 import { FetchFailure } from "../../prices/types";
-import type { ListingParse, Offer, OfferMeta, ParseResult, PlanEntry, Region, ResponseClass } from "../../prices/types";
+import type {
+  ListingParse,
+  Offer,
+  OfferMeta,
+  ParseResult,
+  PlanEntry,
+  Region,
+  ResponseClass,
+} from "../../prices/types";
 import { discountPercent, editionFromTitle, isRecord, parseJson } from "../shared";
 import {
-  MACGAMESTORE_ORIGIN, MACGAMESTORE_PAGE_SIZE, MACGAMESTORE_PRODUCT_ID, macGameStorePageEntry, macGameStorePageOf,
+  MACGAMESTORE_ORIGIN,
+  MACGAMESTORE_PAGE_SIZE,
+  MACGAMESTORE_PRODUCT_ID,
+  macGameStorePageEntry,
+  macGameStorePageOf,
 } from "./plan";
 
 /*
@@ -19,14 +31,17 @@ import {
  */
 
 const ITEM = /<li id="searchpage\d+-prod-\d+" class="prodband[^"]*">([\s\S]*?)<\/li>/g;
-const ITEM_LINK = /<a class="click-box" href="https:\/\/www\.macgamestore\.com\/product\/(\d+)\/[^"]*" title="([^"]*)"/;
+const ITEM_LINK =
+  /<a class="click-box" href="https:\/\/www\.macgamestore\.com\/product\/(\d+)\/[^"]*" title="([^"]*)"/;
 const DOLLARS = /<em><i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/em>/;
 const PERCENT_OFF = /<span class="percentoff">-([0-9]{1,3})<i>%<\/i><\/span>/;
 const TOTAL = /<div class="new_ResultsTotalString">([0-9,]+) MATCHING/;
 
 export const AGE_GATE = "age gate";
 
-const OUT_OF_STOCK = new Set(["OutOfStock", "SoldOut", "Discontinued"].map((state) => `https://schema.org/${state}`));
+const OUT_OF_STOCK = new Set(
+  ["OutOfStock", "SoldOut", "Discontinued"].map((state) => `https://schema.org/${state}`),
+);
 
 function hasClass(classes: string, name: string): boolean {
   return classes.split(/\s+/).includes(name);
@@ -35,7 +50,11 @@ function hasClass(classes: string, name: string): boolean {
 function decode(text: string): string {
   return text
     .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&quot;/g, '"').replace(/&#039;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
     .trim();
 }
 
@@ -44,7 +63,11 @@ function metaFor(title: string): OfferMeta {
   return { title, kind: edition === undefined ? "game" : "edition", ...(edition && { edition }) };
 }
 
-export function parseMacGameStoreListing(body: string, region: Region, entry: PlanEntry): ListingParse {
+export function parseMacGameStoreListing(
+  body: string,
+  region: Region,
+  entry: PlanEntry,
+): ListingParse {
   const at = macGameStorePageOf(entry.key);
   if (at === null) throw new Error(`not a macgamestore listing key: ${entry.key}`);
   const offers: Offer[] = [];
@@ -67,8 +90,13 @@ export function parseMacGameStoreListing(body: string, region: Region, entry: Pl
     }
     const percent = Number(PERCENT_OFF.exec(item)?.[1] ?? 0);
     offers.push({
-      productId, status: "priced", currency: region.currency, initialMinor: finalMinor, finalMinor,
-      discountPercent: percent, meta: metaFor(decode(link[2])),
+      productId,
+      status: "priced",
+      currency: region.currency,
+      initialMinor: finalMinor,
+      finalMinor,
+      discountPercent: percent,
+      meta: metaFor(decode(link[2])),
     });
   }
   const totalMatch = TOTAL.exec(body);
@@ -76,19 +104,30 @@ export function parseMacGameStoreListing(body: string, region: Region, entry: Pl
   const total = Number(totalMatch[1].replace(/,/g, ""));
   if (at.page !== 1) return { offers, rejected, total };
   const pages = Math.ceil(total / MACGAMESTORE_PAGE_SIZE);
-  const next = Array.from({ length: Math.max(0, pages - 1) }, (_, index) => macGameStorePageEntry(region, at.categoryId, index + 2));
+  const next = Array.from({ length: Math.max(0, pages - 1) }, (_, index) =>
+    macGameStorePageEntry(region, at.categoryId, index + 2),
+  );
   return { offers, rejected, total, next };
 }
 
-function structuredData(html: string, type: "Product" | "OnlineStore"): Record<string, unknown> | null {
-  for (const [, json] of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
+function structuredData(
+  html: string,
+  type: "Product" | "OnlineStore",
+): Record<string, unknown> | null {
+  for (const [, json] of html.matchAll(
+    /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g,
+  )) {
     const data = parseJson(json);
     if (isRecord(data) && data["@type"] === type) return data;
   }
   return null;
 }
 
-export function parseMacGameStoreProduct(html: string, region: Region, entry: PlanEntry): ParseResult {
+export function parseMacGameStoreProduct(
+  html: string,
+  region: Region,
+  entry: PlanEntry,
+): ParseResult {
   const productId = /:product:(\d+)$/.exec(entry.key)?.[1] ?? entry.key;
   const fail = (reason: string): ParseResult => ({ offers: [], rejected: [{ productId, reason }] });
   if (!MACGAMESTORE_PRODUCT_ID.test(productId)) return fail("bad_id");
@@ -106,35 +145,60 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
   const offer = isRecord(data.offers) ? data.offers : null;
   if (offer === null || typeof data.name !== "string") return fail("incomplete product data");
   const meta = metaFor(decode(data.name));
-  if (OUT_OF_STOCK.has(String(offer.availability))) return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
-  if (offer.availability !== "https://schema.org/InStock" && offer.availability !== "https://schema.org/PreOrder") {
+  if (OUT_OF_STOCK.has(String(offer.availability)))
+    return { offers: [{ productId, status: "unavailable", meta }], rejected: [] };
+  if (
+    offer.availability !== "https://schema.org/InStock" &&
+    offer.availability !== "https://schema.org/PreOrder"
+  ) {
     return fail(`availability ${JSON.stringify(offer.availability)}`);
   }
-  if (offer.priceCurrency !== region.currency) return fail(`page priced in ${JSON.stringify(offer.priceCurrency)}`);
+  if (offer.priceCurrency !== region.currency)
+    return fail(`page priced in ${JSON.stringify(offer.priceCurrency)}`);
   const bar = /<div id="price-bar" class="([^"]*)">([\s\S]*?)<\/div>/.exec(html);
   if (bar === null || !hasClass(bar[1], "wabit")) return fail("no price bar");
   const shown = DOLLARS.exec(bar[2]);
   const finalMinor = shown === null ? null : decimalTextToMinor(shown[1], region.currency);
-  const ldMinor = typeof offer.price === "string" ? decimalTextToMinor(offer.price, region.currency) : null;
-  if (finalMinor === null || finalMinor !== ldMinor) return fail(`price bar ${shown?.[1]} and product data ${String(offer.price)} disagree`);
-  const spans = [...bar[2].matchAll(/<span class="([^"]*)">(?:<i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/span>)?/g)];
+  const ldMinor =
+    typeof offer.price === "string" ? decimalTextToMinor(offer.price, region.currency) : null;
+  if (finalMinor === null || finalMinor !== ldMinor)
+    return fail(`price bar ${shown?.[1]} and product data ${String(offer.price)} disagree`);
+  const spans = [
+    ...bar[2].matchAll(
+      /<span class="([^"]*)">(?:<i>\$<\/i>([0-9]{1,5}(?:\.[0-9]{1,2})?)<\/span>)?/g,
+    ),
+  ];
   const wasSpan = spans.find((span) => hasClass(span[1], "was"));
   if (wasSpan !== undefined && wasSpan[2] === undefined) return fail("unreadable was-price");
   const wasMajor = wasSpan?.[2];
   const ets = /<div id="time-bar"[^>]*>[\s\S]*?data-ets="([0-9]{9,11})"/.exec(html);
-  const saleShown = hasClass(bar[1], "onsale") || ets !== null
-    || spans.some((span) => ["save", "percentoff"].some((name) => hasClass(span[1], name)));
+  const saleShown =
+    hasClass(bar[1], "onsale") ||
+    ets !== null ||
+    spans.some((span) => ["save", "percentoff"].some((name) => hasClass(span[1], name)));
   if (wasMajor === undefined && saleShown) return fail("sale without a readable was-price");
-  const initialMinor = wasMajor === undefined ? finalMinor : decimalTextToMinor(wasMajor, region.currency);
-  if (initialMinor === null || initialMinor < finalMinor) return fail(`unreadable was-price ${wasMajor}`);
+  const initialMinor =
+    wasMajor === undefined ? finalMinor : decimalTextToMinor(wasMajor, region.currency);
+  if (initialMinor === null || initialMinor < finalMinor)
+    return fail(`unreadable was-price ${wasMajor}`);
   const onSale = initialMinor > finalMinor;
   return {
-    offers: [{
-      productId, status: "priced", currency: region.currency, initialMinor, finalMinor,
-      discountPercent: discountPercent(initialMinor, finalMinor),
-      ...(onSale ? (ets === null ? {} : { saleEndsAt: Number(ets[1]) * 1000 }) : { saleEndsAt: null }),
-      meta,
-    }],
+    offers: [
+      {
+        productId,
+        status: "priced",
+        currency: region.currency,
+        initialMinor,
+        finalMinor,
+        discountPercent: discountPercent(initialMinor, finalMinor),
+        ...(onSale
+          ? ets === null
+            ? {}
+            : { saleEndsAt: Number(ets[1]) * 1000 }
+          : { saleEndsAt: null }),
+        meta,
+      },
+    ],
     rejected: [],
   };
 }
@@ -142,9 +206,14 @@ export function parseMacGameStoreProduct(html: string, region: Region, entry: Pl
 /**
  * The store answers a removed product with a 302 to its home page (`empty`: the product is gone).
  */
-export function classifyMacGameStore(response: { status: number; location: string | null; body: string }): ResponseClass {
+export function classifyMacGameStore(response: {
+  status: number;
+  location: string | null;
+  body: string;
+}): ResponseClass {
   const { status, location, body } = response;
-  if (status === 302 && (location === "/" || location === `${MACGAMESTORE_ORIGIN}/`)) return "empty";
+  if (status === 302 && (location === "/" || location === `${MACGAMESTORE_ORIGIN}/`))
+    return "empty";
   if (status === 200 && body.includes("</html>")) {
     const url = structuredData(body, "OnlineStore")?.url;
     if (url === MACGAMESTORE_ORIGIN || url === `${MACGAMESTORE_ORIGIN}/`) return "ok";

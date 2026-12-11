@@ -83,12 +83,16 @@ export function formatKey(env: KeyEnv, id: string, secret: string): string {
 export async function issueKey(env: KeyEnv): Promise<IssuedKey> {
   const id = newKeyId();
   const plaintext = formatKey(env, id, randomString(BASE62, SECRET_LENGTH));
-  return { id, plaintext, hash: await sha256Hex(plaintext), prefix: `gda_${env}_${id}`, last4: plaintext.slice(-4) };
+  return {
+    id,
+    plaintext,
+    hash: await sha256Hex(plaintext),
+    prefix: `gda_${env}_${id}`,
+    last4: plaintext.slice(-4),
+  };
 }
 
-export type ParsedKey =
-  | { ok: true; env: KeyEnv; id: string; plaintext: string }
-  | { ok: false };
+export type ParsedKey = { ok: true; env: KeyEnv; id: string; plaintext: string } | { ok: false };
 
 export function parseKey(candidate: string): ParsedKey {
   const match = KEY_PATTERN.exec(candidate);

@@ -1,5 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { parseSteamDateEvidence, steamAppDetailsUrl, steamDateManifest } from "./steam-date-evidence.ts";
+import {
+  parseSteamDateEvidence,
+  steamAppDetailsUrl,
+  steamDateManifest,
+} from "./steam-date-evidence.ts";
 
 const pageRead = "/home/ubuntu/t3-handoff/tools/page-reader/page-read";
 const applications = ["1245620", "1888160", "782330", "289070"];
@@ -10,8 +14,20 @@ let complete = true;
 for (const app of applications) {
   for (const market of markets) {
     const url = steamAppDetailsUrl(app, market);
-    const result = spawnSync(pageRead, [url, "--fresh", "--tier", "plain", "--format", "html",
-      "--caller", "game-data-api:roadmap-release-date-proof"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    const result = spawnSync(
+      pageRead,
+      [
+        url,
+        "--fresh",
+        "--tier",
+        "plain",
+        "--format",
+        "html",
+        "--caller",
+        "game-data-api:roadmap-release-date-proof",
+      ],
+      { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+    );
     const checkedAt = new Date();
     if (result.status !== 0 || !result.stderr.trimEnd().endsWith(` final=${url}`)) {
       console.error(`Steam ${app} ${market}: official response unavailable`);

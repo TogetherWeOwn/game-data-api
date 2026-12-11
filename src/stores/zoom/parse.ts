@@ -16,9 +16,13 @@ function cards(value: unknown, found: Record<string, unknown>[] = []): Record<st
  */
 export function zoomOffer(card: Record<string, unknown>, region: Region): Offer | string {
   const productId = String(card.slug);
-  const meta: OfferMeta = { title: typeof card.name === "string" ? card.name.trim() : undefined, slug: productId };
+  const meta: OfferMeta = {
+    title: typeof card.name === "string" ? card.name.trim() : undefined,
+    slug: productId,
+  };
   if (card.sales_allowed === false) return { productId, status: "unavailable", meta };
-  if (card.free === true || card.coming_soon === true) return { productId, status: "no_price", meta };
+  if (card.free === true || card.coming_soon === true)
+    return { productId, status: "no_price", meta };
   if (typeof card.price !== "number" || card.price <= 0) return "missing price";
   if (typeof card.onsale !== "boolean") return "unreadable sale flag";
   if (!card.onsale) return pricedOffer(productId, region.currency, card.price, null, meta);
@@ -28,11 +32,13 @@ export function zoomOffer(card: Record<string, unknown>, region: Region): Offer 
 
 export function parseZoomList(body: string, region: Region, entry: PlanEntry): ListingParse {
   const json = parseJson(body);
-  if (json === undefined) return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable list" }] };
+  if (json === undefined)
+    return { offers: [], rejected: [{ productId: entry.key, reason: "unreadable list" }] };
   // One without any is an error answer ({"error": …}), which must not count as a successful read
   // that clears the list's products.
   const found = cards(json);
-  if (found.length === 0) return { offers: [], rejected: [{ productId: entry.key, reason: "list without products" }] };
+  if (found.length === 0)
+    return { offers: [], rejected: [{ productId: entry.key, reason: "list without products" }] };
   const offers: Offer[] = [];
   const rejected: ListingParse["rejected"] = [];
   const seen = new Set<string>();

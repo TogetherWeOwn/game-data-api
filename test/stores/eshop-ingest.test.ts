@@ -18,16 +18,26 @@ const omitted = "70010000000003";
 const unsolicited = "70010000000999";
 const ids = Array.from({ length: 60 }, (_, i) => `700100000${String(i + 1).padStart(5, "0")}`);
 const collectorKey = "test-eshop-collector";
-const target: WorkerEnv = { ...env, ESHOP_PRICE_INGEST: "on", INGEST_KEY_ESHOP: collectorKey, INGEST_TICKET_SECRET_ESHOP: "test-eshop-tickets" };
+const target: WorkerEnv = {
+  ...env,
+  ESHOP_PRICE_INGEST: "on",
+  INGEST_KEY_ESHOP: collectorKey,
+  INGEST_TICKET_SECRET_ESHOP: "test-eshop-tickets",
+};
 const now = Date.now() - 60_000;
 const saleEnd = new Date(now + 3_600_000).toISOString();
-const direct = vi.fn(async () => { throw new Error("unexpected direct Nintendo request"); });
+const direct = vi.fn(async () => {
+  throw new Error("unexpected direct Nintendo request");
+});
 type Ticket = { ticket: string; entry: PlanEntry; direct?: true };
 
 beforeAll(async () => {
   await migrate();
-  await env.DB.prepare("INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('eshop', ?1, ?1, ?1, 6, 6, ?1)")
-    .bind(now - 1).run();
+  await env.DB.prepare(
+    "INSERT INTO store_canary (store, streak_started_at, last_run_at, last_pass_at, runs, passes, enabled_at) VALUES ('eshop', ?1, ?1, ?1, 6, 6, ?1)",
+  )
+    .bind(now - 1)
+    .run();
 });
 
 let signatureOffset = 0;
@@ -45,11 +55,30 @@ async function ingest(body: Record<string, unknown>, at: number, status = 200, w
   return response.json<{ result?: string; pages?: Ticket[]; backingOff?: true }>();
 }
 
-function listing(region: typeof gb, scope: "all" | "deals", at: number, documents: unknown[], sweepAt = now) {
-  return refreshListingEntry(target, eshopAdapter, {
-    kind: "price.listing", store: "eshop", region: region.code, sweep: scope === "all" ? "full" : "hot",
-    entry: solrRequest(region, scope, 0), sweepAt, first: true,
-  }, async () => Response.json({ response: { numFound: documents.length, start: 0, docs: documents } }), () => at, { requireOpenGate: true });
+function listing(
+  region: typeof gb,
+  scope: "all" | "deals",
+  at: number,
+  documents: unknown[],
+  sweepAt = now,
+) {
+  return refreshListingEntry(
+    target,
+    eshopAdapter,
+    {
+      kind: "price.listing",
+      store: "eshop",
+      region: region.code,
+      sweep: scope === "all" ? "full" : "hot",
+      entry: solrRequest(region, scope, 0),
+      sweepAt,
+      first: true,
+    },
+    async () =>
+      Response.json({ response: { numFound: documents.length, start: 0, docs: documents } }),
+    () => at,
+    { requireOpenGate: true },
+  );
 }
 
 const group = { nsuid_txt: [product, ...ids], type: "GAME", price_regular_f: 72.48 };
@@ -76,34 +105,73 @@ it("stages one distinct batch per regional full sweep and serves only exact attr
     const regular = { currency: region.currency, raw_value: "39.99" };
     const observedAt = at + 2;
     const body = JSON.stringify({
-      country, personalized: false, prices: [
-        { title_id: product, sales_status: "onsale", regular_price: regular,
-          discount_price: { ...regular, raw_value: "24.99", start_datetime: new Date(at + 1).toISOString(), end_datetime: saleEnd } },
+      country,
+      personalized: false,
+      prices: [
+        {
+          title_id: product,
+          sales_status: "onsale",
+          regular_price: regular,
+          discount_price: {
+            ...regular,
+            raw_value: "24.99",
+            start_datetime: new Date(at + 1).toISOString(),
+            end_datetime: saleEnd,
+          },
+        },
         { title_id: unavailable, sales_status: "not_found" },
         { title_id: unsolicited, sales_status: "onsale", regular_price: regular },
       ],
     });
-    const answer = { type: "page", ticket: page.ticket, status: 200, observedAt,
-      body: region === de ? `<html><body><pre>${body}</pre></body></html>` : body };
+    const answer = {
+      type: "page",
+      ticket: page.ticket,
+      status: 200,
+      observedAt,
+      body: region === de ? `<html><body><pre>${body}</pre></body></html>` : body,
+    };
     await ingest({ ...answer, observedAt: at - 1 }, at + 3, 400);
     await ingest({ ...answer, observedAt: at + 4 }, at + 3, 400);
     const result = await ingest(answer, at + 3);
     expect(result).toMatchObject({ result: "written", changes: 2 });
     expect(await ingest(answer, at + 4)).toEqual(result);
     await listing(region, "deals", at + 5, [
-      { nsuid_txt: [product], price_regular_f: 39.99, price_discounted_f: 24.99, price_has_discount_b: true },
+      {
+        nsuid_txt: [product],
+        price_regular_f: 39.99,
+        price_discounted_f: 24.99,
+        price_has_discount_b: true,
+      },
     ]);
     const { key } = await createAccount();
     const read = (id: string) => call(`/v1/prices/eshop/${id}?region=${region.code}`, { key });
     const response = await read(product);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ prices: [{
-      region: region.code, status: "priced", price: { currency: region.currency, initialMinor: 3999, finalMinor: 2499 },
-      provenance: { store: "eshop", storeUrl: `https://ec.nintendo.com/${country}/${lang}/titles/${product}`, fetchStep: "home_proxy", fetchedAt: new Date(observedAt).toISOString() },
-    }] });
-    expect(await env.DB.prepare("SELECT sale_ends_at FROM price_current WHERE store = 'eshop' AND region = ? AND product_id = ?")
-      .bind(region.code, product).first("sale_ends_at")).toBe(Date.parse(saleEnd));
-    expect(await (await read(unavailable)).json()).toMatchObject({ prices: [{ status: "unavailable", price: null }] });
+    expect(await response.json()).toMatchObject({
+      prices: [
+        {
+          region: region.code,
+          status: "priced",
+          price: { currency: region.currency, initialMinor: 3999, finalMinor: 2499 },
+          provenance: {
+            store: "eshop",
+            storeUrl: `https://ec.nintendo.com/${country}/${lang}/titles/${product}`,
+            fetchStep: "home_proxy",
+            fetchedAt: new Date(observedAt).toISOString(),
+          },
+        },
+      ],
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT sale_ends_at FROM price_current WHERE store = 'eshop' AND region = ? AND product_id = ?",
+      )
+        .bind(region.code, product)
+        .first("sale_ends_at"),
+    ).toBe(Date.parse(saleEnd));
+    expect(await (await read(unavailable)).json()).toMatchObject({
+      prices: [{ status: "unavailable", price: null }],
+    });
     expect((await read(omitted)).status).toBe(404);
     expect((await read(unsolicited)).status).toBe(404);
   }
@@ -119,12 +187,20 @@ it("keeps back-off independent between the direct listing and the exact price AP
   const { pages } = await ingest({ type: "due" }, next + 1);
   expect(pages).toHaveLength(2);
   const relayAt = next + 2;
-  const block = await ingest({ type: "page", ticket: pages![0].ticket, status: 403, body: "", observedAt: relayAt }, relayAt);
+  const block = await ingest(
+    { type: "page", ticket: pages![0].ticket, status: 403, body: "", observedAt: relayAt },
+    relayAt,
+  );
   expect(block.result).toBe("blocked");
   expect(await ingest({ type: "due" }, next + 3)).toMatchObject({ pages: [], backingOff: true });
-  expect(await env.DB.prepare("SELECT blocked_until FROM store_health WHERE store = 'eshop'")
-    .first("blocked_until")).toBe(next + 15 * 60_000);
-  expect((await listing(gb, "deals", next + 15 * 60_000, [{ title: "Physical title" }])).result).toBe("unchanged");
+  expect(
+    await env.DB.prepare("SELECT blocked_until FROM store_health WHERE store = 'eshop'").first(
+      "blocked_until",
+    ),
+  ).toBe(next + 15 * 60_000);
+  expect(
+    (await listing(gb, "deals", next + 15 * 60_000, [{ title: "Physical title" }])).result,
+  ).toBe("unchanged");
 });
 
 it("keeps a newer direct confirmation when an older exact ticket is relayed late", async () => {
@@ -134,53 +210,110 @@ it("keeps a newer direct confirmation when an older exact ticket is relayed late
   const { pages } = await ingest({ type: "due" }, sweep + 1);
   expect(pages).toHaveLength(1);
   await listing(gb, "all", sweep + 3, [single], sweep);
-  const late = await ingest({ type: "page", ticket: pages![0].ticket, status: 200, observedAt: sweep + 2, body: JSON.stringify({
-    country: "GB", personalized: false, prices: [
-      { title_id: product, sales_status: "onsale", regular_price: { currency: "GBP", raw_value: "29.99" } },
-    ],
-  }) }, sweep + 4);
+  const late = await ingest(
+    {
+      type: "page",
+      ticket: pages![0].ticket,
+      status: 200,
+      observedAt: sweep + 2,
+      body: JSON.stringify({
+        country: "GB",
+        personalized: false,
+        prices: [
+          {
+            title_id: product,
+            sales_status: "onsale",
+            regular_price: { currency: "GBP", raw_value: "29.99" },
+          },
+        ],
+      }),
+    },
+    sweep + 4,
+  );
   expect(late).toMatchObject({ result: "unchanged", changes: 0 });
-  expect(await env.DB.prepare("SELECT final_minor, fetch_step FROM price_current WHERE store = 'eshop' AND region = 'gb' AND product_id = ?")
-    .bind(product).first()).toEqual({ final_minor: 3999, fetch_step: "direct" });
+  expect(
+    await env.DB.prepare(
+      "SELECT final_minor, fetch_step FROM price_current WHERE store = 'eshop' AND region = 'gb' AND product_id = ?",
+    )
+      .bind(product)
+      .first(),
+  ).toEqual({ final_minor: 3999, fetch_step: "direct" });
 });
 
 it("keeps a previously confirmed requested ID when a later Nintendo response omits it", async () => {
   const sweep = now + 3 * eshopAdapter.sweepEveryMs;
-  const confirmation = () => env.DB.prepare("SELECT json_extract(confirmed, ?) AS observed_at FROM price_check WHERE store = 'eshop' AND region = 'gb' AND check_key = 'eshop:exact:gb'")
-    .bind(`$."${unavailable}"`).first<number>("observed_at");
+  const confirmation = () =>
+    env.DB.prepare(
+      "SELECT json_extract(confirmed, ?) AS observed_at FROM price_check WHERE store = 'eshop' AND region = 'gb' AND check_key = 'eshop:exact:gb'",
+    )
+      .bind(`$."${unavailable}"`)
+      .first<number>("observed_at");
   const previous = await confirmation();
   expect(previous).toBe(now + 6);
   await listing(gb, "all", sweep, [group], sweep);
   const { pages } = await ingest({ type: "due" }, sweep + 1);
   expect(pages).toHaveLength(1);
-  await ingest({ type: "page", ticket: pages![0].ticket, status: 200, observedAt: sweep + 2, body: JSON.stringify({
-    country: "GB", personalized: false, prices: [{ title_id: omitted, sales_status: "not_found" }],
-  }) }, sweep + 3);
+  await ingest(
+    {
+      type: "page",
+      ticket: pages![0].ticket,
+      status: 200,
+      observedAt: sweep + 2,
+      body: JSON.stringify({
+        country: "GB",
+        personalized: false,
+        prices: [{ title_id: omitted, sales_status: "not_found" }],
+      }),
+    },
+    sweep + 3,
+  );
   expect(await confirmation()).toBe(previous);
-  expect((await priceHealth(env, sweep + 3)).eshop.last_success_at).toBe(new Date(sweep).toISOString());
+  expect((await priceHealth(env, sweep + 3)).eshop.last_success_at).toBe(
+    new Date(sweep).toISOString(),
+  );
 });
 
 it("refuses exact ingest and queues no work when the protected deploy has switched it off", async () => {
   const worker: WorkerEnv = { ...target, ESHOP_PRICE_INGEST: "off" };
   const sweep = now + 4 * eshopAdapter.sweepEveryMs;
-  await refreshListingEntry(worker, eshopAdapter, {
-    kind: "price.listing", store: "eshop", region: gb.code, sweep: "full",
-    entry: solrRequest(gb, "all", 0), sweepAt: sweep, first: true,
-  }, async () => Response.json({ response: { numFound: 1, start: 0, docs: [group] } }), () => sweep, { requireOpenGate: true });
+  await refreshListingEntry(
+    worker,
+    eshopAdapter,
+    {
+      kind: "price.listing",
+      store: "eshop",
+      region: gb.code,
+      sweep: "full",
+      entry: solrRequest(gb, "all", 0),
+      sweepAt: sweep,
+      first: true,
+    },
+    async () => Response.json({ response: { numFound: 1, start: 0, docs: [group] } }),
+    () => sweep,
+    { requireOpenGate: true },
+  );
   await ingest({ type: "due" }, sweep + 1, 403, worker);
-  expect(await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'eshop' AND sweep_at = ?")
-    .bind(sweep).first("name")).toBeNull();
+  expect(
+    await env.DB.prepare("SELECT name FROM ingest_followup WHERE store = 'eshop' AND sweep_at = ?")
+      .bind(sweep)
+      .first("name"),
+  ).toBeNull();
 });
 
 it("records every deferred ID a 50-ID batch leaves out, in the reservation and in the batch log", async () => {
   const sweep = now + 5 * eshopAdapter.sweepEveryMs;
-  const deferred = Array.from({ length: 120 }, (_, i) => `700100001${String(i + 1).padStart(5, "0")}`);
+  const deferred = Array.from(
+    { length: 120 },
+    (_, i) => `700100001${String(i + 1).padStart(5, "0")}`,
+  );
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   try {
     await listing(gb, "all", sweep, [{ ...group, nsuid_txt: [...deferred].reverse() }], sweep);
     const reservation = await env.DB.prepare(
       "SELECT json_extract(job, '$.candidates') AS candidates, json_extract(job, '$.entry.url') AS url FROM ingest_followup WHERE store = 'eshop' AND region = 'gb' AND sweep_at = ?",
-    ).bind(sweep).first<{ candidates: number; url: string }>();
+    )
+      .bind(sweep)
+      .first<{ candidates: number; url: string }>();
     const batch = new URL(reservation!.url).searchParams.get("ids")!.split(",");
     expect(batch).toEqual(deferred.slice(0, 50));
     expect(reservation!.candidates).toBe(120);
@@ -189,7 +322,13 @@ it("records every deferred ID a 50-ID batch leaves out, in the reservation and i
     const { pages } = await ingest({ type: "due" }, sweep + 1);
     expect(pages).toHaveLength(1);
     expect(new URL(pages![0].entry.url).searchParams.get("ids")?.split(",")).toEqual(batch);
-    expect(log).toHaveBeenCalledWith({ event: "price_home_batch_planned", store: "eshop", region: "gb", sweepAt: sweep, candidates: 120 });
+    expect(log).toHaveBeenCalledWith({
+      event: "price_home_batch_planned",
+      store: "eshop",
+      region: "gb",
+      sweepAt: sweep,
+      candidates: 120,
+    });
   } finally {
     log.mockRestore();
   }

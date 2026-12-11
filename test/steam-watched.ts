@@ -9,13 +9,19 @@ export interface Watched {
 }
 
 export async function seedWatched(keyId: string, watched: readonly Watched[]): Promise<void> {
-  const json = JSON.stringify(watched.map((item) => ({ region: "us", store: "steam", verified: true, ...item })));
+  const json = JSON.stringify(
+    watched.map((item) => ({ region: "us", store: "steam", verified: true, ...item })),
+  );
   await env.DB.batch([
     env.DB.prepare(`INSERT OR IGNORE INTO games (id, slug, display_name, search_name, display_source)
       SELECT 'game-' || json_extract(value, '$.appId'), 'slug-' || json_extract(value, '$.appId'),
-        'Game ' || json_extract(value, '$.appId'), 'game ' || json_extract(value, '$.appId'), 'steam' FROM json_each(?1)`).bind(json),
+        'Game ' || json_extract(value, '$.appId'), 'game ' || json_extract(value, '$.appId'), 'steam' FROM json_each(?1)`).bind(
+      json,
+    ),
     env.DB.prepare(`INSERT OR IGNORE INTO game_external_ids (provider, external_id, game_id)
-      SELECT 'steam', json_extract(value, '$.appId'), 'game-' || json_extract(value, '$.appId') FROM json_each(?1)`).bind(json),
+      SELECT 'steam', json_extract(value, '$.appId'), 'game-' || json_extract(value, '$.appId') FROM json_each(?1)`).bind(
+      json,
+    ),
     env.DB.prepare(`INSERT INTO price_alerts (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency,
         drop_percent, created_at, verified_at)
       SELECT 'alert-' || json_extract(value, '$.appId') || '-' || json_extract(value, '$.region') || '-' || json_extract(value, '$.createdAt'),

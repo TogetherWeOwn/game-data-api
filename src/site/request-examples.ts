@@ -12,9 +12,9 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
         'import { createWriteStream } from "node:fs";',
         'import { pipeline } from "node:stream/promises";',
         "const response = await fetch(process.env.GDA_EXPORT_URL!, {",
-        '  headers: { Authorization: `Bearer ${process.env.GDA_KEY}` },',
+        "  headers: { Authorization: `Bearer ${process.env.GDA_KEY}` },",
         "});",
-        'if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}: ${await response.text()}`);',
+        "if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}: ${await response.text()}`);",
         'await pipeline(response.body, createWriteStream("export.ndjson"));',
       ].join("\n"),
       python: [
@@ -65,7 +65,9 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
     return `${origin}${pathname}${query.size ? `?${query}` : ""}`;
   };
 
-  const curlBody = json?.replaceAll("'", "'\"'\"'").replace(`"${EXAMPLE_GAME_ID}"`, `"'"$GDA_GAME_ID"'"`);
+  const curlBody = json
+    ?.replaceAll("'", "'\"'\"'")
+    .replace(`"${EXAMPLE_GAME_ID}"`, `"'"$GDA_GAME_ID"'"`);
   const curl = [
     "curl --fail-with-body",
     method === "GET" ? "" : `-X ${method}`,
@@ -73,11 +75,18 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
     keyed ? '-H "Authorization: Bearer $GDA_KEY"' : "",
     curlBody ? `-H 'Content-Type: application/json' --data-raw '${curlBody}'` : "",
     `"${url(`\${${env}}`)}"`,
-  ].filter(Boolean).join(" \\\n  ");
+  ]
+    .filter(Boolean)
+    .join(" \\\n  ");
 
-  const tsUrl = dynamicParam ? `\`${url(`\${encodeURIComponent(process.env.${env}!)}`)}\`` : JSON.stringify(url(""));
+  const tsUrl = dynamicParam
+    ? `\`${url(`\${encodeURIComponent(process.env.${env}!)}`)}\``
+    : JSON.stringify(url(""));
   const tsBody = json?.replace(`"${EXAMPLE_GAME_ID}"`, "process.env.GDA_GAME_ID!");
-  const headers = [keyed ? "Authorization: `Bearer ${process.env.GDA_KEY}`" : "", json ? '"Content-Type": "application/json"' : ""].filter(Boolean);
+  const headers = [
+    keyed ? "Authorization: `Bearer ${process.env.GDA_KEY}`" : "",
+    json ? '"Content-Type": "application/json"' : "",
+  ].filter(Boolean);
   const tsOptions = [
     method === "GET" ? "" : `  method: "${method}",`,
     headers.length ? `  headers: { ${headers.join(", ")} },` : "",
@@ -85,11 +94,13 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
   ].filter(Boolean);
   const typescript = [
     `const response = await fetch(${tsUrl}${tsOptions.length ? `, {\n${tsOptions.join("\n")}\n}` : ""});`,
-    'if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);',
+    "if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);",
     "console.log(await response.json());",
   ].join("\n");
 
-  const pythonUrl = dynamicParam ? `f"${url(`{quote(environ['${env}'], safe='')}`)}"` : JSON.stringify(url(""));
+  const pythonUrl = dynamicParam
+    ? `f"${url(`{quote(environ['${env}'], safe='')}`)}"`
+    : JSON.stringify(url(""));
   const pythonBody = json?.replace(`"${EXAMPLE_GAME_ID}"`, 'environ["GDA_GAME_ID"]');
   const python = [
     keyed || env ? "from os import environ" : "",
@@ -103,11 +114,13 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
     ")",
     "response.raise_for_status()",
     "print(response.json())",
-  ].filter(Boolean).join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   // Cloudflare refuses Python's default "Python-urllib/x.y" User-Agent with 403 error 1010.
   const stdlibHeaders = [
-    keyed ? "\"Authorization\": f\"Bearer {environ['GDA_KEY']}\"" : "",
+    keyed ? '"Authorization": f"Bearer {environ[\'GDA_KEY\']}"' : "",
     pythonBody ? '"Content-Type": "application/json"' : "",
     `"User-Agent": "${EXAMPLE_USER_AGENT}"`,
   ].filter(Boolean);
@@ -124,7 +137,9 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
     ")",
     "with urlopen(request, timeout=15) as response:",
     operation.responses?.["204"] ? "    print(response.status)" : "    print(json.load(response))",
-  ].filter(Boolean).join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   return { curl, typescript, python, pythonStdlib, env };
 }

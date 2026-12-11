@@ -24,7 +24,10 @@ const CHALLENGE_MARKERS = [
  * authorize endpoint with exactly `optLogin=true`. Anything else that leaves
  * the page (a real login, a challenge) is a block.
  */
-export function isAnonymousSsoProbe(location: string | null | undefined, base = "https://us.shop.battle.net/"): boolean {
+export function isAnonymousSsoProbe(
+  location: string | null | undefined,
+  base = "https://us.shop.battle.net/",
+): boolean {
   if (!location) return false;
   let url: URL;
   try {
@@ -32,13 +35,16 @@ export function isAnonymousSsoProbe(location: string | null | undefined, base = 
   } catch {
     return false;
   }
-  if (url.protocol !== "https:" || url.searchParams.getAll("optLogin").join(",") !== "true") return false;
+  if (url.protocol !== "https:" || url.searchParams.getAll("optLogin").join(",") !== "true")
+    return false;
   // Measured 2026-12-02: shop /api/auth/login → oauth.battle.net/authorize →
   // back; legacy pages go to the shop's /oauth2/authorization/storefront.
   const shop = /^(?:us|eu|kr|tw)\.shop\.battle\.net$/.test(url.hostname);
   const oauth = /^(?:[a-z]{2}\.)?oauth\.battle\.net$/.test(url.hostname);
   return (
-    (shop && (url.pathname === "/api/auth/login" || url.pathname === "/oauth2/authorization/storefront")) ||
+    (shop &&
+      (url.pathname === "/api/auth/login" ||
+        url.pathname === "/oauth2/authorization/storefront")) ||
     (oauth && /^\/(?:oauth\/)?authorize$/.test(url.pathname))
   );
 }
@@ -57,7 +63,8 @@ export function classifyBattlenet(res: RawResponse): ResponseClass {
   const hasPrices = /"price":\{/.test(flight);
   const hasFamilies = /\/family\/[A-Za-z0-9]/.test(flight);
   const head = res.body.slice(0, 20000);
-  if (CHALLENGE_MARKERS.some((m) => head.includes(m)) && !hasPrices && !hasFamilies) return "blocked";
+  if (CHALLENGE_MARKERS.some((m) => head.includes(m)) && !hasPrices && !hasFamilies)
+    return "blocked";
   if (!hasPrices && !hasFamilies) return "empty";
   return "ok";
 }

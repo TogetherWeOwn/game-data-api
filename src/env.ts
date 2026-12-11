@@ -110,11 +110,17 @@ export function ingestGateOpen(env: WorkerEnv, store: string): boolean {
 }
 
 export function eshopPriceIngestEnabled(env: WorkerEnv): boolean {
-  return env.ESHOP_PRICE_INGEST === "on" && Boolean(env.INGEST_KEY_ESHOP && env.INGEST_TICKET_SECRET_ESHOP);
+  return (
+    env.ESHOP_PRICE_INGEST === "on" &&
+    Boolean(env.INGEST_KEY_ESHOP && env.INGEST_TICKET_SECRET_ESHOP)
+  );
 }
 
 export function ingestTicketSecret(env: WorkerEnv, store: string): string | undefined {
   const dedicated = env[`INGEST_TICKET_SECRET_${envSuffix(store)}`];
-  const secret = store === "eshop" ? dedicated : dedicated || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
+  const secret =
+    store === "eshop"
+      ? dedicated
+      : dedicated || (env.KEY_ENV === "test" ? env.INGEST_TICKET_SECRET : undefined);
   return secret ? `gda-ticket:${env.KEY_ENV}:${secret}` : undefined;
 }

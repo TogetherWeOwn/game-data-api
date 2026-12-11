@@ -10,10 +10,19 @@ export class CatalogSourceError extends Error {
   }
 }
 
-export async function sourceJson(fetcher: typeof fetch, url: string | URL, init?: RequestInit, maxBytes?: number): Promise<unknown> {
+export async function sourceJson(
+  fetcher: typeof fetch,
+  url: string | URL,
+  init?: RequestInit,
+  maxBytes?: number,
+): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetcher(url, { ...init, signal: AbortSignal.timeout(10_000), redirect: "manual" });
+    response = await fetcher(url, {
+      ...init,
+      signal: AbortSignal.timeout(10_000),
+      redirect: "manual",
+    });
   } catch {
     throw new CatalogSourceError("upstream_unreachable");
   }
@@ -68,14 +77,18 @@ export async function cappedText(response: Response, maxBytes: number): Promise<
 }
 
 export function object(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" ? value as Record<string, unknown> : {};
+  return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
 export function displayName(value: unknown): string | null {
   return typeof value === "string" ? value.trim().slice(0, 512) || null : null;
 }
 
-function readGames(rows: unknown[], source: StoreSource, fields: (row: Record<string, unknown>) => [unknown, unknown]) {
+function readGames(
+  rows: unknown[],
+  source: StoreSource,
+  fields: (row: Record<string, unknown>) => [unknown, unknown],
+) {
   const games = new Map<string, StoreGame>();
   for (const raw of rows) {
     const [external, title] = fields(object(raw));
@@ -100,8 +113,13 @@ async function steamPage(fetcher: typeof fetch, cursor: number): Promise<StorePa
   const start = cursor;
   const url = new URL(STEAM_SEARCH);
   url.search = new URLSearchParams({
-    start: String(start), count: String(PAGE_SIZE), json: "1", category1: "998",
-    sort_by: "Name_ASC", cc: "us", l: "english",
+    start: String(start),
+    count: String(PAGE_SIZE),
+    json: "1",
+    category1: "998",
+    sort_by: "Name_ASC",
+    cc: "us",
+    l: "english",
   }).toString();
   const { items } = object(await sourceJson(fetcher, url));
   if (!Array.isArray(items) || items.length > PAGE_SIZE || (start === 0 && items.length === 0)) {
@@ -109,13 +127,21 @@ async function steamPage(fetcher: typeof fetch, cursor: number): Promise<StorePa
   }
   const games = readGames(items, "steam", (item) => {
     const logo = typeof item.logo === "string" ? item.logo : "";
-    return [/^https:\/\/[^/]+\/(?:[^/?]+\/)*apps\/(\d+)\//.exec(logo)?.[1], decodeSteamTitle(item.name)];
+    return [
+      /^https:\/\/[^/]+\/(?:[^/?]+\/)*apps\/(\d+)\//.exec(logo)?.[1],
+      decodeSteamTitle(item.name),
+    ];
   });
   return { games, nextCursor: items.length > 0 ? start + PAGE_SIZE : null };
 }
 
 const steamEntities = new Map([
-  ["amp", "&"], ["lt", "<"], ["gt", ">"], ["quot", '"'], ["apos", "'"], ["nbsp", " "],
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["nbsp", " "],
 ]);
 
 function decodeSteamTitle(name: unknown): unknown {
@@ -124,7 +150,9 @@ function decodeSteamTitle(name: unknown): unknown {
     if (!entity.startsWith("#")) return steamEntities.get(entity) ?? whole;
     const hex = entity[1]?.toLowerCase() === "x";
     const code = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
-    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole;
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+      ? String.fromCodePoint(code)
+      : whole;
   });
 }
 
@@ -132,10 +160,18 @@ async function gogPage(fetcher: typeof fetch, cursor: number): Promise<StorePage
   const page = Math.max(1, cursor);
   const url = new URL(GOG_CATALOG);
   url.search = new URLSearchParams({
-    page: String(page), limit: String(PAGE_SIZE), productType: "in:game", order: "asc:title",
+    page: String(page),
+    limit: String(PAGE_SIZE),
+    productType: "in:game",
+    order: "asc:title",
   }).toString();
   const { products, pages } = object(await sourceJson(fetcher, url));
-  if (!Array.isArray(products) || typeof pages !== "number" || !Number.isSafeInteger(pages) || pages < 1) {
+  if (
+    !Array.isArray(products) ||
+    typeof pages !== "number" ||
+    !Number.isSafeInteger(pages) ||
+    pages < 1
+  ) {
     throw new CatalogSourceError("invalid_gog_catalog");
   }
   if (products.length === 0 && page <= pages) throw new CatalogSourceError("invalid_gog_catalog");
@@ -143,6 +179,10 @@ async function gogPage(fetcher: typeof fetch, cursor: number): Promise<StorePage
   return { games, nextCursor: page < pages ? page + 1 : null };
 }
 
-export function fetchStorePage(source: StoreSource, cursor: number, fetcher: typeof fetch = fetch): Promise<StorePage> {
+export function fetchStorePage(
+  source: StoreSource,
+  cursor: number,
+  fetcher: typeof fetch = fetch,
+): Promise<StorePage> {
   return source === "steam" ? steamPage(fetcher, cursor) : gogPage(fetcher, cursor);
 }

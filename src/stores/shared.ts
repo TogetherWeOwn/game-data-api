@@ -85,12 +85,21 @@ export function balancedObject(html: string, start: number): string | null {
   return null;
 }
 
-const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const XML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
 
 export function decodeXmlText(text: string): string {
   return text.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,4});/gi, (whole, name: string) => {
     if (name[0] !== "#") return XML_ENTITIES[name.toLowerCase()] ?? whole;
-    const code = name[1] === "x" || name[1] === "X" ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+    const code =
+      name[1] === "x" || name[1] === "X"
+        ? Number.parseInt(name.slice(2), 16)
+        : Number(name.slice(1));
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
   });
 }
@@ -133,8 +142,18 @@ export function xmlChild(element: string, tag: string): string | undefined {
   return match === null ? undefined : decodeXmlText((match[1] ?? "").trim());
 }
 
-export function classifyJson(response: { status: number; location: string | null; body: string }): "ok" | "blocked" | "empty" | "broken" {
-  if (response.status === 403 || response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400)) return "blocked";
+export function classifyJson(response: {
+  status: number;
+  location: string | null;
+  body: string;
+}): "ok" | "blocked" | "empty" | "broken" {
+  if (
+    response.status === 403 ||
+    response.status === 429 ||
+    response.status >= 500 ||
+    (response.status >= 300 && response.status < 400)
+  )
+    return "blocked";
   if (response.status !== 200) return "broken";
   return /^\s*[[{]/.test(response.body) ? "ok" : "blocked";
 }

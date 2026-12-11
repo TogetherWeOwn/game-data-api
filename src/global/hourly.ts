@@ -3,14 +3,26 @@ import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { acquireLease } from "../prices/scheduler";
 import { BLEND_KEEP_MS, hourOf, snapshotBlend } from "./blend";
 import { storePopularity } from "./popularity";
-import { addCounters, RANK_FRESH_MS, reserveCalls, TIER_SIZE, written, type Counters, type GlobalDeps, type GlobalEnv } from "./sampler";
+import {
+  addCounters,
+  RANK_FRESH_MS,
+  reserveCalls,
+  TIER_SIZE,
+  written,
+  type Counters,
+  type GlobalDeps,
+  type GlobalEnv,
+} from "./sampler";
 import { CHARTS, readChart, type Chart } from "./steam";
 import { readTwitch } from "./twitch";
 
 export const GLOBAL_HOURLY = "global.hourly";
 
 export const IGDB_POPULARITY_TYPES: Readonly<Record<number, string>> = {
-  1: "visits", 2: "want_to_play", 3: "playing", 4: "played",
+  1: "visits",
+  2: "want_to_play",
+  3: "playing",
+  4: "played",
 };
 const IGDB_TOP = 500;
 export const RANK_SNAPSHOT = 2 * TIER_SIZE;
@@ -36,7 +48,10 @@ function daysBefore(day: string, days: number): string {
 }
 
 async function retryLater(db: D1Database, name: string, now: number): Promise<void> {
-  await db.prepare("UPDATE job_lease SET leased_until = ? WHERE name = ?").bind(now + SOURCE_RETRY_MS, name).run();
+  await db
+    .prepare("UPDATE job_lease SET leased_until = ? WHERE name = ?")
+    .bind(now + SOURCE_RETRY_MS, name)
+    .run();
 }
 
 const RETIER_LAST = "global.retier-last";
@@ -44,16 +59,23 @@ const RETIER_LAST = "global.retier-last";
 async function retierOnce(db: D1Database, now: number, hour: number): Promise<number> {
   const results = await db.batch([
     retierStatement(db, now, hour),
-    db.prepare(`
+    db
+      .prepare(`
       INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
       ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until WHERE leased_until < excluded.leased_until
-    `).bind(RETIER_LAST, hour),
+    `)
+      .bind(RETIER_LAST, hour),
   ]);
   return written(results);
 }
 
-export function retierStatement(db: D1Database, now: number, hour = Number.MAX_SAFE_INTEGER): D1PreparedStatement {
-  return db.prepare(`
+export function retierStatement(
+  db: D1Database,
+  now: number,
+  hour = Number.MAX_SAFE_INTEGER,
+): D1PreparedStatement {
+  return db
+    .prepare(`
     UPDATE global_app SET tier = ranked.tier,
       due_at = CASE WHEN ranked.tier < global_app.tier THEN min(global_app.due_at, ?1) ELSE global_app.due_at END
     FROM (
@@ -69,10 +91,16 @@ export function retierStatement(db: D1Database, now: number, hour = Number.MAX_S
       )
     ) AS ranked
     WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
-  `).bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS, hour, RETIER_LAST);
+  `)
+    .bind(now, TIER_SIZE, 2 * TIER_SIZE, now - RANK_FRESH_MS, hour, RETIER_LAST);
 }
 
-async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, counters: Counters): Promise<void> {
+async function refreshChart(
+  env: HourlyEnv,
+  chart: Chart,
+  deps: HourlyDeps,
+  counters: Counters,
+): Promise<void> {
   const lease = `global.chart:${chart}`;
   const now = deps.now();
   const day = utcDay(now);
@@ -82,14 +110,20 @@ async function refreshChart(env: HourlyEnv, chart: Chart, deps: HourlyDeps, coun
     INSERT INTO job_lease (name, leased_until) SELECT ?1 || n, ?2 FROM (SELECT 1 AS n UNION ALL SELECT 2)
     WHERE n <= ?3 AND NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?1 || n)
     ORDER BY n LIMIT 1
-  `).bind(`global.chart-attempt:${chart}:${day}:`, now, CHART_ATTEMPTS_PER_DAY).run();
+  `)
+    .bind(`global.chart-attempt:${chart}:${day}:`, now, CHART_ATTEMPTS_PER_DAY)
+    .run();
   if (attempts.meta.changes === 0) return;
   counters.rows_written += 1;
   try {
     if (!(await reserveCalls(env.DB, day, 1, CHART_CALL_CAP))) throw new Error("steam_call_cap");
     if (utcDay(deps.now()) !== day) throw new Error("day_rollover");
     counters.chart_calls = (counters.chart_calls ?? 0) + 1;
-    const page = await readChart(deps.steamFetch, chart, env.STEAM_WEB_API_KEY?.trim() || undefined);
+    const page = await readChart(
+      deps.steamFetch,
+      chart,
+      env.STEAM_WEB_API_KEY?.trim() || undefined,
+    );
     const rows = JSON.stringify(page.entries);
     const results = await env.DB.batch([
       env.DB.prepare(`
@@ -120,18 +154,28 @@ async function refreshIgdb(env: HourlyEnv, deps: HourlyDeps, counters: Counters)
   const owner = crypto.randomUUID();
   const locked = await env.DB.prepare(`
     UPDATE catalog_refresh_lock SET owner = ?, expires_at = ? WHERE id = 1 AND expires_at <= ? RETURNING owner
-  `).bind(owner, deps.now() + IGDB_LOCK_MS, deps.now()).first<string>("owner");
+  `)
+    .bind(owner, deps.now() + IGDB_LOCK_MS, deps.now())
+    .first<string>("owner");
   if (!locked) return;
   try {
     await readIgdb(env, client, deps, counters);
   } finally {
     await client.waitForNextRequest();
-    await env.DB.prepare("UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1 AND owner = ?")
-      .bind(owner).run();
+    await env.DB.prepare(
+      "UPDATE catalog_refresh_lock SET owner = NULL, expires_at = 0 WHERE id = 1 AND owner = ?",
+    )
+      .bind(owner)
+      .run();
   }
 }
 
-async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, counters: Counters): Promise<void> {
+async function readIgdb(
+  env: HourlyEnv,
+  client: IgdbClient,
+  deps: HourlyDeps,
+  counters: Counters,
+): Promise<void> {
   const now = deps.now();
   if (!(await acquireLease(env.DB, "global.igdb", now, SOURCE_LEASE_MS))) return;
   counters.rows_written = (counters.rows_written ?? 0) + 1;
@@ -148,7 +192,12 @@ async function readIgdb(env: HourlyEnv, client: IgdbClient, deps: HourlyDeps, co
 }
 
 /** Helix has its own rate limit, so this read does not take the IGDB lock. */
-async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, counters: Counters): Promise<void> {
+async function refreshTwitch(
+  env: HourlyEnv,
+  deps: HourlyDeps,
+  hour: number,
+  counters: Counters,
+): Promise<void> {
   let calls = 0;
   let hourPassed = false;
   const counted = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -203,7 +252,12 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
 
 const LEGACY_WRITE_MS = 15 * 60_000;
 
-async function snapshotRanks(env: HourlyEnv, day: string, now: number, counters: Counters): Promise<void> {
+async function snapshotRanks(
+  env: HourlyEnv,
+  day: string,
+  now: number,
+  counters: Counters,
+): Promise<void> {
   const claim = `global.ranks-done:${day}`;
   const legacy = `global.ranks:${day}`;
   const legacyLive = now + 2 * DAY_MS - LEGACY_WRITE_MS;
@@ -233,7 +287,8 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
   const claim = `global.prune-done:${day}`;
   if (await env.DB.prepare("SELECT 1 FROM job_lease WHERE name = ?").bind(claim).first()) return;
   const unclaimed = "NOT EXISTS (SELECT 1 FROM job_lease WHERE name = ?2)";
-  const remove = (sql: string, bound: string | number) => env.DB.prepare(`${sql} AND ${unclaimed}`).bind(bound, claim);
+  const remove = (sql: string, bound: string | number) =>
+    env.DB.prepare(`${sql} AND ${unclaimed}`).bind(bound, claim);
   const results = await env.DB.batch([
     remove("DELETE FROM global_app_day WHERE day < ?1", daysBefore(day, KEEP_DAYS.appDay)),
     remove("DELETE FROM global_rank_day WHERE day < ?1", daysBefore(day, KEEP_DAYS.rankDay)),
@@ -247,7 +302,10 @@ async function prune(env: HourlyEnv, day: string, now: number, counters: Counter
       "DELETE FROM job_lease WHERE (name LIKE 'global.slot:%' OR name LIKE 'global.chart-attempt:%' OR name LIKE 'global.ranks:%' OR name LIKE 'global.prune:%' OR name LIKE 'global.ranks-done:%' OR name LIKE 'global.prune-done:%' OR name LIKE 'global.blend:%' OR name LIKE 'global.blend-done:%' OR name LIKE 'global.twitch:%' OR name LIKE 'global.hourly-done:%' OR name LIKE 'global.retier:%') AND leased_until < ?1",
       now - DAY_MS,
     ),
-    env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(claim, now + 2 * DAY_MS),
+    env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(
+      claim,
+      now + 2 * DAY_MS,
+    ),
   ]);
   counters.rows_written = (counters.rows_written ?? 0) + written(results);
 }
@@ -259,7 +317,11 @@ export interface HourlyMessage {
   hour?: number;
 }
 
-export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Partial<HourlyMessage> = {}): Promise<Counters> {
+export async function runHourly(
+  env: HourlyEnv,
+  deps: HourlyDeps,
+  message: Partial<HourlyMessage> = {},
+): Promise<Counters> {
   const now = deps.now();
   const hour = hourOf(now);
   if (message.hour !== hour) return { expired: 1 };
@@ -267,8 +329,11 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Parti
   const counters: Counters = {};
   const errors: string[] = [];
   const marker = (name: string) => `global.hourly-done:${hour}:${name}`;
-  const { results: finished } = await env.DB.prepare("SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(HOURLY_STEPS.map(marker))).all<{ name: string }>();
+  const { results: finished } = await env.DB.prepare(
+    "SELECT name FROM job_lease WHERE name IN (SELECT value FROM json_each(?))",
+  )
+    .bind(JSON.stringify(HOURLY_STEPS.map(marker)))
+    .all<{ name: string }>();
   const done = new Set(finished.map((row) => row.name));
   const step = async (name: (typeof HOURLY_STEPS)[number], work: () => Promise<void>) => {
     const markerName = marker(name);
@@ -276,7 +341,9 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Parti
     if (hourOf(deps.now()) !== hour) return;
     try {
       await work();
-      await env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(markerName, hour + HOUR_MS).run();
+      await env.DB.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)")
+        .bind(markerName, hour + HOUR_MS)
+        .run();
       counters.rows_written = (counters.rows_written ?? 0) + 1;
     } catch (error) {
       errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -286,7 +353,8 @@ export async function runHourly(env: HourlyEnv, deps: HourlyDeps, message: Parti
   await step("igdb", () => refreshIgdb(env, deps, counters));
   await step("twitch", () => refreshTwitch(env, deps, hour, counters));
   await step("retier", async () => {
-    counters.rows_written = (counters.rows_written ?? 0) + await retierOnce(env.DB, deps.now(), hour);
+    counters.rows_written =
+      (counters.rows_written ?? 0) + (await retierOnce(env.DB, deps.now(), hour));
   });
   await step("ranks", () => snapshotRanks(env, day, deps.now(), counters));
   await step("blend", () => snapshotBlend(env.DB, deps.now, hour, counters));

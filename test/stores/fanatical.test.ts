@@ -1,7 +1,11 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { classifyFanatical, fanaticalAdapter, fanaticalCanary } from "../../src/stores/fanatical/adapter";
+import {
+  classifyFanatical,
+  fanaticalAdapter,
+  fanaticalCanary,
+} from "../../src/stores/fanatical/adapter";
 import { parseKeyResponse } from "../../src/stores/fanatical/parse";
 import {
   FANATICAL_KEY_URL,
@@ -23,14 +27,17 @@ import key from "../fixtures/fanatical/key.json";
 import usFullPage0 from "../fixtures/fanatical/us_full_page0.json";
 import usHotCanary from "../fixtures/fanatical/us_hot_canary.json";
 
-const region = (code: string): Region => FANATICAL_REGIONS.find((candidate) => candidate.code === code)!;
+const region = (code: string): Region =>
+  FANATICAL_REGIONS.find((candidate) => candidate.code === code)!;
 const fixtureEntry = (fixture: { entry: unknown }) => fixture.entry as PlanEntry;
 const body = (fixture: { body: unknown }) => JSON.stringify(fixture.body);
 
 describe("fanatical plan", () => {
   it("schedules the full and hot query pages directly", () => {
     expect(fanaticalAdapter.listingPlan(region("us"))).toEqual(queryEntries(region("us"), "full"));
-    expect(fanaticalAdapter.hotListingPlan!(region("gb"))).toEqual(queryEntries(region("gb"), "hot"));
+    expect(fanaticalAdapter.hotListingPlan!(region("gb"))).toEqual(
+      queryEntries(region("gb"), "hot"),
+    );
   });
 
   it("plans every page of contiguous half-year slices, independent of the data", () => {
@@ -55,13 +62,21 @@ describe("fanatical plan", () => {
     ]);
     expect(search.get("attributesToRetrieve")).toContain("price.CAD");
     expect(search.get("analytics")).toBe("false");
-    expect(JSON.parse(new URLSearchParams(queryParams(region("us"), "full", { lo: 0, hi: 1, page: 0 })).get("facetFilters")!)).toHaveLength(2);
+    expect(
+      JSON.parse(
+        new URLSearchParams(queryParams(region("us"), "full", { lo: 0, hi: 1, page: 0 })).get(
+          "facetFilters",
+        )!,
+      ),
+    ).toHaveLength(2);
   });
 
   it("batches the sweep into POST requests without queuing search credentials", () => {
     const entries = queryEntries(region("de"), "full");
     expect(entries).toHaveLength(Math.ceil(sweepQueries().length / QUERIES_PER_REQUEST));
-    expect(entries.map((entry) => entry.key)).toEqual(entries.map((_, index) => `fanatical:de:full:q${index}`));
+    expect(entries.map((entry) => entry.key)).toEqual(
+      entries.map((_, index) => `fanatical:de:full:q${index}`),
+    );
     expect(entries[0]).toMatchObject({
       url: FANATICAL_QUERIES_URL,
       init: { method: "POST", headers: { "x-algolia-application-id": "W2M9492DDV" } },
@@ -75,7 +90,13 @@ describe("fanatical queue messages", () => {
   it("fit Cloudflare Queues' 256 KB sendBatch and 128 KB message limits", () => {
     const entries = queryEntries(region("us"), "full");
     const messages = entries.map((entry) => ({
-      kind: "price.listing", store: "fanatical", region: "us", entry, sweep: "full", sweepAt: Date.UTC(2026, 11, 3), first: false,
+      kind: "price.listing",
+      store: "fanatical",
+      region: "us",
+      entry,
+      sweep: "full",
+      sweepAt: Date.UTC(2026, 11, 3),
+      first: false,
     }));
     const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
     expect(size(messages)).toBeGreaterThan(256_000);
@@ -90,25 +111,48 @@ describe("fanatical queue messages", () => {
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
     const sweepAt = Date.UTC(2026, 11, 3);
     let now = sweepAt + 18 * 60_000;
-    await env.DB.prepare("INSERT INTO store_canary (store, enabled_at, last_run_at) VALUES ('fanatical', ?1, ?1)").bind(sweepAt).run();
+    await env.DB.prepare(
+      "INSERT INTO store_canary (store, enabled_at, last_run_at) VALUES ('fanatical', ?1, ?1)",
+    )
+      .bind(sweepAt)
+      .run();
     const legacy = fixtureEntry(usFullPage0);
-    const slices = (JSON.parse(legacy.init!.body!).requests as { params: string }[]).map(({ params }) => sliceOf(params));
+    const slices = (JSON.parse(legacy.init!.body!).requests as { params: string }[]).map(
+      ({ params }) => sliceOf(params),
+    );
     const [planned] = queryEntries(region("us"), "full", slices);
     const fresh = ["A".repeat(80), "B".repeat(80)];
     const sent: string[] = [];
     let keyReads = 0;
     let acks = 0;
     let retries = 0;
-    const messages = [legacy, { ...planned, key: "fanatical:us:full:q1" }, { ...planned, key: "fanatical:us:full:q2" }]
-      .map((entry) => ({
-        body: { kind: "price.listing", store: "fanatical", region: "us", entry, sweep: "full", sweepAt, first: false } satisfies PriceListingMessage,
-        ack: () => { acks += 1; },
-        retry: () => { retries += 1; },
-      }));
+    const messages = [
+      legacy,
+      { ...planned, key: "fanatical:us:full:q1" },
+      { ...planned, key: "fanatical:us:full:q2" },
+    ].map((entry) => ({
+      body: {
+        kind: "price.listing",
+        store: "fanatical",
+        region: "us",
+        entry,
+        sweep: "full",
+        sweepAt,
+        first: false,
+      } satisfies PriceListingMessage,
+      ack: () => {
+        acks += 1;
+      },
+      retry: () => {
+        retries += 1;
+      },
+    }));
     const batch = { messages } as unknown as MessageBatch<PriceListingMessage>;
     await handleQueue(batch, env, {
       now: () => now,
-      fetcher: () => { throw new Error("unexpected price refresh"); },
+      fetcher: () => {
+        throw new Error("unexpected price refresh");
+      },
       fetchEntry: async (entry) => {
         if (entry.url === FANATICAL_KEY_URL) {
           return Response.json({ key: fresh[keyReads++], validUntil: now + 360_000 });
@@ -116,7 +160,8 @@ describe("fanatical queue messages", () => {
         const apiKey = entry.init?.headers?.["x-algolia-api-key"] ?? "";
         sent.push(apiKey);
         if (sent.length === 2) now += 350_000;
-        if (!fresh.includes(apiKey)) return Response.json({ message: "expired key" }, { status: 400 });
+        if (!fresh.includes(apiKey))
+          return Response.json({ message: "expired key" }, { status: 400 });
         return Response.json(usFullPage0.body);
       },
     });
@@ -124,10 +169,23 @@ describe("fanatical queue messages", () => {
     expect(keyReads).toBe(2);
     expect(acks).toBe(3);
     expect(retries).toBe(0);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM price_check WHERE store = 'fanatical' AND last_error IS NULL").first("n")).toBe(3);
-    expect(await env.DB.prepare("SELECT final_minor FROM price_current WHERE store = 'fanatical' AND product_id = ?")
-      .bind("game/18-wheels-of-steel-american-long-haul").first("final_minor")).toBeGreaterThan(0);
-    expect(await env.DB.prepare("SELECT store_calls FROM price_refresh_day WHERE store = 'fanatical'").first("store_calls")).toBe(5);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM price_check WHERE store = 'fanatical' AND last_error IS NULL",
+      ).first("n"),
+    ).toBe(3);
+    expect(
+      await env.DB.prepare(
+        "SELECT final_minor FROM price_current WHERE store = 'fanatical' AND product_id = ?",
+      )
+        .bind("game/18-wheels-of-steel-american-long-haul")
+        .first("final_minor"),
+    ).toBeGreaterThan(0);
+    expect(
+      await env.DB.prepare(
+        "SELECT store_calls FROM price_refresh_day WHERE store = 'fanatical'",
+      ).first("store_calls"),
+    ).toBe(5);
   });
 });
 
@@ -138,11 +196,17 @@ describe("fanatical parse", () => {
     const parsed = fanaticalAdapter.parseListing(JSON.stringify(key), region("us"), legacyEntry);
     expect(parsed.offers).toEqual([]);
     expect(parsed.next).toEqual(queryEntries(region("us"), "full"));
-    expect(() => fanaticalAdapter.parseListing('{"message":"nope"}', region("us"), legacyEntry)).toThrow();
+    expect(() =>
+      fanaticalAdapter.parseListing('{"message":"nope"}', region("us"), legacyEntry),
+    ).toThrow();
   });
 
   it("reads a live multi-query response with each slice's size", () => {
-    const parsed = fanaticalAdapter.parseListing(body(usFullPage0), region("us"), fixtureEntry(usFullPage0));
+    const parsed = fanaticalAdapter.parseListing(
+      body(usFullPage0),
+      region("us"),
+      fixtureEntry(usFullPage0),
+    );
     expect(parsed.rejected).toEqual([]);
     expect(parsed.offers).toHaveLength(12);
     expect(parsed.total).toBe(243 + 34 + 60);
@@ -158,32 +222,61 @@ describe("fanatical parse", () => {
   it("counts a slice over the 1,000-hit limit as an anomaly instead of missing products silently", () => {
     const fixture = structuredClone(usFullPage0);
     fixture.body.results[0].nbHits = 1200;
-    const parsed = fanaticalAdapter.parseListing(body(fixture), region("us"), fixtureEntry(fixture));
-    expect(parsed.rejected).toEqual([{ productId: "slice:0-1262304000", reason: "over_cap_200_unreachable" }]);
+    const parsed = fanaticalAdapter.parseListing(
+      body(fixture),
+      region("us"),
+      fixtureEntry(fixture),
+    );
+    expect(parsed.rejected).toEqual([
+      { productId: "slice:0-1262304000", reason: "over_cap_200_unreachable" },
+    ]);
     expect(parsed.offers).toHaveLength(12);
   });
 
   it("reads each kind of live hit", () => {
-    const parsed = fanaticalAdapter.parseListing(body(caCases), region("ca"), fixtureEntry(caCases));
+    const parsed = fanaticalAdapter.parseListing(
+      body(caCases),
+      region("ca"),
+      fixtureEntry(caCases),
+    );
     expect(parsed.rejected).toEqual([]);
     const byId = new Map(parsed.offers.map((offer) => [offer.productId, offer]));
     expect(byId.get("game/18-wheels-of-steel-american-long-haul")).toMatchObject({
-      status: "priced", currency: "CAD", initialMinor: 1099, finalMinor: 1099, discountPercent: 0, saleEndsAt: null,
+      status: "priced",
+      currency: "CAD",
+      initialMinor: 1099,
+      finalMinor: 1099,
+      discountPercent: 0,
+      saleEndsAt: null,
     });
     // A discounted record's validity window end is the sale end.
     expect(byId.get("game/advent-rising")).toMatchObject({
-      status: "priced", initialMinor: 1149, finalMinor: 1033, discountPercent: 10, saleEndsAt: 1796572800_000,
+      status: "priced",
+      initialMinor: 1149,
+      finalMinor: 1033,
+      discountPercent: 10,
+      saleEndsAt: 1796572800_000,
     });
     // Discounted with the index's "forever" window: no end is reported.
     expect(byId.get("bundle/guns-of-icarus-online-4-pack")).toMatchObject({
-      status: "priced", initialMinor: 2196, finalMinor: 439, discountPercent: 80, saleEndsAt: null, meta: { kind: "bundle" },
+      status: "priced",
+      initialMinor: 2196,
+      finalMinor: 439,
+      discountPercent: 80,
+      saleEndsAt: null,
+      meta: { kind: "bundle" },
     });
     expect(byId.get("game/world-of-tanks")).toMatchObject({ status: "no_price" });
     expect(byId.get("bundle/action-mystery-bundle")).toMatchObject({ status: "no_price" });
     // CAD 999 is the index's placeholder for "not sold in this currency".
-    expect(byId.get("game/company-of-heroes-3-final-stand")).toMatchObject({ status: "unavailable" });
+    expect(byId.get("game/company-of-heroes-3-final-stand")).toMatchObject({
+      status: "unavailable",
+    });
     expect(byId.get("bundle/cloud-and-network-certification-elearning-bundle")).toMatchObject({
-      status: "priced", initialMinor: 158220, finalMinor: 630, discountPercent: 99,
+      status: "priced",
+      initialMinor: 158220,
+      finalMinor: 630,
+      discountPercent: 99,
     });
   });
 
@@ -193,19 +286,33 @@ describe("fanatical parse", () => {
     hits[0].price = { CAD: 10.995 };
     hits[1].slug = "Bad Slug";
     hits[2].price = { CAD: 30 };
-    const parsed = fanaticalAdapter.parseListing(body(fixture), region("ca"), fixtureEntry(fixture));
-    expect(parsed.rejected.map((entry) => entry.reason).sort()).toEqual(["bad_slug", "final_above_full", "inexact_amount"]);
+    const parsed = fanaticalAdapter.parseListing(
+      body(fixture),
+      region("ca"),
+      fixtureEntry(fixture),
+    );
+    expect(parsed.rejected.map((entry) => entry.reason).sort()).toEqual([
+      "bad_slug",
+      "final_above_full",
+      "inexact_amount",
+    ]);
   });
 
   it("fails a response that does not match its request", () => {
     const fixture = structuredClone(usFullPage0);
     fixture.body.results.pop();
-    expect(() => fanaticalAdapter.parseListing(body(fixture), region("us"), fixtureEntry(fixture))).toThrow(/does not match/);
-    expect(() => fanaticalAdapter.parseListing(body(usFullPage0), region("gb"), fixtureEntry(usFullPage0))).toThrow(/region/);
+    expect(() =>
+      fanaticalAdapter.parseListing(body(fixture), region("us"), fixtureEntry(fixture)),
+    ).toThrow(/does not match/);
+    expect(() =>
+      fanaticalAdapter.parseListing(body(usFullPage0), region("gb"), fixtureEntry(usFullPage0)),
+    ).toThrow(/region/);
   });
 
   it("builds the store's own product URL from the id", () => {
-    expect(fanaticalAdapter.productUrl("game/advent-rising", "us")).toBe("https://www.fanatical.com/en/game/advent-rising");
+    expect(fanaticalAdapter.productUrl("game/advent-rising", "us")).toBe(
+      "https://www.fanatical.com/en/game/advent-rising",
+    );
     expect(fanaticalAdapter.productIdPattern.test("dlc/some-dlc-2")).toBe(true);
     expect(fanaticalAdapter.productIdPattern.test("book/a-book")).toBe(false);
     expect(fanaticalAdapter.productIdPattern.test("game/../x")).toBe(false);
@@ -214,7 +321,8 @@ describe("fanatical parse", () => {
 
 describe("fanatical classify and canary", () => {
   it("tells blocks from a lost key", () => {
-    const at = (status: number, text: string) => classifyFanatical({ status, location: null, body: text });
+    const at = (status: number, text: string) =>
+      classifyFanatical({ status, location: null, body: text });
     expect(at(200, '{"results":[]}')).toBe("ok");
     expect(at(200, "<html>challenge</html>")).toBe("blocked");
     expect(at(403, "Request blocked")).toBe("blocked");
@@ -224,11 +332,14 @@ describe("fanatical classify and canary", () => {
   });
 
   const now = Date.UTC(2026, 11, 3);
-  const reader = (listing: string, at = now) => async (entry: PlanEntry) => {
-    if (entry.url === FANATICAL_KEY_URL) return JSON.stringify({ ...key, validUntil: at + 360_000 });
-    expect(entry.init?.headers?.["x-algolia-api-key"]).toBe(key.key);
-    return listing;
-  };
+  const reader =
+    (listing: string, at = now) =>
+    async (entry: PlanEntry) => {
+      if (entry.url === FANATICAL_KEY_URL)
+        return JSON.stringify({ ...key, validUntil: at + 360_000 });
+      expect(entry.init?.headers?.["x-algolia-api-key"]).toBe(key.key);
+      return listing;
+    };
 
   it("passes on the live on-sale page", async () => {
     const result = await fanaticalCanary(reader(body(usHotCanary)), now);
@@ -238,24 +349,33 @@ describe("fanatical classify and canary", () => {
   it("fails on a thin page, a rejected entry or a sale that already ended", async () => {
     const thin = structuredClone(usHotCanary);
     thin.body.results[0].hits = thin.body.results[0].hits.slice(0, 10);
-    expect((await fanaticalCanary(reader(body(thin)), now)).failures).toEqual(["only 10 priced on-sale products on page 1"]);
+    expect((await fanaticalCanary(reader(body(thin)), now)).failures).toEqual([
+      "only 10 priced on-sale products on page 1",
+    ]);
 
     const lateAt = Date.UTC(2030, 0, 1);
     const late = await fanaticalCanary(reader(body(usHotCanary), lateAt), lateAt);
     expect(late.failures[0]).toMatch(/sale ended/);
 
     const tiny = structuredClone(usHotCanary);
-    const hit = tiny.body.results[0].hits.find((candidate: { available_valid_until: number }) => candidate.available_valid_until < 4_102_444_800)!;
-    for (const other of tiny.body.results[0].hits) if (other !== hit) other.available_valid_until = 32_535_216_000;
+    const hit = tiny.body.results[0].hits.find(
+      (candidate: { available_valid_until: number }) =>
+        candidate.available_valid_until < 4_102_444_800,
+    )!;
+    for (const other of tiny.body.results[0].hits)
+      if (other !== hit) other.available_valid_until = 32_535_216_000;
     hit.fullPrice = { USD: 100 };
     hit.price = { USD: 99.99 };
     const tinyAt = hit.available_valid_until * 1000 + 1;
     const failures = (await fanaticalCanary(reader(body(tiny), tinyAt), tinyAt)).failures;
-    expect(failures).toEqual([expect.stringMatching(new RegExp(`^${hit.type}/${hit.slug}: sale ended`))]);
+    expect(failures).toEqual([
+      expect.stringMatching(new RegExp(`^${hit.type}/${hit.slug}: sale ended`)),
+    ]);
 
     const bad = structuredClone(usHotCanary);
     (bad.body.results[0].hits[0] as Record<string, unknown>).price = { USD: 1.005 };
-    expect((await fanaticalCanary(reader(body(bad)), now)).failures).toEqual(["1 rejected: inexact_amount"]);
+    expect((await fanaticalCanary(reader(body(bad)), now)).failures).toEqual([
+      "1 rejected: inexact_amount",
+    ]);
   });
 });
-

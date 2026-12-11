@@ -1,6 +1,19 @@
-import { FetchFailure, type CanaryResult, type ListingAdapter, type PlanEntry, type ResponseClass } from "../../prices/types";
+import {
+  FetchFailure,
+  type CanaryResult,
+  type ListingAdapter,
+  type PlanEntry,
+  type ResponseClass,
+} from "../../prices/types";
 import { gmgProductPageData, parseGmgProductPage, parseGmgSlice } from "./parse";
-import { GMG_PRODUCT_ID, GMG_REGIONS, gmgDetailEntry, gmgListingPlan, gmgProductUrl, gmgSliceEntry } from "./plan";
+import {
+  GMG_PRODUCT_ID,
+  GMG_REGIONS,
+  gmgDetailEntry,
+  gmgListingPlan,
+  gmgProductUrl,
+  gmgSliceEntry,
+} from "./plan";
 
 const HOUR_MS = 3_600_000;
 export const GMG_CANARY_ENTRY: PlanEntry = gmgSliceEntry(GMG_REGIONS[0], 58_000, 60_000);
@@ -21,21 +34,31 @@ export function gmgReadsDirectly(entry: PlanEntry): boolean {
 export function classifyGmg(response: { status: number; body: string }): ResponseClass {
   const { status, body } = response;
   const json = body.trimStart().startsWith("{");
-  if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400)) return "blocked";
+  if (status === 403 || status === 429 || status >= 500 || (status >= 300 && status < 400))
+    return "blocked";
   if (status === 200) return json || gmgProductPageData(body) !== null ? "ok" : "blocked";
   if ((status === 404 || status === 410) && !json) return "empty";
   return "broken";
 }
 
-export async function gmgCanary(read: (entry: PlanEntry) => Promise<string>, now: number): Promise<CanaryResult> {
+export async function gmgCanary(
+  read: (entry: PlanEntry) => Promise<string>,
+  now: number,
+): Promise<CanaryResult> {
   const region = GMG_REGIONS[0];
   const slice = parseGmgSlice(await read(GMG_CANARY_ENTRY), region, GMG_CANARY_ENTRY);
   let storeCalls = 1;
   const failures: string[] = [];
-  if (slice.next !== undefined) failures.push("canary slice is over the hit cap or its count is estimated");
-  if (slice.rejected.length > 0) failures.push(`${slice.rejected.length} rejected: ${slice.rejected[0].reason}`);
-  const priced = slice.offers.filter((offer) => offer.status === "priced").map((offer) => offer.productId).sort();
-  if (slice.next === undefined && priced.length < MIN_PRICED) failures.push(`only ${priced.length} priced products in the canary slice`);
+  if (slice.next !== undefined)
+    failures.push("canary slice is over the hit cap or its count is estimated");
+  if (slice.rejected.length > 0)
+    failures.push(`${slice.rejected.length} rejected: ${slice.rejected[0].reason}`);
+  const priced = slice.offers
+    .filter((offer) => offer.status === "priced")
+    .map((offer) => offer.productId)
+    .sort();
+  if (slice.next === undefined && priced.length < MIN_PRICED)
+    failures.push(`only ${priced.length} priced products in the canary slice`);
   let validated = false;
   const pageFailures: string[] = [];
   const start = priced.length === 0 ? 0 : Math.floor(now / CANARY_SLOT_MS) % priced.length;
@@ -59,10 +82,19 @@ export async function gmgCanary(read: (entry: PlanEntry) => Promise<string>, now
       validated = true;
       break;
     }
-    pageFailures.push(`${productId}: ${page.rejected[0]?.reason ?? `page says ${offer?.status ?? "nothing"}`}`);
+    pageFailures.push(
+      `${productId}: ${page.rejected[0]?.reason ?? `page says ${offer?.status ?? "nothing"}`}`,
+    );
   }
-  if (!validated) failures.push(`no product page validated (${pageFailures.join("; ") || "no priced product to read"})`);
-  return { failures, storeCalls, productsChecked: slice.offers.length + slice.rejected.length + storeCalls - 1 };
+  if (!validated)
+    failures.push(
+      `no product page validated (${pageFailures.join("; ") || "no priced product to read"})`,
+    );
+  return {
+    failures,
+    storeCalls,
+    productsChecked: slice.offers.length + slice.rejected.length + storeCalls - 1,
+  };
 }
 
 export const gmgAdapter: ListingAdapter = {

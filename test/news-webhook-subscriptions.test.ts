@@ -11,16 +11,22 @@ const endpoint = "https://hooks.example.com/updates";
 beforeAll(async () => {
   await migrate();
   await env.DB.prepare(`INSERT INTO games (id, slug, display_name, search_name, display_source)
-    VALUES (?, 'news-subscriptions', 'Fixture', 'fixture', 'igdb')`).bind(gameId).run();
+    VALUES (?, 'news-subscriptions', 'Fixture', 'fixture', 'igdb')`)
+    .bind(gameId)
+    .run();
 });
 afterEach(() => vi.restoreAllMocks());
 
 function request(key: string, method: string, path = root, body?: unknown, enabled = true) {
-  return worker.fetch(new Request(BASE + path, {
-    method,
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }), { ...env, NEWS_PAID_READ: "on", NEWS_WEBHOOKS: enabled ? "on" : undefined }, createExecutionContext());
+  return worker.fetch(
+    new Request(BASE + path, {
+      method,
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    { ...env, NEWS_PAID_READ: "on", NEWS_WEBHOOKS: enabled ? "on" : undefined },
+    createExecutionContext(),
+  );
 }
 
 interface Created {
@@ -36,13 +42,19 @@ it("keeps registration disabled by default and enforces the current paid plan", 
   }
   const { key, accountId } = await createAccount({ plan: "pro" });
   expect((await request(key, "POST", root, { endpoint, gameId }, false)).status).toBe(404);
-  expect((await request(key, "POST", root, { endpoint: "https://127.0.0.1/updates", gameId })).status).toBe(400);
-  expect((await request(key, "POST", root, { endpoint, gameId: crypto.randomUUID() })).status).toBe(404);
+  expect(
+    (await request(key, "POST", root, { endpoint: "https://127.0.0.1/updates", gameId })).status,
+  ).toBe(400);
+  expect((await request(key, "POST", root, { endpoint, gameId: crypto.randomUUID() })).status).toBe(
+    404,
+  );
   expect((await request(key, "POST", root, { endpoint, gameId })).status).toBe(201);
   expect((await request(key, "POST", root, { endpoint, gameId })).status).toBe(409);
 
   await env.DB.prepare("UPDATE accounts SET plan = 'starter' WHERE id = ?").bind(accountId).run();
-  expect((await request(key, "POST", root, { endpoint: endpoint + "/new", gameId })).status).toBe(403);
+  expect((await request(key, "POST", root, { endpoint: endpoint + "/new", gameId })).status).toBe(
+    403,
+  );
 });
 
 it("verifies ownership on the receiver origin and scopes management to the issuing key", async () => {
@@ -68,8 +80,10 @@ it("verifies ownership on the receiver origin and scopes management to the issui
     const url = new URL(String(input));
     expect(init?.redirect).toBe("manual");
     if (url.hostname === "cloudflare-dns.com") {
-      return Response.json({ Status: 0, Answer: url.searchParams.get("type") === "A"
-        ? [{ type: 1, data: "93.184.215.14" }] : [] });
+      return Response.json({
+        Status: 0,
+        Answer: url.searchParams.get("type") === "A" ? [{ type: 1, data: "93.184.215.14" }] : [],
+      });
     }
     expect(url.href).toBe(`https://hooks.example.com/.well-known/gda-news-webhooks/${data.id}`);
     return new Response(null, { headers: { "X-GDA-Webhook-Challenge": echo } });
@@ -78,7 +92,9 @@ it("verifies ownership on the receiver origin and scopes management to the issui
   echo = challenge;
   const verified = await request(key, "POST", verify);
   expect(verified.status).toBe(200);
-  expect(await verified.json()).toMatchObject({ data: { id: data.id, verifiedAt: expect.any(String) } });
+  expect(await verified.json()).toMatchObject({
+    data: { id: data.id, verifiedAt: expect.any(String) },
+  });
   fetcher.mockClear();
   expect((await request(key, "POST", verify)).status).toBe(200);
   expect(fetcher).not.toHaveBeenCalled();
@@ -93,7 +109,9 @@ it("verifies ownership on the receiver origin and scopes management to the issui
 
 it("keeps a subscription unverified when its account downgrades during the challenge", async () => {
   const { key, accountId } = await createAccount({ plan: "pro" });
-  const { data, challenge } = await (await request(key, "POST", root, { endpoint, gameId })).json<Created>();
+  const { data, challenge } = await (
+    await request(key, "POST", root, { endpoint, gameId })
+  ).json<Created>();
   const receiver = vi.fn(async () => {
     await env.DB.prepare("UPDATE accounts SET plan = 'starter' WHERE id = ?").bind(accountId).run();
     return new Response(null, { headers: { "X-GDA-Webhook-Challenge": challenge } });
@@ -101,8 +119,10 @@ it("keeps a subscription unverified when its account downgrades during the chall
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === "cloudflare-dns.com") {
-      return Response.json({ Status: 0, Answer: url.searchParams.get("type") === "A"
-        ? [{ type: 1, data: "93.184.215.14" }] : [] });
+      return Response.json({
+        Status: 0,
+        Answer: url.searchParams.get("type") === "A" ? [{ type: 1, data: "93.184.215.14" }] : [],
+      });
     }
     return receiver();
   });
@@ -114,14 +134,19 @@ it("keeps a subscription unverified when its account downgrades during the chall
   });
 });
 
-it.each([["pro", 25], ["business", 100]])("enforces the %s key cap on concurrent registration", async (plan, cap) => {
+it.each([
+  ["pro", 25],
+  ["business", 100],
+])("enforces the %s key cap on concurrent registration", async (plan, cap) => {
   const { key, keyId } = await createAccount({ plan });
   await env.DB.prepare(`WITH RECURSIVE fixture(n) AS (
       SELECT 1 UNION ALL SELECT n + 1 FROM fixture WHERE n < ?3
     )
     INSERT INTO news_webhook_subscriptions (id, key_id, game_id, endpoint, signing_secret, challenge, created_at)
     SELECT ?1 || '/' || n, ?1, ?2, 'https://hooks.example.com/fixture/' || n, 'fixture', 'fixture', 0 FROM fixture
-  `).bind(keyId, gameId, cap - 1).run();
+  `)
+    .bind(keyId, gameId, cap - 1)
+    .run();
 
   const results = await Promise.all([
     request(key, "POST", root, { endpoint: endpoint + "/one", gameId }),

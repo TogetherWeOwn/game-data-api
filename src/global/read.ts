@@ -19,7 +19,12 @@ export function trendOf(peak24h: number, priorDayPeaks: number[]): Trend | null 
   const ratio = (peak24h + 1) / (average + 1);
   const change = Math.round((ratio - 1) * 1000) / 10;
   const score = Math.round((100 * (ratio * ratio - 1)) / (ratio * ratio + 1));
-  const label = change >= TREND_THRESHOLD_PCT ? "rising" : change <= -TREND_THRESHOLD_PCT ? "falling" : "steady";
+  const label =
+    change >= TREND_THRESHOLD_PCT
+      ? "rising"
+      : change <= -TREND_THRESHOLD_PCT
+        ? "falling"
+        : "steady";
   return { score, label, change_7d_pct: change };
 }
 
@@ -62,17 +67,32 @@ const SAMPLE_COUNT = "json_array_length(recent) AS sample_count_24h";
 
 const RANKED = "peak_24h > 0 AND sampled_at >= ?";
 
-export async function listRanked(db: D1Reader, limit: number, offset: number, now: number, coverage = false): Promise<RankedApp[]> {
-  const { results } = await db.prepare(`
+export async function listRanked(
+  db: D1Reader,
+  limit: number,
+  offset: number,
+  now: number,
+  coverage = false,
+): Promise<RankedApp[]> {
+  const { results } = await db
+    .prepare(`
     SELECT ${APP_COLUMNS}${coverage ? `, ${SAMPLE_COUNT}` : ""} FROM global_app
     WHERE ${RANKED} ORDER BY peak_24h DESC, appid LIMIT ? OFFSET ?
-  `).bind(now - RANK_FRESH_MS, limit, offset).all<AppRow>();
+  `)
+    .bind(now - RANK_FRESH_MS, limit, offset)
+    .all<AppRow>();
   return results.map((row, index) => ({ rank: offset + index + 1, row }));
 }
 
-export async function rankOfApps(db: D1Reader, appids: number[], now: number, coverage = false): Promise<RankedApp | null> {
+export async function rankOfApps(
+  db: D1Reader,
+  appids: number[],
+  now: number,
+  coverage = false,
+): Promise<RankedApp | null> {
   const fresh = now - RANK_FRESH_MS;
-  const best = await db.prepare(`
+  const best = await db
+    .prepare(`
     WITH best AS (
       SELECT ${APP_COLUMNS}${coverage ? `, ${SAMPLE_COUNT}` : ""} FROM global_app
       WHERE appid IN (SELECT value FROM json_each(?)) AND ${RANKED}
@@ -82,18 +102,23 @@ export async function rankOfApps(db: D1Reader, appids: number[], now: number, co
       1 + (SELECT count(*) FROM global_app WHERE peak_24h > best.peak_24h AND sampled_at >= ?2)
         + (SELECT count(*) FROM global_app WHERE peak_24h = best.peak_24h AND appid < best.appid AND sampled_at >= ?2) AS rank
     FROM best
-  `).bind(JSON.stringify(appids), fresh).first<AppRow & { rank: number }>();
+  `)
+    .bind(JSON.stringify(appids), fresh)
+    .first<AppRow & { rank: number }>();
   if (!best) return null;
   const { rank, ...row } = best;
   return { rank, row };
 }
 
-const shiftDay = (day: string, days: number) => utcDay(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS);
+const shiftDay = (day: string, days: number) =>
+  utcDay(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS);
 
 function dayHistory(db: D1Reader, appids: string, since: string) {
-  return db.prepare(`
+  return db
+    .prepare(`
     SELECT appid, day, peak FROM global_app_day WHERE appid IN (SELECT value FROM json_each(?1)) AND day >= ?2
-  `).bind(appids, since);
+  `)
+    .bind(appids, since);
 }
 
 type DayPeak = { appid: number; day: string; peak: number };
@@ -130,46 +155,70 @@ function steamTrend(row: SampledApp, trend: Trend | null, days: number): SteamTr
   };
 }
 
-export async function steamTrends(db: D1Reader, appids: (number | null)[], now: number): Promise<Map<number, SteamTrend>> {
+export async function steamTrends(
+  db: D1Reader,
+  appids: (number | null)[],
+  now: number,
+): Promise<Map<number, SteamTrend>> {
   const ids = [...new Set(appids.filter((id) => id !== null))];
   if (ids.length === 0) return new Map();
   const encoded = JSON.stringify(ids);
   const today = utcDay(now);
   const [apps, history] = await db.batch<Record<string, unknown>>([
-    db.prepare(`
+    db
+      .prepare(`
       SELECT appid, day, day_peak, peak_24h, sampled_at, ${SAMPLE_COUNT}
       FROM global_app WHERE appid IN (SELECT value FROM json_each(?1)) AND ${RANKED}
-    `).bind(encoded, now - RANK_FRESH_MS),
+    `)
+      .bind(encoded, now - RANK_FRESH_MS),
     dayHistory(db, encoded, shiftDay(today, -7)),
   ]);
   const days = peaksByApp(history.results as DayPeak[]);
-  return new Map((apps.results as SampledApp[]).map((row) => {
-    const baseline = peaksFor(row, days, today)(-7, -1);
-    return [row.appid, steamTrend(row, trendOf(row.peak_24h, baseline), baseline.length)];
-  }));
+  return new Map(
+    (apps.results as SampledApp[]).map((row) => {
+      const baseline = peaksFor(row, days, today)(-7, -1);
+      return [row.appid, steamTrend(row, trendOf(row.peak_24h, baseline), baseline.length)];
+    }),
+  );
 }
 
-export async function details(db: D1Reader, ranked: RankedApp[], now: number, display: boolean): Promise<AppDetail[]> {
+export async function details(
+  db: D1Reader,
+  ranked: RankedApp[],
+  now: number,
+  display: boolean,
+): Promise<AppDetail[]> {
   if (ranked.length === 0) return [];
   const today = utcDay(now);
   const appids = JSON.stringify(ranked.map(({ row }) => row.appid));
   const [history, ranks, games] = await db.batch<Record<string, unknown>>([
     dayHistory(db, appids, shiftDay(today, display ? -30 : -7)),
-    db.prepare(`
+    db
+      .prepare(`
       SELECT appid, day, rank FROM global_rank_day WHERE day IN (?1, ?2) AND appid IN (SELECT value FROM json_each(?3))
-    `).bind(shiftDay(today, -1), shiftDay(today, -7), appids),
-    db.prepare(`
+    `)
+      .bind(shiftDay(today, -1), shiftDay(today, -7), appids),
+    db
+      .prepare(`
       SELECT external_id, game_id FROM game_external_ids
       WHERE provider = 'steam' AND external_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1))
-    `).bind(appids),
+    `)
+      .bind(appids),
   ]);
   const days = peaksByApp(history.results as DayPeak[]);
   const pastRanks = new Map<string, number>();
-  for (const { appid, day, rank } of ranks.results as { appid: number; day: string; rank: number }[]) {
+  for (const { appid, day, rank } of ranks.results as {
+    appid: number;
+    day: string;
+    rank: number;
+  }[]) {
     pastRanks.set(`${appid}:${day}`, rank);
   }
-  const gameIds = new Map((games.results as { external_id: string; game_id: string }[])
-    .map(({ external_id, game_id }) => [Number(external_id), game_id]));
+  const gameIds = new Map(
+    (games.results as { external_id: string; game_id: string }[]).map(
+      ({ external_id, game_id }) => [Number(external_id), game_id],
+    ),
+  );
 
   return ranked.map(({ rank, row }) => {
     const within = peaksFor(row, days, today);
@@ -187,9 +236,15 @@ export async function details(db: D1Reader, ranked: RankedApp[], now: number, di
       rank_change_1d: change(1),
       rank_change_7d: change(7),
       trend,
-      ...(sampleCount !== undefined ? {
-        steam_trend: steamTrend({ ...row, sample_count_24h: sampleCount }, trend, baseline.length),
-      } : {}),
+      ...(sampleCount !== undefined
+        ? {
+            steam_trend: steamTrend(
+              { ...row, sample_count_24h: sampleCount },
+              trend,
+              baseline.length,
+            ),
+          }
+        : {}),
       sampled_at: new Date(row.sampled_at).toISOString(),
       players: {
         now: row.players,
@@ -208,13 +263,20 @@ export interface ChartPosition {
   last_week_rank: number | null;
 }
 
-export async function chartPositions(db: D1Reader, appids: number[], now: number): Promise<ChartPosition[]> {
-  const { results } = await db.prepare(`
+export async function chartPositions(
+  db: D1Reader,
+  appids: number[],
+  now: number,
+): Promise<ChartPosition[]> {
+  const { results } = await db
+    .prepare(`
     SELECT chart, period, min(rank) AS rank, last_week_rank FROM global_chart AS c
     WHERE appid IN (SELECT value FROM json_each(?1)) AND period >= ?2
       AND period = (SELECT max(period) FROM global_chart WHERE chart = c.chart)
     GROUP BY chart ORDER BY chart
-  `).bind(JSON.stringify(appids), utcDay(now - 14 * DAY_MS)).all<ChartPosition>();
+  `)
+    .bind(JSON.stringify(appids), utcDay(now - 14 * DAY_MS))
+    .all<ChartPosition>();
   return results;
 }
 
@@ -225,10 +287,13 @@ export interface IgdbPopularity {
 }
 
 export async function igdbPopularity(db: D1Reader, igdbIds: number[]): Promise<IgdbPopularity[]> {
-  const { results } = await db.prepare(`
+  const { results } = await db
+    .prepare(`
     SELECT popularity_type, min(rank) AS rank, value FROM global_igdb_popularity
     WHERE igdb_id IN (SELECT value FROM json_each(?)) GROUP BY popularity_type ORDER BY popularity_type
-  `).bind(JSON.stringify(igdbIds)).all<{ popularity_type: number; rank: number; value: number }>();
+  `)
+    .bind(JSON.stringify(igdbIds))
+    .all<{ popularity_type: number; rank: number; value: number }>();
   return results.flatMap(({ popularity_type, rank, value }) => {
     const type = IGDB_POPULARITY_TYPES[popularity_type];
     return type ? [{ type, rank, value }] : [];
@@ -244,14 +309,26 @@ export interface TwitchViewers {
 
 export const TWITCH_FRESH_MS = 3 * HOUR_MS;
 
-export async function twitchViewers(db: D1Reader, igdbIds: number[], now: number): Promise<TwitchViewers | null> {
-  const row = await db.prepare(`
+export async function twitchViewers(
+  db: D1Reader,
+  igdbIds: number[],
+  now: number,
+): Promise<TwitchViewers | null> {
+  const row = await db
+    .prepare(`
     SELECT rank, viewers, channels, updated_at FROM global_twitch
     WHERE igdb_id IN (SELECT value FROM json_each(?1)) AND updated_at >= ?2 ORDER BY rank LIMIT 1
-  `).bind(JSON.stringify(igdbIds), now - TWITCH_FRESH_MS).first<{ rank: number; viewers: number; channels: number; updated_at: number }>();
-  return row ? {
-    rank: row.rank, live_viewers: row.viewers, live_channels: row.channels, updated_at: new Date(row.updated_at).toISOString(),
-  } : null;
+  `)
+    .bind(JSON.stringify(igdbIds), now - TWITCH_FRESH_MS)
+    .first<{ rank: number; viewers: number; channels: number; updated_at: number }>();
+  return row
+    ? {
+        rank: row.rank,
+        live_viewers: row.viewers,
+        live_channels: row.channels,
+        updated_at: new Date(row.updated_at).toISOString(),
+      }
+    : null;
 }
 
 export async function globalStatus(db: D1Database) {

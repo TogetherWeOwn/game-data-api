@@ -1,4 +1,11 @@
-import { FetchFailure, type BatchAdapter, type CanaryResult, type PlanEntry, type PricedOffer, type Region } from "../../prices/types";
+import {
+  FetchFailure,
+  type BatchAdapter,
+  type CanaryResult,
+  type PlanEntry,
+  type PricedOffer,
+  type Region,
+} from "../../prices/types";
 import { HOUR_MS, MIN_PARSE_RATE } from "../shared";
 import { parseDisplayCatalog, parseEmeraldBrowse } from "./parse";
 import {
@@ -29,7 +36,8 @@ export const xboxAdapter = {
 
   maxBatch: DISPLAYCATALOG_MAX_BATCH,
   batchUrl: (productIds, region) => displayCatalogUrl(productIds, xboxMarket(region)),
-  parseBatch: (body, productIds, region) => parseDisplayCatalog(body, productIds, xboxMarket(region)),
+  parseBatch: (body, productIds, region) =>
+    parseDisplayCatalog(body, productIds, xboxMarket(region)),
 
   hotSweepEveryMs: 3 * HOUR_MS,
 
@@ -50,12 +58,17 @@ export const xboxAdapter = {
     const continuation =
       position === null || sentSkip === null
         ? null
-        : nextContinuation(page.continuation, position.page, sentSkip, { returned: page.productIds.length, total: page.total });
+        : nextContinuation(page.continuation, position.page, sentSkip, {
+            returned: page.productIds.length,
+            total: page.total,
+          });
     if (continuation === "page_cap" || continuation === "invalid") {
       throw new FetchFailure(`broken_continuation_${continuation}`, false);
     }
     const next =
-      position !== null && continuation !== null ? [emeraldBrowseEntry(position.listing, market, continuation)] : undefined;
+      position !== null && continuation !== null
+        ? [emeraldBrowseEntry(position.listing, market, continuation)]
+        : undefined;
     return { offers: page.offers, rejected: page.rejected, total: page.total, next };
   },
 
@@ -70,17 +83,29 @@ export const xboxAdapter = {
     }
 
     const hot = listing.offers.find(
-      (offer): offer is PricedOffer => offer.status === "priced" && offer.finalMinor < offer.initialMinor,
+      (offer): offer is PricedOffer =>
+        offer.status === "priced" && offer.finalMinor < offer.initialMinor,
     );
     let storeCalls = 1;
     if (hot === undefined) {
       failures.push("sale listing has no discounted product");
     } else {
       storeCalls += 1;
-      const body = await read({ key: `xbox:canary:dc:${hot.productId}`, url: displayCatalogUrl([hot.productId], US) });
-      const check = parseDisplayCatalog(body, [hot.productId], US).offers.find((offer) => offer.productId === hot.productId);
-      if (check?.status !== "priced" || check.initialMinor !== hot.initialMinor || check.finalMinor !== hot.finalMinor) {
-        failures.push(`${hot.productId}: listing ${hot.initialMinor}/${hot.finalMinor}, displaycatalog ${JSON.stringify(check)}`);
+      const body = await read({
+        key: `xbox:canary:dc:${hot.productId}`,
+        url: displayCatalogUrl([hot.productId], US),
+      });
+      const check = parseDisplayCatalog(body, [hot.productId], US).offers.find(
+        (offer) => offer.productId === hot.productId,
+      );
+      if (
+        check?.status !== "priced" ||
+        check.initialMinor !== hot.initialMinor ||
+        check.finalMinor !== hot.finalMinor
+      ) {
+        failures.push(
+          `${hot.productId}: listing ${hot.initialMinor}/${hot.finalMinor}, displaycatalog ${JSON.stringify(check)}`,
+        );
       }
     }
     return { failures, storeCalls, productsChecked: listing.offers.length + (hot ? 1 : 0) };

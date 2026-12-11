@@ -38,8 +38,7 @@ export function flightText(body: string): string {
   for (const m of body.matchAll(re)) {
     try {
       out += JSON.parse(m[1]) as string;
-    } catch {
-    }
+    } catch {}
   }
   return out;
 }
@@ -61,10 +60,18 @@ function isItem(o: Record<string, unknown>): o is Record<string, unknown> & Bnet
   return !!p && typeof p === "object" && "currency" in p;
 }
 
-function isTerm(o: Record<string, unknown>): o is Record<string, unknown> & { id: number; name?: string; priceInfo: { price: BnetPrice } } {
+function isTerm(
+  o: Record<string, unknown>,
+): o is Record<string, unknown> & { id: number; name?: string; priceInfo: { price: BnetPrice } } {
   const info = o.priceInfo as Record<string, unknown> | undefined;
   const p = info?.price as Record<string, unknown> | undefined;
-  return typeof o.id === "number" && !!p && typeof p === "object" && "currency" in p && (o.name === undefined || typeof o.name === "string");
+  return (
+    typeof o.id === "number" &&
+    !!p &&
+    typeof p === "object" &&
+    "currency" in p &&
+    (o.name === undefined || typeof o.name === "string")
+  );
 }
 
 const MAX_DEPTH = 64;
@@ -84,7 +91,12 @@ function collect(o: unknown, out: BnetItem[], dest: Set<string>, depth = 0): voi
       // the same productId with a null price.
       out.push({ productId: rec.id, name: rec.name, price: rec.priceInfo.price });
     }
-    if (typeof rec.destination === "string" && rec.destination.length <= 200 && dest.size < MAX_DESTINATIONS) dest.add(rec.destination);
+    if (
+      typeof rec.destination === "string" &&
+      rec.destination.length <= 200 &&
+      dest.size < MAX_DESTINATIONS
+    )
+      dest.add(rec.destination);
     for (const v of Object.values(rec)) collect(v, out, dest, depth + 1);
   }
 }
@@ -109,7 +121,8 @@ export function editionOf(title: string): string | undefined {
 
 export function kindOf(title: string, slug = ""): OfferKind {
   const t = `${title} ${slug}`.toLowerCase();
-  if (/\b(platinum|points|coins|runestones|tokens|orbs|gems|credits|gold)\b/.test(t)) return "currency";
+  if (/\b(platinum|points|coins|runestones|tokens|orbs|gems|credits|gold)\b/.test(t))
+    return "currency";
   if (/\b(subscription|game time|packs?)\b/.test(t)) return "other";
   if (/\b(expansion|season pass|battle pass|adventure|dlc|add-on|upgrade)\b/.test(t)) return "dlc";
   if (/\b(bundle|collection)\b/.test(t)) return "bundle";
@@ -144,7 +157,10 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
   const full = shown(p.fullAmount);
   const sale = shown(p.discountAmount);
   if (full === null || sale === null) return "invalid";
-  const off = p.rawDiscountAmount === null || p.rawDiscountAmount === undefined ? undefined : exactMinor(p.rawDiscountAmount, currency);
+  const off =
+    p.rawDiscountAmount === null || p.rawDiscountAmount === undefined
+      ? undefined
+      : exactMinor(p.rawDiscountAmount, currency);
   if (off === null) return "invalid";
   // The sale display, when shown, always shows `raw`.
   if (sale !== undefined && sale !== priceMinor) return "invalid";
@@ -180,7 +196,12 @@ export function priceFields(p: BnetPrice): PriceFields | "skip" | "invalid" {
 }
 
 function plausibleMs(v: unknown): v is number {
-  return typeof v === "number" && Number.isSafeInteger(v) && v >= 946_684_800_000 && v < 4_102_444_800_000;
+  return (
+    typeof v === "number" &&
+    Number.isSafeInteger(v) &&
+    v >= 946_684_800_000 &&
+    v < 4_102_444_800_000
+  );
 }
 
 /**
@@ -191,7 +212,10 @@ export function exactMinor(amount: unknown, currency: string): number | null {
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return null;
   const scaled = amount * 10 ** currencyScale(currency);
   const minor = Math.round(scaled);
-  return Math.abs(scaled - minor) <= 8 * Number.EPSILON * Math.max(1, Math.abs(scaled)) && isValidMinor(minor) ? minor : null;
+  return Math.abs(scaled - minor) <= 8 * Number.EPSILON * Math.max(1, Math.abs(scaled)) &&
+    isValidMinor(minor)
+    ? minor
+    : null;
 }
 
 function familiesFrom(dest: Iterable<string>): string[] {
@@ -214,11 +238,19 @@ interface Candidate {
 }
 
 function productIdOf(v: unknown): string | null {
-  const id = typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" ? v : null;
+  const id =
+    typeof v === "number" && Number.isSafeInteger(v) && v >= 0
+      ? String(v)
+      : typeof v === "string"
+        ? v
+        : null;
   return id !== null && BNET_PRODUCT_ID.test(id) ? id : null;
 }
 
-export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body: string): ParseResult {
+export function parseBattlenet(
+  request: Pick<FetchRequest, "key" | "url">,
+  body: string,
+): ParseResult {
   const key = decodeKey(request.key);
   const region = bnetRegion(key.region);
   const items: BnetItem[] = [];
@@ -249,7 +281,13 @@ export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body:
 
   if (key.page === "family") {
     for (const it of items) {
-      if (typeof it.slug !== "string" || !SLUG.test(it.slug) || typeof it.title !== "string" || it.title.length > MAX_TITLE) continue;
+      if (
+        typeof it.slug !== "string" ||
+        !SLUG.test(it.slug) ||
+        typeof it.title !== "string" ||
+        it.title.length > MAX_TITLE
+      )
+        continue;
       const fields = priceFields(it.price);
       if (fields === "skip") continue;
       const ids = Array.isArray(it.productIds) ? it.productIds : [];
@@ -273,11 +311,17 @@ export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body:
     for (const it of items) {
       const id = productIdOf(it.productId);
       if (id === null) continue;
-      if (it.name !== undefined && (typeof it.name !== "string" || it.name.length > MAX_TITLE)) continue;
+      if (it.name !== undefined && (typeof it.name !== "string" || it.name.length > MAX_TITLE))
+        continue;
       const fields = priceFields(it.price);
       if (fields === "skip") continue;
       const action = typeof it.id === "string" ? it.id : "";
-      add(id, fields, { title: it.name, slug: key.slug, buy: /\.buy$/.test(action), gift: /gift/i.test(action) });
+      add(id, fields, {
+        title: it.name,
+        slug: key.slug,
+        buy: /\.buy$/.test(action),
+        gift: /gift/i.test(action),
+      });
     }
   }
 
@@ -305,7 +349,10 @@ export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body:
       kind: kindOf(title, c.slug),
       region: region.code,
       ...(c.fields as PriceFields),
-      saleEndsAt: discounted && plausibleMs(c.expiresAtMs) ? new Date(c.expiresAtMs).toISOString() : undefined,
+      saleEndsAt:
+        discounted && plausibleMs(c.expiresAtMs)
+          ? new Date(c.expiresAtMs).toISOString()
+          : undefined,
       slug: c.slug,
       url: `${base}/product/${c.slug}?p=${id}`,
     };
@@ -329,16 +376,22 @@ export function parseBattlenet(request: Pick<FetchRequest, "key" | "url">, body:
     };
   }
 
-  function choose(list: Candidate[]): (Candidate & { fields: PriceFields }) | "invalid_amount" | "conflicting_prices" {
+  function choose(
+    list: Candidate[],
+  ): (Candidate & { fields: PriceFields }) | "invalid_amount" | "conflicting_prices" {
     const buys = list.filter((c) => c.buy);
     const others = list.filter((c) => !c.buy && !c.gift);
     const group = buys.length > 0 ? buys : others.length > 0 ? others : list;
-    const valid = group.filter((c): c is Candidate & { fields: PriceFields } => c.fields !== "invalid");
+    const valid = group.filter(
+      (c): c is Candidate & { fields: PriceFields } => c.fields !== "invalid",
+    );
     if (valid.length === 0) return "invalid_amount";
     const local = valid.filter((c) => c.fields.currency === region.expectedCurrency);
     const pool = local.length > 0 ? local : valid;
     const same = (a: PriceFields, b: PriceFields) =>
-      a.currency === b.currency && a.priceMinor === b.priceMinor && a.basePriceMinor === b.basePriceMinor;
+      a.currency === b.currency &&
+      a.priceMinor === b.priceMinor &&
+      a.basePriceMinor === b.basePriceMinor;
     return pool.every((c) => same(c.fields, pool[0].fields)) ? pool[0] : "conflicting_prices";
   }
 }

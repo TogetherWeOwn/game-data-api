@@ -46,7 +46,11 @@ export const SLICE_EDGES: readonly number[] = (() => {
 
 export function sweepQueries(): SliceQuery[] {
   return SLICE_EDGES.slice(0, -1).flatMap((lo, index) =>
-    Array.from({ length: PAGES_PER_SLICE }, (_, page) => ({ lo, hi: SLICE_EDGES[index + 1], page })),
+    Array.from({ length: PAGES_PER_SLICE }, (_, page) => ({
+      lo,
+      hi: SLICE_EDGES[index + 1],
+      page,
+    })),
   );
 }
 
@@ -97,8 +101,12 @@ export function sliceOf(params: string): SliceQuery {
   const search = new URLSearchParams(params);
   const numeric = JSON.parse(search.get("numericFilters") ?? "[]") as unknown;
   const page = Number(search.get("page"));
-  const lo = Array.isArray(numeric) ? /^release_date>=(\d+)$/.exec(String(numeric[0]))?.[1] : undefined;
-  const hi = Array.isArray(numeric) ? /^release_date<(\d+)$/.exec(String(numeric[1]))?.[1] : undefined;
+  const lo = Array.isArray(numeric)
+    ? /^release_date>=(\d+)$/.exec(String(numeric[0]))?.[1]
+    : undefined;
+  const hi = Array.isArray(numeric)
+    ? /^release_date<(\d+)$/.exec(String(numeric[1]))?.[1]
+    : undefined;
   if (lo === undefined || hi === undefined || !Number.isSafeInteger(page) || page < 0) {
     throw new Error(`not a fanatical slice query: ${params.slice(0, 200)}`);
   }
@@ -117,7 +125,11 @@ export function entryKind(key: string): { region: string; sweep: SweepKind; isKe
   return { region, sweep, isKey: rest === "key" };
 }
 
-export function queryEntries(region: Region, sweep: SweepKind, slices: readonly SliceQuery[] = sweepQueries()): PlanEntry[] {
+export function queryEntries(
+  region: Region,
+  sweep: SweepKind,
+  slices: readonly SliceQuery[] = sweepQueries(),
+): PlanEntry[] {
   const entries: PlanEntry[] = [];
   for (let start = 0; start < slices.length; start += QUERIES_PER_REQUEST) {
     const chunk = slices.slice(start, start + QUERIES_PER_REQUEST);
@@ -131,7 +143,10 @@ export function queryEntries(region: Region, sweep: SweepKind, slices: readonly 
           "x-algolia-application-id": FANATICAL_APP_ID,
         },
         body: JSON.stringify({
-          requests: chunk.map((slice) => ({ indexName: FANATICAL_INDEX, params: queryParams(region, sweep, slice) })),
+          requests: chunk.map((slice) => ({
+            indexName: FANATICAL_INDEX,
+            params: queryParams(region, sweep, slice),
+          })),
         }),
       },
     });

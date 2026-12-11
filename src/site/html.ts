@@ -8,7 +8,13 @@ export class SafeHtml {
   }
 }
 
-const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
 
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ESCAPES[char]);
@@ -56,13 +62,17 @@ export interface ShareCard {
 }
 
 export const SHARE_SITE_NAME = "Game Data API";
-export const SHARE_DESCRIPTION = "Official-store game prices and price history, Global popularity ranks and trend scores, and cross-store game ID mappings.";
+export const SHARE_DESCRIPTION =
+  "Official-store game prices and price history, Global popularity ranks and trend scores, and cross-store game ID mappings.";
 export const SHARE_IMAGE_ALT = "Game Data API: game prices, history, ranks and cross-store IDs";
 export const SHARE_IMAGE_SIZE = { width: 1200, height: 630 };
 
 /** Inverse of escapeHtml, for the title text and attribute values HTMLRewriter hands over exactly as the page wrote them. */
 function unescapeHtml(value: string): string {
-  return value.replace(/&(lt|gt|quot|#39|amp);/g, (_, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name] as string);
+  return value.replace(
+    /&(lt|gt|quot|#39|amp);/g,
+    (_, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", amp: "&" })[name] as string,
+  );
 }
 
 function shareTags(card: ShareCard, title: string, description: string): SafeHtml {
@@ -84,8 +94,16 @@ function shareTags(card: ShareCard, title: string, description: string): SafeHtm
 `;
 }
 
-export function decoratePage(response: Response, requestId: string, token: string | undefined, publicStatus: boolean, canonical?: string, card?: ShareCard): Response {
-  if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) return response;
+export function decoratePage(
+  response: Response,
+  requestId: string,
+  token: string | undefined,
+  publicStatus: boolean,
+  canonical?: string,
+  card?: ShareCard,
+): Response {
+  if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html"))
+    return response;
   const beacon = token && /^[0-9a-f]{32}$/i.test(token);
   const error = response.status >= 400;
   if (!beacon && !error && !canonical && !card && !publicStatus) return response;
@@ -93,14 +111,24 @@ export function decoratePage(response: Response, requestId: string, token: strin
   const rewriter = new HTMLRewriter();
   if (publicStatus) {
     rewriter.on('footer.site-footer nav[aria-label="Company"]', {
-      element(nav) { nav.append('\n      <a href="/status">Status</a>', { html: true }); },
+      element(nav) {
+        nav.append('\n      <a href="/status">Status</a>', { html: true });
+      },
     });
   }
   if (canonical || card) {
     let title = "";
     let description = "";
-    rewriter.on("title", { text(chunk) { title += chunk.text; } });
-    rewriter.on('meta[name="description"]', { element(meta) { description = unescapeHtml(meta.getAttribute("content") ?? ""); } });
+    rewriter.on("title", {
+      text(chunk) {
+        title += chunk.text;
+      },
+    });
+    rewriter.on('meta[name="description"]', {
+      element(meta) {
+        description = unescapeHtml(meta.getAttribute("content") ?? "");
+      },
+    });
     rewriter.on("head", {
       element(head) {
         head.onEndTag((end) => {
@@ -120,14 +148,18 @@ export function decoratePage(response: Response, requestId: string, token: strin
     response.headers.set("Content-Security-Policy", policy);
     const snippet = html`<script type="module" fetchpriority="low" src="${BEACON_SCRIPT}" data-cf-beacon="${JSON.stringify({ token })}"></script>`;
     rewriter.on("body", {
-      element(body) { body.append(snippet.value, { html: true }); },
+      element(body) {
+        body.append(snippet.value, { html: true });
+      },
     });
   }
   if (error) {
     response.headers.set("Cache-Control", "no-store");
     const reference = html`<p>Request ID <code>${requestId}</code></p>${publicStatus && html`<p><a href="/status">Service status</a></p>`}`;
     rewriter.on("main", {
-      element(main) { main.append(reference.value, { html: true }); },
+      element(main) {
+        main.append(reference.value, { html: true });
+      },
     });
   }
   return rewriter.transform(response);
@@ -149,8 +181,9 @@ const NAV: readonly [string, string][] = [
 ];
 
 export function page(options: PageOptions, body: SafeHtml): Response {
-  const nav = NAV.map(([href, label]) =>
-    html`<a href="${href}"${options.path === href ? raw(' aria-current="page"') : ""}>${label}</a>`,
+  const nav = NAV.map(
+    ([href, label]) =>
+      html`<a href="${href}"${options.path === href ? raw(' aria-current="page"') : ""}>${label}</a>`,
   );
   const document = html`<!doctype html>
 <html lang="en">

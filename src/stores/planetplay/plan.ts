@@ -34,7 +34,10 @@ export function planetPlayPageEntry(region: Region, page: number): PlanEntry {
     sortBy: "title",
     sortOrder: "asc",
   });
-  return { key: `planetplay:${region.code}:page:${page}`, url: `${PLANETPLAY_API}/assets/search?${query}` };
+  return {
+    key: `planetplay:${region.code}:page:${page}`,
+    url: `${PLANETPLAY_API}/assets/search?${query}`,
+  };
 }
 
 export function planetPlayPageOf(key: string): number | null {

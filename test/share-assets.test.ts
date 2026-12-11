@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { FAVICON_SIZES, renderFavicon, renderShareImage, SHARE_IMAGE_SIZE, type Raster } from "../scripts/share-art";
+import {
+  FAVICON_SIZES,
+  renderFavicon,
+  renderShareImage,
+  SHARE_IMAGE_SIZE,
+  type Raster,
+} from "../scripts/share-art";
 import { FAVICON_ICO_BASE64, SHARE_IMAGE_PNG_BASE64 } from "../src/site/share-assets.generated";
 
 const bytes = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
@@ -17,7 +23,11 @@ async function decodePng(png: Uint8Array): Promise<Raster> {
     if (type === "IDAT") parts.push(png.slice(at + 8, at + 8 + length));
     at += 12 + length;
   }
-  const inflated = new Uint8Array(await new Response(new Blob(parts as BlobPart[]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
+  const inflated = new Uint8Array(
+    await new Response(
+      new Blob(parts as BlobPart[]).stream().pipeThrough(new DecompressionStream("deflate")),
+    ).arrayBuffer(),
+  );
   const rgba = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     expect(inflated[y * (width * 4 + 1)]).toBe(0);
