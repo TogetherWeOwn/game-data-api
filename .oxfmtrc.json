@@ -10,6 +10,7 @@
     ".github/workflows/pr-vouch.yml",
     ".github/workflows/pr-limits.yml",
     ".github/workflows/issue-vouch.yml",
-    ".github/scripts/pr-limits.cjs"
+    ".github/scripts/pr-limits.cjs",
+    ".macroscope/ignore.md"
   ]
 }
