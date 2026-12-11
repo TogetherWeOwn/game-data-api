@@ -66,7 +66,7 @@ describe("store links", () => {
 
   it("keeps game hints and explicit non-game observations", () => {
     expect(storeProductsFromOffers([
-      { productId: "game/hades-deluxe", status: "no_price", meta: { kind: "game", title: "Hades Deluxe", slug: "hades-deluxe", parentSlug: "hades" } as never },
+      { productId: "game/hades-deluxe", status: "no_price", meta: { kind: "game", title: "Hades Deluxe", slug: "hades-deluxe", parentSlug: "hades" } },
       { productId: "dlc/hades-ost", status: "no_price", meta: { kind: "dlc", title: "Hades OST", slug: "hades-ost" } },
       { productId: "x", status: "unavailable" },
     ])).toEqual([

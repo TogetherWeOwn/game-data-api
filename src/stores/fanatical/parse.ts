@@ -51,18 +51,13 @@ interface Hit {
   pay_what_you_want?: unknown;
 }
 
-/** The catalog hints for a hit; `parentSlug` names the base game of an edition. */
-export interface FanaticalMeta extends OfferMeta {
-  parentSlug?: string;
-}
-
 function parseHit(hit: Hit, region: Region): Offer | { productId: string; reason: string } | null {
   if (typeof hit.type !== "string" || !(FANATICAL_TYPES as readonly string[]).includes(hit.type)) return null;
   const productId = `${hit.type}/${typeof hit.slug === "string" ? hit.slug : ""}`;
   if (!FANATICAL_PRODUCT_ID.test(productId)) {
     return { productId: String(hit.product_id ?? productId).slice(0, 100), reason: "bad_slug" };
   }
-  const meta: FanaticalMeta = { kind: hit.type as FanaticalType };
+  const meta: OfferMeta = { kind: hit.type as FanaticalType };
   if (typeof hit.name === "string" && hit.name.trim()) meta.title = hit.name.trim().slice(0, 512);
   meta.slug = hit.slug as string;
   if (typeof hit.parent_slug === "string" && hit.parent_slug && hit.parent_slug !== hit.slug) meta.parentSlug = hit.parent_slug;

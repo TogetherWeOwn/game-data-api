@@ -13,7 +13,7 @@ export interface StoreProduct {
 
 export function storeProductsFromOffers(offers: readonly Offer[]): StoreProduct[] {
   return offers.flatMap((offer) => {
-    const meta = offer.meta as (Offer["meta"] & { parentSlug?: string }) | undefined;
+    const meta = offer.meta;
     if (meta?.kind === undefined) return [];
     if (meta.kind !== "game" && meta.kind !== "edition") return [{ productId: offer.productId }];
     return [{ productId: offer.productId, title: meta.title, slug: meta.slug, parentSlug: meta.parentSlug, edition: meta.edition }];

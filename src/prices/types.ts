@@ -12,6 +12,7 @@ export interface OfferMeta {
   subscriptions?: string[];
   steamAppId?: string;
   igdbId?: string;
+  parentSlug?: string;
   productUuid?: string;
 }
 
