@@ -40,7 +40,14 @@ export function contractChanges(sql) {
 
 export const hasContractNote = (sql) => /^--[ \t]*contract:[ \t]*\S/m.test(sql);
 
-export function problems(files, read = (file) => readFileSync(file, "utf8")) {
+export const insertsSchemaVersion = (sql) =>
+  splitStatements(sql).some((statement) =>
+    /^INSERT\s+(?:OR\s+\w+\s+)?INTO\s+(?:\w+\.)?["'`[]?schema_version\b/i.test(statement),
+  );
+
+const readSql = (file) => readFileSync(file, "utf8");
+
+export function problems(files, read = readSql) {
   return files.flatMap((file) => {
     const sql = read(file);
     const changes = contractChanges(sql);
@@ -48,6 +55,15 @@ export function problems(files, read = (file) => readFileSync(file, "utf8")) {
     return changes.map((change) => `${file}: ${change}`);
   });
 }
+
+export const versionRows = (files, read = readSql) =>
+  files
+    .filter((file) => insertsSchemaVersion(read(file)))
+    .map(
+      (file) =>
+        `${file}: drop "INSERT INTO schema_version". Health only checks that the table has a row (src/api.ts health). ` +
+        "The hand-numbered row is what makes two PRs that pick the same migration number fail to apply.",
+    );
 
 function main() {
   const base = process.argv[2] ?? "HEAD^1";
@@ -58,18 +74,21 @@ function main() {
   )
     .split("\n")
     .filter(Boolean);
+  const counted = versionRows(files);
   const found = problems(files);
-  for (const line of found) console.error(`::error file=${line.split(":")[0]}::${line}`);
+  for (const line of [...counted, ...found]) {
+    console.error(`::error file=${line.split(":")[0]}::${line}`);
+  }
   if (found.length > 0) {
     console.error(
       "These migrations are not rollback-safe: a rollback never undoes a migration, and production deploys on every merge.\n" +
         "Ship the expand step now (add the new column or table, keep the old one working) and the contract step in a later release.\n" +
         "If no live code uses what this migration removes, add a `-- contract: <what, and the release that stopped using it>` line.",
     );
-    process.exit(1);
   }
+  if (counted.length + found.length > 0) process.exit(1);
   console.log(
-    `Checked ${files.length} new migration${files.length === 1 ? "" : "s"}: expand-only or marked contract.`,
+    `Checked ${files.length} new migration${files.length === 1 ? "" : "s"}: expand-only or marked contract, no schema_version row.`,
   );
 }
 
