@@ -140,6 +140,7 @@ export async function readSlugRedirects(env: WorkerEnv, adapter: StoreAdapter, m
   if (outcome.stopped !== null && outcome.stopped !== "budget" && outcome.stopped !== "cooldown") {
     const at = now();
     await db
+      // eslint-disable-next-line local/upsert-guard -- each stop restarts the cooldown from now
       .prepare("INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until")
       .bind(cooldownLease(store), at + COOLDOWN_MS)
       .run();

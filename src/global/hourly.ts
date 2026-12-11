@@ -182,6 +182,7 @@ async function refreshTwitch(env: HourlyEnv, deps: HourlyDeps, hour: number, cou
       env.DB.prepare(`
         DELETE FROM global_twitch WHERE twitch_game_id NOT IN (SELECT value->>'twitch_game_id' FROM json_each(?1)) AND NOT ${newer}
       `).bind(rows, now),
+      // eslint-disable-next-line local/upsert-guard -- viewer counts change on every read; the NOT ${newer} filter keeps a later read from being replaced
       env.DB.prepare(`
         INSERT INTO global_twitch (twitch_game_id, igdb_id, rank, viewers, channels, updated_at)
         SELECT value->>'twitch_game_id', value->>'igdb_id', value->>'rank', value->>'viewers', value->>'channels', ?2

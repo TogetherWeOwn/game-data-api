@@ -70,6 +70,7 @@ export function written(results: D1Result[]): number {
 
 export async function addCounters(db: D1Database, day: string, counters: Counters): Promise<void> {
   const values = COUNTER_COLUMNS.map((column) => (column === "rows_written" ? 1 : 0) + (counters[column] ?? 0));
+  // eslint-disable-next-line local/upsert-guard -- each column adds excluded.<column>; the rule cannot read the counter through ${}
   await db.prepare(`
     INSERT INTO global_day (day, ${COUNTER_COLUMNS.join(", ")}) VALUES (?, ${COUNTER_COLUMNS.map(() => "?").join(", ")})
     ON CONFLICT (day) DO UPDATE SET ${COUNTER_COLUMNS.map((column) => `${column} = ${column} + excluded.${column}`).join(", ")}
