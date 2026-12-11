@@ -7,7 +7,6 @@ export const SLOT_MS = 5 * 60_000;
 export const DAY_MS = 86_400_000;
 const RELEASE_HASH_BATCH = 500;
 
-/** Finish upgrading releases saved before publisher matching was available. */
 export async function backfillSteamReleaseHashes(db: D1Database): Promise<boolean> {
   const primary = db.withSession("first-primary");
   const { results } = await primary.prepare(`SELECT appid, event_id, title_key FROM steam_news_items

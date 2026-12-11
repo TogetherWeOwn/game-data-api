@@ -35,8 +35,6 @@ const RECENT_JOINS = `
   CROSS JOIN game_external_ids ids ON ids.provider = p.store AND ids.external_id = p.product_id
   CROSS JOIN games g ON g.id = ids.game_id AND g.merged_into IS NULL`;
 
-// Limit the indexed scan before sorting. On a large sale switch to the product
-// keyset so each subsequent page can seek past the products it already visited.
 const RECENT_DROPS = `
   WITH recent AS MATERIALIZED (
     SELECT ${RECENT_COLUMNS}
@@ -56,8 +54,8 @@ const RECENT_DROPS = `
   )
   SELECT * FROM recent ORDER BY product_id, region`;
 
-// Page the candidates before joining. OFFSET 0 prevents SQLite from flattening
-// the subquery and seeking twice to get the previous price for an accepted row.
+// OFFSET 0 prevents SQLite from flattening the subquery and seeking twice to get the previous
+// price for an accepted row.
 const DROP_PAGE = `
   SELECT g.id AS game_id, p.product_id, p.region, p.currency, p.previous_minor, p.final_minor, p.changed_at
   FROM (
@@ -101,7 +99,6 @@ async function* priceDropRows(db: D1Database, now: number, usage: { d1_rows_read
   }
 }
 
-/** Export our own observed price drops. Steam storefront is the launch scope. */
 export async function* priceRows(db: D1Database, now: number, usage: { d1_rows_read: number }) {
   const store = "steam";
   const name = storeName(store);

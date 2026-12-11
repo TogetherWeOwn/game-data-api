@@ -9,13 +9,8 @@ export const SLOT_MS = HOUR_MS / 2;
 /** Valve allows 100,000 Web API calls a day per key; the rest is headroom for charts and retries. */
 export const DAILY_CALL_CAP = 90_000;
 export const TIER_SIZE = 1_000;
-/**
- * An app is ranked only while its 24 h peak is this fresh. A daily-tier app is sampled about every
- * 24 h; an app whose reads keep failing drops out instead of holding an old peak.
- */
 export const RANK_FRESH_MS = 26 * HOUR_MS;
 export const TIER_INTERVAL_MS: Readonly<Record<number, number>> = { 1: SLOT_MS, 2: HOUR_MS, 3: DAY_MS };
-/** Leftover budget per slot spent sweeping the catalog for Steam apps with players. */
 export const MAX_DISCOVERY_PER_SLOT = 1_500;
 /**
  * Apps per queue message. With 40 messages per consumer batch, an all-sample invocation uses
@@ -23,7 +18,6 @@ export const MAX_DISCOVERY_PER_SLOT = 1_500;
  * D1 batch as one request. The paid Worker allows 10,000 subrequests and 1,000 D1 requests.
  */
 export const SAMPLE_CHUNK = 120;
-/** A sample message older than this (from its slot) is dropped unread. */
 export const SAMPLE_EXPIRY_MS = 2 * HOUR_MS;
 const CONCURRENCY = 6;
 const RING_MS = DAY_MS;
@@ -49,15 +43,12 @@ export interface SlotMessage {
 export interface SampleMessage {
   kind: typeof GLOBAL_SAMPLE;
   slot: number;
-  /** Index within the slot; a chunk is claimed once, so redelivery never calls Steam again. */
   chunk: number;
   appids: number[];
-  /** Catalog sweep: only apps that show players are added. */
   discover: boolean;
 }
 
 export interface Counters {
-  /** Set when a delivery arrived after its hour and was dropped; never stored. */
   expired?: number;
   planned?: number;
   steam_calls?: number;
@@ -79,7 +70,6 @@ export function written(results: D1Result[]): number {
   return results.reduce((sum, result) => sum + (result.meta.rows_written ?? 0), 0);
 }
 
-/** Adds to the day's counters. The counter row's own write is counted in rows_written. */
 export async function addCounters(db: D1Database, day: string, counters: Counters): Promise<void> {
   const values = COUNTER_COLUMNS.map((column) => (column === "rows_written" ? 1 : 0) + (counters[column] ?? 0));
   await db.prepare(`
@@ -88,7 +78,6 @@ export async function addCounters(db: D1Database, day: string, counters: Counter
   `).bind(day, ...values).run();
 }
 
-/** Queues this hour's two half-hour slots. The second waits in the queue, so one cron suffices. */
 export function slotMessages(now: number): { body: SlotMessage; delaySeconds?: number }[] {
   const slot = Math.floor(now / SLOT_MS) * SLOT_MS;
   const next = slot + SLOT_MS;
@@ -98,10 +87,6 @@ export function slotMessages(now: number): { body: SlotMessage; delaySeconds?: n
   ];
 }
 
-/**
- * Atomically reserves Steam calls against the UTC day's cap before any request is sent, so retries,
- * redelivery and chunks that run after midnight can never take a day past the cap.
- */
 export async function reserveCalls(db: D1Database, day: string, calls: number, cap = DAILY_CALL_CAP): Promise<boolean> {
   const result = await reservation(db, day, calls, cap, "", []).run();
   return result.meta.changes > 0;
@@ -115,11 +100,6 @@ function reservation(db: D1Database, day: string, calls: number, cap: number, co
   `).bind(day, calls, cap, ...values);
 }
 
-/**
- * Claims a chunk and reserves its calls in one transaction. The reservation applies only for the
- * delivery whose token won the claim, so a failed attempt leaves nothing behind and a redelivery
- * after a successful claim reserves nothing.
- */
 async function claimAndReserve(db: D1Database, body: SampleMessage, day: string): Promise<"claimed" | "duplicate" | "budget"> {
   const token = crypto.randomUUID();
   const [claim, reserved] = await db.batch([
@@ -140,14 +120,8 @@ export interface SlotOutcome {
   messages?: number;
 }
 
-/** No slot spends more than twice an even share of the day, even when budget is left late in the day. */
 export const MAX_SLOT_BUDGET = 2 * Math.ceil(DAILY_CALL_CAP / (DAY_MS / SLOT_MS));
 
-/**
- * Plans one half-hour slot: the due tracked apps first (tier order), then catalog discovery, all
- * inside an even share of what is left of the day's call cap. Chunks are sent in one queue call
- * before the plan is recorded; a failed send frees the slot so the retry plans it again.
- */
 export async function planSlot(env: GlobalEnv, body: SlotMessage, now: number): Promise<SlotOutcome> {
   const { slot } = body;
   if (!Number.isSafeInteger(slot) || slot % SLOT_MS !== 0) throw new Error("invalid_slot");
@@ -158,7 +132,6 @@ export async function planSlot(env: GlobalEnv, body: SlotMessage, now: number): 
   try {
     return await plan(env, slot, now, () => { sent = true; });
   } catch (error) {
-    // Nothing was queued: free the slot so the retry plans it again.
     if (!sent) await env.DB.prepare("UPDATE job_lease SET leased_until = 0 WHERE name = ?").bind(lease).run();
     throw error;
   }
@@ -216,10 +189,6 @@ async function plan(env: GlobalEnv, slot: number, now: number, markSent: () => v
 
 type Observed = PlayerRead & { at: number };
 
-/**
- * Reads players for each app with bounded concurrency. A block stops further calls, and so does
- * the end of the UTC day the calls were reserved on. Each read records when it was observed.
- */
 async function readAll(appids: number[], fetcher: Fetch, now: () => number, dayEnd: number, key?: string): Promise<Map<number, Observed>> {
   const reads = new Map<number, Observed>();
   let next = 0;
@@ -256,7 +225,6 @@ export interface SampleState {
   day_peak: number;
 }
 
-/** Folds one sample into an app's 24 h ring, 24 h peak and running UTC-day peak. */
 export function foldSample(previous: SampleState | null, players: number, at: number): SampleState & { flush: { day: string; peak: number } | null } {
   const minute = Math.floor(at / 60_000);
   const since = Math.floor((at - RING_MS) / 60_000);
@@ -294,7 +262,6 @@ function validMessage(body: SampleMessage): boolean {
     Array.isArray(appids) && appids.length <= SAMPLE_CHUNK && appids.every((id) => Number.isSafeInteger(id) && id > 0);
 }
 
-/** The next due time from the tier the app has when the write lands, so a promotion is never undone. */
 const DUE_BY_TIER = `CASE global_app.tier WHEN 1 THEN ${TIER_INTERVAL_MS[1]} WHEN 2 THEN ${TIER_INTERVAL_MS[2]} ELSE ${TIER_INTERVAL_MS[3]} END`;
 
 export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: GlobalDeps): Promise<SampleOutcome> {
@@ -302,7 +269,6 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
   const db = env.DB;
   const outcome: SampleOutcome = { calls: 0, sampled: 0, noStats: 0, failures: 0, discovered: 0, blocked: false };
   const start = deps.now();
-  // Samples this old are worth nothing; dropping them also bounds how long claims must be kept.
   if (start - body.slot > SAMPLE_EXPIRY_MS) return { ...outcome, skipped: "expired" };
   const callDay = utcDay(start);
   const claim = await claimAndReserve(db, body, callDay);
@@ -329,7 +295,6 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
   const added: Update[] = [];
   const failed: { appid: number; at: number }[] = [];
   const flushed: { appid: number; day: string; peak: number }[] = [];
-  // peak_24h is set only when it changes, so the rank index is not rewritten on every sample.
   const updated: Update[] = [];
   const peaked: Update[] = [];
 
@@ -342,7 +307,6 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
     if (read.kind === "failed") outcome.failures++;
     const row = tracked.get(appid);
     if (!row) {
-      // Discovery, or an app dropped since planning: add it only when it shows players.
       if (read.kind === "players" && read.players > 0) {
         const { recent, peak_24h, day: sampleDay, day_peak } = foldSample(null, read.players, read.at);
         added.push({ appid, players: read.players, recent, peak_24h, day: sampleDay, day_peak, at: read.at });
@@ -355,9 +319,7 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
       failed.push({ appid, at: read.at });
       continue;
     }
-    // An app Steam keeps no stats for reads as zero players and stays on the daily tier.
     const players = read.kind === "players" ? read.players : 0;
-    // An observation older than the stored sample (a delayed chunk) is dropped.
     if (read.at <= row.sampled_at) continue;
     const { flush, ...state } = foldSample(row, players, read.at);
     if (flush) flushed.push({ appid, ...flush });
@@ -365,11 +327,6 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
     if (read.kind === "players") outcome.sampled++;
   }
 
-  // One bulk statement per kind keeps a chunk to a handful of D1 queries. A fold writes only if the
-  // row still holds the sample it was folded from (compare-and-swap on sampled_at), so a chunk never
-  // overwrites another chunk's sample, ring or peaks with state computed from an older row; reads
-  // older than the stored sample were dropped above. The next due time counts from the observation's slot and
-  // the tier the app has when the write lands, so neither a delayed chunk nor a promotion is undone.
   const statements: D1PreparedStatement[] = [];
   const update = (list: Update[], peak: boolean) => db.prepare(`
     UPDATE global_app SET players = v.value->>'players', sampled_at = v.value->>'at',
@@ -388,8 +345,6 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
   if (updated.length > 0) statements.push(update(updated, false));
   if (peaked.length > 0) statements.push(update(peaked, true));
   if (failed.length > 0) {
-    // Failed reads retry after 1 h, 2 h, ... and never later than the tier's own interval. A failure
-    // never pulls due_at back or touches a row sampled after it.
     statements.push(db.prepare(`
       UPDATE global_app SET failures = failures + 1, due_at = max(due_at,
         (v.value->>'at') / ${SLOT_MS} * ${SLOT_MS} + min(${DUE_BY_TIER}, ${HOUR_MS} * (failures + 1)))
@@ -411,7 +366,6 @@ export async function sampleChunk(env: GlobalEnv, body: SampleMessage, deps: Glo
     no_stats: outcome.noStats,
     failures: outcome.failures,
     discovered: outcome.discovered,
-    // The chunk claim.
     rows_written: written(results) + 1,
   });
   if (outcome.blocked) console.warn({ event: "global_steam_blocked", slot: body.slot, calls: outcome.calls });

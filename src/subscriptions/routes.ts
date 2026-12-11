@@ -21,8 +21,6 @@ interface MembershipRow {
   verified_at: number;
 }
 
-// Only EA Play elides verification-only writes, and its collector publishes complete snapshots.
-// Keep this projection active with the pilot off so the last accepted snapshot still reads correctly.
 const verifiedAt = `CASE WHEN verified.service = 'ea-play' THEN coalesce((
   SELECT last_verified FROM subscription_refreshes
   WHERE service = 'ea-play' AND region = ?2 AND complete = 1
@@ -56,7 +54,7 @@ function readCursor(raw: string, service: Service, platform: string): [string, s
   if (raw.length <= 384 && /^[\w-]+$/.test(raw)) {
     try {
       value = JSON.parse(atob(raw.replace(/-/g, "+").replace(/_/g, "/")));
-    } catch { /* malformed cursor */ }
+    } catch {}
   }
   if (!Array.isArray(value) || value.length !== 5 || value[0] !== service || value[1] !== platform ||
     !PLATFORMS.includes(value[2]) || (platform && value[2] !== platform) || !PLANS.includes(value[3]) ||

@@ -58,7 +58,6 @@ function bbcode(value: string): string {
 
 const reprintNotice = /\b(?:(?:reprinted|republished) (?:with permission|from|by)|originally (?:published|posted|appeared) (?:on|at|in)|syndicated (?:from|by)|courtesy of (?:ign|pc gamer|rock paper shotgun))\b/i;
 
-/** Read machine-readable directives before returning any text for body-derived work. */
 export async function inspectBody(raw: string, rights: Rights, canonicalUrl?: string): Promise<{ text: string; rights: Rights; reprint?: true }> {
   if (rights !== "clear") return { text: "", rights };
   if (raw.length > 100_000) return { text: "", rights: "unresolved" };
@@ -90,8 +89,7 @@ export async function inspectBody(raw: string, rights: Rights, canonicalUrl?: st
       element() { text += " "; },
     })
     .onDocument({ text(chunk) { text += chunk.text; } });
-  // Text handlers retain HTML entities. Decode the displayed words for
-  // extraction and overlap analysis, never for the retained source digest.
+  // Text handlers retain HTML entities.
   await rewriter.transform(new Response(bbcode(raw), { headers: { "content-type": "text/html;charset=utf-8" } })).arrayBuffer();
   text = decodeHTML(text);
   rights = combineRights(rights, textRights(text));
@@ -136,7 +134,6 @@ export function checkedRewrite(candidates: readonly string[], body: string): str
   return candidates.find(candidate => Array.from(candidate).length <= 300 && !overlaps(candidate, body)) ?? null;
 }
 
-/** Reserved and unresolved content never reaches the digest or rewrite functions. */
 export async function normalizeItem(
   item: FeedItem, sourceRights: Rights, tags: readonly string[], digest = sha256Hex, classify?: Classify,
   previous?: { body_hash: string | null; model_kind: NewsKind | null },

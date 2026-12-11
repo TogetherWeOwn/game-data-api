@@ -77,7 +77,6 @@ interface Calculation {
   aggregates: Aggregate[];
 }
 
-/** Retries a throttled request twice within the deadline, honouring a short Retry-After. */
 async function withRetry(request: () => Promise<Response>, deadline: number) {
   let response = await request();
   for (let retry = 0; response.status === 429 && retry < 2; retry += 1) {
@@ -94,9 +93,8 @@ const routeKey = (method: string, path: string) => `${method} ${path}`;
 const braces = (pattern: string) => pattern.replace(/:(\w+)/g, "{$1}");
 
 /**
- * Response-time p95 per keyed route from the metering dataset. Workers wall time includes work
- * deferred with waitUntil, and every keyed request defers the 10 s lease return, so it cannot
- * report response time for those routes. Keys are `METHOD /path/{param}`.
+ * Workers wall time includes work deferred with waitUntil, and every keyed request defers the 10 s
+ * lease return, so it cannot report response time for those routes.
  */
 async function readRouteLatencies(config: { account: string; token: string; dataset: string }, timeframe: { from: number; to: number },
   deadline: number, fetcher: typeof fetch) {
@@ -163,16 +161,14 @@ async function query(config: { account: string; token: string }, timeframe: { fr
   });
 }
 
-/** Reuse the hourly cron and one R2 object. Public requests only read the resulting aggregates. */
 export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: number, routes: Route[], fetcher = fetch) {
   const match = /^game_data_api_(staging|production)_metering$/.exec(env.METERING_DATASET);
   if (!match || !statusEnabled(env) || !env.CF_ACCOUNT_ID || !env.CF_STATUS_LOGS_TOKEN) return;
-  // Without the analytics token, keyed routes report no latency rather than the wall time of their deferred work.
   const config = {
     account: env.CF_ACCOUNT_ID, token: env.CF_STATUS_LOGS_TOKEN,
     analytics: env.CF_ANALYTICS_TOKEN ? { account: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN, dataset: env.METERING_DATASET } : undefined,
   };
-  const end = scheduledTime - 5 * 60_000; // Let the most recent logs arrive.
+  const end = scheduledTime - 5 * 60_000;
   const previous = await env.DATA.head(KEY);
   if (Number(previous?.customMetadata?.end ?? 0) >= end) return;
   const start = end - 24 * HOUR;
@@ -191,7 +187,6 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
   ];
   const operations = statusOperations(env);
   const successes: { count: number; latency?: Aggregate }[] = [];
-  // Keyed routes defer the lease return, so their latency comes from the metering dataset.
   const keyedRoutes = new Set(routes.flatMap((route) => route.auth === "key" ? [routeKey(route.method, braces(route.pattern))] : []));
   const metered = (operation: { method: string; path: string }) => keyedRoutes.has(routeKey(operation.method, operation.path));
   let routeLatencies = new Map<string, number>();
@@ -207,7 +202,6 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
       const [[ok], latency] = await read([...filters, ...successful], latencyFromLogs);
       successes[index] = { count: ok.value, latency: latency?.[0] };
     });
-    // Keep variable paths, exclusions and paths with set delimiters on individual queries.
     if (operation.path.includes("{") || operation.path.includes(",") || filters.length > 2) {
       queries.push(async () => {
         const [[errors]] = await read([...filters, ...unsuccessful], false);
@@ -220,7 +214,6 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
     }
   }
   for (const [method, group] of fixedRoutes) {
-    // Each possible group has one literal path. Missing groups counted zero requests.
     const indexes = new Map(group.map(({ path, index }) => [path, index]));
     const paths = group.map(({ path }) => path).join(",");
     queries.push(async () => {
@@ -243,7 +236,6 @@ export async function refreshEndpointStatus(env: WorkerEnv, scheduledTime: numbe
   }
   let next = 0;
   let failed = false;
-  // Refill each slot independently. A query keeps its slot through Retry-After.
   await Promise.all(Array.from({ length: MAX_ACTIVE_QUERIES }, async () => {
     try {
       while (!failed && next < queries.length) {

@@ -11,11 +11,6 @@ export const DEALS_LIMIT_MAX = 100;
 const SORTS = ["discount", "price", "recent"] as const;
 type Sort = (typeof SORTS)[number];
 
-/**
- * Per sort: its key column, direction and partial index (migration 0017). Every index entry is a
- * D1 row written on each discounted price change, so only the discount sort (the deal pages' own)
- * has a store-led index; `store=` with the other sorts is a post-filter on the bounded candidates.
- */
 const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeIndex: string | null }> = {
   discount: { column: "discount_percent", desc: true, index: "price_current_deals_discount", storeIndex: "price_current_deals_store_discount" },
   price: { column: "final_minor", desc: false, index: "price_current_deals_price", storeIndex: null },
@@ -24,18 +19,12 @@ const ORDER: Record<Sort, { column: string; desc: boolean; index: string; storeI
 
 type Cursor = [sort: Sort, value: number, store: string, productId: string, region: string];
 
-/**
- * Longest `cursor` accepted: a cursor field of CURSOR_FIELD_MAX UTF-16 units is at most 3 KB of
- * UTF-8, so every cursor the route emits (store, product id, region) encodes well under this.
- */
 export const CURSOR_MAX_LENGTH = 8_192;
-/** Longest product id a deal can carry: candidates past it are never read, so never a cursor. */
 const CURSOR_FIELD_MAX = 1_024;
 
 const base64url = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-/** UTF-8 before base64, so product ids outside Latin-1 (Gamesporium handles) encode. */
 function encodeCursor(cursor: Cursor): string {
   return base64url(new TextEncoder().encode(JSON.stringify(cursor)));
 }
@@ -81,19 +70,8 @@ interface DealRow {
   sort_value: number;
 }
 
-/**
- * Candidates one page examines: a selective filter the index cannot seek (region, max_price, …)
- * is applied to at most this many rows, and `next` moves past them when too few matched.
- */
 export const scanLimit = (limit: number) => Math.min(Math.max(limit * 5, 50), 500);
 
-/**
- * GET /v1/deals — current discounts on resellable offers, keyset paged. Candidates come from a
- * sort's partial index (at most scanLimit(limit) of them), the filters the index cannot seek are
- * applied to those, and the matches go through the same read as GET /v1/prices (freshness, lows,
- * provenance): an offer whose price is stale or has changed since is dropped. So a page can hold
- * fewer than `limit` items, even none; follow `next` until it is null.
- */
 export async function listDeals(env: { DB: D1Reader }, url: URL, now: number) {
   const store = url.searchParams.get("store");
   if (store !== null && adapterFor(store) === null) throw new HttpError(400, "invalid_store", "store must be a price store id");
@@ -124,7 +102,6 @@ export async function listDeals(env: { DB: D1Reader }, url: URL, now: number) {
       (store === null || row.store === store) && (region === null || row.region === region)
       && (currency === null || row.currency === currency)
       && row.discount_percent >= minDiscount && (maxPrice === null || row.final_minor <= maxPrice)
-      // A sale past its recorded end is not a current deal.
       && (row.sale_ends_at === null || row.sale_ends_at > now))
     .slice(0, limit);
 
@@ -134,14 +111,11 @@ export async function listDeals(env: { DB: D1Reader }, url: URL, now: number) {
   ]);
   const items = chosen.flatMap((row) => {
     const price = offersFor(offers, row.store, row.product_id).find((candidate) => candidate.region === row.region);
-    // Changed since the page was chosen (another currency, price or order): left out.
     if (price === undefined || price.changedAt !== new Date(row.changed_at).toISOString()) return [];
-    // Stale (unconfirmed too long) or no longer discounted at the re-read: not a current deal.
     if (price.status !== "priced" || price.price === null || (price.price.discountPercent ?? 0) <= 0) return [];
     const game = games.get(`${row.store}\u0000${row.product_id}`);
     return [{ gameId: game?.game_id ?? null, igdb_url: igdbGameUrl(game?.igdb_game_url), ...offerView(row.store, row.product_id, price) }];
   });
-  // Past the last match on a full page, else past every candidate examined.
   const last = chosen.length === limit ? chosen.at(-1) : candidates.length === scan ? candidates.at(-1) : undefined;
   const saleEnds = chosen.flatMap((row) => (row.sale_ends_at === null ? [] : [row.sale_ends_at]));
   return {
@@ -150,7 +124,6 @@ export async function listDeals(env: { DB: D1Reader }, url: URL, now: number) {
       items,
       next: last === undefined ? null : encodeCursor([sort, last.sort_value, last.store, last.product_id, last.region]),
     },
-    /** Re-read past-due candidates so they can return as soon as a live check confirms them. */
     expiresAt: Math.min(earliestPriceExpiry([...offers.values()].flat()), ...saleEnds),
   };
 }
@@ -162,12 +135,6 @@ interface DealGame {
   igdb_game_url: string | null;
 }
 
-/**
- * The catalog game of each chosen store product, keyed `store\0productId`: its mapping, then the
- * game its merge chain ends at (as GET /v1/games/{id}/prices resolves it). Unmapped: absent. One
- * statement (one D1 round trip): each distinct mapped game's merge chain is walked once, as in
- * terminals().
- */
 async function catalogGames(db: D1Reader, rows: readonly DealRow[]): Promise<Map<string, DealGame>> {
   if (rows.length === 0) return new Map();
   const { results } = await db.prepare(
@@ -199,23 +166,14 @@ export interface DealsFilter {
   scan: number;
 }
 
-/**
- * The candidate query: only what the sort's index can seek (store with a store-led index, the
- * currency for the price sort, min_discount for the discount sort), so its LIMIT bounds the rows
- * read. Each branch is one seek on a partial index: without a cursor, from the start; with one,
- * the rest of the cursor's tie group (equal sort value, later store/product/region) and then the
- * values after it. A filtered store is an equality, so it leaves the tie key and the ORDER BY
- * (SQLite would sort again otherwise). Literal partial-index terms let SQLite use the indexes.
- */
+/** Literal partial-index terms let SQLite use the indexes. */
 export function dealsQuery(filter: DealsFilter): { sql: string; binds: (string | number)[] } {
   const { column, desc, index: allStores, storeIndex } = ORDER[filter.sort];
-  // The store is an index seek only on a store-led index; otherwise the caller filters candidates.
   const seekStore = filter.store !== null && storeIndex !== null ? filter.store : null;
   const index = seekStore === null ? allStores : storeIndex!;
   const binds: (string | number)[] = [];
   const where = [
     "c.status = 'priced'", "c.api_sellable = 1", "c.discount_percent > 0",
-    // Some stores' ids are unbounded slugs; one longer than a cursor field could strand paging.
     `length(c.product_id) <= ${CURSOR_FIELD_MAX}`,
   ];
   const param = (value: string | number) => {

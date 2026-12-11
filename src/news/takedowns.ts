@@ -35,7 +35,7 @@ const completionTarget = `SELECT coalesce(c.event_id, a.event_id, t.event_id, ?2
 function parseTarget(value: unknown, appid: unknown) {
   let url: URL | undefined;
   if (typeof value === "string" && value.length <= 1_000) {
-    try { url = new URL(value); } catch { /* reported below */ }
+    try { url = new URL(value); } catch {}
   }
   if (!url || url.username || url.password) {
     throw new HttpError(400, "invalid_news_url", "Use an official Steam announcement URL");
@@ -125,8 +125,6 @@ async function complete(db: D1Database, id: string, body: Record<string, unknown
     WHERE item.appid = ?3 AND item.title_hash IS NULL`
   ).bind(id, supplied, prior.appid).first<{ event_id: string; title_key: string }>() : null;
   await db.batch([
-    // Older catalog rows gain the same removal fingerprint at completion.
-    // Use the observed title as a compare-and-set guard.
     ...(legacy ? [db.prepare(`UPDATE steam_news_items SET title_hash = ?4
       WHERE appid = ?1 AND event_id = ?2 AND title_key = ?3 AND title_hash IS NULL`)
       .bind(prior.appid, legacy.event_id, legacy.title_key, await releaseTitleHash(legacy.title_key))] : []),

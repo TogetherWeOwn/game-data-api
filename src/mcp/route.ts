@@ -6,7 +6,6 @@ import { PLANS } from "../plans";
 import type { BaseContext, Route, RouteContext } from "../routes";
 import { gameTools, toolsByName } from "./tools";
 
-/** Name and version the registry manifest in docs/mcp-registry/server.json must match. */
 export const MCP_SERVER_INFO = { name: "game-data-api", version: "1.0.0" } as const;
 
 function validateOrigin({ request, url }: BaseContext) {
@@ -29,7 +28,6 @@ async function post(c: RouteContext): Promise<Response> {
   } catch {
     return json({ jsonrpc: "2.0", error: { code: ErrorCode.ParseError, message: "Invalid JSON" } }, 400);
   }
-  // One message per admitted POST, so older JSON-RPC batches cannot spend one unit for several tools.
   if (Array.isArray(message)) {
     return json({ jsonrpc: "2.0", error: { code: ErrorCode.InvalidRequest, message: "Send one MCP message per POST" } }, 400);
   }

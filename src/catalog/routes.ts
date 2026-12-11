@@ -31,7 +31,6 @@ function gameMapping(game: CatalogGame, internal: boolean, igdbGamePage: string 
   for (const { provider, external_id } of game.mappings) {
     (externalIds[provider] ??= []).push(external_id);
   }
-  // An IGDB ID is a cross-reference on public plans, so it needs a store ID to map to.
   if (!internal && game.mappings.every(({ provider }) => provider === "igdb")) delete externalIds.igdb;
   return { id: game.id, slug: game.slug, external_ids: externalIds, igdb_url: igdbGameUrl(igdbGamePage) };
 }
@@ -87,7 +86,6 @@ async function lookup(c: RouteContext, selector: Selector): Promise<Response> {
     if (!game) throw new HttpError(404, "game_not_found", "Game not found");
     if ("slug" in selector && selector.slug !== game.slug) {
       const suffix = display ? "?view=display" : "";
-      // Store associations can change when IGDB corrects a mapping.
       return new Response(null, {
         status: 307,
         headers: { Location: `/v1/games/slug/${game.slug}${suffix}`, "Cache-Control": "no-store" },

@@ -14,7 +14,6 @@ type Store = (typeof STORES)[number];
 type Market = (typeof MARKETS)[number];
 type Platform = (typeof PLATFORMS)[number];
 
-// Price refreshes confirm purchase for the product. Platform evidence is reviewed separately.
 const PLATFORM_EVIDENCE_MAX_AGE_MS = 30 * DAY_MS;
 
 interface Evidence {
@@ -125,12 +124,10 @@ function scopedValue<T extends string>(url: URL, name: string, values: readonly 
 
 function status(row: Evidence, observed: ReturnType<typeof priceObservation>, now: number) {
   if (row.observation === "delisted") {
-    // A newer confirmed price contradicts removal without identifying a re-listed platform.
     return observed?.status === "available" && Date.parse(observed.last_observed_at) > row.checked_at
       ? "unknown" : "delisted";
   }
   if (row.observation === "upcoming") {
-    // A date-only observation has no instant. Announcements never control storefront state.
     const release = row.announcement_gid === null && row.release_time !== null
       ? Date.parse(row.release_time) : Infinity;
     return now < release && now - row.checked_at <= STALE_AFTER_MS ? "upcoming" : "unknown";

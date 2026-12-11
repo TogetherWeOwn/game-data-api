@@ -143,7 +143,6 @@ export async function handleNewsQueue(batch: MessageBatch<unknown>, env: WorkerE
         const outcome = await pollSteam(env, app, job.slot, { fetch: steamNewsFetch, now: Date.now, jitter: Math.random, classify });
         outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
         if (outcome === "paused") break;
-        // A single consumer keeps public-store hits serialized and paced.
         if (outcome !== "skipped" && outcome !== "unmapped") await new Promise(resolve => setTimeout(resolve, 200));
       } catch {
         failed = true;

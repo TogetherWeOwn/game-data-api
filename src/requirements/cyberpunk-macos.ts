@@ -7,12 +7,9 @@ export const cyberpunkMacSource = {
   enabled: true,
 } satisfies PublisherSource;
 
-// Reviewed macOS profiles from docs/evidence/system-requirements/cyberpunk-2077-macos.json.
-// The Ultimate Edition bundle is the purchase coordinate. Steam app 1091500 is its base-game cross-reference.
 const product: ProductScope = { store: "steam", namespace: "bundle", id: "32470" };
 const os = [{ family: "macOS", version: "15.5", or_later: true }] as const;
 
-// The publisher sets the threshold per storefront.
 const storage: readonly Storage[] = [
   { amount: 159, unit: "GB", medium: "SSD", storefronts: ["Apple App Store"], includes_all_voiceovers: true, extra_install_space: true },
   { amount: 92, unit: "GB", medium: "SSD", storefronts: ["Epic Games Store", "GOG", "Steam"], extra_install_space: true },

@@ -5,20 +5,17 @@ import { RANK_FRESH_MS } from "./sampler";
 import type { Chart } from "./steam";
 
 export interface Trend {
-  /** Our score from -100 (collapsing) to 100 (surging): 24 h peak against the prior 7-day average. */
   score: number;
   label: "rising" | "steady" | "falling";
   change_7d_pct: number;
 }
 
-/** Days of history needed before a trend is published. */
 export const MIN_TREND_DAYS = 3;
 const TREND_THRESHOLD_PCT = 10;
 
 export function trendOf(peak24h: number, priorDayPeaks: number[]): Trend | null {
   if (priorDayPeaks.length < MIN_TREND_DAYS) return null;
   const average = priorDayPeaks.reduce((sum, peak) => sum + peak, 0) / priorDayPeaks.length;
-  // +1 keeps tiny games from swinging between extremes on a single player.
   const ratio = (peak24h + 1) / (average + 1);
   const change = Math.round((ratio - 1) * 1000) / 10;
   const score = Math.round((100 * (ratio * ratio - 1)) / (ratio * ratio + 1));
@@ -57,14 +54,12 @@ export interface AppDetail {
   trend: Trend | null;
   steam_trend?: SteamTrend;
   sampled_at: string;
-  /** Raw Steam numbers: display only, never sold. */
   players: { now: number; peak_24h: number; peak_7d: number; peak_30d: number };
 }
 
 const APP_COLUMNS = "appid, players, peak_24h, day, day_peak, sampled_at";
 const SAMPLE_COUNT = "json_array_length(recent) AS sample_count_24h";
 
-/** Ranked apps: a positive 24 h peak from a sample inside RANK_FRESH_MS. */
 const RANKED = "peak_24h > 0 AND sampled_at >= ?";
 
 export async function listRanked(db: D1Reader, limit: number, offset: number, now: number, coverage = false): Promise<RankedApp[]> {
@@ -75,10 +70,8 @@ export async function listRanked(db: D1Reader, limit: number, offset: number, no
   return results.map((row, index) => ({ rank: offset + index + 1, row }));
 }
 
-/** The best-ranked of the given apps, with its live rank. */
 export async function rankOfApps(db: D1Reader, appids: number[], now: number, coverage = false): Promise<RankedApp | null> {
   const fresh = now - RANK_FRESH_MS;
-  // Find the best app by primary key, then walk only the rank-index ranges ahead of it.
   const best = await db.prepare(`
     WITH best AS (
       SELECT ${APP_COLUMNS}${coverage ? `, ${SAMPLE_COUNT}` : ""} FROM global_app
@@ -120,7 +113,6 @@ type SampledApp = TrendApp & { sample_count_24h: number };
 
 function peaksFor(row: TrendApp, days: Map<number, Map<string, number>>, today: string) {
   const byDay = new Map(days.get(row.appid));
-  // The app row holds the latest sampled day until the first sample of its next day.
   if (row.day) byDay.set(row.day, Math.max(byDay.get(row.day) ?? 0, row.day_peak));
   return (from: number, to: number) => {
     const start = shiftDay(today, from);
@@ -138,7 +130,6 @@ function steamTrend(row: SampledApp, trend: Trend | null, days: number): SteamTr
   };
 }
 
-/** Enrich one page of blended entries with the latest eligible samples for their named Steam apps. */
 export async function steamTrends(db: D1Reader, appids: (number | null)[], now: number): Promise<Map<number, SteamTrend>> {
   const ids = [...new Set(appids.filter((id) => id !== null))];
   if (ids.length === 0) return new Map();
@@ -158,7 +149,6 @@ export async function steamTrends(db: D1Reader, appids: (number | null)[], now: 
   }));
 }
 
-/** Adds trends, rank changes and catalog mappings. Only the display view needs 30 days of peaks. */
 export async function details(db: D1Reader, ranked: RankedApp[], now: number, display: boolean): Promise<AppDetail[]> {
   if (ranked.length === 0) return [];
   const today = utcDay(now);
@@ -218,7 +208,6 @@ export interface ChartPosition {
   last_week_rank: number | null;
 }
 
-/** Each chart's latest position for the apps within the last two weeks. */
 export async function chartPositions(db: D1Reader, appids: number[], now: number): Promise<ChartPosition[]> {
   const { results } = await db.prepare(`
     SELECT chart, period, min(rank) AS rank, last_week_rank FROM global_chart AS c
@@ -253,8 +242,6 @@ export interface TwitchViewers {
   updated_at: string;
 }
 
-/** Twitch's top-categories position and live viewers for the game: display only, never sold. */
-/** Live viewers older than this are not shown: the hourly read has failed for a while. */
 export const TWITCH_FRESH_MS = 3 * HOUR_MS;
 
 export async function twitchViewers(db: D1Reader, igdbIds: number[], now: number): Promise<TwitchViewers | null> {
@@ -278,7 +265,6 @@ export async function globalStatus(db: D1Database) {
     db.prepare(`
       SELECT at, count(*) AS entries FROM global_blend WHERE at = (SELECT max(at) FROM global_blend) GROUP BY at
     `),
-    // Operational only: when Twitch was last read, never what it returned.
     db.prepare("SELECT max(updated_at) AS updated_at FROM global_twitch"),
   ]);
   return {

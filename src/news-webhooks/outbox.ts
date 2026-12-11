@@ -41,7 +41,6 @@ export async function recoverNewsWebhooks(env: WorkerEnv, now: number): Promise<
   if (work.results.length) await wakeNewsWebhooks(env);
 }
 
-/** Both statements see the same page. Its contents and cursor commit together. */
 async function fanOut(db: D1Database, now: number): Promise<boolean> {
   const publication = await db.prepare(`SELECT p.appid, p.event_id, i.game_id, i.published_at, p.webhook_first_seen_at, p.webhook_cursor
     FROM steam_news_publications p JOIN steam_news_items i USING (appid, event_id)

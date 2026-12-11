@@ -106,8 +106,7 @@ export function parseApi(input: unknown, app: number): Feed | null {
   const items: FeedItem[] = [];
   for (const raw of data.newsitems) {
     const row = object(raw);
-    // Steam also sets is_external_url for its own announcements. Only these exact
-    // metadata checks establish authority. Never read a rejected row's contents.
+    // Steam also sets is_external_url for its own announcements.
     if (!row || row.feedname !== OFFICIAL_FEED || row.appid !== app) continue;
     const { gid, title, url, date, language, tags } = row;
     if (typeof gid !== "string" || !/^[1-9]\d{0,24}$/.test(gid) || typeof title !== "string" || !validTitle(title) ||
@@ -155,7 +154,6 @@ function readRssItem(record: XmlFields, app: number): FeedItem | null {
   };
 }
 
-/** RSS is accepted only from the fixed app feed, with app-bound channel and item links. */
 export function parseRss(xml: string, app: number): Feed | null {
   const channel = emptyFields();
   let item: XmlFields | null = null;
@@ -184,8 +182,7 @@ export function parseRss(xml: string, app: number): Feed | null {
       if (language && !english(language)) item.malformed = true;
     }
     const record = depth === 3 ? channel : depth === 4 ? item : null;
-    // A publisher-specified detail is text/CDATA; embedded XML elements in these
-    // fields are ambiguous. Steam encodes its HTML inside the description.
+    // Steam encodes its HTML inside the description.
     if (active) {
       active.record.malformed = true;
     } else if (record && (elementFields.has(tag.local) && plain || /reservation|^robots$/i.test(tag.local))) {

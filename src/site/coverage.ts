@@ -140,7 +140,6 @@ console.log(JSON.stringify({ appId, event: event || null, markets: report }, nul
 `;
 }
 
-/** Which stores answer with current prices today. Falls back to a pointer when the health read is unavailable. */
 function storeLaunch(launch: ReturnType<typeof storeLaunchState> | null, statusOpen: boolean): SafeHtml {
   const statusLink = statusOpen && html` See <a href="/status">service status</a> for freshness.`;
   if (launch === null) {
@@ -157,7 +156,6 @@ export function coveragePage(origin: string, launch: ReturnType<typeof storeLaun
     title: "Check catalog and price coverage · Game Data API",
     description: "Check catalog and price coverage, compare observed sale lows, or import a Pro store ID mapping snapshot.",
     path: "/docs/coverage",
-    // A failed health read must not be cached as "unavailable".
     cache: launch === null ? "no-store" : "public",
   }, html`<h1>Check catalog and price coverage</h1>
   <p class="lead">Use a Free key to see which of your store products map to the catalog and which have current prices in your target markets.</p>

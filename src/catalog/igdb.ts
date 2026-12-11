@@ -8,16 +8,12 @@ const IGDB_API = "https://api.igdb.com/v4";
 const HELIX_API = "https://api.twitch.tv/helix";
 const GAME_PAGE_SIZE = 100;
 const EXTERNAL_PAGE_SIZE = 500;
-// One request per second per deployed environment leaves room on the shared Twitch app for TWO web.
 const REQUEST_INTERVAL_MS = 1_010;
-/** Popularity and Helix pages are small; anything larger is rejected before parsing. */
 const SMALL_RESPONSE_BYTES = 1024 * 1024;
-/** A token response is a few hundred bytes. */
 const TOKEN_RESPONSE_BYTES = 16 * 1024;
 // Nintendo's 7001 title IDs exclude DLC (7005) and bundles (7007).
 const ESHOP_TITLE_ID = /^7001\d{10}$/;
 
-// Exact US paths and IGDB identities verified in docs/evidence/eshop-slug-references.md.
 const ESHOP_US_SLUGS = new Map([
   ["/us/store/products/disney-dreamlight-valley-switch", { igdbId: "198506", id: "70010000033556" }],
   ["/store/products/disney-dreamlight-valley-switch", { igdbId: "198506", id: "70010000033556" }],
@@ -43,7 +39,6 @@ interface Token {
   expiresAt: number;
 }
 
-// This isolate-local cache holds only the token string and its expiration.
 let tokenCache: Token | undefined;
 
 const LEGACY_STORES = new Map<number, Provider>([
@@ -103,7 +98,6 @@ function sourceProvider(row: Record<string, unknown>): Provider | "appstore" | u
       return "eshop";
     }
   } catch {
-    // An unrecognized source or malformed URL does not establish a mapping.
   }
 }
 
@@ -176,7 +170,6 @@ export class IgdbClient {
     return tokenCache;
   }
 
-  // The D1 refresh lease keeps IGDB pages serial across queue invocations.
   async waitForNextRequest(): Promise<void> {
     const delay = this.nextRequestAt - Date.now();
     if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
@@ -217,12 +210,10 @@ export class IgdbClient {
     return result;
   }
 
-  /** A Twitch Helix GET with the same app token. Helix has its own rate limit, separate from IGDB's. */
   async helix(path: "games/top" | "streams", params: Record<string, string>): Promise<unknown> {
     return this.request(`${HELIX_API}/${path}?${new URLSearchParams(params)}`, undefined, SMALL_RESPONSE_BYTES);
   }
 
-  /** The top `limit` IGDB popularity primitives of one type, highest value first. */
   async popularity(type: number, limit: number): Promise<{ igdb_id: number; value: number }[]> {
     const rows = await this.query("popularity_primitives",
       `fields game_id,value,popularity_type; where popularity_type = ${type}; sort value desc; limit ${limit};`,

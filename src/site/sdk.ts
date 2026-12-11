@@ -33,8 +33,6 @@ export async function sdkDownload({ ctx, env, params, request, url }: BaseContex
     return new Response(body, { headers });
   }
   const objectKey = `sdk/${revision}/${file}`;
-  // Only the validated artifact identity reaches the cache. Request headers and query strings
-  // cannot turn a full download into a partial response or create another cache entry.
   const cacheKey = new Request(new URL(`/${objectKey}`, url.origin));
   let cache: Cache | undefined;
   try {
@@ -43,7 +41,6 @@ export async function sdkDownload({ ctx, env, params, request, url }: BaseContex
     if (hit) return download(hit.body, 0);
     cache = edge;
   } catch {
-    // Keep immutable downloads available when the Cache API is unavailable.
   }
 
   const object = await env.DATA.get(objectKey);

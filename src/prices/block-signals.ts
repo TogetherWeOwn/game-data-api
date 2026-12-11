@@ -1,9 +1,7 @@
-/** Explicit upstream refusal statuses, even when the response body is unreadable. */
 export function isBlockStatus(status: number): boolean {
   return status === 403 || status === 429 || status === 503;
 }
 
-/** Match the destination itself. A return URL in the query can contain any product or login path. */
 export function isLoginUrl(location: string | null, base?: string): boolean {
   if (!location) return false;
   try {
@@ -15,7 +13,6 @@ export function isLoginUrl(location: string | null, base?: string): boolean {
   }
 }
 
-/** Only page-level challenge markers. Store data and ordinary vendor scripts may name these services. */
 export function challengeSignal(headers: Headers, body: string): string | null {
   if (headers.get("cf-mitigated") === "challenge") return "challenge_cloudflare";
   const head = body.slice(0, 64 * 1024).trimStart();

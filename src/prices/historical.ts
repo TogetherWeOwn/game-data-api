@@ -60,8 +60,6 @@ async function requestedEvent(c: RouteContext, now: number, region: string, stor
   return id;
 }
 
-// The current state at a window boundary can start before it. Seek the last change regardless
-// of eligibility: an unavailable or non-public state ends a previously visible price.
 const boundaryJoin = (alias: string, start: string, discount: boolean) =>
   `LEFT JOIN game_price_snapshot ${alias}
      ON ${alias}.store = m.store AND ${alias}.product_id = m.product_id AND ${alias}.region = m.region
@@ -74,8 +72,6 @@ const boundaryJoin = (alias: string, start: string, discount: boolean) =>
        AND (${alias}.sale_ends_at IS NULL OR ${alias}.sale_ends_at > ${start})
        ${discount ? `AND ${alias}.final_minor < ${alias}.initial_minor` : ""}`;
 
-// The pairs and their all-time rows drive the query. Every other read is a point lookup or a
-// first-row range seek. The 90-day minimum needs at most one surviving observation and one carry-in.
 const LOWS_SQL = `SELECT m.store, m.product_id, m.currency, u.slug,
     m.final_minor AS all_minor, m.observed_at AS all_at,
     (SELECT json_object('finalMinor', q.final_minor, 'at', q.observed_at) FROM price_history_candidate q

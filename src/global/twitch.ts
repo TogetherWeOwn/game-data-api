@@ -1,14 +1,11 @@
 /**
- * Twitch live viewers per game, read with the Twitch app that IGDB already uses. Display only:
- * Twitch's Developer Services Agreement (§VI.C) bars selling Twitch data or insights derived from
- * it, so these numbers never enter the paid API or our blended score.
+ * Display only: Twitch's Developer Services Agreement (§VI.C) bars selling Twitch data or insights
+ * derived from it, so these numbers never enter the paid API or our blended score.
  */
 import type { IgdbClient } from "../catalog/igdb";
 import { CatalogSourceError, object } from "../catalog/stores";
 
-/** Twitch's top categories we keep, in Twitch's own order. */
 export const TWITCH_TOP_GAMES = 100;
-/** Pages of the most-watched live streams summed per category (100 streams a page). */
 export const TWITCH_STREAM_PAGES = 10;
 
 export interface TwitchGame {
@@ -35,14 +32,12 @@ function page(raw: unknown): { data: Record<string, unknown>[]; cursor: string |
     throw new CatalogSourceError("invalid_twitch_page");
   }
   const cursor = object(body.pagination).cursor;
-  // A missing or empty cursor ends the list; anything else that is not a plain token is malformed.
   if (cursor !== undefined && cursor !== "" && (typeof cursor !== "string" || !/^[\w=+/-]{1,512}$/.test(cursor))) {
     throw new CatalogSourceError("invalid_twitch_page");
   }
   return { data: body.data.map(object), cursor: typeof cursor === "string" && cursor !== "" ? cursor : null };
 }
 
-/** Twitch's top games with viewers and channels summed over the top live streams, each stream once. */
 export async function readTwitch(client: IgdbClient): Promise<TwitchGame[]> {
   const top = page(await client.helix("games/top", { first: String(TWITCH_TOP_GAMES) }));
   const games = new Map<string, TwitchGame>();
@@ -76,7 +71,6 @@ export async function readTwitch(client: IgdbClient): Promise<TwitchGame[]> {
       game.channels += 1;
     }
     cursor = streams.cursor;
-    // A repeated cursor means Helix is looping: the read so far is not a complete sample.
     if (cursor && seenCursors.has(cursor)) throw new CatalogSourceError("invalid_twitch_page");
     // An empty page can still carry a cursor (the list shifts while it is read): follow it.
     if (!cursor) break;

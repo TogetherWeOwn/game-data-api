@@ -75,7 +75,7 @@ const windows1909Or11: readonly OperatingSystem[] = [...windows1909, { family: "
 type WinterSaleProfile = PublisherProfile<keyof typeof winterSaleSources>;
 
 export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProfile[]>> = {
-  "1237970": [ // Titanfall 2
+  "1237970": [
     {
       source: "titanfall2", tier: "minimum",
       os: windowsLegacy,
@@ -99,7 +99,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 45, unit: "GB" },
     },
   ],
-  "1446780": [ // Monster Hunter Rise, base game
+  "1446780": [
     {
       source: "monsterHunterRise", tier: "minimum",
       os: windows10,
@@ -120,7 +120,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 36, unit: "GB" },
     },
   ],
-  "1593500": [ // God of War
+  "1593500": [
     {
       source: "godOfWar", tier: "minimum",
       os: windows1809,
@@ -144,7 +144,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 70, unit: "GB", medium: "SSD" },
     },
   ],
-  "1888930": [ // The Last of Us Part I
+  "1888930": [
     {
       source: "lastOfUsPart1", tier: "minimum",
       os: windows1909x64,
@@ -172,7 +172,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 100, unit: "GB", medium: "SSD" },
     },
   ],
-  "1895880": [ // Ratchet & Clank: Rift Apart
+  "1895880": [
     {
       source: "ratchetRiftApart", tier: "minimum",
       os: windows1909x64,
@@ -190,7 +190,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 75, unit: "GB", medium: "SSD" },
     },
   ],
-  "2215430": [ // Ghost of Tsushima Director's Cut
+  "2215430": [
     {
       source: "ghostOfTsushima", tier: "minimum",
       os: windows1909,
@@ -211,7 +211,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 75, unit: "GB", medium: "SSD" },
     },
   ],
-  "2322010": [ // God of War Ragnarök
+  "2322010": [
     {
       source: "godOfWarRagnarok", tier: "minimum",
       os: windows10,
@@ -229,7 +229,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 190, unit: "GB", medium: "SSD" },
     },
   ],
-  "2420110": [ // Horizon Forbidden West Complete Edition
+  "2420110": [
     {
       source: "horizonForbiddenWest", tier: "minimum",
       os: windows1909Or11,
@@ -253,7 +253,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 150, unit: "GB", medium: "SSD" },
     },
   ],
-  "2531310": [ // The Last of Us Part II Remastered
+  "2531310": [
     {
       source: "lastOfUsPart2", tier: "minimum",
       os: windows1909Or11,
@@ -277,7 +277,7 @@ export const winterSaleProfiles: Readonly<Record<string, readonly WinterSaleProf
       storage: { amount: 150, unit: "GB", medium: "SSD" },
     },
   ],
-  "2651280": [ // Marvel's Spider-Man 2
+  "2651280": [
     {
       source: "spiderMan2", tier: "minimum",
       os: windows1909Or11,

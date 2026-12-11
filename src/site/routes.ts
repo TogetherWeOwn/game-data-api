@@ -22,7 +22,6 @@ import { statusJson, statusPage, storeLaunchState } from "./status";
 import { STEAM_WATCHLIST, STEAM_WATCHLIST_FILENAME, STEAM_WATCHLIST_PATH } from "./steam-watchlist";
 import { WINTER_SALE_PATH, winterSalePage } from "./winter-sale";
 
-/** Signup and Checkout availability, and display prices read from Stripe (cached). */
 async function pricing(c: BaseContext): Promise<PricingOptions> {
   const config = billingConfig(c.env);
   const checkout = checkoutEnabled(config);
@@ -43,7 +42,6 @@ const statusRoute = (pattern: string, handler: (c: BaseContext) => Promise<Respo
 
 const siteOpenApi = (env: BaseContext["env"]) => openApiDocument(statusEnabled(env), newsPaidReadEnabled(env), newsWebhooksEnabled(env));
 
-/** Public marketing, pricing, docs and legal pages. No API key, no quota. */
 export const siteRoutes: Route[] = [
   get("/", async (c) => landingPage(c.url.origin, await pricing(c), listingSource(signupSource(c.url.searchParams)))),
   get("/pricing", async (c) => pricingPage(await pricing(c), billingManagementAvailable(c.env), c.url.searchParams.get("upgrade"))),

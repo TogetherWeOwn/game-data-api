@@ -25,12 +25,7 @@ interface ParameterSchema {
 }
 
 const METHODS = ["get", "post", "patch", "delete"] as const;
-/** Public routes worth documenting for customers; the rest without an API key are internal. */
 const PUBLIC_PATHS = new Set(["/v1/health", "/v1/plans", "/v1/openapi.json", "/v1/status"]);
-/**
- * API-key operations that need the internal `display` entitlement for every request, so no
- * public plan can call them. Kept in step with the route table by a test.
- */
 export const INTERNAL_OPERATIONS = new Set([
   "GET /v1/games",
   "GET /v1/games/{id}/subscriptions",
@@ -44,7 +39,6 @@ export interface DocOperation {
   auth: "key" | "none";
 }
 
-/** Customer-facing operations from the OpenAPI document: API-key routes and a few public ones. */
 export function customerOperations(document = openApiDocument()): DocOperation[] {
   const out: DocOperation[] = [];
   for (const [path, item] of Object.entries(document.paths as Record<string, Record<string, OpenApiOperation>>)) {
@@ -68,7 +62,6 @@ function schemaText(schema?: ParameterSchema): string {
   return `${type}${range}${schema.pattern ? ` matching ${schema.pattern}` : ""}`;
 }
 
-/** Inline `code` from Markdown backticks, escaped. */
 function inlineCode(text: string): SafeHtml {
   return html`${text.split("`").map((part, i) => (i % 2 ? html`<code>${part}</code>` : part))}`;
 }

@@ -37,8 +37,7 @@ function parseEntry(productId: string, entry: unknown, region: Region): Offer | 
   if (success !== true) {
     return "bad_success_flag";
   }
-  // A listed app without a price comes back as exactly `data: []` in batched requests. Any other
-  // shape is rejected, so a format change can never overwrite known prices with "no price".
+  // A listed app without a price comes back as exactly `data: []` in batched requests.
   if (Array.isArray(data) && data.length === 0) {
     return { productId, status: "no_price" };
   }
@@ -75,12 +74,10 @@ function parseEntry(productId: string, entry: unknown, region: Region): Offer | 
   if (discount > 0 && (initialMinor === 0 || Math.abs(discount - (1 - finalMinor / initialMinor) * 100) > 1)) {
     return "inconsistent_discount";
   }
-  // Cross-check the numeric fields against the store's own display strings.
   const { final_formatted: finalFormatted, initial_formatted: initialFormatted } = overview as SteamPriceOverview;
-  // Cross-check against Steam's display string. The one observed wordy form, "Free" (theHunter:
-  // Call of the Wild, 2026-12-02: the store sells it at $2.99 and the word describes an
-  // owners-only package), leaves the numeric fields to the discount check; any other display that
-  // does not read as exactly this amount is rejected.
+  // The one observed wordy form, "Free" (theHunter: Call of the Wild, 2026-12-02: the store sells it
+  // at $2.99 and the word describes an owners-only package), leaves the numeric fields to the
+  // discount check; any other display that does not read as exactly this amount is rejected.
   if (typeof finalFormatted !== "string") {
     return "formatted_final_mismatch";
   }
@@ -135,24 +132,11 @@ function parseSteamBatch(body: string, productIds: readonly string[], region: Re
   return result;
 }
 
-/** HOT products the canary prices: the head of Steam's own top sellers list. */
 export const STEAM_CANARY_HOT = 20;
-/**
- * A known paid game every canary must price in USD (Cyberpunk 2077), so a response that prices
- * only hardware or a few stray apps cannot pass. If Steam ever delists it, the canary fails loudly
- * and the anchor is replaced.
- */
 export const STEAM_CANARY_ANCHOR = "1091500";
-/** A top sellers page (100 rows, bundles skipped) returning fewer appids than this is broken. */
 const STEAM_CANARY_MIN_LISTED = 50;
-/** Below this share of priced or validly unpriced HOT products the price endpoint counts as broken. */
 const STEAM_CANARY_MIN_PARSE_RATE = 0.8;
 
-/**
- * Live route canary (pipeline §3a) on the same direct storefront route the refreshes use: the top
- * sellers listing page, then its first HOT appids and the anchor game priced through one batched
- * appdetails read in the US. `success: false` on a top seller counts as a failure.
- */
 async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise<CanaryResult> {
   const failures: string[] = [];
   const listing = parseSteamSearchPage(await read({ key: "steam:canary:topsellers", url: steamSearchUrl("topsellers", 0) }));
@@ -176,7 +160,6 @@ async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise
       .map((appid) => `${appid}:${byId.get(appid)?.status ?? prices.rejected.find((entry) => entry.productId === appid)?.reason}`);
     failures.push(`HOT appdetails parse rate ${healthy.length}/${hot.length} (${reasons.join(", ")})`);
   }
-  // Free and unlisted-price titles are valid, but a HOT list where none is priced means prices vanished.
   if (hot.length > 0 && !hot.some((appid) => appid !== STEAM_CANARY_ANCHOR && byId.get(appid)?.status === "priced")) {
     failures.push("HOT appdetails priced no top seller besides the anchor");
   }
@@ -190,7 +173,6 @@ async function steamCanary(read: (entry: PlanEntry) => Promise<string>): Promise
 
 export const STEAM_APPID = /^[1-9][0-9]{0,9}$/;
 
-/** Steam store search JSON, 100 results per page (the store's own listing, ranked by Steam). */
 export function steamSearchUrl(listing: "topsellers" | "reviews", start: number): string {
   const url = new URL("/search/results/", STORE_ORIGIN);
   url.searchParams.set("query", "");
@@ -208,7 +190,7 @@ export function steamSearchUrl(listing: "topsellers" | "reviews", start: number)
   return url.toString();
 }
 
-/** Appids in listing order. Bundle rows carry several comma-joined ids and are skipped. */
+/** Bundle rows carry several comma-joined ids and are skipped. */
 export function parseSteamSearchPage(body: string): { appids: string[]; totalCount: number } {
   const parsed = JSON.parse(body) as { success?: unknown; results_html?: unknown; total_count?: unknown };
   if (parsed.success !== 1 && parsed.success !== true) {

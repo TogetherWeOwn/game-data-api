@@ -9,17 +9,11 @@ export interface HistoryPoint {
 
 export interface Low {
   finalMinor: number;
-  /** When the most recent period at this price began. */
   at: number;
-  /**
-   * False when the period runs back to the start of the supplied history and that history is not
-   * the product's whole history: the period began at `at` or earlier.
-   */
   exact: boolean;
 }
 
 export interface Lows {
-  /** The earliest observation: lows cannot see further back than this. */
   trackedSince: number;
   allTime: Low | null;
   months12: Low | null;
@@ -36,11 +30,6 @@ function isLower(low: Low | null, finalMinor: number, at: number): boolean {
   return low === null || finalMinor < low.finalMinor || (finalMinor === low.finalMinor && at > low.at);
 }
 
-/**
- * `history` must be sorted by observed_at ascending and belong to one product and region.
- * `historyComplete` says whether it starts at the product's first observation (the read path
- * supplies a bounded slice, so a long same-price run before the window can be cut off).
- */
 export function computeLows(
   history: readonly HistoryPoint[],
   currency: string,
@@ -60,8 +49,6 @@ export function computeLows(
     const nextFinal = next === undefined ? null : effectiveFinal(next, currency);
     if (nextFinal === final) continue;
 
-    // The final price stays in effect up to the next change, even if its period began
-    // before the window. Visit each period once for all three lows.
     if (final !== null) {
       const end = next?.observed_at ?? Infinity;
       const at = history[periodStart].observed_at;

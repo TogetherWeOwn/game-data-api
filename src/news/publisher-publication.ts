@@ -24,8 +24,6 @@ export interface PublisherPublication {
 
 export async function qualifyPublisherPublication(item: PublisherItem, scope: PublicationScope, digest?: (body: string) => Promise<string>) {
   if (scope.tombstoned) return { status: "removed" } as const;
-  // The already-fetched RSS text can establish provenance. Unverified article
-  // rights still prevent digesting the body or deriving any public content from it.
   const body = await prepareItemBody(item, scope.feedRights, item.url);
   const excerpt = body.rights === "reserved" ? { rights: body.rights, reprint: false }
     : await inspectBody(item.description(), body.rights, item.url);
@@ -39,7 +37,6 @@ export async function qualifyPublisherPublication(item: PublisherItem, scope: Pu
   return { status: "accepted", publication } as const;
 }
 
-/** Resolve only the pinned, official storefront identity through the GDA catalog. */
 export async function resolvePublisherGame(db: D1Database, source: PublisherItem["source"]): Promise<string | null> {
   const { provider, externalId } = PUBLISHER_SOURCES[source].game;
   const gameId = await resolveExternalGameId(db, provider, externalId);

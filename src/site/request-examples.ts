@@ -90,7 +90,6 @@ export function requestExamples({ auth, method, path, operation }: DocOperation,
   ].join("\n");
 
   const pythonUrl = dynamicParam ? `f"${url(`{quote(environ['${env}'], safe='')}`)}"` : JSON.stringify(url(""));
-  // The documented request bodies use objects containing strings, numbers and arrays.
   const pythonBody = json?.replace(`"${EXAMPLE_GAME_ID}"`, 'environ["GDA_GAME_ID"]');
   const python = [
     keyed || env ? "from os import environ" : "",

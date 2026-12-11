@@ -7,21 +7,17 @@ import { EXAMPLE_GAME } from "../public-api";
 import { COMPANY, CONTACT_EMAIL, html, igdbGameLink, page, type SafeHtml } from "./html";
 import { WINTER_SALE_PATH } from "./winter-sale";
 
-/** Plans shown publicly: everything except TWO web's internal plan. */
 export function publicPlans(): Plan[] {
   return Object.values(PLANS).filter((plan) => plan.id !== "internal");
 }
 
 const number = new Intl.NumberFormat("en-US");
 
-/** A display price per plan, e.g. "$49 / month". Stripe may omit unavailable prices. */
 export type PlanAmounts = Partial<Record<PlanId, string>>;
 
 export interface PricingOptions {
   amounts: PlanAmounts;
-  /** Self-serve signup is open on this deployment. */
   selfServe: boolean;
-  /** Stripe Checkout is configured, so paid plans can be bought here. */
   checkout: boolean;
 }
 
@@ -217,7 +213,6 @@ export function contactPage(): Response {
   );
 }
 
-/** Update each effective date when its document changes. */
 export const TERMS_EFFECTIVE = "2026-12-06";
 export const PRIVACY_EFFECTIVE = "2026-12-05";
 const contactLink = html`<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>`;

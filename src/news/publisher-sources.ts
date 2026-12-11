@@ -44,7 +44,6 @@ export type PublisherSourceId = keyof typeof PUBLISHER_SOURCES;
 export const publisherSourceIds = Object.keys(PUBLISHER_SOURCES) as PublisherSourceId[];
 export const PUBLISHER_RELEASE_WINDOW_MS = 86_400_000;
 
-/** Discovery recognizes exact pins. All other submitted URLs remain plain links. */
 export function publisherSourceForFeed(url: string): PublisherSourceId | undefined {
   return publisherSourceIds.find(id => PUBLISHER_SOURCES[id].feed === url);
 }

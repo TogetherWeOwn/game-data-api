@@ -15,7 +15,6 @@ export function newAlertSecret(): string {
   return hex(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-/** Public DNS names over HTTPS on port 443, with no credentials or URL-carried secrets. */
 export function alertEndpoint(value: unknown): URL | null {
   if (typeof value !== "string" || value.length > 1_024 || /[\s?#\\]/.test(value)) return null;
   const url = URL.parse(value);
@@ -38,7 +37,6 @@ function publicV4(address: string): boolean {
 }
 
 function publicV6(address: string): boolean {
-  // Only global unicast. Exclude transition, documentation and protocol-assignment ranges.
   return /^[23][\da-f]{3}:[\da-f:]+$/i.test(address)
     && !/^(?:2001:(?:[\da-f]{0,2}|1[\da-f]{2}|db8):|2002:|3fff:)/i.test(address);
 }
@@ -62,7 +60,6 @@ async function lookup(host: string, type: "A" | "AAAA", fetcher: typeof fetch): 
   return answer.Answer ?? [];
 }
 
-/** Paired with global_fetch_strictly_public. Check both address families on each attempt. */
 export async function resolvesPublicly(host: string, fetcher: typeof fetch): Promise<boolean> {
   const records = (await Promise.all([lookup(host, "A", fetcher), lookup(host, "AAAA", fetcher)])).flat();
   const addresses = records.filter((record) => record.type === 1 || record.type === 28);
@@ -93,7 +90,6 @@ export async function alertSignature(secret: string, timestamp: number, body: st
 
 interface PostOutcome { status: number | null; error: string | null }
 
-/** Prepare content after DNS verification so revocations and content removals can stop a queued send. */
 export function postWebhook(
   endpoint: string, secret: string, id: string, payload: string, now: () => number, fetcher: typeof fetch,
 ): Promise<PostOutcome>;

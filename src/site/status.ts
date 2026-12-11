@@ -6,7 +6,6 @@ import { html, page, type SafeHtml } from "./html";
 
 type PriceHealth = NonNullable<Awaited<ReturnType<typeof cachedPriceHealth>>>;
 
-/** A store is live once its canary gate has opened (or it has no canary). One rule for the status table and the coverage notes. */
 export function storeLaunchState(priceHealth: PriceHealth): { live: string[]; awaiting: string[] } {
   const live: string[] = [];
   const awaiting: string[] = [];
@@ -46,7 +45,6 @@ async function statusData({ env }: BaseContext) {
         canary_checked_at: row.canary?.last_run_at ?? null,
       },
       freshness: PRICE_FRESHNESS_LABELS[row.price_freshness],
-      // The cached health read can outlive a back-off that is about to expire.
       backoffUntil: row.state === "blocked" && until !== null && Date.parse(until) > now ? until : null,
     };
   }).sort((a, b) => a.summary.store.localeCompare(b.summary.store));

@@ -5,7 +5,6 @@ export const PRICE_ALERT_INBOX_SCHEMA = `CREATE TABLE IF NOT EXISTS price_drop_i
   received_at INTEGER NOT NULL
 );`;
 
-// Served as a standalone Worker module. Keep its configuration in the quickstart below the webhook guide.
 export const PRICE_ALERT_RECEIVER = String.raw`const PATH = "/price-drop";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_CLOCK_SKEW_SECONDS = 300;

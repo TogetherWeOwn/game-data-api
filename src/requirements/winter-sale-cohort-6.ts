@@ -66,7 +66,7 @@ export const winterSaleCohort6Sources = {
 type Cohort6Profile = PublisherProfile<keyof typeof winterSaleCohort6Sources>;
 
 export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6Profile[]>> = {
-  "2272360": [ // Warhammer 40,000: Dawn of War IV
+  "2272360": [
     {
       source: "dawnOfWar4", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "11", bits: 64 }],
@@ -84,7 +84,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 125, unit: "GB", medium: "NVMe" },
     },
   ],
-  "1867240": [ // WARDOGS
+  "1867240": [
     {
       source: "wardogs", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -102,7 +102,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "2300320": [ // Farming Simulator 25
+  "2300320": [
     {
       source: "farmingSimulator25", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }, { family: "Windows", version: "11", bits: 64 }],
@@ -113,7 +113,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 45, unit: "GB" },
     },
   ],
-  "1577120": [ // The Quarry
+  "1577120": [
     {
       source: "theQuarry", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -133,7 +133,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "2385530": [ // PGA TOUR 2K25
+  "2385530": [
     {
       source: "pgaTour2k25", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10" }],
@@ -151,7 +151,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 30, unit: "GB" },
     },
   ],
-  "882100": [ // XCOM: Chimera Squad
+  "882100": [
     {
       source: "xcomChimeraSquad", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "7", bits: 64 }],
@@ -169,7 +169,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 18, unit: "GB" },
     },
   ],
-  "718850": [ // Age of Wonders: Planetfall
+  "718850": [
     {
       source: "ageOfWondersPlanetfall", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10 Home", bits: 64 }],
@@ -187,7 +187,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 20, unit: "GB" },
     },
   ],
-  "1286680": [ // Tiny Tina's Wonderlands
+  "1286680": [
     {
       source: "tinyTinasWonderlands", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10" }],
@@ -205,7 +205,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 75, unit: "GB", medium: "HDD" },
     },
   ],
-  "729040": [ // Borderlands Game of the Year Enhanced
+  "729040": [
     {
       source: "borderlandsGotyEnhanced", tier: "minimum", edition: "Enhanced",
       os: [{ family: "Windows", version: "7", bits: 64, or_later: true }],
@@ -215,7 +215,7 @@ export const winterSaleCohort6Profiles: Readonly<Record<string, readonly Cohort6
       storage: { amount: 25, unit: "GB" },
     },
   ],
-  "637090": [ // BATTLETECH
+  "637090": [
     {
       source: "battletech", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10 Home", bits: 64 }],

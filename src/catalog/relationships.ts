@@ -37,7 +37,6 @@ function relationshipView(row: EdgeRow) {
   };
 }
 
-/** Resolve the game and its store-ID evidence in one snapshot, including catalog aliases. */
 export async function getProductRelationships(db: D1Reader, id: string) {
   const { results } = await db.prepare(`
     WITH RECURSIVE chain(id, hops) AS (

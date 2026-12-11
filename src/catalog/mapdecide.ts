@@ -4,12 +4,9 @@ import { isResellerLinkedProvider, isStoreLinkedProvider } from "./model";
 import { runMeasuredAi } from "../workers-ai";
 
 export const MAP_DECIDE = "catalog.map_decide";
-/** Decisions per job run; the hourly cron queues one run while undecided rows remain. */
 export const DECISIONS_PER_RUN = 40;
-/** A pick below this probability stays on the review list. */
 export const CONFIDENCE_THRESHOLD = 0.9;
 export const DEFAULT_DECISION_MODEL = "@cf/cloudflare/clef";
-/** Failed or unreadable answers a row may get before it is left for review without one. */
 export const MAX_ATTEMPTS = 3;
 
 interface ReviewRow {
@@ -26,7 +23,6 @@ interface Candidate {
   id: string;
   name: string;
   source: string;
-  /** First release date, YYYY-MM-DD. */
   released: string | null;
   platforms: string[];
 }
@@ -40,7 +36,6 @@ export interface Decision {
 
 const PLATFORM_LABEL: Record<Platform, string> = { pc: "PC (Windows)", mac: "Mac" };
 
-/** The decision model's input: the product, and each candidate as one labelled choice. */
 export function decisionInput(
   store: string, platform: Platform, title: string, candidates: readonly Candidate[], now: number,
   model = DEFAULT_DECISION_MODEL,
@@ -63,12 +58,6 @@ export function decisionInput(
   };
 }
 
-/**
- * Reads the model's answer: `{ answers: { game: { choice, probabilities } } }`, possibly wrapped in
- * `result`. Applied only for a candidate label at or above the threshold; "none" or a low
- * probability leaves the row for review. Null for an answer that is not of that shape: it is
- * retried like a failed call, never recorded as a decision.
- */
 export function readDecision(raw: unknown, candidates: readonly Candidate[], model: string): Decision | null {
   const body = raw !== null && typeof raw === "object" && "result" in raw ? (raw as { result: unknown }).result : raw;
   const game = (body as { answers?: { game?: { choice?: unknown; probabilities?: Record<string, unknown> } } } | null)?.answers?.game;
@@ -99,15 +88,6 @@ async function candidateDetails(db: D1Database, ids: string[]): Promise<Map<stri
   }));
 }
 
-/**
- * Asks the decision model about up to DECISIONS_PER_RUN undecided review rows, fewest failed
- * attempts first, then oldest. An unreadable answer counts an attempt (a failing call ends the run
- * uncounted: that is an outage, not the row); after
- * MAX_ATTEMPTS the row is left for review (`error:<reason>`), so a row the model cannot answer
- * never holds up the rest. Each
- * decision is written only if the evidence and its observation are still current. The review
- * update and any new link commit together. The next listing sweep uses the committed decision.
- */
 export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ result: string; decided?: number; applied?: number }> {
   if (env.AI === undefined) return { result: "no_ai_binding" };
   const model = env.MAP_DECISION_MODEL || DEFAULT_DECISION_MODEL;
@@ -134,7 +114,6 @@ export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ re
     const found = ids[index].flatMap((id) => details.get(id) ?? []);
     const platform = storePlatform(row.provider);
     const candidates = found.filter((candidate) => runsOnPlatform(platform, candidate.source, candidate.platforms) !== false);
-    // Only listing-linked providers: IGDB-owned links are never written here.
     const linkable = isResellerLinkedProvider(row.provider) || isStoreLinkedProvider(row.provider);
     let decision: Decision | null;
     let failure = "";
@@ -148,8 +127,6 @@ export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ re
         decision = readDecision(answer, candidates, model);
         if (decision === null) failure = "malformed";
       } catch (error) {
-        // A failing call is the model's outage, not this row's: stop the run without counting it,
-        // so an outage never uses up the rows' attempts. Decisions made so far are still written.
         console.log({ event: "map_decision_failed", provider: row.provider, error: String(error).slice(0, 200) });
         break;
       }
@@ -190,7 +167,6 @@ export async function runMapDecisions(env: WorkerEnv, now: number): Promise<{ re
   return { result: "decided", decided: committed.length, applied: committed.filter(({ applied }) => applied).length };
 }
 
-/** Hourly: queue one decision run while any review row is undecided. */
 export async function scheduleMapDecisions(env: WorkerEnv): Promise<void> {
   if (env.AI === undefined) return;
   const due = await env.DB.prepare("SELECT 1 AS due FROM catalog_map_review WHERE decision IS NULL LIMIT 1").first<number>("due");

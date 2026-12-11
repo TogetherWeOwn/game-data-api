@@ -16,7 +16,6 @@ const HISTORY_LIMIT = 1_000;
 
 interface CurrentRow {
   product_id: string;
-  /** The store's own URL slug, for stores whose product pages are not addressable by id (GOG). */
   product_slug: string | null;
   region: string;
   status: "priced" | "no_price" | "unavailable";
@@ -39,9 +38,7 @@ interface StoredCurrentRow extends CurrentRow {
   low_currency: string | null;
   low_minor: number | null;
   low_since: number | null;
-  /** 1 when an unsellable snapshot exists for the pair (sellable-only reads; else 0). */
   unsellable_history: number;
-  /** 1 when the product's first observation came from an unsellable route (sellable-only reads; else 0). */
   first_unsellable: number;
 }
 
@@ -57,18 +54,11 @@ interface PairHistoryRow {
 
 type HistoryTuple = [number, string, string | null, number | null];
 
-/** Per region, at most this many changes since the 12-month window opened (4 reads a day max). */
 const WINDOW_HISTORY_LIMIT = 2_000;
-/** Changes before the window start read to trace a low's period back to where it began. */
 const PERIOD_LOOKBACK = 50;
 
 const iso = (epochMs: number | null): string | null => (epochMs === null ? null : new Date(epochMs).toISOString());
 
-/**
- * Served without an amount: a price nothing has confirmed for STALE_AFTER_MS, and a discount past
- * its stored end at a signal-only store (GMG: the index lags, so only its product page is evidence
- * of the price after the sale) or a store whose published sale ends are firm.
- */
 export function staleAt(adapter: StoreAdapter, row: Pick<CurrentRow, "sale_ends_at">, confirmedAt: number): number {
   const freshnessEnd = confirmedAt + STALE_AFTER_MS + 1;
   const firmEnd = adapter.saleEndsAreFirm === true || (adapter.mode === "listing" && adapter.listingIsSignalOnly === true);
@@ -93,7 +83,6 @@ function checkedAgoSeconds(checkedAt: number, now: number): number {
 }
 
 function currentPrice(adapter: StoreAdapter, row: DisplayPriceRow, confirmed: number, now: number) {
-  // An unchanged live read can confirm the price without writing a new snapshot.
   const confirmedAt = Math.max(confirmed, row.changed_at);
   const expiresAt = staleAt(adapter, row, confirmedAt);
   const stale = expiresAt <= now;
@@ -121,7 +110,6 @@ function provenance(adapter: StoreAdapter, row: CurrentRow, fetchedAt: string | 
   };
 }
 
-// `sinceExact: false` means the low has held since `since` or earlier (beyond the read's lookback).
 const lowJson = (low: Low | null) =>
   low === null ? null : { finalMinor: low.finalMinor, since: iso(low.at), sinceExact: low.exact };
 
@@ -136,13 +124,11 @@ export function parseRegion(adapter: StoreAdapter, url: URL): string | null {
   return region;
 }
 
-/** Most distinct product ids one batch lookup (`GET /v1/prices/{store}?ids=`) accepts. */
 export const BATCH_IDS_MAX = 100;
 
 export type ProductPrice = ReturnType<typeof productPrice>;
 const priceExpiry = Symbol("priceExpiry");
 
-/** A stale price's deadline has passed, so its response is re-read on the next request. */
 export function earliestPriceExpiry(prices: Iterable<ProductPrice>): number {
   let expiresAt = Infinity;
   for (const price of prices) expiresAt = Math.min(expiresAt, price[priceExpiry]);
@@ -158,10 +144,6 @@ function productPrice(
   sellableOnly: boolean,
   windows: boolean,
 ) {
-  // The slice is the whole history when it starts at the product's first observation.
-  // Sellable-only reads (src/offers) keep an unavailable product's lows in the currency they were
-  // recorded in; the per-store routes report none for it, as before.
-  // Not when that history holds an unsellable price: its currency and start would describe it.
   const unsellableHistory = sellableOnly && row.unsellable_history === 1;
   const lowCurrency = sellableOnly && !unsellableHistory ? row.currency ?? row.low_currency : row.currency;
   const lows =
@@ -169,7 +151,6 @@ function productPrice(
       ? null
       : windows
         ? computeLows(history, lowCurrency, now, history.length > 0 && history[0].observed_at === row.first_seen_at)
-        // Without history reads (batch game lookups) only the stored all-time low is known.
         : { months12: null, months3: null };
   const current = currentPrice(adapter, row, confirmed, now);
   return {
@@ -180,10 +161,8 @@ function productPrice(
         ? null
         : {
             currency: lowCurrency,
-            // The first observation's time describes an unsellable read when that one was.
             trackedSince: unsellableHistory || (sellableOnly && row.first_unsellable === 1) ? null : iso(row.first_seen_at),
             allTime:
-              // The stored low covers every source: withheld once an unsellable price was recorded.
               row.low_currency === lowCurrency && row.low_minor !== null && row.low_since !== null && row.unsellable_history !== 1
                 ? lowJson({ finalMinor: row.low_minor, at: row.low_since, exact: true })
                 : null,
@@ -196,7 +175,6 @@ function productPrice(
 
 const pairKey = (productId: string, region: string) => `${region}\u0000${productId}`;
 
-/** Keep the third primary-key column seekable for batch stores without HOT pages. */
 function bucketChecks(adapter: StoreAdapter): string {
   const buckets = "check_key IN (SELECT value FROM json_each(?3))";
   return adapter.hotListingPlan === undefined ? buckets : `(${buckets} OR check_key NOT LIKE 'bucket:%')`;
@@ -207,30 +185,18 @@ function productCheckKeys(adapter: StoreAdapter, productId: string): string[] {
 }
 
 function canConfirmProduct(adapter: StoreAdapter, checkKey: string, productId: string): boolean {
-  // A stale entry in another bucket's map (an older assignment) never confirms a product.
   return adapter.mode !== "batch" || !checkKey.startsWith("bucket:") || productCheckKeys(adapter, productId).includes(checkKey);
 }
 
 /** Product ids per history statement, so one statement's result stays far below D1's size limit. */
 const HISTORY_IDS_PER_STATEMENT = 10;
-/** Per (product, region), the earliest changes from the lookback start that a read keeps. */
 const PAIR_HISTORY_LIMIT = WINDOW_HISTORY_LIMIT + PERIOD_LOOKBACK;
 
-/** The statements of one store's current-price read, and how to turn their results into prices. */
 export interface CurrentPricesRead {
   statements: D1PreparedStatement[];
   parse(results: readonly D1Result[]): Map<string, ProductPrice[]>;
 }
 
-/**
- * Current prices with freshness, lows and provenance for up to BATCH_IDS_MAX products, keyed by
- * product id (absent when nothing is tracked in the requested regions). One D1 batch (one round
- * trip, one snapshot) whatever the id count: the current rows, the check rows that confirm them,
- * and one history statement per HISTORY_IDS_PER_STATEMENT ids. History per tracked (product,
- * region) runs from PERIOD_LOOKBACK changes before the 12-month window (the point in effect and
- * how long its price had run), capped at PAIR_HISTORY_LIMIT rows in SQL. All-time low and
- * first-seen live on the current row.
- */
 export async function readCurrentPrices(...args: Parameters<typeof currentPricesRead>): Promise<Map<string, ProductPrice[]>> {
   const read = currentPricesRead(...args);
   return read.parse(await args[0].DB.batch(read.statements));
@@ -247,14 +213,10 @@ export function currentPricesRead(
   regions: string[],
   now: number,
   sellableOnly = false,
-  /** Only these [productId, region] pairs of the ids x regions (deals hydrate the rows they chose). */
   pairs?: readonly (readonly [string, string])[],
-  /** False: no history reads, so 12- and 3-month lows are null (bounded cost for batch lookups). */
   windows = true,
 ): CurrentPricesRead {
   const regionList = JSON.stringify(regions);
-  // With exact pairs the rows are looked up by (product_id, region) from the pair list itself, so
-  // a page of deals never walks the ids x regions cross product.
   const scope = (ids: string, regionsParam: string, pairsParam: string) =>
     pairs === undefined
       ? `c.product_id IN (SELECT value FROM json_each(${ids})) AND c.region IN (SELECT value FROM json_each(${regionsParam}))`
@@ -264,12 +226,8 @@ export function currentPricesRead(
     const wanted = new Set(ids);
     return [JSON.stringify(pairs.filter(([productId]) => wanted.has(productId)))];
   };
-  // Per-game views (src/offers) serve only prices the legal doc lets the API resell.
   const sellable = sellableOnly ? "AND c.api_sellable = 1" : "";
-  // Unsellable observations are gaps in the lows (computeLows skips any status but `priced`);
-  // only an unsellable *price* withholds the stored all-time low.
   const historyStatus = sellableOnly ? "CASE WHEN g.api_sellable = 1 THEN g.status ELSE 'unsellable' END" : "g.status";
-  // A primary-key point lookup: the snapshot at the product's first_seen_at.
   const firstUnsellable = sellableOnly
     ? `COALESCE((SELECT 1 - h.api_sellable FROM game_price_snapshot h WHERE h.store = c.store AND h.product_id = c.product_id
          AND h.region = c.region AND h.observed_at = c.first_seen_at), 0)`
@@ -281,8 +239,6 @@ export function currentPricesRead(
   const histories: D1PreparedStatement[] = [];
   if (windows) {
     const windowStart = now - WINDOWS.months12;
-    // One ordered, limited primary-key range read per pair, starting at its lookback bound.
-    // Pack it as tuples to avoid sending and sorting one D1 result row per snapshot.
     const history = env.DB.prepare(
       `WITH bounds AS MATERIALIZED (
          SELECT c.product_id, c.region, COALESCE((
@@ -307,8 +263,6 @@ export function currentPricesRead(
       histories.push(history.bind(adapter.store, JSON.stringify(chunk), regionList, windowStart, ...pairsFor(chunk)));
     }
   }
-  // A game batch reads exactly one region. Seek each requested primary key directly
-  // and leave ordering to the game view, which looks up offers by product id.
   const singleRegionBatch = sellableOnly && !windows && regions.length === 1 && pairs === undefined;
   const currentIds = singleRegionBatch ? [...new Set(productIds)] : productIds;
   const currentScope = singleRegionBatch ? "c.product_id = wanted.value AND c.region = ?3" : scope("?2", "?3", "?4");
@@ -326,9 +280,6 @@ export function currentPricesRead(
            ${singleRegionBatch ? "" : "ORDER BY c.product_id, c.region"}`,
       )
       .bind(adapter.store, JSON.stringify(currentIds), singleRegionBatch ? regions[0] : regionList, ...pairsFor(productIds)),
-    // A batch store confirms a product only in its own hash bucket's row (checked per product
-    // below) or, with HOT sweeps, on its HOT listing pages; a listing store in whichever page row
-    // last listed it, so every row of the store is consulted. The latest time wins.
     adapter.mode === "batch"
       ? env.DB
           .prepare(
@@ -364,14 +315,12 @@ function parseCurrentPrices(
   const historyByPair = new Map<string, HistoryPoint[]>();
   for (const result of histories) {
     for (const row of result.results as unknown as PairHistoryRow[]) {
-      // The query caps the earliest rows. The low calculator needs them in observation order.
       const points = (JSON.parse(row.points) as HistoryTuple[])
         .sort(([leftAt], [rightAt]) => leftAt - rightAt)
         .map(([observed_at, status, currency, final_minor]) => ({ observed_at, status, currency, final_minor }));
       historyByPair.set(pairKey(row.product_id, row.region), points);
     }
   }
-  // Latest confirmation per requested (product, region) across the check rows that may confirm it.
   const confirmedByPair = new Map<string, number>();
   for (const row of checks.results as unknown as { region: string; check_key: string; confirmed: string }[]) {
     const confirmed = parseConfirmed(row.confirmed);
@@ -398,7 +347,6 @@ function regionsFor(adapter: StoreAdapter, region: string | null): string[] {
   return region === null ? adapter.regions.map((candidate) => candidate.code) : [region];
 }
 
-/** GET /v1/prices/{store}/{productId}[?region=] — current price, freshness, lows, provenance. */
 async function getProductPrices(c: BaseContext, adapter: StoreAdapter, productId: string, now: number) {
   const region = parseRegion(adapter, c.url);
   return cachedRead(c, ["product-prices", adapter.store, productId, region], now, async () => {
@@ -410,12 +358,6 @@ async function getProductPrices(c: BaseContext, adapter: StoreAdapter, productId
   });
 }
 
-/**
- * GET /v1/prices/{store}?ids=<id>,<id>…[&region=] — the product route's body for each of up to
- * BATCH_IDS_MAX distinct ids, in request order (duplicates dropped). An untracked id is an item
- * with `prices: null` and `error: "not_tracked"`; a malformed one `error: "invalid_product_id"`.
- * Neither fails the call. One request, one metered unit, whatever the id count.
- */
 async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number) {
   const { env, db = env.DB, url } = c;
   for (const name of ["after", "limit"]) {
@@ -446,10 +388,6 @@ async function getBatchPrices(c: BaseContext, adapter: StoreAdapter, now: number
   });
 }
 
-/**
- * GET /v1/prices/{store}/{productId}/history?region=&before=&limit= — recorded changes, newest
- * first, keyset paged: pass the returned `next` (epoch ms) as `before` for older changes.
- */
 async function getProductHistory({ db, url, principal }: RouteContext, adapter: StoreAdapter, productId: string, now: number) {
   const region = parseRegion(adapter, url);
   if (region === null) {
@@ -531,7 +469,6 @@ function confirmationGroup(ids: readonly string[], depth = 0): ConfirmationGroup
   const last = ids[ids.length - 1];
   let common = 0;
   while (common < first.length && first[common] === last[common]) common++;
-  // A JSON string prefix cannot end halfway through a supplementary Unicode character.
   if (first.charCodeAt(common - 1) >= 0xd800 && first.charCodeAt(common - 1) <= 0xdbff) common--;
   const prefix = first.slice(0, common);
   if (ids.length <= blockSize) return { prefix, ids, children: [] };
@@ -576,9 +513,6 @@ function listingCheckStatement(db: D1Reader, store: string, region: string, grou
     // Bind long IDs together to stay below D1's SQL length and parameter limits.
     projection = confirmationProjection(group, (value) => `(?3 ->> ${paths.push(value) - 1})`);
   }
-  // The simple case has one timestamp for the entire check. For partial checks, normalize
-  // duplicate keys with merge-patch so the last value wins, just as on the full-map read.
-  // Keep the subquery as a co-routine so each map is normalized once without another row scan.
   return db.prepare(`SELECT json(${projection}) AS confirmed FROM (
     SELECT confirmed, instr(confirmed, char(92)) > 0 AS escaped,
       CASE WHEN instr(replace(replace(confirmed, '":' || last_success_at || ',', ''), '":' || last_success_at || '}', ''), ':') = 0
@@ -596,7 +530,6 @@ function collectListingConfirmations(value: unknown, group: ConfirmationGroup, t
   }
 }
 
-/** GET /v1/prices/{store}?region=&after=&limit= — current prices in product-id order (keyset paged). */
 async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: StoreAdapter, now: number) {
   const region = parseRegion(adapter, url);
   if (region === null) {
@@ -611,10 +544,6 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
   if (after !== "" && !adapter.productIdPattern.test(after)) {
     throw new HttpError(400, "invalid_after", `after must be a ${adapter.store} product id`);
   }
-  // Page ids first; then the page's current rows and the check rows that confirm them are read
-  // in one D1 batch (one snapshot), so a refresh committing in between cannot pair an old price
-  // with a newer confirmation. A batch store needs only its page's buckets; a listing store
-  // checks every refresh unit in the region because products can move between listing pages.
   const page = await db
     .prepare(
       `SELECT product_id FROM price_current WHERE store = ?1 AND region = ?2 AND product_id > ?3
@@ -649,7 +578,6 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
           .bind(adapter.store, region, JSON.stringify([...new Set(pageIds.flatMap((id) => productCheckKeys(adapter, id)))]))
       : listingCheckStatement(db, adapter.store, region, group),
   ]);
-  // Latest confirmation per product across the region's check rows (bucket or listing page).
   const confirmedById = new Map<string, number>();
   const wanted = new Set(pageIds);
   for (const row of checks.results as { check_key: string; confirmed: string | null }[]) {
@@ -679,10 +607,6 @@ async function listPrices({ env, db = env.DB, url }: BaseContext, adapter: Store
   };
 }
 
-/**
- * GET /v1/prices/status?days= — refresh volume, D1 writes and route health per store and day, and
- * each store's canary with its last failure text (operator only: /v1/health shows states only).
- */
 async function getStatus({ env, url, requestId }: BaseContext, now: number) {
   if (url.searchParams.get("view") === "stores") return json(await operatorStoreStatus(env, now));
   const days = Number(url.searchParams.get("days") ?? "7");
@@ -712,9 +636,6 @@ async function getStatus({ env, url, requestId }: BaseContext, now: number) {
     ),
   ]);
   return json({
-    // Price and check rows are what D1 reported per statement, plus one write per counter flush.
-    // Not counted: job leases, store-health transitions and seed state (a few rows a day), and a
-    // batch whose counter update fails after its price transaction committed.
     d1RowsWrittenIsEstimate: true,
     days: (daily.results as Record<string, number | string>[]).map((row) => ({
       ...row,
@@ -750,9 +671,7 @@ export function productIdFor(adapter: StoreAdapter, productId: string | undefine
   return productId;
 }
 
-/** Handlers for the price routes registered in src/api.ts (auth, limits and metering live there). */
 export const priceHandlers = {
-  /** GET /v1/prices/:store (keyset listing, or a batch lookup with `ids`) */
   list: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
     const now = Date.now();
@@ -761,13 +680,10 @@ export const priceHandlers = {
       : cachedRead(c, ["price-list", adapter.store, ...readParams(c.url, ["region", "after", "limit"])], now,
         () => listPrices(c, adapter, now));
   },
-  /** GET /v1/prices/:store/:productId */
   product: (c: BaseContext) => {
     const adapter = storeAdapter(c.params.store);
     return getProductPrices(c, adapter, productIdFor(adapter, c.params.productId), Date.now());
   },
-  /** GET /v1/prices/:store/:productId/history */
   history: priceHistory,
-  /** GET /v1/prices/status (operator) */
   status: (c: BaseContext) => getStatus(c, Date.now()),
 };

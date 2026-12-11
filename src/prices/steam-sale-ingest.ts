@@ -13,13 +13,10 @@ export async function planSteamSaleRefresh(db: D1Database, events: OfficialSteam
     const row = current.get(event.id);
     if (row && row.store === "steam" && row.region === null && row.cancelled_at === null && row.source_url !== null
       && row.name === event.name && row.starts_at === event.starts_at && row.ends_at === event.ends_at) continue;
-    // A started event can trigger a history replay when changed. Keep those corrections in the
-    // existing rehearsed workflow. Preserve explicit cancellations and manually scoped IDs.
     if (event.starts_at <= now || (row && (row.store !== "steam" || row.region !== null || row.cancelled_at !== null || row.starts_at <= now))) {
       review.push(event.id);
       continue;
     }
-    // Check D1's clock and the row we read again inside the write statement.
     const statement = db.prepare(`INSERT INTO price_sale_event (id, store, starts_at, ends_at, name, source_url)
       SELECT ?1, 'steam', ?2, ?3, ?4, ?5 WHERE ?2 > unixepoch('subsec') * 1000
       ON CONFLICT(id) DO UPDATE SET starts_at = excluded.starts_at, ends_at = excluded.ends_at,

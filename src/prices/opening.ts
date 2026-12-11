@@ -16,32 +16,19 @@ import {
 import { acquireLease } from "./lease";
 import type { PriceRefreshMessage } from "./types";
 
-/**
- * Unfinished opening buckets are queued again on later ticks for this long. After that the
- * normal 4/12/24 h schedule has read every app at least once since the start.
- */
 export const OPENING_WINDOW_MS = 12 * HOUR_MS;
 
 export interface OpeningPlan {
   messages: PriceRefreshMessage[];
-  /** Hours since the confirmed start, counted from 0; null outside an opening window. */
   slot: number | null;
-  /** App and region checks queued this tick. */
   hotChecks: number;
   warmChecks: number;
-  /** Unfinished bucket and region pairs left for a later tick by the per-tick limit. */
   deferred: number;
   rowsRead: number;
 }
 
 const emptyPlan = (slot: number | null): OpeningPlan => ({ messages: [], slot, hotChecks: 0, warmChecks: 0, deferred: 0, rowsRead: 0 });
 
-/**
- * Extra reads after a confirmed store-wide Steam sale starts: the HOT apps from the first tick, the
- * WARM apps in one of the next five. A bucket and region is done once it has a successful read since
- * the start, so a slot lost to back-off, failed upstream reads or a missed tick is queued again.
- * A moved event starts over and a cancelled one stops. A repeated delivery of the same tick queues nothing.
- */
 export async function dueSteamOpeningMessages(
   db: D1Database,
   productIds: readonly string[],
@@ -86,9 +73,7 @@ export async function dueSteamOpeningMessages(
     buckets.set(bucket, group);
   }
 
-  // Lower buckets first: HOT, then WARM in slot order.
   const plan: OpeningPlan = { ...emptyPlan(slot), rowsRead: (ranked.meta.rows_read ?? 0) + (done.meta.rows_read ?? 0) };
-  // Catching up after back-off or failures never queues more than one regular WARM slot per region.
   const queued = new Map<string, number>();
   for (const [bucket, ids] of [...buckets].sort(([a], [b]) => a - b)) {
     for (const region of regions) {

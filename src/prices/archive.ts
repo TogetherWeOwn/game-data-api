@@ -20,7 +20,6 @@ function legacyArchiveMarkerKey(store: string, day: string): string {
   return `${archivePrefix(store, day)}_complete.json`;
 }
 
-/** Only completion markers live here, ordered by day so one listing covers all stores. */
 export function archiveMarkerKey(store: string, day: string): string {
   return `${COMPLETED_PREFIX}${day}/${store}.json`;
 }
@@ -43,7 +42,6 @@ interface ArchiveTotals {
 const JSON_METADATA = { httpMetadata: { contentType: "application/json" } };
 const CONFIRMATION_TTL_MS = 4 * HOUR_MS;
 const MAX_CONFIRMED_KEYS = 4_096;
-// Confirmation objects are write-once. Keep only resolved proof in the isolate, scoped to DATA.
 const confirmedKeys = new WeakMap<R2Bucket, Map<string, number>>();
 
 function rememberConfirmation(bucket: R2Bucket, key: string): void {
@@ -57,7 +55,6 @@ function rememberConfirmation(bucket: R2Bucket, key: string): void {
   if (keys.size > MAX_CONFIRMED_KEYS) keys.delete(keys.keys().next().value!);
 }
 
-/** Reuse durable proof from the old layout, including an export interrupted between marker writes. */
 export async function promoteArchiveMarker(bucket: R2Bucket, store: string, day: string): Promise<string | null> {
   const marker = await bucket.get(legacyArchiveMarkerKey(store, day));
   if (marker === null) return null;
@@ -72,7 +69,6 @@ export async function checkArchiveMarker(
   const key = archiveMarkerKey(store, day);
   if (markers?.has(key)) return "indexed";
   if (await bucket.head(legacyArchiveMarkerKey(store, day))) return "legacy";
-  // Without a LIST, the individual markers still prove completion.
   return markers === null && await bucket.head(key) ? "indexed" : "missing";
 }
 
@@ -89,7 +85,6 @@ interface DailyConfirmation {
   notModifiedReads: number;
 }
 
-/** One compact history record per validated product set in a refresh unit each UTC day. */
 export async function archiveConfirmation(
   bucket: R2Bucket,
   confirmation: DailyConfirmation,
@@ -117,13 +112,6 @@ export async function archiveConfirmation(
   if (result !== null) console.log({ event: "price_heartbeat", store, region, products: productIds.length });
 }
 
-/**
- * Exports one UTC day of price changes to R2 as NDJSON parts of at most PAGE rows
- * (history/<store>/YYYY/MM/DD/part-NNNNN.ndjson), then the completion marker. Memory stays one
- * page; a re-run rewrites the same keys. Confirmation records have their own prefix and can
- * arrive independently of the changes export. D1 is the source of truth for changes. This
- * read-only keyset scan avoids an observed_at index, which would double writes per change.
- */
 export async function archiveDay(env: WorkerEnv, store: string, day: string): Promise<ArchiveTotals> {
   const start = Date.parse(`${day}T00:00:00Z`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(start) || utcDay(start) !== day) {
@@ -165,7 +153,6 @@ export async function archiveDay(env: WorkerEnv, store: string, day: string): Pr
     cursor = [last.product_id, last.region, last.observed_at];
   }
   const marker = JSON.stringify({ store, day, parts, rows });
-  // Both markers follow the last successful part write. The legacy key also serves older Workers.
   await env.DATA.put(legacyArchiveMarkerKey(store, day), marker, JSON_METADATA);
   await env.DATA.put(archiveMarkerKey(store, day), marker, JSON_METADATA);
   console.log({ event: "price_archive_done", store, day, parts, rows });

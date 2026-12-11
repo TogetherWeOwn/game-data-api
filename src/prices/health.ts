@@ -1,6 +1,5 @@
 import { HOUR_MS } from "./engine";
 
-/** Back-off after consecutive blocked reads: 15 min, then 1 h, then 6 h (pipeline §4). */
 export const BLOCK_BACKOFF_MS = [15 * 60_000, HOUR_MS, 6 * HOUR_MS] as const;
 
 export interface StoreHealth {
@@ -25,8 +24,6 @@ export function isBackingOff(health: StoreHealth | null, now: number): boolean {
 }
 
 export async function recordBlock(db: D1Database, store: string, signal: string, now: number, step = "direct"): Promise<void> {
-  // One statement, so concurrent blocked reads each escalate the ladder instead of racing; an
-  // observation older than the stored state (a delayed failure after a recovery) changes nothing.
   const [first, second, third] = BLOCK_BACKOFF_MS;
   const row = await db
     .prepare(
@@ -58,14 +55,12 @@ export async function recordBlock(db: D1Database, store: string, signal: string,
   });
 }
 
-/** A clean read ends a block. Written only on that transition, never on routine success. */
 export async function recordRecovery(db: D1Database, health: StoreHealth | null, now: number): Promise<void> {
   if (health?.state !== "blocked") {
     return;
   }
   const result = await db
     .prepare(
-      // Only the block this probe saw: a newer block recorded by another consumer stays.
       `UPDATE store_health SET state = 'ok', consecutive_blocks = 0, blocked_until = NULL, updated_at = ?2
        WHERE store = ?1 AND state = 'blocked' AND updated_at = ?3`,
     )

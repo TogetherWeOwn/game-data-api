@@ -11,10 +11,6 @@ function validators(etag?: string | null, modified?: string | null): Validators 
   };
 }
 
-/**
- * Keep the validator and its body together in R2. Only a live 304 can authorize replaying
- * the body, which goes through the same classification and parser as a live 200.
- */
 export async function readConditionalGet<T extends string | null>(
   bucket: R2Bucket,
   store: string,
@@ -31,7 +27,7 @@ export async function readConditionalGet<T extends string | null>(
   }
   const key = `raw/validators/v1/${store}/${await sha256Hex(JSON.stringify([region, url, [...headers]]))}`;
   const cached = await bucket.get(key).catch(() => null);
-  // Force a full read after 24 hours. Some stores' validators may miss changes to computed prices.
+  // Some stores' validators may miss changes to computed prices.
   const age = cached ? now() - Number(cached.customMetadata?.fetchedAt) : Infinity;
   const current = cached && age >= 0 && age < DAY_MS
     ? validators(cached.customMetadata?.etag, cached.customMetadata?.modified)
@@ -44,7 +40,6 @@ export async function readConditionalGet<T extends string | null>(
     await cached?.body.cancel().catch(() => undefined);
     throw error;
   }
-  // Neither reading a cached body nor persisting a new validator changes when the store answered.
   const fetchedAt = now();
   if (response.status === 304 && cached && sent) {
     const body = await read(new Response(cached.body));
@@ -68,8 +63,6 @@ export async function readConditionalGet<T extends string | null>(
       && current["If-Modified-Since"] === next["If-Modified-Since"]) {
       return { body, fetchedAt, notModifiedReads: 0 };
     }
-    // A racing refresh can revalidate the cached version it saw, but cannot overwrite a
-    // replacement from another refresh. Cache failures leave the live response usable.
     await bucket.put(key, body, {
       onlyIf: cached ? { etagMatches: cached.etag } : { etagDoesNotMatch: "*" },
       customMetadata: {

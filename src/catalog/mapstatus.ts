@@ -27,7 +27,6 @@ interface CoverageProduct {
   mapped: 0 | 1;
 }
 
-/** Leave room for live reads between bounded primary-key ranges. */
 async function readCoverage(db: D1Database, pageSize: number) {
   const counts = new Map<string, Coverage>();
   let after: CoverageProduct | undefined;
@@ -50,7 +49,6 @@ async function readCoverage(db: D1Database, pageSize: number) {
     let regions = 0;
     for (const row of results) {
       regions += row.regions;
-      // The boundary product can span pages, including pages with no priced region.
       if (!row.priced || (row.store === lastPriced?.store && row.product_id === lastPriced.product_id)) continue;
       const current = counts.get(row.store) ?? { store: row.store, priced: 0, mapped: 0 };
       current.priced += 1;
@@ -65,7 +63,6 @@ async function readCoverage(db: D1Database, pageSize: number) {
   }
 }
 
-/** Publish a complete snapshot once per cron slot, keeping the previous one if a page fails. */
 export async function snapshotMappingStatus(env: Pick<WorkerEnv, "DB" | "DATA">, at: number, pageSize = COVERAGE_PAGE) {
   const usage = { d1_rows_read: 0, r2_heads: 1, r2_puts: 0 };
   const previous = await env.DATA.head(STATUS_KEY);
@@ -113,7 +110,6 @@ interface ReviewRow {
   observed_at: number;
 }
 
-/** One store's review list: products left unmapped because their title names several games. */
 async function review(db: D1Database, store: string, after: string) {
   const { results } = await db
     .prepare(

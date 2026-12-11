@@ -9,7 +9,6 @@ export const MARKETS = {
   USK: "Germany",
 } as const;
 
-// Exact categories and descriptor labels from the boards. Accept only the labels we can identify.
 export const RATINGS = {
   ESRB: ["Everyone", "Everyone 10+", "Teen", "Mature 17+", "Adults Only 18+"],
   PEGI: ["PEGI 3", "PEGI 7", "PEGI 12", "PEGI 16", "PEGI 18"],

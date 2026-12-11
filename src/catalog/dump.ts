@@ -62,7 +62,6 @@ async function save(db: D1Database, owner: string, state: State, extra: D1Prepar
 }
 
 function invalidateApiHashes(db: D1Database, changed: number): D1PreparedStatement[] {
-  // Re-check API pages after the snapshot changed any metadata, even on partial imports.
   return changed ? [db.prepare("DELETE FROM catalog_page_hashes WHERE source = 'igdb'")] : [];
 }
 

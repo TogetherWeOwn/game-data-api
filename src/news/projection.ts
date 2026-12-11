@@ -84,8 +84,6 @@ export const newsFamilyCtes = (gameId: "?1" | "item.game_id") => `
   )
 `;
 
-// Catalog merges can reveal a copy of a removed publisher post after the takedown.
-// Apply the same unambiguous-match rule to paid reads and webhook sends.
 export const PUBLISHER_REMOVED_STEAM = `
   SELECT 1 FROM members JOIN publisher_news_tombstones removed ON removed.game_id = members.id
   WHERE removed.published_at = item.published_at AND removed.title_hash = item.title_hash AND removed.title_hash IS NOT NULL
@@ -106,7 +104,6 @@ export const steamRemovedByPublisher = `EXISTS (
 
 const removed = "SELECT 1 FROM steam_news_tombstones WHERE appid = ?1 AND event_id = ?2";
 
-/** Reusable response data stays on D1. Any future read route must serve it with no-store. */
 export async function readSteamNewsItem(db: D1Database, appid: number, event: string): Promise<NewsItem | null> {
   const row = await db.withSession("first-primary").prepare(`
     SELECT ${STEAM_NEWS_FIELDS} FROM steam_news_items
@@ -117,7 +114,6 @@ export async function readSteamNewsItem(db: D1Database, appid: number, event: st
   return row === null ? null : projectSteamNews(appid, event, row);
 }
 
-/** Resolve a queued publication immediately before sending, including every retry. */
 export async function readSteamNewsDelivery(db: D1Database, appid: number, event: string): Promise<NewsContent | null> {
   const row = await db.withSession("first-primary").prepare(`
     SELECT ${STEAM_NEWS_FIELDS} FROM steam_news_items item JOIN steam_news_publications USING (appid, event_id)

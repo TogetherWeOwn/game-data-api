@@ -13,8 +13,6 @@ async function signingKey(secret: string | undefined) {
   if (!secret || !HEX.test(secret)) {
     throw new HttpError(503, "export_unavailable", "Bulk exports are temporarily unavailable");
   }
-  // The existing environment-specific image signing secret is the root only. HKDF gives
-  // exports a separate key/domain, so image signatures have no meaning here or vice versa.
   const root = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({
     name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: encoder.encode("game-data-api/bulk-export/v1"),

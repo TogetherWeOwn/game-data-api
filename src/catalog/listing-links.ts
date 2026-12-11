@@ -9,10 +9,6 @@ const observations = `
     FROM json_each(?2)
   )`;
 
-// The watermark also lives on after the review row or link is cleared. This table was originally
-// reseller-only, but has the same provider/product key for every listing-linked store. It marks the
-// time of the last observation that changed the product's link or review, so an observation is
-// accepted when it is not older than that. An unchanged observation is accepted without a write.
 const accepted = `
   WITH ${observations}, accepted AS (
     SELECT observed.* FROM observed
@@ -20,8 +16,6 @@ const accepted = `
       ON judged.provider = ?1 AND judged.external_id = observed.id AND judged.judged_at <= observed.at
   )`;
 
-// Read the decision after the review mutations, inside the same transaction. An unchanged
-// ambiguous review keeps an applied decision, including one committed just before this batch.
 const desired = `
   ${accepted}, desired AS (
     SELECT accepted.id, coalesce(accepted.game_id, review.game_id) AS game_id
@@ -30,7 +24,6 @@ const desired = `
       ON review.provider = ?1 AND review.external_id = accepted.id AND review.decision = 'applied'
   )`;
 
-/** Publishes one observation per product, along with its review and any resulting link changes. */
 export async function publishCatalogLinks(
   db: D1Database,
   provider: ResellerLinkedProvider | StoreLinkedProvider,
@@ -51,10 +44,6 @@ export async function publishCatalogLinks(
     }),
   );
   const [, , , written, unlinked, counts] = await db.batch<{ linked: number }>([
-    // Writes only when this observation would change the product's link or review (or the product
-    // has no watermark yet), so a sweep that sees nothing new writes nothing here. The state the
-    // later statements would reach is compared with the state now: the link the observation or the
-    // unchanged applied decision asks for, and the review row the observation asks for.
     db
       .prepare(`
       WITH ${observations}

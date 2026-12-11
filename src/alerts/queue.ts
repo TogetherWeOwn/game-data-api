@@ -26,7 +26,6 @@ interface Drop {
   cursor: string;
 }
 
-/** Advance the fan-out cursor and create its deliveries in one transaction. */
 async function fanOut(db: D1Database, now: number): Promise<boolean> {
   const drop = await db.prepare("SELECT * FROM price_alert_drops ORDER BY observed_at, id LIMIT 1").first<Drop>();
   if (!drop) return false;
@@ -143,7 +142,6 @@ async function deliver(db: D1Database, message: DeliveryMessage, now: number, fe
   }
 
   const attempts = delivery.attempts + 1;
-  // Persist the attempt before sending so a worker crash still consumes a bounded attempt.
   await db.prepare(`UPDATE price_alert_deliveries SET attempts = ?1, last_attempt_at = ?2
     WHERE id = ?3 AND lease_until = ?4`).bind(attempts, now, message.id, lease).run();
   const outcome = await postWebhook(receiver.endpoint, receiver.signing_secret, message.id, delivery.payload, () => now, fetcher);
@@ -169,7 +167,6 @@ export async function handleAlertMessage(
     }
     message.ack();
   } catch {
-    // Never log a customer URL, receiver response body, signing secret or event payload.
     console.warn({ event: "price_alert_queue_retry", kind: body.kind, attempt: message.attempts });
     message.retry({ delaySeconds: 30 * message.attempts });
   }

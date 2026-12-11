@@ -24,7 +24,6 @@ async function getImage(c: BaseContext): Promise<Response> {
     throw new HttpError(403, "invalid_image_signature", "A valid, unexpired image signature is required");
   }
 
-  // Authenticate each request before using the shared, path-only edge entry.
   const key = new Request(new URL(path, c.url));
   const cache = await caches.open("igdb-images");
   const hit = await cache.match(key);
@@ -48,10 +47,8 @@ async function getImage(c: BaseContext): Promise<Response> {
   if (response.status === 404) throw imageNotFound();
   if (!response.ok) throw new HttpError(502, "image_unavailable", "IGDB image temporarily unavailable");
 
-  // Finish the cache write so the next request in this colo can immediately hit.
   await cache.put(key, response.clone()).catch(() => console.warn({ code: "image_cache_put_failed" }));
   return forClient(response);
 }
 
-// An image URL carries the credential, so the browser needs no account key.
 export const imageRoute: Route = { method: "GET", pattern: "/v1/img/:size/:image_id", auth: "public", handler: getImage };

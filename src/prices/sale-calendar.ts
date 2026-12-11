@@ -23,7 +23,6 @@ interface SaleRow extends SaleWindow {
   state: typeof SALE_STATES[number];
 }
 
-/** The store-wide windows use the store-level canary gate. Regional sales don't change its cadence. */
 export function storeSaleWindows(db: D1Reader, now: number): D1PreparedStatement {
   return db.prepare(`SELECT store, starts_at, ends_at FROM price_sale_event
     WHERE source_url IS NOT NULL AND region IS NULL AND cancelled_at IS NULL AND ends_at > ?1

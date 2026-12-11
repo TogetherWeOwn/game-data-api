@@ -3,8 +3,6 @@ import type { RecoveryKey } from "../signup";
 import type { SignupSource } from "../signup-source";
 import { CONTACT_EMAIL, html, page, type SafeHtml } from "./html";
 
-/** Signup, sign-in link and key pages. All carry `no-store`: they hold tokens or keys. */
-
 const plansWithCheckout = ["starter", "pro", "business"] as const;
 
 export function signupPage(options: {
@@ -52,7 +50,6 @@ export function linkSentPage(email: string, link: string | null, retryUrl: strin
   );
 }
 
-/** The token arrives in the URL fragment (never sent to the server); the script copies it into the form. */
 export function confirmPage(nonce: string, billing = false, signupQuery = ""): Response {
   const path = billing ? "/dashboard/billing" : "/signup";
   const query = billing ? "" : signupQuery;

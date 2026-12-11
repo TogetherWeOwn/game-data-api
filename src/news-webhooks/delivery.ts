@@ -38,7 +38,6 @@ async function deliver(db: D1Database, message: DeliveryMessage, now: () => numb
     .prepare(`SELECT sub.endpoint, sub.signing_secret ${SUBSCRIBER} WHERE ${OWNED_ATTEMPT}`)
     .bind(message.id, lease, at, new Date(at).toISOString()).first<{ endpoint: string; signing_secret: string }>();
   const outcome = receiver && await postWebhook(receiver.endpoint, receiver.signing_secret, message.id, async () => {
-    // Both rights and subscriber access come from a fresh primary snapshot after DNS.
     const checkedAt = now();
     const row = await db.withSession("first-primary").prepare(`
       SELECT item.appid, item.event_id, item.game_id, sub.id AS subscriptionId, ${STEAM_NEWS_FIELDS}

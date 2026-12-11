@@ -6,9 +6,6 @@ type Invalidation =
   | { caseId: string }
   | { appid: number; lease: string; rights: Rights; items: readonly { event: string; rights: Rights }[] };
 
-// The D1 content row is the publication boundary. A publisher removal deletes
-// it, including its outbox entry. A rights change removes its derived content
-// in place so every subsequent read or delivery retry sees the reduced row.
 export function invalidateNews(db: D1Database, action: Invalidation): D1PreparedStatement[] {
   if ("caseId" in action) {
     return [db.prepare(`

@@ -10,21 +10,13 @@ import { storeName } from "./stores";
 export interface Listing {
   store: string;
   productId: string;
-  /** Read only this region of the product (deals hydrate exactly the rows they selected). */
   region?: string;
 }
 
 const listingKey = (store: string, productId: string) => `${store}\u0000${productId}`;
 
-/** Statements per readOffers batch (a store's read is never split, so one may exceed it). */
 const BATCH_STATEMENTS = 32;
 
-/**
- * Current resellable prices (`api_sellable`) for store products, keyed by listingKey: the
- * stores' readCurrentPrices statements packed into as few D1 batches as BATCH_STATEMENTS allows. Products of stores without a price adapter,
- * ids the adapter would reject and stores that do not price the region are skipped. Per store,
- * the regions read are `region`, else the listings' own regions, else all the store prices.
- */
 export async function readOffers(
   env: { DB: D1Reader },
   listings: readonly Listing[],
@@ -43,15 +35,11 @@ export async function readOffers(
     byStore.set(listing.store, entry);
     entry.ids.add(listing.productId);
     for (const code of regions) entry.regions.add(code);
-    // Listings without their own region read every region asked for, so no pair filter applies.
     if (region === null && listing.region !== undefined) entry.pairs?.push([listing.productId, listing.region]);
     else entry.pairs = null;
   }
   const reads = [...byStore].map(([store, { ids, regions, pairs }]) =>
     [store, currentPricesRead(env, adapterFor(store)!, [...ids], [...regions], now, true, pairs ?? undefined, windows)] as const);
-  // Stores share a batch up to BATCH_STATEMENTS statements: one D1 round trip for a usual page
-  // instead of one queued request per store, while a game with many listings (history across
-  // every region) still splits into batches that each stay well inside D1's time limit.
   const groups: (typeof reads)[] = [];
   let size = Infinity;
   for (const entry of reads) {
@@ -71,7 +59,6 @@ export async function readOffers(
       return [store, prices] as const;
     });
   }));
-  // Filled in store order, whichever batch finished first.
   const offers = new Map<string, ProductPrice[]>();
   for (const [store, prices] of parsed.flat()) {
     for (const [productId, list] of prices) offers.set(listingKey(store, productId), list);
@@ -83,13 +70,11 @@ export function offersFor(offers: Map<string, ProductPrice[]>, store: string, pr
   return offers.get(listingKey(store, productId)) ?? [];
 }
 
-/** One store product's price in one region, with the store's name and its own product page. */
 export function offerView(store: string, productId: string, price: ProductPrice) {
   return { store, storeName: storeName(store), productId, storeUrl: price.provenance.storeUrl, ...price };
 }
 type Offer = ReturnType<typeof offerView>;
 
-/** Per region and currency: the cheapest current offer and the lowest price any offer has had. */
 function summarize(offers: readonly Offer[]) {
   const groups = new Map<string, {
     region: string;
@@ -117,8 +102,6 @@ function summarize(offers: readonly Offer[]) {
     }
     if (offer.lows?.currency !== currency) continue;
     const low = offer.lows.allTime;
-    // An offer with lows but no all-time low (withheld or unknown) makes the group's unknown too:
-    // the lowest of the rest could sit above a price this offer had.
     if (low === null) unknownLow.add(key);
     else if (group.historicalLow === null || low.finalMinor < group.historicalLow.finalMinor) {
       group.historicalLow = { store: offer.store, productId: offer.productId, finalMinor: low.finalMinor, since: low.since };
@@ -130,7 +113,6 @@ function summarize(offers: readonly Offer[]) {
 
 export interface ResolvedGame {
   id: string;
-  /** Whether IGDB maps this game: its responses then carry the IGDB credit. */
   igdb: boolean;
   igdbGameUrl: string | null;
   listings: Listing[];
@@ -144,19 +126,9 @@ interface MappingRow {
   external_id: string | null;
 }
 
-/** Longer merge chains are treated as broken, as in src/stores/catalog-map.ts. */
 const MAX_MERGE_HOPS = 32;
 
-/**
- * Requested catalog ids to their game and store mappings, in one statement. A merged id follows
- * merged_into to the game that was not merged, and the mappings of every record merged into that
- * game (at any depth) count as its own. Each step is an index lookup: games PK going up the
- * chain, games_merged_into coming down, game_external_ids_game for the mappings.
- */
 export async function resolveGames(db: D1Reader, ids: readonly string[]): Promise<Map<string, ResolvedGame>> {
-  // Keep the resolved requests separate from the mappings in the result. Joining them would
-  // duplicate all of a game's mappings for each requested alias.
-  // Carry the attribution from the terminal lookup to avoid rereading each game.
   const { results } = await db.prepare(
     `WITH RECURSIVE chain(requested, id, merged_into, igdb_game_url, hops) AS (
        SELECT g.id, g.id, g.merged_into,
@@ -214,7 +186,6 @@ export function readBatchGameIds(ids: unknown): string[] {
   return requested;
 }
 
-/** Aliases share a read. Each alias repeats its game's offers in the response budget. */
 export async function resolveGameBatch(db: D1Reader, requested: string[], region: string) {
   const valid = requested.filter(isGameId);
   const games = valid.length === 0 ? new Map<string, ResolvedGame>() : await resolveGames(db, valid);
@@ -229,10 +200,7 @@ export async function resolveGameBatch(db: D1Reader, requested: string[], region
 
 const statusRank = (status: string) => (status === "priced" ? 0 : 1);
 
-/**
- * A game's offers, per region: priced first, then by currency and final price. Only the catalog id and its store products and prices. No IGDB field beyond
- * the credit (IGDB no-resale rule, legal doc).
- */
+/** No IGDB field beyond the credit (IGDB no-resale rule, legal doc). */
 export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[]>) {
   const list: Offer[] = [];
   for (const { store, productId } of game.listings) {
@@ -254,7 +222,6 @@ export function gamePrices(game: ResolvedGame, offers: Map<string, ProductPrice[
   };
 }
 
-/** Prices for every resolved game in one pass: all their store products read together. */
 export async function pricesForGames(env: { DB: D1Reader }, games: readonly ResolvedGame[], region: string | null, now: number, windows = true) {
   const offers = await readOffers(env, games.flatMap((game) => game.listings), region, now, windows);
   return games.map((game) => gamePrices(game, offers));

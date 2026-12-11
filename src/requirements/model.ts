@@ -36,16 +36,13 @@ export const REQUIREMENTS_STOREFRONTS = ["Apple App Store", "Epic Games Store", 
 export interface Storage extends Capacity {
   medium?: "HDD" | "SSD" | "NVMe";
   direct_storage_compatible?: true;
-  // Storefronts this threshold applies to, when the publisher sets one per storefront.
   storefronts?: readonly (typeof REQUIREMENTS_STOREFRONTS)[number][];
   includes_all_voiceovers?: true;
-  // Download and installation need space beyond this threshold. The amount varies.
   extra_install_space?: true;
 }
 
 export const REQUIREMENTS_PRODUCT_NAMESPACES = ["app", "bundle"] as const;
 
-// The exact store product a profile applies to, for editions that have their own purchase coordinate.
 export interface ProductScope {
   store: "steam";
   namespace: (typeof REQUIREMENTS_PRODUCT_NAMESPACES)[number];
@@ -71,7 +68,6 @@ interface PresetTarget {
   frame_generation?: "DLSS";
 }
 
-// Frame-rate target with the pixel dimensions the publisher lists, and no preset.
 interface DisplayTarget {
   fps: number;
   resolutions: readonly { width: number; height: number }[];
@@ -81,7 +77,6 @@ type GraphicsTarget = PresetTarget | DisplayTarget;
 
 export interface PublisherProfile<Source extends string> {
   source: Source;
-  // Profiles from the same document can be checked at different times.
   checked_at?: string;
   tier: (typeof REQUIREMENTS_TIERS)[number];
   edition?: (typeof REQUIREMENTS_EDITIONS)[number];

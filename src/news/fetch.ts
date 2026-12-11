@@ -71,7 +71,6 @@ export async function readOfficialFeed<T extends Feed>(
     result.etag = etag && /^(?:W\/)?"[\x21\x23-\x7e]{0,192}"$/.test(etag) ? etag : null;
     result.last_modified = modified && /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT$/.test(modified) ? modified : null;
   } catch {
-    // Exceptions may contain fragments of a feed. Only the status crosses this boundary.
     result.feed = null;
   }
   return result;

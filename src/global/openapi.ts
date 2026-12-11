@@ -110,7 +110,6 @@ const globalChartResponse = (trending: boolean) => ({
 const chartParam = { name: "chart", in: "path", required: true, schema: { type: "string", enum: CHARTS } };
 const pathParam = (name: string) => ({ name, in: "path", required: true, schema: { ...text, format: "uuid" } });
 
-/** Both Global charts answer 404 until the first hourly snapshot has been written. */
 function beforeFirstSnapshot(operation: unknown) {
   const op = operation as { responses: Record<string, unknown> };
   return {

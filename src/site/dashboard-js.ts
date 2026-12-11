@@ -1,10 +1,5 @@
 import { PLANS } from "../plans";
 
-/**
- * Dashboard script, served as /assets/dashboard.js (CSP: script-src 'self'). It calls the
- * public API with the customer's own key, kept in sessionStorage for this tab only. All
- * output goes through textContent; nothing is parsed as HTML.
- */
 export const DASHBOARD_JS = `const STORE = "gda.key";
 const CHECKOUT_PLAN = "gda.checkoutPlan";
 const PLAN_NAMES = ${JSON.stringify({ starter: PLANS.starter.name, pro: PLANS.pro.name, business: PLANS.business.name })};
@@ -427,7 +422,6 @@ function start() {
 }
 `;
 
-/** Confirm-page script: copies the link's token from the URL fragment into the form. */
 export const SIGNUP_JS = `const match = /^#token=((?:acct_[a-z2-7]{16}\\.)?[A-Za-z0-9_-]{43}(?:\\.pro)?)$/.exec(location.hash);
 // The server-rendered action keeps the allowlisted signup context after the fragment is scrubbed.
 history.replaceState(null, "", document.getElementById("confirm-form").getAttribute("action"));

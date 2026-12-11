@@ -4,7 +4,6 @@ export const ALERT_DRAIN = "price.alert.drain";
 export const ALERT_DELIVER = "price.alert.deliver";
 export const DAY_MS = 86_400_000;
 
-/** Isolated test-site configs created before the dedicated queue use their own refresh queue. */
 export function alertQueue(env: WorkerEnv): Queue {
   return env.PRICE_ALERT_QUEUE ?? env.REFRESH_QUEUE;
 }
@@ -18,7 +17,6 @@ export async function notifyPriceDrop(env: WorkerEnv): Promise<void> {
   try {
     await alertQueue(env).send({ kind: ALERT_DRAIN });
   } catch {
-    // The price already committed. The scheduler retries outbox entries if this wake fails.
     console.warn({ event: "price_alert_outbox_wake_failed" });
   }
 }

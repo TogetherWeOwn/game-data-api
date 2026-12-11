@@ -10,7 +10,6 @@ export class CatalogSourceError extends Error {
   }
 }
 
-/** `maxBytes` caps the body read before parsing; a larger body is cancelled and rejected. */
 export async function sourceJson(fetcher: typeof fetch, url: string | URL, init?: RequestInit, maxBytes?: number): Promise<unknown> {
   let response: Response;
   try {
@@ -46,7 +45,6 @@ export async function cappedText(response: Response, maxBytes: number): Promise<
       try {
         chunk = await reader.read();
       } catch {
-        // A body that fails mid-read (a timeout after the headers) never leaks the runtime's error.
         throw new CatalogSourceError("upstream_unreachable");
       }
       if (chunk.done) break;

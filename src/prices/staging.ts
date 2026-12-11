@@ -11,9 +11,7 @@ import type { PriceArchiveMessage, PriceCanaryMessage, PriceRefreshMessage } fro
 
 type SampleJob = PriceArchiveMessage | PriceCanaryMessage | PriceRefreshMessage;
 
-/** Use the ordinary price jobs with a fixed set of products, independent of stored manifests. */
 export async function scheduleStagingPrices(env: WorkerEnv, sample: StagingPriceSample, now: number): Promise<void> {
-  // Keep the remaining signed canary leases bounded, including cleanup of the legacy backlog.
   await env.DB.prepare(`DELETE FROM job_lease WHERE name IN (
     SELECT name FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ? LIMIT 250
   )`).bind(now).run();
@@ -26,7 +24,6 @@ export async function scheduleStagingPrices(env: WorkerEnv, sample: StagingPrice
     for (const [store, productIds] of Object.entries(sample.products)) {
       const adapter = adapterFor(store);
       if (adapter?.mode !== "batch" || adapter.fetchStep !== "direct" || !productIds?.length) continue;
-      // Allow the usual grace hour and retry on future ticks until the archive commits.
       const archiveLease = `archive:${store}:${archiveDay}`;
       if (!await env.DATA.head(archiveMarkerKey(store, archiveDay)) &&
           await acquireLease(env.DB, archiveLease, now, 2 * HOUR_MS)) {
@@ -55,7 +52,6 @@ export async function scheduleStagingPrices(env: WorkerEnv, sample: StagingPrice
   }
 }
 
-/** Drop queued bulk work from before the staging profile was deployed, including retries. */
 export function allowsStagingJob(sample: StagingPriceSample, body: unknown): boolean {
   const job = body as (Partial<Omit<PriceRefreshMessage, "kind">> & { kind?: string }) | null;
   if (!job) return false;

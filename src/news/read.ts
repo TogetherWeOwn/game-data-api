@@ -59,7 +59,6 @@ function decode(cursor: string, id: string, kind: NewsKind | null): Position {
         }
       }
     } catch {
-      // Invalid base64 or JSON is handled like any other invalid cursor.
     }
   }
   throw new HttpError(400, "invalid_news_cursor", "cursor must be a next cursor for this game and kind");
@@ -133,10 +132,7 @@ const removedPublishers = (paged: boolean) => `
 `;
 
 export async function readGameNews(db: D1Database, { id, kind, limit, cursor }: PageContext, now: number) {
-  // Use the requested ID to scope the cursor so an alias can continue after a catalog merge.
   const [stamp, event, appid] = cursor === null ? [null, null, null] : decode(cursor, id, kind);
-  // The current Steam app mapping owns the history even when an older post kept its original game ID.
-  // One primary statement gives history, removal state and coverage the same database snapshot.
   const { results } = await db.withSession("first-primary").prepare(`
     WITH RECURSIVE ${newsFamilyCtes("?1")}, apps(appid) AS MATERIALIZED (
       SELECT CAST(ids.external_id AS INTEGER)

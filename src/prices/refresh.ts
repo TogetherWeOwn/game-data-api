@@ -11,35 +11,23 @@ import { FetchFailure, MissingRelayBody, type BatchAdapter, type FetchStep, type
 export type Fetcher = (url: string, conditional?: Validators) => Promise<Response>;
 
 const FETCH_TIMEOUT_MS = 20_000;
-/** Below this share of parseable entries a batch is treated as a block, not as price data. */
 const MIN_PARSE_RATE = 0.8;
 const USER_AGENT = "Mozilla/5.0 (compatible; GameDataAPI/0.1; price refresh)";
 
-/** Largest store body read. Steam's 100-app batch is about 15 KB and a search page about 200 KB. */
-/** Humble's rendered store front is ~3.4 MB (2026-12-03); room for it to grow. */
 export const MAX_BODY_BYTES = 8 * 1024 * 1024;
-/**
- * Batch reads keep every body of a bucket until it is parsed and archived, and each read is
- * parsed whole, so they get much tighter caps than single reads: one read and the sum of a
- * bucket's reads (in UTF-16 units, what the isolate holds) stay far under the 128 MB isolate.
- * A Steam 100-id read is ~15 KB and an Xbox one ~0.5 MB; an Xbox bucket averages ~1.6 MB.
- */
 export const MAX_BATCH_READ_BYTES = 2 * 1024 * 1024;
 export const MAX_BUCKET_BYTES = 8 * 1024 * 1024;
 
-/** Raw C0 controls never occur in valid JSON and would expand 6x when re-serialized (form feed, 2x, is tolerated). */
 const JSON_FORBIDDEN_CONTROL = /[\u0000-\u0008\u000B\u000E-\u001F]/;
-/** Store JSON nests a handful of levels; deeper nesting is refused before JSON.parse builds it. */
 export const MAX_JSON_DEPTH = 64;
 
-/** Whether `text`'s arrays and objects nest deeper than `max`, ignoring brackets inside strings. */
 export function nestsDeeperThan(text: string, max: number): boolean {
   let depth = 0;
   let inString = false;
   for (let index = 0; index < text.length; index += 1) {
     const code = text.charCodeAt(index);
     if (inString) {
-      if (code === 0x5c) index += 1; // backslash: skip the escaped character
+      if (code === 0x5c) index += 1;
       else if (code === 0x22) inString = false;
     } else if (code === 0x22) {
       inString = true;
@@ -56,12 +44,10 @@ export function nestsDeeperThan(text: string, max: number): boolean {
 export const defaultFetcher: Fetcher = (url, conditional) =>
   fetch(url, {
     headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...conditional },
-    // A redirect never takes a read off the store's origin; it is classified below.
     redirect: "manual",
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
 
-/** Reads a body up to `limit` bytes, failing as soon as it is exceeded instead of buffering it. */
 export async function readBounded(response: Response, limit: number): Promise<string> {
   const declared = Number(response.headers.get("Content-Length") ?? "0");
   if (declared > limit) {
@@ -72,8 +58,6 @@ export async function readBounded(response: Response, limit: number): Promise<st
     return "";
   }
   const reader = response.body.getReader();
-  // Chunks are copied into one growing buffer as they arrive: keeping each chunk object would let a
-  // body sent in tiny chunks cost far more memory than its byte count.
   let bytes = new Uint8Array(Math.min(limit, 64 * 1024));
   let total = 0;
   for (;;) {
@@ -96,7 +80,6 @@ export async function readBounded(response: Response, limit: number): Promise<st
   return new TextDecoder().decode(bytes.subarray(0, total));
 }
 
-/** Classifies network errors consistently for batch, listing and collector reads. */
 export async function fetchStoreResponse(get: () => Promise<Response>): Promise<Response> {
   try {
     return await get();
@@ -104,8 +87,6 @@ export async function fetchStoreResponse(get: () => Promise<Response>): Promise<
     if (error instanceof MissingRelayBody) {
       throw error;
     }
-    // A store that times out or drops connections is treated like a block: the whole store backs
-    // off instead of every queued bucket retrying into it.
     throw new FetchFailure(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network", true);
   }
 }
@@ -114,7 +95,6 @@ export async function fetchStoreBody(fetcher: Fetcher, url: string, limit: numbe
   return readStoreJson(await fetchStoreResponse(() => fetcher(url)), limit, url);
 }
 
-/** A block or invalid JSON backs off the store; other 4xx and oversized bodies fail only this read. */
 export async function readStoreJson(response: Response, limit: number, url: string): Promise<string> {
   if (response.status !== 200) {
     await response.body?.cancel();
@@ -132,7 +112,6 @@ export async function readStoreJson(response: Response, limit: number, url: stri
   const challenge = challengeSignal(response.headers, body);
   if (challenge !== null) throw new FetchFailure(challenge, true);
   if (!body.trimStart().startsWith("{") || JSON_FORBIDDEN_CONTROL.test(body) || nestsDeeperThan(body, MAX_JSON_DEPTH)) {
-    // A challenge or login page instead of the store's JSON.
     throw new FetchFailure("non_json_body", true);
   }
   return body;
@@ -156,11 +135,6 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-/**
- * Aborts the transaction it runs in unless the store's ship gate is open: json() of a non-JSON
- * value raises an error, and it is evaluated only for the row the WHERE clause keeps.
- */
-/** A gated write found the store's ship gate closed inside its transaction: nothing was committed. */
 export class CanaryGateClosed extends Error {
   constructor(store: string) {
     super(`canary_gate_closed: ${store} committed nothing`);
@@ -168,13 +142,10 @@ export class CanaryGateClosed extends Error {
   }
 }
 
+// json() of a non-JSON value raises an error, and it is evaluated only for the row the WHERE clause keeps.
 const GATE_OPEN_SQL = `SELECT json('canary_gate_closed:' || c.store) FROM (SELECT ?1 AS store) AS c
   WHERE NOT EXISTS (SELECT 1 FROM store_canary WHERE store = c.store AND enabled_at IS NOT NULL)`;
 
-// A page's offers share their observation and provenance. Resolve each offer against the current
-// row inside the transaction, so an older observation or a concurrent sale extension is preserved.
-// Reject a superseded group before reading its offers. Probe the overlapping keys once per group
-// and check individual confirmations only if any of those keys has a newer successful read.
 const SNAPSHOT_SQL = `WITH incoming AS (
   SELECT value->>'productId' AS product_id, value->>'status' AS status, value->>'currency' AS currency,
     value->>'initialMinor' AS initial_minor, value->>'finalMinor' AS final_minor,
@@ -241,15 +212,11 @@ SELECT ?2, product_id, ?3, ?4, status, currency, initial_minor, final_minor, dis
 FROM changed
 RETURNING product_id`;
 
-// The all-time low restarts when the currency changes; its `since` is the start of the latest
-// period at that final price (a discount-only change at the same final price is not a new period).
 const NEW_PRICED = "excluded.status = 'priced'";
 const LOW_RESET = "(price_current.low_currency IS NULL OR price_current.low_currency != excluded.currency)";
 const SAME_FINAL_BEFORE = `(price_current.status = 'priced' AND price_current.currency = excluded.currency
   AND price_current.final_minor = excluded.final_minor)`;
 
-// Use the just-inserted snapshots to update current prices. This reuses the resolved fields
-// and ordering checks above and avoids making D1 process unchanged offers a second time.
 const CURRENT_SQL = `INSERT INTO price_current (store, product_id, region, changed_at, status, currency, initial_minor,
   final_minor, discount_percent, sale_ends_at, state_key, source_route, fetch_step, api_sellable, source_ref,
   first_seen_at, low_currency, low_minor, low_since, member_program, member_price_minor, member_price_ends_at)
@@ -277,9 +244,6 @@ ON CONFLICT (store, product_id, region) DO UPDATE SET
     THEN excluded.changed_at ELSE price_current.low_since END
 WHERE price_current.state_key != excluded.state_key AND price_current.changed_at < excluded.changed_at`;
 
-// The confirmation map is merged at commit time against the committed row: products this read
-// validated (?6) get its time; products it covered but rejected (?7) keep whatever confirmation is
-// committed at that moment, even one a concurrent read wrote; products outside both drop out.
 const MERGE_REJECTED_CONFIRMATIONS = `(confirmed, confirmed_count) = (
     SELECT json_group_object(id, at), COUNT(*) FROM (
       SELECT id, CAST(?4 AS INTEGER) AS at FROM fresh
@@ -327,7 +291,6 @@ export interface DayCounters {
   priceRowsWritten: number;
   checkRowsWritten: number;
   bookkeepingBatches: number;
-  /** Upstream 304 responses used by this refresh. Absent means none. */
   notModifiedReads?: number;
 }
 
@@ -375,7 +338,6 @@ export function addRefreshDay(db: D1Database, day: string, store: string, region
 
 export type RecordRefreshDay = (day: string, store: string, region: string, counters: DayCounters) => Promise<unknown>;
 
-/** Queue-batch telemetry. Price confirmations and leases still commit as each job runs. */
 export function collectRefreshDays(db: D1Database) {
   const pending = new Map<string, { day: string; store: string; region: string; counters: DayCounters }>();
   const record: RecordRefreshDay = (day, store, region, counters) => {
@@ -409,7 +371,6 @@ export function isKeyedSteamWebApi(url: string): boolean {
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   const within = (domain: string) => host === domain || host.endsWith(`.${domain}`);
-  // The Web API hosts: public (api.steampowered.com) and publisher (partner.steam-api.com).
   if (host === "api.steampowered.com" || within("steam-api.com")) return true;
   const steamHost = within("steampowered.com") || within("steamcommunity.com");
   return steamHost && [...parsed.searchParams.keys()].some((name) => name.toLowerCase() === "key");
@@ -441,7 +402,6 @@ function snapshotOffer(offer: Offer, otherCheckKeys?: string[]) {
   };
 }
 
-/** Bound the D1 bindings and RETURNING result. A repeated ID stays in input order across groups. */
 const PRICE_GROUP_SIZE = 250;
 
 function priceGroups(offers: readonly Offer[]): Offer[][] {
@@ -460,56 +420,22 @@ function priceGroups(offers: readonly Offer[]): Offer[][] {
 
 export interface ApplyInput {
   region: string;
-  /** The price_check row this read confirms (`bucket:<n>` or a listing page key). */
   checkKey: string;
-  /** Validated offers; their products count as checked at `fetchedAt`. */
   offers: readonly Offer[];
-  /**
-   * Products this read covered but did not validate (rejected entries). They keep their
-   * committed checked time. Products in neither list drop out of the check row.
-   */
   unconfirmedIds: readonly string[];
-  /**
-   * Products this read confirms, where that differs from `offers`: a signal-only listing writes no
-   * prices but confirms the products whose listing is unchanged since their page was read.
-   */
   confirmedIds?: readonly string[];
-  /**
-   * False for reads whose products are confirmed elsewhere (a signal-only store's product pages,
-   * confirmed by its listing rows): no check row is written, and the per-check ordering guard is
-   * inert, so only price_current's own `changed_at` orders their writes.
-   */
   recordCheck?: boolean;
-  /**
-   * A signal-only store's product read (a product page: when it was asked for; a listing's exact
-   * offers: the listing read). Its prices are written only while no newer read of the product is
-   * recorded in `listing_signal`, checked at commit time.
-   */
   pageReadAt?: number;
-  /** Detail UUID must still agree with the accepted listing when the transaction commits. */
   pageProductUuid?: string;
-  /** Confirm only while these exact listing signals still have a validated detail. */
   confirmedSignalKeys?: Record<string, string>;
-  /**
-   * Bookkeeping that must commit with the prices or not at all, run in the same D1 transaction
-   * before (`before`) and after (`after`) the price and check statements.
-   */
   before?: readonly D1PreparedStatement[];
   after?: readonly D1PreparedStatement[];
-  /**
-   * Commit only while the store's ship gate is open (stores with a canary), checked inside the
-   * transaction. Set by every production entry point (queue consumers, collector ingest).
-   */
   requireOpenGate?: boolean;
-  /** Other refresh units that can confirm this product, such as Steam's daily and heat batches. */
   crossCheckKeys?: (productId: string) => string[];
   rawResponses: readonly { url: string; body: string }[];
   conditionalArchive?: boolean;
-  /** The transport that captured this observation, including relayed listings that only confirm. */
   observationFetchStep?: FetchStep;
-  /** Number of upstream 304 responses used to validate this observation. */
   notModifiedReads?: number;
-  /** SHA-256 of JSON.stringify(rawResponses): names the stored raw object. */
   bodyHash: string;
   fetchedAt: number;
 }
@@ -518,13 +444,11 @@ export interface ApplyResult {
   changes: number;
   priceRowsWritten: number;
   checkRowsWritten: number;
-  /** Products whose state changed in this read: listing runners read their product pages next. */
   changedProductIds: string[];
 }
 
 export type ConfirmedMap = Record<string, number>;
 
-/** Parses a check row's `confirmed` column; anything but an object of id → time is empty. */
 export function parseConfirmed(text: string | null | undefined): ConfirmedMap {
   if (typeof text !== "string") {
     return {};
@@ -542,13 +466,6 @@ export function parseConfirmed(text: string | null | undefined): ConfirmedMap {
   }
 }
 
-/**
- * Writes one validated read: the raw response to R2, then grouped snapshot inserts and current-row
- * upserts, then the check row, all in one D1 transaction. The SQL guards,
- * not an earlier read, decide what changes, so concurrent or replayed reads cannot leave a price
- * and its confirmation out of step; unchanged offers write no rows. Batch adapters, listing
- * adapters and the collector ingest all end here.
- */
 export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: ApplyInput): Promise<ApplyResult> {
   if (input.rawResponses.some((response) => isKeyedSteamWebApi(response.url))) {
     throw new KeyedSteamWebApiRead(adapter.store);
@@ -559,7 +476,6 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const after = input.after ?? [];
   const statements: D1PreparedStatement[] = [...before];
   const groups = priceGroups(offers);
-  // The key is the digest of the stored bytes. Repeated reads can point to the same evidence.
   const sourceRef = `raw/${adapter.store}/${input.region}/${input.checkKey.replace(/[^a-z0-9_-]/gi, "_")}/${input.bodyHash}.json`;
   const ensureSource = async () => {
     if (input.conditionalArchive || (await env.DATA.head(sourceRef)) === null) {
@@ -623,15 +539,12 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const alertIndex = groups.length > 0 && adapter.apiSellable ? statements.length : -1;
   if (alertIndex !== -1) statements.push(priceDropAt(db, adapter.store, input.region, input.fetchedAt));
   if (statements.length === 0) return { changes: 0, priceRowsWritten: 0, checkRowsWritten: 0, changedProductIds: [] };
-  // A store with a canary writes only while its ship gate is open, checked inside the transaction:
-  // a read already in flight when a late canary failure closes the gate commits nothing.
   const gated = input.requireOpenGate === true && adapter.canary !== undefined;
   if (gated) statements.unshift(db.prepare(GATE_OPEN_SQL).bind(adapter.store));
   let results: D1Result<{ product_id: string; confirmed: string }>[];
   try {
     results = await db.batch(statements);
   } catch (error) {
-    // The gate check aborts with a generic SQLite error: name it when the gate is in fact closed.
     if (gated && !(await db.prepare("SELECT 1 FROM store_canary WHERE store = ? AND enabled_at IS NOT NULL").bind(adapter.store).first())) {
       throw new CanaryGateClosed(adapter.store);
     }
@@ -659,10 +572,7 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
   const committed = matchSignals ? parseConfirmed(check?.results[0]?.confirmed) : null;
   const archivedIds = committed === null ? confirmedIds : confirmedIds.filter((id) => committed[id] === input.fetchedAt);
   if (result.checkRowsWritten > 0 && archivedIds.length > 0 && input.rawResponses.length > 0) {
-    // Rejected entries can retain an earlier confirmation in D1 but have no evidence today.
     try {
-      // PSN details usually confirm distinct products in a burst. The conditional PUT
-      // deduplicates the confirmation without an extra R2 read for each product.
       await archiveConfirmation(env.DATA, {
         store: adapter.store,
         region: input.region,
@@ -676,17 +586,12 @@ export async function applyOffers(env: WorkerEnv, adapter: StoreAdapter, input: 
         notModifiedReads: input.notModifiedReads ?? 0,
       }, groups.length === 0 ? ensureSource : undefined, input.conditionalArchive === true && groups.length > 0);
     } catch {
-      // The next successful read can retry the archive. The price and its check have committed.
       console.warn({ event: "price_heartbeat_archive_failed", store: adapter.store, region: input.region });
     }
   }
   return result;
 }
 
-/**
- * Refreshes one bucket of products in one region from a batch adapter: fetch live, validate,
- * and hand the offers to applyOffers. Safe to run twice.
- */
 export async function refreshBucket(
   env: WorkerEnv,
   adapter: BatchAdapter,
@@ -725,7 +630,6 @@ export async function refreshBucket(
     for (const productIds of chunks) {
       const url = adapter.batchUrl(productIds, region);
       outcome.storeCalls += 1;
-      // Each read gets what is left of the bucket's budget, so the sum of bodies stays bounded.
       const limit = Math.min(MAX_BATCH_READ_BYTES, budget);
       const read = isKeyedSteamWebApi(url)
         ? { body: await fetchStoreBody(fetcher, url, limit), fetchedAt: now(), notModifiedReads: 0 }
@@ -754,15 +658,9 @@ export async function refreshBucket(
     throw error;
   }
   const fetchedAt = lastFetchedAt ?? now();
-  // The request scope is part of the hash: the same bytes for a different id list are not "unchanged".
-  // One serialized copy at a time: with the batch caps and no raw controls (which would escape 6x),
-  // bodies + JSON + UTF-8 bytes peak well under the isolate limit.
   const bodyHash = await sha256Hex(JSON.stringify(fetched));
   outcome.productsChecked = message.productIds.length;
 
-  // Every read is parsed and applied: the guarded SQL decides what changes, so there is no
-  // "identical body" shortcut that a concurrent commit could leave out of step. The previous hash
-  // only feeds the unchanged-bodies counter.
   const previousHash = await db
     .prepare("SELECT body_hash FROM price_check WHERE store = ? AND region = ? AND check_key = ?")
     .bind(adapter.store, region.code, checkKey)
@@ -781,8 +679,6 @@ export async function refreshBucket(
     rejected.push({ productId: "*", reason: "unparseable_body" });
   }
   outcome.rejected = rejected.length;
-  // With two paid apps, one valid price is evidence for that app even if its neighbor is missing.
-  // Total parse failure still trips the standard block guard.
   const validOpeningPrice = opening && offers.some((offer) => offer.status === "priced");
   if (!validOpeningPrice && offers.length < MIN_PARSE_RATE * message.productIds.length) {
     const signal = `parse_rate_${offers.length}_of_${message.productIds.length}`;
@@ -791,7 +687,6 @@ export async function refreshBucket(
     return { ...outcome, result: "blocked" };
   }
   if (validOpeningPrice && rejected.length > 0) {
-    // Below the normal parse rate: the runbook records the rejected app-market as a source failure.
     console.warn({ event: "steam_sale_opening_partial", region: region.code, rejected });
   }
   if (rejected.length > 0) {
@@ -849,7 +744,6 @@ export async function recordFailure(
   blocked = false,
   recordDay: RecordRefreshDay = addRefreshDay.bind(null, env.DB),
 ): Promise<void> {
-  // A null key (a signal-only store's product page) is counted and logged without a check row.
   const check = checkKey === null ? null : await env.DB.prepare(CHECK_FAILURE_SQL).bind(store, region, checkKey, at, signal).run();
   await recordDay(utcDay(at), store, region, {
     checkRowsWritten: check?.meta.rows_written ?? 0,

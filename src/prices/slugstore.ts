@@ -1,9 +1,5 @@
 import type { Offer } from "./types";
 
-/**
- * Only a newer observation may change a slug, so a delayed older read cannot undo a rename; nor
- * can it bring back a slug a newer read found gone (store_product_slug_gone).
- */
 export function slugUpsert(db: D1Database, store: string, productId: string, slug: string, observedAt: number): D1PreparedStatement {
   return db
     .prepare(
@@ -16,7 +12,6 @@ export function slugUpsert(db: D1Database, store: string, productId: string, slu
     .bind(store, productId, slug, observedAt);
 }
 
-/** A read at `goneAt` found the product's page gone: drops an older slug and keeps the tombstone. */
 export function forgetSlug(db: D1Database, store: string, productId: string, goneAt: number): D1PreparedStatement[] {
   return [
     db.prepare("DELETE FROM store_product_slug WHERE store = ?1 AND product_id = ?2 AND observed_at <= ?3").bind(store, productId, goneAt),
@@ -29,10 +24,6 @@ export function forgetSlug(db: D1Database, store: string, productId: string, gon
   ];
 }
 
-/**
- * Keeps the store's URL slug for every product on the page (adapters validate the format). The
- * upsert writes only when a slug is new or changed, so a re-read costs reads, not writes.
- */
 export async function recordSlugs(db: D1Database, store: string, offers: readonly Offer[], observedAt: number): Promise<void> {
   const slugs = offers.filter((offer) => offer.meta?.slug);
   if (slugs.length === 0) return;

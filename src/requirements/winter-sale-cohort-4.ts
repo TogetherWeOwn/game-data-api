@@ -73,7 +73,7 @@ const windows7Or8Or10: readonly OperatingSystem[] = ["7", "8", "10"].map((versio
 type Cohort4Profile = PublisherProfile<keyof typeof winterSaleCohort4Sources>;
 
 export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4Profile[]>> = {
-  "381210": [ // Dead by Daylight
+  "381210": [
     {
       source: "deadByDaylight", tier: "minimum", edition: "Base game",
       os: windows10,
@@ -86,7 +86,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "39210": [ // FINAL FANTASY XIV Online
+  "39210": [
     {
       source: "finalFantasy14", tier: "minimum",
       os: windows11,
@@ -110,7 +110,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 145, unit: "GB", medium: "SSD" },
     },
   ],
-  "397540": [ // Borderlands 3
+  "397540": [
     {
       source: "borderlands3", tier: "minimum", edition: "Base game",
       os: windows7Or8Or10,
@@ -128,7 +128,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 75, unit: "GB", medium: "HDD" },
     },
   ],
-  "1285190": [ // Borderlands 4
+  "1285190": [
     {
       source: "borderlands4", tier: "minimum", edition: "Base game",
       os: windows10Or11,
@@ -148,7 +148,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 100, unit: "GB", medium: "SSD" },
     },
   ],
-  "949230": [ // Cities: Skylines II
+  "949230": [
     {
       source: "citiesSkylines2", tier: "minimum", edition: "Base game",
       os: windows10Home,
@@ -172,7 +172,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 60, unit: "GB" },
     },
   ],
-  "1158310": [ // Crusader Kings III
+  "1158310": [
     {
       source: "crusaderKings3", tier: "minimum", edition: "Base game",
       os: windows10Home,
@@ -193,7 +193,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 20, unit: "GB" },
     },
   ],
-  "529340": [ // Victoria 3
+  "529340": [
     {
       source: "victoria3", tier: "minimum", edition: "Base game",
       os: windows10Home,
@@ -219,7 +219,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 10, unit: "GB" },
     },
   ],
-  "1295660": [ // Sid Meier's Civilization VII
+  "1295660": [
     {
       source: "civilization7", tier: "minimum", edition: "Base game",
       os: windows10Or11,
@@ -237,7 +237,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 20, unit: "GB" },
     },
   ],
-  "1941540": [ // Mafia: The Old Country
+  "1941540": [
     {
       source: "mafiaTheOldCountry", tier: "minimum", edition: "Base game",
       os: windows10Or11,
@@ -255,7 +255,7 @@ export const winterSaleCohort4Profiles: Readonly<Record<string, readonly Cohort4
       storage: { amount: 55, unit: "GB", medium: "SSD" },
     },
   ],
-  "268500": [ // XCOM 2
+  "268500": [
     {
       source: "xcom2", tier: "minimum", edition: "Base game",
       os: windows7,

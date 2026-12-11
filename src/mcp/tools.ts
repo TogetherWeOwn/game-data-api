@@ -15,7 +15,6 @@ import type { RouteContext } from "../routes";
 
 type Query = Record<string, string | number | undefined>;
 
-/** Reuse the read handlers with only the URL parameters declared by this tool. */
 function readContext(c: RouteContext, params: Record<string, string>, query: Query): RouteContext {
   const url = new URL(c.url.origin);
   for (const [name, value] of Object.entries(query)) {

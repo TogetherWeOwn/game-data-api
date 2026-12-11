@@ -55,7 +55,6 @@ async function readGames(db: D1Database, ids: string[]): Promise<Map<string, Gam
 
 function slugCandidate(name: string): string {
   const slug = titleSlug(name);
-  // game-<uuid> is reserved for catalog-generated identifiers.
   return slug.startsWith("game-") ? `title-${slug}` : slug;
 }
 
@@ -122,7 +121,6 @@ async function writeChanges(db: D1Database, changes: Changes, checkpoint: Catalo
   }
 
   if (changes.imageIds?.size) {
-    // Keep previously issued immutable image URLs valid when a game's art changes.
     statements.push(db.prepare(`
       INSERT INTO catalog_image_ids (image_id)
       SELECT value FROM json_each(?) AS image
@@ -182,7 +180,6 @@ export async function importStoreGames(
   await writeChanges(db, changes, checkpoint);
 }
 
-/** Reuse the catalog refresh lease so a backfill cannot race an IGDB page importing the same ID. */
 export async function publishXbox360Mappings(db: D1Database, guard: D1PreparedStatement): Promise<void> {
   const links = await readLinks(db, xbox360Mappings.flatMap(({ igdbId, productId, legacyIds }) => [
     { provider: "igdb", external_id: igdbId },
@@ -248,7 +245,6 @@ export async function importIgdbGames(
     }
     if (!game) changes.links.set(externalKey(identity), { ...identity, game_id: gameId, store_game_id: null });
 
-    // Release removed IGDB claims before processing new claims on the same page.
     const desired = new Set(row.external_ids.map(externalKey));
     retainXbox360Mappings(row, desired);
     for (const old of previousByGame.get(gameId) ?? []) {
@@ -273,7 +269,6 @@ export async function importIgdbGames(
       const key = externalKey(mapping);
       const current = links.get(key);
       if (current?.game_id === gameId) continue;
-      // Preserve mappings to an existing IGDB identity when upstream has conflicting claims.
       if (current && current.game_id !== current.store_game_id) {
         hasConflicts = true;
         continue;
@@ -328,7 +323,6 @@ const withMappings = `canonical.*,
   ) AS external_ids_json`;
 
 function decodeGame({ external_ids_json, ...game }: GameResult): CatalogGame {
-  // Freshness is internal to the writers.
   delete game.igdb_metadata_at;
   return { ...game, mappings: JSON.parse(external_ids_json) as ExternalId[] };
 }
@@ -360,7 +354,6 @@ export async function getGame(db: D1Reader, selector: Selector): Promise<Catalog
 
 export async function getGamesByExternalIds(db: D1Reader, inputs: ExternalId[]): Promise<Map<string, CatalogGame>> {
   const ids = [...new Map(inputs.map((id) => [externalKey(id), id])).values()];
-  // Drive the joins from submitted IDs and aggregate mappings once per canonical game.
   const { results } = await db.prepare(`
     WITH matches AS (
       SELECT coalesce(identity.merged_into, identity.id) AS canonical_id,
@@ -381,7 +374,6 @@ export async function getGamesByExternalIds(db: D1Reader, inputs: ExternalId[]):
   return games;
 }
 
-/** Upper bound for normalized prefixes in SQLite NOCASE order. */
 function afterPrefix(prefix: string): string | null {
   const characters = Array.from(prefix);
   while (characters.length > 0) {
@@ -394,8 +386,8 @@ function afterPrefix(prefix: string): string | null {
 export async function searchGames(db: D1Reader, query: string, limit: number): Promise<CatalogGame[]> {
   const name = searchName(query);
   const prefix = name.replace(/[\\_%]/g, "\\$&") + "%";
-  // Writers store normalized lowercase names. Explicit bounds seek the existing NOCASE index
-  // even when D1 plans a bound LIKE as a scan. LIKE stops at NUL, so bound only its literal prefix.
+  // Explicit bounds seek the existing NOCASE index even when D1 plans a bound LIKE as a scan.
+  // LIKE stops at NUL, so bound only its literal prefix.
   const lower = name.split("\0", 1)[0];
   const upper = afterPrefix(lower);
   const { results } = await db.prepare(`

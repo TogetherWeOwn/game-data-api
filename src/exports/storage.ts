@@ -22,28 +22,13 @@ export function isExportKind(value: unknown): value is ExportKind {
 export const snapshotKey = (kind: ExportKind, id: string) => `${EXPORTS}/files/${kind}/${id}.ndjson`;
 const latestKey = (kind: ExportKind) => `${EXPORTS}/latest/${kind}`;
 
-/** Price and mapping exports are refreshed on demand once they are this old. */
 const REFRESH_AGE = 20 * HOUR_MS;
-/**
- * While a confirmed Steam sale opens, prices change with the hourly opening reads, the first of which
- * land minutes after the start. A snapshot older than the floor is rebuilt on demand but still served
- * until the replacement is ready. The first half hour has a short floor so a build that ran before
- * any opening drop landed is replaced within minutes. One hour is the cadence of the reads, so a
- * shorter floor after that would rebuild without new data. A build reads about 250,000 D1 rows at
- * 10,000 tracked apps in six regions and takes about a second on local D1, far inside the build lease
- * (test/exports-sale-opening-replay.test.ts).
- */
 export const SALE_START_WINDOW_MS = 30 * 60_000;
 export const SALE_START_REFRESH_AGE = 10 * 60_000;
 export const SALE_OPENING_REFRESH_AGE = HOUR_MS;
-/** After the opening window and until this long after the start, the floor is SALE_RAMP_REFRESH_AGE. */
 export const SALE_RAMP_END_MS = 48 * HOUR_MS;
 export const SALE_RAMP_REFRESH_AGE = 4 * HOUR_MS;
 
-/**
- * Start of the confirmed store-wide Steam sale that is open now, or null. The same rows set the
- * store's canary cadence and the sale calendar; a cancelled, unconfirmed or regional row does not count.
- */
 export async function openSteamSaleStart(db: D1Reader, now: number): Promise<number | null> {
   const event = await db.prepare(`SELECT starts_at FROM price_sale_event
     WHERE store = 'steam' AND source_url IS NOT NULL AND region IS NULL AND cancelled_at IS NULL
@@ -51,22 +36,17 @@ export async function openSteamSaleStart(db: D1Reader, now: number): Promise<num
   return event?.starts_at ?? null;
 }
 
-/** The snapshot to serve for a dataset, or null when none may be served. */
 export async function latestExport(bucket: R2Bucket, kind: ExportKind, now: number, db: D1Reader) {
   const latest = await bucket.head(latestKey(kind));
   const meta = latest?.customMetadata;
   if (!meta || !SNAPSHOT_ID.test(meta.id)) return null;
   const asOf = Number(meta.asOf);
-  // Ranks are rebuilt on demand each hour. Reuse an up-to-three-hour-old source
-  // snapshot if the sampling job hasn't produced a newer one yet.
   const maxAge = kind === "ranks" ? 3 * HOUR_MS : DAY_MS;
   if (now - asOf >= maxAge) return null;
   let refreshAge = REFRESH_AGE;
   if (kind === "prices") {
     const opened = await openSteamSaleStart(db, now);
     if (opened !== null) {
-      // A snapshot taken before the sale opened has none of its drops. Treat it as missing so the
-      // caller prepares a new one instead of handing the old file out.
       if (asOf < opened) return null;
       const since = now - opened;
       refreshAge = since < SALE_START_WINDOW_MS ? SALE_START_REFRESH_AGE
@@ -91,7 +71,7 @@ export async function enqueueExport(env: WorkerEnv, kind: ExportKind, now: numbe
   }
 }
 
-/** Buffer only one fixed-size part. The final key becomes readable only after a complete upload. */
+/** The final key becomes readable only after a complete upload. */
 async function writeRows(bucket: R2Bucket, key: string, rows: AsyncIterable<object> | Iterable<object>) {
   const encoder = new TextEncoder();
   const buffer = new Uint8Array(PART_BYTES);

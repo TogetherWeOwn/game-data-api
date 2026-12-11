@@ -39,13 +39,11 @@ async function readJpeg(response: Response): Promise<ArrayBuffer> {
   return bytes;
 }
 
-/** One object per rendition prevents simultaneous cold requests from fetching it twice. */
 export class IgdbImageMirror extends DurableObject<{ DATA: R2Bucket }> {
   async fill(size: IgdbImageSize, imageId: string): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const key = imageObjectKey(size, imageId);
       try {
-        // A request from this or another colo may have written the object while we waited.
         const existing = await this.env.DATA.get(key);
         if (existing) return imageResponse(existing.body, "R2");
 

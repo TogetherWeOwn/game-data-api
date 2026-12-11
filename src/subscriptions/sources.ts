@@ -26,7 +26,6 @@ const XBOX_CATALOGS = [
   { plan: "ultimate", platform: "xbox-one", filter: "XboxOne", availableOn: "XboxOne", platformContext: "ConsoleGen8" },
   { plan: "ultimate", platform: "xbox-series", filter: "XboxSeriesX|S", availableOn: "XboxSeriesX", platformContext: "ConsoleGen9" },
 ] as const;
-// The all-games lists requested by Xbox's Game Pass catalog page.
 const XBOX_GAME_PASS_LISTS = { pc: "609d944c-d395-4c0a-9ea4-e9f39b52c1ad", ultimate: "97c6c862-d28a-4907-a3d5-c401f2296a53" };
 const XBOX_SUBSCRIPTION_PRODUCT_LIMIT = 1_000;
 const XBOX_EA_PLAY_SKU = "CFQ7TTC0K5DH";
@@ -152,9 +151,6 @@ async function gamePassCatalog(fetcher: typeof fetch, catalog: XboxCatalog): Pro
     const secondScan = await scanXboxCatalog(fetcher, catalog, second, observations, total);
     complete = secondScan.count === total;
     if (!complete) {
-      // When both orders return the same set one ID short, corroborate the missing ID
-      // with the scoped Game Pass list and Emerald product detail. Those two requests
-      // replace up to one traversal, with at least two pages at this catalog size.
       if (total > EMERALD_PAGE_SIZE && observations.size === total - 1 && firstScan.count === observations.size &&
         secondScan.count === observations.size && firstScan.distinct && secondScan.distinct) {
         const membership = await recoverXboxProduct(fetcher, catalog, observations, total).catch((error: unknown) => {
@@ -167,8 +163,6 @@ async function gamePassCatalog(fetcher: typeof fetch, catalog: XboxCatalog): Pro
           complete = true;
         }
       } else {
-        // Different incomplete sets can add up to the total while games are arriving
-        // and leaving. Require a whole traversal before allowing removals in that case.
         complete = (await scanXboxCatalog(fetcher, catalog, third, observations, total)).count === total;
       }
     }

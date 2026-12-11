@@ -48,7 +48,6 @@ function matchAliases(
     if (byGid.get(item.id) !== 1) continue;
     const direct = permalink(item.url, app)?.id;
     const prior = known.get(item.id);
-    // An established alias cannot be reassigned by an edit or a duplicate title.
     if (prior && direct && prior !== direct) continue;
     if (direct && removed.has(direct)) {
       removedAliases.push({ gid: item.id, event: direct });
@@ -104,8 +103,6 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
   if (!source) return "skipped";
 
   const apiDue = source.api_due_at <= startedAt;
-  // API enriches at most once a day per app. An unconditional RSS read in
-  // that slot gives new aliases the best chance to resolve and refreshes rights.
   const conditional = !apiDue && startedAt - source.full_at < FULL_INTERVAL ? source : undefined;
   const rss = await readFeed(deps.fetch, rssUrl(app), app, "rss", startedAt, conditional);
   const jitter = Math.floor(deps.jitter() * MINUTE);
@@ -119,8 +116,6 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
       await reserveApiRead(db, startedAt)
     ? await readFeed(deps.fetch, apiUrl(app), app, "api", startedAt) : null;
   if (api) await observeHost(db, "api", api, startedAt, jitter);
-  // A transient policy signal can recover after a complete read of both
-  // sources. An affirmative reservation stays recorded for operator review.
   const priorRights = source.rights === "unresolved" && rss.feed && api?.feed ? "clear" : source.rights;
   const rights = combineRights(priorRights, rss.rights, api?.rights ?? "clear");
   const apiItems = (api?.feed?.items ?? []).filter(item => item.publishedAt <= startedAt);
@@ -155,14 +150,11 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
     if (removed.has(item.id)) continue;
     const apiItem = byEvent.get(item.id);
     const prior = current.get(item.id);
-    // A storefront permalink alone is insufficient. Neither the title nor
-    // the body of an unconfirmed candidate passes this boundary.
     if (!item.official && !apiItem && !prior) {
       unconfirmed++;
       verifyAgain ||= recent(item);
       continue;
     }
-    // Either copy can set unresolved rights. Recheck both before clearing them.
     const previousRights = prior?.rights === "unresolved" && apiItem ? "clear" : prior?.rights ?? "clear";
     const itemRights = combineRights(rights, previousRights, apiRights.get(item.id) ?? "clear");
     const apiPatch = apiItem ? apiItem.tags.includes("patchnotes") : prior?.api_patch === 1;
@@ -170,8 +162,6 @@ export async function pollSteam(env: WorkerEnv, app: number, slot: number, deps:
     const content = await normalizeItem(item, itemRights, apiPatch ? ["patchnotes"] : [], deps.digest, classify, prior);
     items.push({ item, content, apiPatch });
   }
-  // A directly app-bound API item can fill gaps beyond the RSS history.
-  // Keep these as backfill and never overwrite a stored RSS projection.
   const rssIds = new Set(rssItems.map(item => item.id));
   const knownAliases = new Map(existing.aliases.map(alias => [alias.gid, alias.event]));
   for (const original of apiItems) {

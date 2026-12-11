@@ -95,7 +95,6 @@ async function createAlert(c: RouteContext): Promise<Response> {
   const signingSecret = newAlertSecret();
   const challenge = newAlertSecret();
   const limit = alertLimitSql("subscriptions");
-  // Read the current plan and count the key's rows in the same statement as the insert.
   const created = await db.prepare(`INSERT INTO price_alerts
       (id, key_id, endpoint, signing_secret, challenge, game_id, store, region, currency, drop_percent, target_minor, created_at)
     SELECT ?1, k.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11

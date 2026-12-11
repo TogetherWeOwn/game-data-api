@@ -71,7 +71,7 @@ const windows10Home: readonly OperatingSystem[] = [{ family: "Windows", version:
 type Cohort5Profile = PublisherProfile<keyof typeof winterSaleCohort5Sources>;
 
 export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5Profile[]>> = {
-  "1203620": [ // Enshrouded
+  "1203620": [
     {
       source: "enshrouded", tier: "minimum", edition: "Base game",
       os: windows10,
@@ -95,7 +95,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 60, unit: "GB" },
     },
   ],
-  "2456740": [ // inZOI
+  "2456740": [
     {
       source: "inzoi", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10" }, { family: "Windows", version: "11" }],
@@ -119,7 +119,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 60, unit: "GB", medium: "SSD" },
     },
   ],
-  "255710": [ // Cities: Skylines
+  "255710": [
     {
       source: "citiesSkylines", tier: "minimum", edition: "Base game",
       os: windows10Home,
@@ -143,7 +143,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 4, unit: "GB" },
     },
   ],
-  "1030840": [ // Mafia: Definitive Edition
+  "1030840": [
     {
       source: "mafiaDefinitiveEdition", tier: "minimum",
       os: windows10,
@@ -161,7 +161,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "1030830": [ // Mafia II: Definitive Edition
+  "1030830": [
     {
       source: "mafia2DefinitiveEdition", tier: "minimum",
       os: windows8Point1,
@@ -181,7 +181,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "360430": [ // Mafia III: Definitive Edition
+  "360430": [
     {
       source: "mafia3", tier: "minimum",
       os: windows7,
@@ -201,7 +201,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "368260": [ // Marvel's Midnight Suns
+  "368260": [
     {
       source: "midnightSuns", tier: "minimum", edition: "Base game",
       os: windows10,
@@ -219,7 +219,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 60, unit: "GB" },
     },
   ],
-  "8870": [ // BioShock Infinite
+  "8870": [
     {
       source: "bioshockInfinite", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "Vista Service Pack 2", bits: 32 }],
@@ -239,7 +239,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 30, unit: "GB" },
     },
   ],
-  "200510": [ // XCOM: Enemy Unknown
+  "200510": [
     {
       source: "xcomEnemyUnknown", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "Vista" }],
@@ -257,7 +257,7 @@ export const winterSaleCohort5Profiles: Readonly<Record<string, readonly Cohort5
       storage: { amount: 20, unit: "GB" },
     },
   ],
-  "457140": [ // Oxygen Not Included
+  "457140": [
     {
       source: "oxygenNotIncluded", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", minimum_release: "21H1" }],

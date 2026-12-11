@@ -75,7 +75,7 @@ const windows7Or81Or10: readonly OperatingSystem[] = [windows7Or8Or10[0], { fami
 type Cohort3Profile = PublisherProfile<keyof typeof winterSaleCohort3Sources>;
 
 export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3Profile[]>> = {
-  "990080": [ // Hogwarts Legacy
+  "990080": [
     {
       source: "hogwartsLegacy", tier: "minimum", edition: "Base game",
       os: windows10,
@@ -96,7 +96,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 85, unit: "GB", medium: "SSD" },
     },
   ],
-  "4080220": [ // EA SPORTS FC 27
+  "4080220": [
     {
       source: "eaSportsFc27", tier: "minimum", edition: "Base game",
       os: windows10Or11,
@@ -116,7 +116,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 100, unit: "GB", medium: "SSD" },
     },
   ],
-  "2344520": [ // Diablo IV
+  "2344520": [
     {
       source: "diablo4", tier: "minimum", edition: "Base game",
       os: windows1909,
@@ -134,7 +134,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 90, unit: "GB", medium: "SSD" },
     },
   ],
-  "377160": [ // Fallout 4
+  "377160": [
     {
       source: "fallout4", tier: "minimum", edition: "Base game",
       os: windows7Or8Or10,
@@ -158,7 +158,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 30, unit: "GB", medium: "HDD" },
     },
   ],
-  "289070": [ // Sid Meier's Civilization VI
+  "289070": [
     {
       source: "civilization6", tier: "minimum", edition: "Base game", game_version: "Gathering Storm update",
       os: windows10Or11,
@@ -178,7 +178,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 16, unit: "GB" },
     },
   ],
-  "1222140": [ // Detroit: Become Human
+  "1222140": [
     {
       source: "detroitBecomeHuman", tier: "minimum", edition: "Base game",
       os: windows10,
@@ -202,7 +202,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 55, unit: "GB" },
     },
   ],
-  "489830": [ // The Elder Scrolls V: Skyrim Special Edition
+  "489830": [
     {
       source: "skyrimSpecialEdition", tier: "minimum",
       os: windows7Or81Or10,
@@ -226,7 +226,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 12, unit: "GB", medium: "HDD" },
     },
   ],
-  "394360": [ // Hearts of Iron IV
+  "394360": [
     {
       source: "heartsOfIron4", tier: "minimum", edition: "Base game",
       os: windowsHome,
@@ -247,7 +247,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 2, unit: "GB" },
     },
   ],
-  "1716740": [ // Starfield
+  "1716740": [
     {
       source: "starfield", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", minimum_release: "21H1" }],
@@ -265,7 +265,7 @@ export const winterSaleCohort3Profiles: Readonly<Record<string, readonly Cohort3
       storage: { amount: 125, unit: "GB", medium: "SSD" },
     },
   ],
-  "1151340": [ // Fallout 76
+  "1151340": [
     {
       source: "fallout76", tier: "minimum", edition: "Base game",
       os: windows7Or8Or10,

@@ -11,31 +11,17 @@ export const WARM_HOURS = 12;
 export const HOT_PRODUCTS = 500;
 export const WARM_PRODUCTS = 5_000;
 export const SALE_LOOKAHEAD_MS = 48 * HOUR_MS;
-/**
- * Apps with a verified price-alert rule are checked on the HOT cadence so a paid webhook fires within
- * hours of the store change. The newest rules win when either cap is reached; the rest keep their
- * normal cadence. Extra reads per region and hour: at most WATCHED_PER_HOUR apps, so up to four more
- * storefront calls (a few more when a shard rounds up).
- */
 export const WATCHED_PER_HOUR = 400;
-/** Rules read per hour, newest first, which bounds the catalog lookups behind them. */
 export const WATCH_RULE_SCAN = 4_000;
 const MAX_MERGE_HOPS = 32;
-// Spread the extra reads over two independent queue jobs per region and hour. These bucket IDs
-// follow the legacy range, so old messages and confirmations still use their original keys.
 const EXTRA_SHARDS = 2;
 export const STEAM_OPENING_BUCKET = BUCKETS + STEAM_DAILY_HOURS * EXTRA_SHARDS;
 export const STEAM_OPENING_SLOT = Date.parse(STEAM_WINTER_SALE_2026.startsAt) + 7 * 60_000;
 export const STEAM_OPENING_APP_IDS: readonly string[] = [EXAMPLE_GAME.steamAppId, "620"];
 export const STEAM_OPENING_MARKETS: readonly string[] = ["us", "gb"];
-/** Opening checks must confirm by 18:30 UTC; a retry is only worth sending if it can finish by then. */
 export const STEAM_OPENING_DEADLINE = STEAM_OPENING_SLOT + 23 * 60_000;
 const OPENING_RETRY_LATEST = STEAM_OPENING_DEADLINE - 3 * 60_000;
 
-/**
- * When an opening read was blocked or skipped for back-off, the delay (seconds) that lands one retry
- * just after the back-off ends, or null when that retry could not finish before the deadline.
- */
 export function steamOpeningRetryDelay(blockedUntil: number | null, now: number, jitterMs: number): number | null {
   const at = Math.max(blockedUntil ?? now, now) + jitterMs;
   return at <= OPENING_RETRY_LATEST ? Math.max(1, Math.ceil((at - now) / 1000)) : null;
@@ -53,7 +39,6 @@ function extraBucket(productId: string, hour: number): number {
   return BUCKETS + hour * EXTRA_SHARDS + Math.floor(bucketOf(productId) / STEAM_DAILY_HOURS) % EXTRA_SHARDS;
 }
 
-/** Stable across promotions and demotions: old confirmations can age out in the normal way. */
 export function steamCheckKeys(productId: string): string[] {
   const bucket = bucketOf(productId);
   const keys = [bucketCheckKey(bucket)];
@@ -65,10 +50,6 @@ export function steamCheckKeys(productId: string): string[] {
   return keys;
 }
 
-// Sale opening reads (src/prices/opening.ts) use their own range after the HOT/WARM extras and the
-// example opening check (STEAM_OPENING_BUCKET). HOT apps go in the first slot after a confirmed
-// store-wide start, WARM apps in one of the next five. A second hash keeps shards even.
-/** Warm opening slots start this many hours after the start (hour 0 is the HOT slot). */
 export const OPENING_WARM_FIRST_SLOT = 1;
 export const OPENING_WARM_SLOTS = 5;
 export const OPENING_HOT_SHARDS = 8;
@@ -76,7 +57,6 @@ export const OPENING_WARM_SHARDS = 12;
 export const OPENING_FIRST_BUCKET = STEAM_OPENING_BUCKET + 1;
 export const OPENING_BUCKETS = OPENING_HOT_SHARDS + OPENING_WARM_SLOTS * OPENING_WARM_SHARDS;
 
-/** 0 to OPENING_WARM_SLOTS - 1: the warm opening slot, counted from the second hour. */
 export function openingWarmSlot(productId: string): number {
   return bucketOf(productId) % OPENING_WARM_SLOTS;
 }
@@ -90,7 +70,6 @@ export function openingWarmBucket(productId: string): number {
     + bucketOf(`opening:${productId}`) % OPENING_WARM_SHARDS;
 }
 
-/** Popularity within the tracked catalog. Fill gaps in recent player data with Steam's own order. */
 export function steamPopularity(productIds: readonly string[], ranked: readonly string[]): Map<string, number> {
   const tracked = new Set(productIds);
   const order = new Set([...ranked.filter((id) => tracked.has(id)), ...productIds]);
@@ -121,11 +100,6 @@ const WATCHED_SQL = `WITH RECURSIVE scoped(game_id, region, created_at) AS MATER
      JOIN game_external_ids ext ON ext.game_id = members.id AND ext.provider = 'steam'
      GROUP BY ext.external_id, scoped.region`;
 
-/**
- * Steam apps a current paid key watches, per region, with the creation time of the newest rule that
- * covers them. A rule on a game covers every Steam app of its merged games. A store-wide Steam rule is
- * left out: it matches the whole catalog and would take the cap from the apps people picked.
- */
 async function watchedSteamApps(
   db: D1Database,
   candidates: ReadonlySet<string>,
@@ -133,14 +107,12 @@ async function watchedSteamApps(
   now: number,
 ): Promise<{ byRegion: Map<string, Map<string, number>>; rowsRead: number }> {
   const byRegion = new Map<string, Map<string, number>>();
-  // A rule fires only on its region's own currency, so one in another currency never needs a read.
   const scopes = STEAM_REGIONS.filter((region) => regions.includes(region.code)).map((region) => `${region.code}:${region.currency}`);
   let result: D1Result<{ product_id: string; region: string; newest: number }>;
   try {
     result = await db.prepare(WATCHED_SQL)
     .bind(JSON.stringify(scopes), new Date(now).toISOString(), WATCH_RULE_SCAN).all<{ product_id: string; region: string; newest: number }>();
   } catch (error) {
-    // The HOT and WARM plan does not depend on alert data: a failed rule read only skips the watched apps.
     console.error({ event: "price_watched_read_failed", error: String(error) });
     return { byRegion, rowsRead: 0 };
   }
@@ -186,7 +158,6 @@ export async function dueSteamHeatMessages(
   const popularity = steamPopularity(productIds, ranked.results.map((row) => row.product_id));
   const sales = new Set(discounted.results.map((row) => row.product_id));
   const watched = await watchedSteamApps(db, new Set(candidates), regions, now);
-  // Per region, the apps due this hour. HOT and WARM are the same in every region; watched apps are not.
   const due = new Map<string, Map<number, string[]>>(regions.map((region) => [region, new Map()]));
   const add = (region: string, id: string) => {
     const bucket = extraBucket(id, hour);

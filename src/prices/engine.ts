@@ -79,27 +79,18 @@ export function adapterFor(store: string): StoreAdapter | null {
   return Object.hasOwn(ADAPTERS, store) ? ADAPTERS[store] : null;
 }
 
-/**
- * Products are spread over a fixed number of refresh buckets by a hash of their id, so a
- * product's bucket never depends on list order or list size. With the top 10,000 Steam apps a
- * bucket holds about 78 products, which fits one 100-id store request.
- */
 export const BUCKETS = 128;
 
-/** Default batch refresh cycle. Steam schedules its full sweep separately. */
 export const CYCLE_HOURS = 6;
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 
-/** A price not confirmed for this long is served as stale, without an amount. */
 export const STALE_AFTER_MS = 72 * HOUR_MS;
 
-/** How many products each store tracks (ranked by the store's own listing). */
 export const TRACKED_PRODUCTS = 10_000;
 
 export function bucketOf(productId: string): number {
-  // FNV-1a, 32-bit.
   let hash = 0x811c9dc5;
   for (let index = 0; index < productId.length; index += 1) {
     hash ^= productId.charCodeAt(index);
@@ -108,7 +99,6 @@ export function bucketOf(productId: string): number {
   return (hash >>> 0) % BUCKETS;
 }
 
-/** Canonical text of everything that makes a price different. Equal keys mean no change. */
 export function stateKey(offer: Offer): string {
   if (offer.status !== "priced") {
     return offer.status;
@@ -123,7 +113,6 @@ export function stateKey(offer: Offer): string {
   ].join("|") + memberKey(offer.member);
 }
 
-/** Empty without a member price, so keys from stores that have none never change. */
 function memberKey(member: MemberPrice | null | undefined): string {
   return member ? `|member:${member.program}:${member.priceMinor}:${member.endsAt ?? ""}` : "";
 }
@@ -144,9 +133,7 @@ export function manifestKey(store: string): string {
 export interface ProductManifest {
   store: string;
   generatedAt: number;
-  /** When the first list for this store was built; carried forward by every rebuild. */
   firstGeneratedAt: number;
-  /** Product ids, hottest first. */
   productIds: string[];
   sources: { listing: string; pages: number; added: number }[];
 }

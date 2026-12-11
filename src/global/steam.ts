@@ -1,8 +1,3 @@
-/**
- * Steam Web API reads for Global popularity. All are official, keyless-capable endpoints; when the
- * STEAM_WEB_API_KEY secret is set it is sent so Valve counts calls against our key's daily limit.
- */
-
 export type Fetch = (url: string, headers?: Record<string, string>) => Promise<Response>;
 
 const API = "https://api.steampowered.com";
@@ -17,14 +12,12 @@ export const steamFetch: Fetch = (url, headers = {}) =>
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
-/** players: a count; none: Steam keeps no player stats for the app; failed / blocked: no data. */
 export type PlayerRead =
   | { kind: "players"; players: number }
   | { kind: "none" }
   | { kind: "failed" }
   | { kind: "blocked" };
 
-/** The key goes in Steam's header, never the URL, so traces and logs of request URLs never hold it. */
 function keyHeaders(key: string | undefined): Record<string, string> {
   return key ? { "x-webapi-key": key } : {};
 }
@@ -87,7 +80,6 @@ export interface ChartEntry {
 }
 
 export interface ChartPage {
-  /** UTC day the chart covers, from Steam's own rollup or week start. */
   period: string;
   entries: ChartEntry[];
 }
@@ -104,7 +96,6 @@ function chartUrl(chart: Chart): string {
 const positive = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
-/** Parses either chart. Only ranks and app IDs are kept: never counts, names or art. */
 export function parseChart(chart: Chart, body: unknown): ChartPage | null {
   const response = (body as { response?: Record<string, unknown> } | null)?.response;
   const at = chart === "steam-most-played" ? response?.rollup_date : response?.start_date;

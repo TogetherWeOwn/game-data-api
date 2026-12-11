@@ -1,9 +1,7 @@
-/** Replaces one successfully fetched type. Value, rank and membership are the stored inputs. */
 export function storePopularity(
   db: D1Database, type: number, now: number, entries: readonly { igdb_id: number; value: number }[],
 ): Promise<D1Result[]> {
   const rows = JSON.stringify(entries.map((entry, index) => ({ ...entry, rank: index + 1 })));
-  // An older delivery cannot replace a newer snapshot, even after a successful empty fetch.
   const superseded = `EXISTS (
     SELECT 1 FROM global_igdb_popularity_freshness WHERE popularity_type = ?1 AND fetched_at >= ?2
   )`;

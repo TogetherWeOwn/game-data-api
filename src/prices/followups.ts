@@ -1,13 +1,7 @@
 import type { PlanEntry, SweepKind } from "./types";
 
-/**
- * How late a home-line relay may arrive (src/ingest.ts). Chained paging issues each next ticket
- * only when its parent page is relayed, so an honest collector relays within minutes; a relay later
- * than this is refused rather than written with an arrival time that is newer than its read.
- */
 export const PAGE_TICKET_MS = 30 * 60_000;
 
-/** The job a fresh ticket is issued for when a lost home-line page is re-issued (`first`: a sweep start). */
 export type FollowupJob = { region: string; sweep: SweepKind; sweepAt: number; entry: PlanEntry; first?: boolean; candidates?: number };
 
 const namePrefix = (store: string, region: string, sweep: SweepKind, sweepAt: number) => `${store}:${region}:${sweep}:${sweepAt}:`;
@@ -19,10 +13,8 @@ export function settleFollowup(db: D1Database, store: string, job: FollowupJob, 
     .bind(followupName(store, job), now);
 }
 
-/** A newer sweep of the same store, region and kind exists (bind ?2 store, ?3 region, ?4 sweep, ?5 sweepAt). */
 const NEWER_SWEEP = "EXISTS (SELECT 1 FROM ingest_followup AS newer WHERE newer.store = ?2 AND newer.region = ?3 AND newer.sweep = ?4 AND newer.sweep_at > ?5)";
 
-/** A direct sweep's first eligible page reserves one home-line batch for that region and sweep. */
 export function stageHomeFollowup(db: D1Database, store: string, job: FollowupJob, now: number): D1PreparedStatement {
   return db.prepare(
     `INSERT INTO ingest_followup (name, store, region, sweep, sweep_at, job, expires_at, issues)
@@ -31,11 +23,6 @@ export function stageHomeFollowup(db: D1Database, store: string, job: FollowupJo
   ).bind(followupName(store, job), store, job.region, job.sweep, job.sweepAt, JSON.stringify(job), now);
 }
 
-/**
- * Rows for sweep starts handed out by a `due`. A relay that consumes one and then dies before its
- * read commits leaves the row unsettled, so the start is re-issued like a lost follow-up. A new
- * sweep ends the older sweeps of its region and kind: their rows are deleted.
- */
 export function sweepStartStatements(db: D1Database, store: string, jobs: FollowupJob[], now: number): D1PreparedStatement[] {
   const sweeps = new Map(jobs.map((job) => [`${job.region}:${job.sweep}`, job]));
   const ended = [...sweeps.values()].map((job) =>
@@ -54,14 +41,6 @@ export function sweepStartStatements(db: D1Database, store: string, jobs: Follow
   return [...ended, ...started];
 }
 
-/**
- * Statements that run in the same D1 batch as (and before) a home-line listing read's dispatch
- * claim: the page's follow-ups (`next`) are written down for re-issue exactly when the claim takes
- * them (a page another parent planned too counts one more issue), unless a newer sweep of its kind
- * has started; and the page's own row is settled because its read was used. A relay that dies
- * after the batch has its follow-ups saved; one that dies before it leaves the claim for the next
- * read.
- */
 export function followupClaimStatements(
   db: D1Database,
   store: string,

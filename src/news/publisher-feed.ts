@@ -45,7 +45,6 @@ function itemFrom(source: PublisherSourceId, row: Fields): PublisherItem | null 
     body: () => values.get("body") ?? "", description: () => values.get("description") ?? "" };
 }
 
-/** Only RSS 2.0 and the namespaces observed on the pinned WordPress feeds. */
 export function parsePublisherFeed(source: PublisherSourceId, xml: string): PublisherFeed | null {
   const pin = PUBLISHER_SOURCES[source];
   const channel = record();
@@ -129,6 +128,5 @@ export function parsePublisherFeed(source: PublisherSourceId, xml: string): Publ
 export function readPublisherFeed(fetcher: Fetch, url: string, now: number, previous?: Validators) {
   const source = publisherSourceForFeed(url);
   if (!source) return null;
-  // Feed, item, source and media links are data. The transport stops at every redirect.
   return readOfficialFeed(fetcher, url, RSS_TYPES, xml => parsePublisherFeed(source, xml), now, previous);
 }

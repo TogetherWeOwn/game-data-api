@@ -89,8 +89,6 @@ async function publish(
     counts[key] = (counts[key] ?? 0) + 1;
   }
   const digest = await sha256Hex(JSON.stringify(rows.map(({ plan, platform, storeId }) => [plan, platform, storeId].join("/")).sort()));
-  // In addition to source-specific page validation, quarantine drops of more than half of any
-  // plan/platform until an independent later refresh confirms the same set of memberships.
   const batch = [db.prepare(`
     INSERT INTO subscription_refreshes (service, region, slot, run_token, counts, last_verified, complete) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9)
     ON CONFLICT(service, region) DO UPDATE SET slot = excluded.slot, run_token = excluded.run_token, counts = excluded.counts,
@@ -123,8 +121,6 @@ async function publish(
     `).bind(service, REGION, token, PROVIDER[service], now, slot, JSON.stringify(rows.slice(offset, offset + ROWS_PER_STATEMENT))));
   }
   if (complete) {
-    // EA Play supplies both complete PC plans, with at most two IDs per item and a cap per plan.
-    // Prune by the observed keys when unchanged rows keep their earlier slot.
     batch.push(db.prepare(`
       DELETE FROM subscription_memberships WHERE service = ?1 AND region = ?2 AND ${ownsSlot}
         AND ${changesOnly ? `(platform, plan, store_id) NOT IN (
@@ -132,7 +128,6 @@ async function publish(
         )` : "slot < ?4"}
     `).bind(service, REGION, token, changesOnly ? JSON.stringify(rows.map(({ platform, plan, storeId }) => [platform, plan, storeId])) : slot));
   } else {
-    // Keep the drop baseline aligned with all retained rows, including those absent from this read.
     batch.push(db.prepare(`
       UPDATE subscription_refreshes SET counts = (
         SELECT json_group_object(bucket, n) FROM (

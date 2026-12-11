@@ -19,7 +19,6 @@ function invalidCsv(): never {
 function wholeRecords(bytes: Uint8Array): number {
   let quoted = false;
   let end = 0;
-  // Doubled quotes toggle twice. CRLF ends at LF, including across range boundaries.
   for (let i = 0; i < bytes.length; i++) {
     if (bytes[i] === 34) quoted = !quoted;
     if (!quoted && bytes[i] === 10) end = i + 1;
@@ -31,7 +30,6 @@ function parseRecords(bytes: Uint8Array, required: string[], columns?: string[],
   let header = columns;
   let rows: CsvRecord[];
   try {
-    // Validate UTF-8 before parsing so source strings can never be silently replaced.
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     rows = parse<CsvRecord>(text, {
       bom: columns === undefined,
@@ -119,7 +117,6 @@ export function dumpGame(record: CsvRecord["record"], genres: Map<number, string
     platforms: lookupNames(record.platforms, platforms),
     url: record.url,
   });
-  // The endpoint may gain API-only fields, such as image IDs. Only write the CSV projection.
   const { first_release_date, genres: genreNames, platforms: platformNames, igdb_game_url } = game.metadata;
   return {
     ...game,

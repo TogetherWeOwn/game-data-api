@@ -31,20 +31,16 @@ import type {
   StoreAdapter,
 } from "./types";
 
-/** The top list is rebuilt daily; a failed seed is retried after the lease expires. */
 const MANIFEST_MAX_AGE_MS = DAY_MS - HOUR_MS;
 const SEED_LEASE_MS = 2 * HOUR_MS;
-/** Any bucket of a store region without a fresh price this long writes an alert to Workers Logs. */
 const STALE_ALERT_MS = DAY_MS;
 const ARCHIVE_LOOKBACK_DAYS = 7;
 const ARCHIVE_LEASE_MS = 2 * HOUR_MS;
 const ARCHIVE_GRACE_MS = HOUR_MS;
 const ARCHIVE_PROMOTIONS_PER_TICK = 8;
-/** One R2 marker per batch store and epoch hour (see markSlot); a lost hour is made up once. */
 const SLOT_MARKER_PREFIX = "prices/slot/";
 const SLOT_MARKER_PRUNE_HOURS = 6;
 const CATCHUP_SPREAD_SECONDS = 600;
-/** The six-hourly sweep queues about 2,020 messages at once; a catch-up never lifts one tick's burst past that. */
 export const CATCHUP_MAX_MESSAGES = 2_020;
 
 export { acquireLease };
@@ -54,10 +50,6 @@ export async function readManifest(env: WorkerEnv, store: string): Promise<Produ
   return object === null ? null : object.json<ProductManifest>();
 }
 
-/**
- * The newest dated daily list (`manifests/<store>/YYYY-MM-DD.json`) written at or before `cutoff`,
- * or null. Subfolders such as seed progress are not listed (delimiter).
- */
 export async function newestManifestBefore(env: WorkerEnv, store: string, cutoff: number): Promise<string | null> {
   let newest: { key: string; at: number } | null = null;
   let cursor: string | undefined;
@@ -74,7 +66,6 @@ export async function newestManifestBefore(env: WorkerEnv, store: string, cutoff
   return newest?.key ?? null;
 }
 
-/** The buckets due in the hour containing `now`: every bucket comes up once per cycle. */
 export function dueBucketMessages(manifest: ProductManifest, regions: readonly string[], now: number): PriceRefreshMessage[] {
   const cycleHours = manifest.store === "steam" ? STEAM_DAILY_HOURS : CYCLE_HOURS;
   const slot = Math.floor(now / HOUR_MS) % cycleHours;
@@ -117,11 +108,6 @@ export interface ScheduleSummary {
   staleRegions: string[];
 }
 
-/** Hourly cron: queue the due refresh buckets, the daily seed and archive, and check staleness. */
-/**
- * Stored ingest replies and canary snapshots (src/ingest.ts) carry an `expires` time; up to 1,000
- * expired ones are deleted per tick, which outpaces the ~2.7k a day a full collector day writes.
- */
 export async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Promise<void> {
   try {
     const listed = await env.DATA.list({ prefix: "ingest/", limit: 1000, include: ["customMetadata"] });
@@ -134,12 +120,9 @@ export async function pruneExpiredIngestObjects(env: WorkerEnv, now: number): Pr
 
 export async function runScheduler(env: WorkerEnv, now: number): Promise<ScheduleSummary[]> {
   const summaries: ScheduleSummary[] = [];
-  // Expired ingest replay records and used tickets (src/ingest.ts) are only kept while they matter.
   await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'ingest-%' AND leased_until < ?1").bind(now).run();
   await pruneExpiredIngestObjects(env, now);
-  // Resume a pending dispatch if its queue wake was lost or exhausted retries.
   await wakeListingDispatch(env, now).catch(() => console.error({ event: "psn_detail_wake_failed" }));
-  // Allow the prior day's in-flight refreshes to commit before exporting its changes.
   const archiveDays = Array.from({ length: ARCHIVE_LOOKBACK_DAYS }, (_, index) =>
     utcDay(now - ARCHIVE_GRACE_MS - (index + 1) * DAY_MS),
   );
@@ -159,7 +142,6 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
       console.error({ event: "price_schedule_failed", store: adapter.store, error: scheduleError(error) });
     }
   }
-  // Copy legacy markers only after scheduling all stores. Each copy costs a GET and a PUT.
   for (const { store, day } of promotions) {
     try {
       await promoteArchiveMarker(env.DATA, store, day);
@@ -167,7 +149,6 @@ export async function runScheduler(env: WorkerEnv, now: number): Promise<Schedul
       console.error({ event: "price_archive_promotion_failed", store, day, error: scheduleError(error) });
     }
   }
-  // The cause stays in memory so the hourly cron can classify why the job rejected (src/cron-error.ts).
   if (failed.length > 0) throw new Error(`price scheduling failed for: ${failed.join(", ")}`, { cause: firstFailure });
   return summaries;
 }
@@ -181,8 +162,6 @@ async function scheduleSteamOpening(
   env: WorkerEnv, adapter: StoreAdapter, manifest: ProductManifest | null, backingOff: boolean,
 ): Promise<number> {
   const log = { event: "steam_sale_opening_dispatch", scheduledAt: STEAM_OPENING_SLOT };
-  // Queued even during back-off: the consumer waits for the back-off to end if that still meets
-  // the deadline, and otherwise records the opening as skipped.
   if (!manifest || !await canaryGateOpen(env.DB, adapter)) {
     console.warn({ ...log, result: !manifest ? "manifest_missing" : "canary_gate_closed" });
     return 0;
@@ -219,18 +198,10 @@ function scheduleError(error: unknown): string {
   return `${name}: ${reason}`;
 }
 
-/** The R2 marker of a batch store's refresh slot: written once the hour's messages were sent. */
 export function slotMarkerKey(store: string, hour: number): string {
   return `${SLOT_MARKER_PREFIX}${store}/${hour}`;
 }
 
-/**
- * Records that the tick of the hour containing `now` finished its send: either it queued the refresh
- * messages, or it skipped them on purpose (backing off, canary gate closed), which must not be made up
- * once the store recovers. The R2 PUT is the only cost, once per batch store per hour; a failed write
- * only means the next tick replays this hour.
- * Markers older than the one the next tick reads are deleted (free), so they never pile up.
- */
 async function markSlot(env: WorkerEnv, store: string, now: number, queued: number, prune: boolean): Promise<void> {
   const hour = Math.floor(now / HOUR_MS);
   try {
@@ -243,7 +214,6 @@ async function markSlot(env: WorkerEnv, store: string, now: number, queued: numb
   }
 }
 
-/** Spreads a catch-up over about ten minutes, in queue order, and caps it so one tick stays under the sweep burst. */
 export function planSlotCatchUp<T>(
   messages: readonly T[], alreadyQueued: number, maxMessages: number = CATCHUP_MAX_MESSAGES,
 ): { sends: { body: T; delaySeconds: number }[]; dropped: number } {
@@ -254,12 +224,6 @@ export function planSlotCatchUp<T>(
   };
 }
 
-/**
- * When the hour before `now` left no marker (its prices job failed before sending, or it was backing off
- * or gated), queue that hour's buckets once now: one missed hour per tick, delayed over about ten
- * minutes. The caller runs this only for a store that is not backing off and whose canary gate is open.
- * Never throws: a failed catch-up must not fail the prices job.
- */
 async function catchUpPreviousSlot(
   env: WorkerEnv, adapter: StoreAdapter, manifest: ProductManifest, now: number, alreadyQueued: number,
 ): Promise<void> {
@@ -268,7 +232,6 @@ async function catchUpPreviousSlot(
   const log = { event: "price_slot_catchup", store, hour: Math.floor(at / HOUR_MS), scheduledAt: at };
   try {
     if (await env.DATA.head(slotMarkerKey(store, log.hour)) !== null) return;
-    // A store with no marker at all has not run a build that writes them: nothing is known to be lost.
     if ((await env.DATA.list({ prefix: `${SLOT_MARKER_PREFIX}${store}/`, limit: 1 })).objects.length === 0) {
       console.log({ ...log, result: "no_markers" });
       return;
@@ -276,7 +239,6 @@ async function catchUpPreviousSlot(
     const regions = adapter.regions.map((region) => region.code);
     const due = dueBucketMessages(manifest, regions, at);
     if (store === "steam") {
-      // Like the live path, a heat-read failure still leaves the daily buckets to be made up.
       try {
         due.push(...(await dueSteamHeatMessages(env.DB, manifest.productIds, regions, at)).messages);
       } catch (error) {
@@ -287,8 +249,6 @@ async function catchUpPreviousSlot(
     for (const batch of queueBatches(sends)) {
       await env.REFRESH_QUEUE.sendBatch(batch.map(({ body, delaySeconds }) => ({ body, contentType: "json", delaySeconds })));
     }
-    // Written once everything was sent. The next tick reads the marker of the current hour, so this one
-    // only stops a repeated invocation of the same tick from queueing the hour again.
     await markSlot(env, store, at, sends.length, false);
     console.log({
       ...log, result: sends.length === 0 && dropped > 0 ? "dropped" : "queued",
@@ -314,7 +274,6 @@ async function scheduleStore(
   };
   const outgoing: ScheduledMessage[] = [];
   const listingLeases: string[] = [];
-  // True once this hour's refresh buckets are planned (a batch store with a list and an open gate).
   let slotPlanned = false;
   if (adapter.mode === "listing" || adapter.hotListingPlan !== undefined) {
     await env.DB.prepare("DELETE FROM listing_dispatch WHERE name LIKE ?1 AND created_at < ?2")
@@ -322,11 +281,9 @@ async function scheduleStore(
       .run();
   }
 
-  // HEAD responses have no body, so the seven independent legacy checks can overlap.
   const completion = await Promise.all(archiveDays.map(async (day) => ({
     day, state: await checkArchiveMarker(env.DATA, adapter.store, day, archiveMarkers),
   })));
-  // Missing days remain eligible for retry when their short lease expires.
   for (const { day, state } of completion) {
     if (state === "legacy" && archiveMarkers !== null && promotions.length < ARCHIVE_PROMOTIONS_PER_TICK) {
       promotions.push({ store: adapter.store, day });
@@ -337,11 +294,8 @@ async function scheduleStore(
     }
   }
 
-  // Read regardless of back-off: freshness is judged even while refreshes are paused.
-  // Listing stores have no top list: their sweeps cover the whole catalog.
   const manifest = adapter.mode === "batch" ? await readManifest(env, adapter.store) : null;
   summary.backingOff = isBackingOff(await getStoreHealth(env.DB, adapter.store), now);
-  // The opening dispatch is sent apart from `outgoing` but counts toward a catch-up's message cap.
   let openingQueued = 0;
   let openingDispatchFailed = false;
   let openingDispatchError: unknown;
@@ -356,7 +310,6 @@ async function scheduleStore(
     }
   }
   if (!summary.backingOff) {
-    // Canary, full and HOT sweeps for whichever hooks the store has (any mode).
     const listing = await dueListingMessages(env, adapter, now);
     listingLeases.push(...listing.leases);
     let messages: ScheduledMessage[] = listing.messages;
@@ -374,7 +327,6 @@ async function scheduleStore(
     if (adapter.store === "steam") {
       summary.seedResumed = await resumeStalledSeed(env, now);
     }
-    // One of the two per tick: a stalled run is resumed; only without one does a new run start.
     if (
       !summary.seedResumed &&
       (manifest === null || now - manifest.generatedAt > MANIFEST_MAX_AGE_MS) &&
@@ -383,7 +335,6 @@ async function scheduleStore(
       outgoing.push({ kind: "price.seed", store: adapter.store, scheduledAt: now });
       summary.seedQueued = true;
     }
-    // A store with a canary refreshes only once its canary has passed 6 runs in a row.
     if (manifest !== null && (await canaryGateOpen(env.DB, adapter))) {
       const regions = adapter.regions.map((region) => region.code);
       const refresh = dueBucketMessages(manifest, regions, now);
@@ -430,25 +381,15 @@ async function scheduleStore(
       }));
     }
   } catch (error) {
-    // Unsent canary and sweep work must not stay leased for a whole period.
     await releaseLeases(env.DB, listingLeases);
     throw error;
   }
   if (adapter.mode === "batch") {
-    // Only an open, planned slot makes up the hour before. A tick that skipped on purpose (backing off,
-    // canary gate closed) still gets its marker, so the recovery tick does not replay it on top of its own.
-    // The catch-up goes first, so a store with no marker yet (the first tick of this build) is told apart from a lost hour.
     if (slotPlanned && manifest !== null) await catchUpPreviousSlot(env, adapter, manifest, now, outgoing.length + openingQueued);
     await markSlot(env, adapter.store, now, outgoing.length, true);
   }
 
-  // Every bucket the list has needed for over a day must have succeeded within a day, in every
-  // region, including while the store backs off. A bucket is "expected" once it is also in the
-  // newest daily list stored at least a day ago (so a newly added bucket gets its own grace
-  // period, even if a day's copy is missing); before any such list exists, once the store has had
-  // a list for a day. No list at all is its own alert.
   if (adapter.mode === "listing") {
-    // Once a listing store is enabled, every page it reads must have succeeded within a day.
     if (await canaryGateOpen(env.DB, adapter)) {
       const stale = await env.DB
         .prepare(
@@ -462,7 +403,6 @@ async function scheduleStore(
   } else if (manifest === null) {
     console.error({ event: "price_manifest_missing", store: adapter.store });
   } else {
-    // A failed R2 lookup must not abort the cron for later stores: fall back to the list-age rule.
     let olderBuckets: Set<number> | null = null;
     try {
       const olderKey = await newestManifestBefore(env, adapter.store, now - STALE_ALERT_MS);

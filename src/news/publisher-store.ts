@@ -58,7 +58,6 @@ async function writePost(db: D1Database, lease: string, post: PublisherPublicati
       lease, provider, externalId, await releaseTitleHash(key));
 }
 
-/** Poll each shared feed once per due claim. Article rights are unresolved until independently verified. */
 export async function pollPublisherNews(db: D1Database, source: PublisherSourceId, deps: { fetch: Fetch; now: () => number }) {
   const started = deps.now();
   const gameId = await resolvePublisherGame(db, source);

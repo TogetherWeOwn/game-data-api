@@ -66,7 +66,6 @@ function appView(detail: AppDetail, display: boolean) {
   };
 }
 
-/** Fetch only the attribution link, once for each distinct catalog game on this page. */
 async function withIgdbGameUrls<T extends { game_id: string | null }>(db: D1Reader, entries: T[]) {
   const ids = [...new Set(entries.flatMap(({ game_id }) => game_id ?? []))];
   if (ids.length === 0) return entries;
@@ -191,11 +190,9 @@ async function status(c: BaseContext): Promise<Response> {
 }
 
 export const globalRoutes: Route[] = [
-  // The operator status route comes first so "status" is never read as a parameter.
   { method: "GET", pattern: "/v1/ranks/status", auth: "admin", handler: status },
   { method: "GET", pattern: "/v1/ranks", auth: "key", replicaRead: true, handler: list },
   { method: "GET", pattern: "/v1/games/:id/rank", auth: "key", replicaRead: true, handler: gameRank },
-  // Our own charts come before the official-chart parameter route.
   { method: "GET", pattern: "/v1/charts/global-top", auth: "key", replicaRead: true, handler: (c) => globalChart(c, "global-top") },
   { method: "GET", pattern: "/v1/charts/global-trending", auth: "key", replicaRead: true, handler: (c) => globalChart(c, "global-trending") },
   { method: "GET", pattern: "/v1/charts/:chart", auth: "key", handler: retiredChart },

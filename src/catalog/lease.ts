@@ -9,7 +9,6 @@ export async function acquireCatalogLease(db: D1Database, now: number): Promise<
 }
 
 export function guardCatalogLease(db: D1Database, owner: string): D1PreparedStatement {
-  // An expired or replaced owner must roll back every statement in the batch.
   return db.prepare(`
     INSERT INTO catalog_refresh_lock (id) SELECT 1 WHERE NOT EXISTS (
       SELECT 1 FROM catalog_refresh_lock WHERE id = 1 AND owner = ? AND expires_at > ?

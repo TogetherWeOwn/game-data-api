@@ -95,7 +95,6 @@ async function importPage(
   return page.nextCursor;
 }
 
-// Catalog writes and IGDB requests are serial across the shared Queue's consumers.
 export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch = fetch): Promise<void> {
   const now = Date.now();
   const owner = await acquireCatalogLease(env.DB, now);
@@ -105,7 +104,6 @@ export async function runCatalogRefresh(env: CatalogEnv, fetcher: typeof fetch =
   try {
     state = await dueSource(env, now);
     if (!state) return;
-    // At the start of a crawl, backfill reviewed store IDs from anchors already in this database.
     if (state.cursor === 0) await publishXbox360Mappings(env.DB, guardCatalogLease(env.DB, owner));
     if (state.source === "igdb") client = IgdbClient.fromEnv(env, fetcher);
     const pages = state.source === "igdb" ? 1 : 3;

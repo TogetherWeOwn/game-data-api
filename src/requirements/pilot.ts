@@ -1,7 +1,6 @@
 import { cyberpunkMacProfiles, cyberpunkMacSource } from "./cyberpunk-macos";
 import type { PublisherProfile, PublisherSource } from "./model";
 
-// Each document can be withdrawn independently by setting enabled to false.
 export const publisherSources = {
   apexLegends: {
     publisher: "Electronic Arts",
@@ -98,7 +97,6 @@ export const publisherSources = {
 
 type PilotProfile = PublisherProfile<keyof typeof publisherSources>;
 
-// Advanced tier facts were checked together for each title in the Windows evidence pack.
 const cyberpunkWindowsTierScope = {
   source: "cyberpunk",
   checked_at: "2026-12-05T04:13:16Z",
@@ -107,14 +105,13 @@ const cyberpunkWindowsTierScope = {
   os: [{ family: "Windows", version: "10", bits: 64 }],
 } as const;
 
-// Steam app IDs select the tracked base games. The values come from the publishers above.
 export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
-  "400": [], // Portal
-  "440": [], // Team Fortress 2
-  "570": [], // Dota 2
-  "620": [], // Portal 2
-  "730": [], // Counter-Strike 2
-  "8930": [ // Sid Meier's Civilization V
+  "400": [],
+  "440": [],
+  "570": [],
+  "620": [],
+  "730": [],
+  "8930": [
     {
       source: "civilizationLinux", tier: "minimum",
       os: [{ family: "Linux", distribution: "SteamOS" }, { family: "Linux", distribution: "Ubuntu", version: "18.04", or_later: true }],
@@ -134,7 +131,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 10, unit: "GB" },
     },
   ],
-  "105600": [ // Terraria, GOG base game
+  "105600": [
     {
       source: "terraria", tier: "minimum",
       os: [
@@ -198,8 +195,8 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 200, unit: "MB" },
     },
   ],
-  "252490": [], // Rust
-  "367520": [ // Hollow Knight, GOG base game
+  "252490": [],
+  "367520": [
     {
       source: "hollowKnight", tier: "minimum",
       os: [
@@ -259,7 +256,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 9, unit: "GB" },
     },
   ],
-  "413150": [ // Stardew Valley, GOG base game
+  "413150": [
     {
       source: "stardewValley", tier: "minimum",
       os: [
@@ -292,7 +289,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
   ],
-  "553850": [ // Helldivers 2, Windows profiles
+  "553850": [
     {
       source: "helldivers", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -328,7 +325,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       target: { preset: "Very High", resolution: "4K", fps: 60, fps_kind: "average" },
     },
   ],
-  "578080": [ // PUBG: Battlegrounds
+  "578080": [
     {
       source: "pubg", tier: "minimum",
       os: [{ family: "Windows", version: "10" }],
@@ -352,7 +349,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "588650": [ // Dead Cells, GOG base game
+  "588650": [
     {
       source: "deadCells", tier: "minimum",
       os: [
@@ -410,7 +407,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 500, unit: "MB" },
     },
   ],
-  "892970": [ // Valheim, Microsoft Store Windows base game
+  "892970": [
     {
       source: "valheim", tier: "minimum",
       os: [{ family: "Windows", version: "10 (build 18362.0)", bits: 64, or_later: true }],
@@ -426,7 +423,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       ram: { amount: 8, unit: "GB" },
     },
   ],
-  "1086940": [ // Baldur's Gate 3
+  "1086940": [
     {
       source: "baldursGate", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -460,7 +457,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
   ],
-  "1091500": [ // Cyberpunk 2077, Update 2.0 Windows profiles and Ultimate Edition macOS profiles
+  "1091500": [
     {
       source: "cyberpunk", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -521,7 +518,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
     },
     ...cyberpunkMacProfiles,
   ],
-  "1145360": [ // Hades, PC/Mac release
+  "1145360": [
     {
       source: "hades", tier: "minimum",
       os: [{ family: "Windows", version: "7 SP1" }],
@@ -539,7 +536,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 15, unit: "GB" },
     },
   ],
-  "1172470": [ // Apex Legends
+  "1172470": [
     {
       source: "apexLegends", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -562,7 +559,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 75, unit: "GB" },
     },
   ],
-  "1174180": [ // Red Dead Redemption 2
+  "1174180": [
     {
       source: "redDead", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -586,7 +583,7 @@ export const pilot: Readonly<Record<string, readonly PilotProfile[]>> = {
       storage: { amount: 150, unit: "GB" },
     },
   ],
-  "1245620": [ // Elden Ring, Windows Standard Edition
+  "1245620": [
     {
       source: "eldenRing", tier: "minimum",
       os: [{ family: "Windows", version: "10", bits: 64 }],

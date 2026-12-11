@@ -70,8 +70,6 @@ export async function ratingView(db: D1Database, gameId: string, target: Target 
   } };
 }
 
-// Recheck the catalog identity on every claim and completion. Neither aliases nor title changes
-// inherit a rating belonging to an older or differently mapped game.
 const currentGame = `EXISTS (
   SELECT 1 FROM games AS game
   JOIN game_external_ids AS ids ON ids.game_id = game.id AND ids.provider = 'steam'

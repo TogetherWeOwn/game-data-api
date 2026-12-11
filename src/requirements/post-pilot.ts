@@ -1,6 +1,5 @@
 import type { PublisherProfile, PublisherSource } from "./model";
 
-// One source per publisher document. GTA V Legacy and Enhanced share Rockstar's page.
 export const postPilotSources = {
   gtaV: {
     publisher: "Rockstar Games",
@@ -48,9 +47,8 @@ export const postPilotSources = {
 
 type PostPilotProfile = PublisherProfile<keyof typeof postPilotSources>;
 
-// Reviewed Windows profiles from docs/evidence/system-requirements/post-pilot-cohort.json.
 export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = {
-  "271590": [ // Grand Theft Auto V, Legacy
+  "271590": [
     {
       source: "gtaV", tier: "minimum", edition: "Legacy",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -68,7 +66,7 @@ export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = 
       storage: { amount: 125, unit: "GB", medium: "HDD" },
     },
   ],
-  "292030": [ // The Witcher 3: Wild Hunt, Remastered
+  "292030": [
     {
       source: "witcher3", tier: "minimum", edition: "Remastered",
       os: [{ family: "Windows", version: "11", bits: 64 }],
@@ -88,7 +86,7 @@ export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = 
       storage: { amount: 60, unit: "GB", medium: "SSD" },
     },
   ],
-  "1426210": [ // It Takes Two
+  "1426210": [
     {
       source: "itTakesTwo", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "8.1", bits: 64 }, { family: "Windows", version: "10", bits: 64 }],
@@ -106,7 +104,7 @@ export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = 
       storage: { amount: 50, unit: "GB" },
     },
   ],
-  "1903340": [ // Clair Obscur: Expedition 33
+  "1903340": [
     {
       source: "clairObscur", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -124,7 +122,7 @@ export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = 
       storage: { amount: 55, unit: "GB", medium: "SSD" },
     },
   ],
-  "2073620": [ // Arena Breakout: Infinite
+  "2073620": [
     {
       source: "arenaBreakout", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64, or_later: true }],
@@ -142,7 +140,7 @@ export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = 
       storage: { amount: 100, unit: "GB" },
     },
   ],
-  "2507950": [ // Delta Force
+  "2507950": [
     {
       source: "deltaForce", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64 }],
@@ -160,7 +158,7 @@ export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = 
       storage: { amount: 88, unit: "GB" },
     },
   ],
-  "2767030": [ // Marvel Rivals
+  "2767030": [
     {
       source: "marvelRivals", tier: "minimum", edition: "Base game",
       os: [{ family: "Windows", version: "10", bits: 64, minimum_release: "1909" }],
@@ -178,7 +176,7 @@ export const postPilot: Readonly<Record<string, readonly PostPilotProfile[]>> = 
       storage: { amount: 70, unit: "GB" },
     },
   ],
-  "3240220": [ // Grand Theft Auto V, Enhanced
+  "3240220": [
     {
       source: "gtaV", tier: "minimum", edition: "Enhanced",
       os: [{ family: "Windows", version: "10", minimum_release: "1909" }],
