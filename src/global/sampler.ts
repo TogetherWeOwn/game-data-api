@@ -1,6 +1,6 @@
 import { DAY_MS, HOUR_MS, utcDay } from "../prices/engine";
 import { acquireLease } from "../prices/lease";
-import { readPlayers, steamFetch, type Fetch, type PlayerRead } from "./steam";
+import { readPlayers, type Fetch, type PlayerRead } from "./steam";
 
 export const GLOBAL_SLOT = "global.slot";
 export const GLOBAL_SAMPLE = "global.sample";
@@ -32,8 +32,6 @@ export interface GlobalDeps {
   steamFetch: Fetch;
   now: () => number;
 }
-
-export const defaultGlobalDeps: GlobalDeps = { steamFetch, now: Date.now };
 
 export interface SlotMessage {
   kind: typeof GLOBAL_SLOT;

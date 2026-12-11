@@ -9,7 +9,7 @@ import { computeLows, WINDOWS, type HistoryPoint, type Low } from "./lows";
 import { parseConfirmed } from "./refresh";
 import { currencyExponent } from "./money";
 import { operatorStoreStatus } from "./store-status";
-import type { StoreAdapter } from "./types";
+import type { OfferStatus, StoreAdapter } from "./types";
 
 const LIST_LIMIT_MAX = 1_000;
 const HISTORY_LIMIT = 1_000;
@@ -18,7 +18,7 @@ interface CurrentRow {
   product_id: string;
   product_slug: string | null;
   region: string;
-  status: "priced" | "no_price" | "unavailable";
+  status: OfferStatus;
   currency: string | null;
   initial_minor: number | null;
   final_minor: number | null;

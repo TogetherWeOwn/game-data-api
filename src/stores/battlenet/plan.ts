@@ -103,8 +103,3 @@ export function productRequest(regionCode: string, family: string, slug: string)
 export function planFullRefresh(regions: readonly string[] = BNET_REGIONS.map((r) => r.code)): FetchRequest[] {
   return regions.map(homeRequest);
 }
-
-/** Direct family sweep when the family list is already known (skips home). */
-export function planFamilies(regionCode: string, families: readonly string[]): FetchRequest[] {
-  return families.map((f) => familyRequest(regionCode, f));
-}

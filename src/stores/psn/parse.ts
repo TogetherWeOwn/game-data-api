@@ -502,11 +502,6 @@ export function parseProduct(key: string, body: unknown, hint: ProductHint = {},
   return { offers: [offer], next: [], seen: 1, parsed: 1 };
 }
 
-/** Dispatch on the request key. */
-export function parsePsn(key: string, body: unknown, hint?: ProductHint): ParseResult {
-  return parseKey(key).type === "grid" ? parseGrid(key, body) : parseProduct(key, body, hint);
-}
-
 // ---- block detection ------------------------------------------------------
 
 export type ResponseClass = "ok" | "blocked" | "empty" | "broken";
