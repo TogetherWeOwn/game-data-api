@@ -851,7 +851,6 @@ describe("Global blend and Twitch", () => {
     await runHourly(env, deps(steam({}), t0 + HOUR_MS + 7 * 60_000));
     expect(await app(9)).toMatchObject({ tier: 1 });
     expect(await retierLast()).toBe(t0 + HOUR_MS);
-    expect(await env.DB.prepare("SELECT count(*) AS n FROM job_lease WHERE name = ?").bind(`global.retier:${t0 + HOUR_MS}`).first("n")).toBe(1);
 
     await env.DB.prepare("UPDATE global_app SET tier = 3 WHERE appid = 9").run();
     await env.DB.prepare("DELETE FROM job_lease WHERE name LIKE 'global.hourly-done:%'").run();
@@ -925,12 +924,8 @@ describe("Global blend and Twitch", () => {
       .toEqual([{ appid: 9, rank: 1 }]);
   });
 
-  it("skips a pruned day without touching retained history, and honours an older Worker's retier gate", async () => {
-    await env.DB.prepare("INSERT INTO global_app (appid, tier, sampled_at, due_at, peak_24h) VALUES (9, 3, ?, 0, 40)").bind(t0).run();
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.prune-done:${utcDay(t0)}`, t0 + 2 * DAY_MS),
-      env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${t0}`, t0 + HOUR_MS),
-    ]);
+  it("skips a pruned day without touching retained history", async () => {
+    await env.DB.prepare("INSERT INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.prune-done:${utcDay(t0)}`, t0 + 2 * DAY_MS).run();
     const executed: string[] = [];
     const db = watchedDb((statements, sqls) => {
       executed.push(...sqls);
@@ -938,7 +933,6 @@ describe("Global blend and Twitch", () => {
     });
     await runHourly({ ...env, DB: db }, deps(steam({}), t0 + 10 * 60_000));
     expect(executed.some((sql) => sql.includes("DELETE FROM global_app_day"))).toBe(false);
-    expect(await app(9)).toMatchObject({ tier: 3 });
   });
 
   it("never lets an older Twitch read replace a newer one, even an empty one", async () => {

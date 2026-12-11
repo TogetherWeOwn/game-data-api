@@ -48,7 +48,6 @@ async function retierOnce(db: D1Database, now: number, hour: number): Promise<nu
       INSERT INTO job_lease (name, leased_until) VALUES (?1, ?2)
       ON CONFLICT (name) DO UPDATE SET leased_until = excluded.leased_until WHERE leased_until < excluded.leased_until
     `).bind(RETIER_LAST, hour),
-    db.prepare("INSERT OR IGNORE INTO job_lease (name, leased_until) VALUES (?, ?)").bind(`global.retier:${hour}`, hour + HOUR_MS),
   ]);
   return written(results);
 }
@@ -66,9 +65,7 @@ export function retierStatement(db: D1Database, now: number, hour = Number.MAX_S
       FROM (
         SELECT appid, peak_24h, peak_24h > 0 AND sampled_at >= ?4 AS ranked FROM global_app
         -- Once this hour or a later one has retiered, LIMIT 0 ends the scan before any app row is read.
-        -- The per-hour gate older Workers recorded counts too.
-        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?6 AND leased_until >= ?5)
-          OR EXISTS (SELECT 1 FROM job_lease WHERE name = 'global.retier:' || CAST(?5 AS INTEGER)) THEN 0 ELSE -1 END
+        LIMIT CASE WHEN EXISTS (SELECT 1 FROM job_lease WHERE name = ?6 AND leased_until >= ?5) THEN 0 ELSE -1 END
       )
     ) AS ranked
     WHERE global_app.appid = ranked.appid AND global_app.tier <> ranked.tier
